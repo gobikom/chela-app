@@ -17,7 +17,14 @@ pub const MASK: &str = "••••";
 
 /// Programs whose `-p <value>` / `-p<value>` is a password.
 const PASSWORD_P: &[&str] = &[
-    "mysql", "mysqldump", "mysqladmin", "mariadb", "mongo", "mongosh", "redis-cli", "sshpass",
+    "mysql",
+    "mysqldump",
+    "mysqladmin",
+    "mariadb",
+    "mongo",
+    "mongosh",
+    "redis-cli",
+    "sshpass",
 ];
 
 /// Programs whose short `-u` / `-b` take a credential or cookie.
@@ -25,8 +32,16 @@ const CURL_LIKE: &[&str] = &["curl", "wget", "http", "https", "xh"];
 
 /// Long options whose value is a user, a password or a cookie.
 const CRED_LONG: &[&str] = &[
-    "--user", "--proxy-user", "--http-user", "--ftp-user", "--cookie", "--proxy-password",
-    "--http-password", "--ftp-password", "--password", "--oauth2-bearer",
+    "--user",
+    "--proxy-user",
+    "--http-user",
+    "--ftp-user",
+    "--cookie",
+    "--proxy-password",
+    "--http-password",
+    "--ftp-password",
+    "--password",
+    "--oauth2-bearer",
 ];
 
 /// Short curl flags that take no value, which may precede a final `u` / `b` in one cluster (`-sSu`).
@@ -34,8 +49,22 @@ const CURL_PLAIN: &str = "sSLkvfiIgGOjJNnqVZ#";
 
 /// Words in a flag, header or `name=value` that make its value a secret.
 const SECRET_WORDS: &[&str] = &[
-    "token", "password", "passwd", "secret", "apikey", "api-key", "api_key", "auth", "credential",
-    "cookie", "bearer", "private-key", "private_key", "access-key", "access_key", "session",
+    "token",
+    "password",
+    "passwd",
+    "secret",
+    "apikey",
+    "api-key",
+    "api_key",
+    "auth",
+    "credential",
+    "cookie",
+    "bearer",
+    "private-key",
+    "private_key",
+    "access-key",
+    "access_key",
+    "session",
 ];
 
 /// Prefixes of well-known token shapes, with the shortest run after the prefix that counts.
@@ -131,7 +160,10 @@ fn mask_header(word: &str) -> (String, bool) {
         return (word.to_owned(), false);
     }
     let q = quote.map(String::from).unwrap_or_default();
-    (format!("{q}{name}: {MASK}{q}"), quote.is_none() && value.is_empty())
+    (
+        format!("{q}{name}: {MASK}{q}"),
+        quote.is_none() && value.is_empty(),
+    )
 }
 
 /// Masks assignments, secret flags and `-p` passwords word by word.
@@ -255,7 +287,10 @@ fn mask_words(text: &str) -> String {
             }
         } else if program.is_none() {
             let name = unquote_program(w);
-            if !matches!(name.as_str(), "sudo" | "env" | "command" | "exec" | "nohup" | "time" | "export") {
+            if !matches!(
+                name.as_str(),
+                "sudo" | "env" | "command" | "exec" | "nohup" | "time" | "export"
+            ) {
                 program = Some(name);
             }
         }
@@ -265,7 +300,11 @@ fn mask_words(text: &str) -> String {
 }
 
 fn token_char(c: char) -> bool {
-    !(c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`'))
+    !(c.is_whitespace()
+        || matches!(
+            c,
+            '\'' | '"' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '`'
+        ))
 }
 
 /// The end of the run of token characters that starts at `from`.
@@ -277,7 +316,10 @@ fn run_end(text: &str, from: usize) -> usize {
 }
 
 fn word_boundary_before(text: &str, at: usize) -> bool {
-    text[..at].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric())
+    text[..at]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_ascii_alphanumeric())
 }
 
 /// Ranges of `text` that hold a secret by their shape or by what precedes them.
@@ -392,7 +434,10 @@ mod tests {
         assert_eq!(m("cd a && FOO=bar make"), "cd a && FOO=•••• make");
         assert_eq!(m("a; B=c d"), "a; B=•••• d");
         assert_eq!(m("export TOKEN=abc123 && run"), "export TOKEN=•••• && run");
-        assert_eq!(m("env A=1 B='two words' npm test"), "env A=•••• B=•••• npm test");
+        assert_eq!(
+            m("env A=1 B='two words' npm test"),
+            "env A=•••• B=•••• npm test"
+        );
         assert_eq!(m("X=\"a b\" Y=c z"), "X=•••• Y=•••• z");
         assert_eq!(m("PATH+=:/x ls"), "PATH+=•••• ls");
         assert_eq!(m("echo a=b"), "echo a=••••");
@@ -402,10 +447,16 @@ mod tests {
     fn secret_flags_are_masked() {
         assert_eq!(m("tool --token abc run"), "tool --token •••• run");
         assert_eq!(m("tool --password=hunter2 x"), "tool --password=•••• x");
-        assert_eq!(m("tool --api-key KEY1 --name n"), "tool --api-key •••• --name n");
+        assert_eq!(
+            m("tool --api-key KEY1 --name n"),
+            "tool --api-key •••• --name n"
+        );
         assert_eq!(m("mysql -u root -p hunter2 db"), "mysql -u root -p •••• db");
         assert_eq!(m("mysql -phunter2 db"), "mysql -p•••• db");
-        assert_eq!(m("cd x && mysqldump -p s db"), "cd x && mysqldump -p •••• db");
+        assert_eq!(
+            m("cd x && mysqldump -p s db"),
+            "cd x && mysqldump -p •••• db"
+        );
         // -p is only a password for the mysql-like programs.
         assert_eq!(m("mkdir -p a/b"), "mkdir -p a/b");
         assert_eq!(m("ls && mysql -p s"), "ls && mysql -p ••••");
@@ -414,16 +465,40 @@ mod tests {
     #[test]
     fn curl_and_wget_credential_options_are_masked() {
         let cases = [
-            ("curl -u 'alice:qa-sample-pass' https://x", "curl -u •••• https://x"),
+            (
+                "curl -u 'alice:qa-sample-pass' https://x",
+                "curl -u •••• https://x",
+            ),
             ("curl -ualice:pw https://x", "curl -u•••• https://x"),
             ("curl -su alice:pw https://x", "curl -su •••• https://x"),
-            ("curl --user alice:pw https://x", "curl --user •••• https://x"),
-            ("curl --user=alice:pw https://x", "curl --user=•••• https://x"),
-            ("curl -b 'sid=qa-sample-value' https://x", "curl -b •••• https://x"),
-            ("curl --cookie sid=1 https://x", "curl --cookie •••• https://x"),
-            ("curl --proxy-user p:q https://x", "curl --proxy-user •••• https://x"),
-            ("wget --user bob --password hunter2 u", "wget --user •••• --password •••• u"),
-            ("wget --http-password=hunter2 u", "wget --http-password=•••• u"),
+            (
+                "curl --user alice:pw https://x",
+                "curl --user •••• https://x",
+            ),
+            (
+                "curl --user=alice:pw https://x",
+                "curl --user=•••• https://x",
+            ),
+            (
+                "curl -b 'sid=qa-sample-value' https://x",
+                "curl -b •••• https://x",
+            ),
+            (
+                "curl --cookie sid=1 https://x",
+                "curl --cookie •••• https://x",
+            ),
+            (
+                "curl --proxy-user p:q https://x",
+                "curl --proxy-user •••• https://x",
+            ),
+            (
+                "wget --user bob --password hunter2 u",
+                "wget --user •••• --password •••• u",
+            ),
+            (
+                "wget --http-password=hunter2 u",
+                "wget --http-password=•••• u",
+            ),
             ("wget --http-user=bob u", "wget --http-user=•••• u"),
             ("cd x && curl -u a:b u", "cd x && curl -u •••• u"),
         ];
@@ -439,18 +514,39 @@ mod tests {
     fn secret_headers_are_masked_whole() {
         let cases = [
             ("curl -H 'Cookie: a=1; b=2' u", "curl -H 'Cookie: ••••' u"),
-            ("curl -H \"Authorization: Bearer abc def\" u", "curl -H \"Authorization: ••••\" u"),
-            ("curl --header 'Proxy-Authorization: Basic xyz' u", "curl --header 'Proxy-Authorization: ••••' u"),
-            ("curl --header='Cookie: a=1; b=2' u", "curl --header='Cookie: ••••' u"),
+            (
+                "curl -H \"Authorization: Bearer abc def\" u",
+                "curl -H \"Authorization: ••••\" u",
+            ),
+            (
+                "curl --header 'Proxy-Authorization: Basic xyz' u",
+                "curl --header 'Proxy-Authorization: ••••' u",
+            ),
+            (
+                "curl --header='Cookie: a=1; b=2' u",
+                "curl --header='Cookie: ••••' u",
+            ),
             ("curl -H'Cookie: a=1; b=2' u", "curl -H'Cookie: ••••' u"),
-            ("curl -H 'X-Auth-Token: t0k en' u", "curl -H 'X-Auth-Token: ••••' u"),
+            (
+                "curl -H 'X-Auth-Token: t0k en' u",
+                "curl -H 'X-Auth-Token: ••••' u",
+            ),
             ("curl -H 'X-Api-Key: k' u", "curl -H 'X-Api-Key: ••••' u"),
-            ("curl -H 'Content-Type: application/json' u", "curl -H 'Content-Type: application/json' u"),
+            (
+                "curl -H 'Content-Type: application/json' u",
+                "curl -H 'Content-Type: application/json' u",
+            ),
             ("curl -H Cookie: a=1 u", "curl -H Cookie: •••• •••• u"),
         ];
         for (input, want) in cases {
             let got = m(input);
-            assert!(!got.contains("a=1") && !got.contains("def") && !got.contains("xyz") && !got.contains("t0k"), "{input} -> {got}");
+            assert!(
+                !got.contains("a=1")
+                    && !got.contains("def")
+                    && !got.contains("xyz")
+                    && !got.contains("t0k"),
+                "{input} -> {got}"
+            );
             assert_eq!(got, want, "{input}");
         }
     }

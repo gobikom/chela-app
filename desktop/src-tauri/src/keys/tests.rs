@@ -482,7 +482,10 @@ fn symlinked_data_folder_is_refused() {
         store.set(KeyProvider::Anthropic, &key("sk-test-OTHER-b2C3")),
         Err(KeyError::StoreFailed)
     );
-    assert_eq!(store.delete(KeyProvider::Openai), Err(KeyError::StoreFailed));
+    assert_eq!(
+        store.delete(KeyProvider::Openai),
+        Err(KeyError::StoreFailed)
+    );
     assert_eq!(mode(&project), 0o755, "the target's mode is untouched");
     let mut names: Vec<_> = std::fs::read_dir(&project)
         .unwrap()
@@ -661,12 +664,26 @@ impl SecretStore for HeldLegacy {
     }
 }
 
-fn held(provider: KeyProvider) -> (HeldLegacy, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+fn held(
+    provider: KeyProvider,
+) -> (
+    HeldLegacy,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
     let (entered, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release) = std::sync::mpsc::channel();
     let inner = MemoryStore::default();
     inner.set(provider, &key(KEY)).unwrap();
-    (HeldLegacy { inner, entered, release: Mutex::new(release) }, entered_rx, release_tx)
+    (
+        HeldLegacy {
+            inner,
+            entered,
+            release: Mutex::new(release),
+        },
+        entered_rx,
+        release_tx,
+    )
 }
 
 /// A move that missed its deadline writes nothing: a Save and a Remove that happened while its legacy read
@@ -680,14 +697,18 @@ fn a_late_migration_cannot_restore_a_removed_key() {
     std::thread::scope(|scope| {
         let job = scope.spawn(|| migrate(&file, &legacy, deadline));
         entered.recv().unwrap(); // the legacy read is held (from here on the deadline passes)
-        file.set(KeyProvider::Anthropic, &key("sk-test-NEWER-c3H6")).unwrap();
+        file.set(KeyProvider::Anthropic, &key("sk-test-NEWER-c3H6"))
+            .unwrap();
         file.delete(KeyProvider::Anthropic).unwrap();
         release.send(()).unwrap();
         drop(release); // later providers' reads are not held
         assert_eq!(job.join().unwrap(), None);
     });
     assert_eq!(file.get(KeyProvider::Anthropic), Ok(None));
-    assert!(legacy.inner.holds(KeyProvider::Anthropic), "the Keychain item is kept");
+    assert!(
+        legacy.inner.holds(KeyProvider::Anthropic),
+        "the Keychain item is kept"
+    );
 }
 
 /// The write counter alone is enough: even inside the deadline, a Save or Remove since launch wins.
@@ -701,7 +722,8 @@ fn a_migration_never_overwrites_a_save_or_remove_since_launch() {
             let job = scope.spawn(|| migrate(&file, &legacy, far()));
             entered.recv().unwrap();
             if save_then_remove {
-                file.set(KeyProvider::Openai, &key("sk-test-NEWER-c3H6")).unwrap();
+                file.set(KeyProvider::Openai, &key("sk-test-NEWER-c3H6"))
+                    .unwrap();
             }
             file.delete(KeyProvider::Openai).unwrap();
             release.send(()).unwrap();
@@ -756,12 +778,18 @@ fn migration_failure_is_a_status() {
     let (file, legacy) = (MemoryStore::default(), MemoryStore::default());
     legacy.set(KeyProvider::Anthropic, &key(KEY)).unwrap();
     legacy.failing(Some(KeyError::StoreFailed));
-    assert_eq!(migrate(&file, &legacy, far()), Some(KeyNotice::KeychainMoveFailed));
+    assert_eq!(
+        migrate(&file, &legacy, far()),
+        Some(KeyNotice::KeychainMoveFailed)
+    );
     legacy.failing(None);
     assert!(legacy.holds(KeyProvider::Anthropic) && !file.holds(KeyProvider::Anthropic));
     // The file cannot be written: the legacy key stays.
     file.failing(Some(KeyError::StoreFailed));
-    assert_eq!(migrate(&file, &legacy, far()), Some(KeyNotice::KeychainMoveFailed));
+    assert_eq!(
+        migrate(&file, &legacy, far()),
+        Some(KeyNotice::KeychainMoveFailed)
+    );
     file.failing(None);
     assert!(legacy.holds(KeyProvider::Anthropic) && !file.holds(KeyProvider::Anthropic));
     // Retried on the next launch.

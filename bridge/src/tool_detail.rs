@@ -218,7 +218,26 @@ fn program(command: &str) -> Option<String> {
 fn shell_special(c: char) -> bool {
     matches!(
         c,
-        '\'' | '"' | '\\' | '`' | '$' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '{' | '}' | '*' | '?' | '[' | ']' | '~' | '!' | '#'
+        '\'' | '"'
+            | '\\'
+            | '`'
+            | '$'
+            | ';'
+            | '|'
+            | '&'
+            | '<'
+            | '>'
+            | '('
+            | ')'
+            | '{'
+            | '}'
+            | '*'
+            | '?'
+            | '['
+            | ']'
+            | '~'
+            | '!'
+            | '#'
     )
 }
 
@@ -355,7 +374,10 @@ pub fn shell_outcome(name: &str, output: &str) -> Outcome {
         "interrupted" => Outcome::Failed(Failure::Interrupted),
         "output_limit" => Outcome::Failed(Failure::OutputLimit),
         h if h.starts_with("signal:") => Outcome::Failed(Failure::Signal),
-        h => match h.strip_prefix("exit_code:").and_then(|n| n.parse::<u8>().ok()) {
+        h => match h
+            .strip_prefix("exit_code:")
+            .and_then(|n| n.parse::<u8>().ok())
+        {
             Some(0) if !*interrupted && !truncated => Outcome::Clean,
             Some(0) => Outcome::Unknown,
             Some(n) => Outcome::Failed(Failure::Exit(n)),
@@ -483,7 +505,10 @@ mod tests {
         for leaked in ["SECRET", "T0K", "B3ARER"] {
             assert!(!text.contains(leaked), "{text}");
         }
-        assert!(text.starts_with("cd a && API_KEY=•••• curl --token ••••"), "{text}");
+        assert!(
+            text.starts_with("cd a && API_KEY=•••• curl --token ••••"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -536,16 +561,35 @@ mod tests {
                 .to_string()
         };
         let o = |s: String| shell_outcome("bash", &s);
-        assert_eq!(o(out(Some("exit_code:2"), false)), Outcome::Failed(Failure::Exit(2)));
+        assert_eq!(
+            o(out(Some("exit_code:2"), false)),
+            Outcome::Failed(Failure::Exit(2))
+        );
         assert_eq!(o(out(None, false)), Outcome::Clean);
         assert_eq!(o(out(Some("exit_code:0"), false)), Outcome::Clean);
         assert_eq!(o(out(None, true)), Outcome::Failed(Failure::Interrupted));
-        assert_eq!(o(out(Some("signal:9"), false)), Outcome::Failed(Failure::Signal));
+        assert_eq!(
+            o(out(Some("signal:9"), false)),
+            Outcome::Failed(Failure::Signal)
+        );
         assert_eq!(o(out(Some("whatever"), false)), Outcome::Unknown);
         assert_eq!(o(out(Some("exit_code:999"), false)), Outcome::Unknown);
-        assert_eq!(shell_outcome("read_file", &out(Some("exit_code:2"), false)), Outcome::Clean);
-        for unreadable in ["plain text", "[1]", "{}", r#"{"returnCodeInterpretation":null}"#, "{\"interrupted\":fal"] {
-            assert_eq!(shell_outcome("bash", unreadable), Outcome::Unknown, "{unreadable}");
+        assert_eq!(
+            shell_outcome("read_file", &out(Some("exit_code:2"), false)),
+            Outcome::Clean
+        );
+        for unreadable in [
+            "plain text",
+            "[1]",
+            "{}",
+            r#"{"returnCodeInterpretation":null}"#,
+            "{\"interrupted\":fal",
+        ] {
+            assert_eq!(
+                shell_outcome("bash", unreadable),
+                Outcome::Unknown,
+                "{unreadable}"
+            );
         }
         // A result cut for being over the budget is not read, even when it still names a clean exit.
         let truncated = json!({"stdout":"x","stderr":"","interrupted":false,"returnCodeInterpretation":null,"outputTruncated":true}).to_string();
@@ -564,7 +608,10 @@ mod tests {
         let reserve = 140;
         let available = max - reserve;
         let head: String = full.chars().take(available * 60 / 100).collect();
-        let tail: String = full.chars().skip(total - (available - head.chars().count())).collect();
+        let tail: String = full
+            .chars()
+            .skip(total - (available - head.chars().count()))
+            .collect();
         let cut = format!(
             "{head}\n\n[chela: tool output truncated \u{2014} {} of {total} chars dropped from the middle; \
              what follows is the END of the output, not a continuation]\n\n{tail}",

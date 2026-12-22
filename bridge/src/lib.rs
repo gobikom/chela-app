@@ -13,6 +13,7 @@ pub mod codes;
 mod child_owner;
 #[cfg_attr(not(test), allow(dead_code))]
 mod child_process;
+pub mod command_mask;
 pub mod failure;
 pub mod folder;
 pub mod lifecycle;
@@ -32,7 +33,6 @@ mod snapshot;
 mod start_lists;
 #[cfg(all(test, unix))]
 mod test_script;
-pub mod command_mask;
 pub mod tool_detail;
 pub mod turn_view;
 pub mod wire;

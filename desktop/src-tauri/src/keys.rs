@@ -205,7 +205,10 @@ impl Writes {
     }
 
     fn bump(&mut self, path: &Path, provider: KeyProvider) {
-        let n = self.epochs.entry((path.to_path_buf(), provider)).or_insert(0);
+        let n = self
+            .epochs
+            .entry((path.to_path_buf(), provider))
+            .or_insert(0);
         *n = n.saturating_add(1);
     }
 }
@@ -238,7 +241,11 @@ impl FileStore {
     /// Every key in the file. A missing file is empty; anything odd is `StoreUnreadable`.
     fn read_record(&self) -> Result<BTreeMap<KeyProvider, ApiKey>, KeyError> {
         // A data folder that is a link may point into a project: nothing is read through it.
-        if self.path.parent().is_some_and(|dir| folder_state(dir) == Folder::Unsafe) {
+        if self
+            .path
+            .parent()
+            .is_some_and(|dir| folder_state(dir) == Folder::Unsafe)
+        {
             return Err(KeyError::StoreFailed);
         }
         match std::fs::symlink_metadata(&self.path) {
@@ -561,7 +568,8 @@ impl SecretStore for LegacyKeychain {
     fn get(&self, provider: KeyProvider) -> Result<Option<ApiKey>, KeyError> {
         use security_framework::passwords::get_generic_password;
         // A locked or access-controlled item answers with an error instead of a system prompt.
-        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction();
+        let _quiet =
+            security_framework::os::macos::keychain::SecKeychain::disable_user_interaction();
         match get_generic_password(self.service, provider.account()) {
             Ok(bytes) => {
                 // Never lossy: a value that is not exactly a valid key is a failure, not a guess.
@@ -581,7 +589,8 @@ impl SecretStore for LegacyKeychain {
 
     fn delete(&self, provider: KeyProvider) -> Result<(), KeyError> {
         use security_framework::passwords::delete_generic_password;
-        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction();
+        let _quiet =
+            security_framework::os::macos::keychain::SecKeychain::disable_user_interaction();
         match delete_generic_password(self.service, provider.account()) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == NOT_FOUND => Ok(()),

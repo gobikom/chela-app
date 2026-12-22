@@ -1141,7 +1141,10 @@ mod tests {
     #[test]
     fn an_unreadable_shell_result_is_unknown_and_not_counted() {
         let mut s = Session::default();
-        let cut = format!("{{\"stdout\":\"{}\n\n[chela: tool output truncated \u{2014} 10 of 60000 chars dropped from the middle; what follows is the END of the output, not a continuation]\n\n000\",\"interrupted\":false,\"returnCodeInterpretation\":\"exit_code:2\"}}", "0".repeat(100));
+        let cut = format!(
+            "{{\"stdout\":\"{}\n\n[chela: tool output truncated \u{2014} 10 of 60000 chars dropped from the middle; what follows is the END of the output, not a continuation]\n\n000\",\"interrupted\":false,\"returnCodeInterpretation\":\"exit_code:2\"}}",
+            "0".repeat(100)
+        );
         let out = feed(
             &mut s,
             &[
@@ -1152,12 +1155,19 @@ mod tests {
         );
         assert_eq!(
             out[2],
-            UiEvent::ToolFinished { id: "b".into(), ok: true, code: "unknown".into(), exit: None }
+            UiEvent::ToolFinished {
+                id: "b".into(),
+                ok: true,
+                code: "unknown".into(),
+                exit: None
+            }
         );
         let view = s.view();
         assert_eq!(view.steps[0].done, Some((true, "unknown".into(), None)));
         assert_eq!(view.earlier, (0, 0));
-        assert!(matches!(&view.replay()[2], UiEvent::ToolFinished { code, .. } if code == "unknown"));
+        assert!(
+            matches!(&view.replay()[2], UiEvent::ToolFinished { code, .. } if code == "unknown")
+        );
     }
 
     /// chela announces the whole batch, then sends `policy_block` WITHOUT an id: it belongs to no step.
@@ -1175,9 +1185,12 @@ mod tests {
                 result("r", false),
             ],
         );
-        assert!(out.contains(&UiEvent::Activity { category: ActivityCategory::ActionBlocked }));
+        assert!(out.contains(&UiEvent::Activity {
+            category: ActivityCategory::ActionBlocked
+        }));
         assert!(
-            !out.iter().any(|e| matches!(e, UiEvent::ToolFinished { ok: false, .. })),
+            !out.iter()
+                .any(|e| matches!(e, UiEvent::ToolFinished { ok: false, .. })),
             "{out:?}"
         );
         let view = s.view();
@@ -1201,7 +1214,8 @@ mod tests {
             ],
         );
         assert!(
-            !out.iter().any(|e| matches!(e, UiEvent::ToolFinished { id, .. } if id == "q")),
+            !out.iter()
+                .any(|e| matches!(e, UiEvent::ToolFinished { id, .. } if id == "q")),
             "{out:?}"
         );
         let view = s.view();
