@@ -20,7 +20,7 @@ function Registry({ tasks = ["Downloads", "Shop"], reason = null }: { tasks?: st
   return null;
 }
 const shell = (children = <Registry />) => render(<AppShell><TaskView>{children}<button type="button">task button</button></TaskView></AppShell>);
-const searchButton = () => document.querySelector<HTMLButtonElement>('[data-header="search"]')!;
+const searchButton = () => document.querySelector<HTMLButtonElement>('[data-rail="search"]')!;
 const dialog = () => screen.queryByRole("dialog", { name: /Command palette|ค้นหาคำสั่ง/ });
 const combo = () => screen.getByRole("combobox");
 const options = () => screen.getAllByRole("option");
@@ -35,7 +35,7 @@ beforeEach(async () => {
 afterEach(() => { vi.restoreAllMocks(); applyAppearance({ theme: null }); });
 
 describe("opening and closing", () => {
-  it("opens from the header Search button and from Ctrl+K / Cmd+K, and toggles closed with the same key", async () => {
+  it("opens from the sidebar Search slot and from Ctrl+K / Cmd+K, and toggles closed with the same key", async () => {
     shell();
     const user = userEvent.setup();
     expect(dialog()).toBeNull();
@@ -50,7 +50,7 @@ describe("opening and closing", () => {
     expect(dialog()).not.toBeNull();
   });
 
-  it("the header Search button is a real, enabled control that announces the dialog and shortcut", () => {
+  it("the sidebar Search slot is a real, enabled control that announces the dialog and shortcut", () => {
     shell();
     const button = searchButton();
     expect(button).not.toHaveAttribute("aria-disabled");
@@ -215,8 +215,8 @@ describe("content", () => {
     await userEvent.setup().click(searchButton());
     expect(names()).toEqual([
       "Task 1 · DownloadsWorking", "Task 2 · ShopDone",
-      "New task", "Changes", "Customize › Skills", "Customize › Instructions", "Customize › Connectors",
-      "Settings › AI services", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › About",
+      "New task", "Changes", "Skills", "Connectors",
+      "Settings › AI services", "Settings › Instructions", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › About",
       "New task in another folder…", "เปลี่ยนภาษาเป็นไทย", "Theme: Dark", "Theme: Light", "Theme: SystemCurrent", expect.stringMatching(/^Keyboard shortcuts/),
     ]);
   });
@@ -284,8 +284,7 @@ describe("running", () => {
     const user = userEvent.setup();
     await user.click(searchButton());
     await user.keyboard("connectors{Enter}");
-    expect(await screen.findByRole("heading", { level: 1, name: "Customize" })).toHaveFocus();
-    expect(screen.getByRole("tab", { name: "Connectors" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("heading", { level: 1, name: "Connectors" })).toHaveFocus();
     await user.click(searchButton());
     await user.keyboard("language{Enter}");
     expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toBeVisible();

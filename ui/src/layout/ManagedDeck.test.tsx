@@ -744,7 +744,7 @@ it("offers Language only in Settings, in every managed state, without touching t
     await user.click(screen.getByRole("button", { name: "Settings" }));
     await user.click(screen.getByRole("tab", { name: "Language & display" }));
     expect(screen.getByRole("radiogroup", { name: "Language" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Customize" }));
+    await user.click(screen.getByRole("button", { name: "Skills" }));
     expect(screen.queryByRole("radiogroup", { name: "Language" })).toBeNull();
     expect(sockets.size).toBe(before);
   };
@@ -1015,7 +1015,8 @@ it("renames across Home, tabs, palette and Changes, and drops the name on Close"
   const option = within(palette).getByRole("option", { name: /^Task 1 ·/ });
   expect(option).toHaveTextContent(title);
   await u.click(option);
-  await u.click(screen.getByRole("button", { name: "Changes" }));
+  await u.keyboard("{Control>}k{/Control}");
+  await u.keyboard("changes{Enter}");
   expect(screen.getByRole("heading", { name: /^Task 1 ·/ })).toHaveTextContent(title);
   expect(screen.getByRole("option", { name: /^Task 1 ·/ })).toHaveTextContent(title);
   expect(management().sent).toEqual([]);
@@ -1336,7 +1337,7 @@ it("#277: a turn that ends in the background asks for one notification, and its 
   try {
     const { sockets, open, management } = managed();
     render(<ManagedApp token="fixture" open={open} />);
-    const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: true, model_reset: false, first_run: false };
+    const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: true, sidebar_collapsed: null, model_reset: false, first_run: false };
     act(() => management().frame({ type: "snapshot", tasks: [initial, other], preferences }));
     const task = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
     act(() => task.onopen?.());

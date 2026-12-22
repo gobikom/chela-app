@@ -31,11 +31,12 @@ function setup(tasks: object[] = [initial, other]) {
 }
 const header = () => within(screen.getByRole("banner"));
 
-it("draws the tabs and the + button in the header, one tablist, in the v6 order (brand, tabs, +, Search)", () => {
+it("draws the tabs and the + button in the header, one tablist, in order (tabs, +); brand and Search live in the sidebar", () => {
   setup();
-  const banner = screen.getByRole("banner");
   const tablist = header().getByRole("tablist", { name: "Tasks" });
-  const order = [banner.firstElementChild!, tablist, plusButton(), header().getByRole("button", { name: /Search/ })];
+  const order = [tablist, plusButton()];
+  expect(header().queryByRole("button", { name: /Search|^chela/ })).toBeNull();
+  expect(screen.getByRole("navigation", { name: "App sections" })).toContainElement(screen.getByRole("button", { name: /^chela/ }));
   for (let i = 1; i < order.length; i++) {
     expect(order[i - 1]!.compareDocumentPosition(order[i]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }
@@ -122,7 +123,7 @@ it("drops a closed task's share of the badge when a snapshot no longer lists it"
   expect(screen.getByRole("button", { name: "Changes, 1 file" })).toBeInTheDocument();
   act(() => management().frame({ type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/shop"] }));
   expect(document.querySelector("[data-badge]")).toBeNull();
-  expect(screen.getByRole("button", { name: "Changes" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Changes/ })).toBeNull(); // no changed files: no slot
 });
 
 it("Home says why Send cannot run while the task controls are down", async () => {
@@ -155,7 +156,7 @@ it("the chela mark is the way back to Tasks from any screen, even with no task o
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-  await user.click(header().getByRole("button", { name: /^chela/ }));
+  await user.click(screen.getByRole("button", { name: /^chela/ }));
   expect(screen.queryByRole("heading", { level: 1, name: "Settings" })).toBeNull();
   expect(screen.getByRole("heading", { level: 1, name: "Tasks" })).toBeVisible();
   // With no task open, Home is the page.

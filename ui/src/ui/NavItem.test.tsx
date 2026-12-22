@@ -30,7 +30,21 @@ describe("NavItem", () => {
     const changes = screen.getByRole("button", { name: "Changes, 3 files" });
     expect(changes).toHaveTextContent(/^Changes$/);
     expect(changes.querySelector("[data-badge]")).toHaveAttribute("data-count", "3");
-    expect(screen.getByRole("button", { name: "Search" })).toBeVisible();
+    const search = screen.getByRole("button", { name: "Search" });
+    expect(search).toHaveTextContent(/^Search$/);
+    expect(search.querySelector("[data-hint]")).toHaveAttribute("data-hint", "⌘K");
+  });
+
+  it("wraps a long label instead of cutting it when asked", () => {
+    render(<>
+      <NavItem icon="list" label="A very long task name" />
+      <NavItem label="A very long task name, wrapped" wrap />
+    </>);
+    expect(screen.getByRole("button", { name: "A very long task name" }).className).toContain("h-9");
+    const wrapped = screen.getByRole("button", { name: "A very long task name, wrapped" });
+    expect(wrapped.className).toContain("min-h-9");
+    expect(wrapped.className).not.toMatch(/(^| )h-9( |$)/);
+    expect(wrapped.querySelector("bdi")!.className).not.toContain("truncate");
   });
 
   it("stays focusable and does nothing while it has a reason", async () => {

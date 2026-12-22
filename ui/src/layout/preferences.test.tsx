@@ -721,7 +721,7 @@ it("shows the save-failure notice outside Settings, only once on Settings, and c
   answer(management, "denied");
   // On Settings its own line is the only one.
   expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
-  await go("Changes");
+  await go("Skills");
   // On another screen the app-level notice carries it (it is mounted under the providers it needs).
   const notice = screen.getByText(en["settings.not_saved"]);
   expect(notice.closest("[data-notice]")).toHaveAttribute("data-notice", "warn");
@@ -732,7 +732,7 @@ it("shows the save-failure notice outside Settings, only once on Settings, and c
   await u.click(screen.getByRole("radio", { name: /Read only/ })); // the denied one was undone, so this is a new change
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
-  await go("Changes");
+  await go("Skills");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 

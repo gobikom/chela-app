@@ -7,7 +7,7 @@ import en from "../i18n/en.json";
 import { resetPickerWait } from "../bridge/desktop";
 import { plusButton } from "../test/header";
 import { BotForm } from "./BotForm";
-import { BOT, BOT_TWO, FIRST, managedBots, OTHER_MODEL } from "../test/bots-app";
+import { BOT, BOT_TWO, FIRST, managedBots, openBots, OTHER_MODEL } from "../test/bots-app";
 import { FIXTURE_REVISION } from "../test/fixture-socket";
 
 const R2 = "0000000000000002";
@@ -150,7 +150,6 @@ it("F1: with two tasks open Create is blocked and says why", async () => {
   const user = userEvent.setup();
   const tasks = [{ task: FIRST, request: null, phase: "ready" }, { task: "0000000000000002", request: "001122aabbccddee", phase: "ready" }];
   const { sent } = managedBots({ bots: [], tasks });
-  await user.click(plusButton());
   await openNew(user);
   expect(within(dialog()).getByText(en["home.full"])).toBeVisible();
   await user.type(field(/^Name/), "A");
@@ -409,13 +408,14 @@ it.each([["denied", "bots.save_failed"], ["busy", "tabs.reason.busy"]] as const)
 
 it("#401: a closed Edit refused as busy is a bot-write notice: the next bot write clears it, an unrelated Home error stays", async () => {
   const user = userEvent.setup();
-  const { management, sent, accept } = managedBots({ bots: [BOT, BOT_TWO] });
+  const { management, sent, accept } = managedBots({ bots: [BOT, BOT_TWO], screen: "home" });
   // An unrelated Home error first (a refused create).
   await user.type(screen.getByRole("textbox", { name: "Message to chela" }), "Tidy this folder{Enter}");
   act(() => management.frame({ type: "rejected", reason: "folder_missing" }));
   const homeError = () => document.getElementById("home-error")!;
   const notice = () => document.querySelector("[data-bot-notice]");
   await waitFor(() => expect(homeError()).toHaveTextContent(en["folder.error.missing"]));
+  openBots();
   await openEdit(user);
   await user.clear(field(/^Name/));
   await user.type(field(/^Name/), "Books");
@@ -432,7 +432,8 @@ it("#401: a closed Edit refused as busy is a bot-write notice: the next bot writ
   accept("bots", sent("bots")[1]!.request);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(notice()).toBeNull();
-  expect(homeError()).toHaveTextContent(en["folder.error.missing"]);
+  // The same line, now drawn on the Bots screen.
+  expect(document.getElementById("bots-error")).toHaveTextContent(en["folder.error.missing"]);
 });
 
 it.each([["denied", "bots.save_failed"], ["busy", "tabs.reason.busy"]] as const)("#401: a closed New refused as %s says so on Home and starts nothing", async (disposition, key) => {
@@ -521,7 +522,7 @@ it("closing the form while a new bot is saving starts no task and says the bot c
 it("focus lands on a real element, not the page body, when the first bot is created from the empty-state card (Home unmounts)", async () => {
   const user = userEvent.setup();
   const { management, snapshot, sent, accept } = managedBots({ bots: [] });
-  const card = document.querySelector<HTMLElement>("[data-bot-new-card]")!;
+  const card = document.querySelector<HTMLElement>("[data-bot-new]")!;
   await user.click(card);
   await user.click(within(dialog()).getByRole("button", { name: new RegExp(`^.*${en["bots.preset.blank.title"]}`) }));
   await user.type(field(/^Name/), "Accounting bot");

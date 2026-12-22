@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { plusButton } from "../test/header";
-import { BOT, FIRST, managedBots, SECOND } from "../test/bots-app";
+import { BOT, FIRST, managedBots, messageBot, openBots, SECOND } from "../test/bots-app";
 import { ManagedApp } from "../ManagedApp";
 import { FixtureSocket } from "../test/fixture-socket";
 
@@ -16,14 +16,13 @@ const three = { task: THIRD, request: "001122aabbccddef", phase: "ready" };
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-const select = () => document.querySelector<HTMLButtonElement>(`[data-bot="${BOT.id}"] [data-bot-select]`)!;
 const box = () => screen.getByRole("textbox", { name: "Message to chela" });
 const tab = (name: RegExp) => screen.getByRole("tab", { name });
 
 async function startBotTask(user: ReturnType<typeof userEvent.setup>, ctx: ReturnType<typeof managedBots>, id: string, others: object[] = []) {
   const before = ctx.sent("create").length;
-  await user.click(plusButton());
-  await user.click(select());
+  openBots();
+  await messageBot(user, BOT.id);
   await user.type(box(), "Sort{Enter}");
   await waitFor(() => expect(ctx.sent("create")).toHaveLength(before + 1));
   const request = ctx.sent("create")[before]!.request;

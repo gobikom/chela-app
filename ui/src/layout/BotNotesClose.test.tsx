@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
-import { BOT, FIRST, managedBots } from "../test/bots-app";
+import { BOT, FIRST, managedBots, messageBot } from "../test/bots-app";
 import { startFromHome } from "../test/header";
 import { SAVE_NOTES_PROMPT } from "../bots/setup-prompt";
 
@@ -23,7 +23,7 @@ async function openTask(bot: boolean) {
   const user = userEvent.setup();
   const app = managedBots();
   if (bot) {
-    await user.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-select]`)!);
+    await messageBot(user, BOT.id);
     await user.type(box(), "Sort{Enter}");
   } else {
     await startFromHome(user, { screen, within }, "~/project", "Sort");

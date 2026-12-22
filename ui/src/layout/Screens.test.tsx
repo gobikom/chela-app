@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -36,14 +36,18 @@ async function open(name: string, taskInfo: object | null = info()) {
   act(() => task.onopen?.());
   if (taskInfo) act(() => task.frame(taskInfo));
   const u = userEvent.setup();
-  // Customize is one rail slot; Skills, Instructions and Connectors are its page tabs.
-  await u.click(screen.getByRole("button", { name: i18n.t("rail.customize") }));
-  await u.click(screen.getByRole("tab", { name }));
+  // Skills and Connectors are sidebar slots of their own.
+  const sidebar = within(screen.getByRole("navigation", { name: i18n.t("rail.label") }));
+  if (name === i18n.t("settings.tab.instructions")) {
+    // Instructions is a Settings tab, set once and kept out of daily navigation.
+    await u.click(sidebar.getByRole("button", { name: i18n.t("rail.settings") }));
+    await u.click(screen.getByRole("tab", { name }));
+  } else await u.click(sidebar.getByRole("button", { name }));
   return u;
 }
 
 /** The open screen only: the task pane stays mounted (hidden) behind it and has its own composer. */
-const main = () => screen.getByRole("tabpanel");
+const main = () => screen.queryByRole("tabpanel") ?? screen.getByRole("heading", { level: 1 }).closest<HTMLElement>(".overflow-auto")!;
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -60,7 +64,7 @@ it.each([
   [null, "chela didn't report its skills for this task."],
 ])("Skills count %s", async (skills, text) => {
   await open("Skills", info({ skills }));
-  expect(screen.getByRole("tab", { name: "Skills" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeVisible();
   expect(screen.getByText(text)).toBeInTheDocument();
   expect(screen.queryByText(en["skills.agent_model"])).toBeNull();
   // Names are on, and a task whose chela sent none says so.
@@ -85,7 +89,7 @@ it.each([
   [null, "chela didn't report its connectors for this task."],
 ])("Connectors count %s", async (connectors, text) => {
   await open("Connectors", info({ connectors }));
-  expect(screen.getByRole("tab", { name: "Connectors" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("heading", { level: 1, name: "Connectors" })).toBeVisible();
   expect(screen.getByText(text)).toBeInTheDocument();
 });
 
@@ -115,7 +119,7 @@ it("Connectors copy writes the exact constant", async () => {
 
 it("Instructions shows the fixed path and no command or Copy", async () => {
   await open("Instructions");
-  expect(screen.getByRole("tab", { name: "Instructions" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tab", { name: "Instructions" })).toHaveAttribute("aria-selected", "true"); // a Settings tab
   expect(screen.getByText("~/.claude/CLAUDE.md")).toBeInTheDocument();
   expect(screen.getByText(en["instructions.global"])).toBeInTheDocument();
   expect(screen.getByText(en["instructions.edit_any"])).toBeInTheDocument();
@@ -157,8 +161,8 @@ it.each(["Skills", "Instructions", "Connectors"])("%s has no toggle, textarea or
 
 it.each([["Skills", "สกิล"], ["Instructions", "คำสั่งประจำ"], ["Connectors", "การเชื่อมต่อ"]])("%s renders in Thai", async (name, title) => {
   await i18n.changeLanguage("th");
-  await open(i18n.t(`${name.toLowerCase()}.title`));
-  expect(screen.getByRole("tab", { name: title })).toHaveAttribute("aria-selected", "true");
+  await open(i18n.t(name === "Instructions" ? "settings.tab.instructions" : `${name.toLowerCase()}.title`));
+  expect(screen.getByRole(name === "Instructions" ? "tab" : "heading", { name: title })).toBeVisible();
 });
 
 it("Thai copy for the Instructions edit line is the settled text", () => {

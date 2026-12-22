@@ -45,11 +45,11 @@ async function setup(frame = withChecks) {
   return view;
 }
 
-it.each([snapshot, withChecks])("shows four tabs in web Settings even if the host publishes results ($setup_check)", async (frame) => {
+it.each([snapshot, withChecks])("shows five tabs in web Settings even if the host publishes results ($setup_check)", async (frame) => {
   const { manager } = await settings(frame);
-  expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["AI services", "Safety", "Language & display", "About"]);
+  expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "About"]);
   act(() => manager.close());
-  expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab")).toHaveLength(4);
+  expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab")).toHaveLength(5);
 });
 
 it("ends Checking on a native host whose snapshots omit setup check, but accepts a later publication", async () => {
@@ -122,7 +122,7 @@ it("lets the keyboard reach a read-only Setup check panel and return to its tab"
 
 it("shows five passing rows in order, then translates the open panel to Thai", async () => {
   await setup();
-  expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["AI services", "Safety", "Language & display", "Setup check", "About"]);
+  expect(within(screen.getByRole("tablist", { name: "Settings" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "Setup check", "About"]);
   expect(panel().getByText("chela 1.51.0 works with this app.")).toBeVisible();
   // The sign-in row is information, not a pass: four passes and one Info.
   expect(panel().getAllByText("Passed:")).toHaveLength(4);
