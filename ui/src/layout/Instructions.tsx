@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import { NOTE, SECTION } from "./screen";
+import { Card } from "../ui/Card";
 
 /** Fixed display strings, never translated and never read by the app. The chela file is shown only when this chela reports
  * its own instruction layer (feature detection); older chela keeps Claude Code's shared file. The app does not know
@@ -23,7 +24,7 @@ export function Instructions() {
       {rows && (
         <>
           <h2 className={SECTION}>{t("instructions.loaded_title")}</h2>
-          <ul className="divide-y divide-row-line overflow-hidden rounded-xl border border-card-line bg-card text-sm">
+          <Card as="ul" variant="list" size="sm">
             {rows.map((row) => (
               <li key={row.kind} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-2">
                 <span>{t(`instructions.kind_${row.kind}`)}</span>
@@ -34,7 +35,7 @@ export function Instructions() {
                 </span>
               </li>
             ))}
-          </ul>
+          </Card>
         </>
       )}
       <h2 className={SECTION}>{t("instructions.folder_title")}</h2>

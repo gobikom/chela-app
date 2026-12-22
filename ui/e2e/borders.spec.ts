@@ -52,6 +52,22 @@ test.describe("forced colors: selected and unselected states stay distinguishabl
     expect(await page.evaluate(() => matchMedia("(forced-colors: active)").matches)).toBe(true);
   });
 
+  test("an interactive Card keeps its focus outline on its own edge: offset 0 and a Highlight colour, no gap", async ({ page }) => {
+    const card = page.locator("[data-suggest]").first();
+    await page.locator("body").click({ position: { x: 1, y: 1 } });
+    await card.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(card).toBeFocused();
+    expect(await card.evaluate((el) => el.matches(":focus-visible")), "keyboard focus").toBe(true);
+    const highlight = await systemColor(page, "Highlight");
+    await expect.poll(() => card.evaluate((el) => getComputedStyle(el).outlineColor), "card focus outline").toBe(highlight);
+    const outline = await card.evaluate((el) => { const s = getComputedStyle(el); return { offset: s.outlineOffset, style: s.outlineStyle, width: s.outlineWidth }; });
+    expect(outline.offset, "no gap").toBe("0px");
+    expect(outline.style).toBe("solid");
+    expect(outline.width).not.toBe("0px");
+  });
+
   test("segment (Changes), task tab, page tab and switch", async ({ page }) => {
     await startTask(page);
     // Task tab: selected while its task is open, unselected once Home is open.
@@ -88,7 +104,7 @@ test.describe("forced colors: selected and unselected states stay distinguishabl
     expect((await underline(display)).width, "selected underline width").not.toBe("0px");
 
     const input = page.getByRole("switch", { name: "Notifications in the background" });
-    const track = input.locator("xpath=following-sibling::span");
+    const track = input.locator(".switch-track"); // the button is the 44px hit box; the track inside it carries the paint (thumb = ::after)
     const offTrack = await paint(track);
     const offThumb = await paint(track, "::after");
     await input.check({ force: true });
@@ -105,8 +121,27 @@ test.describe("forced colors: selected and unselected states stay distinguishabl
     await page.keyboard.press("Tab");
     await expect(input).toBeFocused();
     expect(await input.evaluate((el) => el.matches(":focus-visible")), "keyboard focus").toBe(true);
-    const canvasText = await systemColor(page, "CanvasText");
-    await expect.poll(() => track.evaluate((el) => getComputedStyle(el).outlineColor), "switch focus ring").toBe(canvasText);
+    // The ring is inside the track, so it must contrast with the track's own fill in both states: ButtonText on ButtonFace (off), HighlightText on Highlight (on).
+    const ringVsTrack = () => track.evaluate((el) => {
+      const lum = (css: string) => {
+        const [r, g, b] = (css.match(/[\d.]+/g) ?? []).slice(0, 3).map((v) => { const c = Number(v) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const cs = getComputedStyle(el);
+      const [a, b] = [lum(cs.outlineColor), lum(cs.backgroundColor)].sort((x, y) => y - x) as [number, number];
+      return { ratio: (a + 0.05) / (b + 0.05), ring: cs.outlineColor, fill: cs.backgroundColor, offset: cs.outlineOffset, width: cs.outlineWidth };
+    });
+    const buttonText = await systemColor(page, "ButtonText");
+    const highlightText = await systemColor(page, "HighlightText");
+    await input.press("Space"); // on -> off, focus stays
+    await expect(input).not.toBeChecked();
+    await expect.poll(() => track.evaluate((el) => getComputedStyle(el).outlineColor), "off: switch focus ring").toBe(buttonText);
+    expect((await ringVsTrack()).ratio, "off: ring vs track").toBeGreaterThanOrEqual(3);
+    expect((await ringVsTrack()).offset, "inset ring, no gap").toBe("-2px");
+    await input.press("Space"); // off -> on
+    await expect(input).toBeChecked();
+    await expect.poll(() => track.evaluate((el) => getComputedStyle(el).outlineColor), "on: switch focus ring").toBe(highlightText);
+    expect((await ringVsTrack()).ratio, "on: ring vs track").toBeGreaterThanOrEqual(3);
     expect(await track.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("solid");
     // Track and thumb never share a fill, on or off.
     for (const [t, th] of [[offTrack, offThumb], [onTrack, onThumb]] as const) {

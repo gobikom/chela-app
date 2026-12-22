@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import { CopyCommand } from "../ui/CopyCommand";
-import { BOX, NOTE, SECTION } from "./screen";
+import { NOTE, SECTION } from "./screen";
+import { Card } from "../ui/Card";
 
 /** Rule #21: connector names are user-written. No checked data path exists yet, so this stays off. */
 export const SHOW_CONNECTOR_NAMES = false;
@@ -17,11 +18,11 @@ export function Connectors() {
     <div>
       <p className="text-13 text-muted">{t("connectors.intro")}</p>
       <h2 className={SECTION}>{t("connectors.this_task")}</h2>
-      <div className={BOX}>
+      <Card size="sm">
         <p className="font-semibold">
           {count === null ? t("connectors.unknown") : count === 0 ? t("connectors.count_zero") : t("connectors.count", { count })}
         </p>
-      </div>
+      </Card>
       <h2 className={SECTION}>{t("connectors.setup_title")}</h2>
       <p className="mb-2 text-sm">{t("connectors.setup")}</p>
       <CopyCommand command={LIST_COMMAND} />

@@ -1,3 +1,4 @@
+import { Card } from "../ui/Card";
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -316,7 +317,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
             </div>
           ))}
         </div>}
-        {shown.length === 0 && <p className="m-2 rounded-xl border border-dashed border-line-subtle p-3.5 text-muted">{t("palette.empty")}</p>}
+        {shown.length === 0 && <Card as="p" variant="dashed" className="m-2">{t("palette.empty")}</Card>}
         <div className="flex flex-wrap gap-x-3.5 gap-y-1.5 border-t border-line px-3.5 py-2 text-xs text-muted">
           <span><Kbd>↑</Kbd> <Kbd>↓</Kbd> {t("palette.move")}</span>
           <span><Kbd>⏎</Kbd> {t("palette.open")}</span>

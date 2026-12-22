@@ -6,7 +6,8 @@ import { hasNativePicker, recheckSetup } from "../bridge/desktop";
 import { useVisibleTask } from "../bridge/visible-task";
 import { Button } from "../ui/Button";
 import { Icon, type IconName } from "../ui/icons";
-import { CARD, NOTE } from "./screen";
+import { NOTE } from "./screen";
+import { Card } from "../ui/Card";
 
 type LinkStatus = ManagementState["status"];
 type CheckState = SetupFacts["chela"]["state"];
@@ -80,7 +81,7 @@ export function SetupCheck({ check, status, pending, onOpenAi }: {
         </div>
       )}
       {/* Explicit role keeps list semantics in Safari when Tailwind removes the bullets. */}
-      <ul role="list" className={CARD}>
+      <Card as="ul" role="list" variant="list">
         {check && (() => {
           const { chela, config, signIn, folder } = check;
           const { major, minor, patch } = chela.version;
@@ -108,7 +109,7 @@ export function SetupCheck({ check, status, pending, onOpenAi }: {
         <CheckRow title={t("setup_check.bridge.title")} state={connection.state}
           label={t(`setup_check.bridge.${connection.code}`)}
           hint={connection.state === "ok" ? undefined : t(`setup_check.bridge.${connection.code}_fix`)} />
-      </ul>
+      </Card>
     </>
   );
 }

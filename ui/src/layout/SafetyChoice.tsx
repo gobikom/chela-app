@@ -1,3 +1,4 @@
+import { Card } from "../ui/Card";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { usePreferences } from "./preferences";
@@ -19,7 +20,7 @@ const BOUNDARY: Record<SafetyChoice, string> = {
 /** chela's boundary for the chosen level. Only the two offered levels have one: never Full access, never an unknown level. */
 function Boundary({ level }: { level: SafetyChoice }) {
   const { t } = useTranslation();
-  return <p data-safety-boundary className="mt-3 rounded-xl bg-card px-3.5 py-2.5 text-13 text-text2">{t(BOUNDARY[level])}</p>;
+  return <Card as="p" pad="sm" data-safety-boundary size="13" tone="text2" className="mt-3">{t(BOUNDARY[level])}</Card>;
 }
 
 /** The one Safety line of the single-task page: what this task started with, read-only. */
@@ -52,10 +53,7 @@ export function SafetyChoiceSection() {
         {SAFETY_CHOICES.map((choice) => {
           const ids = { title: `safety-${choice}-title`, desc: `safety-${choice}-desc` };
           return (
-            <label
-              key={choice}
-              className="flex cursor-pointer items-start gap-3 min-h-[62px] rounded-xl border border-card-line bg-card px-3.5 py-3 text-sm motion-safe:transition-[border-color] hover:border-line-subtle has-[:checked]:border-ring has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring"
-            >
+            <Card as="label" variant="selectable" key={choice} size="sm" className="flex min-h-[62px] items-start gap-3">
               <input
                 type="radio"
                 name="safety"
@@ -80,7 +78,7 @@ export function SafetyChoiceSection() {
                 </span>
                 <span id={ids.desc} className="block text-muted">{t(KEYS[choice].desc)}</span>
               </span>
-            </label>
+            </Card>
           );
         })}
       </div>

@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import { NameList } from "./NameList";
-import { BOX, NOTE, SECTION } from "./screen";
+import { NOTE, SECTION } from "./screen";
+import { Card } from "../ui/Card";
 
 /**
  * Rule #21: skill names are user or third-party text. chela now sends them in `process_start` (#222); the bridge and the
@@ -20,12 +21,12 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
     <div>
       <p className="text-13 text-muted">{t("skills.intro")}</p>
       <h2 className={SECTION}>{t("skills.this_task")}</h2>
-      <div className={BOX}>
+      <Card size="sm">
         <p className="font-semibold">
           {count === null ? t("skills.unknown") : count === 0 ? t("skills.count_zero") : t("skills.count", { count })}
         </p>
         {info?.provider === "claude_code" && <p className="text-muted">{t("skills.agent_model")}</p>}
-      </div>
+      </Card>
       {showNames && (
         <>
           <h2 className={SECTION}>{t("skills.names_title")}</h2>

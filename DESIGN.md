@@ -38,6 +38,8 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 - **No gap.** The ring takes the control's own place; a keyboard ring never floats off the control.
 - Bordered controls (secondary Button, Field, Select, card): the border turns `ring` and a 1px ring edge sits outside it (`shadow-focus-edge`; Field warns with `shadow-focus-edge-warn`).
 - Filled primary Button: an inset `accent-fg` ring (`shadow-focus-inset-fg`). Ghost, IconButton, chips, rows: an inset 2px ring (`shadow-focus-inset`).
+- Switch: an inset 2px outline inside the track (`-outline-offset-2`), `fg` on the off track and the thumb ink (`switch-on-thumb`) on the on track, because `--switch-on` is the ring colour. forced-colors: `.switch-track` in `index.css` takes system colours.
+- Selectable Card (a radio card): the border turns `ring` when checked and again on keyboard focus with the 1px edge, as above; the radio dot keeps it from being colour alone.
 - Segmented items: an inset 2px outline (`-outline-offset-2`), in the pill's ink on the selected item and `ring` on an idle one.
 - **forced-colors:** box-shadow is dropped, so every control keeps a transparent outline that the OS repaints
   (`forced-colors:focus-visible:outline-[Highlight]`), and `index.css` (`@media (forced-colors: active)`) gives the selected segment and tab a `Highlight` edge.
@@ -60,6 +62,8 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `Notice` | Warn / bad / info message. `card` (boxed) or `strip` (under a header); optional `title`, `action`. Use `noticeClasses` only for a live region that must stay mounted. |
 | `Badge` | A status pill: neutral, accent, warn, bad, ok. |
 | `Segmented` | Pick one of a few. `kind="radio"` (a form value), `kind="toggle"` (buttons with `aria-pressed`), `fixed` for S / M / L. |
+| `Switch` | An on/off setting that applies at once. `role="switch"` button; `size` md 44x24 / sm 36x20; optional `label` + `description`. Never a checkbox for this, never hand-rolled. |
+| `Card` | Every boxed surface (`rounded-xl`, hairline edge, no shadow). `variant` plain / list (rows with hairlines) / interactive (button card) / selectable (label around a radio) / dashed (empty state, add tile); `pad` xs / sm / md / lg; optional `header`. |
 | `PageTabs` | A tablist with a panel (roving tabindex, arrows, Home / End). |
 | `TipButton` | A button with a hover/focus label and an honest disabled state (`reason`). |
 | `Popover` | A non-modal anchored layer (`shadow-pop`, Esc closes). |
@@ -67,7 +71,7 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `CopyCommand` | A fixed command with a Copy button. Never pass user or chela text. |
 | `ChelaMark`, `Icon` | The brand mark (no tile in the app) and stroke icons. |
 
-Pass `className` for **layout only** (margin, width, shrink); colour, size, radius and weight come from props. Not yet primitives: Switch, Card (#375).
+Pass `className` for **layout only** (margin, width, shrink); colour, size, radius and weight come from props.
 
 ## Guardrails (CI fails on these)
 

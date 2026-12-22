@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Card } from "../ui/Card";
 import { Icon } from "../ui/icons";
 import { TipButton } from "../ui/Tooltip";
 import { useHeadingFocus, useSection } from "./AppShell";
@@ -77,13 +78,13 @@ function FolderCards({ files, labelledBy }: { files: string[]; labelledBy: strin
   return (
     <ul role="list" aria-labelledby={labelledBy} className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-2.5 px-2.5">
       {byFolder(files).map(({ dir, count }) => (
-        <li key={dir} className="flex min-w-0 flex-col gap-1 rounded-xl border border-card-line bg-card p-2.5">
+        <Card as="li" pad="xs" key={dir} className="flex min-w-0 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-2">
             <span aria-hidden="true" className="text-accent-t"><Icon name="folder" size={15} /></span>
             {dir ? <Path text={dir} className="min-w-0 flex-1 text-12.5 font-semibold" /> : <span className="min-w-0 flex-1 truncate text-12.5 font-semibold">{t("changes.folder_root")}</span>}
           </span>
           <span className="text-xs text-muted">{t("changes.group_count", { count })}</span>
-        </li>
+        </Card>
       ))}
     </ul>
   );
@@ -141,7 +142,7 @@ function Preview({ path, state }: { path: string | null; state: ChangesGroup["pr
     <div className={path === null ? "contents" : "flex min-h-0 flex-1 flex-col"}>
       {path !== null && <div className="border-b border-line px-4 py-3"><Path text={name} className="text-sm font-semibold" /></div>}
       <div className={path === null ? "contents" : "min-h-0 flex-1 overflow-auto px-4 py-3"}>
-        {path === null && <p className="m-6 rounded-xl border border-dashed border-line-subtle p-[22px] text-center text-13 text-muted">{t("changes.preview.pick")}</p>}
+        {path === null && <Card as="p" variant="dashed" pad="lg" size="13" className="m-6 text-center">{t("changes.preview.pick")}</Card>}
         <p role="status" className={!status ? "sr-only" : `m-0 text-13 ${shown?.status === "refused" ? "text-text2" : "text-muted"}`}>{status}</p>
         {shown?.status === "text" && parts.length > 0 && (
           <div role="region" aria-labelledby={nameId} tabIndex={0} className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
@@ -216,12 +217,14 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
         <div role="region" aria-label={t("changes.list_label")} tabIndex={0}
           className="min-h-0 flex-1 overflow-auto px-4 pb-[60px] pt-3 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2">
           {shown.length === 0
-            ? <p className="m-3 rounded-xl border border-dashed border-line-subtle p-[22px] text-center text-muted">{t("changes.no_tasks")}</p>
+            ? <Card as="p" variant="dashed" pad="lg" className="m-3 text-center">{t("changes.no_tasks")}</Card>
             : shown.map((group) => <Group key={group.id} group={group} view={view} showPaths={showPaths} onOpen={openFile} picked={picked?.id === group.id ? picked.path : null} />)}
-          <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-card-line bg-card px-3.5 py-2.5 text-13 text-text2">
-            <span aria-hidden="true" className="mt-0.5 text-muted"><Icon name="info" /></span>
-            <span>{t("changes.note")}</span>
-          </div>
+          <Card pad="sm" className="mt-4">
+            <div className="flex items-start gap-2.5 text-13 text-text2">
+              <span aria-hidden="true" className="mt-0.5 text-muted"><Icon name="info" /></span>
+              <span>{t("changes.note")}</span>
+            </div>
+          </Card>
         </div>
       </div>
       <aside aria-label={t("changes.preview_label")}

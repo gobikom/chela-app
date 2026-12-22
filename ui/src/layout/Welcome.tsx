@@ -17,6 +17,7 @@ import { PreferencesContext, usePreferences } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
 import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { isTypingIme } from "./shortcuts";
+import { Card } from "../ui/Card";
 
 /** 0 language, 1 AI service, 2 folder, 3 Safety. */
 type Step = 0 | 1 | 2 | 3;
@@ -265,9 +266,9 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
             <>
               {providers.length === 0 && <p className="text-sm text-muted">{t("welcome.ai_none")}</p>}
               {accounts.length > 0 && (
-                <ul className="divide-y divide-row-line overflow-hidden rounded-xl border border-card-line bg-card">
+                <Card as="ul" variant="list">
                   {accounts.map((provider) => <ServiceRow key={provider} provider={provider} status={null} />)}
-                </ul>
+                </Card>
               )}
               <button
                 type="button"
@@ -281,7 +282,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
               </button>
               <div id={keysId} hidden={!keys}>
                 {keys && (
-                  <p className="rounded-xl border border-card-line bg-card px-4 py-3 text-sm text-muted">{t("ai.keys.note")}</p>
+                  <Card as="p" size="sm" tone="muted">{t("ai.keys.note")}</Card>
                 )}
               </div>
               <p className="text-center text-sm text-muted">{t("welcome.ai_honest")}</p>
@@ -290,8 +291,8 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
           {step === 2 && (
             <>
               {folder !== null && (
-                <div data-welcome-folder data-unshown={folderHidden || undefined} title={folderHidden ? undefined : folder}
-                  className="flex items-center gap-3 rounded-xl border border-card-line bg-card px-4 py-3.5 text-sm">
+                <Card data-welcome-folder data-unshown={folderHidden || undefined} title={folderHidden ? undefined : folder}
+                  size="sm" className="flex items-center gap-3">
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-raised text-accent-t"><Icon name="folder" size={16} /></span>
                   {folderHidden ? (
                     <span className="font-semibold leading-snug">{t("ctx.folder_unshown")}</span>
@@ -301,7 +302,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
                       <span className="truncate font-mono text-xs text-muted"><bdi dir="ltr">{folder}</bdi></span>
                     </span>
                   )}
-                </div>
+                </Card>
               )}
               {canPick && folderStart?.available && !replaying && <ChooseFolder chosen={chosen !== null} onPicked={setChosen} />}
             </>
