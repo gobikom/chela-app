@@ -87,7 +87,7 @@ test("keyboard: the primary slots are one vertical toolbar with arrows, and a si
   await page.keyboard.press("ArrowDown");
   await expect(page.locator('[data-rail="search"]')).toBeFocused();
   await page.keyboard.press("End");
-  await expect(page.locator('[data-rail="connectors"]')).toBeFocused();
+  await expect(page.locator('[data-rail="changes"]')).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(home).toBeFocused();
   const ring = await home.evaluate((el) => getComputedStyle(el).boxShadow);
