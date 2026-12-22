@@ -1,0 +1,319 @@
+import type { ReactNode } from "react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "../i18n";
+import { TaskOwner } from "../bridge/owner";
+import { createTaskStore } from "../bridge/store";
+import en from "../i18n/en.json";
+import { SkillsChip } from "../layout/Composer";
+import { TaskModelLabel } from "../layout/ModelChip";
+import { a11yViolations } from "../test/axe";
+import { Chat } from "./Chat";
+
+// #467: the streamed reply, the tool steps, the Copy row, status by exception and the skill list, driven by events only.
+const useStore = createTaskStore();
+const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={useStore}>{children}</TaskOwner>;
+const client = { send: vi.fn(() => true), retry: vi.fn() };
+const apply = (event: Parameters<ReturnType<typeof useStore.getState>["apply"]>[0]) => act(() => useStore.getState().apply(event));
+const start = () => apply({ type: "turn_started" });
+const end = () => apply({ type: "turn_ended", stop_reason: "done" });
+const SKILLS = {
+  items: [
+    { name: "review", source: "project_skills" as const },
+    { name: "revert-file", source: "project_skills" as const },
+    { name: "pr-review", source: "project_commands" as const },
+    { name: "plan", source: "other" as const },
+  ],
+  hidden: 0,
+};
+const taskInfo = (skillList: typeof SKILLS | null = SKILLS) => apply({
+  type: "task_info", folder: "~/shop", sandbox: null, model: "gpt-6.2-sol", provider: "chatgpt", skills: 4, connectors: 0, confined: true,
+  ...(skillList && { skill_list: skillList }),
+});
+const reduceMotion = (reduce: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({
+  matches: reduce && query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false,
+}));
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+  client.send.mockClear();
+  useStore.setState(useStore.getInitialState(), true);
+  useStore.getState().setConnection("open");
+  reduceMotion(true);
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe("streamed reply", () => {
+  it("shows the preview line by line under reduced motion, never past what chela sent", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "text_delta", text: "first line\nsecond li" });
+    expect(screen.getByText("first line", { exact: false })).toBeInTheDocument();
+    expect(screen.queryByText(/second li/)).toBeNull();
+    apply({ type: "text_delta", text: "ne\n" });
+    expect(screen.getByText(/second line/)).toBeInTheDocument();
+  });
+
+  it("the authoritative message replaces the preview, and a reset removes it", async () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "text_delta", text: "draft wording\n" });
+    expect(screen.getByText(/draft wording/)).toBeInTheDocument();
+    apply({ type: "text_delta_reset" });
+    expect(screen.queryByText(/draft wording/)).toBeNull();
+    apply({ type: "text_delta", text: "draft again\n" });
+    apply({ type: "text", text: "Final wording" });
+    expect(await screen.findByText("Final wording")).toBeInTheDocument();
+    expect(screen.queryByText(/draft again/)).toBeNull();
+  });
+
+  it("T-U6: a chela that sends no deltas shows the whole reply at once", async () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "text", text: "All at once" });
+    expect(await screen.findByText("All at once")).toBeInTheDocument();
+    expect(document.querySelector(".chela-caret")).toBeNull();
+  });
+
+  it("an interrupted turn drops the preview and says the reply is interrupted", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "text_delta", text: "half a thought\n" });
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(screen.queryByText(/half a thought/)).toBeNull();
+    expect(screen.getByText(en["chat.incomplete_empty"])).toBeInTheDocument();
+  });
+
+  it("the preview is never inside a live region, so no word is read out as it arrives", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "text_delta", text: "streaming words\n" });
+    const node = screen.getByText(/streaming words/);
+    expect(node.closest('[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]')).toBeNull();
+    expect(screen.getByRole("log")).toHaveAttribute("aria-live", "off");
+  });
+});
+
+describe("tool steps in the chat", () => {
+  it("shows the steps above the reply, then one 'Worked for' row that opens them again", async () => {
+    const u = userEvent.setup();
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "sales.xlsx" } });
+    expect(screen.getByText("Thinking…").closest("p")).toHaveTextContent(/Thinking… \d+s/);
+    expect(screen.getByRole("listitem")).toHaveTextContent("Reading sales.xlsx");
+    apply({ type: "tool_finished", id: "a", ok: true, output: "" });
+    apply({ type: "text", text: "Done reading." });
+    expect(await screen.findByText("Done reading.")).toBeInTheDocument();
+    expect(screen.queryByText("Thinking…")).toBeNull();
+    const row = screen.getByRole("listitem");
+    expect(row).toHaveTextContent("Read sales.xlsx");
+    expect(row.compareDocumentPosition(screen.getByText("Done reading.")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    end();
+    const summary = screen.getByRole("button", { name: /Worked for/ });
+    expect(summary).toHaveTextContent("1 step");
+    expect(screen.queryByRole("listitem")).toBeNull();
+    await u.click(summary);
+    expect(screen.getByRole("listitem")).toHaveTextContent("Read sales.xlsx");
+  });
+
+  it("a turn with steps and no text still shows its bubble when the turn ends", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "tool_started", id: "a", name: "bash" });
+    apply({ type: "turn_ended", stop_reason: "done" });
+    expect(screen.getByRole("button", { name: /Worked for/ })).toBeInTheDocument();
+  });
+});
+
+describe("Copy row", () => {
+  it("is out until the reply is finished, then copies the authoritative reply only", async () => {
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "text", text: "Whole reply" });
+    apply({ type: "text_delta", text: "unconfirmed preview\n" });
+    expect(screen.queryByRole("button", { name: en["copy.reply_label"] })).toBeNull();
+    end();
+    const copy = screen.getByRole("button", { name: en["copy.reply_label"] });
+    // Hidden until the pointer or focus is on the reply, but never out of the tab order.
+    expect(copy.closest("[data-reply-actions]")).toHaveClass("opacity-0", "group-focus-within:opacity-100", "group-hover:opacity-100");
+    copy.focus();
+    expect(copy).toHaveFocus();
+    await act(async () => { fireEvent.click(copy); });
+    expect(write).toHaveBeenCalledExactlyOnceWith("Whole reply");
+    expect(copy).toHaveAccessibleName(en["copy.copied"]);
+  });
+
+  it("has no Copy for an empty reply", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "tool_started", id: "a", name: "bash" });
+    end();
+    expect(screen.queryByRole("button", { name: en["copy.reply_label"] })).toBeNull();
+  });
+});
+
+describe("skill list", () => {
+  const chat = () => render(<Chat client={client} bar={<SkillsChip />} />, { wrapper });
+  const box = () => screen.getByLabelText("Message to chela") as HTMLTextAreaElement;
+
+  it("T-U12: typing / opens the grouped list; typing filters; arrows and Enter insert /name and do not send", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "/");
+    const list = screen.getByRole("listbox", { name: "Skills" });
+    expect(within(list).getAllByRole("group").map((g) => g.getAttribute("aria-labelledby") && document.getElementById(g.getAttribute("aria-labelledby")!)!.textContent))
+      .toEqual(["Project skills", "Project commands", "Other source"]);
+    expect(box()).toHaveAttribute("role", "combobox");
+    await u.type(box(), "rev");
+    expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual(["/review", "/revert-file", "/pr-review"]);
+    expect(within(list).getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
+    expect(box()).toHaveAttribute("aria-activedescendant", within(list).getAllByRole("option")[0]!.id);
+    await u.keyboard("{ArrowDown}");
+    expect(within(list).getAllByRole("option")[1]).toHaveAttribute("aria-selected", "true");
+    await u.keyboard("{ArrowUp}{ArrowUp}");
+    expect(within(list).getAllByRole("option")[2]).toHaveAttribute("aria-selected", "true");
+    await u.keyboard("{Enter}");
+    expect(client.send).not.toHaveBeenCalled();
+    expect(box()).toHaveValue("/pr-review ");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box()).toHaveFocus();
+    expect(box()).not.toHaveAttribute("role", "combobox");
+  });
+
+  it("Escape closes the list and keeps the text; the same text does not reopen it until it changes", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "/pl");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    await u.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box()).toHaveValue("/pl");
+    expect(box()).toHaveFocus();
+    await u.type(box(), "a");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("a / that is not the first thing in the box, or has a space after it, opens nothing", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "see /review");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.clear(box());
+    await u.type(box(), "/review now");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("with no match the list says so and Enter is a normal send", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "/zzz");
+    expect(screen.getByText(en["chat.skills.no_match"])).toBeVisible();
+    await u.keyboard("{Enter}");
+    expect(client.send).toHaveBeenCalledWith({ type: "prompt", text: "/zzz" });
+  });
+
+  it("an older chela that sent no skill names: / is just text and nothing opens", async () => {
+    const u = userEvent.setup();
+    taskInfo(null);
+    chat();
+    await u.type(box(), "/");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.click(screen.getByRole("button", { name: /^Skills/ }));
+    expect(screen.getByText(en["skills.names_unavailable"])).toBeVisible();
+  });
+
+  it("the chip opens the same list with its own search, inserts /name at the start and never leaves the chat", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "do this");
+    const chip = screen.getByRole("button", { name: /^Skills/ });
+    await u.click(chip);
+    expect(chip).toHaveAttribute("aria-expanded", "true");
+    const search = screen.getByRole("combobox", { name: en["chat.skills.search"] });
+    expect(search).toHaveFocus();
+    await u.type(search, "plan");
+    await u.keyboard("{Enter}");
+    expect(box()).toHaveValue("/plan do this");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box()).toHaveFocus();
+    expect(client.send).not.toHaveBeenCalled();
+  });
+
+  it("clicking a skill inserts it; Escape in the chip's search closes it and returns to the chip", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    const chip = screen.getByRole("button", { name: /^Skills/ });
+    await u.click(chip);
+    await u.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(chip).toHaveFocus();
+    await u.click(chip);
+    await u.click(screen.getByRole("option", { name: "/review" }));
+    expect(box()).toHaveValue("/review ");
+  });
+
+  it("marks the letters that matched", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "/rev");
+    const marks = within(screen.getByRole("listbox")).getAllByText("rev", { selector: "mark" });
+    expect(marks.length).toBe(3);
+  });
+});
+
+describe("status by exception", () => {
+  it("no 'Sent.' and no 'Connected' anywhere in a normal send", async () => {
+    const u = userEvent.setup();
+    render(<Chat client={client} />, { wrapper });
+    await u.type(screen.getByRole("textbox"), "hello");
+    await u.click(screen.getByRole("button", { name: "Send" }));
+    act(() => useStore.getState().settlePrompt(useStore.getState().messages[0]!.id, "queued"));
+    expect(document.body).not.toHaveTextContent(/Sent\.|Connected/);
+  });
+});
+
+describe("task model chip", () => {
+  const label = () => document.querySelector<HTMLElement>('[data-chip="task-model"]')!;
+  it("T-U13: shows the provider tile; says why it is locked while chela replies, and the fixed reason otherwise", () => {
+    taskInfo();
+    render(<TaskModelLabel />, { wrapper });
+    expect(label().querySelector("[data-provider-tile]")).toHaveAttribute("data-letter", en["ai.provider.chatgpt"].charAt(0));
+    expect(label()).toHaveAccessibleDescription(en["model.fixed"]);
+    expect(label().querySelector("svg")).toBeNull();
+    start();
+    expect(label()).toHaveAccessibleDescription(en["model.locked_running"]);
+    expect(label().querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    expect(label()).toHaveAttribute("aria-disabled", "true");
+    end();
+    expect(label()).toHaveAccessibleDescription(en["model.fixed"]);
+  });
+});
+
+describe("axe", () => {
+  it.each(["en", "th", "ja", "zh-Hans"])("T-U14: running and finished chat states have no violations (%s)", async (lang) => {
+    await i18n.changeLanguage(lang);
+    taskInfo();
+    render(<main><Chat client={client} bar={<><SkillsChip /><TaskModelLabel /></>} /></main>, { wrapper });
+    start();
+    apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "ls" } });
+    apply({ type: "tool_started", id: "b", name: "edit_file", detail: { kind: "edit", subject: "a.md", added: 2, removed: 1 } });
+    apply({ type: "tool_finished", id: "b", ok: false, output: "no" });
+    apply({ type: "text_delta", text: "partial reply\n" });
+    expect((await a11yViolations(document.body)).failing).toEqual([]);
+    apply({ type: "text", text: "Final reply" });
+    end();
+    act(() => useStore.getState().setConnection("closed"));
+    await act(async () => { await userEvent.setup().click(screen.getByRole("button", { name: /Worked for|ทำงาน|作業|已工作/ })); });
+    expect((await a11yViolations(document.body)).failing).toEqual([]);
+  });
+});
