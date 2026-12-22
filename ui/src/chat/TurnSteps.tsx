@@ -17,6 +17,16 @@ const ROW = "flex min-h-7 w-full items-center gap-2 rounded-md px-1 text-start t
 
 /** The state mark of a row: a spinner while it runs (still, without motion), then ✓, ✗ or ■. Decorative; the words say the rest. */
 function State({ status }: { status: Step["status"] }) {
+  const { t } = useTranslation();
+  if (status === "unknown") {
+    // No ✓ and no ✗: chela did not say how it ended. A quiet dot; the sentence is for hover and for screen readers.
+    return (
+      <span className="w-3.5 shrink-0 text-center text-muted" title={t("chat.step.unknown")}>
+        <span aria-hidden="true">•</span>
+        <span className="sr-only">{t("chat.step.unknown")}</span>
+      </span>
+    );
+  }
   if (status === "running") {
     return <span aria-hidden="true" className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-muted border-t-transparent motion-reduce:animate-none" />;
   }

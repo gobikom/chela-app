@@ -103,7 +103,7 @@ export const STEP_LIMIT = 200;
  * deferred to gobikom/chela#386). `stopped`: the turn ended before the result.
  */
 export type Step = {
-  id: string; name: string; detail?: ToolDetail; status: "running" | "ok" | "error" | "stopped";
+  id: string; name: string; detail?: ToolDetail; status: "running" | "ok" | "unknown" | "error" | "stopped";
   startedAt: number; endedAt: number | null;
   /** The full text of a shell command (#476), for the row to open on demand: untrusted, a text node only, never logged. */
   command?: string;
@@ -558,7 +558,7 @@ export function createTaskStore(): TaskStore {
             if (!row) return event.ok ? {} : { stepFailed: s.stepFailed + 1 };
             if (row.status !== "running") return {};
             return {
-              steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: event.ok ? "ok" as const : "error" as const, endedAt: now, ...(!event.ok && { reason: { code: event.code, ...(event.exit !== undefined && { exit: event.exit }) } }) } : st)),
+              steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: !event.ok ? "error" as const : event.code === "unknown" ? "unknown" as const : "ok" as const, endedAt: now, ...(!event.ok && { reason: { code: event.code, ...(event.exit !== undefined && { exit: event.exit }) } }) } : st)),
               ...(!event.ok && { stepFailed: s.stepFailed + 1 }),
             };
           }

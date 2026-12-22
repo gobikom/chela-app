@@ -849,6 +849,18 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(reply().preview).toBeUndefined();
   });
 
+  it("a shell result chela did not report is an unmarked step, not a failure (#476)", () => {
+    const frame = parseEvent('{"type":"tool_finished","id":"b","ok":true,"code":"unknown"}');
+    expect(frame).toEqual({ type: "tool_finished", id: "b", ok: true, code: "unknown" });
+    apply({ type: "turn_started" });
+    apply({ type: "tool_started", id: "b", name: "bash", detail: { kind: "command", subject: "python3" } });
+    apply(frame!);
+    const st = useStore.getState();
+    expect(st.steps[0]).toMatchObject({ status: "unknown" });
+    expect(st.stepFailed).toBe(0);
+    expect(parseEvent('{"type":"activity","category":"action_blocked"}')).toEqual({ type: "activity", category: "action_blocked" });
+  });
+
   it("T-U4: a reset clears the preview and keeps committed text", () => {
     apply({ type: "turn_started" });
     apply({ type: "text", text: "kept" });

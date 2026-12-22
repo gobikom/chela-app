@@ -22,6 +22,16 @@ beforeEach(async () => {
 afterEach(() => vi.useRealTimers());
 
 describe("TurnSteps", () => {
+  it("an unknown outcome reads \"Ran <program>\" with a dot: no check, no cross (#476)", () => {
+    render(running([step({ id: "u", name: "bash", status: "unknown", detail: { kind: "command", subject: "python3" } })], false));
+    const row = screen.getByRole("listitem");
+    expect(row).toHaveTextContent("Ran python3");
+    expect(row).toHaveTextContent("chela didn't report how this ended");
+    expect(row).not.toHaveTextContent("✓");
+    expect(row).not.toHaveTextContent("✗");
+    expect(row).toHaveAttribute("data-step", "unknown");
+  });
+
   it("a fetch row has the globe, not the magnifier (#476)", () => {
     const { container } = render(running([step({ id: "w", name: "http_fetch", detail: { kind: "web", subject: "example.com" } }), step({ id: "s", name: "grep_search", detail: { kind: "search" } })], false));
     const rows = container.querySelectorAll("li");

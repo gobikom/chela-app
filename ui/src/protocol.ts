@@ -16,7 +16,7 @@ export type UiCommand =
    */
   | { type: "skill_info"; id: string; name: string };
 
-export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable", "helper_started", "helper_finished"] as const;
+export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable", "helper_started", "helper_finished", "action_blocked"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
 
 /** What kind of helper chela started (bridge/src/protocol.rs `HelperKind`): fixed codes, never chela's own type text (#21). */
@@ -89,7 +89,7 @@ export type ToolKind = (typeof TOOL_KINDS)[number];
 /** A bounded, display-only summary of a tool call (#467). `subject` is untrusted text: draw it as a text node, never log it. */
 export type ToolDetail = { kind: ToolKind; subject?: string; count?: number; added?: number; removed?: number };
 /** Why a tool call ended (bridge/src/tool_detail.rs `Failure::code` plus `ok` and `blocked`). An unknown code reads as `error`. */
-export const FAILURE_CODES = ["ok", "error", "blocked", "exit", "timeout", "interrupted", "signal", "output_limit"] as const;
+export const FAILURE_CODES = ["ok", "unknown", "error", "blocked", "exit", "timeout", "interrupted", "signal", "output_limit"] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 /** The longest command text the bridge sends: 2,000 characters plus a "…" (bridge/src/tool_detail.rs `COMMAND_MAX`). */
 export const MAX_COMMAND_TEXT = 2001;
@@ -109,7 +109,7 @@ export type UiEvent =
   | { type: "thinking"; text: string }
   /** `command`: the full text of a shell command (#476), for the person to open on demand; untrusted text, drawn as a text node, never logged. */
   | { type: "tool_started"; id: string; name: string; detail?: ToolDetail; command?: string }
-  /** `code` is a fixed word (see `FAILURE_CODES`), `exit` the exit status 1..255 when it is `exit`: chela's output never reaches the page. */
+  /** `code` is a fixed word (see `FAILURE_CODES`; `unknown` is ok but unmarked: chela did not report how a shell command ended), `exit` the exit status 1..255 when it is `exit`: chela's output never reaches the page. */
   | { type: "tool_finished"; id: string; ok: boolean; code: FailureCode; exit?: number }
   /** Sent first in a replay to a socket that attaches mid-turn: how many earlier steps (and failures) the bridge no longer holds rows for. */
   | { type: "earlier_steps"; steps: number; failed: number }

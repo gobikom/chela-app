@@ -172,3 +172,13 @@ test("a hidden bookkeeping call does not stop the reply from streaming", async (
   bridge.push({ type: "text_delta", text: "Second part is streaming" });
   await expect(page.getByText("Second part is streaming")).toBeVisible();
 });
+
+test("a step chela did not report on is a quiet dot and is not counted as failed", async ({ page }) => {
+  const bridge = await startTask(page, "dark");
+  bridge.push({ type: "tool_started", id: "u", name: "bash", detail: { kind: "command", subject: "python3" } });
+  bridge.push({ type: "tool_finished", id: "u", ok: true, code: "unknown" });
+  const list = page.getByRole("list", { name: "Steps" });
+  await expect(list.getByText("Ran python3")).toBeVisible();
+  await expect(list.locator('[data-step="unknown"]')).toHaveCount(1);
+  await expect(list.getByText("✗")).toHaveCount(0);
+});

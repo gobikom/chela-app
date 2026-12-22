@@ -43,7 +43,7 @@ const WRAPPED: readonly FailureCode[] = ["timeout", "interrupted", "blocked", "s
 export function stepText(step: Pick<Step, "name" | "detail" | "status"> & Partial<Pick<Step, "reason">>, t: TFunction): StepText {
   const kind = kindOfStep(step);
   // A stopped step never finished: it keeps its running words, prefixed "Stopped:" (the row also carries a ■).
-  const state = step.status === "ok" ? "done" : step.status === "error" ? "failed" : "running";
+  const state = step.status === "ok" || step.status === "unknown" ? "done" : step.status === "error" ? "failed" : "running";
   const subject = SUBJECT_KINDS.has(kind) ? step.detail?.subject : undefined;
   const count = kind === "read" ? step.detail?.count : undefined;
   const reason = state === "failed" ? step.reason : undefined;
@@ -58,7 +58,7 @@ export function stepText(step: Pick<Step, "name" | "detail" | "status"> & Partia
 
 /** Every key `stepText` can ask for, for the i18n tests (plural keys by their `_one` / `_other` forms). */
 export const STEP_KEYS: string[] = [
-  "chat.step.stopped",
+  "chat.step.stopped", "chat.step.unknown",
   ...TOOL_KINDS.flatMap((kind) =>
     STATES.flatMap((state) => (SUBJECT_KINDS.has(kind) ? [`chat.step.${kind}.${state}`, `chat.step.${kind}.${state}_with`] : [`chat.step.${kind}.${state}`]))),
   ...STATES.flatMap((state) => [`chat.step.read.${state}_count_one`, `chat.step.read.${state}_count_other`]),

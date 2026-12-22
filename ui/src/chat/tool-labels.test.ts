@@ -65,7 +65,7 @@ describe("tool labels (#467)", () => {
   it.each(OFFERED)("has every step key in %s, with the subject slot where English has it", (lang) => {
     const strings = resources[lang].translation as Record<string, string>;
     const english = resources.en.translation as Record<string, string>;
-    expect(STEP_KEYS.length).toBe(1 + 7 * 3 * 2 + 3 * 3 + 6 + 2 + 5);
+    expect(STEP_KEYS.length).toBe(1 + 1 + 7 * 3 * 2 + 3 * 3 + 6 + 2 + 5);
     for (const key of STEP_KEYS) {
       expect(strings[key], key).toBeTruthy();
       expect(strings[key]!.includes("{{subject}}"), key).toBe(english[key]!.includes("{{subject}}"));

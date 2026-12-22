@@ -229,7 +229,7 @@ describe("protocol mirror", () => {
     const sent = [...body.matchAll(/=> "([a-z_]+)"/g)].map((m) => m[1]!);
     expect(sent.length).toBe(6);
     for (const code of sent) expect(FAILURE_CODES, code).toContain(code);
-    for (const code of FAILURE_CODES.filter((c) => c !== "ok" && c !== "blocked")) expect(sent, code).toContain(code);
+    for (const code of FAILURE_CODES.filter((c) => c !== "ok" && c !== "unknown" && c !== "blocked")) expect(sent, code).toContain(code);
   });
 
   it("reads a read_files count and rejects an odd one", () => {
