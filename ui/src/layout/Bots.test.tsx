@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -212,4 +212,37 @@ it("Thai: the heading is บอท, controls have plain accessible names without
   expect(alert.textContent).toBe(plainText(th["bots.remove_confirm"]));
   expect(alert.querySelectorAll("wbr").length).toBeGreaterThan(0);
   expect(screen.getByRole("button", { name: plainText(th["bots.remove_yes"]) })).toBeVisible();
+});
+
+it("B10: the row's ⋯ menu is drawn in the shared popover outside the list card, and Escape returns focus to its button", async () => {
+  const user = userEvent.setup();
+  managedBots();
+  await user.click(menu(BOT.id));
+  const items = screen.getByRole("menu");
+  expect(items.closest("[data-bots]")).toBeNull();
+  expect(items.closest("[role=dialog]")?.parentElement).toBe(document.body);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(menu(BOT.id)).toHaveFocus();
+});
+
+it("B11: a second reply with the same words is a new reply and gets its own time", async () => {
+  const now = vi.spyOn(Date, "now");
+  now.mockReturnValue(Date.UTC(2026, 0, 5, 10, 0, 0));
+  const { user, app, socket } = await withReply();
+  now.mockReturnValue(Date.UTC(2026, 0, 9, 10, 0, 0));
+  await user.type(box(), "again{Enter}");
+  await waitFor(() => expect(prompts(socket as never)).toHaveLength(2));
+  act(() => {
+    socket.frame({ type: "managed_prompt_queued", id: prompts(socket as never)[1]!.id });
+    socket.frame({ type: "turn_started" });
+    socket.frame({ type: "text", text: "Sorted 12 receipts" });
+    socket.frame({ type: "turn_ended", stop_reason: "done" });
+  });
+  void app;
+  await user.click(document.querySelector<HTMLElement>('[data-rail="bots"]')!);
+  await waitFor(() => expect(row(BOT.id).querySelector("[data-bot-time]")).not.toBeNull());
+  // Mon 5 Jan, then Fri 9 Jan: the second reply moves the time to Fri.
+  expect(row(BOT.id).querySelector("[data-bot-time]")).toHaveTextContent("Fri");
+  now.mockRestore();
 });

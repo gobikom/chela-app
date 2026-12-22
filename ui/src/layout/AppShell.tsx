@@ -62,6 +62,9 @@ type ShellValue = {
   toggleSidebar: () => void;
   recent: readonly RecentItem[];
   setRecent: (items: readonly RecentItem[]) => void;
+  /** What "Show all" does: the deck registers it (it clears a transcript being viewed); Home when none is registered. */
+  showAllRecent: () => void;
+  setShowAllRecent: (action: (() => void) | null) => void;
   botsSlot: BotsSlot | null;
   setBotsSlot: (slot: BotsSlot | null) => void;
   setSidebarMemory: (memory: SidebarMemory | null) => void;
@@ -70,7 +73,7 @@ const noop = () => {};
 const SectionContext = createContext<ShellValue>({
   section: "tasks", settingsTab: "ai", setSettingsTab: noop, focusHeading: false,
   show: noop, headerSlot: null, changeGroups: [], setChangeGroups: noop, changesCount: 0, newTask: null, setNewTask: noop,
-  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, botsSlot: null, setBotsSlot: noop, setSidebarMemory: noop,
+  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, setSidebarMemory: noop,
 });
 export const useSection = () => useContext(SectionContext);
 
@@ -106,8 +109,14 @@ export function useNewTaskAction(action: NewTask | null) {
  * Registers the Recent rows (open tasks first, then chats closed or imported this session). Rows are re-registered only when what
  * is drawn changes (a signature), so a caller may pass a new array every render; each row's `open` always runs the latest one.
  */
-export function useRecentRegistry(items: readonly RecentItem[] | null) {
-  const { setRecent } = useSection();
+export function useRecentRegistry(items: readonly RecentItem[] | null, showAll?: () => void) {
+  const { setRecent, setShowAllRecent } = useSection();
+  const all = useRef(showAll);
+  all.current = showAll;
+  useEffect(() => {
+    setShowAllRecent(() => all.current?.());
+    return () => setShowAllRecent(null);
+  }, [setShowAllRecent]);
   const latest = useRef(items);
   latest.current = items;
   const signature = JSON.stringify((items ?? []).map((item) => [item.id, item.title, item.state, item.closed, item.current]));
@@ -254,6 +263,9 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
     }));
   }, []);
   const [recent, setRecent] = useState<readonly RecentItem[]>([]);
+  const recentAll = useRef<(() => void) | null>(null);
+  const setShowAllRecent = useCallback((action: (() => void) | null) => { recentAll.current = action; }, []);
+  const showAllRecent = useCallback(() => { if (recentAll.current) recentAll.current(); else show("home"); }, [show]);
   const [botsSlot, setBotsSlot] = useState<BotsSlot | null>(null);
   // The sidebar starts expanded. The host's remembered choice is adopted once, and only while the person has not chosen yet.
   const [collapsed, setCollapsed] = useState(false);
@@ -261,9 +273,16 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
   const chosen = useRef(false);
   const memory = useRef<SidebarMemory | null>(null);
   const [saved, setSaved] = useState<boolean | null>(null);
+  // A toggle made before the host showed it can save one is held here and saved once it does (never if it never does: session only).
+  const pending = useRef<boolean | null>(null);
   const setSidebarMemory = useCallback((next: SidebarMemory | null) => {
     memory.current = next;
     setSaved(next?.saved ?? null);
+    if (next !== null && pending.current !== null) {
+      const held = pending.current;
+      pending.current = null;
+      next.save(held);
+    }
   }, []);
   useEffect(() => {
     if (saved === null || chosen.current) return;
@@ -276,13 +295,14 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
     collapsedNow.current = next;
     chosen.current = true;
     setCollapsed(next);
-    memory.current?.save(next);
+    if (memory.current === null) pending.current = next;
+    else { pending.current = null; memory.current.save(next); }
   }, []);
   const value = useMemo<ShellValue>(() => ({
     ...shown, show, headerSlot, changeGroups, setChangeGroups, changesCount, newTask, setNewTask,
-    collapsed, toggleSidebar, recent, setRecent, botsSlot, setBotsSlot, setSidebarMemory,
+    collapsed, toggleSidebar, recent, setRecent, showAllRecent, setShowAllRecent, botsSlot, setBotsSlot, setSidebarMemory,
     setSettingsTab: (settingsTab) => setShown((now) => ({ ...now, settingsTab, focusHeading: false })),
-  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, botsSlot, setSidebarMemory]);
+  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, showAllRecent, setShowAllRecent, botsSlot, setSidebarMemory]);
   return (
     <SectionContext.Provider value={value}>
     <SafetyProvider>

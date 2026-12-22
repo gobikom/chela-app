@@ -4,7 +4,7 @@ import type { State } from "./store";
 
 /** What a task wants from the user, most urgent first. `null`: nothing. */
 export type Attention = "approval" | "problem" | "reply";
-type Unseen = Exclude<Attention, "approval">;
+export type Unseen = Exclude<Attention, "approval">;
 
 type Waiting = Pick<State, "stopped" | "connection" | "approvalStatus" | "running" | "pendingApprovals">;
 
@@ -43,6 +43,11 @@ export function attentionEdge(now: Ends, before: Ends): Unseen | null {
  * visible, cleared as soon as it is.
  */
 export function useTaskAttention(visible: boolean, interactive: boolean): Attention | null {
+  return useTaskAttentionDetail(visible, interactive).attention;
+}
+
+/** `useTaskAttention` plus the unseen marker on its own, so an approval and an unseen reply can both be known (the Bots unread count). */
+export function useTaskAttentionDetail(visible: boolean, interactive: boolean): { attention: Attention | null; unseen: Unseen | null } {
   const waiting = useOwner((s) => approvalWaiting(s, interactive));
   const store = useOwnerStore();
   const [unseen, setUnseen] = useState<Unseen | null>(null);
@@ -57,5 +62,5 @@ export function useTaskAttention(visible: boolean, interactive: boolean): Attent
     setUnseen((current) => (current === "problem" ? current : next));
   }), [store]);
   useEffect(() => { if (visible) setUnseen(null); }, [visible]);
-  return attentionOf(waiting, unseen);
+  return { attention: attentionOf(waiting, unseen), unseen };
 }

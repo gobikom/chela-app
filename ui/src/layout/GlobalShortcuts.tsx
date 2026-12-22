@@ -33,7 +33,8 @@ export function GlobalShortcuts() {
         }
       } else if (command === shortcut.sidebar) {
         if (paletteOpen || otherModalOpen()) return;
-        toggleSidebar();
+        // Once per press: a held chord must not flip the sidebar back and forth (or queue writes).
+        if (!event.repeat) toggleSidebar();
       } else if (command === shortcut.new_task || command === shortcut.settings) {
         if (paletteOpen || otherModalOpen()) return;
         // A pending approval must not be navigated away from by accident.

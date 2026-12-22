@@ -4,6 +4,7 @@ import { BreakHints } from "../i18n/BreakHints";
 import type { Bot, Revision } from "../bridge/management";
 import { unsafeName } from "./drawable";
 import { IconButton } from "../ui/IconButton";
+import { Popover } from "../ui/Popover";
 
 const control = "rounded-md hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
@@ -21,7 +22,6 @@ export function BotMenu({ bot, revision, blocked, onEdit, onRemove, className = 
 }) {
   const { t } = useTranslation();
   const [panel, setPanel] = useState<"menu" | "confirm" | null>(null);
-  const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
@@ -33,28 +33,22 @@ export function BotMenu({ bot, revision, blocked, onEdit, onRemove, className = 
   useEffect(() => {
     if (panel === null) return;
     menu.current?.querySelector("button")?.focus();
-    const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) setPanel(null);
-    };
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
   }, [panel]);
   const label = t("bots.menu", { name });
   const item = (text: string, action: () => void) => (
     <button type="button" role="menuitem" tabIndex={-1} className={`${control} px-3 py-2 text-start`} onClick={action}><BreakHints text={text} /></button>
   );
   return (
-    <div ref={root} className={className === "" ? "relative" : className}>
+    <div className={className === "" ? "relative" : className}>
       <IconButton ref={button} aria-haspopup="menu" aria-expanded={panel !== null} aria-controls={panel === null ? undefined : menuId}
         aria-label={label} data-bot-menu={bot.id}
         onClick={() => setPanel(panel === null ? "menu" : null)}><span aria-hidden="true">⋯</span></IconButton>
       {panel !== null && (
-        <div ref={menu} id={menuId} role={panel === "menu" ? "menu" : "group"} aria-label={label}
-          className="absolute end-0 top-full z-40 mt-1 flex w-max min-w-40 max-w-[260px] flex-col overflow-auto rounded-xl border border-line-subtle bg-raised p-1 text-sm shadow-pop"
+        <Popover anchor={button.current} label={label} onClose={() => setPanel(null)} width={220}>
+        <div ref={menu} id={menuId} role={panel === "menu" ? "menu" : "group"} aria-label={label} className="flex flex-col text-sm"
           onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setPanel(null); }}
           onKeyDown={(event) => {
-            if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); close(); return; }
-            const items = Array.from(event.currentTarget.querySelectorAll("button"));
+                        const items = Array.from(event.currentTarget.querySelectorAll("button"));
             const index = items.findIndex((entry) => entry === event.target);
             const next = { ArrowDown: (index + 1) % items.length, ArrowUp: (index - 1 + items.length) % items.length, Home: 0, End: items.length - 1 }[event.key];
             if (next === undefined) return;
@@ -77,6 +71,7 @@ export function BotMenu({ bot, revision, blocked, onEdit, onRemove, className = 
             </>
           )}
         </div>
+        </Popover>
       )}
     </div>
 

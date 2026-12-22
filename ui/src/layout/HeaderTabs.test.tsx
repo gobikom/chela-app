@@ -123,7 +123,7 @@ it("drops a closed task's share of the badge when a snapshot no longer lists it"
   expect(screen.getByRole("button", { name: "Changes, 1 file" })).toBeInTheDocument();
   act(() => management().frame({ type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/shop"] }));
   expect(document.querySelector("[data-badge]")).toBeNull();
-  expect(screen.queryByRole("button", { name: /^Changes/ })).toBeNull(); // no changed files: no slot
+  expect(screen.getByRole("button", { name: "Changes" })).toBeInTheDocument(); // no changed files: no count in its name
 });
 
 it("Home says why Send cannot run while the task controls are down", async () => {

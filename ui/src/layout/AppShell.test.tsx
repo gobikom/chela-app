@@ -5,7 +5,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { AppShell, TaskView, useChangesRegistry, useNewTaskAction } from "./AppShell";
 
-const NAMES = ["New task", "Search", "Tasks", "Skills", "Connectors"];
+const NAMES = ["New task", "Search", "Tasks", "Skills", "Connectors", "Changes"];
 const nav = () => within(screen.getByRole("navigation", { name: "App sections" }));
 /** The sidebar's own buttons (the primary group, Settings, brand, collapse), without the Recent rows. */
 /** Folds the sidebar into the icon rail, where every button is named by a tooltip. */
@@ -44,9 +44,10 @@ it("lists the primary slots in order with their words, and Settings last; Bots a
   expect(group.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(NAMES);
   for (const name of NAMES) expect(group.getByRole("button", { name })).toHaveTextContent(name === "Search" ? /^Search/ : name);
   expect(nav().getByRole("button", { name: "Settings" })).toBeVisible();
-  // No bot store and no changed files: neither slot is drawn.
+  // No bot store: no Bots slot. Changes is always there; its badge only shows with files.
   expect(document.querySelector('[data-rail="bots"]')).toBeNull();
-  expect(document.querySelector('[data-rail="changes"]')).toBeNull();
+  expect(document.querySelector('[data-rail="changes"]')).not.toBeNull();
+  expect(document.querySelector("[data-badge]")).toBeNull();
   const buttons = group.getAllByRole("button");
   // No task owner on this page: New task does nothing yet and says so.
   expect(buttons[0]).toHaveAttribute("aria-disabled", "true");
@@ -59,7 +60,7 @@ it("lists the primary slots in order with their words, and Settings last; Bots a
 
 it("shows the Changes count in its name and a badge, only when files changed", () => {
   const view = render(<AppShell><Badge count={0} /></AppShell>);
-  expect(screen.queryByRole("button", { name: /^Changes/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Changes" })).toBeInTheDocument();
   expect(document.querySelector("[data-badge]")).toBeNull();
   view.rerender(<AppShell><Badge count={14} /></AppShell>);
   const changes = screen.getByRole("button", { name: "Changes, 14 files" });
@@ -248,8 +249,8 @@ it("is localized in Thai", async () => {
   await act(() => i18n.changeLanguage("th"));
   const nav = screen.getByRole("navigation", { name: "เมนูของแอป" });
   const buttons = within(nav).getAllByRole("button").filter((b) => b.hasAttribute("aria-label"));
-  expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual(["ย่อแถบด้านข้าง", "งานใหม่", "ค้นหา", "งาน", "สกิล", "การเชื่อมต่อ", "การเปลี่ยนแปลง 3 ไฟล์", "ตั้งค่า"]);
-  expect(buttons[1]).toHaveAccessibleDescription("เร็ว ๆ นี้");
+  expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([expect.stringMatching(/^chela/), "ย่อแถบด้านข้าง", "งานใหม่", "ค้นหา", "งาน", "สกิล", "การเชื่อมต่อ", "การเปลี่ยนแปลง 3 ไฟล์", "ตั้งค่า"]);
+  expect(buttons[2]).toHaveAccessibleDescription("เร็ว ๆ นี้");
 });
 
 it("names the rail once, on the navigation landmark only", () => {

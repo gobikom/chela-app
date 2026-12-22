@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
-import { approvalWaiting, attentionOf, useTaskAttention } from "./attention";
+import { approvalWaiting, attentionOf, useTaskAttention, useTaskAttentionDetail } from "./attention";
 import { TaskOwner } from "./owner";
 import { createTaskStore, type TaskStore } from "./store";
 
@@ -95,5 +95,27 @@ describe("useTaskAttention", () => {
     const { hook, apply } = setup(false, false);
     apply({ type: "approval_status", waiting: true });
     expect(hook.result.current).toBeNull();
+  });
+});
+
+describe("useTaskAttentionDetail", () => {
+  it("keeps an unseen reply known while an approval outranks it in attention", () => {
+    const store: TaskStore = createTaskStore();
+    store.getState().setConnection("open");
+    const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={store}>{children}</TaskOwner>;
+    const hook = renderHook(() => useTaskAttentionDetail(false, true), { wrapper });
+    act(() => { store.getState().apply({ type: "turn_started" } as never); store.getState().apply({ type: "turn_ended", stop_reason: "done" } as never); });
+    expect(hook.result.current).toEqual({ attention: "reply", unseen: "reply" });
+    act(() => { store.getState().apply({ type: "approval_status", waiting: true } as never); });
+    // The same unseen marker whatever the approval says; an approval alone raises no `unseen`.
+    expect(hook.result.current.unseen).toBe("reply");
+  });
+  it("an approval with no reply has attention but nothing unseen", () => {
+    const store: TaskStore = createTaskStore();
+    store.getState().setConnection("open");
+    const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={store}>{children}</TaskOwner>;
+    const hook = renderHook(() => useTaskAttentionDetail(false, true), { wrapper });
+    act(() => { store.getState().apply({ type: "approval_status", waiting: true } as never); });
+    expect(hook.result.current.unseen).toBeNull();
   });
 });

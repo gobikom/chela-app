@@ -39,13 +39,15 @@ function SidebarToggle({ flipped }: { flipped: MutableRefObject<boolean> }) {
   );
 }
 
-function Recent() {
+function Recent({ flipped }: { flipped: MutableRefObject<boolean> }) {
   const { t } = useTranslation();
-  const { recent, show } = useSection();
+  const { recent, showAllRecent } = useSection();
   const [open, setOpen] = useState(true);
   if (recent.length === 0) return null;
   const rows = recent.slice(0, RECENT_LIMIT);
   return (
+    // Focus inside Recent when the sidebar collapses is handed to the Expand button that replaces it (the rows are gone then).
+    <div onFocus={() => { flipped.current = true; }} onBlur={() => { flipped.current = false; }} className="flex min-h-0 flex-col">
     <Disclosure label={t("rail.recent")} open={open} onToggle={() => setOpen(!open)} className="mt-3 min-h-0 overflow-y-auto" >
       <ul data-recent className="m-0 flex list-none flex-col gap-0.5 p-0">
         {rows.map((item) => (
@@ -56,10 +58,11 @@ function Recent() {
           </li>
         ))}
         {recent.length > RECENT_LIMIT && (
-          <li><NavItem label={t("rail.recent_all")} data-recent-all onActivate={() => show("home")} /></li>
+          <li><NavItem label={t("rail.recent_all")} data-recent-all onActivate={showAllRecent} /></li>
         )}
       </ul>
     </Disclosure>
+    </div>
   );
 }
 
@@ -78,7 +81,7 @@ export function Sidebar() {
     { key: "home", icon: "compose" }, { key: "search", icon: "search" }, { key: "tasks", icon: "list" },
     ...(botsSlot ? [{ key: "bots", icon: "bot" } as const] : []),
     { key: "skills", icon: "slash" }, { key: "connectors", icon: "plug" },
-    ...(changesCount > 0 ? [{ key: "changes", icon: "diff" } as const] : []),
+    { key: "changes", icon: "diff" },
   ];
   const at = Math.max(0, slots.findIndex((slot) => slot.key === focusKey));
 
@@ -100,12 +103,8 @@ export function Sidebar() {
       className={`relative z-30 col-start-1 row-span-2 row-start-1 flex min-h-0 flex-col border-e border-line bg-panel ${collapsed ? "items-center" : ""}`}>
       <div className={`flex h-[52px] shrink-0 items-center border-b border-line ${collapsed ? "justify-center" : "gap-1.5 ps-3 pe-2"}`}>
         {/* The way back to the task view from any screen, even with no task open (so no tab to click). */}
-        <button type="button" data-brand onClick={() => show("tasks")}
-          className="flex min-h-[30px] min-w-0 flex-1 items-center gap-2 rounded-md font-bold tracking-[-0.02em] hover:text-fg focus-visible:outline-transparent focus-visible:shadow-focus-inset">
-          <ChelaMark size={22} />
-          {!collapsed && <span className="truncate">{t("app.title")}</span>}
-          <span className="sr-only">{`${collapsed ? t("app.title") : ""}, ${t("rail.tasks")}`}</span>
-        </button>
+        <NavItem data-brand leading={<ChelaMark size={22} />} label={t("app.title")} name={`${t("app.title")}, ${t("rail.tasks")}`}
+          collapsed={collapsed} className={collapsed ? "" : "min-w-0 flex-1 font-bold"} onActivate={() => show("tasks")} />
         {!collapsed && <SidebarToggle flipped={flipped} />}
       </div>
       <div role="toolbar" aria-orientation="vertical" onKeyDown={onKeyDown}
@@ -133,7 +132,7 @@ export function Sidebar() {
           );
         })}
       </div>
-      {!collapsed && <div className="flex min-h-0 flex-col px-2"><Recent /></div>}
+      {!collapsed && <div className="flex min-h-0 flex-col px-2"><Recent flipped={flipped} /></div>}
       <span className="flex-1" />
       <div className={`flex flex-col gap-0.5 pb-2 ${collapsed ? "items-center" : "px-2"}`}>
         <NavItem icon="settings" label={t("rail.settings")} collapsed={collapsed} current={section === "settings"}

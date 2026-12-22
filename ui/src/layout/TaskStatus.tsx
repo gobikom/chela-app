@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useTaskAttention, type Attention } from "../bridge/attention";
+import { useTaskAttentionDetail, type Attention, type Unseen } from "../bridge/attention";
 import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
 import type { Client } from "../bridge/client";
 import { useOwner, useOwnerStore } from "../bridge/owner";
@@ -14,7 +14,7 @@ export type TabState = "need" | "run" | "done" | "stopped" | "denied" | "blocked
 
 /** What each task reports up to the deck and the shell: attention, tab state, changed-file count, folder name. */
 export type TaskReport = {
-  attention: Attention | null; state: TabState; changes: number; folder: string | null;
+  attention: Attention | null; /** A reply not seen yet, even while an approval outranks it in `attention`. */ unseen: Unseen | null; state: TabState; changes: number; folder: string | null;
   /** The task's latest changed-files frame itself (null until it arrives), and whether the task is Read only: Changes draws from these. */
   data: ChangedFiles | null; readOnly: boolean;
   /** The task's file preview and the way to ask for one (#214). */
@@ -79,7 +79,7 @@ export function usePreviewOpener(client: Pick<Client, "send"> | null) {
 
 /** One task's report for the mounted owner. `phase` is null on the single-task page (no process phase there). */
 export function useTaskReport(visible: boolean, interactive: boolean, phase: TaskPhase | null, client: Pick<Client, "send"> | null = null): TaskReport {
-  const attention = useTaskAttention(visible, interactive);
+  const { attention, unseen } = useTaskAttentionDetail(visible, interactive);
   const running = useOwner((s) => s.running);
   const lastEnd = useOwner((s) => s.lastEnd);
   const stopped = useOwner((s) => s.stopped !== null);
@@ -92,14 +92,17 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const preview = useOwner((s) => s.preview);
   const openPreview = usePreviewOpener(client);
   // The reply of the finished turn, not the one still streaming: the selector yields undefined while the agent is running.
-  const settled = useOwner((s) => (s.running ? undefined : lastReplyOf(s.messages)));
-  const [reply, setReply] = useState<{ text: string | null; at: number | null }>({ text: null, at: null });
+  const settled = useOwner((s) => (s.running ? undefined : lastReplyOf(s.messages)?.text));
+  const settledId = useOwner((s) => (s.running ? undefined : lastReplyOf(s.messages)?.id));
+  const [reply, setReply] = useState<{ id: string | null; text: string | null; at: number | null }>({ id: null, text: null, at: null });
+  // A new settled reply is a new message id, so two replies with the same words still get their own time.
   useEffect(() => {
-    if (settled) setReply((was) => (was.text === settled ? was : { text: settled, at: Date.now() }));
-  }, [settled]);
+    if (settled && settledId) setReply((was) => (was.id === settledId && was.text === settled ? was : { id: settledId, text: settled, at: was.id === settledId ? was.at : Date.now() }));
+  }, [settled, settledId]);
   const changes = data ? data.files.length + data.more : 0;
   return {
     attention,
+    unseen,
     state: tabState({ phase, stopped, attention, running, lastEnd, stoppedByYou, denied }),
     changes,
     data,
@@ -115,12 +118,12 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
 }
 
 /** The last assistant message's first 140 characters (null when there is none or it is empty). */
-function lastReplyOf(messages: readonly { role: string; text: string }[]): string | null {
+function lastReplyOf(messages: readonly { id: string; role: string; text: string }[]): { id: string; text: string } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
     if (message.role !== "assistant") continue;
     const text = message.text.trim();
-    return text === "" ? null : [...text].slice(0, 140).join("");
+    return text === "" ? null : { id: message.id, text: [...text].slice(0, 140).join("") };
   }
   return null;
 }
@@ -131,8 +134,8 @@ export function TaskReporter({ id, visible, interactive, phase, client, onReport
   onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
   const report = useTaskReport(visible, interactive, phase, client);
-  const { attention, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt } = report;
-  useEffect(() => { onReport(id, { attention, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt }); }, [id, attention, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt, onReport]);
+  const { attention, unseen, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt } = report;
+  useEffect(() => { onReport(id, { attention, unseen, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt }); }, [id, attention, unseen, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt, onReport]);
   useEffect(() => () => onReport(id, null), [id, onReport]);
   return null;
 }

@@ -329,7 +329,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         delete copy[id];
         return copy;
       }
-      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.lastReply === next.lastReply && now.replyAt === next.replyAt && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
+      if (now && now.attention === next.attention && now.unseen === next.unseen && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.lastReply === next.lastReply && now.replyAt === next.replyAt && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
       return { ...all, [id]: next };
     });
   }, [setReports]);
@@ -623,7 +623,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       const id = botByTask[task.task];
       if (id === undefined || !bots?.some((bot) => bot.id === id)) continue;
       const report = reports[task.task];
-      rows[id] = { taskId: task.task, lastReply: report?.lastReply ?? null, at: report?.replyAt ?? null, unread: (report?.attention ?? null) !== null };
+      rows[id] = { taskId: task.task, lastReply: report?.lastReply ?? null, at: report?.replyAt ?? null, unread: report?.unseen === "reply" };
     }
     return rows;
   }, [tasks, botByTask, bots, reports]);
@@ -650,7 +650,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     });
     return [...open, ...earlier];
   })();
-  useRecentRegistry(recentItems);
+  useRecentRegistry(recentItems, () => { setViewing(null); show("home"); });
   // A task row names its bot, and keeps its started-in folder, only while the task is open.
   useEffect(() => {
     setFolderByTask((all) => {

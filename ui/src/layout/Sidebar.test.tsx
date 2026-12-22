@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
 import { FIXTURE_REVISION } from "../test/fixture-socket";
 import { BOT, FIRST, managedBots, openBots } from "../test/bots-app";
-import { AppShell, useBotsSlot, useRecentRegistry, type RecentItem } from "./AppShell";
+import { AppShell, useBotsSlot, useRecentRegistry, useSidebarMemory, type RecentItem } from "./AppShell";
 import { RECENT_LIMIT } from "./Sidebar";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
@@ -32,7 +32,7 @@ function Slot({ unread }: { unread: number }) {
 
 it("S1/S2: the slots in order with the Bots slot when the host has a bot store, and aria-current follows the screen", async () => {
   managedBots({ screen: "home" });
-  expect(primary()).toEqual(["New task", "Search", "Tasks", "Bots", "Skills", "Connectors"]);
+  expect(primary()).toEqual(["New task", "Search", "Tasks", "Bots", "Skills", "Connectors", "Changes"]);
   const u = user();
   await u.click(within(sidebar()).getByRole("button", { name: "Bots" }));
   expect(within(sidebar()).getByRole("button", { name: "Bots" })).toHaveAttribute("aria-current", "page");
@@ -44,7 +44,7 @@ it("S1/S2: the slots in order with the Bots slot when the host has a bot store, 
 
 it("S3: no Bots slot without a bot store, and none in the command palette", async () => {
   managedBots({ bots: null });
-  expect(primary()).toEqual(["New task", "Search", "Tasks", "Skills", "Connectors"]);
+  expect(primary()).toEqual(["New task", "Search", "Tasks", "Skills", "Connectors", "Changes"]);
   expect(document.querySelector('[data-rail="bots"]')).toBeNull();
   await user().keyboard("{Control>}k{/Control}");
   expect(within(screen.getByRole("dialog", { name: "Command palette" })).queryByRole("option", { name: "Bots" })).toBeNull();
@@ -175,4 +175,79 @@ it("S6c: with focus on the toggle, the shortcut keeps focus on the toggle that r
   await u.keyboard("{Control>}b{/Control}");
   expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
   expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveFocus();
+});
+
+function Memory({ ready, saves }: { ready: boolean; saves: boolean[] }) {
+  useSidebarMemory(ready ? { saved: null, save: (collapsed) => saves.push(collapsed) } : null);
+  return null;
+}
+
+it("S11: a toggle made before the host can save is held and saved once it can; never saved where it cannot", async () => {
+  const saves: boolean[] = [];
+  const view = render(<AppShell><Memory ready={false} saves={saves} /></AppShell>);
+  await user().keyboard("{Control>}b{/Control}");
+  expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
+  expect(saves).toEqual([]);
+  view.rerender(<AppShell><Memory ready saves={saves} /></AppShell>);
+  expect(saves).toEqual([true]);
+  // The held choice stands: the host's (empty) answer does not undo it.
+  expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
+  cleanup();
+  const none: boolean[] = [];
+  render(<AppShell><Memory ready={false} saves={none} /></AppShell>);
+  await user().keyboard("{Control>}b{/Control}");
+  expect(none).toEqual([]);
+  expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
+});
+
+it("S12: Changes stays in the sidebar with no count; its badge shows only above zero", () => {
+  render(<AppShell><p>body</p></AppShell>);
+  expect(screen.getByRole("button", { name: "Changes" })).toBeVisible();
+  expect(document.querySelector("[data-badge]")).toBeNull();
+});
+
+it("S13: focus inside Recent when the sidebar collapses goes to the Expand button", async () => {
+  render(<AppShell><Rows items={[{ id: "a", title: "Chat A", closed: false, current: false, open: () => {} }]} /></AppShell>);
+  const u = user();
+  document.querySelector<HTMLElement>("[data-recent-item]")!.focus();
+  await u.keyboard("{Control>}b{/Control}");
+  expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
+  expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveFocus();
+});
+
+it("S14: Show all runs the action the deck registered", async () => {
+  let all = 0;
+  const items: RecentItem[] = Array.from({ length: RECENT_LIMIT + 1 }, (_, i) => ({ id: `r${i}`, title: `Chat ${i}`, closed: false, current: false, open: () => {} }));
+  function Deck() { useRecentRegistry(items, () => { all += 1; }); return null; }
+  render(<AppShell><Deck /></AppShell>);
+  await user().click(document.querySelector<HTMLElement>("[data-recent-all]")!);
+  expect(all).toBe(1);
+});
+
+it("S15: Cmd/Ctrl+B ignores key repeat, works from a text field, and is ignored during IME composition", async () => {
+  render(<AppShell><input aria-label="field" /></AppShell>);
+  const field = screen.getByRole("textbox", { name: "field" });
+  field.focus();
+  const key = (init: KeyboardEventInit) => act(() => { field.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", ctrlKey: true, bubbles: true, cancelable: true, ...init })); });
+  key({});
+  expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
+  key({ repeat: true });
+  key({ repeat: true });
+  expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
+  key({ isComposing: true });
+  key({ keyCode: 229 });
+  expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
+  key({});
+  expect(sidebar()).toHaveAttribute("data-sidebar", "expanded");
+});
+
+it("S16: the collapsed brand is a button with a name and a tooltip, and goes to Tasks", async () => {
+  managedBots({ screen: "home" });
+  const u = user();
+  await u.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+  const brand = document.querySelector<HTMLElement>("[data-brand]")!;
+  expect(brand).toHaveAccessibleName("chela, Tasks");
+  expect(brand.querySelector("[data-tip]")).not.toBeNull();
+  await u.click(brand);
+  expect(document.querySelector('[data-rail="tasks"]')).toHaveAttribute("aria-current", "page");
 });
