@@ -91,6 +91,13 @@ pub fn quiet(name: &str) -> bool {
             | "monitor_stop"
             | "agent_list"
             | "agent_status"
+            | "set_task_goal"
+            | "update_task_ac"
+            | "task_phase"
+            | "get_goal"
+            | "set_goal"
+            | "goal_status"
+            | "done"
     )
 }
 
@@ -172,7 +179,7 @@ fn program(command: &str) -> Option<String> {
                 .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             if name_ok {
-                if value.starts_with(['"', '\'']) {
+                if value.chars().any(shell_special) {
                     return None;
                 }
                 rest = after;
@@ -187,12 +194,16 @@ fn program(command: &str) -> Option<String> {
             continue;
         }
         if token == "cd" {
-            let (head, tail) = rest.split_once("&&")?;
-            if head.trim_start().starts_with("cd ") {
-                rest = tail.trim_start();
-                continue;
+            // Only `cd <unquoted word> && ...`: a quote, escape, expansion or operator anywhere in
+            // the directory means the `&&` cannot be trusted to be a separator, so no subject.
+            let dir_and_tail = after;
+            let dir = dir_and_tail.split_ascii_whitespace().next()?;
+            if dir == "&&" || dir.starts_with('-') || dir.chars().any(shell_special) {
+                return None;
             }
-            return None;
+            let tail = dir_and_tail[dir.len()..].trim_start().strip_prefix("&&")?;
+            rest = tail.trim_start();
+            continue;
         }
         let name = token.rsplit('/').next()?;
         if name.starts_with('-') {
@@ -201,6 +212,14 @@ fn program(command: &str) -> Option<String> {
         return plain_word(name);
     }
     None
+}
+
+/// A character that can change what a shell word means (quotes, escapes, expansion, operators, globs).
+fn shell_special(c: char) -> bool {
+    matches!(
+        c,
+        '\'' | '"' | '\\' | '`' | '$' | ';' | '|' | '&' | '<' | '>' | '(' | ')' | '{' | '}' | '*' | '?' | '[' | ']' | '~' | '!' | '#'
+    )
 }
 
 /// The full text of a shell command, for the UI to show on request (#476): control characters
@@ -234,6 +253,8 @@ pub fn command_text(name: &str, input: &str) -> Option<CommandText> {
     if clean.trim().is_empty() {
         return None;
     }
+    // The page gets the masked text only: assignment values, secret flags and token shapes.
+    let clean = crate::command_mask::mask_command(&clean);
     if clean.chars().count() <= COMMAND_MAX {
         return Some(CommandText(clean));
     }
@@ -277,16 +298,26 @@ impl Failure {
 /// chela's JSON output (`exit_code:N`, `timeout`, `interrupted`, `signal:*`, `output_limit`).
 /// Anything else (another tool, a big or truncated output, an unknown value) is plain `Error`.
 pub fn failure(name: &str, output: &str) -> Failure {
+    shell_failure(name, output).unwrap_or(Failure::Error)
+}
+
+/// The failure a shell result reports even when chela marked it `is_error: false` (it does so for
+/// a command that exited nonzero): `None` for another tool, a clean exit, or output not read.
+pub fn shell_failure(name: &str, output: &str) -> Option<Failure> {
     if name != "bash" || output.len() > OUTPUT_MAX {
-        return Failure::Error;
+        return None;
     }
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(output) else {
-        return Failure::Error;
+        return None;
     };
     let Some(how) = map.get("returnCodeInterpretation").and_then(Value::as_str) else {
-        return Failure::Error;
+        // No interpretation is a clean exit, unless the run was stopped.
+        return (map.get("interrupted") == Some(&Value::Bool(true))).then_some(Failure::Interrupted);
     };
-    match how {
+    if how == "exit_code:0" {
+        return None;
+    }
+    Some(match how {
         "timeout" => Failure::Timeout,
         "interrupted" => Failure::Interrupted,
         "output_limit" => Failure::OutputLimit,
@@ -296,7 +327,7 @@ pub fn failure(name: &str, output: &str) -> Failure {
             .and_then(|n| n.parse::<u8>().ok())
             .filter(|n| *n >= 1)
             .map_or(Failure::Error, Failure::Exit),
-    }
+    })
 }
 
 /// The display summary of the call `name(input)`. `input` is chela's JSON text.
@@ -374,6 +405,15 @@ mod tests {
                 Some("some-command"),
             ),
             ("cd sub && cargo test", Some("cargo")),
+            ("cd 'drafts && PRIVATE tail' && git status", None),
+            ("cd \"a && PRIVATE\" && git status", None),
+            ("cd a\\ && PRIVATE && git status", None),
+            ("cd $HOME && git status", None),
+            ("cd a;b && git status", None),
+            ("cd -P x && git status", None),
+            ("cd a b && git status", None),
+            ("FOO=a'b c' PRIVATE", None),
+            ("FOO=$(x) ls", None),
             ("sudo -n x", None),
             ("sudo git status", Some("git")),
             ("env A=1 B=2 npm run build", Some("npm")),
@@ -394,6 +434,22 @@ mod tests {
         }
         let long = "a".repeat(41);
         assert_eq!(d("bash", json!({ "command": long })).subject, None);
+    }
+
+    #[test]
+    fn command_text_leaves_the_bridge_masked() {
+        let t = command_text(
+            "bash",
+            &json!({ "command": "cd a && API_KEY=sk-test-SECRET curl --token T0K -H 'Authorization: Bearer B3ARER' u" })
+                .to_string(),
+        )
+        .unwrap();
+        let wire = serde_json::to_value(&t).unwrap();
+        let text = wire.as_str().unwrap();
+        for leaked in ["SECRET", "T0K", "B3ARER"] {
+            assert!(!text.contains(leaked), "{text}");
+        }
+        assert!(text.starts_with("cd a && API_KEY=•••• curl --token ••••"), "{text}");
     }
 
     #[test]
@@ -436,6 +492,31 @@ mod tests {
             let input = json!({"command": "ls", "path": "a"}).to_string();
             assert_eq!(command_text(n, &input), None, "{n}");
         }
+    }
+
+    /// chela's bash executor returns a nonzero exit as a normal result (`is_error: false`).
+    #[test]
+    fn shell_failure_is_read_from_a_result_chela_calls_ok() {
+        let out = |how: Option<&str>, interrupted: bool| {
+            json!({"stdout": "", "stderr": "", "interrupted": interrupted, "returnCodeInterpretation": how})
+                .to_string()
+        };
+        assert_eq!(
+            shell_failure("bash", &out(Some("exit_code:2"), false)),
+            Some(Failure::Exit(2))
+        );
+        assert_eq!(shell_failure("bash", &out(None, false)), None);
+        assert_eq!(shell_failure("bash", &out(Some("exit_code:0"), false)), None);
+        assert_eq!(
+            shell_failure("bash", &out(None, true)),
+            Some(Failure::Interrupted)
+        );
+        assert_eq!(
+            shell_failure("bash", &out(Some("signal:9"), false)),
+            Some(Failure::Signal)
+        );
+        assert_eq!(shell_failure("read_file", &out(Some("exit_code:2"), false)), None);
+        assert_eq!(shell_failure("bash", "plain text"), None);
     }
 
     #[test]
@@ -501,6 +582,13 @@ mod tests {
         "agent_send",
         "await_reply",
         "report_phase",
+        "set_task_goal",
+        "update_task_ac",
+        "task_phase",
+        "get_goal",
+        "set_goal",
+        "goal_status",
+        "done",
         "agent_status",
         "content_store",
         "content_peek",

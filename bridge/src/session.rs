@@ -220,7 +220,10 @@ impl Session {
 
     fn finish_step(&mut self, id: &str, ok: bool, code: &str, exit: Option<u8>) {
         if let Some(step) = self.steps.iter_mut().rev().find(|s| s.id == id) {
-            step.done = Some((ok, code.to_owned(), exit));
+            // The first outcome stands: chela follows a `policy_block` with an error result for the same call.
+            if step.done.is_none() {
+                step.done = Some((ok, code.to_owned(), exit));
+            }
         } else if !ok {
             // A result for a step already dropped at the cap: a failure still counts.
             self.earlier.1 = self.earlier.1.saturating_add(1);
@@ -398,6 +401,9 @@ impl Session {
                     if self.quiet_ids.len() < 4 * crate::turn_view::MAX_STEPS {
                         self.quiet_ids.insert(id);
                     }
+                    // The page drops reply deltas after the authoritative text until the next tool
+                    // call; a hidden call still opens the next segment of the reply.
+                    out.push(UiEvent::ReplyContinues);
                     return out;
                 }
                 // #467: only a bounded display summary of the input crosses, never the input.
@@ -433,15 +439,22 @@ impl Session {
                 }
                 // #467: chela's output never crosses: a fixed code only (#476: and for a failed
                 // shell command the closed reason read from its output, never any text of it).
-                let failed = (!ok).then(|| {
-                    let name = self
-                        .steps
-                        .iter()
-                        .rev()
-                        .find(|s| s.id == id)
-                        .map_or("", |s| s.name.as_str());
-                    crate::tool_detail::failure(name, v["output"].as_str().unwrap_or_default())
-                });
+                // chela returns a shell command that exited nonzero as a normal result
+                // (`is_error: false`) whose output names the exit, so a shell result is read
+                // either way; any other tool fails only on `is_error`.
+                let name = self
+                    .steps
+                    .iter()
+                    .rev()
+                    .find(|s| s.id == id)
+                    .map_or("", |s| s.name.as_str());
+                let output = v["output"].as_str().unwrap_or_default();
+                let failed = if ok {
+                    crate::tool_detail::shell_failure(name, output)
+                } else {
+                    Some(crate::tool_detail::failure(name, output))
+                };
+                let ok = failed.is_none();
                 let code = failed.map_or("ok", crate::tool_detail::Failure::code);
                 let exit = failed.and_then(crate::tool_detail::Failure::exit);
                 self.finish_step(&id, ok, code, exit);
@@ -462,7 +475,9 @@ impl Session {
                     .as_str()
                     .map_or_else(|| self.last_tool.clone(), str::to_owned);
                 self.changes.on_blocked(&id);
-                if self.quiet_ids.remove(&id) {
+                // A denied bookkeeping call is still followed by its error result: the id stays
+                // until that arrives (it is dropped there, or with the turn).
+                if self.quiet_ids.contains(&id) {
                     return out;
                 }
                 // #21/#190: chela's policy reason is diagnostic text (it even suggests turning the
@@ -1002,7 +1017,14 @@ mod tests {
                 json!({"type":"policy_block","id":"q2","reason":"x"}),
             ],
         );
-        assert_eq!(out, vec![UiEvent::TurnStarted]);
+        assert_eq!(
+            out,
+            vec![
+                UiEvent::TurnStarted,
+                UiEvent::ReplyContinues,
+                UiEvent::ReplyContinues
+            ]
+        );
         let view = s.view();
         assert!(view.steps.is_empty());
         assert_eq!(view.earlier, (0, 0));
@@ -1066,6 +1088,82 @@ mod tests {
                 .unwrap()
                 .get("command")
                 .is_none()
+        );
+    }
+
+    /// The real wire: a nonzero exit comes back with `is_error: false`.
+    #[test]
+    fn nonzero_exit_with_is_error_false_is_a_failed_step() {
+        let mut s = Session::default();
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                bash_call("b", "false"),
+                json!({"type":"tool_result","id":"b","is_error":false,
+                       "output":json!({"stdout":"","stderr":"","interrupted":false,
+                                       "returnCodeInterpretation":"exit_code:2"}).to_string()}),
+                bash_call("c", "true"),
+                json!({"type":"tool_result","id":"c","is_error":false,
+                       "output":json!({"stdout":"","stderr":"","interrupted":false,
+                                       "returnCodeInterpretation":null}).to_string()}),
+            ],
+        );
+        assert!(out.contains(&UiEvent::ToolFinished {
+            id: "b".into(),
+            ok: false,
+            code: "exit".into(),
+            exit: Some(2)
+        }));
+        assert!(out.contains(&UiEvent::ToolFinished {
+            id: "c".into(),
+            ok: true,
+            code: "ok".into(),
+            exit: None
+        }));
+        let done: Vec<_> = s.view().steps.iter().map(|x| x.done.clone()).collect();
+        assert_eq!(done[0], Some((false, "exit".into(), Some(2))));
+        assert_eq!(done[1], Some((true, "ok".into(), None)));
+    }
+
+    #[test]
+    fn denied_quiet_call_leaves_no_failure() {
+        let mut s = Session::default();
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                call("r", "read_file", "a.md"),
+                result("r", false),
+                json!({"type":"tool_call","id":"q","name":"report_phase","input":"{}"}),
+                json!({"type":"policy_block","id":"q","reason":"x"}),
+                result("q", true),
+            ],
+        );
+        assert!(
+            !out.iter().any(|e| matches!(e, UiEvent::ToolFinished { id, .. } if id == "q")),
+            "{out:?}"
+        );
+        let view = s.view();
+        assert_eq!(view.steps.len(), 1);
+        assert_eq!(view.earlier, (0, 0));
+        assert!(view.steps[0].done.as_ref().is_some_and(|d| d.0));
+    }
+
+    #[test]
+    fn a_hidden_call_tells_the_page_the_reply_continues() {
+        let mut s = Session::default();
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                json!({"type":"tool_call","id":"q","name":"task_phase","input":"{}"}),
+            ],
+        );
+        assert_eq!(out, vec![UiEvent::TurnStarted, UiEvent::ReplyContinues]);
+        assert_eq!(
+            serde_json::to_string(&UiEvent::ReplyContinues).unwrap(),
+            r#"{"type":"reply_continues"}"#
         );
     }
 

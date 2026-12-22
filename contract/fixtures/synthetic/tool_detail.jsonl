@@ -12,5 +12,5 @@
 {"type":"tool_call","id":"h","name":"report_phase","input":"{\"phase\":\"plan\"}"}
 {"type":"tool_result","id":"h","output":"ok","is_error":false}
 {"type":"tool_call","id":"i","name":"bash","input":"{\"command\":\"API_KEY=sk-test-SECRET git status\"}"}
-{"type":"tool_result","id":"i","output":"{\"stdout\":\"\",\"stderr\":\"sk-test-SECRET\",\"interrupted\":false,\"returnCodeInterpretation\":\"exit_code:2\"}","is_error":true}
+{"type":"tool_result","id":"i","output":"{\"stdout\":\"\",\"stderr\":\"sk-test-SECRET\",\"interrupted\":false,\"returnCodeInterpretation\":\"exit_code:2\"}","is_error":false}
 {"type":"turn_end","stop_reason":"done"}

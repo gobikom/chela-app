@@ -32,6 +32,7 @@ mod snapshot;
 mod start_lists;
 #[cfg(all(test, unix))]
 mod test_script;
+pub mod command_mask;
 pub mod tool_detail;
 pub mod turn_view;
 pub mod wire;

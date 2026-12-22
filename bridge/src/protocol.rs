@@ -265,6 +265,9 @@ pub enum UiEvent {
     },
     /// Chela withdrew the preview it streamed (`message_delta_reset`).
     TextDeltaReset,
+    /// A tool call the bridge does not show (chela bookkeeping, #476) began: the reply's next
+    /// segment starts, so its deltas stream again (what `tool_started` does for a shown call).
+    ReplyContinues,
     /// The tool's name and a bounded display `detail` derived from its input (#467, reopening
     /// #200 for this one field): the raw `input` never crosses, and the detail is never logged.
     ToolStarted {
