@@ -1,12 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import { NameList } from "./NameList";
 import { NOTE, SECTION } from "./screen";
-import { Badge } from "../ui/Badge";
-import { FOCUS_INSET } from "../ui/Button";
 import { Card } from "../ui/Card";
-import { Icon } from "../ui/icons";
+import { Disclosure } from "../ui/Disclosure";
 import type { SkillSource } from "../protocol";
 import { SkillDetails } from "./SkillDetails";
 
@@ -19,27 +17,6 @@ export const SHOW_SKILL_NAMES = true;
 
 /** The groups, in the order shown (mockup G-A): chela's own `source` values, nothing guessed. */
 const GROUPS: readonly SkillSource[] = ["project_skills", "project_commands", "other"];
-
-/** One collapsible group: a disclosure button with the group's name and a count, then its skills as buttons. */
-function Group({ source, names, open, onToggle, onOpen }: {
-  source: SkillSource; names: string[]; open: boolean; onToggle: () => void; onOpen: (name: string) => void;
-}) {
-  const { t } = useTranslation();
-  const bodyId = useId();
-  return (
-    <section className="mb-3">
-      <button type="button" aria-expanded={open} aria-controls={bodyId} onClick={onToggle}
-        className={`mb-1.5 flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start text-13 font-semibold text-text2 hover:bg-ctl-h hover:text-fg ${FOCUS_INSET}`}>
-        <span aria-hidden="true" className={`inline-flex shrink-0 ${open ? "rotate-90" : ""}`}><Icon name="chevron" size={14} /></span>
-        <span className="min-w-0 flex-1">{t(`skills.group_${source}`)}</span>
-        <Badge>{names.length}</Badge>
-      </button>
-      <div id={bodyId} hidden={!open}>
-        {open && <NameList rows={names.map((name) => ({ key: name, name, onOpen: () => onOpen(name) }))} />}
-      </div>
-    </section>
-  );
-}
 
 /**
  * Skills of the visible task: how many chela loaded, their names grouped by where chela found them, and a details view per
@@ -60,9 +37,12 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
     if (detailOpen || returnTo.current === null) return;
     const name = returnTo.current;
     returnTo.current = null;
-    const row = [...(root.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].find((el) => el.dataset.row === name);
-    row?.focus();
+    const rows = [...(root.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])];
+    // The row it was opened from; if it is gone (the list changed meanwhile), the first row, else the first control.
+    (rows.find((el) => el.dataset.row === name) ?? rows[0] ?? root.current?.querySelector<HTMLElement>("button"))?.focus();
   }, [detailOpen]);
+  // Leaving the tab (or the task) closes an open details view: the row to return to and the groups' open state go with this panel.
+  useEffect(() => () => store?.getState().skillClose(), [store]);
   const sourceOf = (name: string): SkillSource => list?.items.find((item) => item.name === name)?.source ?? "other";
   const open = (name: string) => {
     returnTo.current = name;
@@ -87,8 +67,10 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
           {list ? (
             <>
               {groups.map(({ source, names }) => (
-                <Group key={source} source={source} names={names} open={!closed.has(source)} onOpen={open}
-                  onToggle={() => setClosed((now) => { const next = new Set(now); if (!next.delete(source)) next.add(source); return next; })} />
+                <Disclosure key={source} className="mb-3" label={t(`skills.group_${source}`)} count={names.length} open={!closed.has(source)}
+                  onToggle={() => setClosed((now) => { const next = new Set(now); if (!next.delete(source)) next.add(source); return next; })}>
+                  <NameList rows={names.map((name) => ({ key: name, name, onOpen: () => open(name) }))} />
+                </Disclosure>
               ))}
               {list.hidden > 0 && <p className={NOTE}>{t("skills.hidden", { count: list.hidden })}</p>}
             </>

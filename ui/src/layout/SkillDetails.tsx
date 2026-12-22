@@ -25,7 +25,7 @@ export function SkillDetails({ detail, source, onBack }: { detail: SkillDetail; 
   const what = source === "other"
     ? <p className="text-sm">{t("skills.desc_other")}</p>
     : detail.status === "loading"
-      ? <p role="status" className="text-sm text-muted">{t("skills.desc_loading")}</p>
+      ? <p className="text-sm text-muted">{t("skills.desc_loading")}</p>
       : detail.status === "ok"
         ? (
           <>
@@ -40,7 +40,7 @@ export function SkillDetails({ detail, source, onBack }: { detail: SkillDetail; 
               <p className={NOTE}>{t("skills.desc_none_hint")}</p>
             </>
           )
-          : <p role="status" className="text-sm">{t("skills.desc_unavailable")}</p>;
+          : <p className="text-sm">{t("skills.desc_unavailable")}</p>;
   return (
     // Keys bubble from any control inside; `role="region"` names the view for assistive tech.
     <section aria-label={t("skills.detail_label")} onKeyDown={onKeyDown}>
@@ -55,7 +55,8 @@ export function SkillDetails({ detail, source, onBack }: { detail: SkillDetail; 
         <Badge>{t(`skills.source_${source}`)}</Badge>
       </div>
       <h3 className={SECTION}>{t("skills.what_title")}</h3>
-      {what}
+      {/* Always mounted, so a screen reader announces the description (or the empty / error line) when it replaces "Reading...". */}
+      <div role="status" aria-live="polite">{what}</div>
       <h3 className={SECTION}>{t("skills.where_title")}</h3>
       <p className="text-sm">{t(`skills.where_${source}`)}</p>
       <h3 className={SECTION}>{t("skills.use_title")}</h3>

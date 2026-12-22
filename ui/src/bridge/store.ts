@@ -179,7 +179,9 @@ export type State = {
     /** Bridge-reported: chela is kept to the folder on this platform (#239). Gates the "only in this folder" line. */
     confined: boolean;
     /** chela's skill names and instruction layers for this task (#222, #224); absent when chela sent none. */
-    skillList?: SkillList; instructions?: InstructionRow[] } | null;
+    skillList?: SkillList; instructions?: InstructionRow[];
+    /** This bridge answers `skill_info` (an older one does not and is never asked). */
+    skillDetails?: true } | null;
   /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
   stopped: StopReason | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -395,6 +397,8 @@ export function createTaskStore(): TaskStore {
     })),
     skillAsk: (name, read = true) => set((s) => {
       if (!read) return { skillDetail: { name, status: "none" }, skillOut: null };
+      // An older bridge would refuse the command: never send it, say unavailable.
+      if (!s.taskInfo?.skillDetails) return { skillDetail: { name, status: "unavailable" }, skillOut: null };
       const id = `s${s.skillSeq + 1}`;
       return { skillDetail: { name, status: "loading" }, skillOut: { id, name }, skillSeq: s.skillSeq + 1 };
     }),
@@ -515,7 +519,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.instructions && { instructions: event.instructions }) } };
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }) } };
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
             // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,

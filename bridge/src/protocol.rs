@@ -341,6 +341,10 @@ pub enum UiEvent {
         /// path or content. Absent when chela did not report them.
         #[serde(skip_serializing_if = "Option::is_none")]
         instructions: Option<Vec<InstructionRow>>,
+        /// Present (`true`) when this bridge answers `skill_info`. An older bridge sends no such
+        /// field (it would refuse the command as `bad_command`), so the UI never sends it then.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skill_details: Option<bool>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

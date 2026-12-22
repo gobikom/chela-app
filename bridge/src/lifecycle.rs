@@ -159,6 +159,7 @@ impl TaskInfo {
             connectors: counts.connectors,
             skill_list: lists.skills.clone(),
             instructions: lists.instructions.clone(),
+            skill_details: Some(true),
         }
     }
 }
@@ -346,6 +347,7 @@ pub fn spawn_with_preview_limits(
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
+    let skill_root = launch_pin(&wire.folder, slots, wait);
     let baselines = watch.as_ref().map(|w| w.resolved.clone());
     let compared = watch.as_ref().map(|w| w.compared.clone());
     let dropped = watch.as_ref().map(|w| w.dropped.clone());
@@ -377,6 +379,7 @@ pub fn spawn_with_preview_limits(
             watch,
             preview,
             skills: lists.skills.clone(),
+            skill_root,
         },
     ));
     Handle {
@@ -418,6 +421,9 @@ struct Shared {
     /// The skills chela reported at start: a `skill_info` is answered only for a name in it, and its
     /// source says which file to read (D2).
     skills: Option<crate::protocol::SkillList>,
+    /// The launch pin skill descriptions are read from. Unlike `preview` it exists for every
+    /// sandbox preset, a Read only task included (a read follows no link and writes nothing).
+    skill_root: Option<crate::preview::Source>,
 }
 
 /// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
@@ -432,6 +438,15 @@ fn preview_pin(
     if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
         return None;
     }
+    launch_pin(folder, slots, wait)
+}
+
+/// The launch-pinned folder as a read source, whatever the sandbox preset.
+fn launch_pin(
+    folder: &crate::folder::Pinned,
+    slots: &'static std::sync::atomic::AtomicUsize,
+    wait: Duration,
+) -> Option<crate::preview::Source> {
     let pin = Arc::new(crate::snapshot::Pin::of(folder)?);
     let root = folder.path().to_string_lossy().into();
     Some(crate::preview::Source {
@@ -561,7 +576,7 @@ fn skill_request(
     if source == SkillSource::Other {
         return reply(out, id, Err(preview::Refusal::NotFound));
     }
-    let Some(root) = state.preview.clone() else {
+    let Some(root) = state.skill_root.clone() else {
         return reply(out, id, Err(preview::Refusal::Unavailable));
     };
     // A task started inside a secret folder (`.ssh`, `.git`, ...) reads nothing, as `preview` does.
@@ -1233,6 +1248,7 @@ mod tests {
             watch: None,
             preview: None,
             skills: None,
+            skill_root: None,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1274,6 +1290,12 @@ mod tests {
                 root: root.to_string_lossy().into(),
             }),
             skills: None,
+            skill_root: pinned.then(|| crate::preview::Source {
+                pin: Arc::new(crate::snapshot::Pin::at(root).unwrap()),
+                slots: Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0))),
+                wait: crate::preview::READ_WAIT,
+                root: root.to_string_lossy().into(),
+            }),
         }
     }
 
@@ -1454,6 +1476,34 @@ mod tests {
         assert_eq!(
             reply_of(&mut events).await,
             skill_event("s2", "unavailable", None)
+        );
+    }
+
+    /// A Read only task has no Changed files preview, but its skills still have descriptions: the
+    /// skill read uses the launch pin on its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_only_task_still_reads_its_skill_description() {
+        use crate::protocol::{SkillItem, SkillList, SkillSource};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".claude/skills/format/SKILL.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "---\ndescription: Read only works\n---\n").unwrap();
+        let mut state = preview_state(dir.path(), &[], true);
+        state.preview = None; // what `preview_pin` gives the Read only preset
+        state.skills = Some(SkillList {
+            items: vec![SkillItem {
+                name: "format".into(),
+                source: SkillSource::ProjectSkills,
+            }],
+            hidden: 0,
+        });
+        let busy = Arc::new(AtomicBool::new(false));
+        let (out, mut events) = broadcast::channel(16);
+        skill_request(&state, &busy, &out, "s1".into(), "format".into());
+        assert_eq!(
+            reply_of(&mut events).await,
+            skill_event("s1", "ok", Some("Read only works"))
         );
     }
 
@@ -1718,6 +1768,7 @@ mod tests {
             }),
             preview: None,
             skills: None,
+            skill_root: None,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -2069,6 +2120,7 @@ mod tests {
                 watch: None,
                 preview: None,
                 skills: None,
+                skill_root: None,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),

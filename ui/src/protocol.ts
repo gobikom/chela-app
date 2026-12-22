@@ -116,6 +116,8 @@ export type UiEvent =
     skill_list?: SkillList;
     /** chela's instruction layers (#224): fixed kinds and counts, never a path. Absent from an older chela. */
     instructions?: InstructionRow[];
+    /** Present (true) only when this bridge answers `skill_info`; an older bridge refuses it, so the UI never sends it then. */
+    skill_details?: true;
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
   | { type: "helper_started"; helper: number; kind: HelperKind; model: string | null }
@@ -181,7 +183,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?" | "boolean?";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -201,7 +203,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", instructions: "instructions?",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", instructions: "instructions?", skill_details: "boolean?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string" },
   helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
@@ -254,6 +256,7 @@ function readInstructions(value: unknown): InstructionRow[] | null {
 const fieldOk = (value: unknown, field: Field) => {
   // Read by `readSkillList` / `readInstructions` in `classifyInner`, never through this check.
   if (field === "skill-list?" || field === "instructions?") return true;
+  if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
   if (field === "string[]") return Array.isArray(value) && value.every((item) => typeof item === "string");
@@ -342,7 +345,7 @@ function classifyInner(raw: string): Classified {
       kind: "known",
       event: {
         type, folder: record.folder, sandbox, model, provider, skills, connectors, confined,
-        ...(skillList && { skill_list: skillList }), ...(instructions && { instructions }),
+        ...(skillList && { skill_list: skillList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }),
       },
     };
   }

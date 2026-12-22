@@ -6,7 +6,7 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 const INFO = {
   type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
-  skills: 5, connectors: 0,
+  skills: 5, connectors: 0, skill_details: true,
   skill_list: {
     items: [
       { name: "review:quick", source: "project_commands" }, { name: "lint", source: "project_commands" },

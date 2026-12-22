@@ -17,49 +17,82 @@ use crate::{preview::Refusal, protocol::SkillSource, snapshot::Pin};
 /// The most characters of a description kept.
 pub(crate) const MAX_DESCRIPTION_CHARS: usize = 500;
 
-/// The relative paths chela may have loaded `name` from, most likely first. `Other` has none.
+/// Every spelling of the `md` extension chela accepts (`eq_ignore_ascii_case("md")`, skills.rs
+/// `has_md_extension`): a case-sensitive disk can hold any of them.
+const MD: [&str; 4] = ["md", "mD", "Md", "MD"];
+
+/// Every relative path chela's `discover_in_dir` (chela-kernel skills.rs) could have loaded `name`
+/// from, below the one folder the task was started in. `project_skills` is
+/// `.claude/skills/<name>/SKILL.md` (the file name is exact). `project_commands` is a flat
+/// `.claude/commands/<name>.<md>` (the stem is the whole name, a `:` included) or
+/// `.claude/commands/<ns>/<stem>.<md>` for the name `<ns>:<stem>`, one candidate per `:` in the
+/// name (a folder or a stem may hold a `:` itself). `Other` has none.
+///
+/// More than one existing file can map to a name (`a:b.md` and `a/b.md`, or `x.md` and `x.MD`):
+/// chela keeps whichever its directory listing met first, and the app cannot know which, so
+/// [`read_description`] answers "no description" for that name rather than guess.
+///
+/// Residual limit, accepted: chela also walks up to the nearest `.git`, and a closer folder shadows
+/// a parent. The app reads only the launch folder, so a skill chela loaded from a parent folder
+/// has no file here (no description), and a file added to the launch folder after launch is read
+/// as if chela had loaded it. The details view says the first in its fixed hint.
 pub(crate) fn candidates(name: &str, source: SkillSource) -> Vec<String> {
     match source {
         SkillSource::ProjectSkills => vec![format!(".claude/skills/{name}/SKILL.md")],
         SkillSource::ProjectCommands => {
-            let mut paths = vec![format!(".claude/commands/{name}.md")];
-            // `<ns>:<stem>`: the name has a `:` only where the folder ends (a folder or a file
-            // name may hold a `:` itself, so every split is a candidate).
+            let mut stems = vec![(String::new(), name.to_owned())];
             for (at, _) in name.match_indices(':') {
                 let (ns, stem) = (&name[..at], &name[at + 1..]);
                 if !ns.is_empty() && !stem.is_empty() {
-                    paths.push(format!(".claude/commands/{ns}/{stem}.md"));
+                    stems.push((format!("{ns}/"), stem.to_owned()));
                 }
             }
-            paths
+            stems
+                .iter()
+                .flat_map(|(dir, stem)| {
+                    MD.iter()
+                        .map(move |ext| format!(".claude/commands/{dir}{stem}.{ext}"))
+                })
+                .collect()
         }
         SkillSource::Other => Vec::new(),
     }
 }
 
-/// The `description:` of the `---` frontmatter, as chela reads it (`parse_frontmatter`): one line,
-/// optional matching quotes. A block scalar (`>`, `|`) or an empty value is no description.
-pub(crate) fn description_of(content: &str) -> Option<String> {
-    let trimmed = content.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
-    let after_open = trimmed.strip_prefix("---")?;
-    let after_open = after_open
-        .strip_prefix("\r\n")
-        .or_else(|| after_open.strip_prefix('\n'))
-        .unwrap_or(after_open);
-    let end = after_open.find("\n---")?;
-    let value = after_open[..end]
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("description:"))?
-        .trim();
-    let value = value
+/// chela's `strip_yaml_quotes`: one matching pair of quotes.
+fn strip_quotes(value: &str) -> (&str, bool) {
+    value
         .strip_prefix('"')
         .and_then(|v| v.strip_suffix('"'))
         .or_else(|| value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')))
-        .unwrap_or(value);
-    if value.is_empty() || matches!(value.chars().next(), Some('>' | '|')) {
+        .map_or((value, false), |v| (v, true))
+}
+
+/// The `description:` of the `---` frontmatter, selected exactly as chela's `parse_frontmatter`
+/// does: the file must start (after leading whitespace) with `---`, the block ends at the first
+/// `\n---`, and of the `description:` lines the last non-empty value wins. One difference, on
+/// purpose: an unquoted lone YAML block indicator (`>`, `|`, `>-`, ...) is not a description, it
+/// only introduces lines the one-line reader never sees; a quoted `"> note"` is kept.
+pub(crate) fn description_of(content: &str) -> Option<String> {
+    let trimmed = content.trim_start();
+    if !trimmed.starts_with("---") {
         return None;
     }
-    clean(value)
+    let after_open = &trimmed[3..];
+    let after_open = after_open.strip_prefix('\n').unwrap_or(after_open);
+    let closing = after_open.find("\n---")?;
+    let mut found = None;
+    for line in after_open[..closing].lines() {
+        let Some(rest) = line.trim().strip_prefix("description:") else {
+            continue;
+        };
+        let (value, quoted) = strip_quotes(rest.trim());
+        let indicator = !quoted && matches!(value, ">" | "|" | ">-" | "|-" | ">+" | "|+");
+        if !value.is_empty() && !indicator {
+            found = Some(value);
+        }
+    }
+    clean(found?)
 }
 
 /// Keeps only characters that draw as themselves (no control, bidi or invisible character), folds
@@ -90,26 +123,38 @@ fn clean(text: &str) -> Option<String> {
 }
 
 /// Blocking: the description of `name` below the pinned folder. `Ok` is the text; `NotFound` is
-/// "no description" (no file, a file that is too large, binary, or has no description);
-/// `Unavailable` is a read that could not be made.
+/// "no description" (no file, several files that could be the skill, a file that is too large,
+/// binary, or has no description); `Unavailable` is a read that could not be made.
 #[cfg(unix)]
 pub(crate) fn read_description(
     pin: &Pin,
     name: &str,
     source: SkillSource,
 ) -> Result<String, Refusal> {
+    let mut found: Vec<Result<String, Refusal>> = Vec::new();
     for rel in candidates(name, source) {
         #[cfg(test)]
         crate::preview::stall(&rel);
         match crate::preview::read(pin, &rel) {
-            Ok(text) => return description_of(&text).ok_or(Refusal::NotFound),
             Err(Refusal::NotFound) => {}
             Err(Refusal::Unavailable | Refusal::Busy) => return Err(Refusal::Unavailable),
-            // This file exists but cannot be read as text: it is the skill's file all the same.
-            Err(_) => return Err(Refusal::NotFound),
+            // A file that exists but cannot be read as text still counts as a candidate.
+            other => found.push(other),
         }
     }
-    Err(Refusal::NotFound)
+    // What each candidate that exists says. On a case-insensitive disk (APFS) every spelling of
+    // `md` is the same file, so equal answers are one answer; different answers are ambiguous.
+    let said: Vec<Option<String>> = found
+        .iter()
+        .map(|read| read.as_ref().ok().and_then(|text| description_of(text)))
+        .collect();
+    match said.split_first() {
+        Some((first, rest)) if rest.iter().all(|other| other == first) => {
+            first.clone().ok_or(Refusal::NotFound)
+        }
+        // No file, or files that disagree: no description.
+        _ => Err(Refusal::NotFound),
+    }
 }
 
 #[cfg(not(unix))]
@@ -123,25 +168,38 @@ mod tests {
 
     #[test]
     fn candidates_follow_chelas_layout() {
+        let ext = |stem: &str| -> Vec<String> {
+            ["md", "mD", "Md", "MD"]
+                .iter()
+                .map(|e| format!("{stem}.{e}"))
+                .collect()
+        };
         assert_eq!(
             candidates("format", SkillSource::ProjectSkills),
             [".claude/skills/format/SKILL.md"]
         );
         assert_eq!(
             candidates("recap", SkillSource::ProjectCommands),
-            [".claude/commands/recap.md"]
+            ext(".claude/commands/recap")
         );
+        let mut want = ext(".claude/commands/prp-core:prp-plan");
+        want.extend(ext(".claude/commands/prp-core/prp-plan"));
         assert_eq!(
             candidates("prp-core:prp-plan", SkillSource::ProjectCommands),
-            [
-                ".claude/commands/prp-core:prp-plan.md",
-                ".claude/commands/prp-core/prp-plan.md"
-            ]
+            want
         );
+        // Two colons: every split is a folder / stem pair.
+        let two = candidates("a:b:c", SkillSource::ProjectCommands);
+        for path in ["a:b:c.md", "a/b:c.md", "a:b/c.MD"] {
+            assert!(two.contains(&format!(".claude/commands/{path}")), "{path}");
+        }
         assert!(candidates("x", SkillSource::Other).is_empty());
         // A leading or trailing colon never makes an empty folder or file name.
         for path in candidates("a:", SkillSource::ProjectCommands) {
-            assert!(!path.contains("//") && !path.contains("/.md"), "{path}");
+            assert!(
+                !path.contains("//") && !path.contains("/.m") && !path.contains("/."),
+                "{path}"
+            );
         }
     }
 
@@ -165,10 +223,6 @@ mod tests {
             Some("Crlf".into())
         );
         assert_eq!(
-            d("\u{feff}---\ndescription: Bom\n---\n"),
-            Some("Bom".into())
-        );
-        assert_eq!(
             d("---\ndescription: ไทย 日本語\n---\n"),
             Some("ไทย 日本語".into())
         );
@@ -177,14 +231,48 @@ mod tests {
             "---\nname: x\n---\n",
             "---\ndescription:\n---\n",
             "---\ndescription: >\n  folded\n---\n",
-            "---\ndescription: |\n  literal\n---\n",
+            "---\ndescription: |-\n  literal\n---\n",
             "---\ndescription: x\nno closing fence",
+            // chela does not strip a byte-order mark, so it sees no frontmatter either.
+            "\u{feff}---\ndescription: Bom\n---\n",
             "",
         ] {
             assert_eq!(d(none), None, "{none:?}");
         }
         // A `description:` after the closing fence is body text.
         assert_eq!(d("---\nname: x\n---\ndescription: body\n"), None);
+    }
+
+    /// Parity with chela's `parse_frontmatter`: the last non-empty value wins, an empty one never
+    /// replaces it, and a quoted value that starts with `>` or `|` is text.
+    #[test]
+    fn frontmatter_selection_matches_chela() {
+        let d = |s: &str| description_of(s);
+        assert_eq!(
+            d("---\ndescription: First\ndescription: Second\n---\n"),
+            Some("Second".into())
+        );
+        assert_eq!(
+            d("---\ndescription: Real\ndescription:\n---\n"),
+            Some("Real".into())
+        );
+        assert_eq!(
+            d("---\ndescription:\ndescription: Later\n---\n"),
+            Some("Later".into())
+        );
+        assert_eq!(
+            d("---\ndescription: \"> quoted\"\n---\n"),
+            Some("> quoted".into())
+        );
+        assert_eq!(
+            d("---\ndescription: '| pipe'\n---\n"),
+            Some("| pipe".into())
+        );
+        assert_eq!(d("---\ndescription: > note\n---\n"), Some("> note".into()));
+        assert_eq!(
+            d("---\ndescription: Real\ndescription: >\n---\n"),
+            Some("Real".into())
+        );
     }
 
     #[test]
@@ -338,6 +426,59 @@ mod tests {
             assert_eq!(
                 ask(other.path(), "x", SkillSource::ProjectSkills),
                 Err(Refusal::NotFound)
+            );
+        }
+
+        #[test]
+        fn several_files_that_could_be_the_skill_are_ambiguous() {
+            let dir = tempfile::tempdir().unwrap();
+            let r = dir.path();
+            let body = |d: &str| format!("---\ndescription: {d}\n---\n");
+            // A flat `a:b.md` and a namespaced `a/b.md`.
+            put(r, ".claude/commands/a:b.md", body("flat").as_bytes());
+            put(r, ".claude/commands/a/b.md", body("namespaced").as_bytes());
+            // `x.md` and `x.MD` (two files on a case-sensitive disk).
+            put(r, ".claude/commands/x.md", body("lower").as_bytes());
+            let upper = r.join(".claude/commands/x.MD");
+            fs::write(&upper, body("upper")).unwrap();
+            let case_sensitive = fs::read_dir(r.join(".claude/commands"))
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("x.")
+                })
+                .count()
+                == 2;
+            assert_eq!(
+                ask(r, "a:b", SkillSource::ProjectCommands),
+                Err(Refusal::NotFound)
+            );
+            if case_sensitive {
+                assert_eq!(
+                    ask(r, "x", SkillSource::ProjectCommands),
+                    Err(Refusal::NotFound)
+                );
+            }
+            // The unambiguous spellings read: `.MD` alone, and a namespaced file alone.
+            put(r, ".claude/commands/only.MD", body("shouting").as_bytes());
+            put(r, ".claude/commands/ns/solo.md", body("alone").as_bytes());
+            assert_eq!(
+                ask(r, "only", SkillSource::ProjectCommands),
+                Ok("shouting".into())
+            );
+            assert_eq!(
+                ask(r, "ns:solo", SkillSource::ProjectCommands),
+                Ok("alone".into())
+            );
+            // Files that agree are one answer, whatever the spelling.
+            put(r, ".claude/commands/same.md", body("one").as_bytes());
+            fs::write(r.join(".claude/commands/same.Md"), body("one")).unwrap();
+            assert_eq!(
+                ask(r, "same", SkillSource::ProjectCommands),
+                Ok("one".into())
             );
         }
 

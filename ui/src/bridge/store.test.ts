@@ -746,6 +746,7 @@ describe("helpers (#344)", () => {
 
 describe("skill details (D2): one request out, the reply matched by id", () => {
   const st = () => useStore.getState();
+  beforeEach(() => st().apply({ type: "task_info", folder: "~/a", sandbox: null, model: null, provider: "chatgpt", skills: 1, connectors: 0, confined: true, skill_details: true }));
   const reply = (id: string, body: object) => st().apply({ type: "skill_info", id, ...body } as never);
 
   it("opening a skill shows loading with an id of its own; the reply with that id fills it in", () => {
@@ -777,6 +778,12 @@ describe("skill details (D2): one request out, the reply matched by id", () => {
     expect(st().skillOut).toEqual({ id: "s2", name: "b" });
     reply("s1", { status: "ok", description: "for a" });
     expect(st().skillDetail).toEqual({ name: "b", status: "loading" });
+  });
+  it("a bridge that does not say it answers skill_info is never asked", () => {
+    st().apply({ type: "task_info", folder: "~/a", sandbox: null, model: null, provider: "chatgpt", skills: 1, connectors: 0, confined: true });
+    st().skillAsk("format");
+    expect(st().skillDetail).toEqual({ name: "format", status: "unavailable" });
+    expect(st().skillOut).toBeNull();
   });
   it("a skill with no known file shows as having no description, with no request", () => {
     st().skillAsk("x", false);

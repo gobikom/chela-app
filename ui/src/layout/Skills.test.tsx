@@ -25,7 +25,7 @@ const SKILLS = {
 const taskInfo = (skill_list: object | undefined = SKILLS) => {
   const event = parseEvent(JSON.stringify({
     type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
-    skills: 4, connectors: 0, ...(skill_list && { skill_list }),
+    skills: 4, connectors: 0, skill_details: true, ...(skill_list && { skill_list }),
   }));
   act(() => { if (event) useStore.getState().apply(event); });
 };
@@ -70,6 +70,31 @@ describe("Skills grouping (G-A)", () => {
 });
 
 describe("Skill details (D2)", () => {
+  it("an older bridge (no skill_details): unavailable at once, and no request is made", async () => {
+    const event = parseEvent(JSON.stringify({
+      type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "m", provider: "chatgpt",
+      skills: 1, connectors: 0, skill_list: SKILLS,
+    }));
+    act(() => { if (event) useStore.getState().apply(event); });
+    render(<Skills />, { wrapper });
+    await userEvent.click(screen.getByRole("button", { name: "format" }));
+    expect(screen.getByText(en["skills.desc_unavailable"])).toBeInTheDocument();
+    expect(useStore.getState().skillOut).toBeNull();
+  });
+  it("leaving the Skills tab closes the open details, and a mounted live region announces the description", async () => {
+    taskInfo();
+    const { unmount } = render(<Skills />, { wrapper });
+    await userEvent.click(screen.getByRole("button", { name: "format" }));
+    const live = screen.getByRole("region", { name: en["skills.detail_label"] }).querySelector('[role="status"]')!;
+    expect(live).toHaveAttribute("aria-live", "polite");
+    answer({ status: "ok", description: "Formats code" });
+    expect(live).toHaveTextContent("Formats code");
+    unmount();
+    expect(useStore.getState().skillDetail).toBeNull();
+    render(<Skills />, { wrapper });
+    expect(screen.getByRole("button", { name: "format" })).toBeInTheDocument();
+  });
+
   const openSkill = async (name: string) => { await userEvent.click(screen.getByRole("button", { name })); };
 
   it("opens on click: name, source, fixed where text, loading, and one request out", async () => {
