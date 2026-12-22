@@ -1,8 +1,16 @@
-//! Masks secrets in the shell command text the page may open (#476). The text still holds what the
-//! model wrote, so before it leaves the bridge every shell variable assignment value, the value of
-//! a secret-looking flag or header, a bearer or basic credential, a URL password and well-known
-//! token shapes become [`MASK`]. The rule is conservative: when in doubt, mask. The unmasked text
-//! is never kept past this function and never logged.
+//! Masks secrets in the shell command text the page may open (#476).
+//!
+//! SCOPE, deliberately capped: this hides the common credentials from a screen that someone else may
+//! be looking at (a screen share, a recording). It is best-effort and NOT a security boundary: it does
+//! not try to know every tool's options, and it will not be extended to chase them. The full text never
+//! leaves the person's own app (it crosses only the local bridge socket into the page) and never
+//! reaches a log (`CommandText`'s `Debug` is redacted, nothing here uses `tracing`).
+//!
+//! What is masked, when in doubt: every shell variable assignment value; the value of a secret-named
+//! flag; `curl`/`wget` credential options (`-u`/`--user`, `-b`/`--cookie`, `--proxy-user`,
+//! `--http-user`, `--http-password`, ...); the value of any `-H`/`--header` whose name is Cookie,
+//! Authorization, Proxy-Authorization or contains token/key/secret/auth; bearer and basic credentials;
+//! a URL password; and well-known token shapes. All become [`MASK`].
 
 /// What a masked value reads as.
 pub const MASK: &str = "••••";
@@ -11,6 +19,18 @@ pub const MASK: &str = "••••";
 const PASSWORD_P: &[&str] = &[
     "mysql", "mysqldump", "mysqladmin", "mariadb", "mongo", "mongosh", "redis-cli", "sshpass",
 ];
+
+/// Programs whose short `-u` / `-b` take a credential or cookie.
+const CURL_LIKE: &[&str] = &["curl", "wget", "http", "https", "xh"];
+
+/// Long options whose value is a user, a password or a cookie.
+const CRED_LONG: &[&str] = &[
+    "--user", "--proxy-user", "--http-user", "--ftp-user", "--cookie", "--proxy-password",
+    "--http-password", "--ftp-password", "--password", "--oauth2-bearer",
+];
+
+/// Short curl flags that take no value, which may precede a final `u` / `b` in one cluster (`-sSu`).
+const CURL_PLAIN: &str = "sSLkvfiIgGOjJNnqVZ#";
 
 /// Words in a flag, header or `name=value` that make its value a secret.
 const SECRET_WORDS: &[&str] = &[
@@ -95,11 +115,31 @@ fn unquote_program(word: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// A header given to `-H` / `--header`: when its name is a secret one (Cookie, Authorization,
+/// Proxy-Authorization, or containing token/key/secret/auth) the whole value is masked, quotes kept.
+/// The flag is `true` when the value is a separate word (`Cookie:` then the value).
+fn mask_header(word: &str) -> (String, bool) {
+    let quote = word.chars().next().filter(|c| matches!(c, '\'' | '"'));
+    let inner = match quote {
+        Some(q) => word[1..].strip_suffix(q).unwrap_or(&word[1..]),
+        None => word,
+    };
+    let Some((name, value)) = inner.split_once(':') else {
+        return (word.to_owned(), false);
+    };
+    if !is_secret_name(name.trim()) {
+        return (word.to_owned(), false);
+    }
+    let q = quote.map(String::from).unwrap_or_default();
+    (format!("{q}{name}: {MASK}{q}"), quote.is_none() && value.is_empty())
+}
+
 /// Masks assignments, secret flags and `-p` passwords word by word.
 fn mask_words(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut program: Option<String> = None;
     let mut mask_next = false;
+    let mut header_next = false;
     for (s, e, is_word) in words(text) {
         let w = &text[s..e];
         if !is_word {
@@ -107,6 +147,7 @@ fn mask_words(text: &str) -> String {
             if matches!(w, ";" | "|" | "&" | "(" | "\n") {
                 program = None;
                 mask_next = false;
+                header_next = false;
             }
             out.push_str(w);
             continue;
@@ -114,6 +155,13 @@ fn mask_words(text: &str) -> String {
         if mask_next {
             mask_next = false;
             out.push_str(MASK);
+            continue;
+        }
+        if header_next {
+            header_next = false;
+            let (masked, more) = mask_header(w);
+            out.push_str(&masked);
+            mask_next = more;
             continue;
         }
         if let Some((name, _)) = w.split_once('=') {
@@ -127,6 +175,59 @@ fn mask_words(text: &str) -> String {
         }
         if w.starts_with('-') && w.len() > 1 {
             let long = w.starts_with("--");
+            if w == "-H" || w == "--header" {
+                header_next = true;
+                out.push_str(w);
+                continue;
+            }
+            if let Some(value) = w.strip_prefix("--header=") {
+                let (masked, more) = mask_header(value);
+                out.push_str("--header=");
+                out.push_str(&masked);
+                mask_next = more;
+                continue;
+            }
+            if !long && let Some(value) = w.strip_prefix("-H") {
+                let (masked, more) = mask_header(value);
+                out.push_str("-H");
+                out.push_str(&masked);
+                mask_next = more;
+                continue;
+            }
+            if long && CRED_LONG.contains(&w.to_ascii_lowercase().as_str()) {
+                mask_next = true;
+                out.push_str(w);
+                continue;
+            }
+            if let Some((flag, _)) = w.split_once('=')
+                && long
+                && CRED_LONG.contains(&flag.to_ascii_lowercase().as_str())
+            {
+                out.push_str(flag);
+                out.push('=');
+                out.push_str(MASK);
+                continue;
+            }
+            if !long && program.as_deref().is_some_and(|p| CURL_LIKE.contains(&p)) {
+                let body = &w[1..];
+                let first = body.chars().next();
+                if matches!(first, Some('u' | 'b')) {
+                    if body.len() == 1 {
+                        mask_next = true;
+                        out.push_str(w);
+                    } else {
+                        out.push_str(&w[..2]);
+                        out.push_str(MASK);
+                    }
+                    continue;
+                }
+                let (head, last) = body.split_at(body.len() - 1);
+                if matches!(last, "u" | "b") && head.chars().all(|c| CURL_PLAIN.contains(c)) {
+                    mask_next = true;
+                    out.push_str(w);
+                    continue;
+                }
+            }
             if let Some((flag, _)) = w.split_once('=')
                 && is_secret_name(flag)
             {
@@ -308,6 +409,50 @@ mod tests {
         // -p is only a password for the mysql-like programs.
         assert_eq!(m("mkdir -p a/b"), "mkdir -p a/b");
         assert_eq!(m("ls && mysql -p s"), "ls && mysql -p ••••");
+    }
+
+    #[test]
+    fn curl_and_wget_credential_options_are_masked() {
+        let cases = [
+            ("curl -u 'alice:qa-sample-pass' https://x", "curl -u •••• https://x"),
+            ("curl -ualice:pw https://x", "curl -u•••• https://x"),
+            ("curl -su alice:pw https://x", "curl -su •••• https://x"),
+            ("curl --user alice:pw https://x", "curl --user •••• https://x"),
+            ("curl --user=alice:pw https://x", "curl --user=•••• https://x"),
+            ("curl -b 'sid=qa-sample-value' https://x", "curl -b •••• https://x"),
+            ("curl --cookie sid=1 https://x", "curl --cookie •••• https://x"),
+            ("curl --proxy-user p:q https://x", "curl --proxy-user •••• https://x"),
+            ("wget --user bob --password hunter2 u", "wget --user •••• --password •••• u"),
+            ("wget --http-password=hunter2 u", "wget --http-password=•••• u"),
+            ("wget --http-user=bob u", "wget --http-user=•••• u"),
+            ("cd x && curl -u a:b u", "cd x && curl -u •••• u"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(m(input), want, "{input}");
+        }
+        // -u and -b are credentials only for the programs that use them so.
+        assert_eq!(m("git push -u origin main"), "git push -u origin main");
+        assert_eq!(m("useradd -u 1000 bob"), "useradd -u 1000 bob");
+    }
+
+    #[test]
+    fn secret_headers_are_masked_whole() {
+        let cases = [
+            ("curl -H 'Cookie: a=1; b=2' u", "curl -H 'Cookie: ••••' u"),
+            ("curl -H \"Authorization: Bearer abc def\" u", "curl -H \"Authorization: ••••\" u"),
+            ("curl --header 'Proxy-Authorization: Basic xyz' u", "curl --header 'Proxy-Authorization: ••••' u"),
+            ("curl --header='Cookie: a=1; b=2' u", "curl --header='Cookie: ••••' u"),
+            ("curl -H'Cookie: a=1; b=2' u", "curl -H'Cookie: ••••' u"),
+            ("curl -H 'X-Auth-Token: t0k en' u", "curl -H 'X-Auth-Token: ••••' u"),
+            ("curl -H 'X-Api-Key: k' u", "curl -H 'X-Api-Key: ••••' u"),
+            ("curl -H 'Content-Type: application/json' u", "curl -H 'Content-Type: application/json' u"),
+            ("curl -H Cookie: a=1 u", "curl -H Cookie: •••• •••• u"),
+        ];
+        for (input, want) in cases {
+            let got = m(input);
+            assert!(!got.contains("a=1") && !got.contains("def") && !got.contains("xyz") && !got.contains("t0k"), "{input} -> {got}");
+            assert_eq!(got, want, "{input}");
+        }
     }
 
     #[test]

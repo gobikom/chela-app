@@ -114,6 +114,8 @@ pub enum ActivityCategory {
     /// A chela helper (sub-agent) started / finished: announced once each in the Activity list.
     HelperStarted,
     HelperFinished,
+    /// chela blocked an action and said so without naming the call: a turn-level notice, attached to no step.
+    ActionBlocked,
 }
 
 /// What kind of helper chela started, from a closed set. Never carries chela's own `subagent_type`
@@ -286,7 +288,7 @@ pub enum UiEvent {
         provider: Provider,
     },
     /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error`,
-    /// `blocked`, or for a failed shell command `exit`, `timeout`, `interrupted`, `signal`,
+    /// `blocked`, `unknown` (a shell result chela cut or the bridge could not read: ok, but with no mark), or for a failed shell command `exit`, `timeout`, `interrupted`, `signal`,
     /// `output_limit`); `exit` is the exit status 1..=255 when `code` is `exit` (#476).
     ToolFinished {
         id: String,

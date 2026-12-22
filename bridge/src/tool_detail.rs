@@ -294,40 +294,74 @@ impl Failure {
     }
 }
 
-/// The reason a failed `bash` call failed, read ONLY from the `returnCodeInterpretation` key of
-/// chela's JSON output (`exit_code:N`, `timeout`, `interrupted`, `signal:*`, `output_limit`).
-/// Anything else (another tool, a big or truncated output, an unknown value) is plain `Error`.
+/// The reason a `bash` call the wire marks as an error failed, read ONLY from the `returnCodeInterpretation`
+/// key of chela's JSON output (`exit_code:N`, `timeout`, `interrupted`, `signal:*`, `output_limit`). An error
+/// the output does not explain (another tool, a truncated or unknown output) is plain `Error`.
 pub fn failure(name: &str, output: &str) -> Failure {
-    shell_failure(name, output).unwrap_or(Failure::Error)
+    match shell_outcome(name, output) {
+        Outcome::Failed(f) => f,
+        _ => Failure::Error,
+    }
 }
 
-/// The failure a shell result reports even when chela marked it `is_error: false` (it does so for
-/// a command that exited nonzero): `None` for another tool, a clean exit, or output not read.
-pub fn shell_failure(name: &str, output: &str) -> Option<Failure> {
-    if name != "bash" || output.len() > OUTPUT_MAX {
-        return None;
+/// What a shell result positively says about how the command ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Not a shell result, or a clean exit that was positively parsed.
+    Clean,
+    /// A nonzero exit, a stop or a limit that was positively parsed.
+    Failed(Failure),
+    /// The output could not be read or says something this parser does not know (chela cuts a result
+    /// over its 50,000-character budget in the middle, which is no longer JSON). Neither a success nor a
+    /// failure: shown without a mark and not counted as failed.
+    Unknown,
+}
+
+/// How a `bash` result ended, from chela's JSON output when `is_error` is false (chela returns a command that
+/// exited nonzero as a normal result). A step is a success only when a clean exit is positively parsed and a
+/// failure only when a nonzero exit or a stop is: no guess in either direction. Any other tool is `Clean`.
+///
+/// This reads chela's rendered output text. TODO(chela#394): replace it with the typed result chela will send.
+pub fn shell_outcome(name: &str, output: &str) -> Outcome {
+    if name != "bash" {
+        return Outcome::Clean;
+    }
+    if output.len() > OUTPUT_MAX {
+        return Outcome::Unknown;
     }
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(output) else {
-        return None;
+        return Outcome::Unknown;
     };
-    let Some(how) = map.get("returnCodeInterpretation").and_then(Value::as_str) else {
-        // No interpretation is a clean exit, unless the run was stopped.
-        return (map.get("interrupted") == Some(&Value::Bool(true))).then_some(Failure::Interrupted);
+    // The struct always carries `interrupted` as a bool; without it this is not the result we know.
+    let Some(Value::Bool(interrupted)) = map.get("interrupted") else {
+        return Outcome::Unknown;
     };
-    if how == "exit_code:0" {
-        return None;
+    let truncated = map.get("outputTruncated") == Some(&Value::Bool(true));
+    let how = match map.get("returnCodeInterpretation") {
+        None | Some(Value::Null) => {
+            return if *interrupted {
+                Outcome::Failed(Failure::Interrupted)
+            } else if truncated {
+                Outcome::Unknown
+            } else {
+                Outcome::Clean
+            };
+        }
+        Some(Value::String(how)) => how.as_str(),
+        Some(_) => return Outcome::Unknown,
+    };
+    match how {
+        "timeout" => Outcome::Failed(Failure::Timeout),
+        "interrupted" => Outcome::Failed(Failure::Interrupted),
+        "output_limit" => Outcome::Failed(Failure::OutputLimit),
+        h if h.starts_with("signal:") => Outcome::Failed(Failure::Signal),
+        h => match h.strip_prefix("exit_code:").and_then(|n| n.parse::<u8>().ok()) {
+            Some(0) if !*interrupted && !truncated => Outcome::Clean,
+            Some(0) => Outcome::Unknown,
+            Some(n) => Outcome::Failed(Failure::Exit(n)),
+            None => Outcome::Unknown,
+        },
     }
-    Some(match how {
-        "timeout" => Failure::Timeout,
-        "interrupted" => Failure::Interrupted,
-        "output_limit" => Failure::OutputLimit,
-        h if h.starts_with("signal:") => Failure::Signal,
-        h => h
-            .strip_prefix("exit_code:")
-            .and_then(|n| n.parse::<u8>().ok())
-            .filter(|n| *n >= 1)
-            .map_or(Failure::Error, Failure::Exit),
-    })
 }
 
 /// The display summary of the call `name(input)`. `input` is chela's JSON text.
@@ -496,33 +530,55 @@ mod tests {
 
     /// chela's bash executor returns a nonzero exit as a normal result (`is_error: false`).
     #[test]
-    fn shell_failure_is_read_from_a_result_chela_calls_ok() {
+    fn shell_outcome_needs_positive_evidence_either_way() {
         let out = |how: Option<&str>, interrupted: bool| {
             json!({"stdout": "", "stderr": "", "interrupted": interrupted, "returnCodeInterpretation": how})
                 .to_string()
         };
-        assert_eq!(
-            shell_failure("bash", &out(Some("exit_code:2"), false)),
-            Some(Failure::Exit(2))
+        let o = |s: String| shell_outcome("bash", &s);
+        assert_eq!(o(out(Some("exit_code:2"), false)), Outcome::Failed(Failure::Exit(2)));
+        assert_eq!(o(out(None, false)), Outcome::Clean);
+        assert_eq!(o(out(Some("exit_code:0"), false)), Outcome::Clean);
+        assert_eq!(o(out(None, true)), Outcome::Failed(Failure::Interrupted));
+        assert_eq!(o(out(Some("signal:9"), false)), Outcome::Failed(Failure::Signal));
+        assert_eq!(o(out(Some("whatever"), false)), Outcome::Unknown);
+        assert_eq!(o(out(Some("exit_code:999"), false)), Outcome::Unknown);
+        assert_eq!(shell_outcome("read_file", &out(Some("exit_code:2"), false)), Outcome::Clean);
+        for unreadable in ["plain text", "[1]", "{}", r#"{"returnCodeInterpretation":null}"#, "{\"interrupted\":fal"] {
+            assert_eq!(shell_outcome("bash", unreadable), Outcome::Unknown, "{unreadable}");
+        }
+        // A result cut for being over the budget is not read, even when it still names a clean exit.
+        let truncated = json!({"stdout":"x","stderr":"","interrupted":false,"returnCodeInterpretation":null,"outputTruncated":true}).to_string();
+        assert_eq!(o(truncated), Outcome::Unknown);
+    }
+
+    /// Output over chela's 50,000-character bash budget, cut the way `chela-context/src/render.rs`
+    /// `truncate_output` cuts it (60% head, a notice, the tail): no longer JSON, so neither ok nor failed.
+    #[test]
+    fn a_result_cut_by_chela_is_unknown() {
+        let full = json!({"stdout": "0".repeat(60_000), "stderr": "", "interrupted": false,
+                          "returnCodeInterpretation": "exit_code:2"})
+        .to_string();
+        let total = full.chars().count();
+        let max = 50_000;
+        let reserve = 140;
+        let available = max - reserve;
+        let head: String = full.chars().take(available * 60 / 100).collect();
+        let tail: String = full.chars().skip(total - (available - head.chars().count())).collect();
+        let cut = format!(
+            "{head}\n\n[chela: tool output truncated \u{2014} {} of {total} chars dropped from the middle; \
+             what follows is the END of the output, not a continuation]\n\n{tail}",
+            total - head.chars().count() - tail.chars().count()
         );
-        assert_eq!(shell_failure("bash", &out(None, false)), None);
-        assert_eq!(shell_failure("bash", &out(Some("exit_code:0"), false)), None);
-        assert_eq!(
-            shell_failure("bash", &out(None, true)),
-            Some(Failure::Interrupted)
-        );
-        assert_eq!(
-            shell_failure("bash", &out(Some("signal:9"), false)),
-            Some(Failure::Signal)
-        );
-        assert_eq!(shell_failure("read_file", &out(Some("exit_code:2"), false)), None);
-        assert_eq!(shell_failure("bash", "plain text"), None);
+        assert!(cut.chars().count() <= max + 200 && serde_json::from_str::<Value>(&cut).is_err());
+        assert_eq!(shell_outcome("bash", &cut), Outcome::Unknown);
+        assert_eq!(failure("bash", &cut), Failure::Error);
     }
 
     #[test]
     fn failure_reads_the_interpretation_only() {
         let out = |how: &str| {
-            json!({"stdout": "", "stderr": "boom sk-test-SECRET", "returnCodeInterpretation": how})
+            json!({"stdout": "", "stderr": "boom sk-test-SECRET", "interrupted": false, "returnCodeInterpretation": how})
                 .to_string()
         };
         for (how, want) in [
@@ -546,7 +602,7 @@ mod tests {
         );
         assert_eq!(failure("bash", "[1]"), Failure::Error);
         let big = format!(
-            "{{\"returnCodeInterpretation\":\"timeout\",\"x\":\"{}\"}}",
+            "{{\"interrupted\":false,\"returnCodeInterpretation\":\"timeout\",\"x\":\"{}\"}}",
             "a".repeat(OUTPUT_MAX)
         );
         assert_eq!(failure("bash", &big), Failure::Error);

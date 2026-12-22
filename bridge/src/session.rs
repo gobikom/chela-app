@@ -63,7 +63,6 @@ pub struct Session {
     /// longer count as waiting.
     ended: BTreeSet<String>,
     auto_denials: Vec<Value>,
-    last_tool: String,
     /// #467: the running turn's steps and the model it switched to, for a socket attaching mid-turn.
     steps: Vec<crate::turn_view::StepView>,
     /// #476: ids of chela's bookkeeping calls (`tool_detail::quiet`): never shown or counted, so
@@ -392,7 +391,6 @@ impl Session {
                 }
             }
             "tool_call" => {
-                self.last_tool = s(v, "id");
                 let (id, name) = (s(v, "id"), s(v, "name"));
                 let input = v["input"].as_str().unwrap_or_default();
                 self.changes.on_call(&id, &name, input);
@@ -449,14 +447,19 @@ impl Session {
                     .find(|s| s.id == id)
                     .map_or("", |s| s.name.as_str());
                 let output = v["output"].as_str().unwrap_or_default();
-                let failed = if ok {
-                    crate::tool_detail::shell_failure(name, output)
+                // A shell result is a success only when a clean exit was parsed, a failure only when a
+                // nonzero exit or a stop was; a result chela cut or this parser does not know is
+                // `unknown` (not ok-marked, not failed).
+                let (ok, code, exit) = if ok {
+                    match crate::tool_detail::shell_outcome(name, output) {
+                        crate::tool_detail::Outcome::Clean => (true, "ok", None),
+                        crate::tool_detail::Outcome::Failed(f) => (false, f.code(), f.exit()),
+                        crate::tool_detail::Outcome::Unknown => (true, "unknown", None),
+                    }
                 } else {
-                    Some(crate::tool_detail::failure(name, output))
+                    let f = crate::tool_detail::failure(name, output);
+                    (false, f.code(), f.exit())
                 };
-                let ok = failed.is_none();
-                let code = failed.map_or("ok", crate::tool_detail::Failure::code);
-                let exit = failed.and_then(crate::tool_detail::Failure::exit);
                 self.finish_step(&id, ok, code, exit);
                 out.push(UiEvent::ToolFinished {
                     id,
@@ -471,9 +474,17 @@ impl Session {
                 if self.active && v["policy_id"] == crate::failure::BASH_CAPABILITY_POLICY {
                     self.commands_blocked = true;
                 }
-                let id = v["id"]
-                    .as_str()
-                    .map_or_else(|| self.last_tool.clone(), str::to_owned);
+                // The outcome of a call comes only from its own id-carrying `tool_result` (and a block
+                // that names its call). A block without an id is never attributed to a guessed call:
+                // it marks no step, and the turn gets a fixed notice.
+                let Some(id) = v["id"].as_str().map(str::to_owned) else {
+                    if v["policy_id"] != crate::failure::BASH_CAPABILITY_POLICY {
+                        out.push(UiEvent::Activity {
+                            category: ActivityCategory::ActionBlocked,
+                        });
+                    }
+                    return out;
+                };
                 self.changes.on_blocked(&id);
                 // A denied bookkeeping call is still followed by its error result: the id stays
                 // until that arrives (it is dropped there, or with the turn).
@@ -1070,7 +1081,7 @@ mod tests {
                 json!({"type":"turn_start"}),
                 bash_call("b", "npm run build"),
                 json!({"type":"tool_result","id":"b","is_error":true,
-                       "output":json!({"returnCodeInterpretation":"timeout"}).to_string()}),
+                       "output":json!({"interrupted":false,"returnCodeInterpretation":"timeout"}).to_string()}),
             ],
         );
         let replay = s.view().replay();
@@ -1124,6 +1135,55 @@ mod tests {
         let done: Vec<_> = s.view().steps.iter().map(|x| x.done.clone()).collect();
         assert_eq!(done[0], Some((false, "exit".into(), Some(2))));
         assert_eq!(done[1], Some((true, "ok".into(), None)));
+    }
+
+    /// A result chela cut over its budget (not JSON any more) is neither a success nor a failure.
+    #[test]
+    fn an_unreadable_shell_result_is_unknown_and_not_counted() {
+        let mut s = Session::default();
+        let cut = format!("{{\"stdout\":\"{}\n\n[chela: tool output truncated \u{2014} 10 of 60000 chars dropped from the middle; what follows is the END of the output, not a continuation]\n\n000\",\"interrupted\":false,\"returnCodeInterpretation\":\"exit_code:2\"}}", "0".repeat(100));
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                bash_call("b", "printf '%060000d' 0; exit 2"),
+                json!({"type":"tool_result","id":"b","is_error":false,"output":cut}),
+            ],
+        );
+        assert_eq!(
+            out[2],
+            UiEvent::ToolFinished { id: "b".into(), ok: true, code: "unknown".into(), exit: None }
+        );
+        let view = s.view();
+        assert_eq!(view.steps[0].done, Some((true, "unknown".into(), None)));
+        assert_eq!(view.earlier, (0, 0));
+        assert!(matches!(&view.replay()[2], UiEvent::ToolFinished { code, .. } if code == "unknown"));
+    }
+
+    /// chela announces the whole batch, then sends `policy_block` WITHOUT an id: it belongs to no step.
+    #[test]
+    fn an_id_less_block_marks_no_step() {
+        let mut s = Session::default();
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                json!({"type":"tool_call","id":"q","name":"report_phase","input":"{}"}),
+                call("r", "read_file", "a.md"),
+                json!({"type":"policy_block","reason":"denied"}),
+                result("q", true),
+                result("r", false),
+            ],
+        );
+        assert!(out.contains(&UiEvent::Activity { category: ActivityCategory::ActionBlocked }));
+        assert!(
+            !out.iter().any(|e| matches!(e, UiEvent::ToolFinished { ok: false, .. })),
+            "{out:?}"
+        );
+        let view = s.view();
+        assert_eq!(view.steps.len(), 1);
+        assert_eq!(view.earlier, (0, 0));
+        assert_eq!(view.steps[0].done, Some((true, "ok".into(), None)));
     }
 
     #[test]
