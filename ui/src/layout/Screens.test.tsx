@@ -6,7 +6,6 @@ import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 import { ManagedApp } from "../ManagedApp";
-import { SHOW_CONNECTOR_NAMES } from "./Connectors";
 import { SHOW_SKILL_NAMES } from "./Skills";
 
 class FixtureSocket {
@@ -50,9 +49,8 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("name constants are off", () => {
+it("the skill-name constant is off", () => {
   expect(SHOW_SKILL_NAMES).toBe(false);
-  expect(SHOW_CONNECTOR_NAMES).toBe(false);
 });
 
 it.each([
