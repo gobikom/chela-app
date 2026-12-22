@@ -1267,7 +1267,8 @@ pwd -P > ran
         write_script(
             &exe,
             &format!(
-                "#!/bin/sh\nenv > '{}'\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
+                // Only the listed names are recorded: the inherited environment never reaches disk.
+                "#!/bin/sh\nenv | grep -E '^(ANTHROPIC_API_KEY|PATH)=(sk-test-|/nowhere)' > '{}'\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
                 env_out.display(),
                 argv_out.display()
             ),

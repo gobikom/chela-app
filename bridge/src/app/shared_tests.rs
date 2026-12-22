@@ -1399,7 +1399,8 @@ async fn launch_env_is_read_at_every_prepare() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = std::fs::canonicalize(dir.path()).unwrap();
     let config = Config {
-        launch_env: Some(Arc::new(move || {
+        launch_env: Some(Arc::new(move |model: &str| {
+            assert_eq!(model, "A", "the task's model is passed to the host");
             counter.fetch_add(1, Ordering::SeqCst);
             Vec::new()
         })),
