@@ -21,7 +21,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
     <div>
       <p className="text-13 text-muted">{t("skills.intro")}</p>
       <h2 className={SECTION}>{t("skills.this_task")}</h2>
-      <Card className="text-sm">
+      <Card size="sm">
         <p className="font-semibold">
           {count === null ? t("skills.unknown") : count === 0 ? t("skills.count_zero") : t("skills.count", { count })}
         </p>

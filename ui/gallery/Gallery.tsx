@@ -186,10 +186,10 @@ function Cards() {
     <Section primitive="Card">
       <Row label="plain md + header"><Card as="section" aria-label="Plain card" header={<h3 className="text-sm font-semibold">Changed files</h3>} className="w-80"><p className="mt-2 text-13 text-muted">3 files changed in this task.</p></Card></Row>
       <Row label="pad xs / sm / md / lg">
-        {(["xs", "sm", "md", "lg"] as const).map((pad) => <Card key={pad} pad={pad} className="text-13 text-text2">pad {pad}</Card>)}
+        {(["xs", "sm", "md", "lg"] as const).map((pad) => <Card key={pad} pad={pad} size="13" tone="text2">pad {pad}</Card>)}
       </Row>
       <Row label="list">
-        <Card as="ul" variant="list" className="w-80 text-sm">
+        <Card as="ul" variant="list" size="sm" className="w-80">
           <li className="flex justify-between px-4 py-2"><span>Claude Code</span><span className="text-xs text-muted">Loaded</span></li>
           <li className="flex justify-between px-4 py-2"><span>Folder</span><span className="text-xs text-muted">Loaded</span></li>
         </Card>
@@ -202,7 +202,7 @@ function Cards() {
       <Row label="selectable (radio)">
         <div role="radiogroup" aria-label="Gallery language" className="flex w-72 flex-col gap-2">
           {[["th", "Selected / not selected"], ["en", "English"], ["ja", "Keyboard focus: border + edge, no gap"]].map(([code, text]) => (
-            <Card as="label" variant="selectable" key={code} className="flex items-center gap-3 text-sm">
+            <Card as="label" variant="selectable" key={code} size="sm" className="flex items-center gap-3">
               <input type="radio" name="g-card" value={code} checked={pick === code} onChange={() => setPick(code!)} className="peer sr-only" />
               <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
               <span>{text}</span>
@@ -211,7 +211,7 @@ function Cards() {
         </div>
       </Row>
       <Row label="dashed">
-        <Card variant="dashed" pad="lg" className="w-56 text-center text-13">Empty state</Card>
+        <Card variant="dashed" pad="lg" size="13" className="w-56 text-center">Empty state</Card>
         <Card as="button" variant="dashed" className="w-56" onClick={() => setChosen(chosen === null ? "b" : null)}>+ Add tile</Card>
         <Card as="button" variant="dashed" aria-disabled="true" className="w-56">+ Disabled tile</Card>
       </Row>

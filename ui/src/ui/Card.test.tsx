@@ -59,3 +59,10 @@ describe("Card", () => {
     expect(screen.getByRole("button", { name: "Add" })).toHaveClass("border-dashed", "hover:border-ring/45", "focus-visible:border-solid");
   });
 });
+
+describe("Card text props", () => {
+  it("size and tone set the text utilities, so className never has to", () => {
+    render(<Card data-testid="t" size="13" tone="muted" className="mt-2" />);
+    expect(screen.getByTestId("t")).toHaveClass("text-13", "text-muted", "mt-2");
+  });
+});

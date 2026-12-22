@@ -24,7 +24,7 @@ export function Instructions() {
       {rows && (
         <>
           <h2 className={SECTION}>{t("instructions.loaded_title")}</h2>
-          <Card as="ul" variant="list" className="text-sm">
+          <Card as="ul" variant="list" size="sm">
             {rows.map((row) => (
               <li key={row.kind} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-4 py-2">
                 <span>{t(`instructions.kind_${row.kind}`)}</span>

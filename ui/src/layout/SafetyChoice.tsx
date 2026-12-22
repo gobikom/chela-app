@@ -20,7 +20,7 @@ const BOUNDARY: Record<SafetyChoice, string> = {
 /** chela's boundary for the chosen level. Only the two offered levels have one: never Full access, never an unknown level. */
 function Boundary({ level }: { level: SafetyChoice }) {
   const { t } = useTranslation();
-  return <Card as="p" pad="sm" data-safety-boundary className="mt-3 text-13 text-text2">{t(BOUNDARY[level])}</Card>;
+  return <Card as="p" pad="sm" data-safety-boundary size="13" tone="text2" className="mt-3">{t(BOUNDARY[level])}</Card>;
 }
 
 /** The one Safety line of the single-task page: what this task started with, read-only. */
@@ -53,7 +53,7 @@ export function SafetyChoiceSection() {
         {SAFETY_CHOICES.map((choice) => {
           const ids = { title: `safety-${choice}-title`, desc: `safety-${choice}-desc` };
           return (
-            <Card as="label" variant="selectable" key={choice} className="flex min-h-[62px] items-start gap-3 text-sm">
+            <Card as="label" variant="selectable" key={choice} size="sm" className="flex min-h-[62px] items-start gap-3">
               <input
                 type="radio"
                 name="safety"

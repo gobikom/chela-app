@@ -142,7 +142,7 @@ function Preview({ path, state }: { path: string | null; state: ChangesGroup["pr
     <div className={path === null ? "contents" : "flex min-h-0 flex-1 flex-col"}>
       {path !== null && <div className="border-b border-line px-4 py-3"><Path text={name} className="text-sm font-semibold" /></div>}
       <div className={path === null ? "contents" : "min-h-0 flex-1 overflow-auto px-4 py-3"}>
-        {path === null && <Card as="p" variant="dashed" pad="lg" className="m-6 text-center text-13">{t("changes.preview.pick")}</Card>}
+        {path === null && <Card as="p" variant="dashed" pad="lg" size="13" className="m-6 text-center">{t("changes.preview.pick")}</Card>}
         <p role="status" className={!status ? "sr-only" : `m-0 text-13 ${shown?.status === "refused" ? "text-text2" : "text-muted"}`}>{status}</p>
         {shown?.status === "text" && parts.length > 0 && (
           <div role="region" aria-labelledby={nameId} tabIndex={0} className="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">

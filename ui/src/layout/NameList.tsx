@@ -7,7 +7,7 @@ import { Card } from "../ui/Card";
  */
 export function NameList({ rows }: { rows: { key: string; name: string; note?: ReactNode }[] }) {
   return (
-    <Card as="ul" variant="list" className="text-sm">
+    <Card as="ul" variant="list" size="sm">
       {rows.map((row) => (
         <li key={row.key} className="flex items-baseline justify-between gap-4 px-4 py-2">
           <bdi dir="ltr" className="min-w-0 break-all font-mono text-xs text-fg">{row.name}</bdi>

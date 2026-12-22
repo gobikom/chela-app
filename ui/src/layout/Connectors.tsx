@@ -18,7 +18,7 @@ export function Connectors() {
     <div>
       <p className="text-13 text-muted">{t("connectors.intro")}</p>
       <h2 className={SECTION}>{t("connectors.this_task")}</h2>
-      <Card className="text-sm">
+      <Card size="sm">
         <p className="font-semibold">
           {count === null ? t("connectors.unknown") : count === 0 ? t("connectors.count_zero") : t("connectors.count", { count })}
         </p>

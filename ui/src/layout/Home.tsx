@@ -213,9 +213,9 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
       {/* Always mounted so the count after each keystroke is announced. */}
       <p role="status" className="sr-only">{used ? t("home.tasks.shown", { count: shown.length }) : ""}</p>
       {tasks.length === 0 ? (
-        <Card as="p" pad="sm" className="text-13 text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</Card>
+        <Card as="p" pad="sm" size="13" tone="muted" data-home-tasks-empty>{t("home.tasks.empty")}</Card>
       ) : visible.length === 0 ? null : shown.length === 0 ? (
-        <Card as="p" pad="sm" className="text-13 text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</Card>
+        <Card as="p" pad="sm" size="13" tone="muted" data-home-tasks-none>{t("home.tasks.none_match")}</Card>
       ) : (
         <Card as="ul" variant="list" className="m-0 flex list-none flex-col">
           {shown.map((row) => (

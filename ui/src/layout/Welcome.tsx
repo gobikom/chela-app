@@ -282,7 +282,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
               </button>
               <div id={keysId} hidden={!keys}>
                 {keys && (
-                  <Card as="p" className="text-sm text-muted">{t("ai.keys.note")}</Card>
+                  <Card as="p" size="sm" tone="muted">{t("ai.keys.note")}</Card>
                 )}
               </div>
               <p className="text-center text-sm text-muted">{t("welcome.ai_honest")}</p>
@@ -292,7 +292,7 @@ function Overlay({ folderStart }: { folderStart?: FolderStart }) {
             <>
               {folder !== null && (
                 <Card data-welcome-folder data-unshown={folderHidden || undefined} title={folderHidden ? undefined : folder}
-                  className="flex items-center gap-3 text-sm">
+                  size="sm" className="flex items-center gap-3">
                   <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-raised text-accent-t"><Icon name="folder" size={16} /></span>
                   {folderHidden ? (
                     <span className="font-semibold leading-snug">{t("ctx.folder_unshown")}</span>
