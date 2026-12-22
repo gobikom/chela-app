@@ -55,6 +55,12 @@ pub enum UiCommand {
         id: String,
         path: String,
     },
+    /// Read one skill's description (D2). `name` must be one the task's own `skills` list holds; the
+    /// bridge, never the UI, decides which file that is. Answered with `UiEvent::SkillInfo`.
+    SkillInfo {
+        id: String,
+        name: String,
+    },
 }
 
 /// Parse one UI text frame; any failure is `bad_command` (B5, B6). The decision
@@ -71,7 +77,23 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         {
             Err("bad_command")
         }
+        UiCommand::SkillInfo { id, name }
+            if !valid_preview_id(id) || !crate::start_lists::name_ok(name) =>
+        {
+            Err("bad_command")
+        }
         _ => Ok(command),
+    }
+}
+
+impl UiCommand {
+    /// The id of a read-only command (a `preview` or a `skill_info`): chela's stop does not refuse
+    /// it, only the task's close does, and every error that answers it echoes this id.
+    pub fn read_only_id(&self) -> Option<&str> {
+        match self {
+            Self::Preview { id, .. } | Self::SkillInfo { id, .. } => Some(id),
+            _ => None,
+        }
     }
 }
 
@@ -346,6 +368,15 @@ pub enum UiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         refused: Option<&'static str>,
     },
+    /// The answer to a `skill_info` command: `status` is `ok` (with the skill's `description`, at
+    /// most 500 characters of plain text), `none` (no readable description) or `unavailable` (could
+    /// not be read now). Never carries a name or a path; `id` is the request's own.
+    SkillInfo {
+        id: String,
+        status: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
     /// A chela helper (sub-agent) started. `helper` is the bridge's own per-session counter (chela's
     /// call id never crosses). `model` passes the same id rule as `task_info.model` (empty: none).
     HelperStarted {
@@ -390,6 +421,37 @@ mod tests {
         ] {
             assert!(!valid_preview_id(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_skill_info_command_needs_a_valid_id_and_a_checked_name() {
+        assert_eq!(
+            parse_command(r#"{"type":"skill_info","id":"s1","name":"review:quick"}"#),
+            Ok(UiCommand::SkillInfo {
+                id: "s1".into(),
+                name: "review:quick".into()
+            })
+        );
+        for bad in [
+            r#"{"type":"skill_info","name":"a"}"#,
+            r#"{"type":"skill_info","id":"","name":"a"}"#,
+            r#"{"type":"skill_info","id":"a b","name":"a"}"#,
+            r#"{"type":"skill_info","id":"s1","name":""}"#,
+            r#"{"type":"skill_info","id":"s1","name":"../etc"}"#,
+            r#"{"type":"skill_info","id":"s1","name":"Upper"}"#,
+            r#"{"type":"skill_info","id":"s1","name":"a/b"}"#,
+            r#"{"type":"skill_info","id":"s1","name":"a","path":"x"}"#,
+        ] {
+            assert_eq!(parse_command(bad), Err("bad_command"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_preview_and_skill_info_are_read_only() {
+        let ask = parse_command(r#"{"type":"skill_info","id":"s1","name":"a"}"#).unwrap();
+        assert_eq!(ask.read_only_id(), Some("s1"));
+        let prompt = parse_command(r#"{"type":"prompt","text":"hi"}"#).unwrap();
+        assert_eq!(prompt.read_only_id(), None);
     }
 
     #[test]

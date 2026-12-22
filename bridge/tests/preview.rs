@@ -694,3 +694,35 @@ fn preview_matches_its_contract_fixtures() {
         })
     );
 }
+
+/// The skill details wire (D2): the shared fixtures are exactly what the bridge sends and accepts.
+#[test]
+fn skill_info_matches_its_contract_fixtures() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../contract/fixtures/task");
+    let golden = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let ok = UiEvent::SkillInfo {
+        id: "s1".into(),
+        status: "ok",
+        description: Some("Reviews the staged diff for obvious bugs.".into()),
+    };
+    assert_eq!(
+        serde_json::to_string(&ok).unwrap(),
+        golden("skill_info_ok.json").trim_end()
+    );
+    let none = UiEvent::SkillInfo {
+        id: "s2".into(),
+        status: "none",
+        description: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&none).unwrap(),
+        golden("skill_info_none.json").trim_end()
+    );
+    assert_eq!(
+        chela_bridge::protocol::parse_command(golden("skill_info_command.json").trim_end()),
+        Ok(chela_bridge::protocol::UiCommand::SkillInfo {
+            id: "s1".into(),
+            name: "review:quick".into()
+        })
+    );
+}

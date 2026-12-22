@@ -429,14 +429,37 @@ fn start_counted(
     task: &Arc<AtomicBool>,
     wait: Duration,
 ) -> Result<Pending, Refusal> {
+    spawn_job(slots, pin, task, wait, move |pin| {
+        #[cfg(test)]
+        stall(&rel);
+        read(pin, &rel)
+    })
+}
+
+/// [`start`] for a read that is not of one listed file (a skill's description): the same bounds
+/// (one in flight per task, [`MAX_READS`] overall, a wait), with `job` run on the thread against the
+/// launch pin. The caller has already decided that the read is allowed.
+pub(crate) fn start_job(
+    source: &Source,
+    task: &Arc<AtomicBool>,
+    job: impl FnOnce(&Pin) -> Result<String, Refusal> + Send + 'static,
+) -> Result<Pending, Refusal> {
+    spawn_job(source.slots, source.pin.clone(), task, source.wait, job)
+}
+
+fn spawn_job(
+    slots: &'static AtomicUsize,
+    pin: Arc<Pin>,
+    task: &Arc<AtomicBool>,
+    wait: Duration,
+    job: impl FnOnce(&Pin) -> Result<String, Refusal> + Send + 'static,
+) -> Result<Pending, Refusal> {
     let held = Held::take(task, slots).ok_or(Refusal::Busy)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("chela-preview".into())
         .spawn(move || {
-            #[cfg(test)]
-            stall(&rel);
-            let result = read(&pin, &rel);
+            let result = job(&pin);
             // Free the marks before the result is delivered, so a caller that has its result
             // never finds them still held.
             drop(held);
@@ -455,7 +478,7 @@ static RELEASED: std::sync::Condvar = std::sync::Condvar::new();
 
 /// Blocks until the guard of `stall_reads_of(rel)` drops (woken by it; no clock involved).
 #[cfg(test)]
-fn stall(rel: &str) {
+pub(crate) fn stall(rel: &str) {
     let mut held = STALLED.lock().unwrap();
     while held.iter().any(|p| p == rel) {
         held = RELEASED.wait(held).unwrap();
