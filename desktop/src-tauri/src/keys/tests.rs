@@ -635,6 +635,84 @@ fn file_lives_in_the_given_dir_only() {
 
 // ---- the Keychain move (#476) ---------------------------------------------------------------------------------
 
+fn far() -> Instant {
+    Instant::now() + std::time::Duration::from_secs(3600)
+}
+
+/// A legacy store whose read waits for the test (it says when it is inside).
+struct HeldLegacy {
+    inner: MemoryStore,
+    entered: std::sync::mpsc::Sender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl SecretStore for HeldLegacy {
+    fn get(&self, p: KeyProvider) -> Result<Option<ApiKey>, KeyError> {
+        let value = self.inner.get(p);
+        let _ = self.entered.send(());
+        let _ = self.release.lock().unwrap().recv();
+        value
+    }
+    fn set(&self, p: KeyProvider, k: &ApiKey) -> Result<(), KeyError> {
+        self.inner.set(p, k)
+    }
+    fn delete(&self, p: KeyProvider) -> Result<(), KeyError> {
+        self.inner.delete(p)
+    }
+}
+
+fn held(provider: KeyProvider) -> (HeldLegacy, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release) = std::sync::mpsc::channel();
+    let inner = MemoryStore::default();
+    inner.set(provider, &key(KEY)).unwrap();
+    (HeldLegacy { inner, entered, release: Mutex::new(release) }, entered_rx, release_tx)
+}
+
+/// A move that missed its deadline writes nothing: a Save and a Remove that happened while its legacy read
+/// was held stay the last word, the slot stays empty and the Keychain item is not deleted.
+#[test]
+fn a_late_migration_cannot_restore_a_removed_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = file_in(tmp.path());
+    let (legacy, entered, release) = held(KeyProvider::Anthropic);
+    let deadline = Instant::now() + std::time::Duration::from_millis(5);
+    std::thread::scope(|scope| {
+        let job = scope.spawn(|| migrate(&file, &legacy, deadline));
+        entered.recv().unwrap(); // the legacy read is held (from here on the deadline passes)
+        file.set(KeyProvider::Anthropic, &key("sk-test-NEWER-c3H6")).unwrap();
+        file.delete(KeyProvider::Anthropic).unwrap();
+        release.send(()).unwrap();
+        drop(release); // later providers' reads are not held
+        assert_eq!(job.join().unwrap(), None);
+    });
+    assert_eq!(file.get(KeyProvider::Anthropic), Ok(None));
+    assert!(legacy.inner.holds(KeyProvider::Anthropic), "the Keychain item is kept");
+}
+
+/// The write counter alone is enough: even inside the deadline, a Save or Remove since launch wins.
+#[test]
+fn a_migration_never_overwrites_a_save_or_remove_since_launch() {
+    for save_then_remove in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = file_in(tmp.path());
+        let (legacy, entered, release) = held(KeyProvider::Openai);
+        std::thread::scope(|scope| {
+            let job = scope.spawn(|| migrate(&file, &legacy, far()));
+            entered.recv().unwrap();
+            if save_then_remove {
+                file.set(KeyProvider::Openai, &key("sk-test-NEWER-c3H6")).unwrap();
+            }
+            file.delete(KeyProvider::Openai).unwrap();
+            release.send(()).unwrap();
+            drop(release);
+            assert_eq!(job.join().unwrap(), None);
+        });
+        assert_eq!(file.get(KeyProvider::Openai), Ok(None));
+        assert!(legacy.inner.holds(KeyProvider::Openai));
+    }
+}
+
 /// B7: a legacy key the file lacks is copied, then the legacy item is deleted.
 #[test]
 fn migration_copies_then_deletes() {
@@ -643,7 +721,7 @@ fn migration_copies_then_deletes() {
     legacy
         .set(KeyProvider::Deepseek, &key("sk-test-DDDD-d4E5"))
         .unwrap();
-    assert_eq!(migrate(&file, &legacy), None);
+    assert_eq!(migrate(&file, &legacy, far()), None);
     assert_eq!(file.get(KeyProvider::Anthropic).unwrap(), Some(key(KEY)));
     assert_eq!(
         file.get(KeyProvider::Deepseek).unwrap(),
@@ -651,7 +729,7 @@ fn migration_copies_then_deletes() {
     );
     assert!(!legacy.holds(KeyProvider::Anthropic) && !legacy.holds(KeyProvider::Deepseek));
     assert_eq!(
-        migrate(&file, &legacy),
+        migrate(&file, &legacy, far()),
         None,
         "a second run has nothing to do"
     );
@@ -664,7 +742,7 @@ fn migration_keeps_file_key() {
     file.set(KeyProvider::Anthropic, &key("sk-test-NEWER-c3H6"))
         .unwrap();
     legacy.set(KeyProvider::Anthropic, &key(KEY)).unwrap();
-    assert_eq!(migrate(&file, &legacy), None);
+    assert_eq!(migrate(&file, &legacy, far()), None);
     assert_eq!(
         file.get(KeyProvider::Anthropic).unwrap(),
         Some(key("sk-test-NEWER-c3H6"))
@@ -678,16 +756,16 @@ fn migration_failure_is_a_status() {
     let (file, legacy) = (MemoryStore::default(), MemoryStore::default());
     legacy.set(KeyProvider::Anthropic, &key(KEY)).unwrap();
     legacy.failing(Some(KeyError::StoreFailed));
-    assert_eq!(migrate(&file, &legacy), Some(KeyNotice::KeychainMoveFailed));
+    assert_eq!(migrate(&file, &legacy, far()), Some(KeyNotice::KeychainMoveFailed));
     legacy.failing(None);
     assert!(legacy.holds(KeyProvider::Anthropic) && !file.holds(KeyProvider::Anthropic));
     // The file cannot be written: the legacy key stays.
     file.failing(Some(KeyError::StoreFailed));
-    assert_eq!(migrate(&file, &legacy), Some(KeyNotice::KeychainMoveFailed));
+    assert_eq!(migrate(&file, &legacy, far()), Some(KeyNotice::KeychainMoveFailed));
     file.failing(None);
     assert!(legacy.holds(KeyProvider::Anthropic) && !file.holds(KeyProvider::Anthropic));
     // Retried on the next launch.
-    assert_eq!(migrate(&file, &legacy), None);
+    assert_eq!(migrate(&file, &legacy, far()), None);
     assert!(file.holds(KeyProvider::Anthropic) && !legacy.holds(KeyProvider::Anthropic));
 }
 
@@ -700,7 +778,7 @@ fn migration_replaces_an_unreadable_file() {
     std::fs::write(&file.path, b"garbage").unwrap();
     let legacy = MemoryStore::default();
     legacy.set(KeyProvider::Openai, &key(KEY)).unwrap();
-    assert_eq!(migrate(&file, &legacy), None);
+    assert_eq!(migrate(&file, &legacy, far()), None);
     assert_eq!(file.get(KeyProvider::Openai).unwrap(), Some(key(KEY)));
 }
 

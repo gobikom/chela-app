@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 use tempfile::NamedTempFile;
 
 /// The Keychain `service` of the items an earlier version stored (read only to move them out).
@@ -161,11 +162,53 @@ pub(crate) trait SecretStore: Send + Sync {
     fn get(&self, provider: KeyProvider) -> Result<Option<ApiKey>, KeyError>;
     fn set(&self, provider: KeyProvider, key: &ApiKey) -> Result<(), KeyError>;
     fn delete(&self, provider: KeyProvider) -> Result<(), KeyError>;
+
+    /// A counter of this slot's Saves and Removes since launch: unchanged means nobody wrote it.
+    fn epoch(&self, _provider: KeyProvider) -> u64 {
+        0
+    }
+
+    /// The Keychain move's write: `Ok(false)` (nothing written) when `deadline` has passed or the slot
+    /// was saved or removed since `since` was read. The file store decides this under its write lock,
+    /// so a move that missed its deadline can never write after the caller went on.
+    fn set_if_untouched(
+        &self,
+        provider: KeyProvider,
+        key: &ApiKey,
+        since: u64,
+        deadline: Instant,
+    ) -> Result<bool, KeyError> {
+        if Instant::now() >= deadline || self.epoch(provider) != since {
+            return Ok(false);
+        }
+        self.set(provider, key).map(|()| true)
+    }
 }
 
 static KEYS_FILE: OnceLock<PathBuf> = OnceLock::new();
-/// Serializes every read-modify-write of the file in this process.
-static WRITE: Mutex<()> = Mutex::new(());
+/// The one authority over the key file in this process: its lock serializes every read-modify-write, and
+/// it holds each slot's write counter, bumped by every Save and Remove under that same lock.
+static WRITE: Mutex<Writes> = Mutex::new(Writes {
+    epochs: BTreeMap::new(),
+});
+
+struct Writes {
+    epochs: BTreeMap<(PathBuf, KeyProvider), u64>,
+}
+
+impl Writes {
+    fn epoch(&self, path: &Path, provider: KeyProvider) -> u64 {
+        self.epochs
+            .get(&(path.to_path_buf(), provider))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn bump(&mut self, path: &Path, provider: KeyProvider) {
+        let n = self.epochs.entry((path.to_path_buf(), provider)).or_insert(0);
+        *n = n.saturating_add(1);
+    }
+}
 
 /// Sets the folder the key file lives in (the app's per-user data folder), once at startup.
 pub(crate) fn init(dir: PathBuf) {
@@ -414,18 +457,14 @@ impl SecretStore for FileStore {
     }
 
     fn set(&self, provider: KeyProvider, key: &ApiKey) -> Result<(), KeyError> {
-        let _guard = WRITE.lock().map_err(|_| KeyError::StoreFailed)?;
-        // A file that cannot be read is replaced by this Save (it holds nothing readable to lose).
-        let mut record = match self.read_record() {
-            Err(KeyError::StoreUnreadable) => BTreeMap::new(),
-            other => other?,
-        };
-        record.insert(provider, key.clone());
-        self.write_record(&record)
+        let mut guard = WRITE.lock().map_err(|_| KeyError::StoreFailed)?;
+        guard.bump(&self.path, provider);
+        self.put(provider, key)
     }
 
     fn delete(&self, provider: KeyProvider) -> Result<(), KeyError> {
-        let _guard = WRITE.lock().map_err(|_| KeyError::StoreFailed)?;
+        let mut guard = WRITE.lock().map_err(|_| KeyError::StoreFailed)?;
+        guard.bump(&self.path, provider);
         let mut record = match self.read_record() {
             Err(KeyError::StoreUnreadable) => BTreeMap::new(),
             other => other?,
@@ -433,6 +472,41 @@ impl SecretStore for FileStore {
         if record.remove(&provider).is_none() && !self.path.exists() {
             return Ok(()); // nothing there: no file is created for a remove
         }
+        self.write_record(&record)
+    }
+
+    fn epoch(&self, provider: KeyProvider) -> u64 {
+        WRITE
+            .lock()
+            .map_or(u64::MAX, |guard| guard.epoch(&self.path, provider))
+    }
+
+    fn set_if_untouched(
+        &self,
+        provider: KeyProvider,
+        key: &ApiKey,
+        since: u64,
+        deadline: Instant,
+    ) -> Result<bool, KeyError> {
+        let mut guard = WRITE.lock().map_err(|_| KeyError::StoreFailed)?;
+        // Both checks under the lock every Save and Remove takes: nothing can slip between them and the write.
+        if Instant::now() >= deadline || guard.epoch(&self.path, provider) != since {
+            return Ok(false);
+        }
+        guard.bump(&self.path, provider);
+        self.put(provider, key).map(|()| true)
+    }
+}
+
+impl FileStore {
+    /// Inserts one key and writes the file. The caller holds the write lock.
+    fn put(&self, provider: KeyProvider, key: &ApiKey) -> Result<(), KeyError> {
+        // A file that cannot be read is replaced by this Save (it holds nothing readable to lose).
+        let mut record = match self.read_record() {
+            Err(KeyError::StoreUnreadable) => BTreeMap::new(),
+            other => other?,
+        };
+        record.insert(provider, key.clone());
         self.write_record(&record)
     }
 }
@@ -518,18 +592,34 @@ impl SecretStore for LegacyKeychain {
 
 /// Moves what `legacy` holds into `file`: for each provider, a legacy key is copied when the file has none (the
 /// file wins when it has one), and the legacy item is deleted only once the file holds a key for that provider.
-/// Any failure stops the pass with a fixed notice; nothing is deleted that the file does not hold, and the next
-/// launch tries again.
-pub(crate) fn migrate(file: &dyn SecretStore, legacy: &dyn SecretStore) -> Option<KeyNotice> {
-    for provider in KeyProvider::ALL {
+/// The file store's write lock is the authority on whether a copy may happen: it is written only if `deadline`
+/// has not passed and the provider's slot was not saved or removed since this pass began (a Save or Remove by
+/// the person always wins). Otherwise the legacy value is dropped from memory and the Keychain item is left
+/// alone, so nothing is lost. Any failure stops the pass with a fixed notice; the next launch tries again.
+pub(crate) fn migrate(
+    file: &dyn SecretStore,
+    legacy: &dyn SecretStore,
+    deadline: Instant,
+) -> Option<KeyNotice> {
+    // Read before any slow legacy call: "since launch", not "since this provider's turn".
+    let since: Vec<u64> = KeyProvider::ALL.iter().map(|p| file.epoch(*p)).collect();
+    for (provider, since) in KeyProvider::ALL.into_iter().zip(since) {
         let moved = (|| {
             let Some(old) = legacy.get(provider)? else {
                 return Ok(());
             };
-            match file.get(provider) {
-                Ok(Some(_)) => {}
-                Ok(None) | Err(KeyError::StoreUnreadable) => file.set(provider, &old)?,
+            let wrote = match file.get(provider) {
+                Ok(Some(_)) => false,
+                Ok(None) | Err(KeyError::StoreUnreadable) => {
+                    if !file.set_if_untouched(provider, &old, since, deadline)? {
+                        return Ok(()); // late or overtaken: leave the Keychain item as it is
+                    }
+                    true
+                }
                 Err(e) => return Err(e),
+            };
+            if !wrote && (Instant::now() >= deadline || file.epoch(provider) != since) {
+                return Ok(());
             }
             legacy.delete(provider)
         })();
@@ -572,8 +662,9 @@ pub(crate) fn migrate_once() {
     MIGRATION.get_or_init(|| {
         #[cfg(target_os = "macos")]
         if supported() {
+            let deadline = Instant::now() + MIGRATION_WAIT;
             return run_bounded(
-                || migrate(default_store().as_ref(), &LegacyKeychain::new()),
+                move || migrate(default_store().as_ref(), &LegacyKeychain::new(), deadline),
                 MIGRATION_WAIT,
             );
         }
