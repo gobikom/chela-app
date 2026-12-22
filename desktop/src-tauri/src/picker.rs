@@ -136,7 +136,7 @@ pub fn capability(port: u16) -> String {
         "windows": [CHAT],
         "local": false,
         "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
-        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat", "allow-preferences-notice", "allow-notify-test", "allow-open-notification-settings", "allow-recheck-setup", "allow-connectors", "allow-connectors-exec"],
+        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat", "allow-preferences-notice", "allow-notify-test", "allow-open-notification-settings", "allow-recheck-setup", "allow-connectors", "allow-connectors-exec", "allow-ai-services"],
     })
     .to_string()
 }
@@ -303,7 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_is_one_window_one_origin_twelve_permissions_and_not_local() {
+    fn capability_is_one_window_one_origin_thirteen_permissions_and_not_local() {
         let cap: Value = serde_json::from_str(&capability(4321)).unwrap();
         assert_eq!(cap["windows"], serde_json::json!(["chat"]));
         assert_eq!(
@@ -311,7 +311,7 @@ mod tests {
             serde_json::json!(["http://127.0.0.1:4321/*"])
         );
         assert_eq!(cap["local"], Value::Bool(false));
-        // Exactly these twelve: no `notification:*`, no `core:event:*`, no dialog permission (#277).
+        // Exactly these thirteen: no `notification:*`, no `core:event:*`, no dialog permission (#277).
         assert_eq!(
             cap["permissions"],
             serde_json::json!([
@@ -326,7 +326,8 @@ mod tests {
                 "allow-open-notification-settings",
                 "allow-recheck-setup",
                 "allow-connectors",
-                "allow-connectors-exec"
+                "allow-connectors-exec",
+                "allow-ai-services"
             ])
         );
         assert!(cap.get("webviews").is_none());

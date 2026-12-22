@@ -767,6 +767,13 @@ impl Managed {
         self.session().as_ref().map(|s| s.config.chela.clone())
     }
 
+    /// `id` is a model this session offers (its catalog is fixed for the session).
+    pub(crate) fn catalog_has(&self, id: &str) -> bool {
+        self.session()
+            .as_ref()
+            .is_some_and(|s| s.catalog.get(id).is_some())
+    }
+
     pub(crate) fn setup_inputs(&self) -> Option<SetupInputs> {
         self.session().as_ref().and_then(|s| s.setup_inputs.clone())
     }

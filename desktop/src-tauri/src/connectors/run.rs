@@ -58,15 +58,15 @@ pub(crate) fn shutdown() {
 
 /// A handle that stops one run.
 #[derive(Clone, Default)]
-pub(super) struct Cancel(Arc<AtomicBool>);
+pub(crate) struct Cancel(Arc<AtomicBool>);
 
 impl Cancel {
     #[cfg(test)]
-    pub(super) fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
 
-    fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         self.0.load(Ordering::Acquire) || SHUTDOWN.load(Ordering::SeqCst)
     }
 }
@@ -88,7 +88,7 @@ pub(super) fn run(_: &Path, _: &[OsString], _: Duration, _: &Cancel) -> Ran {
 }
 
 #[cfg(unix)]
-fn nonblocking(stdout: &std::process::ChildStdout) -> bool {
+pub(crate) fn nonblocking(stdout: &std::process::ChildStdout) -> bool {
     use std::os::fd::AsRawFd;
     let fd = stdout.as_raw_fd();
     // SAFETY: plain fcntl calls on a descriptor this run owns.
@@ -133,7 +133,7 @@ fn term_group(child: &std::process::Child) {
 
 /// SIGTERM, a grace for chela's own cleanup, then SIGKILL, then a bounded reap. The leader is never reaped before the signals.
 #[cfg(unix)]
-fn stop(mut child: std::process::Child) {
+pub(crate) fn stop(mut child: std::process::Child) {
     term_group(&child);
     let until = Instant::now() + TERM_GRACE;
     while Instant::now() < until {

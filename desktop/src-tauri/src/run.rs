@@ -567,7 +567,27 @@ pub fn start(handle: AppHandle) {
         });
         return;
     }
-    start_bridge(handle);
+    start_after_keys(handle);
+}
+
+/// Reads the saved API keys from the Keychain before the first task starts, off the main thread
+/// (a locked Keychain shows a system prompt and waits for the answer). A Keychain error leaves
+/// the cache empty and the app starts without keys (fail closed). Where keys are not offered it
+/// starts at once.
+fn start_after_keys(handle: AppHandle) {
+    if !crate::keys::supported() {
+        return start_bridge(handle);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::keys::load_cache();
+        let target = handle.clone();
+        if handle
+            .run_on_main_thread(move || start_bridge(target))
+            .is_err()
+        {
+            stop_log::warning("chela-app: the app loop ended before bridge preparation\n".into());
+        }
+    });
 }
 
 /// Also the in-app setup's start after it saved `config.json` (`setup_cmd::setup_save`): the
@@ -2208,6 +2228,7 @@ fn deliver(
 pub fn stop(handle: &AppHandle) -> bool {
     // Any `chela mcp` run in flight (a connector check, an add) stops its process group now.
     crate::connectors::shutdown();
+    crate::ai_services::shutdown();
     let bridge = handle.state::<Bridge>();
     let cutoff = bridge.shutdown_deadline(Instant::now());
     smoke_reveal_cutoff("Quit wait", Some(cutoff));

@@ -1,0 +1,547 @@
+//! Settings › AI services (#469): API keys in the macOS Keychain, live status, and Test.
+//!
+//! One command with a closed action set. The page sends a key once (`save`) and never gets it
+//! back: a reply holds the provider and the last four characters only. See [`crate::keys`] for the
+//! invariant. Status and Test run `chela auth status --json` and `chela --self-test` through
+//! [`probe`]; their output is parsed or matched against fixed tokens and then dropped.
+//!
+//! Every failure is a fixed code from a closed set. The log gets `chela-app: ai_services <action>
+//! <code>` and nothing else.
+use crate::keys::{self, ApiKey, KeyCache, KeyError, KeyProvider, SecretStore};
+use crate::picker;
+use chela_bridge::models::Provider;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tauri::{Manager, WebviewWindow};
+
+mod probe;
+
+/// Fixed refusal text for a window or origin that may not call this command.
+const FAILED: &str = "ai_services failed";
+/// `auth status --json` must answer within this.
+const STATUS_WAIT: Duration = Duration::from_secs(10);
+/// chela's own self-test limit is 25 s plus startup.
+const TEST_WAIT: Duration = Duration::from_secs(40);
+
+/// The closed request. No `Debug` derive: `Save` holds a key, so `Debug` is written by hand.
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Request {
+    Status {},
+    Save { provider: KeyProvider, key: String },
+    Remove { provider: KeyProvider },
+    Test { model: String },
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Status {} => "Request::Status",
+            Self::Save { .. } => "Request::Save(****)",
+            Self::Remove { .. } => "Request::Remove",
+            Self::Test { .. } => "Request::Test",
+        })
+    }
+}
+
+impl Request {
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Status {} => "status",
+            Self::Save { .. } => "save",
+            Self::Remove { .. } => "remove",
+            Self::Test { .. } => "test",
+        }
+    }
+}
+
+/// How one service is set up, from chela's `auth status --json` and the saved keys.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ServiceState {
+    SignedIn,
+    NeedsSignIn,
+    KeySaved,
+    /// A key is in the environment chela was started with, not saved by this app.
+    SetOutside,
+    NotSetUp,
+    Unknown,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ServiceStatus {
+    provider: Provider,
+    state: ServiceState,
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SavedKey {
+    provider: KeyProvider,
+    last4: Option<String>,
+}
+
+/// What a Test found. Fixed words; chela's own text is never passed on.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TestResult {
+    Works,
+    KeyRejected,
+    NotSignedIn,
+    Unreachable,
+    CredentialUnreadable,
+    ServiceError,
+    ModelNotTestable,
+    Timeout,
+    NotRun,
+}
+
+impl TestResult {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Works => "works",
+            Self::KeyRejected => "key_rejected",
+            Self::NotSignedIn => "not_signed_in",
+            Self::Unreachable => "unreachable",
+            Self::CredentialUnreadable => "credential_unreadable",
+            Self::ServiceError => "service_error",
+            Self::ModelNotTestable => "model_not_testable",
+            Self::Timeout => "timeout",
+            Self::NotRun => "not_run",
+        }
+    }
+}
+
+/// The closed reply. Never carries a key, a path, chela's text or an error string.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(crate) enum Reply {
+    Status {
+        /// This build can store keys (macOS). When `false` the page shows today's screen.
+        keys: bool,
+        /// This chela can report status and be tested (1.56.0 or later).
+        checkable: bool,
+        services: Vec<ServiceStatus>,
+        saved: Vec<SavedKey>,
+        /// The Keychain problem from launch, if any.
+        problem: Option<KeyError>,
+    },
+    Saved {
+        provider: KeyProvider,
+        last4: Option<String>,
+    },
+    Removed {
+        provider: KeyProvider,
+    },
+    Tested {
+        result: TestResult,
+    },
+    Refused {
+        reason: KeyError,
+    },
+    Busy,
+    Unavailable,
+    Unsupported,
+}
+
+impl Reply {
+    /// The fixed word logged for this reply.
+    fn code(&self) -> &'static str {
+        match self {
+            Self::Status { .. } => "status",
+            Self::Saved { .. } => "saved",
+            Self::Removed { .. } => "removed",
+            Self::Tested { result } => result.code(),
+            Self::Refused { reason } => reason.code(),
+            Self::Busy => "busy",
+            Self::Unavailable => "unavailable",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// The log line for one request: the action and the outcome word, both fixed.
+fn log_line(action: &'static str, code: &'static str) -> String {
+    format!("chela-app: ai_services {action} {code}\n")
+}
+
+/// One probe at a time (status or Test).
+pub(crate) struct Slot<'a>(&'a AtomicBool);
+
+impl<'a> Slot<'a> {
+    pub(crate) fn take(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Slot(flag))
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Orders saves and removes against each other.
+static WRITES: Mutex<()> = Mutex::new(());
+
+/// Everything a request needs, so tests drive it with a fake chela, a memory store and short waits.
+pub(crate) struct Ctx<'a> {
+    /// This build offers keys (macOS). `false`: nothing is stored, probed or shown.
+    pub keys_on: bool,
+    pub store: &'a dyn SecretStore,
+    pub cache: &'a KeyCache,
+    pub slot: &'a AtomicBool,
+    pub writes: &'a Mutex<()>,
+    /// The resolved chela; `None` when this session has none.
+    pub chela: Option<&'a Path>,
+    pub in_catalog: &'a dyn Fn(&str) -> bool,
+    pub status_wait: Duration,
+    pub test_wait: Duration,
+    pub version_wait: Duration,
+    pub cancel: &'a crate::connectors::run::Cancel,
+}
+
+/// Runs one request. The key in a `Save` is cleared as soon as it is parsed.
+pub(crate) fn handle(ctx: &Ctx<'_>, request: Request) -> Reply {
+    match request {
+        Request::Save { provider, mut key } => {
+            let parsed = if key.len() > keys::REQUEST_MAX {
+                Err(KeyError::Invalid)
+            } else {
+                ApiKey::parse(&key)
+            };
+            key.clear();
+            save(ctx, provider, parsed)
+        }
+        Request::Remove { provider } => remove(ctx, provider),
+        Request::Status {} => status(ctx),
+        Request::Test { model } => test(ctx, &model),
+    }
+}
+
+fn save(ctx: &Ctx<'_>, provider: KeyProvider, parsed: Result<ApiKey, KeyError>) -> Reply {
+    let refused = |reason| Reply::Refused { reason };
+    if !ctx.keys_on {
+        return refused(KeyError::Unsupported);
+    }
+    let key = match parsed {
+        Ok(key) => key,
+        Err(reason) => return refused(reason),
+    };
+    let Ok(_order) = ctx.writes.lock() else {
+        return refused(KeyError::KeychainFailed);
+    };
+    // The cache changes only after the Keychain accepted the key (fail closed).
+    if let Err(reason) = ctx.store.set(provider, &key) {
+        return refused(reason);
+    }
+    let last4 = key.last4();
+    if let Err(reason) = ctx.cache.insert(provider, key) {
+        return refused(reason);
+    }
+    ctx.cache.set_problem(None);
+    Reply::Saved { provider, last4 }
+}
+
+fn remove(ctx: &Ctx<'_>, provider: KeyProvider) -> Reply {
+    if !ctx.keys_on {
+        return Reply::Refused {
+            reason: KeyError::Unsupported,
+        };
+    }
+    let Ok(_order) = ctx.writes.lock() else {
+        return Reply::Refused {
+            reason: KeyError::KeychainFailed,
+        };
+    };
+    // A missing item is success; on any other error the cache keeps the key the Keychain still has.
+    if let Err(reason) = ctx.store.delete(provider) {
+        return Reply::Refused { reason };
+    }
+    match ctx.cache.remove(provider) {
+        Ok(()) => Reply::Removed { provider },
+        Err(reason) => Reply::Refused { reason },
+    }
+}
+
+/// `chela --version` says it has `auth status --json` and `--self-test` with `CHELA_MODEL`.
+fn checkable(chela: &Path, wait: Duration) -> bool {
+    crate::setup_cmd::version_output(chela, wait)
+        .as_deref()
+        .and_then(crate::setup_cmd::parse_version)
+        .is_some_and(chela_bridge::wire::supports_ai_services)
+}
+
+fn status(ctx: &Ctx<'_>) -> Reply {
+    let keys_on = ctx.keys_on;
+    let saved: Vec<SavedKey> = if keys_on {
+        ctx.cache
+            .saved()
+            .into_iter()
+            .map(|(provider, last4)| SavedKey { provider, last4 })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let problem = if keys_on { ctx.cache.problem() } else { None };
+    let reply = |checkable, services| Reply::Status {
+        keys: keys_on,
+        checkable,
+        services,
+        saved: saved.clone(),
+        problem,
+    };
+    // Off macOS nothing is offered, so nothing is run.
+    let Some(chela) = ctx.chela.filter(|_| keys_on) else {
+        return reply(false, Vec::new());
+    };
+    let Some(_slot) = Slot::take(ctx.slot) else {
+        return Reply::Busy;
+    };
+    if !checkable(chela, ctx.version_wait) {
+        return reply(false, Vec::new());
+    }
+    let env = ctx.cache.env_pairs();
+    let ran = probe::run(
+        chela,
+        &["auth", "status", "--json"],
+        &env,
+        ctx.status_wait,
+        ctx.cancel,
+    );
+    let rows = match ran {
+        probe::Ran::Exited {
+            code: Some(0),
+            stdout,
+            ..
+        } => parse_status(&stdout),
+        _ => None,
+    };
+    reply(true, services(rows.as_deref(), ctx.cache))
+}
+
+/// One row of `chela auth status --json`.
+#[derive(Deserialize)]
+struct AuthRow {
+    provider: String,
+    signed_in: Option<bool>,
+    source: String,
+}
+
+#[derive(Deserialize)]
+struct AuthStatus {
+    providers: Vec<AuthRow>,
+}
+
+fn parse_status(stdout: &[u8]) -> Option<Vec<AuthRow>> {
+    serde_json::from_slice::<AuthStatus>(stdout)
+        .ok()
+        .map(|parsed| parsed.providers)
+}
+
+/// chela's label for a provider, as in `auth status --json`.
+fn label(provider: Provider) -> Option<&'static str> {
+    Some(match provider {
+        Provider::Anthropic => "anthropic",
+        Provider::Chatgpt => "codex",
+        Provider::Grok => "grok",
+        Provider::Openai => "openai",
+        Provider::Deepseek => "deepseek",
+        Provider::Zai => "zai",
+        Provider::Opencode => "opencode",
+        Provider::ClaudeCode => return None,
+    })
+}
+
+const LISTED: [Provider; 7] = [
+    Provider::Anthropic,
+    Provider::Chatgpt,
+    Provider::Grok,
+    Provider::Openai,
+    Provider::Deepseek,
+    Provider::Zai,
+    Provider::Opencode,
+];
+
+fn key_provider(provider: Provider) -> Option<KeyProvider> {
+    match provider {
+        Provider::Anthropic => Some(KeyProvider::Anthropic),
+        Provider::Openai => Some(KeyProvider::Openai),
+        Provider::Deepseek => Some(KeyProvider::Deepseek),
+        _ => None,
+    }
+}
+
+/// The state per service. A saved key wins; then chela's report. `rows == None` (the probe failed
+/// or answered something else) leaves every unsaved service `Unknown`. Claude Code is never listed.
+fn services(rows: Option<&[AuthRow]>, cache: &KeyCache) -> Vec<ServiceStatus> {
+    LISTED
+        .into_iter()
+        .map(|provider| {
+            let saved = key_provider(provider).is_some_and(|k| cache.has(k));
+            let row = rows.and_then(|rows| {
+                let want = label(provider)?;
+                rows.iter().find(|r| r.provider == want)
+            });
+            let state = if saved {
+                ServiceState::KeySaved
+            } else {
+                row.map_or(ServiceState::Unknown, |r| {
+                    match (r.signed_in, r.source.as_str()) {
+                        (Some(true), "oauth" | "device_auth") => ServiceState::SignedIn,
+                        (Some(true), "env") => ServiceState::SetOutside,
+                        (Some(false), "oauth_expired" | "device_auth_expired") => {
+                            ServiceState::NeedsSignIn
+                        }
+                        (Some(false), "none") => ServiceState::NotSetUp,
+                        _ => ServiceState::Unknown,
+                    }
+                })
+            };
+            ServiceStatus { provider, state }
+        })
+        .collect()
+}
+
+fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
+    let refused = Reply::Refused {
+        reason: KeyError::Invalid,
+    };
+    if model.len() > keys::REQUEST_MAX
+        || !(ctx.in_catalog)(model)
+        || Provider::for_id(model) == Provider::ClaudeCode
+    {
+        return refused;
+    }
+    let Some(chela) = ctx.chela else {
+        return Reply::Unavailable;
+    };
+    if !cfg!(unix) || !ctx.keys_on {
+        return Reply::Unsupported;
+    }
+    let Some(_slot) = Slot::take(ctx.slot) else {
+        return Reply::Busy;
+    };
+    if !checkable(chela, ctx.version_wait) {
+        return Reply::Unsupported;
+    }
+    let mut env = ctx.cache.env_pairs();
+    env.push(("CHELA_MODEL", model.to_owned()));
+    let ran = probe::run(chela, &["--self-test"], &env, ctx.test_wait, ctx.cancel);
+    // `env` held the keys: gone before anything is classified or returned.
+    drop(env);
+    let own_key = KeyProvider::of_model(model).is_some_and(|k| ctx.cache.has(k));
+    Reply::Tested {
+        result: classify(&ran, own_key),
+    }
+}
+
+/// Maps a self-test run to a fixed result. Only fixed tokens are matched; the text is then dropped.
+fn classify(ran: &probe::Ran, own_key: bool) -> TestResult {
+    let (code, stdout, stderr) = match ran {
+        probe::Ran::Exited {
+            code,
+            stdout,
+            stderr,
+        } => (*code, stdout, stderr),
+        probe::Ran::TimedOut => return TestResult::Timeout,
+        probe::Ran::NotRun => return TestResult::NotRun,
+    };
+    if code == Some(0) {
+        return TestResult::Works;
+    }
+    let seen = |needle: &[u8]| {
+        [stderr, stdout]
+            .into_iter()
+            .any(|text| text.windows(needle.len()).any(|w| w == needle))
+    };
+    if code != Some(1) {
+        return TestResult::ServiceError;
+    }
+    if seen(b"agent/ models are not supported") {
+        TestResult::ModelNotTestable
+    } else if seen(b"provider unavailable (provider_auth)") {
+        if own_key {
+            TestResult::KeyRejected
+        } else {
+            TestResult::NotSignedIn
+        }
+    } else if seen(b"provider unavailable (provider_unreachable)") {
+        TestResult::Unreachable
+    } else if seen(b"provider unavailable (credential_unreadable)") {
+        TestResult::CredentialUnreadable
+    } else {
+        TestResult::ServiceError
+    }
+}
+
+fn gate(window: &WebviewWindow) -> Result<(), &'static str> {
+    let url = window.url().ok();
+    if let Err(why) = picker::authorize(window.label(), url.as_ref(), picker::granted()) {
+        crate::stop_log::warning(format!("chela-app: ai_services refused ({why:?})\n"));
+        return Err(FAILED);
+    }
+    Ok(())
+}
+
+/// The command behind Settings › AI services. The page sends a closed request and gets a closed reply.
+#[tauri::command]
+pub(crate) async fn ai_services(
+    window: WebviewWindow,
+    request: Request,
+) -> Result<Reply, &'static str> {
+    gate(&window)?;
+    let action = request.action();
+    let handle = window.app_handle().clone();
+    let done = tauri::async_runtime::spawn_blocking(move || {
+        let managed = crate::run::managed(&handle);
+        let chela = managed
+            .chela_path()
+            .and_then(|p| chela_bridge::wire::resolve_chela(&p));
+        let store = keys::default_store();
+        let in_catalog = |id: &str| managed.catalog_has(id);
+        let ctx = Ctx {
+            keys_on: keys::supported(),
+            store: store.as_ref(),
+            cache: keys::cache(),
+            slot: &RUNNING,
+            writes: &WRITES,
+            chela: chela.as_deref(),
+            in_catalog: &in_catalog,
+            status_wait: STATUS_WAIT,
+            test_wait: TEST_WAIT,
+            version_wait: crate::setup_cmd::VERSION_WAIT,
+            cancel: &crate::connectors::run::Cancel::default(),
+        };
+        handle_logged(&ctx, request)
+    })
+    .await;
+    Ok(done.unwrap_or_else(|_| {
+        crate::stop_log::warning(log_line(action, "failed"));
+        Reply::Refused {
+            reason: KeyError::KeychainFailed,
+        }
+    }))
+}
+
+/// [`handle`], then the one fixed log line.
+fn handle_logged(ctx: &Ctx<'_>, request: Request) -> Reply {
+    let action = request.action();
+    let reply = handle(ctx, request);
+    crate::stop_log::warning(log_line(action, reply.code()));
+    reply
+}
+
+/// App shutdown: stops any probe in flight and every later one, and waits (bounded) until each has
+/// signalled and reaped its group.
+pub(crate) fn shutdown() {
+    probe::shutdown();
+    probe::wait_idle(Duration::from_secs(3));
+}
+
+#[cfg(test)]
+mod tests;

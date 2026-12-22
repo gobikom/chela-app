@@ -2,6 +2,7 @@
 //! in-process, the `chat` window opens on it, and nothing here logs a launch URL or token
 //! (invariant (iii)).
 
+mod ai_services;
 // Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
 mod connectors;
 #[cfg(test)]
@@ -140,6 +141,7 @@ pub fn run() {
         picker::pick_folder,
         connectors::connectors,
         connectors::connectors_exec,
+        ai_services::ai_services,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
@@ -161,6 +163,7 @@ pub fn run() {
         picker::pick_folder,
         connectors::connectors,
         connectors::connectors_exec,
+        ai_services::ai_services,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,

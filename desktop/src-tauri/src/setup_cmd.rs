@@ -617,7 +617,7 @@ pub(crate) enum ChelaStatus {
 }
 
 /// The version in `chela --version` output (`chela 1.49.4+55ccc4a`), first line only.
-fn parse_version(out: &str) -> Option<&str> {
+pub(crate) fn parse_version(out: &str) -> Option<&str> {
     let version = out.lines().next()?.trim().strip_prefix("chela ")?;
     (!version.is_empty() && !version.contains(char::is_whitespace)).then_some(version)
 }
@@ -643,7 +643,7 @@ const REAP_GRACE: Duration = Duration::from_millis(500);
 /// (`ECHILD` or any other error) the pid is no longer provably ours, so the result is `None` and
 /// nothing is signalled: neither the group nor the child. Signals go out only after our own
 /// `waitid` saw the child running or exited-but-unreaped.
-fn version_output(path: &Path, wait: Duration) -> Option<String> {
+pub(crate) fn version_output(path: &Path, wait: Duration) -> Option<String> {
     version_output_with(path, wait, |_| {})
 }
 
