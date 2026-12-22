@@ -7,6 +7,7 @@ import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { CopyCommand } from "../ui/CopyCommand";
 import { Notice } from "../ui/Notice";
+import { RowButton } from "../ui/RowButton";
 import { ConnectorAdd } from "./ConnectorAdd";
 import { ConnectorDetails } from "./ConnectorDetails";
 import { NOTE, SECTION } from "./screen";
@@ -22,6 +23,8 @@ import { NOTE, SECTION } from "./screen";
  */
 const LIST_COMMAND = "chela mcp list";
 
+/** What takes focus when the list comes back. A row that is gone falls back to the Add button. */
+type Target = { kind: "add" } | { kind: "row"; name: string };
 type View = { page: "list" } | { page: "add" } | { page: "details"; name: string };
 type List = { kind: "loading" } | { kind: "ok"; rows: ConnectorRow[] } | { kind: "failed" };
 
@@ -69,7 +72,7 @@ function ManagedConnectors() {
   const [list, setList] = useState<List>({ kind: "loading" });
   const [notice, setNotice] = useState<"added" | "removed" | "gone" | null>(null);
   // What takes focus when the list comes back: the row that was opened, or the Add button.
-  const [back, setBack] = useState<string | null>(null);
+  const [back, setBack] = useState<Target | null>(null);
   const latest = useRef(0);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -79,29 +82,33 @@ function ManagedConnectors() {
     setList((now) => (now.kind === "ok" ? now : { kind: "loading" }));
     const result = await listConnectors();
     if (!alive.current || mine !== latest.current) return;
-    setList(result.kind === "ok" ? { kind: "ok", rows: result.rows } : { kind: "failed" });
+    // While a check is still running, chela says "busy": keep the list that is already shown instead of calling it a failure.
+    setList((now) => result.kind === "ok" ? { kind: "ok", rows: result.rows } : result.kind === "busy" && now.kind === "ok" ? now : { kind: "failed" });
   }, []);
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
     if (view.page !== "list" || list.kind === "loading") return;
-    const target = back === null ? null : document.querySelector<HTMLElement>(back === "add" ? "[data-connector-add-button]" : `[data-connector-row="${CSS.escape(back)}"]`);
+    if (back === null) return;
+    const add = document.querySelector<HTMLElement>("[data-connector-add-button]");
+    const row = back.kind === "row" ? document.querySelector<HTMLElement>(`[data-connector-row="${CSS.escape(back.name)}"]`) : null;
+    const target = row ?? add;
     if (target) { target.focus(); setBack(null); }
   }, [view, list, back]);
 
-  const open = (next: View, from: string) => { setBack(from); setNotice(null); setView(next); };
+  const open = (next: View, from: Target) => { setBack(from); setNotice(null); setView(next); };
   const toList = () => { setView({ page: "list" }); void load(); };
 
   if (view.page === "add") {
-    return <ConnectorAdd onBack={() => { setBack("add"); toList(); }} onAdded={() => { setNotice("added"); setBack("add"); toList(); }} />;
+    return <ConnectorAdd onBack={() => { setBack({ kind: "add" }); toList(); }} onAdded={() => { setNotice("added"); setBack({ kind: "add" }); toList(); }} onUnconfirmed={() => void load()} />;
   }
   if (view.page === "details") {
     const found = list.kind === "ok" ? list.rows.find((row) => row.name === view.name) : undefined;
     if (found?.name) {
       return (
-        <ConnectorDetails row={{ ...found, name: found.name }} onBack={() => { setBack(view.name); toList(); }}
+        <ConnectorDetails row={{ ...found, name: found.name }} onBack={() => { setBack({ kind: "row", name: view.name }); toList(); }} onUnconfirmed={() => void load()}
           onToggled={(enabled) => setList((now) => now.kind === "ok" ? { kind: "ok", rows: now.rows.map((row) => row.name === view.name ? { ...row, enabled } : row) } : now)}
-          onRemoved={(how) => { setNotice(how); setBack("add"); toList(); }} />
+          onRemoved={(how) => { setNotice(how); setBack({ kind: "add" }); toList(); }} />
       );
     }
   }
@@ -113,7 +120,8 @@ function ManagedConnectors() {
       {notice === "gone" && <Notice tone="info" role="status" className="mt-3" data-connector-notice>{t("connectors.details.gone")}</Notice>}
       <TaskCount />
       <h2 className={SECTION}>{t("connectors.list_title")}</h2>
-      {list.kind === "loading" && <p role="status" className="text-sm text-muted">{t("connectors.list.loading")}</p>}
+      {/* Always mounted, so the loading text is announced when it appears. */}
+      <p role="status" className={list.kind === "loading" ? "text-sm text-muted" : "sr-only"}>{list.kind === "loading" ? t("connectors.list.loading") : ""}</p>
       {list.kind === "failed" && (
         <Notice tone="warn" role="alert" action={<Button variant="secondary" onClick={() => void load()}>{t("connectors.list.retry")}</Button>}>{t("connectors.list.failed")}</Notice>
       )}
@@ -125,19 +133,19 @@ function ManagedConnectors() {
               {row.name === null ? (
                 <p className="m-0 px-4 py-2 text-sm text-muted">{t("connectors.list.unreadable")}</p>
               ) : (
-                <button type="button" data-connector-row={row.name} onClick={() => open({ page: "details", name: row.name as string }, row.name as string)}
-                  className="flex w-full min-w-0 items-center gap-3 px-4 py-2 text-start text-fg hover:bg-ctl focus-visible:outline-transparent focus-visible:shadow-focus-inset">
+                <RowButton data-connector-row={row.name} onClick={() => open({ page: "details", name: row.name as string }, { kind: "row", name: row.name as string })}
+                  className="min-w-0 items-center">
                   <bdi dir="ltr" className="min-w-0 flex-1 break-all font-mono text-xs">{row.name}</bdi>
                   {!row.enabled && <Badge>{t("connectors.list.off")}</Badge>}
                   <span className="shrink-0 text-xs text-muted">{t("connectors.list.view")}</span>
                   <span aria-hidden="true" className="shrink-0 text-muted">›</span>
-                </button>
+                </RowButton>
               )}
             </li>
           ))}
         </Card>
       )}
-      <div className="mt-3"><Button variant="secondary" data-connector-add-button onClick={() => open({ page: "add" }, "add")}>{t("connectors.add.button")}</Button></div>
+      <div className="mt-3"><Button variant="secondary" data-connector-add-button onClick={() => open({ page: "add" }, { kind: "add" })}>{t("connectors.add.button")}</Button></div>
       <p className={NOTE}>{t("connectors.running_note")}</p>
       <h2 className={SECTION}>{t("connectors.memory_title")}</h2>
       <p className="text-sm">{t("connectors.memory")}</p>

@@ -35,3 +35,13 @@ Source: owner-approved mockup `m-add-connector.html` (option X2 in-app form, lay
   results, remove confirm, unreadable name, plain web).
 - e2e: keyboard flow, axe, light + dark, with a fake desktop `invoke`.
 - Tests wait on events, never on time.
+
+## Review round 1 (2026-12-22, owner chose option B: keep Web address AND Program)
+
+- **Secrets contract.** A web address may not carry userinfo, query or fragment (UI and Rust refuse with a fixed line; tokens go in a token file, https only). A program's options are a user-typed contract passed to chela once and never stored, echoed, logged or listed back; the field says to use an env file (`--env-file`) for passwords or keys. Tests use credential sentinels (argv, IPC, logs, list rows, console).
+- **Native approval + ACL split.** `connectors` (list, begin, pick, release, forget, disable, remove, add-web) and `connectors_exec` (add-program, test, enable) are separate permissions. Before any run of a program connector the Rust side shows a native dialog (program file name, option count and list) and runs only if allowed; denied -> `denied`, nothing runs. Tested with a fake approver.
+- **Runner parity.** chela exe and an absolute CHELA_HOME come from the same resolver as task launch (`chela_bridge::wire::{resolve_chela, chela_home_absolute}`).
+- **Picker.** Picks are scoped to an Add session, hold the file identity (dev:ino) taken at pick time and are re-checked before use; Clear, navigation and late results release/ignore the id. TODO: pass the identity to chela through a future flag (`CHELA_IDENTITY_FLAG`, now `None`); no unknown flag is sent to current chela.
+- **Cleanup.** The probe is cancellable (process group SIGTERM, grace, SIGKILL) on timeout and app shutdown; stdout is drained in the same loop (no reader thread). Tests use a FIFO readiness handshake and assert the descendant exits.
+- **Exit 3** -> `unconfirmed` ("may have been saved, couldn't be confirmed"); the list is refreshed before a retry.
+- **UI.** Rows use `RowButton`, More options uses `Disclosure`; typed focus target with fallback; focus returns to a stable control after a confirm; mounted live regions for pending work; a busy list keeps its rows.

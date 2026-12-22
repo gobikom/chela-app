@@ -18,14 +18,15 @@ type Request = Record<string, unknown> & { action: string };
 /** A fake desktop: the page's one command, answered from this state. Every call is kept, in order. */
 function desktop(rows: Wire[] = [row("github"), row("memory", { transport: "program", target: "npx", enabled: false, token: false, env_count: 2, timeout_secs: 60 })]) {
   const state = {
-    rows, calls: [] as Request[], add: "added" as string, pick: [] as unknown[], test: { outcome: "tested", status: "ok", tool_count: 12 } as unknown,
+    rows, calls: [] as Request[], commands: [] as string[], released: [] as number[], add: "added" as string, pick: [] as unknown[], test: { outcome: "tested", status: "ok", tool_count: 12 } as unknown,
     edit: "done" as string, list: "listed" as string,
     // A held reply: the call stays pending until `release()`.
     hold: null as null | Promise<void>,
   };
-  const invoke = vi.fn(async (_command: string, args?: object) => {
+  const invoke = vi.fn(async (command: string, args?: object) => {
     const request = (args as { request: Request }).request;
     state.calls.push(request);
+    state.commands.push(command);
     if (state.hold) await state.hold;
     switch (request.action) {
       case "list": return state.list === "listed" ? { outcome: "listed", connectors: state.rows } : { outcome: state.list };
@@ -34,6 +35,8 @@ function desktop(rows: Wire[] = [row("github"), row("memory", { transport: "prog
         if (next instanceof Error) throw next.message;
         return next ?? { outcome: "cancelled" };
       }
+      case "begin": return { outcome: "session", id: 5 };
+      case "release": state.released.push(Number(request.id)); return { outcome: "done" };
       case "forget": return { outcome: "done" };
       case "add":
         if (state.add === "added") state.rows = [...state.rows.filter((r) => r.name !== request.name), row(String(request.name))];
@@ -153,7 +156,7 @@ describe("Add connector page", () => {
     await u.type(screen.getByRole("textbox", { name: opt("connectors.add.args") }), "-y{Enter}@x/server{Enter}{Enter}--flag=a b");
     await u.click(submit());
     expect(sent(state, "add")).toEqual([{
-      action: "add", name: "files", transport: "program", url: null, command: "npx", args: ["-y", "@x/server", "--flag=a b"],
+      action: "add", session: 5, name: "files", transport: "program", url: null, command: "npx", args: ["-y", "@x/server", "--flag=a b"],
       token_file: null, env_file: null, autoload: null, timeout_secs: null, replace: false,
     }]);
     const note = await screen.findByText(text("connectors.add.done"));
@@ -161,6 +164,8 @@ describe("Add connector page", () => {
     expect(await screen.findByRole("button", { name: /files/ })).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: text("connectors.add.button") })).toHaveFocus());
     expect(sent(state, "forget").length).toBeGreaterThan(0);
+    // Running a program is the execution command (it asks natively); the session and ids stay on the plain one.
+    expect(state.commands[state.calls.findIndex((c) => c.action === "add")]).toBe("connectors_exec");
   });
 
   it("adds a web address with a picked token file: only the id goes over, and the file name shows inside bdi", async () => {
@@ -273,8 +278,7 @@ describe("Add connector page", () => {
   });
 
   it.each([
-    ["rejected", "connectors.add.err_rejected"], ["file_problem", "connectors.add.err_file"], ["not_saved", "connectors.add.err_not_saved"],
-    ["failed", "connectors.add.err_failed"], ["invalid", "connectors.add.err_invalid"], ["busy", "connectors.err_busy"], ["unavailable", "connectors.err_unavailable"],
+    ["rejected", "connectors.add.err_rejected"], ["file_problem", "connectors.add.err_file"], ["failed", "connectors.add.err_failed"], ["invalid", "connectors.add.err_invalid"], ["busy", "connectors.err_busy"], ["unavailable", "connectors.err_unavailable"],
   ])("a chela error (%s) is one fixed line and the form stays as typed", async (outcome, key) => {
     const state = desktop();
     state.add = outcome;
@@ -288,6 +292,97 @@ describe("Add connector page", () => {
     expect(alert).toHaveTextContent(text(key));
     expect(name()).toHaveValue("files");
     await expectNoA11yViolations(document.body);
+  });
+
+  it("a web address with a username, password or ?query is refused with one fixed line and nothing is sent", async () => {
+    const state = desktop();
+    const u = user();
+    await openAdd(u);
+    await u.type(name(), "gh");
+    await u.click(screen.getByRole("radio", { name: text("connectors.add.type_web") }));
+    const address = screen.getByRole("textbox", { name: opt("connectors.add.url") });
+    for (const secret of ["https://user:PW-SENTINEL@a.example/mcp", "https://a.example/mcp?token=Q-SENTINEL", "https://a.example/mcp#F-SENTINEL"]) {
+      await u.clear(address);
+      await u.click(address);
+      await u.paste(secret);
+      await u.click(submit());
+      expect(await screen.findByText(text("connectors.add.url_secret"))).toBeInTheDocument();
+      expect(address).toHaveFocus();
+    }
+    expect(sent(state, "add")).toHaveLength(0);
+    expect(JSON.stringify(state.calls)).not.toContain("SENTINEL");
+  });
+
+  it("a token file needs https: with http the file is refused first and nothing is sent", async () => {
+    const state = desktop();
+    state.pick = [{ outcome: "picked", id: 3, name: "t.txt" }];
+    const u = user();
+    await openAdd(u);
+    await u.type(name(), "gh");
+    await u.click(screen.getByRole("radio", { name: text("connectors.add.type_web") }));
+    await u.type(screen.getByRole("textbox", { name: opt("connectors.add.url") }), "http://a.example/mcp");
+    await u.click(await screen.findByRole("button", { name: text("connectors.add.token_choose") }));
+    await screen.findByText("t.txt");
+    await u.click(submit());
+    expect(await screen.findByText(text("connectors.add.token_https"))).toBeInTheDocument();
+    expect(sent(state, "add")).toHaveLength(0);
+  });
+
+  it("the Program options say not to put passwords or keys there", async () => {
+    desktop();
+    await openAdd(user());
+    expect(screen.getByText(text("connectors.add.args_secret"))).toBeInTheDocument();
+  });
+
+  it("a program you did not allow in the native dialog is one fixed line, and the form stays", async () => {
+    const state = desktop();
+    state.add = "denied";
+    const u = user();
+    await openAdd(u);
+    await u.type(name(), "files");
+    await u.type(screen.getByRole("textbox", { name: text("connectors.add.program") }), "npx");
+    await u.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(text("connectors.add.denied"));
+    expect(name()).toHaveValue("files");
+  });
+
+  it("an unconfirmed save says so, and the list is read again before a retry", async () => {
+    const state = desktop();
+    state.add = "unconfirmed";
+    const u = user();
+    await openAdd(u);
+    await u.type(name(), "files");
+    await u.type(screen.getByRole("textbox", { name: text("connectors.add.program") }), "npx");
+    const before = sent(state, "list").length;
+    await u.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(text("connectors.unconfirmed"));
+    await waitFor(() => expect(sent(state, "list").length).toBeGreaterThan(before));
+  });
+
+  it("Clear releases the picked file, and a file picked after Clear never fills the field", async () => {
+    const state = desktop();
+    state.pick = [{ outcome: "picked", id: 3, name: "a.txt" }];
+    const u = user();
+    await openAdd(u);
+    await u.click(screen.getByRole("button", { name: text("connectors.add.env_choose") }));
+    await screen.findByText("a.txt");
+    await u.click(screen.getByRole("button", { name: text("connectors.add.file_remove") }));
+    expect(state.released).toEqual([3]);
+    expect(screen.queryByText("a.txt")).toBeNull();
+  });
+
+  it("a dialog that answers after Back is dropped and its id released", async () => {
+    const state = desktop();
+    state.pick = [{ outcome: "picked", id: 8, name: "late.txt" }];
+    let release!: () => void;
+    const u = user();
+    await openAdd(u);
+    state.hold = new Promise<void>((resolve) => { release = resolve; });
+    await u.click(screen.getByRole("button", { name: text("connectors.add.env_choose") }));
+    await u.click(screen.getByRole("button", { name: text("connectors.back_label") }));
+    await act(async () => { state.hold = null; release(); });
+    await waitFor(() => expect(state.released).toContain(8));
+    expect(screen.queryByText("late.txt")).toBeNull();
   });
 
   it("Back and Cancel return to the list without sending an add", async () => {
@@ -401,6 +496,48 @@ describe("connector details", () => {
     expect(sent(state, "test")).toHaveLength(1);
     await act(async () => { state.hold = null; release(); });
     await screen.findByText(text("connectors.test.ok", { count: 12 }));
+  });
+
+  it("Check connection and Use in new tasks of a program say so when it was not allowed", async () => {
+    const state = desktop();
+    state.test = { outcome: "denied" };
+    state.edit = "denied";
+    const u = user();
+    await details(u, /memory/);
+    await u.click(screen.getByRole("button", { name: text("connectors.details.check") }));
+    expect(await screen.findByText(text("connectors.add.denied"))).toBeInTheDocument();
+    await u.click(screen.getByRole("switch"));
+    await waitFor(() => expect(screen.getAllByText(text("connectors.add.denied")).length).toBeGreaterThan(0));
+    expect(state.commands.filter((c) => c === "connectors_exec").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("an unconfirmed remove says so and the list is read again", async () => {
+    const state = desktop();
+    state.edit = "unconfirmed";
+    const u = user();
+    await details(u, /github/);
+    const before = sent(state, "list").length;
+    await u.click(screen.getByRole("button", { name: text("connectors.remove.button") }));
+    await u.click(within(await screen.findByRole("dialog")).getByRole("button", { name: text("connectors.remove.yes") }));
+    expect(await screen.findByText(text("connectors.unconfirmed"))).toBeInTheDocument();
+    await waitFor(() => expect(sent(state, "list").length).toBeGreaterThan(before));
+    // Focus went back to the button that asked, not to a control that vanished.
+    expect(screen.getByRole("button", { name: text("connectors.remove.button") })).toHaveFocus();
+  });
+
+  it("Back during a check keeps the list, and the busy list does not turn into a failure", async () => {
+    const state = desktop();
+    const u = user();
+    await details(u, /github/);
+    state.hold = new Promise<void>(() => {});
+    await u.click(screen.getByRole("button", { name: text("connectors.details.check") }));
+    expect(document.querySelector("[data-connector-pending]")).toHaveTextContent(text("connectors.details.working"));
+    state.hold = null;
+    state.list = "busy";
+    await u.click(screen.getByRole("button", { name: text("connectors.back_label") }));
+    expect(await screen.findByRole("button", { name: /github/ })).toBeInTheDocument();
+    expect(screen.queryByText(text("connectors.list.failed"))).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: /github/ })).toHaveFocus());
   });
 
   it("Remove asks first (Cancel keeps it), then removes, returns to the list and says so", async () => {

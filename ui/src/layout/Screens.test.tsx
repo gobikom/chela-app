@@ -99,6 +99,12 @@ it.each([
   expect(screen.getByText(text)).toBeVisible();
 });
 
+it("plain web Connectors has no rows, no management action and no data hook for one", async () => {
+  await open("Connectors", info({ connectors: 2 }));
+  for (const label of ["Add connector", "Add…", "Remove", "Check connection"]) expect(screen.queryByRole("button", { name: new RegExp(label) })).toBeNull();
+  expect(document.querySelector("[data-connector-row], [data-connector-add-button], [data-connector-list]")).toBeNull();
+});
+
 it("Connectors copy writes the exact constant", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   const u = await open("Connectors");

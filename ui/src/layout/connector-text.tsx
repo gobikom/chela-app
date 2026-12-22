@@ -28,7 +28,8 @@ export function addErrorKey(outcome: Exclude<AddOutcome, "added" | "exists">): s
   switch (outcome) {
     case "rejected": return "connectors.add.err_rejected";
     case "file_problem": return "connectors.add.err_file";
-    case "not_saved": return "connectors.add.err_not_saved";
+    case "unconfirmed": return "connectors.unconfirmed";
+    case "denied": return "connectors.add.denied";
     case "invalid": return "connectors.add.err_invalid";
     default: return refusalKey(outcome);
   }

@@ -16,18 +16,23 @@ import { SECTION } from "./screen";
  * address or command line, an argument, a token or an environment key. A name, address or file name is shown only inside
  * `<bdi dir="ltr">` and never logged (rule #21).
  */
-export function ConnectorDetails({ row, onBack, onToggled, onRemoved }: {
+export function ConnectorDetails({ row, onBack, onToggled, onRemoved, onUnconfirmed }: {
   row: ConnectorRow & { name: string };
   onBack: () => void;
   onToggled: (enabled: boolean) => void;
   /** The connector is gone: removed here, or chela no longer has it. */
   onRemoved: (how: "removed" | "gone") => void;
+  /** chela may or may not have saved a change (exit 3): the list is refreshed before a retry is offered. */
+  onUnconfirmed: () => void;
 }) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   const alive = useRef(true);
   const working = useRef(false);
   const [enabled, setEnabled] = useState(row.enabled);
+  // After an unconfirmed change the list is read again: follow what chela says.
+  useEffect(() => { setEnabled(row.enabled); }, [row.enabled]);
+  const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<TestResult | null>(null);
@@ -41,12 +46,16 @@ export function ConnectorDetails({ row, onBack, onToggled, onRemoved }: {
   const toggle = async (next: boolean) => {
     if (working.current) return;
     working.current = true;
+    setPending(true);
     setProblem(null);
     const outcome = await setConnectorEnabled(row.name, next);
     working.current = false;
     if (!alive.current) return;
+    setPending(false);
     if (outcome === "done") { setEnabled(next); onToggled(next); }
     else if (outcome === "not_found") onRemoved("gone");
+    else if (outcome === "denied") setProblem("connectors.add.denied");
+    else if (outcome === "unconfirmed") { setProblem("connectors.unconfirmed"); onUnconfirmed(); }
     else setProblem(outcome === "failed" ? "connectors.details.toggle_failed" : refusalKey(outcome));
   };
 
@@ -54,23 +63,29 @@ export function ConnectorDetails({ row, onBack, onToggled, onRemoved }: {
     if (working.current) return;
     working.current = true;
     setChecking(true);
+    setPending(true);
     setResult(null);
     const outcome = await testConnector(row.name);
     working.current = false;
     if (!alive.current) return;
     setChecking(false);
+    setPending(false);
     setResult(outcome);
   };
 
   const remove = async () => {
     if (working.current) return;
     working.current = true;
+    setPending(true);
     setProblem(null);
     const outcome = await removeConnector(row.name);
     working.current = false;
     if (!alive.current) return;
+    setPending(false);
     if (outcome === "done") onRemoved("removed");
     else if (outcome === "not_found") onRemoved("gone");
+    else if (outcome === "unconfirmed") { setProblem("connectors.unconfirmed"); onUnconfirmed(); }
+    else if (outcome === "denied") setProblem("connectors.add.denied");
     else setProblem(outcome === "failed" ? "connectors.remove.failed" : refusalKey(outcome));
   };
 
@@ -102,6 +117,8 @@ export function ConnectorDetails({ row, onBack, onToggled, onRemoved }: {
       <div className="flex flex-col gap-1">
         <Switch checked={enabled} onChange={(next) => void toggle(next)} label={t("connectors.use_new_tasks")} description={t("connectors.details.use_note")} />
       </div>
+      {/* Always mounted, so the start and the end of a pending operation are announced. */}
+      <p role="status" className="sr-only" data-connector-pending>{pending ? t("connectors.details.working") : ""}</p>
       {problem !== null && <Notice tone="bad" role="alert" data-connector-problem>{t(problem)}</Notice>}
 
       <h3 className={SECTION}>{t("connectors.details.check_title")}</h3>
@@ -114,7 +131,8 @@ export function ConnectorDetails({ row, onBack, onToggled, onRemoved }: {
           {tested && tested.status !== "ok" && (
             <Notice tone="warn" title={t(`connectors.test.${tested.status}`)}>{tested.status === "timeout" ? t("connectors.test.timeout_fix") : null}</Notice>
           )}
-          {result && result.kind !== "tested" && <Notice tone="warn">{t(result.kind === "failed" ? "connectors.test.failed" : refusalKey(result.kind))}</Notice>}
+          {result?.kind === "denied" && <Notice tone="warn">{t("connectors.add.denied")}</Notice>}
+          {result && result.kind !== "tested" && result.kind !== "denied" && <Notice tone="warn">{t(result.kind === "failed" ? "connectors.test.failed" : refusalKey(result.kind))}</Notice>}
         </div>
       </div>
 
@@ -122,7 +140,7 @@ export function ConnectorDetails({ row, onBack, onToggled, onRemoved }: {
       <div><Button variant="danger" onClick={(event) => setConfirm(event.currentTarget)}>{t("connectors.remove.button")}</Button></div>
       {confirm !== null && (
         <DangerConfirm anchor={confirm} name={row.name} title="connectors.remove.title" body="connectors.remove.body" yes="connectors.remove.yes"
-          onClose={() => setConfirm(null)} onYes={() => { setConfirm(null); void remove(); }} />
+          onClose={() => setConfirm(null)} onYes={() => { confirm.focus(); setConfirm(null); void remove(); }} />
       )}
     </div>
   );

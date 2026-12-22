@@ -21,13 +21,14 @@ async function installDesktop(page: Page, { add = "added" }: { add?: string } = 
     w.__connectorState = { add: initialAdd, test: { outcome: "tested", status: "ok", tool_count: 12 } };
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: Record<string, unknown> }) => {
-        if (command !== "connectors" || !args?.request) throw "unavailable";
+        if ((command !== "connectors" && command !== "connectors_exec") || !args?.request) throw "unavailable";
         const request = args.request;
         w.__connectorCalls.push(request);
         switch (request.action) {
           case "list": return { outcome: "listed", connectors: rows };
           case "pick_file": return { outcome: "picked", id: 1, name: "example-token.txt" };
-          case "forget": return { outcome: "done" };
+          case "begin": return { outcome: "session", id: 5 };
+          case "release": case "forget": return { outcome: "done" };
           case "add": {
             if (w.__connectorState.add === "added") rows.push({ name: String(request.name), transport: "web", target: "https://mcp.example.com", enabled: true, token: true, env_count: 0, timeout_secs: null });
             return { outcome: w.__connectorState.add };

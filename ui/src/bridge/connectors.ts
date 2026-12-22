@@ -1,7 +1,13 @@
-import { desktopInvoke } from "./desktop";
+import i18n from "../i18n";
+import { desktopInvoke, notifyLang } from "./desktop";
 
 /**
- * The Connectors page's one desktop command (`connectors` in desktop/src-tauri/src/connectors.rs). The page sends a closed
+ * The Connectors page's desktop commands (`connectors` and `connectors_exec` in desktop/src-tauri/src/connectors.rs). The
+ * execution-capable requests (add a Program connector, check, enable) go to `connectors_exec`, which has its own permission
+ * and asks the person in a NATIVE dialog before chela runs; everything else goes to `connectors`.
+ *
+ * Program connectors: the program and its options are a user-typed contract. The options are passed to chela once and are never
+ * stored, echoed, logged or listed back; a secret belongs in an env file (`--env-file`), never in an option. The page sends a closed
  * request and reads a closed reply; anything else is `failed`. Rule #21: a connector name, address or file name is user text,
  * so it is only ever passed to the desktop and shown in the UI (`<bdi dir="ltr">`), never logged. The page never names a
  * file path: the native dialog picks it, the desktop keeps it, and the page holds an id and a display name.
@@ -35,6 +41,8 @@ export type PickedFile = { id: number; name: string };
 export type PickResult = { kind: "picked"; file: PickedFile } | { kind: "cancelled" } | { kind: "wait" } | { kind: "failed" };
 
 export type AddInput = {
+  /** The Add session the picked file ids belong to (from `beginConnectorSession`). */
+  session: number;
   name: string;
   transport: "web" | "program";
   url?: string;
@@ -46,19 +54,29 @@ export type AddInput = {
   timeoutSecs?: number;
   replace?: boolean;
 };
-/** `rejected`: chela did not accept the details or a file. `file_problem`: it could not read a file. `not_saved`: it could not write its settings. */
-export type AddOutcome = "added" | "exists" | "invalid" | "rejected" | "file_problem" | "not_saved" | Refusal;
+/**
+ * `rejected`: chela did not accept the details or a file. `file_problem`: it could not read a file. `unconfirmed`: chela's settings
+ * write may or may not have happened. `denied`: the person did not allow the program in the native dialog.
+ */
+export type AddOutcome = "added" | "exists" | "invalid" | "rejected" | "file_problem" | "unconfirmed" | "denied" | Refusal;
 
 /** True inside the desktop shell, the only place chela can be run. */
 export function canManageConnectors(): boolean {
   return desktopInvoke() !== undefined;
 }
 
-async function call(request: object): Promise<Record<string, unknown> | null> {
+/** Does chela run something the person has not seen before (a program)? Those go to the permission that asks natively first. */
+function needsExec(request: { action: string; transport?: string }): boolean {
+  return request.action === "test" || request.action === "enable" || (request.action === "add" && request.transport === "program");
+}
+
+async function call(request: { action: string; transport?: string; [key: string]: unknown }): Promise<Record<string, unknown> | null> {
   const invoke = desktopInvoke();
   if (!invoke) return null;
   try {
-    const reply = await invoke("connectors", { request });
+    const reply = needsExec(request)
+      ? await invoke("connectors_exec", { request, lang: notifyLang(i18n.language) })
+      : await invoke("connectors", { request });
     return typeof reply === "object" && reply !== null && typeof (reply as { outcome?: unknown }).outcome === "string" ? (reply as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -95,12 +113,19 @@ export async function listConnectors(): Promise<{ kind: "ok"; rows: ConnectorRow
 // The desktop's per-picker wait codes (`picker_cooling`, `picker_busy`): not now, not broken.
 const WAIT_CODES = ["picker_cooling", "picker_busy"];
 
+/** Starts one Add session: every picked file belongs to it, and a new session forgets the earlier picks. `null`: not available. */
+export async function beginConnectorSession(): Promise<number | null> {
+  const reply = await call({ action: "begin" });
+  const id = reply?.id;
+  return reply?.outcome === "session" && typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 /** Opens the native file dialog. Only the desktop sees the path; the page gets an id and a name to show. */
-export async function pickConnectorFile(purpose: FilePurpose): Promise<PickResult> {
+export async function pickConnectorFile(purpose: FilePurpose, session: number): Promise<PickResult> {
   const invoke = desktopInvoke();
   if (!invoke) return { kind: "failed" };
   try {
-    const reply = (await invoke("connectors", { request: { action: "pick_file", purpose } })) as { outcome?: unknown; id?: unknown; name?: unknown } | null;
+    const reply = (await invoke("connectors", { request: { action: "pick_file", purpose, session } })) as { outcome?: unknown; id?: unknown; name?: unknown } | null;
     if (reply?.outcome === "cancelled") return { kind: "cancelled" };
     if (reply?.outcome === "picked" && typeof reply.id === "number" && Number.isSafeInteger(reply.id) && reply.id > 0 && typeof reply.name === "string") {
       return { kind: "picked", file: { id: reply.id, name: reply.name } };
@@ -111,16 +136,21 @@ export async function pickConnectorFile(purpose: FilePurpose): Promise<PickResul
   }
 }
 
+/** The desktop drops one picked file (Clear, or a replaced pick). Best effort. */
+export async function releaseConnectorFile(id: number): Promise<void> {
+  await call({ action: "release", id });
+}
+
 /** The desktop forgets the picked paths (leaving the Add page). Best effort. */
 export async function forgetConnectorFiles(): Promise<void> {
   await call({ action: "forget" });
 }
 
-const ADD_OUTCOMES: readonly string[] = ["added", "exists", "invalid", "rejected", "file_problem", "not_saved"];
+const ADD_OUTCOMES: readonly string[] = ["added", "exists", "invalid", "rejected", "file_problem", "unconfirmed", "denied"];
 
 export async function addConnector(input: AddInput): Promise<AddOutcome> {
   const reply = await call({
-    action: "add", name: input.name, transport: input.transport, url: input.url ?? null, command: input.command ?? null,
+    action: "add", session: input.session, name: input.name, transport: input.transport, url: input.url ?? null, command: input.command ?? null,
     args: input.args ?? [], token_file: input.tokenFile ?? null, env_file: input.envFile ?? null,
     autoload: input.autoload ?? null, timeout_secs: input.timeoutSecs ?? null, replace: input.replace ?? false,
   });
@@ -129,21 +159,23 @@ export async function addConnector(input: AddInput): Promise<AddOutcome> {
 }
 
 /** `not_found`: chela no longer has this connector. */
-export type EditOutcome = "done" | "not_found" | Refusal;
+/** `unconfirmed`: the change may or may not have been saved. `denied`: the person did not allow the program. */
+export type EditOutcome = "done" | "not_found" | "unconfirmed" | "denied" | Refusal;
 
 async function edit(action: "enable" | "disable" | "remove", name: string): Promise<EditOutcome> {
   const outcome = outcomeOf(await call({ action, name }));
-  return outcome === "done" || outcome === "not_found" ? outcome : refusal(outcome);
+  return outcome === "done" || outcome === "not_found" || outcome === "unconfirmed" || outcome === "denied" ? outcome : refusal(outcome);
 }
 
 export const setConnectorEnabled = (name: string, enabled: boolean) => edit(enabled ? "enable" : "disable", name);
 export const removeConnector = (name: string) => edit("remove", name);
 
-export type TestResult = { kind: "tested"; status: TestStatus; toolCount: number | null } | { kind: Refusal };
+export type TestResult = { kind: "tested"; status: TestStatus; toolCount: number | null } | { kind: "denied" } | { kind: Refusal };
 
 export async function testConnector(name: string): Promise<TestResult> {
   const reply = await call({ action: "test", name });
   const outcome = outcomeOf(reply);
+  if (outcome === "denied") return { kind: "denied" };
   if (outcome !== "tested") return { kind: refusal(outcome) };
   const status = reply?.status;
   if (typeof status !== "string" || !STATUSES.includes(status)) return { kind: "failed" };

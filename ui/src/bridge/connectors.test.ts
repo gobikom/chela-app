@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addConnector, canManageConnectors, forgetConnectorFiles, listConnectors, pickConnectorFile, removeConnector, setConnectorEnabled, testConnector } from "./connectors";
+import { addConnector, beginConnectorSession, canManageConnectors, forgetConnectorFiles, listConnectors, pickConnectorFile, releaseConnectorFile, removeConnector, setConnectorEnabled, testConnector } from "./connectors";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -13,8 +13,8 @@ describe("connectors bridge", () => {
   it("is off on plain web and every call fails closed there", async () => {
     expect(canManageConnectors()).toBe(false);
     expect(await listConnectors()).toEqual({ kind: "failed" });
-    expect(await pickConnectorFile("token")).toEqual({ kind: "failed" });
-    expect(await addConnector({ name: "a", transport: "web", url: "https://a.example" })).toBe("failed");
+    expect(await pickConnectorFile("token", 1)).toEqual({ kind: "failed" });
+    expect(await addConnector({ session: 1, name: "a", transport: "web", url: "https://a.example" })).toBe("failed");
     expect(await removeConnector("a")).toBe("failed");
     expect(await testConnector("a")).toEqual({ kind: "failed" });
     await forgetConnectorFiles();
@@ -31,11 +31,58 @@ describe("connectors bridge", () => {
     ]);
   });
 
+  it("sends the ones that run a program to the execution command, with the language, and the rest to the other", async () => {
+    const invoke = desktop({ outcome: "done" });
+    await setConnectorEnabled("gh", true);
+    await testConnector("gh");
+    await addConnector({ session: 1, name: "p", transport: "program", command: "npx", args: ["-y"] });
+    await addConnector({ session: 1, name: "w", transport: "web", url: "https://a.example" });
+    await setConnectorEnabled("gh", false);
+    await removeConnector("gh");
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["connectors_exec", "connectors_exec", "connectors_exec", "connectors", "connectors", "connectors"]);
+    for (const call of invoke.mock.calls.slice(0, 3)) expect(call[1]).toMatchObject({ lang: expect.stringMatching(/^(en|th|ja|zh_hans)$/) });
+    expect(invoke.mock.calls[3]?.[1]).not.toHaveProperty("lang");
+  });
+
+  it("starts a session, releases one file and forgets them all", async () => {
+    const invoke = desktop({ outcome: "session", id: 9 });
+    expect(await beginConnectorSession()).toBe(9);
+    desktop({ outcome: "session", id: 0 });
+    expect(await beginConnectorSession()).toBeNull();
+    desktop(null);
+    expect(await beginConnectorSession()).toBeNull();
+    const second = desktop({ outcome: "done" });
+    await releaseConnectorFile(4);
+    await forgetConnectorFiles();
+    expect(second.mock.calls).toEqual([["connectors", { request: { action: "release", id: 4 } }], ["connectors", { request: { action: "forget" } }]]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("never lets an address secret or a program option out of the one request, and never reads it back", async () => {
+    const invoke = desktop({ outcome: "added", args: ["ARG-SENTINEL"], url: "https://u:URL-SENTINEL@a.example" });
+    const spy = vi.spyOn(console, "log");
+    const warn = vi.spyOn(console, "warn");
+    const error = vi.spyOn(console, "error");
+    const outcome = await addConnector({ session: 1, name: "p", transport: "program", command: "npx", args: ["ARG-SENTINEL"] });
+    expect(outcome).toBe("added");
+    for (const sink of [spy, warn, error]) expect(JSON.stringify(sink.mock.calls)).not.toContain("SENTINEL");
+    expect(invoke).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+  });
+
+  it("reads denied for a check and a toggle", async () => {
+    desktop({ outcome: "denied" });
+    expect(await testConnector("gh")).toEqual({ kind: "denied" });
+    expect(await setConnectorEnabled("gh", true)).toBe("denied");
+    desktop({ outcome: "unconfirmed" });
+    expect(await removeConnector("gh")).toBe("unconfirmed");
+  });
+
   it("sends file ids and never a path", async () => {
     const invoke = desktop({ outcome: "added" });
-    await addConnector({ name: "gh", transport: "web", url: "https://a.example", tokenFile: 7, autoload: false, timeoutSecs: 60, replace: true });
+    await addConnector({ session: 1, name: "gh", transport: "web", url: "https://a.example", tokenFile: 7, autoload: false, timeoutSecs: 60, replace: true });
     expect(invoke.mock.calls[0]?.[1]).toEqual({ request: {
-      action: "add", name: "gh", transport: "web", url: "https://a.example", command: null, args: [], token_file: 7, env_file: null,
+      action: "add", session: 1, name: "gh", transport: "web", url: "https://a.example", command: null, args: [], token_file: 7, env_file: null,
       autoload: false, timeout_secs: 60, replace: true,
     } });
   });
@@ -66,30 +113,30 @@ describe("connectors bridge", () => {
   });
 
   it("maps add outcomes to a closed set", async () => {
-    for (const outcome of ["added", "exists", "invalid", "rejected", "file_problem", "not_saved", "busy", "unavailable"]) {
+    for (const outcome of ["added", "exists", "invalid", "rejected", "file_problem", "unconfirmed", "denied", "busy", "unavailable"]) {
       desktop({ outcome });
-      expect(await addConnector({ name: "a", transport: "web", url: "https://a.example" })).toBe(outcome);
+      expect(await addConnector({ session: 1, name: "a", transport: "web", url: "https://a.example" })).toBe(outcome);
     }
     for (const odd of [{ outcome: "weird" }, { outcome: "failed" }, null]) {
       desktop(odd);
-      expect(await addConnector({ name: "a", transport: "web", url: "https://a.example" })).toBe("failed");
+      expect(await addConnector({ session: 1, name: "a", transport: "web", url: "https://a.example" })).toBe("failed");
     }
     desktop(() => { throw new Error("C:\\secret\\path"); });
-    expect(await addConnector({ name: "a", transport: "web", url: "https://a.example" })).toBe("failed");
+    expect(await addConnector({ session: 1, name: "a", transport: "web", url: "https://a.example" })).toBe("failed");
   });
 
   it("reads a pick as an id and a name, and the wait codes as not now", async () => {
     desktop({ outcome: "picked", id: 3, name: "token.txt" });
-    expect(await pickConnectorFile("token")).toEqual({ kind: "picked", file: { id: 3, name: "token.txt" } });
+    expect(await pickConnectorFile("token", 1)).toEqual({ kind: "picked", file: { id: 3, name: "token.txt" } });
     desktop({ outcome: "cancelled" });
-    expect(await pickConnectorFile("env")).toEqual({ kind: "cancelled" });
+    expect(await pickConnectorFile("env", 1)).toEqual({ kind: "cancelled" });
     for (const bad of [{ outcome: "picked", id: 0, name: "x" }, { outcome: "picked", id: 1.5, name: "x" }, { outcome: "picked", id: 1 }, { outcome: "failed" }]) {
       desktop(bad);
-      expect(await pickConnectorFile("env")).toEqual({ kind: "failed" });
+      expect(await pickConnectorFile("env", 1)).toEqual({ kind: "failed" });
     }
     for (const [code, kind] of [["picker_cooling", "wait"], ["picker_busy", "wait"], ["connectors_failed", "failed"]] as const) {
       desktop(() => { throw code; });
-      expect(await pickConnectorFile("token")).toEqual({ kind });
+      expect(await pickConnectorFile("token", 1)).toEqual({ kind });
     }
   });
 
