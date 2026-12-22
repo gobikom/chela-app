@@ -216,3 +216,114 @@ test("Copy works from the keyboard and the failed-turn chip appears on the task'
   await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("chela login codex");
 });
+
+// ---- #469: keys in the Keychain, live status and Test (macOS desktop). The host's one `ai_services` command is faked in the page,
+// so no chela runs, no real Keychain or ~/.chela is touched, and no provider is called. Every wait is on what the page shows.
+type AiWindow = typeof window & { __TAURI_INTERNALS__?: unknown; __aiCalls: Record<string, unknown>[]; __aiReplies: string[] };
+const KEY_MODELS = [...MODELS.slice(0, 3), { id: "claude-sonnet-5", provider: "anthropic" }, { id: "gpt-6", provider: "openai" }];
+const KEY = "sk-test-SECRETVALUE-a1F4";
+
+async function installKeyHost(page: Page, { checkable = true }: { checkable?: boolean } = {}) {
+  await page.addInitScript((canCheck) => {
+    const w = window as unknown as AiWindow;
+    const saved = new Map<string, string>();
+    w.__aiCalls = [];
+    w.__aiReplies = [];
+    w.__TAURI_INTERNALS__ = {
+      invoke: async (command: string, args?: { request?: Record<string, unknown> }) => {
+        if (command !== "ai_services" || !args?.request) throw "unavailable";
+        const request = args.request;
+        w.__aiCalls.push(request);
+        const answer = (() => {
+          switch (request.action) {
+            case "status":
+              return {
+                outcome: "status", keys: true, checkable: canCheck, problem: null,
+                services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }],
+                saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
+              };
+            case "save": saved.set(String(request.provider), String(request.key)); return { outcome: "saved", provider: request.provider, last4: String(request.key).slice(-4) };
+            case "remove": saved.delete(String(request.provider)); return { outcome: "removed", provider: request.provider };
+            case "test": return { outcome: "tested", result: request.model === "chatgpt-codex/gpt-6.2" ? "works" : "key_rejected" };
+            default: return { outcome: "failed" };
+          }
+        })();
+        w.__aiReplies.push(JSON.stringify(answer));
+        return answer;
+      },
+    };
+  }, checkable);
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+    test(`Settings › AI services with keys (${lang} ${width}x${height}): save shows only the last four, Test reads plainly, axe, 3:1 borders, no sideways scroll`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await installKeyHost(page);
+      await installFakeBridge(page, { models: KEY_MODELS });
+      await page.goto(MANAGED_ROUTE);
+      await page.locator('[data-rail="settings"]').click();
+      if (lang === "th") {
+        await page.getByRole("tab", { name: "Language & display" }).click();
+        await page.getByText("ภาษาไทย", { exact: true }).click();
+        await expect(page.locator("html")).toHaveAttribute("lang", "th");
+        await page.getByRole("tab", { name: "บริการ AI" }).click();
+      }
+      const t = lang === "en"
+        ? { signed: "Signed in", notSet: "Not set up", key: "API key for OpenAI API", save: "Save", test: "Test", works: "✓ Works · tested just now", rejected: "✗ The service didn't accept the key.", saved: "Key saved" }
+        : { signed: "เข้าสู่ระบบแล้ว", notSet: "ยังไม่ได้ตั้งค่า", key: "คีย์ API ของ OpenAI API", save: "บันทึก", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", rejected: "✗ บริการไม่รับคีย์นี้", saved: "บันทึกคีย์แล้ว" };
+      const panel = page.getByRole("tabpanel");
+      await expect(panel.getByText(t.signed, { exact: true })).toBeVisible();
+      for (const row of await panel.locator("li").all()) await expect(row.locator("span.rounded-full")).toHaveCount(1);
+      await expectAxeClean(page, `keys before ${lang} ${width}`);
+      // Write-only field: type, Save; only bullets and the last four stay.
+      const field = panel.getByLabel(t.key);
+      await expect(field).toHaveAttribute("type", "password");
+      await field.fill(KEY);
+      await panel.locator("li").nth(4).getByRole("button", { name: t.save }).click();
+      await expect(panel.getByText("••••••••a1F4")).toBeVisible();
+      await expect(panel.getByText(t.saved, { exact: true })).toBeVisible();
+      expect(await page.locator("body").innerHTML()).not.toContain("SECRETVALUE");
+      const sent = await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "save"));
+      expect(sent).toEqual([{ action: "save", provider: "openai", key: KEY }]);
+      expect(await page.evaluate(() => (window as unknown as AiWindow).__aiReplies.join("\n"))).not.toContain("SECRETVALUE");
+      // Test: the result line is a live region; ✓ for ChatGPT, a plain ✗ for the OpenAI key.
+      const rows = panel.locator("li");
+      await rows.nth(1).getByRole("button", { name: t.test }).click();
+      await expect(rows.nth(1).getByRole("status")).toHaveText(t.works);
+      await rows.nth(4).getByRole("button", { name: t.test }).click();
+      await expect(rows.nth(4).getByRole("status")).toHaveText(t.rejected);
+      await expectAxeClean(page, `keys after ${lang} ${width}`);
+      await noHorizontalScroll(page, `keys ${lang} ${width}`);
+      await expectControlBorderContrast(page, `keys ${lang} ${width}`);
+    });
+  }
+}
+
+test("keys by keyboard only: Tab to the field, type, Enter saves, focus lands on Replace; an older chela hides Test", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page);
+  await installFakeBridge(page, { models: KEY_MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-rail="settings"]').click();
+  const field = page.getByRole("tabpanel").getByLabel("API key for Anthropic API");
+  await field.focus();
+  await page.keyboard.type(KEY);
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Replace Anthropic API" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("API key for Anthropic API")).toBeFocused();
+  await expect(page.getByLabel("API key for Anthropic API")).toHaveValue("");
+});
+
+test("an older chela: keys still save, Test is hidden and the page says to update", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page, { checkable: false });
+  await installFakeBridge(page, { models: KEY_MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-rail="settings"]').click();
+  await expect(page.getByText("Update chela to check and test services.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Test" })).toHaveCount(0);
+  await expect(page.getByRole("tabpanel").getByLabel("API key for OpenAI API")).toBeVisible();
+  await expectAxeClean(page, "older chela");
+});

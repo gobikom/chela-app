@@ -24,3 +24,7 @@ These rules apply to every agent (Claude Code, Codex, chela, others) that change
 
 No raw user text, names, paths or values in UI logs. Use fixed i18n keys in every offered language
 (EN / TH / JA / ZH).
+
+## Secrets (owner decision 2026-12-22, #469)
+
+The app stores no secrets, except provider API keys in the macOS Keychain (Settings › AI services). A key goes only into the env of chela processes the app starts, under its provider's variable. It is never sent back to the page, logged, put in argv, or written to `config.json`, `preferences.json` or any other file. Any other new secret storage still needs an owner decision.
