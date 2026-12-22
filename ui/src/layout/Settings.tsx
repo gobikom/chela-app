@@ -10,6 +10,7 @@ import { PageTabs, tabId, type PageTab } from "../ui/PageTabs";
 import { AiServices } from "./AiServices";
 import { useHeadingFocus, useSection } from "./AppShell";
 import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
+import { Instructions } from "./Instructions";
 import { LanguageSwitch } from "./LanguageSwitch";
 import { useFocusFallback } from "./focus-fallback";
 import { noticesFor, TAB_OF, usePreferences, type Control } from "./preferences";
@@ -19,7 +20,7 @@ import { Card } from "../ui/Card";
 import { Switch } from "../ui/Switch";
 import { SetupCheck, SetupCheckContext } from "./SetupCheck";
 
-export type SettingsTab = "ai" | "safety" | "display" | "setup" | "about";
+export type SettingsTab = "ai" | "instructions" | "safety" | "display" | "setup" | "about";
 
 function Row({ label, hint, labelId, hintId, children }: { label: string; hint?: string; labelId?: string; hintId?: string; children: ReactNode }) {
   return (
@@ -113,6 +114,7 @@ export function Settings() {
   const active = settingsTab === "setup" && !showSetup ? "ai" : settingsTab;
   const tabs: PageTab<SettingsTab>[] = [
     { id: "ai", label: t("settings.tab.ai") },
+    { id: "instructions", label: t("settings.tab.instructions") },
     { id: "safety", label: t("settings.tab.safety") },
     { id: "display", label: t("settings.tab.display") },
     ...(showSetup ? [{ id: "setup" as const, label: t("settings.tab.setup") }] : []),
@@ -161,6 +163,7 @@ export function Settings() {
           ))}
         </div>
         {active === "ai" && <AiServices />}
+        {active === "instructions" && <Instructions />}
         {settingsTab === "safety" && (
           <div>
             <p className="mb-3 text-13 text-muted">{t("settings.safety_intro")}</p>

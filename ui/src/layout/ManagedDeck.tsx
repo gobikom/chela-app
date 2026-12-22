@@ -18,9 +18,10 @@ import { iconButtonClasses } from "../ui/IconButton";
 import { Icon } from "../ui/icons";
 import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
-import { TaskView, useChangesRegistry, useNewTaskAction, useSection } from "./AppShell";
+import { TaskView, useBotsSlot, useChangesRegistry, useNewTaskAction, useRecentRegistry, useSection, type RecentItem } from "./AppShell";
 import { BotForm, type BotDraft, type BotPresetDraft } from "./BotForm";
 import { BotPresetPicker } from "./BotPresetPicker";
+import { Bots, type BotRow } from "./Bots";
 import { FolderBar } from "./FolderBar";
 import { SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
@@ -328,7 +329,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         delete copy[id];
         return copy;
       }
-      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
+      if (now && now.attention === next.attention && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.lastReply === next.lastReply && now.replyAt === next.replyAt && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
       return { ...all, [id]: next };
     });
   }, [setReports]);
@@ -569,7 +570,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       follow.current = null;
       setRequested(followedRow.task);
       // Followed to the new task, wherever it was started from.
-      if (sectionRef.current === "home") show("tasks");
+      if (sectionRef.current === "home" || sectionRef.current === "bots") show("tasks");
     } else if (added) {
       // Home's task appeared, but a later start is the one being followed.
     } else if (!inFlight && outcome !== null && outcome !== "accepted" && outcome !== "duplicate") {
@@ -615,6 +616,41 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   useEffect(() => {
     if (selectedBotId !== null && bots !== null && !bots.some((bot) => bot.id === selectedBotId)) setSelectedBotId(null);
   }, [bots, selectedBotId]);
+  // The Bots screen's rows: a bot's last reply, when it settled and whether it is unseen exist only while its task is open (memory only).
+  const botRows = useMemo(() => {
+    const rows: Record<string, BotRow> = {};
+    for (const task of tasks) {
+      const id = botByTask[task.task];
+      if (id === undefined || !bots?.some((bot) => bot.id === id)) continue;
+      const report = reports[task.task];
+      rows[id] = { taskId: task.task, lastReply: report?.lastReply ?? null, at: report?.replyAt ?? null, unread: (report?.attention ?? null) !== null };
+    }
+    return rows;
+  }, [tasks, botByTask, bots, reports]);
+  const unreadBots = Object.values(botRows).filter((row) => row.unread).length;
+  useBotsSlot(bots === null ? null : { unread: unreadBots });
+  // Leaving a bot store (the host stopped offering one) while on its screen goes back to Tasks.
+  useEffect(() => { if (section === "bots" && bots === null) show("tasks"); }, [section, bots, show]);
+  // Recent: the open tasks, then the chats closed or imported this session. Nothing is stored beyond this window.
+  const recentItems: RecentItem[] = (() => {
+    const open: RecentItem[] = displayed.map((task) => ({
+      id: task.task,
+      title: tabTitle(numberOf(task.task), folderOf(task.task), labels[task.task]?.name || null, true, botNameOf(task.task)),
+      state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),
+      closed: false,
+      current: section === "tasks" && current?.task === task.task,
+      open: () => { setRequested(task.task); show("tasks"); },
+    }));
+    const earlier: RecentItem[] = closedList.map((row) => {
+      const name = row.name && !unsafeName(row.name) ? row.name : null;
+      const folder = row.folder !== null && !unsafeName(row.folder) ? row.folder : null;
+      const title = row.source !== "closed" ? t(row.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code")
+        : name !== null || folder !== null ? t("tabs.titled", { number: row.number, folder: name ?? folder }) : t("tabs.named", { number: row.number });
+      return { id: row.id, title, closed: true, current: false, open: () => { setViewing(row.id); show("home"); } };
+    });
+    return [...open, ...earlier];
+  })();
+  useRecentRegistry(recentItems);
   // A task row names its bot, and keeps its started-in folder, only while the task is open.
   useEffect(() => {
     setFolderByTask((all) => {
@@ -1111,13 +1147,20 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           onHideTask={() => document.getElementById("home-tasks-title")?.focus()}
           onOpenTask={(id) => { setRequested(id); show("tasks"); }}
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
-          bots={bots} botsUsable={botsUsable} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
-          onNewBot={(opener) => openBotForm({ mode: "pick" }, opener)} onEditBot={(id, opener) => openBotForm({ mode: "edit", id, revision: botsRevision, original: bots?.find((bot) => bot.id === id) }, opener)} removeNotice={removeNotice} onRemoveBot={removeBot} botsRevision={botsRevision} removeBlocked={removeBlocked}
+          bots={bots} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
           full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}
           modelOpen={homeModelOpen} onModelOpened={() => setHomeModelOpen(false)} />
+      )}
+      {section === "bots" && bots !== null && (
+        <Bots bots={bots} rows={botRows} usable={botsUsable} connected={connected} busy={homeSending || busy} full={tasks.length >= 2}
+          onOpenTask={(id) => { setRequested(id); show("tasks"); }}
+          onMessage={(id) => { setSelectedBotId(id); setViewing(null); show("home"); setHomeFocus((n) => n + 1); }}
+          onNew={(opener) => openBotForm({ mode: "pick" }, opener)}
+          onEdit={(id, opener) => openBotForm({ mode: "edit", id, revision: botsRevision, original: bots.find((bot) => bot.id === id) }, opener)}
+          onRemove={removeBot} revision={botsRevision} blocked={removeBlocked} removeNotice={removeNotice} error={homeError} />
       )}
       {bots !== null && botForm?.mode === "pick" && (
         <BotPresetPicker blocked={botBlocked} onPick={(preset) => { setPresetPick((n) => n + 1); setBotForm({ mode: "new", preset }); }} onCancel={closeBotForm} />

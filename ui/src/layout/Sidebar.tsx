@@ -1,0 +1,144 @@
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
+import { useTranslation } from "react-i18next";
+import { ChelaMark } from "../ui/ChelaMark";
+import { Disclosure } from "../ui/Disclosure";
+import { Icon, type IconName } from "../ui/icons";
+import { NavItem } from "../ui/NavItem";
+import { TipButton } from "../ui/Tooltip";
+import { iconButtonClasses } from "../ui/IconButton";
+import { useSection, type Section } from "./AppShell";
+import { usePalette } from "./Palette";
+import { glyphs, matchKey, shortcut } from "./shortcuts";
+import { StatusIcon } from "./TaskStatus";
+
+/** How many Recent rows the sidebar shows before "Show all". */
+export const RECENT_LIMIT = 5;
+export const SIDEBAR_ID = "app-sidebar";
+
+type Slot = { key: "home" | "search" | Exclude<Section, "home" | "settings">; icon: IconName };
+
+/**
+ * The collapse / expand button. It sits at the top while expanded and at the bottom on the rail, so it is a new element after a flip:
+ * a flip by this button hands focus to the one that replaces it.
+ */
+function SidebarToggle({ flipped }: { flipped: MutableRefObject<boolean> }) {
+  const { t } = useTranslation();
+  const { collapsed, toggleSidebar } = useSection();
+  const self = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (flipped.current) { flipped.current = false; self.current?.focus(); }
+  }, [flipped]);
+  const name = t(collapsed ? "rail.expand" : "rail.collapse");
+  return (
+    <TipButton ref={self} label={name} aria-label={name} side={collapsed ? "right" : "below-end"} data-sidebar-toggle
+      aria-expanded={!collapsed} aria-controls={SIDEBAR_ID} aria-keyshortcuts={shortcut.sidebar.aria}
+      onActivate={() => { flipped.current = true; toggleSidebar(); }} className={iconButtonClasses("shrink-0")}>
+      <span aria-hidden="true" className={collapsed ? "rtl:-scale-x-100" : "-scale-x-100 rtl:scale-x-100"}><Icon name="sidebar" size={18} /></span>
+    </TipButton>
+  );
+}
+
+function Recent() {
+  const { t } = useTranslation();
+  const { recent, show } = useSection();
+  const [open, setOpen] = useState(true);
+  if (recent.length === 0) return null;
+  const rows = recent.slice(0, RECENT_LIMIT);
+  return (
+    <Disclosure label={t("rail.recent")} open={open} onToggle={() => setOpen(!open)} className="mt-3 min-h-0 overflow-y-auto" >
+      <ul data-recent className="m-0 flex list-none flex-col gap-0.5 p-0">
+        {rows.map((item) => (
+          <li key={item.id}>
+            <NavItem label={item.title} name={item.closed ? t("rail.recent_closed", { title: item.title }) : item.title}
+              leading={item.state ? <StatusIcon state={item.state} /> : undefined}
+              current={item.current} wrap data-recent-item={item.id} onActivate={item.open} />
+          </li>
+        ))}
+        {recent.length > RECENT_LIMIT && (
+          <li><NavItem label={t("rail.recent_all")} data-recent-all onActivate={() => show("home")} /></li>
+        )}
+      </ul>
+    </Disclosure>
+  );
+}
+
+/**
+ * The sidebar (mockup 1 / 1b): brand and collapse, New task, Search, the screens, Recent, Settings. Collapsed it is an icon rail where
+ * every button carries its name and a tooltip. The primary group is one vertical toolbar (arrows, Home, End), like the old rail.
+ */
+export function Sidebar() {
+  const { t } = useTranslation();
+  const { section, show, changesCount, newTask, botsSlot, collapsed } = useSection();
+  const { openPalette } = usePalette();
+  const [focus, setFocus] = useState(0);
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const flipped = useRef(false);
+  const slots: Slot[] = [
+    { key: "home", icon: "compose" }, { key: "search", icon: "search" }, { key: "tasks", icon: "list" },
+    ...(botsSlot ? [{ key: "bots", icon: "bot" } as const] : []),
+    { key: "skills", icon: "slash" }, { key: "connectors", icon: "plug" },
+    ...(changesCount > 0 ? [{ key: "changes", icon: "diff" } as const] : []),
+  ];
+  const at = Math.min(focus, slots.length - 1);
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const last = slots.length - 1;
+    const next = matchKey(event, shortcut.first_item) ? 0
+      : matchKey(event, shortcut.last_item) ? last
+        : { ArrowDown: at === last ? 0 : at + 1, ArrowUp: at === 0 ? last : at - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setFocus(next);
+    refs.current[next]?.focus();
+  };
+
+  const unread = botsSlot?.unread ?? 0;
+  return (
+    <nav id={SIDEBAR_ID} aria-label={t("rail.label")} data-sidebar={collapsed ? "collapsed" : "expanded"}
+      className={`relative z-30 col-start-1 row-span-2 row-start-1 flex min-h-0 flex-col border-e border-line bg-panel ${collapsed ? "items-center" : ""}`}>
+      <div className={`flex h-[52px] shrink-0 items-center border-b border-line ${collapsed ? "justify-center" : "gap-1.5 ps-3 pe-2"}`}>
+        {/* The way back to the task view from any screen, even with no task open (so no tab to click). */}
+        <button type="button" data-brand onClick={() => show("tasks")}
+          className="flex min-h-[30px] min-w-0 flex-1 items-center gap-2 rounded-md font-bold tracking-[-0.02em] hover:text-fg focus-visible:outline-transparent focus-visible:shadow-focus-inset">
+          <ChelaMark size={22} />
+          {!collapsed && <span className="truncate">{t("app.title")}</span>}
+          <span className="sr-only">{`${collapsed ? t("app.title") : ""}, ${t("rail.tasks")}`}</span>
+        </button>
+        {!collapsed && <SidebarToggle flipped={flipped} />}
+      </div>
+      <div role="toolbar" aria-orientation="vertical" onKeyDown={onKeyDown}
+        className={`flex flex-col gap-0.5 pt-2 ${collapsed ? "items-center" : "px-2"}`}>
+        {slots.map((slot, index) => {
+          const count = slot.key === "changes" ? changesCount : 0;
+          const base = t(slot.key === "home" ? "rail.new_task" : `rail.${slot.key}`);
+          const name = slot.key === "changes" && count > 0 ? t("rail.changes_count", { count })
+            : slot.key === "bots" && unread > 0 ? t("rail.bots_unread", { count: unread }) : base;
+          return (
+            <NavItem key={slot.key} ref={(el) => { refs.current[index] = el; }} icon={slot.icon} label={base} name={name}
+              collapsed={collapsed} current={slot.key === section}
+              tabIndex={index === at ? 0 : -1} onFocus={() => setFocus(index)}
+              data-rail={slot.key}
+              reason={slot.key === "home" ? (newTask === null ? t("tabs.soon") : newTask.reason) : null}
+              count={count} dot={slot.key === "bots" && unread > 0}
+              hint={slot.key === "search" ? glyphs(shortcut.palette)[0] : undefined}
+              aria-haspopup={slot.key === "search" ? "dialog" : undefined}
+              aria-keyshortcuts={slot.key === "search" ? shortcut.palette.aria : undefined}
+              onActivate={() => {
+                if (slot.key === "home") newTask?.open();
+                else if (slot.key === "search") openPalette(refs.current[index]);
+                else show(slot.key);
+              }} />
+          );
+        })}
+      </div>
+      {!collapsed && <div className="flex min-h-0 flex-col px-2"><Recent /></div>}
+      <span className="flex-1" />
+      <div className={`flex flex-col gap-0.5 pb-2 ${collapsed ? "items-center" : "px-2"}`}>
+        <NavItem icon="settings" label={t("rail.settings")} collapsed={collapsed} current={section === "settings"}
+          data-rail="settings" onActivate={() => show("settings")} />
+        {collapsed && <SidebarToggle flipped={flipped} />}
+      </div>
+    </nav>
+  );
+}

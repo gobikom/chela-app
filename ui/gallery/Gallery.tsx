@@ -233,6 +233,7 @@ function RowButtons() {
         <Card as="ul" variant="list" size="sm" className="w-80">
           <li><RowButton><bdi dir="ltr" className="font-mono text-xs">review:quick</bdi></RowButton></li>
           <li><RowButton><bdi dir="ltr" className="font-mono text-xs">format</bdi><span className="text-xs text-muted">Project skill</span></RowButton></li>
+          <li><RowButton selected><bdi dir="ltr" className="font-mono text-xs">selected</bdi></RowButton></li>
           <li><RowButton disabled><bdi dir="ltr" className="font-mono text-xs">disabled</bdi></RowButton></li>
         </Card>
       </Row>

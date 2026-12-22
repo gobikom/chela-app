@@ -79,7 +79,7 @@ function problems(input: { name: string; transport: Transport; url: string; comm
 }
 
 /**
- * The Add connector page (layout L-A: a page inside Customize > Connectors, with Back). The page passes the details to chela
+ * The Add connector page (layout L-A: a page inside the Connectors screen, with Back). The page passes the details to chela
  * through the desktop; chela saves them. Nothing here opens, reads, stores or logs a token or settings file.
  *
  * Secrets contract: a web address may not carry a username, password or query (a token goes in a token file, https only). A

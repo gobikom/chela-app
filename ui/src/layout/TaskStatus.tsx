@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTaskAttention, type Attention } from "../bridge/attention";
 import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
@@ -21,6 +21,8 @@ export type TaskReport = {
   preview: PreviewState | null; openPreview: (path: string) => void;
   /** The task's own info has arrived: `folder` is then final (null = none or suppressed), and a provisional folder no longer counts. */
   known: boolean;
+  /** The first 140 characters of the task's last settled reply and when it settled (this session only; chela's words, text nodes only). */
+  lastReply: string | null; replyAt: number | null;
 };
 
 // Glyphs and tints follow v6 `stMeta` / `.tsi`. `ready` (no turn yet) is neutral and not in v6: nothing is "Done" before it starts.
@@ -89,6 +91,12 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
   const preview = useOwner((s) => s.preview);
   const openPreview = usePreviewOpener(client);
+  // The reply of the finished turn, not the one still streaming: the selector yields undefined while the agent is running.
+  const settled = useOwner((s) => (s.running ? undefined : lastReplyOf(s.messages)));
+  const [reply, setReply] = useState<{ text: string | null; at: number | null }>({ text: null, at: null });
+  useEffect(() => {
+    if (settled) setReply((was) => (was.text === settled ? was : { text: settled, at: Date.now() }));
+  }, [settled]);
   const changes = data ? data.files.length + data.more : 0;
   return {
     attention,
@@ -101,7 +109,20 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
     // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
     folder: folder === null || spoofable(folder) ? null : basename(folder),
     known,
+    lastReply: reply.text,
+    replyAt: reply.at,
   };
+}
+
+/** The last assistant message's first 140 characters (null when there is none or it is empty). */
+function lastReplyOf(messages: readonly { role: string; text: string }[]): string | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role !== "assistant") continue;
+    const text = message.text.trim();
+    return text === "" ? null : [...text].slice(0, 140).join("");
+  }
+  return null;
 }
 
 /** Reports a task up to its owner (the deck). Renders nothing; must sit inside the task's owner. */
@@ -110,8 +131,8 @@ export function TaskReporter({ id, visible, interactive, phase, client, onReport
   onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
   const report = useTaskReport(visible, interactive, phase, client);
-  const { attention, state, changes, folder, known, data, readOnly, preview, openPreview } = report;
-  useEffect(() => { onReport(id, { attention, state, changes, folder, known, data, readOnly, preview, openPreview }); }, [id, attention, state, changes, folder, known, data, readOnly, preview, openPreview, onReport]);
+  const { attention, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt } = report;
+  useEffect(() => { onReport(id, { attention, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt }); }, [id, attention, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt, onReport]);
   useEffect(() => () => onReport(id, null), [id, onReport]);
   return null;
 }

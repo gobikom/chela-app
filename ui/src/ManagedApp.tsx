@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
-import { AppShell, TaskView } from "./layout/AppShell";
+import { AppShell, TaskView, useSidebarMemory } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
 import { ModelCatalogProvider } from "./layout/model-choice";
 import { Palette } from "./layout/Palette";
-import { PreferencesProvider } from "./layout/preferences";
+import { PreferencesProvider, usePreferences } from "./layout/preferences";
 import { PreferenceSaveNotice } from "./layout/SaveNotice";
 import { PrefsResetNotice } from "./layout/PrefsResetNotice";
 import { SafetyModeProvider } from "./layout/safety";
@@ -29,6 +29,17 @@ export function ManagedApp({ token, open }: Props) {
         </>}
     </AppShell>
   );
+}
+
+/** Hands the sidebar the host's remembered collapse state; where the host cannot save one, the choice lasts for the session. */
+function SidebarMemory() {
+  const preferences = usePreferences();
+  const available = preferences?.available === true;
+  const saved = preferences?.sidebarCollapsed ?? null;
+  const change = preferences?.change;
+  const remember = useCallback((collapsed: boolean) => change?.({ sidebarCollapsed: collapsed }), [change]);
+  useSidebarMemory(available ? { saved, save: remember } : null);
+  return null;
 }
 
 function ManagedSession({ token, open }: Props & { token: string }) {
@@ -87,6 +98,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
       preferencesResultAt={state.preferencesResultAt}
       save={(preferences, base) => manager?.savePreferences(preferences, base) ?? "offline"}
     >
+    <SidebarMemory />
     <ManagedDeck
         tasks={state.tasks}
         token={token}
