@@ -14,7 +14,7 @@ type Props = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant } & (
 // The outline stays transparent so forced-colors mode repaints it. A real `disabled` button dims as a whole (it cannot take
 // focus); an `aria-disabled` one stays focusable, so it changes fill / label colour instead and the focus ring keeps its contrast.
 const base =
-  "inline-flex items-center justify-center gap-1.5 border focus-visible:outline-transparent " +
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap border focus-visible:outline-transparent " +
   "forced-colors:focus-visible:outline-[Highlight] disabled:cursor-not-allowed disabled:opacity-50 " +
   "aria-disabled:cursor-not-allowed";
 /** Focus that hugs a borderless control (chip, row, icon): a 2px inset ring. The outline stays transparent for forced colors. */

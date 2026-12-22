@@ -1184,5 +1184,6 @@
   "chat.step.failed_interrupted": "{{step}}（停止）",
   "chat.step.failed_blocked": "{{step}} · 安全性によりブロック",
   "chat.step.failed_signal": "{{step}}（システムにより終了）",
-  "chat.step.failed_output_limit": "{{step}}（出力が長すぎます）"
+  "chat.step.failed_output_limit": "{{step}}（出力が長すぎます）",
+  "ai.signin.again": "もう一度サインイン"
 }

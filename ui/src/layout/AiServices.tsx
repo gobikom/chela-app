@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import type { Provider, TurnFailureReason } from "../protocol";
@@ -9,6 +9,8 @@ import { usePreferences } from "./preferences";
 import { Select } from "../ui/Select";
 import { Badge } from "../ui/Badge";
 import { Card } from "../ui/Card";
+import { Disclosure } from "../ui/Disclosure";
+import { PROVIDER_LETTER } from "../ui/ProviderTile";
 import { Notice } from "../ui/Notice";
 import { KEY_PROVIDERS, type KeyProvider } from "../bridge/ai-services";
 import { KeyField, StatusPill, TestButton, TestResultLine, useAiLive, type Live } from "./AiLive";
@@ -21,10 +23,6 @@ const STATUS: Partial<Record<TurnFailureReason, string>> = {
   sign_in_required: "ai.status.sign_in_required",
   usage_limit: "ai.status.usage_limit",
   model_unavailable: "ai.status.model_unavailable",
-};
-/** Short, distinct avatar text per service (decorative; the name is always next to it). */
-const INITIAL: Record<Provider, string> = {
-  claude_code: "Cl", anthropic: "An", chatgpt: "G", openai: "O", grok: "X", zai: "Z", deepseek: "D", opencode: "Oc", other: "?",
 };
 const API_KEY_DOC = "https://github.com/gobikom/chela-app#ai-models";
 
@@ -62,7 +60,7 @@ export function ServiceRow({ provider, status }: { provider: Provider; status: s
   return (
     <li className="flex items-start gap-3 px-4 py-3 text-sm">
       <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-raised font-semibold text-muted">
-        {INITIAL[provider]}
+        {PROVIDER_LETTER[provider]}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -96,15 +94,15 @@ export function serviceProviders(models: readonly { provider: Provider }[], info
 type Mark = { text: string; cls: string };
 /** v6 `.pv` provider marks (decorative: the name is always next to it). */
 const MARK: Record<Provider, Mark> = {
-  claude_code: { text: "C", cls: "bg-[#d97757] text-[#1a0d06]" },
-  chatgpt: { text: "G", cls: "bg-[#f0f0f0] text-[#141414]" },
-  grok: { text: "X", cls: "bg-[#e8e8e3] text-[#0c0c0c]" },
-  anthropic: { text: "A", cls: "border-[1.5px] border-[#d97757] text-[#d97757]" },
-  openai: { text: "O", cls: "border-[1.5px] border-text2 text-text2" },
-  zai: { text: "Z", cls: "border-[1.5px] border-dashed border-muted text-muted" },
-  deepseek: { text: "D", cls: "border-[1.5px] border-dashed border-muted text-muted" },
-  opencode: { text: "Oc", cls: "border-[1.5px] border-dashed border-muted text-muted" },
-  other: { text: "+", cls: "border-[1.5px] border-dashed border-muted text-muted" },
+  claude_code: { text: PROVIDER_LETTER.claude_code, cls: "bg-[#d97757] text-[#1a0d06]" },
+  chatgpt: { text: PROVIDER_LETTER.chatgpt, cls: "bg-[#f0f0f0] text-[#141414]" },
+  grok: { text: PROVIDER_LETTER.grok, cls: "bg-[#e8e8e3] text-[#0c0c0c]" },
+  anthropic: { text: PROVIDER_LETTER.anthropic, cls: "border-[1.5px] border-[#d97757] text-[#d97757]" },
+  openai: { text: PROVIDER_LETTER.openai, cls: "border-[1.5px] border-text2 text-text2" },
+  zai: { text: PROVIDER_LETTER.zai, cls: "border-[1.5px] border-dashed border-muted text-muted" },
+  deepseek: { text: PROVIDER_LETTER.deepseek, cls: "border-[1.5px] border-dashed border-muted text-muted" },
+  opencode: { text: PROVIDER_LETTER.opencode, cls: "border-[1.5px] border-dashed border-muted text-muted" },
+  other: { text: PROVIDER_LETTER.other, cls: "border-[1.5px] border-dashed border-muted text-muted" },
 };
 const ACCOUNTS: readonly Provider[] = ["claude_code", "chatgpt", "grok"];
 /** Billed per token or request, so "pay-per-use" is true. Only providers known to bill this way are listed. */
@@ -170,6 +168,14 @@ function DeviceSteps({ command }: { command: string }) {
       <div><CopyCommand command={command} /></div>
     </>
   );
+}
+
+/** The Terminal how-to of a subscription card. Once the account is signed in it is only needed to sign in again, so it sits closed behind that name. */
+function SignInSteps({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  if (!signedIn) return <>{children}</>;
+  return <Disclosure variant="row" open={open} onToggle={() => setOpen(!open)} label={t("ai.signin.again")}>{children}</Disclosure>;
 }
 
 /** "Model for new tasks" as a select (v6 Defaults). Only where the bridge offers models; nothing here is live status. */
@@ -244,8 +250,8 @@ export function AiServices() {
         <h2 className="lbl">{t("ai.group.accounts")}</h2>
         <Card as="ul" variant="list">
           {row("claude_code", <p>{t("ai.signin.claude_code")}</p>)}
-          {row("chatgpt", <><DeviceSteps command={LOGIN_COMMAND.chatgpt!} /><p className="text-muted">{t("ai.signin.chatgpt_alt")}</p></>)}
-          {row("grok", <DeviceSteps command={LOGIN_COMMAND.grok!} />)}
+          {row("chatgpt", <SignInSteps signedIn={live?.state("chatgpt") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.chatgpt!} /><p className="text-muted">{t("ai.signin.chatgpt_alt")}</p></SignInSteps>)}
+          {row("grok", <SignInSteps signedIn={live?.state("grok") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.grok!} /></SignInSteps>)}
         </Card>
       </section>
 

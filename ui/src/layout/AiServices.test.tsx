@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
+import { PROVIDER_LETTER } from "../ui/ProviderTile";
 
 class FixtureSocket {
   readyState = 1;
@@ -416,7 +417,31 @@ it("desktop honesty: no Verified, Connected, Signed out, Sign out, usage, fallba
   await screen.findByText("Signed in");
   const body = screen.getByRole("tabpanel").textContent ?? "";
   for (const text of ["Verified", "Connected", "Signed out", "Sign out", "used this week", "% used", "Spending cap", "Fallback", "Full access"]) expect(body, text).not.toContain(text);
-  expect(screen.queryByRole("button", { name: /sign/i })).toBeNull();
+  // The only "sign" control is the closed "Sign in again" disclosure of the signed-in card: it never signs in itself.
+  expect(screen.getAllByRole("button", { name: /sign/i }).map((b) => [b.textContent, b.getAttribute("aria-expanded")])).toEqual([["Sign in again", "false"]]);
+});
+
+it("a signed-in subscription card hides the Terminal steps behind Sign in again; a card that needs sign-in shows them", async () => {
+  aiHost({ services: { chatgpt: "signed_in", grok: "needs_sign_in" } });
+  const { u } = await openScreen(keyChoice);
+  const accounts = groupRows("Your AI accounts");
+  await within(accounts[1]!).findByText("Signed in");
+  const chatgpt = accounts[1]!, grok = accounts[2]!;
+  expect(within(chatgpt).queryByText("chela login codex")).toBeNull();
+  const again = within(chatgpt).getByRole("button", { name: "Sign in again" });
+  expect(again).toHaveAttribute("aria-expanded", "false");
+  await u.click(again);
+  expect(again).toHaveAttribute("aria-expanded", "true");
+  expect(within(chatgpt).getByText("chela login codex")).toBeVisible();
+  expect(within(grok).queryByRole("button", { name: "Sign in again" })).toBeNull();
+  expect(within(grok).getByText("chela login grok")).toBeVisible();
+});
+
+it("every Settings row mark uses the one shared provider letter", async () => {
+  await openScreen(keyChoice);
+  const letters = (name: string) => groupRows(name).map((r) => r.querySelector("span[aria-hidden='true']")!.textContent);
+  expect(letters("Your AI accounts")).toEqual([PROVIDER_LETTER.claude_code, PROVIDER_LETTER.chatgpt, PROVIDER_LETTER.grok]);
+  expect(letters("Pay-per-use API keys")).toEqual([PROVIDER_LETTER.anthropic, PROVIDER_LETTER.openai]);
 });
 
 it("U1: Save sends the key once, clears the field, shows only bullets and the last four, and the page never holds the key again", async () => {

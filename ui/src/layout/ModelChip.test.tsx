@@ -6,6 +6,7 @@ import i18n from "../i18n";
 import { plusButton } from "../test/header";
 import en from "../i18n/en.json";
 import { ManagedApp } from "../ManagedApp";
+import { PROVIDER_LETTER } from "../ui/ProviderTile";
 
 class FixtureSocket {
   readyState = 1;
@@ -52,6 +53,14 @@ it("shows the model chip with the default when two or more models are offered, a
   expect(chip()).toHaveAccessibleName("Model: claude-sonnet-5, Claude (Claude Code)");
   expect(chip()).toHaveAttribute("title", CLAUDE.id);
   expect(chip()).toHaveAttribute("aria-haspopup", "dialog");
+});
+
+it.each([[[CLAUDE, GPT], "C"], [[GPT, CLAUDE], "G"]] as const)("the chip's tile letter is the Settings letter of its service, not the first letter of a translated name (#476)", async (models, want) => {
+  setup([...models]);
+  await user().click(plusButton());
+  const tile = chip().querySelector("[data-provider-tile]")!;
+  expect(tile.getAttribute("data-letter")).toBe(want);
+  expect(tile.getAttribute("data-letter")).toBe(PROVIDER_LETTER[models[0].provider as keyof typeof PROVIDER_LETTER]);
 });
 
 it("returns focus after a blank press without refocusing over another control", async () => {

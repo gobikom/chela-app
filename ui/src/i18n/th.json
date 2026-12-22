@@ -1184,5 +1184,6 @@
   "chat.step.failed_interrupted": "{{step}} (ถูกหยุด)",
   "chat.step.failed_blocked": "{{step}} · ถูกบล็อกโดยความปลอดภัย",
   "chat.step.failed_signal": "{{step}} (ระบบสิ้นสุดการทำงาน)",
-  "chat.step.failed_output_limit": "{{step}} (ผลลัพธ์ยาวเกินไป)"
+  "chat.step.failed_output_limit": "{{step}} (ผลลัพธ์ยาวเกินไป)",
+  "ai.signin.again": "เข้าสู่ระบบอีกครั้ง"
 }

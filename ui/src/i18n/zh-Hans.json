@@ -1184,5 +1184,6 @@
   "chat.step.failed_interrupted": "{{step}}（已停止）",
   "chat.step.failed_blocked": "{{step}} · 被安全设置拦截",
   "chat.step.failed_signal": "{{step}}（被系统终止）",
-  "chat.step.failed_output_limit": "{{step}}（输出过长）"
+  "chat.step.failed_output_limit": "{{step}}（输出过长）",
+  "ai.signin.again": "重新登录"
 }

@@ -1184,5 +1184,6 @@
   "chat.step.failed_interrupted": "{{step}} (stopped)",
   "chat.step.failed_blocked": "{{step}} · blocked by Safety",
   "chat.step.failed_signal": "{{step}} (ended by the system)",
-  "chat.step.failed_output_limit": "{{step}} (output too long)"
+  "chat.step.failed_output_limit": "{{step}} (output too long)",
+  "ai.signin.again": "Sign in again"
 }
