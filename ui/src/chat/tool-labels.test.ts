@@ -24,7 +24,8 @@ describe("tool labels (#467)", () => {
     expect(read("error")).toBe("Couldn't read sales.xlsx");
     expect(read("stopped")).toBe("Stopped: Reading sales.xlsx");
     // The bridge sends a program name for a command and a connector's name: the label carries it; a search never has a subject.
-    expect(stepText({ name: "bash", status: "ok", detail: { kind: "command", subject: "rm" } }, t).label).toBe("Ran rm");
+    // A command line is free text: it never labels a step, even if a bridge sent one.
+    expect(stepText({ name: "bash", status: "ok", detail: { kind: "command", subject: "rm" } }, t).label).toBe("Ran a command");
     expect(stepText({ name: "mcp__a__b", status: "running", detail: { kind: "connector", subject: "crm" } }, t).label).toBe("Using crm");
     expect(stepText({ name: "grep", status: "ok", detail: { kind: "search", subject: "x" } }, t).label).toBe("Searched the folder");
     expect(stepText({ name: "read_file", status: "ok" }, t).label).toBe("Read a file");
@@ -40,7 +41,7 @@ describe("tool labels (#467)", () => {
   it.each(OFFERED)("has every step key in %s, with the subject slot where English has it", (lang) => {
     const strings = resources[lang].translation as Record<string, string>;
     const english = resources.en.translation as Record<string, string>;
-    expect(STEP_KEYS.length).toBe(1 + 5 * 3 * 2 + 4 * 3);
+    expect(STEP_KEYS.length).toBe(1 + 4 * 3 * 2 + 5 * 3);
     for (const key of STEP_KEYS) {
       expect(strings[key], key).toBeTruthy();
       expect(strings[key]!.includes("{{subject}}"), key).toBe(english[key]!.includes("{{subject}}"));

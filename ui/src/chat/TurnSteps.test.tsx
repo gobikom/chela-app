@@ -7,7 +7,7 @@ import { TurnSteps } from "./TurnSteps";
 
 const step = (over: Partial<Step> & Pick<Step, "id" | "name">): Step => ({ status: "ok", startedAt: 1_000_000, endedAt: 1_001_000, ...over });
 const STEPS: Step[] = [
-  step({ id: "1", name: "grep", detail: { kind: "search" }, count: 14 }),
+  step({ id: "1", name: "grep", detail: { kind: "search" } }),
   step({ id: "2", name: "read_file", detail: { kind: "read", subject: "report.md" } }),
   step({ id: "3", name: "edit_file", detail: { kind: "edit", subject: "report.md", added: 12, removed: 3 } }),
   step({ id: "4", name: "bash", status: "error", detail: { kind: "command", subject: "python3" }, endedAt: 1_002_000 }),
@@ -27,12 +27,12 @@ describe("TurnSteps", () => {
     const rows = screen.getAllByRole("listitem");
     expect(rows.map((r) => r.getAttribute("data-step"))).toEqual(["ok", "ok", "ok", "running"]);
     expect(rows[0]).toHaveTextContent("Searched the folder");
-    expect(rows[0]).toHaveTextContent("14 matches");
+    expect(rows[0]).not.toHaveTextContent(/match/);
     expect(rows[1]).toHaveTextContent("Read report.md");
     expect(rows[2]).toHaveTextContent("Edited report.md");
     expect(rows[2]).toHaveTextContent("+12");
     expect(rows[2]).toHaveTextContent("−3");
-    expect(rows[3]).toHaveTextContent("Running python3");
+    expect(rows[3]).toHaveTextContent("Running a command");
     expect(screen.getByRole("list", { name: "Steps" })).toBeInTheDocument();
   });
 
@@ -51,13 +51,13 @@ describe("TurnSteps", () => {
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getAllByRole("listitem")).toHaveLength(5);
     const failed = screen.getAllByRole("listitem")[3]!;
-    expect(failed).toHaveTextContent("Couldn't run python3");
+    expect(failed).toHaveTextContent("Command failed");
     expect(within(failed).getByText("✗")).toHaveAttribute("aria-hidden", "true");
   });
 
   it("a stopped step reads Stopped: …, with ■ and no failure", () => {
     render(running([step({ id: "1", name: "bash", status: "stopped", detail: { kind: "command", subject: "x" } })], false));
-    expect(screen.getByRole("listitem")).toHaveTextContent("Stopped: Running x");
+    expect(screen.getByRole("listitem")).toHaveTextContent("Stopped: Running a command");
     expect(screen.getByText("■")).toBeInTheDocument();
   });
 

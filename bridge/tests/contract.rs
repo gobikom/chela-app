@@ -79,7 +79,7 @@ fn no_chela_marker_reaches_the_expected_ui_events() {
         "{frames:?}"
     );
     // #467: no exemption: neither a tool's input nor its output reaches any frame (only a basename,
-    // a program name, a host, a connector name and counts do).
+    // a basename, a host and a connector name do).
     for frame in &frames {
         assert!(!frame.to_lowercase().contains(MARKER), "{frame}");
     }
@@ -110,10 +110,17 @@ fn no_chela_marker_reaches_the_expected_ui_events() {
 /// arguments never appear in any serialized frame, in the replay a late socket gets, (the log side is in session.rs).
 #[test]
 fn tool_input_and_output_never_reach_a_frame_or_a_log() {
-    const SECRETS: [&str; 4] = ["sk-test-SECRET", "hunter2", "file-body-line", "arg-secret"];
+    const SECRETS: [&str; 6] = [
+        "sk-test-SECRET",
+        "hunter2",
+        "file-body-line",
+        "arg-secret",
+        "opaque-value",
+        "APP_CONTEXT",
+    ];
     let events = [
         serde_json::json!({"type":"turn_start"}),
-        serde_json::json!({"type":"tool_call","id":"a","name":"bash","input":"{\"command\":\"tool --token=arg-secret password=hunter2\"}"}),
+        serde_json::json!({"type":"tool_call","id":"a","name":"bash","input":"{\"command\":\"APP_CONTEXT=prefix/opaque-value tool --token=arg-secret password=hunter2\"}"}),
         serde_json::json!({"type":"tool_result","id":"a","output":"sk-test-SECRET","is_error":false}),
         serde_json::json!({"type":"tool_call","id":"b","name":"read_file","input":"{\"path\":\"/x/notes.md\"}"}),
         serde_json::json!({"type":"tool_result","id":"b","output":"file-body-line\nsk-test-SECRET","is_error":false}),
@@ -139,14 +146,9 @@ fn tool_input_and_output_never_reach_a_frame_or_a_log() {
             "{secret}: {frames:?}"
         );
     }
-    // What does cross: the program, the basename, a match count and the host.
+    // What does cross: the basename and the host. A command line has no subject at all.
     let all = frames.join("\n");
-    for want in [
-        r#""subject":"tool""#,
-        r#""subject":"notes.md""#,
-        r#""count":2"#,
-        r#""subject":"h.example""#,
-    ] {
+    for want in [r#""subject":"notes.md""#, r#""subject":"h.example""#] {
         assert!(all.contains(want), "{want}: {all}");
     }
 }

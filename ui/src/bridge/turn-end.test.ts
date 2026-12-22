@@ -91,7 +91,7 @@ describe("one turn-end path", () => {
     s.apply({ type: "diagnostic", message: "provider_usage" });
     s.apply({ type: "thinking", text: "hm" });
     s.apply({ type: "tool_started", id: "t", name: "n" });
-    s.apply({ type: "tool_finished", id: "t", ok: true, code: "ok", count: 0 });
+    s.apply({ type: "tool_finished", id: "t", ok: true, code: "ok" });
     const now = useStore.getState();
     expect(now.running).toBe(true);
     expect(now.messages).toEqual(before.messages);

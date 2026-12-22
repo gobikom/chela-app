@@ -99,12 +99,12 @@ function stopHelpers(helpers: Helper[], now: number): Helper[] {
 export const STEP_LIMIT = 200;
 /**
  * One tool call of the running or last turn (#467). `detail` is the bridge's bounded display summary (untrusted text, drawn
- * as a text node, never logged); `count` is a search's match count. A tool's output never reaches the page, so none is kept
- * (live output is deferred to gobikom/chela#386). `stopped`: the turn ended before the result.
+ * as a text node, never logged). A tool's input and output never reach the page, so none is kept (live output is
+ * deferred to gobikom/chela#386). `stopped`: the turn ended before the result.
  */
 export type Step = {
   id: string; name: string; detail?: ToolDetail; status: "running" | "ok" | "error" | "stopped";
-  count?: number; startedAt: number; endedAt: number | null;
+  startedAt: number; endedAt: number | null;
 };
 /** How the last turn went, for the collapsed "Worked for Ns" row; null while a turn runs or before the first. */
 export type TurnSummary = { seconds: number; steps: number; failed: number };
@@ -140,6 +140,11 @@ export type State = {
    * reply and is ignored, until a tool call opens the next segment of the turn (chela sends no segment id).
    */
   replyFinal: boolean;
+  /**
+   * The turn was replayed to a socket that attached mid-turn: what chela said while the socket was away is unknown, so the reply stays
+   * marked incomplete and no preview is shown until an authoritative `text` arrives after the reattach.
+   */
+  resumed: boolean;
   /** The socket dropped while a turn ran: the turn that a reattached socket replays continues that reply. */
   dropped: boolean;
   turnSummary: TurnSummary | null;
@@ -334,6 +339,7 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     steps,
     turnSummary: { seconds: Math.max(0, Math.round((now - (s.turnStartedAt ?? now)) / 1000)), steps: s.stepTotal, failed: s.stepFailed },
     replyFinal: false,
+    resumed: false,
     pendingApprovals: [],
     approvalNonces: new Map(),
     asks: [],
@@ -343,7 +349,7 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     stoppedByYou: !failed && !clean && s.stopSent && stopReason === "interrupted",
     lastEnd: failed ? "failed" : clean ? "clean" : "interrupted",
     // A preview still standing is dropped, never promoted to the reply, and its reply reads as incomplete.
-    messages: clean && !failed && !s.messages.some((m) => m.preview !== undefined)
+    messages: clean && !failed && !s.resumed && !s.messages.some((m) => m.preview !== undefined)
       ? s.messages
       : markLastAssistant(dropPreview(s.messages), s.failure ?? undefined),
   };
@@ -379,6 +385,7 @@ export function createTaskStore(): TaskStore {
     stepTotal: 0,
     stepFailed: 0,
     replyFinal: false,
+    resumed: false,
     dropped: false,
     turnSummary: null,
     lastEnd: null,
@@ -493,6 +500,7 @@ export function createTaskStore(): TaskStore {
               stepTotal: 0,
               stepFailed: 0,
               replyFinal: false,
+              resumed: resumed !== null,
               dropped: false,
               turnSummary: null,
               lastEnd: null,
@@ -507,19 +515,21 @@ export function createTaskStore(): TaskStore {
               stoppedByYou: false,
               error: null,
               helpers: stopHelpers(s.helpers, now),
-              messages: resumed ? s.messages.map((m) => (m === resumed ? withoutMarks(m) : m)) : [...base, { id: nextId(), role: "assistant", text: "" }],
+              // The reply keeps its incomplete mark when it is continued: text said during the outage is not recovered.
+              messages: resumed ? s.messages : [...base, { id: nextId(), role: "assistant", text: "" }],
             };
           }
           case "text": {
             const last = s.messages[s.messages.length - 1];
             if (!last || last.role !== "assistant") {
-              return { replyFinal: true, messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
+              return { replyFinal: true, resumed: false, messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
             }
             // The authoritative text replaces the preview it was streamed as; a delta that follows is a late one.
-            return { replyFinal: true, messages: [...s.messages.slice(0, -1), { ...withoutPreview(last), text: last.text + event.text }] };
+            // After a reattach it is the first authoritative text since the outage: the reply is whole again (until the turn says otherwise).
+            return { replyFinal: true, resumed: false, messages: [...s.messages.slice(0, -1), { ...(s.resumed ? withoutMarks(withoutPreview(last)) : withoutPreview(last)), text: last.text + event.text }] };
           }
           case "text_delta": {
-            if (!s.running || s.replyFinal) return {};
+            if (!s.running || s.replyFinal || s.resumed) return {};
             const last = s.messages[s.messages.length - 1];
             if (!last || last.role !== "assistant") {
               return { messages: [...s.messages, { id: nextId(), role: "assistant", text: "", preview: event.text }] };
@@ -535,12 +545,19 @@ export function createTaskStore(): TaskStore {
             return { steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false };
           }
           case "tool_finished": {
-            if (!s.running || !s.steps.some((st) => st.id === event.id && st.status === "running")) return {};
+            if (!s.running) return {};
+            const row = s.steps.find((st) => st.id === event.id);
+            // A result for a call whose row was evicted still counts (a failure is never lost to the row cap); a repeat does not.
+            if (!row) return event.ok ? {} : { stepFailed: s.stepFailed + 1 };
+            if (row.status !== "running") return {};
             return {
-              steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: event.ok ? "ok" as const : "error" as const, ...(event.count > 0 && { count: event.count }), endedAt: now } : st)),
+              steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: event.ok ? "ok" as const : "error" as const, endedAt: now } : st)),
               ...(!event.ok && { stepFailed: s.stepFailed + 1 }),
             };
           }
+          case "earlier_steps":
+            // A replay's steps older than the ones it carries: they count in the turn's totals, though no row shows them.
+            return s.running ? { stepTotal: s.stepTotal + event.steps, stepFailed: s.stepFailed + event.failed } : {};
           case "model_switched":
             // The model and its provider change together, so the tile never shows the old service beside the new model.
             return s.taskInfo ? { taskInfo: { ...s.taskInfo, model: event.model, provider: event.provider } } : {};

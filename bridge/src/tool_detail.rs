@@ -2,12 +2,13 @@
 //! per-tool metadata so the chat can say "Read sales.xlsx" without carrying what the tool was
 //! given or returned:
 //!   read / edit / write  the file's basename (edits also `+added -removed` line counts)
-//!   shell                the program name only (first word, basename), never its arguments
-//!   web                  the host only
+//!   shell                nothing: a command line is free text (assignments, secrets), so it has no subject
+//!   web                  the host only (parsed from the URL)
 //!   connector            the connector's name only (never the tool or its arguments)
-//!   search / other       no subject (a search's match count arrives with its result)
-//! Nothing else from `input`, and nothing from a tool's output, ever crosses (the output is
-//! reduced to a fixed code and a count, see `result_count`). Rule #21: nothing here uses
+//!   search / other       no subject
+//! The rule: a subject comes only from a structured field (a path, a URL parsed to its host, the
+//! connector's name), never from free text. Nothing else from `input`, and nothing from a tool's
+//! output, ever crosses (the output is reduced to a fixed code). Rule #21: nothing here uses
 //! `tracing`, and no event carrying a detail is formatted into a log line (`UiEvent`'s `Debug` is
 //! for tests).
 use serde::Serialize;
@@ -15,12 +16,10 @@ use serde_json::Value;
 
 /// The longest file name sent, in characters.
 const NAME_MAX: usize = 120;
-/// The longest program, host or connector name sent, in characters.
+/// The longest host or connector name sent, in characters.
 const WORD_MAX: usize = 40;
 /// An input longer than this (bytes) is not parsed: the kind alone is sent.
 const INPUT_MAX: usize = 1024 * 1024;
-/// The most matches a search result reports (a count, never the matches).
-const COUNT_MAX: u32 = 99_999;
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -102,13 +101,6 @@ fn basename(path: &str) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-/// The program a shell command runs: its first word, basename only. Arguments never leave, and a
-/// first word that is not a plain name (an `X=secret` assignment, a quoted string) gives nothing.
-fn program(command: &str) -> Option<String> {
-    let first = command.split_whitespace().next()?;
-    plain_word(first.rsplit('/').next()?)
-}
-
 /// The host of a URL: no scheme, credentials, port, path or query.
 fn host(url: &str) -> Option<String> {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -145,7 +137,6 @@ pub fn detail(name: &str, input: &str) -> ToolDetail {
                 .or_else(|| text("path"))
                 .and_then(basename);
         }
-        ToolKind::Command => out.subject = text("command").and_then(program),
         ToolKind::Web => out.subject = text("url").and_then(host),
         _ => {}
     }
@@ -162,13 +153,6 @@ pub fn detail(name: &str, input: &str) -> ToolDetail {
     out
 }
 
-/// What a finished call reports instead of its output: the number of result lines, for a search
-/// only (its matches), never the lines themselves.
-pub fn result_count(output: &str) -> u32 {
-    let n = output.lines().filter(|l| !l.trim().is_empty()).count();
-    u32::try_from(n).unwrap_or(COUNT_MAX).min(COUNT_MAX)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,27 +163,17 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_command_gives_the_program_and_never_its_arguments() {
-        let x = d(
-            "bash",
-            json!({"command": "/usr/bin/curl -H 'Authorization: sk-test-SECRET' https://x"}),
-        );
-        assert_eq!(
-            (x.kind, x.subject.as_deref()),
-            (ToolKind::Command, Some("curl"))
-        );
-        // Not a plain program name: nothing.
+    fn a_shell_command_carries_no_subject_at_all() {
         for c in [
+            "/usr/bin/curl -H 'Authorization: sk-test-SECRET' https://x",
             "API_KEY=sk-test-SECRET ls",
-            "'ls' -la",
-            "$(whoami)",
+            "APP_CONTEXT=prefix/opaque-value some-command",
+            "ls",
             "",
-            "  ",
         ] {
-            assert_eq!(d("bash", json!({ "command": c })).subject, None, "{c}");
+            let x = d("bash", json!({ "command": c }));
+            assert_eq!((x.kind, x.subject), (ToolKind::Command, None), "{c}");
         }
-        let long = "a".repeat(WORD_MAX + 1);
-        assert_eq!(d("bash", json!({ "command": long })).subject, None);
     }
 
     #[test]
@@ -307,11 +281,5 @@ mod tests {
             serde_json::to_string(&x).unwrap(),
             r#"{"kind":"read","subject":"a"}"#
         );
-    }
-
-    #[test]
-    fn a_result_is_reduced_to_a_line_count() {
-        assert_eq!(result_count("a\n\nb\n  \nc"), 3);
-        assert_eq!(result_count(""), 0);
     }
 }

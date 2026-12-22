@@ -437,9 +437,7 @@ fn policy_block_reason_never_reaches_the_ui() {
             && !frame.contains("credentials"),
         "{frame}"
     );
-    assert!(
-        matches!(&ev[0], UiEvent::ToolFinished { ok: false, code, count: 0, .. } if code == "blocked")
-    );
+    assert!(matches!(&ev[0], UiEvent::ToolFinished { ok: false, code, .. } if code == "blocked"));
 }
 
 // #251: a repeated approval id never overwrites the recorded action.

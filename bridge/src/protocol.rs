@@ -274,13 +274,17 @@ pub enum UiEvent {
         model: String,
         provider: Provider,
     },
-    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error` or
-    /// `blocked`) and `count` is the number of result lines of a search (its matches), else 0.
+    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error` or `blocked`).
     ToolFinished {
         id: String,
         ok: bool,
         code: String,
-        count: u32,
+    },
+    /// Sent first in the replay to a socket that attaches mid-turn (#467): how many earlier steps,
+    /// and how many of them failed, the bridge no longer holds a row for. They count in the totals.
+    EarlierSteps {
+        steps: u32,
+        failed: u32,
     },
     /// `nonce` (#251): the bridge's own unguessable card nonce (128 random bits, hex). The UI
     /// echoes it in `approval_reply`, so a reply can only ever answer the card it was given for.

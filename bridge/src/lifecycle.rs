@@ -955,7 +955,11 @@ async fn drive(
                         watch.dropped.send_modify(|n| *n += 1);
                     }
                 }
-                for ui in session.on_event(&event) {
+                let uis = session.on_event(&event);
+                // Publish before broadcasting (#467): a socket that attaches between the two reads the new state
+                // (a finished turn is not replayed as a running one) and still gets the event, having subscribed first.
+                publish(&session);
+                for ui in uis {
                     if matches!(ui, UiEvent::ApprovalAutoDenied { .. }) {
                         denial_notice = Some(ui);
                         continue;
@@ -963,7 +967,6 @@ async fn drive(
                     stopped |= matches!(ui, UiEvent::AgentStopped { .. });
                     emit(ui);
                 }
-                publish(&session);
                 if starts && state.watch.is_some() {
                     turn += 1;
                     open = Some(Open { before: claim_before(&mut sent), tainted: false });

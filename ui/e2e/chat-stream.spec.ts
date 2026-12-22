@@ -60,7 +60,7 @@ test("a reply streams in as a preview, then the final text replaces it", async (
   await shot(page, "01-streaming-midway");
   // Not final: no Copy row while the reply is a preview.
   await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
-  bridge.push({ type: "tool_finished", id: "a", ok: true, code: "ok", count: 0 });
+  bridge.push({ type: "tool_finished", id: "a", ok: true, code: "ok" });
   bridge.push({ type: "text_delta_reset" });
   bridge.push({ type: "text", text: "The plan is ready." });
   bridge.releaseTurn();

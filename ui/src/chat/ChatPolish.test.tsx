@@ -103,7 +103,7 @@ describe("tool steps in the chat", () => {
     apply({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "sales.xlsx" } });
     expect(screen.getByText("Thinking…").closest("p")).toHaveTextContent(/Thinking… \d+s/);
     expect(screen.getByRole("listitem")).toHaveTextContent("Reading sales.xlsx");
-    apply({ type: "tool_finished", id: "a", ok: true, code: "ok", count: 0 });
+    apply({ type: "tool_finished", id: "a", ok: true, code: "ok" });
     apply({ type: "text", text: "Done reading." });
     expect(await screen.findByText("Done reading.")).toBeInTheDocument();
     expect(screen.queryByText("Thinking…")).toBeNull();
@@ -159,6 +159,21 @@ describe("skill list", () => {
   const chat = () => render(<Chat client={client} bar={<SkillsChip />} />, { wrapper });
   const box = () => screen.getByLabelText("Message to chela") as HTMLTextAreaElement;
 
+  it("Escape pressed elsewhere is not taken by the open list (it is scoped to the list and its box)", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    render(<><button type="button">elsewhere</button><Chat client={client} bar={<SkillsChip />} /></>, { wrapper });
+    await u.type(box(), "/");
+    expect(screen.getByRole("listbox", { name: "Skills" })).toBeInTheDocument();
+    const other = screen.getByRole("button", { name: "elsewhere" });
+    other.focus();
+    await u.keyboard("{Escape}");
+    expect(screen.getByRole("listbox", { name: "Skills" })).toBeInTheDocument();
+    box().focus();
+    await u.keyboard("{Escape}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("the list closes when the chat is hidden and does not open while it is hidden (a hidden task's panel stays mounted)", async () => {
     const u = userEvent.setup();
     taskInfo();
@@ -168,8 +183,11 @@ describe("skill list", () => {
     view.rerender(<Chat client={client} bar={<SkillsChip />} visible={false} />);
     expect(screen.queryByRole("listbox")).toBeNull();
     view.rerender(<Chat client={client} bar={<SkillsChip />} visible />);
-    // Back on screen the draft "/" is still there, but the list was closed with the chat: it does not reopen by itself... until typed again.
+    // Back on screen the draft "/" is still there; the list stays closed until the person types again.
     expect(box()).toHaveValue("/");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.type(box(), "f");
+    expect(screen.getByRole("listbox", { name: "Skills" })).toBeInTheDocument();
   });
 
   it.each([{ name: "isComposing", init: { isComposing: true } }, { name: "keyCode 229", init: { keyCode: 229 } }])("Enter that confirms an input-method choice ($name) neither inserts a skill nor sends", async ({ init }) => {
@@ -332,7 +350,7 @@ describe("axe", () => {
     start();
     apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "ls" } });
     apply({ type: "tool_started", id: "b", name: "edit_file", detail: { kind: "edit", subject: "a.md", added: 2, removed: 1 } });
-    apply({ type: "tool_finished", id: "b", ok: false, code: "error", count: 0 });
+    apply({ type: "tool_finished", id: "b", ok: false, code: "error" });
     apply({ type: "text_delta", text: "partial reply\n" });
     expect((await a11yViolations(document.body)).failing).toEqual([]);
     apply({ type: "text", text: "Final reply" });

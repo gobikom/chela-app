@@ -101,8 +101,10 @@ export type UiEvent =
   | { type: "model_switched"; model: string; provider: Provider }
   | { type: "thinking"; text: string }
   | { type: "tool_started"; id: string; name: string; detail?: ToolDetail }
-  /** `code` is a fixed word (ok, error, blocked) and `count` a search's match count: chela's output never reaches the page. */
-  | { type: "tool_finished"; id: string; ok: boolean; code: string; count: number }
+  /** `code` is a fixed word (ok, error, blocked): chela's output never reaches the page. */
+  | { type: "tool_finished"; id: string; ok: boolean; code: string }
+  /** Sent first in a replay to a socket that attaches mid-turn: how many earlier steps (and failures) the bridge no longer holds rows for. */
+  | { type: "earlier_steps"; steps: number; failed: number }
   /**
    * `nonce`: the bridge's unguessable card nonce (#251), echoed in `approval_reply`. `action_masked`: `action` is
    * chela's own masked `action_display`; when false it is chela's raw action text, which the UI shows only because
@@ -180,6 +182,7 @@ export const EVENT_TYPES = [
   "thinking",
   "tool_started",
   "tool_finished",
+  "earlier_steps",
   "approval_asked",
   "approval_resolved",
   "approval_auto_denied",
@@ -211,7 +214,8 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   model_switched: { model: "string", provider: "provider-id" },
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string", detail: "tool-detail" },
-  tool_finished: { id: "string", ok: "boolean", code: "string", count: "count" },
+  tool_finished: { id: "string", ok: "boolean", code: "string" },
+  earlier_steps: { steps: "count", failed: "count" },
   approval_asked: { id: "string", nonce: "string", tool: "string", action: "string", action_masked: "boolean", reason: "string" },
   approval_resolved: { id: "string", decision: "string", error: "string|null" },
   approval_auto_denied: { id: "string", code: "string" },
@@ -417,10 +421,10 @@ function classifyInner(raw: string): Classified {
     const detail = readToolDetail(record.detail);
     return { kind: "known", event: { type, id, name, ...(detail && { detail }) } };
   }
-  // A finished call is projected to its fixed code and count: an older bridge's `output` never rides along (#467).
+  // A finished call is projected to its fixed code: an older bridge's `output` never rides along (#467).
   if (type === "tool_finished") {
-    const { id, ok, code, count } = record as Extract<UiEvent, { type: "tool_finished" }>;
-    return { kind: "known", event: { type, id, ok, code: code === "ok" || code === "blocked" ? code : "error", count: Math.min(count, MAX_TOOL_COUNT) } };
+    const { id, ok, code } = record as Extract<UiEvent, { type: "tool_finished" }>;
+    return { kind: "known", event: { type, id, ok, code: code === "ok" || code === "blocked" ? code : "error" } };
   }
   if (type === "text_delta") return { kind: "known", event: { type, text: (record as { text: string }).text } };
   if (type === "model_switched") return modelIdOk(record.model) ? { kind: "known", event: { type, model: record.model, provider: PROVIDERS.find((allowed) => allowed === record.provider && allowed !== "other") ?? "other" } } : { kind: "malformed", cause: "model_switched.model" };

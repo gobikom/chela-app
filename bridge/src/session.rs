@@ -67,8 +67,8 @@ pub struct Session {
     /// #467: the running turn's steps and the model it switched to, for a socket attaching mid-turn.
     steps: Vec<crate::turn_view::StepView>,
     model: Option<(String, crate::models::Provider)>,
-    /// Ids of the running turn's search calls: their result reports a match count (never the matches).
-    searches: BTreeSet<String>,
+    /// Steps dropped at the cap, and how many of those failed (totals only; see `TurnView::earlier`).
+    earlier: (u32, u32),
     active: bool,
     /// #190: this running turn hit chela's run-wide bash denial (policy_block), consumed by its turn_error.
     commands_blocked: bool,
@@ -200,13 +200,17 @@ impl Session {
         crate::turn_view::TurnView {
             active: self.active && !self.gone,
             steps: self.steps.clone(),
+            earlier: self.earlier,
             model: self.model.clone(),
         }
     }
 
-    fn finish_step(&mut self, id: &str, ok: bool, code: &str, count: u32) {
+    fn finish_step(&mut self, id: &str, ok: bool, code: &str) {
         if let Some(step) = self.steps.iter_mut().rev().find(|s| s.id == id) {
-            step.done = Some((ok, code.to_owned(), count));
+            step.done = Some((ok, code.to_owned()));
+        } else if !ok {
+            // A result for a step already dropped at the cap: a failure still counts.
+            self.earlier.1 = self.earlier.1.saturating_add(1);
         }
     }
 
@@ -351,7 +355,7 @@ impl Session {
             "task_start" | "turn_start" if !self.active => {
                 self.active = true;
                 self.steps.clear();
-                self.searches.clear();
+                self.earlier = (0, 0);
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnStarted);
             }
@@ -377,13 +381,12 @@ impl Session {
                 self.changes.on_call(&id, &name, input);
                 // #467: only a bounded display summary of the input crosses, never the input.
                 let detail = crate::tool_detail::detail(&name, input);
-                if detail.kind == crate::tool_detail::ToolKind::Search
-                    && self.searches.len() < crate::turn_view::MAX_STEPS
-                {
-                    self.searches.insert(id.clone());
-                }
                 if self.steps.len() >= crate::turn_view::MAX_STEPS {
-                    self.steps.remove(0);
+                    let gone = self.steps.remove(0);
+                    self.earlier.0 = self.earlier.0.saturating_add(1);
+                    if matches!(gone.done, Some((false, _))) {
+                        self.earlier.1 = self.earlier.1.saturating_add(1);
+                    }
                 }
                 self.steps.push(crate::turn_view::StepView {
                     id: id.clone(),
@@ -397,19 +400,13 @@ impl Session {
                 let (id, ok) = (s(v, "id"), v["is_error"] != true);
                 // Tracking is stricter than the UI's `ok`: only an explicit `false` lists a write.
                 self.changes.on_result(&id, v["is_error"].as_bool());
-                // #467: chela's output never crosses: a fixed code, and a match count for a search.
+                // #467: chela's output never crosses: a fixed code only.
                 let code = if ok { "ok" } else { "error" };
-                let count = if ok && self.searches.remove(&id) {
-                    crate::tool_detail::result_count(v["output"].as_str().unwrap_or_default())
-                } else {
-                    0
-                };
-                self.finish_step(&id, ok, code, count);
+                self.finish_step(&id, ok, code);
                 out.push(UiEvent::ToolFinished {
                     id,
                     ok,
                     code: code.to_owned(),
-                    count,
                 });
             }
             "policy_block" => {
@@ -424,12 +421,11 @@ impl Session {
                 self.changes.on_blocked(&id);
                 // #21/#190: chela's policy reason is diagnostic text (it even suggests turning the
                 // policy off), so only a fixed marker reaches the UI.
-                self.finish_step(&id, false, "blocked", 0);
+                self.finish_step(&id, false, "blocked");
                 out.push(UiEvent::ToolFinished {
                     id,
                     ok: false,
                     code: "blocked".to_owned(),
-                    count: 0,
                 });
             }
             "approval_request" => self.on_approval(v, &mut out),
@@ -773,6 +769,36 @@ mod tests {
         }
     }
 
+    /// #467: steps dropped at the cap, and a failure that arrives for one, stay in the totals the replay carries.
+    #[test]
+    fn dropped_steps_and_late_failures_count_in_the_replay_totals() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        let over = crate::turn_view::MAX_STEPS as u32 + 3;
+        for i in 0..over {
+            s.on_event(
+                &json!({"type":"tool_call","id":format!("t{i}"),"name":"bash","input":"{}"}),
+            );
+            if i < 2 {
+                s.on_event(
+                    &json!({"type":"tool_result","id":format!("t{i}"),"output":"","is_error":true}),
+                );
+            }
+        }
+        // t2 was dropped while running: its failure arrives later and still counts.
+        s.on_event(&json!({"type":"tool_result","id":"t2","output":"","is_error":true}));
+        let replay = s.view().replay();
+        assert_eq!(
+            replay[1],
+            UiEvent::EarlierSteps {
+                steps: 3,
+                failed: 3
+            },
+            "{:?}",
+            &replay[..2]
+        );
+    }
+
     /// #467: a socket attaching mid-turn is told the turn, its steps so far (with fixed results) and the model.
     #[test]
     fn the_view_replays_a_running_turn() {
@@ -793,9 +819,7 @@ mod tests {
         let replay = v.replay();
         assert_eq!(replay.len(), 4, "{replay:?}");
         assert_eq!(replay[0], UiEvent::TurnStarted);
-        assert!(
-            matches!(&replay[2], UiEvent::ToolFinished { ok: true, code, count: 0, .. } if code == "ok")
-        );
+        assert!(matches!(&replay[2], UiEvent::ToolFinished { ok: true, code, .. } if code == "ok"));
         feed(&mut s, &[json!({"type":"turn_end","stop_reason":"done"})]);
         assert!(s.view().replay().is_empty(), "no turn is running");
         assert!(s.view().model.is_some(), "the model stays");

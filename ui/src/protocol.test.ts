@@ -177,8 +177,8 @@ describe("protocol mirror", () => {
     expect(parseEvent('{"type":"text_delta_reset"}')).toEqual({ type: "text_delta_reset" });
     expect(parseEvent('{"type":"model_switched","model":"gpt-6.2","provider":"openai"}')).toEqual({ type: "model_switched", model: "gpt-6.2", provider: "openai" });
     expect(parseEvent('{"type":"model_switched","model":"gpt-6.2","provider":"nope"}')).toEqual({ type: "model_switched", model: "gpt-6.2", provider: "other" });
-    expect(parseEvent('{"type":"tool_finished","id":"t","ok":true,"code":"ok","count":3,"output":"SECRET"}')).toEqual({ type: "tool_finished", id: "t", ok: true, code: "ok", count: 3 });
-    expect(parseEvent('{"type":"tool_finished","id":"t","ok":false,"code":"whatever","count":1}')).toEqual({ type: "tool_finished", id: "t", ok: false, code: "error", count: 1 });
+    expect(parseEvent('{"type":"tool_finished","id":"t","ok":true,"code":"ok","output":"SECRET"}')).toEqual({ type: "tool_finished", id: "t", ok: true, code: "ok" });
+    expect(parseEvent('{"type":"tool_finished","id":"t","ok":false,"code":"whatever"}')).toEqual({ type: "tool_finished", id: "t", ok: false, code: "error" });
     expect(classifyEvent('{"type":"model_switched","model":"../x","provider":"openai"}').kind).toBe("malformed");
     expect(classifyEvent('{"type":"text_delta","text":4}').kind).toBe("malformed");
   });
@@ -235,7 +235,7 @@ describe("protocol mirror", () => {
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "model_switched", "tool_started", "tool_finished", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
+    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "model_switched", "tool_started", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
       "helper_started", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx
@@ -424,7 +424,7 @@ describe("protocol mirror", () => {
     '{"type":"text","text":5}',
     '{"type":"thinking","text":null}',
     '{"type":"tool_started","id":"1"}',
-    '{"type":"tool_finished","id":"1","ok":"yes","code":"ok","count":0}',
+    '{"type":"tool_finished","id":"1","ok":"yes","code":"ok"}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":true}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","reason":"r"}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":"yes","reason":"r"}',
@@ -440,7 +440,7 @@ describe("protocol mirror", () => {
   it.each([
     '{"type":"tool_started","id":"1","name":"n"}',
     '{"type":"tool_started","id":"1","name":"n","input":"i"}',
-    '{"type":"tool_finished","id":"1","ok":false,"code":"ok","count":0}',
+    '{"type":"tool_finished","id":"1","ok":false,"code":"ok"}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":false,"reason":"r"}',
     '{"type":"approval_resolved","id":"1","decision":"allow","error":null}',
     '{"type":"approval_resolved","id":"1","decision":"deny","error":"why"}',

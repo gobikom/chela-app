@@ -13,14 +13,16 @@ pub struct StepView {
     pub id: String,
     pub name: String,
     pub detail: ToolDetail,
-    /// `(ok, code, count)` once the call finished.
-    pub done: Option<(bool, String, u32)>,
+    /// `(ok, code)` once the call finished.
+    pub done: Option<(bool, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TurnView {
     pub active: bool,
     pub steps: Vec<StepView>,
+    /// Steps older than `steps` (dropped at the cap) and how many of them failed: totals only.
+    pub earlier: (u32, u32),
     /// The model the task switched to and its provider (chela `model_switch`).
     pub model: Option<(String, Provider)>,
 }
@@ -33,18 +35,23 @@ impl TurnView {
             return Vec::new();
         }
         let mut out = vec![UiEvent::TurnStarted];
+        if self.earlier.0 > 0 {
+            out.push(UiEvent::EarlierSteps {
+                steps: self.earlier.0,
+                failed: self.earlier.1,
+            });
+        }
         for step in &self.steps {
             out.push(UiEvent::ToolStarted {
                 id: step.id.clone(),
                 name: step.name.clone(),
                 detail: step.detail.clone(),
             });
-            if let Some((ok, code, count)) = &step.done {
+            if let Some((ok, code)) = &step.done {
                 out.push(UiEvent::ToolFinished {
                     id: step.id.clone(),
                     ok: *ok,
                     code: code.clone(),
-                    count: *count,
                 });
             }
         }

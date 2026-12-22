@@ -59,12 +59,15 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
   const [active, setActive] = useState(0);
   const slashQuery = /^\/[^\s]*$/.test(text) ? text.slice(1) : null;
   useEffect(() => { if (slashQuery === null) setDismissed(false); }, [slashQuery]);
-  const slash = visible && chip === null && slashQuery !== null && !dismissed && list !== null && list.items.length > 0;
+  // The draft that was in the box when the chat hid: a `/` draft does not reopen the list on return, only typing again does.
+  const [hiddenDraft, setHiddenDraft] = useState<string | null>(null);
+  useEffect(() => { if (hiddenDraft !== null && text !== hiddenDraft) setHiddenDraft(null); }, [text, hiddenDraft]);
+  const slash = visible && chip === null && slashQuery !== null && !dismissed && hiddenDraft !== text && list !== null && list.items.length > 0;
   const open = visible && (chip !== null || slash);
   // Task panels stay mounted when hidden: the picker closes with the chat, so it never sits over another task or edits a hidden draft.
   useEffect(() => {
-    if (!visible) { setChip(null); setTyped(""); }
-  }, [visible]);
+    if (!visible) { setChip(null); setTyped(""); setHiddenDraft(aui.composer().getState().text); }
+  }, [visible, aui]);
   const query = chip !== null ? typed : slashQuery ?? "";
   const groups = useMemo(() => filterSkills(list?.items ?? [], query), [list, query]);
   const flat = useMemo(() => groups.flatMap((g) => g.names), [groups]);
@@ -113,7 +116,7 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
       {children}
       {open && (
         // Popover puts focus back on its anchor when it closes itself (Escape), which is the chip or the message box.
-        <Popover anchor={anchor} label={t("chat.skills.title")} width={340} onClose={() => close(false)}>
+        <Popover anchor={anchor} label={t("chat.skills.title")} width={340} escapeScope="popover" onClose={() => close(false)}>
           {chip !== null && (
             <Field size="sm" type="text" autoFocus value={typed} onChange={(event) => setTyped(event.target.value)} onKeyDown={onKeyDown}
               role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={activeId} aria-autocomplete="list"

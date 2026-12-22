@@ -863,11 +863,11 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "tool_started", id: "a", name: "bash" }, 2100);
     apply({ type: "tool_started", id: "b", name: "read_file" }, 2200);
     expect(useStore.getState().steps).toHaveLength(2);
-    apply({ type: "tool_finished", id: "a", ok: true, code: "ok", count: 5 }, 3000);
-    apply({ type: "tool_finished", id: "b", ok: false, code: "error", count: 0 }, 3100);
-    apply({ type: "tool_finished", id: "zz", ok: true, code: "ok", count: 0 }, 3200);
+    apply({ type: "tool_finished", id: "a", ok: true, code: "ok" }, 3000);
+    apply({ type: "tool_finished", id: "b", ok: false, code: "error" }, 3100);
+    apply({ type: "tool_finished", id: "zz", ok: true, code: "ok" }, 3200);
     expect(useStore.getState().steps).toEqual([
-      { id: "a", name: "bash", detail: { kind: "command", subject: "ls" }, status: "ok", count: 5, startedAt: 2000, endedAt: 3000 },
+      { id: "a", name: "bash", detail: { kind: "command", subject: "ls" }, status: "ok", startedAt: 2000, endedAt: 3000 },
       { id: "b", name: "read_file", status: "error", startedAt: 2200, endedAt: 3100 },
     ]);
   });
@@ -896,7 +896,7 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "turn_started" }, 1000);
     apply({ type: "tool_started", id: "a", name: "bash" }, 1500);
     apply({ type: "tool_started", id: "b", name: "bash" }, 1600);
-    apply({ type: "tool_finished", id: "b", ok: false, code: "error", count: 0 }, 1700);
+    apply({ type: "tool_finished", id: "b", ok: false, code: "error" }, 1700);
     apply({ type: "turn_ended", stop_reason: "interrupted" }, 10_400);
     const s = useStore.getState();
     expect(s.steps.map((st) => st.status)).toEqual(["stopped", "error"]);
@@ -907,7 +907,7 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "turn_started" }, 0);
     for (let i = 0; i < STEP_LIMIT + 50; i++) {
       apply({ type: "tool_started", id: `t${i}`, name: "bash" });
-      if (i < 3) apply({ type: "tool_finished", id: `t${i}`, ok: false, code: "error", count: 0 });
+      if (i < 3) apply({ type: "tool_finished", id: `t${i}`, ok: false, code: "error" });
     }
     apply({ type: "turn_ended", stop_reason: "done" }, 4000);
     const s = useStore.getState();
@@ -942,7 +942,7 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(reply().preview).toBeUndefined();
   });
 
-  it("a socket that drops mid-turn and attaches again continues the same reply from the replayed turn and steps", () => {
+  it("a reattach mid-turn continues the same reply but keeps it incomplete, ignores previews, until an authoritative text arrives", () => {
     apply({ type: "turn_started" }, 0);
     apply({ type: "text", text: "Partway. " });
     apply({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "n.md" } });
@@ -953,14 +953,45 @@ describe("streamed reply and tool steps (#467)", () => {
     // The bridge's replay: the turn, then the steps so far (one already finished).
     apply({ type: "turn_started" }, 5000);
     apply({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "n.md" } }, 5000);
-    apply({ type: "tool_finished", id: "a", ok: true, code: "ok", count: 0 }, 5000);
+    apply({ type: "tool_finished", id: "a", ok: true, code: "ok" }, 5000);
     apply({ type: "tool_started", id: "b", name: "bash" }, 5000);
     const s = useStore.getState();
     expect(s.running).toBe(true);
     expect(s.messages).toHaveLength(before); // the same reply, not a second bubble
-    expect(s.messages[s.messages.length - 1]).toMatchObject({ text: "Partway. " });
-    expect(s.messages[s.messages.length - 1]!.incomplete).toBeUndefined();
+    expect(s.messages[s.messages.length - 1]).toMatchObject({ text: "Partway. ", incomplete: true }); // text said during the outage is unknown
     expect(s.steps.map((st) => [st.id, st.status])).toEqual([["a", "ok"], ["b", "running"]]);
+    // A resumed preview is ignored: it would start mid-sentence.
+    apply({ type: "text_delta", text: "mid-sentence" });
+    expect(useStore.getState().messages[before - 1]!.preview).toBeUndefined();
+    // A clean ending with no message since the reattach does not make the reply look whole.
+    apply({ type: "turn_ended", stop_reason: "done" }, 6000);
+    expect(useStore.getState().messages[before - 1]).toMatchObject({ incomplete: true });
+  });
+
+  it("an authoritative text after the reattach makes the reply whole again", () => {
+    apply({ type: "turn_started" }, 0);
+    apply({ type: "text", text: "A. " });
+    useStore.getState().setConnection("closed");
+    useStore.getState().setConnection("open");
+    apply({ type: "turn_started" }, 1000);
+    apply({ type: "text", text: "B." });
+    apply({ type: "text_delta", text: "late" }); // after the final text: ignored
+    apply({ type: "turn_ended", stop_reason: "done" }, 2000);
+    const last = useStore.getState().messages.at(-1)!;
+    expect(last).toMatchObject({ text: "A. B." });
+    expect(last.incomplete).toBeUndefined();
+    expect(last.preview).toBeUndefined();
+  });
+
+  it("a failure for a step whose row was evicted still counts, and a replay's earlier steps join the totals", () => {
+    apply({ type: "turn_started" }, 0);
+    apply({ type: "earlier_steps", steps: 40, failed: 2 });
+    for (let i = 0; i < STEP_LIMIT + 1; i++) apply({ type: "tool_started", id: `t${i}`, name: "bash" });
+    expect(useStore.getState().steps.some((st) => st.id === "t0")).toBe(false);
+    apply({ type: "tool_finished", id: "t0", ok: false, code: "error" }); // its row is gone
+    apply({ type: "tool_finished", id: "t0", ok: true, code: "ok" }); // a repeat for a gone row does not count
+    apply({ type: "turn_ended", stop_reason: "done" }, 1000);
+    expect(useStore.getState().turnSummary).toEqual({ seconds: 1, steps: 40 + STEP_LIMIT + 1, failed: 3 });
   });
 
   it("model_switched updates the model and its provider together", () => {

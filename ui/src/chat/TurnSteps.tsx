@@ -52,7 +52,6 @@ function StepRow({ step }: { step: Step }) {
             {step.detail?.removed !== undefined && <span className="text-bad">{`−${step.detail.removed}`}</span>}
           </Badge>
         )}
-        {step.count !== undefined && <span className="shrink-0 text-muted">{t("chat.step.matches", { count: step.count })}</span>}
       </div>
     </li>
   );
