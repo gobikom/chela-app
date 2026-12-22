@@ -194,6 +194,10 @@ impl FileStore {
 
     /// Every key in the file. A missing file is empty; anything odd is `StoreUnreadable`.
     fn read_record(&self) -> Result<BTreeMap<KeyProvider, ApiKey>, KeyError> {
+        // A data folder that is a link may point into a project: nothing is read through it.
+        if self.path.parent().is_some_and(|dir| folder_state(dir) == Folder::Unsafe) {
+            return Err(KeyError::StoreFailed);
+        }
         match std::fs::symlink_metadata(&self.path) {
             Ok(meta) if meta.file_type().is_file() => {}
             Ok(_) => return Err(KeyError::StoreUnreadable), // a link or folder is never followed
@@ -240,19 +244,30 @@ impl FileStore {
         let dir = self.path.parent().ok_or(KeyError::StoreFailed)?;
         let outcome = (|| {
             create_folder(dir).map_err(|_| KeyError::StoreFailed)?;
-            let mut staged = NamedTempFile::new_in(dir).map_err(|_| KeyError::StoreFailed)?;
+            sweep_staged(dir);
+            let mut staged = tempfile::Builder::new()
+                .prefix(STAGED_PREFIX)
+                .suffix(STAGED_SUFFIX)
+                .tempfile_in(dir)
+                .map_err(|_| KeyError::StoreFailed)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // On the open staged file (never a path that could be a link): owner-only before it is named.
+                if staged
+                    .as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .is_err()
+                {
+                    return Err(discard(staged));
+                }
+            }
             if write(staged.as_file_mut(), &bytes).is_err() || sync(staged.as_file()).is_err() {
                 return Err(discard(staged));
             }
             persist(staged, &self.path).map_err(discard)?;
             #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                // Repaired on every write: the file may have been loosened since.
-                std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|_| KeyError::StoreFailed)?;
-                let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
-            }
+            let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
             Ok(())
         })();
         bytes.fill(0);
@@ -268,18 +283,94 @@ fn discard(staged: NamedTempFile) -> KeyError {
     KeyError::StoreFailed
 }
 
+/// What the data folder is, looked at without following a link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Folder {
+    Missing,
+    Real,
+    /// A link, a file or anything that is not a plain folder.
+    Unsafe,
+}
+
+fn folder_state(dir: &Path) -> Folder {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_dir() => Folder::Real,
+        Ok(_) => Folder::Unsafe,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Folder::Missing,
+        Err(_) => Folder::Unsafe,
+    }
+}
+
+/// Creates the data folder owner-only, or repairs its mode. A folder that is a link is refused: the
+/// key file must never land in (or change the mode of) the place a link points to. Folders this call
+/// creates are made one level at a time with no link followed; the mode is set on the opened folder.
 fn create_folder(dir: &Path) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)?;
+    match folder_state(dir) {
+        Folder::Unsafe => return Err(io::Error::other("data folder is not a plain folder")),
+        Folder::Missing => {
+            if let Some(parent) = dir.parent() {
+                // The parents are the platform's own (`~/Library/Application Support`, ...).
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(dir) {
+                Ok(()) => {}
+                // Raced with another creator: it is checked again below.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Folder::Real => {}
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // `O_NOFOLLOW | O_DIRECTORY`: a link swapped in after the check fails to open, and the mode
+        // is set on the opened folder (`fchmod`), never through a path.
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(dir)?;
+        opened.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    if folder_state(dir) != Folder::Real {
+        return Err(io::Error::other("data folder is not a plain folder"));
     }
     Ok(())
+}
+
+const STAGED_PREFIX: &str = ".api-keys-";
+const STAGED_SUFFIX: &str = ".tmp";
+
+/// Removes staged key files an earlier run left behind (a crash between the write and the rename):
+/// regular files of this app's staging name only, in the key file's own folder. Best effort.
+fn sweep_staged(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with(STAGED_PREFIX)
+            && name.ends_with(STAGED_SUFFIX)
+            && entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Startup cleanup of staged key files (see [`sweep_staged`]), serialized with every write.
+pub(crate) fn sweep_at_startup() {
+    if let Some(dir) = KEYS_FILE.get().and_then(|p| p.parent()) {
+        let _guard = WRITE.lock();
+        if folder_state(dir) == Folder::Real {
+            sweep_staged(dir);
+        }
+    }
 }
 
 fn encode(record: &BTreeMap<KeyProvider, ApiKey>) -> Vec<u8> {
@@ -395,6 +486,8 @@ const NOT_FOUND: i32 = -25300; // errSecItemNotFound
 impl SecretStore for LegacyKeychain {
     fn get(&self, provider: KeyProvider) -> Result<Option<ApiKey>, KeyError> {
         use security_framework::passwords::get_generic_password;
+        // A locked or access-controlled item answers with an error instead of a system prompt.
+        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction();
         match get_generic_password(self.service, provider.account()) {
             Ok(bytes) => {
                 // Never lossy: a value that is not exactly a valid key is a failure, not a guess.
@@ -414,6 +507,7 @@ impl SecretStore for LegacyKeychain {
 
     fn delete(&self, provider: KeyProvider) -> Result<(), KeyError> {
         use security_framework::passwords::delete_generic_password;
+        let _quiet = security_framework::os::macos::keychain::SecKeychain::disable_user_interaction();
         match delete_generic_password(self.service, provider.account()) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == NOT_FOUND => Ok(()),
@@ -448,13 +542,40 @@ pub(crate) fn migrate(file: &dyn SecretStore, legacy: &dyn SecretStore) -> Optio
 
 static MIGRATION: OnceLock<Option<KeyNotice>> = OnceLock::new();
 
-/// Runs the Keychain move at most once per launch. Blocking (a locked Keychain may show the system prompt):
-/// the caller runs it off the event loop. A no-op off macOS.
+/// The longest the start waits for the Keychain move. A Keychain that cannot answer in time is a
+/// failed move (the notice shows, the next launch tries again), never a stuck start.
+const MIGRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Runs `job` on its own thread and waits at most `wait` for its answer: no answer is a failed move.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn run_bounded(
+    job: impl FnOnce() -> Option<KeyNotice> + Send + 'static,
+    wait: std::time::Duration,
+) -> Option<KeyNotice> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("keychain-move".into())
+        .spawn(move || {
+            let _ = tx.send(job());
+        });
+    if spawned.is_err() {
+        return Some(KeyNotice::KeychainMoveFailed);
+    }
+    rx.recv_timeout(wait)
+        .unwrap_or(Some(KeyNotice::KeychainMoveFailed))
+}
+
+/// Runs the Keychain move at most once per launch, without Keychain prompts (the legacy store reads
+/// with user interaction off) and for at most [`MIGRATION_WAIT`]. Blocking: the caller runs it off
+/// the event loop. A no-op off macOS.
 pub(crate) fn migrate_once() {
     MIGRATION.get_or_init(|| {
         #[cfg(target_os = "macos")]
         if supported() {
-            return migrate(default_store().as_ref(), &LegacyKeychain::new());
+            return run_bounded(
+                || migrate(default_store().as_ref(), &LegacyKeychain::new()),
+                MIGRATION_WAIT,
+            );
         }
         None
     });

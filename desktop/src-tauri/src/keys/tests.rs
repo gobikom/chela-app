@@ -461,6 +461,80 @@ fn symlink_is_not_followed() {
     );
 }
 
+/// A data folder that is a link is refused for reads and saves; nothing is written or chmod-ed behind it.
+#[cfg(unix)]
+#[test]
+fn symlinked_data_folder_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::set_permissions(&project, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        project.join(FILE_NAME),
+        format!(r#"{{"version":1,"keys":{{"openai":"{KEY}"}}}}"#),
+    )
+    .unwrap();
+    let store = file_in(tmp.path());
+    std::os::unix::fs::symlink(&project, store.path.parent().unwrap()).unwrap();
+    assert_eq!(store.get(KeyProvider::Openai), Err(KeyError::StoreFailed));
+    assert_eq!(
+        store.set(KeyProvider::Anthropic, &key("sk-test-OTHER-b2C3")),
+        Err(KeyError::StoreFailed)
+    );
+    assert_eq!(store.delete(KeyProvider::Openai), Err(KeyError::StoreFailed));
+    assert_eq!(mode(&project), 0o755, "the target's mode is untouched");
+    let mut names: Vec<_> = std::fs::read_dir(&project)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, [FILE_NAME], "nothing was added behind the link");
+    assert!(
+        std::fs::read_to_string(project.join(FILE_NAME))
+            .unwrap()
+            .contains(KEY)
+    );
+}
+
+/// S1: staged files an earlier run left (a crash before the rename) are swept before the next write,
+/// and only files of the staging name are touched.
+#[test]
+fn orphaned_staged_files_are_swept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = file_in(tmp.path());
+    store.set(KeyProvider::Openai, &key(KEY)).unwrap();
+    let dir = store.path.parent().unwrap();
+    let orphan = dir.join(format!("{STAGED_PREFIX}abc123{STAGED_SUFFIX}"));
+    std::fs::write(&orphan, format!("old {KEY}")).unwrap();
+    let other = dir.join("notes.tmp");
+    std::fs::write(&other, "mine").unwrap();
+    store.delete(KeyProvider::Openai).unwrap();
+    assert!(!orphan.exists(), "the orphan was removed");
+    assert!(other.exists(), "an unrelated file stays");
+    let left = std::fs::read_to_string(&store.path).unwrap();
+    assert!(!left.contains(KEY));
+}
+
+/// The Keychain move gives up at its bound: a job that never answers is a failed move and the start goes on.
+#[test]
+fn a_keychain_move_that_never_answers_is_a_failed_move() {
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    let got = run_bounded(
+        move || {
+            let _ = hold.recv(); // blocks until the test lets go
+            None
+        },
+        std::time::Duration::from_millis(20),
+    );
+    assert_eq!(got, Some(KeyNotice::KeychainMoveFailed));
+    let _ = release.send(());
+    assert_eq!(
+        run_bounded(|| None, std::time::Duration::from_secs(30)),
+        None
+    );
+}
+
 /// B10: a reader that never locks sees a whole record at every moment of a run of saves.
 #[test]
 fn reads_see_whole_records() {

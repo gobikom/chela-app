@@ -581,6 +581,7 @@ fn start_after_keys(handle: AppHandle) {
         return start_bridge(handle);
     }
     tauri::async_runtime::spawn_blocking(move || {
+        crate::keys::sweep_at_startup();
         crate::keys::migrate_once();
         crate::keys::stage_for(&crate::keys::KeyProvider::ALL);
         let target = handle.clone();
