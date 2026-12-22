@@ -2,8 +2,8 @@ import { desktopInvoke } from "./desktop";
 import type { Provider } from "../protocol";
 
 /**
- * Settings › AI services, desktop only (`ai_services` in desktop/src-tauri/src/ai_services.rs). API keys live in the macOS
- * Keychain: the page sends a key ONCE (`saveKey`) and never gets it back, only the provider and its last four characters.
+ * Settings › AI services, desktop only (`ai_services` in desktop/src-tauri/src/ai_services.rs). API keys live in one per-user file
+ * (`api-keys.json`, owner-only): the page sends a key ONCE (`saveKey`) and never gets it back, only the provider and its last four characters.
  * It reads a closed reply; anything else is `failed`. Nothing here keeps a key in a module variable, a store or a log, and
  * chela's own text never reaches the page (rule #21): results are fixed words that the UI maps to fixed i18n text.
  */
@@ -17,8 +17,12 @@ export type ServiceState = (typeof SERVICE_STATES)[number];
 export const TEST_RESULTS = ["works", "key_rejected", "not_signed_in", "unreachable", "credential_unreadable", "service_error", "service_rejected", "model_not_testable", "timeout", "not_run"] as const;
 export type TestResult = (typeof TEST_RESULTS)[number];
 
-export const KEY_PROBLEMS = ["invalid", "keychain_locked", "keychain_denied", "keychain_failed", "unsupported"] as const;
+export const KEY_PROBLEMS = ["invalid", "store_failed", "store_unreadable", "unsupported"] as const;
 export type KeyProblem = (typeof KEY_PROBLEMS)[number];
+
+/** A one-time fact beside the keys: a key an earlier version saved in the Keychain could not be moved into the file. */
+export const KEY_NOTICES = ["keychain_move_failed"] as const;
+export type KeyNotice = (typeof KEY_NOTICES)[number];
 
 /** `busy`: another check is running. `unavailable`: no chela yet. `unsupported`: this chela is too old for it. `failed`: anything else. */
 export type Refusal = "busy" | "unavailable" | "unsupported" | "failed";
@@ -33,8 +37,10 @@ export type AiStatus = {
   services: Partial<Record<Provider, ServiceState>>;
   /** Saved keys: only the last four characters (or `null` for a short key). */
   saved: Partial<Record<KeyProvider, string | null>>;
-  /** A Keychain problem from launch. */
+  /** A key file problem from this read. */
   problem: KeyProblem | null;
+  /** A one-time fact about moving an earlier version's Keychain keys into the file. */
+  notice: KeyNotice | null;
 };
 
 /** True inside the desktop shell, the only place keys can be kept. */
@@ -84,6 +90,7 @@ export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
     services,
     saved,
     problem: oneOf(KEY_PROBLEMS, reply.problem),
+    notice: oneOf(KEY_NOTICES, reply.notice),
   };
 }
 
@@ -94,7 +101,7 @@ export async function saveKey(provider: KeyProvider, key: string): Promise<SaveR
   const reply = await call({ action: "save", provider, key });
   const outcome = outcomeOf(reply);
   if (reply !== null && outcome === "saved") return { kind: "saved", last4: typeof reply.last4 === "string" && LAST4.test(reply.last4) ? reply.last4 : null };
-  if (reply !== null && outcome === "refused") return { kind: "refused", problem: oneOf(KEY_PROBLEMS, reply.reason) ?? "keychain_failed" };
+  if (reply !== null && outcome === "refused") return { kind: "refused", problem: oneOf(KEY_PROBLEMS, reply.reason) ?? "store_failed" };
   return { kind: refusal(outcome) };
 }
 
@@ -104,7 +111,7 @@ export async function removeKey(provider: KeyProvider): Promise<RemoveResult> {
   const reply = await call({ action: "remove", provider });
   const outcome = outcomeOf(reply);
   if (reply !== null && outcome === "removed") return { kind: "removed" };
-  if (reply !== null && outcome === "refused") return { kind: "refused", problem: oneOf(KEY_PROBLEMS, reply.reason) ?? "keychain_failed" };
+  if (reply !== null && outcome === "refused") return { kind: "refused", problem: oneOf(KEY_PROBLEMS, reply.reason) ?? "store_failed" };
   return { kind: refusal(outcome) };
 }
 

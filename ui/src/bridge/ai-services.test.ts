@@ -31,17 +31,17 @@ describe("ai-services bridge", () => {
 
   it("reads a status through closed lists: unknown providers, states and malformed last4 are dropped", async () => {
     desktop({
-      outcome: "status", keys: true, checkable: true, problem: "keychain_locked",
+      outcome: "status", keys: true, checkable: true, problem: "store_unreadable", notice: "keychain_move_failed",
       services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "mystery", state: "signed_in" }, { provider: "grok", state: "weird" }, null],
       saved: [{ provider: "anthropic", last4: "a1F4" }, { provider: "openai", last4: "toolong" }, { provider: "zai", last4: "abcd" }],
     });
     expect(await aiStatus()).toEqual({
-      keys: true, checkable: true, live: true, problem: "keychain_locked",
+      keys: true, checkable: true, live: true, problem: "store_unreadable", notice: "keychain_move_failed",
       services: { chatgpt: "signed_in" },
       saved: { anthropic: "a1F4", openai: null },
     });
     desktop({ outcome: "status", keys: "yes", problem: "other", services: "x", saved: 3 });
-    expect(await aiStatus()).toEqual({ keys: false, checkable: false, live: true, problem: null, services: {}, saved: {} });
+    expect(await aiStatus()).toEqual({ keys: false, checkable: false, live: true, problem: null, notice: null, services: {}, saved: {} });
   });
 
   it("an unknown outcome, a throw or a non-object is failed; busy, unavailable and unsupported pass through", async () => {
@@ -65,11 +65,11 @@ describe("ai-services bridge", () => {
     expect(invoke.mock.calls[0]?.[1]).toEqual({ request: { action: "save", provider: "anthropic", key: "sk-typed-key-a1F4" } });
     desktop({ outcome: "saved", last4: "sk-typed-key-a1F4" });
     expect(await saveKey("anthropic", "k")).toEqual({ kind: "saved", last4: null });
-    desktop({ outcome: "refused", reason: "keychain_denied" });
-    expect(await saveKey("anthropic", "k")).toEqual({ kind: "refused", problem: "keychain_denied" });
-    expect(await removeKey("anthropic")).toEqual({ kind: "refused", problem: "keychain_denied" });
+    desktop({ outcome: "refused", reason: "store_unreadable" });
+    expect(await saveKey("anthropic", "k")).toEqual({ kind: "refused", problem: "store_unreadable" });
+    expect(await removeKey("anthropic")).toEqual({ kind: "refused", problem: "store_unreadable" });
     desktop({ outcome: "refused", reason: "<script>" });
-    expect(await saveKey("anthropic", "k")).toEqual({ kind: "refused", problem: "keychain_failed" });
+    expect(await saveKey("anthropic", "k")).toEqual({ kind: "refused", problem: "store_failed" });
   });
 
   it("a status can ask to wait for a running Test, and says whether it was a live check", async () => {

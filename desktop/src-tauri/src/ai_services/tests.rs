@@ -18,6 +18,7 @@ struct Fixture {
     cancel: Cancel,
     chela: Option<PathBuf>,
     keys_on: bool,
+    notice: Option<crate::keys::KeyNotice>,
     test_wait: Duration,
     slot_wait: Duration,
 }
@@ -31,6 +32,7 @@ impl Fixture {
             cancel: Cancel::default(),
             chela: None,
             keys_on: true,
+            notice: None,
             test_wait: LONG,
             slot_wait: SLOT_WAIT,
         }
@@ -81,6 +83,7 @@ impl Fixture {
         };
         let ctx = Ctx {
             keys_on: self.keys_on,
+            notice: self.notice,
             store: &self.store,
             slot: &self.slot,
             chela: self.chela.as_deref(),
@@ -221,9 +224,8 @@ fn stop_log_never_has_key() {
     codes.extend(
         [
             KeyError::Invalid,
-            KeyError::KeychainLocked,
-            KeyError::KeychainDenied,
-            KeyError::KeychainFailed,
+            KeyError::StoreFailed,
+            KeyError::StoreUnreadable,
             KeyError::Unsupported,
         ]
         .map(KeyError::code),
@@ -306,16 +308,12 @@ fn invalid_keys_are_refused_and_nothing_is_stored() {
     assert!(!f.store.holds(KeyProvider::Anthropic) && keys::snapshot(&f.store).saved.is_empty());
 }
 
-/// BC1: a locked or denied Keychain refuses with a fixed code and leaves the Keychain as it was.
+/// BC1: an unwritable or unreadable key file refuses with a fixed code and leaves the keys as they were.
 #[test]
-fn keychain_failures_are_fixed_codes_and_fail_closed() {
+fn store_failures_are_fixed_codes_and_fail_closed() {
     let f = Fixture::new();
     f.save(KeyProvider::Anthropic, KEY);
-    for e in [
-        KeyError::KeychainLocked,
-        KeyError::KeychainDenied,
-        KeyError::KeychainFailed,
-    ] {
+    for e in [KeyError::StoreFailed, KeyError::StoreUnreadable] {
         f.store.failing(Some(e));
         assert_eq!(
             f.save(KeyProvider::Anthropic, "sk-other-key-ZZZZ"),
@@ -328,7 +326,7 @@ fn keychain_failures_are_fixed_codes_and_fail_closed() {
             "save kept the old key"
         );
         f.store.failing(Some(e));
-        // A failed remove keeps the key the Keychain still holds.
+        // A failed remove keeps the key the file still holds.
         assert_eq!(
             f.handle(Request::Remove {
                 provider: KeyProvider::Anthropic
@@ -368,10 +366,26 @@ fn unsupported_platform_hides_keys() {
             live: true,
             services: vec![],
             saved: vec![],
-            problem: None
+            problem: None,
+            notice: None,
         }
     );
     assert!(!f.store.holds(KeyProvider::Anthropic) && keys::snapshot(&f.store).saved.is_empty());
+}
+
+/// #476: a failed Keychain move rides the status as a fixed notice, and a clean one carries none.
+#[test]
+fn status_reports_a_failed_keychain_move() {
+    let mut f = Fixture::new();
+    let notice = |f: &Fixture| match f.handle(Request::Status { wait: false }) {
+        Reply::Status { notice, .. } => notice,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(notice(&f), None);
+    f.notice = Some(crate::keys::KeyNotice::KeychainMoveFailed);
+    assert_eq!(notice(&f), Some(crate::keys::KeyNotice::KeychainMoveFailed));
+    let wire = serde_json::to_value(f.handle(Request::Status { wait: false })).unwrap();
+    assert_eq!(wire["notice"], "keychain_move_failed");
 }
 
 /// Review 10: a request that is not one of the four is a fixed refusal, whatever the page sent, and
@@ -534,11 +548,11 @@ fn test_reads_the_keychain_and_says_which_key_it_used() {
     // Unreadable: refused with the fixed code, nothing run.
     f.save(KeyProvider::Anthropic, KEY);
     let _ = fs::remove_file(f.path("test_argv"));
-    f.store.failing(Some(KeyError::KeychainLocked));
+    f.store.failing(Some(KeyError::StoreFailed));
     assert_eq!(
         f.test("claude-sonnet-5"),
         Reply::Refused {
-            reason: KeyError::KeychainLocked
+            reason: KeyError::StoreFailed
         }
     );
     assert!(!f.path("test_argv").exists(), "the child never started");
@@ -617,7 +631,8 @@ fn older_chela_is_not_checkable_and_not_testable() {
             live: true,
             services: vec![],
             saved: vec![],
-            problem: None
+            problem: None,
+            notice: None,
         }
     );
     assert_eq!(f.test("claude-sonnet-5"), Reply::Unsupported);

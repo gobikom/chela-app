@@ -875,11 +875,7 @@
   "ai.key.cancel": "キャンセル",
   "ai.key.masked": "保存済みのキー（末尾 {{last4}}）",
   "ai.key.masked_short": "保存済みのキー",
-  "ai.key.keychain_note": "Mac のキーチェーンに保存されます。chela アプリは chela に渡すだけで、キーを再表示したりログに書き込んだりしません。",
   "ai.key.problem.invalid": "API キーではないようです。空白を入れずに貼り付け直してください。",
-  "ai.key.problem.keychain_locked": "キーチェーンがロックされています。Mac のキーチェーンのロックを解除して、もう一度お試しください。",
-  "ai.key.problem.keychain_denied": "chela アプリはキーチェーンの使用を許可されませんでした。",
-  "ai.key.problem.keychain_failed": "キーをキーチェーンに保存できませんでした。",
   "ai.key.problem.unsupported": "このコンピュータではキーを保存できません。",
   "ai.test.button": "テスト",
   "ai.test.running": "テスト中…",
@@ -1185,5 +1181,9 @@
   "chat.step.failed_blocked": "{{step}} · 安全性によりブロック",
   "chat.step.failed_signal": "{{step}}（システムにより終了）",
   "chat.step.failed_output_limit": "{{step}}（出力が長すぎます）",
-  "ai.signin.again": "もう一度サインイン"
+  "ai.signin.again": "もう一度サインイン",
+  "ai.key.storage_note": "このコンピュータの chela アプリ専用の設定内に保存され、あなたのユーザーアカウントだけが読み取れます。chela アプリは chela に渡すだけで、キーを再表示したりログに書き込んだりしません。",
+  "ai.key.problem.store_failed": "キーを保存できませんでした。もう一度お試しください。",
+  "ai.key.problem.store_unreadable": "chela アプリは保存したキーを読み取れませんでした。キーをもう一度保存すると置き換えられます。",
+  "ai.key.notice.keychain_move_failed": "以前のバージョンが Mac のキーチェーンに保存したキーを移せませんでした。キーをもう一度貼り付けて保存してください。"
 }

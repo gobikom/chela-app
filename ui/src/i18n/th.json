@@ -875,11 +875,7 @@
   "ai.key.cancel": "ยกเลิก",
   "ai.key.masked": "คีย์ที่บันทึกไว้ ลงท้ายด้วย {{last4}}",
   "ai.key.masked_short": "คีย์ที่บันทึกไว้",
-  "ai.key.keychain_note": "เก็บไว้ในพวงกุญแจ (Keychain) ของ Mac chela app ส่งให้ chela เท่านั้น ไม่แสดงอีกและไม่เขียนลงบันทึก",
   "ai.key.problem.invalid": "สิ่งนี้ไม่เหมือนคีย์ API วางอีกครั้งโดยไม่มีช่องว่าง",
-  "ai.key.problem.keychain_locked": "พวงกุญแจถูกล็อกอยู่ ปลดล็อกพวงกุญแจของ Mac แล้วลองอีกครั้ง",
-  "ai.key.problem.keychain_denied": "chela app ไม่ได้รับอนุญาตให้ใช้พวงกุญแจ",
-  "ai.key.problem.keychain_failed": "บันทึกคีย์ลงพวงกุญแจไม่ได้",
   "ai.key.problem.unsupported": "เครื่องนี้บันทึกคีย์ไม่ได้",
   "ai.test.button": "ทดสอบ",
   "ai.test.running": "กำลังทดสอบ…",
@@ -1185,5 +1181,9 @@
   "chat.step.failed_blocked": "{{step}} · ถูกบล็อกโดยความปลอดภัย",
   "chat.step.failed_signal": "{{step}} (ระบบสิ้นสุดการทำงาน)",
   "chat.step.failed_output_limit": "{{step}} (ผลลัพธ์ยาวเกินไป)",
-  "ai.signin.again": "เข้าสู่ระบบอีกครั้ง"
+  "ai.signin.again": "เข้าสู่ระบบอีกครั้ง",
+  "ai.key.storage_note": "เก็บไว้ในเครื่องนี้ ในการตั้งค่าของ chela app เองที่เฉพาะบัญชีผู้ใช้ของคุณอ่านได้ chela app ส่งให้ chela เท่านั้น ไม่แสดงอีกและไม่เขียนลงบันทึก",
+  "ai.key.problem.store_failed": "บันทึกคีย์ไม่ได้ ลองอีกครั้ง",
+  "ai.key.problem.store_unreadable": "chela app อ่านคีย์ที่บันทึกไว้ไม่ได้ บันทึกคีย์อีกครั้งเพื่อแทนที่",
+  "ai.key.notice.keychain_move_failed": "chela app ย้ายคีย์ที่เวอร์ชันก่อนหน้าบันทึกไว้ออกจากพวงกุญแจ (Keychain) ของ Mac ไม่ได้ วางคีย์อีกครั้งเพื่อบันทึก"
 }

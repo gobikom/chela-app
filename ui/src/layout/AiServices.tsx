@@ -238,7 +238,7 @@ export function AiServices() {
   const offered = serviceProviders(choice.models, info).filter((p) => !ACCOUNTS.includes(p));
   const keyed = [...API_KEYS, ...offered.filter((p) => PAY_PER_USE.includes(p) && !API_KEYS.includes(p))];
   const neutral = offered.filter((p) => !PAY_PER_USE.includes(p));
-  // A Keychain problem: from this launch's read, or from the last save or remove.
+  // A key file problem: from this read, or from the last save or remove.
   const notice = live ? live.notice ?? live.status.problem : null;
 
   return (
@@ -257,6 +257,7 @@ export function AiServices() {
 
       <section className="flex flex-col gap-2">
         <h2 className="lbl">{t("ai.group.keys")}</h2>
+        {live && live.status.notice !== null && <Notice tone="warn">{t(`ai.key.notice.${live.status.notice}`)}</Notice>}
         {live && (notice !== null) && <Notice tone="warn" role="alert">{t(`ai.key.problem.${notice}`)}</Notice>}
         <Card as="ul" variant="list">
           {keyed.map((provider) => row(provider))}
