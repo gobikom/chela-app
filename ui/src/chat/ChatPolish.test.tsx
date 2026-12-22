@@ -159,6 +159,18 @@ describe("skill list", () => {
   const chat = () => render(<Chat client={client} bar={<SkillsChip />} />, { wrapper });
   const box = () => screen.getByLabelText("Message to chela") as HTMLTextAreaElement;
 
+  it.each([{ name: "isComposing", init: { isComposing: true } }, { name: "keyCode 229", init: { keyCode: 229 } }])("Enter that confirms an input-method choice ($name) neither inserts a skill nor sends", async ({ init }) => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "/");
+    expect(screen.getByRole("listbox", { name: "Skills" })).toBeInTheDocument();
+    fireEvent.keyDown(box(), { key: "Enter", ...init });
+    expect(box()).toHaveValue("/");
+    expect(client.send).not.toHaveBeenCalled();
+    expect(screen.getByRole("listbox", { name: "Skills" })).toBeInTheDocument();
+  });
+
   it("T-U12: typing / opens the grouped list; typing filters; arrows and Enter insert /name and do not send", async () => {
     const u = userEvent.setup();
     taskInfo();

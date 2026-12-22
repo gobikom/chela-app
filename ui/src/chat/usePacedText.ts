@@ -44,6 +44,13 @@ export function usePacedText(received: string, { reduced = false, schedule = fra
       setHead(received.slice(0, next));
     });
   }, [received, shown, reduced, schedule]);
+  // rAF does not fire in a hidden tab, so catch up in one step when the tab hides.
+  useEffect(() => {
+    if (reduced || typeof document === "undefined") return;
+    const onHide = () => { if (document.hidden) { setShown(received.length); setHead(received); } };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, [received, reduced]);
   if (reduced) return received.slice(0, received.lastIndexOf("\n") + 1);
   return received.slice(0, shown);
 }

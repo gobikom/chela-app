@@ -13,6 +13,16 @@ function manual() {
 }
 
 describe("usePacedText", () => {
+  it("shows everything at once when the tab is hidden (no frame fires there)", () => {
+    const { schedule } = manual();
+    const { result } = renderHook(() => usePacedText("a reply that is still arriving", { schedule }));
+    expect(result.current).toBe("");
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+    expect(result.current).toBe("a reply that is still arriving");
+  });
+
   it("T-U8: the revealed text is a prefix of what was received at every frame, and catches up", () => {
     const { schedule, frame, pending } = manual();
     const text = "Hello there, this is a streamed reply from chela.";
