@@ -18,10 +18,10 @@ import { FIXTURE_REVISION, FixtureSocket } from "../test/fixture-socket";
 const initial = { task: "0000000000000001", request: null, phase: "ready" };
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
 const GPT = { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" };
-type Prefs = { language: string | null; sandbox: string | null; model: string | null; model_reset: boolean; first_run?: boolean; theme?: Theme | null; text_size?: TextSize | null; notifications?: boolean | null };
+type Prefs = { language: string | null; sandbox: string | null; model: string | null; model_reset: boolean; first_run?: boolean; theme?: Theme | null; text_size?: TextSize | null; notifications?: boolean | null; sidebar_collapsed?: boolean | null };
 const NONE: Prefs = { language: null, sandbox: null, model: null, model_reset: false };
 /** The wire object: `first_run` defaults to false (item 7). */
-const wire = (prefs: Prefs) => ({ first_run: false, theme: null, text_size: null, notifications: null, ...prefs });
+const wire = (prefs: Prefs) => ({ first_run: false, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, ...prefs });
 
 function setup(preferences: Prefs | null = NONE, sandboxChoice = true) {
   let socket: FixtureSocket | undefined;
@@ -52,7 +52,7 @@ beforeEach(async () => {
 afterEach(() => applyAppearance({ theme: null, size: null }));
 
 it("fills appearance from snapshots and defaults a missing saved theme to System", () => {
-  const { snapshot } = setup({ ...NONE, theme: "light", text_size: "l", notifications: true });
+  const { snapshot } = setup({ ...NONE, theme: "light", text_size: "l", notifications: true, sidebar_collapsed: null });
   const html = document.documentElement;
   expect(html).toHaveAttribute("data-theme", "light");
   expect(html).toHaveAttribute("data-text-size", "l");
@@ -74,7 +74,7 @@ it("applies local appearance immediately, saves it, and undoes a denied change w
     </>;
   }
   const save = vi.fn(() => "sent" as const);
-  const host: Preferences = { language: null, sandbox: null, model: GPT.id, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
+  const host: Preferences = { language: null, sandbox: null, model: GPT.id, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null, sidebarCollapsed: null };
   const tree = (preferences = host, outcome: PreferenceOutcome | null = null) => (
     <SafetyModeProvider mode="choose">
       <ModelCatalogProvider models={[{ ...GPT, provider: "chatgpt" }]} defaultModel={GPT.id}>
@@ -88,14 +88,14 @@ it("applies local appearance immediately, saves it, and undoes a denied change w
   const html = document.documentElement;
   await go("Theme fixture");
   expect(html).toHaveAttribute("data-theme", "light");
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null }, undefined);
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: GPT.id, theme: "light", textSize: "m", notifications: null, sidebarCollapsed: null }, undefined);
   rerender(tree({ ...host, textSize: "l" }, "denied"));
   expect(html).toHaveAttribute("data-theme", "dark"); // the refused change is undone: the host's theme again (#395)
   expect(html).toHaveAttribute("data-text-size", "l");
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
   await go("Size fixture");
   expect(html).toHaveAttribute("data-text-size", "s");
-  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "dark", textSize: "s", notifications: null }, undefined);
+  expect(save).toHaveBeenLastCalledWith({ language: null, sandbox: null, model: GPT.id, theme: "dark", textSize: "s", notifications: null, sidebarCollapsed: null }, undefined);
   rerender(tree({ ...host, textSize: "s" }, "accepted")); // the host holds the accepted value in the snapshot with its result
   expect(html).toHaveAttribute("data-theme", "dark");
   expect(html).toHaveAttribute("data-text-size", "s");
@@ -111,7 +111,7 @@ it("applies the Theme radio immediately, sends the full save, and goes back to t
   expect(screen.getByRole("radio", { name: "Dark" })).toBeChecked();
   await userEvent.setup().click(screen.getByRole("radio", { name: "Light" }));
   expect(document.documentElement).toHaveAttribute("data-theme", "light");
-  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null }]);
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "m", notifications: null, sidebar_collapsed: null }]);
   snapshot(NONE);
   expect(screen.getByRole("radio", { name: "Light" })).toBeChecked(); // a stale snapshot never overrides a pending edit
   answer(management, "denied");
@@ -137,6 +137,28 @@ it("#427: the not-saved notice in Settings shows only on the tab whose control f
   expect(screen.getByText(en["settings.not_saved"])).not.toHaveClass("sr-only");
 });
 
+it("sidebar_collapsed round-trips: it is sent with the full record and shown again from the host (#468)", async () => {
+  function Control() {
+    const prefs = usePreferences()!;
+    return <button onClick={() => prefs.change({ sidebarCollapsed: true })}>{String(prefs.sidebarCollapsed)}</button>;
+  }
+  const host: Preferences = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false };
+  const save = vi.fn<() => "busy" | "sent">().mockReturnValue("sent");
+  const tree = (sidebarCollapsed: boolean | null, outcome: PreferenceOutcome | null = null) => (
+    <PreferencesProvider preferences={{ ...host, sidebarCollapsed }} saving={false} inFlight={false} outcome={outcome} save={save}>
+      <Control />
+    </PreferencesProvider>
+  );
+  const { rerender } = render(tree(null));
+  expect(screen.getByRole("button", { name: "null" })).toBeVisible();
+  await userEvent.setup().click(screen.getByRole("button"));
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: true }, undefined);
+  rerender(tree(null, "denied"));
+  expect(screen.getByRole("button", { name: "null" })).toBeVisible(); // a refused save is undone
+  rerender(tree(true));
+  expect(screen.getByRole("button", { name: "true" })).toBeVisible();
+});
+
 it("queues the latest notifications choice and undoes it after a denial (#395)", async () => {
   function Control() {
     const prefs = usePreferences()!;
@@ -145,7 +167,7 @@ it("queues the latest notifications choice and undoes it after a denial (#395)",
       {prefs.notSavedSettings && <output>{en["settings.not_saved"]}</output>}
     </>;
   }
-  const host: Preferences = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false };
+  const host: Preferences = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false };
   const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
   const tree = (notifications: boolean | null, inFlight = false, outcome: PreferenceOutcome | null = null) => (
     <PreferencesProvider preferences={{ ...host, notifications }} saving={false} inFlight={inFlight} outcome={outcome} save={save}>
@@ -160,7 +182,7 @@ it("queues the latest notifications choice and undoes it after a denial (#395)",
   await go("On");
   save.mockClear().mockReturnValue("sent");
   rerender(tree(true));
-  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false }, undefined);
+  expect(save).toHaveBeenCalledExactlyOnceWith({ language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: false, sidebarCollapsed: null }, undefined);
   rerender(tree(true, false, "denied"));
   expect(screen.getByRole("button", { name: "On" })).toBeVisible(); // the host's value again
   expect(screen.getByText(en["settings.not_saved"])).toBeVisible();
@@ -176,7 +198,7 @@ it("applies the Text size radio immediately and undoes it after a failed save (#
   snapshot({ ...NONE, theme: "light", text_size: "s" });
   await userEvent.setup().click(screen.getByRole("radio", { name: "Large" }));
   expect(document.documentElement).toHaveAttribute("data-text-size", "l");
-  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null }]);
+  expect(saves(management)).toEqual([{ type: "preferences", request: expect.any(String), base: FIXTURE_REVISION, language: null, sandbox: null, model: null, theme: "light", text_size: "l", notifications: null, sidebar_collapsed: null }]);
   snapshot(NONE);
   expect(screen.getByRole("radio", { name: "Large" })).toBeChecked();
   answer(management, "denied");
@@ -255,13 +277,13 @@ it("does not override a control the user changed; later snapshots still fill the
 });
 
 it("saves the full set on each change, with untouched fields taken from the snapshot", async () => {
-  const { management } = setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false, theme: "light", text_size: "l", notifications: true });
+  const { management } = setup({ language: "th", sandbox: "read-only", model: GPT.id, model_reset: false, theme: "light", text_size: "l", notifications: true, sidebar_collapsed: null });
   await go("ตั้งค่า");
   await tab("ความปลอดภัย");
   await userEvent.setup().click(screen.getByRole("radio", { name: /แก้ไขได้เฉพาะในโฟลเดอร์งาน/ }));
   const [save] = saves(management);
-  expect(Object.keys(save!).sort()).toEqual(["base", "language", "model", "notifications", "request", "sandbox", "text_size", "theme", "type"]);
-  expect(save).toMatchObject({ language: "th", sandbox: "workspace-write", model: GPT.id, theme: "light", text_size: "l", notifications: true });
+  expect(Object.keys(save!).sort()).toEqual(["base", "language", "model", "notifications", "request", "sandbox", "sidebar_collapsed", "text_size", "theme", "type"]);
+  expect(save).toMatchObject({ language: "th", sandbox: "workspace-write", model: GPT.id, theme: "light", text_size: "l", notifications: true, sidebar_collapsed: null });
 });
 
 it("sends the default model as null and a language change as its code", async () => {
@@ -492,7 +514,7 @@ it("a lost result is never called saved or failed: the line says it could not be
     </>;
   }
   const save = vi.fn(() => "sent" as const);
-  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
+  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null, sidebarCollapsed: null };
   const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number) => (
     <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} saving={false} inFlight={false} outcome={outcome} save={save}>
       <Control />
@@ -525,7 +547,7 @@ it("a lost result whose snapshot lacks the value shows the host's value, not the
       {prefs.notSavedUnconfirmed && <output>{en["settings.unconfirmed"]}</output>}
     </>;
   }
-  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
+  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null, sidebarCollapsed: null };
   const tree = (preferences: Preferences, outcome: PreferenceOutcome | null, snapshotSeq: number) => (
     <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} saving={false} inFlight={false} outcome={outcome} save={() => "sent"}>
       <Control />
@@ -561,7 +583,7 @@ it("#369: the values and the base of a save come from the same render", () => {
   }
   const R1 = "0000000000000001" as Revision;
   const R2 = "0000000000000002" as Revision;
-  const host: Preferences = { language: "en", sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
+  const host: Preferences = { language: "en", sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false };
   const save = vi.fn<() => "busy" | "sent">().mockReturnValue("busy");
   const tree = (preferences: Preferences, revision: Revision, inFlight: boolean) => (
     <PreferencesProvider preferences={preferences} revision={revision} saving={false} inFlight={inFlight} outcome={null} save={save}>
@@ -699,7 +721,7 @@ it("shows the save-failure notice outside Settings, only once on Settings, and c
   answer(management, "denied");
   // On Settings its own line is the only one.
   expect(screen.getAllByText(en["settings.not_saved"])).toHaveLength(1);
-  await go("Changes");
+  await go("Skills");
   // On another screen the app-level notice carries it (it is mounted under the providers it needs).
   const notice = screen.getByText(en["settings.not_saved"]);
   expect(notice.closest("[data-notice]")).toHaveAttribute("data-notice", "warn");
@@ -710,7 +732,7 @@ it("shows the save-failure notice outside Settings, only once on Settings, and c
   await u.click(screen.getByRole("radio", { name: /Read only/ })); // the denied one was undone, so this is a new change
   answer(management, "accepted");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
-  await go("Changes");
+  await go("Skills");
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
@@ -719,7 +741,7 @@ it("shows no save-failure notice when the host cannot save preferences", async (
   expect(screen.queryByText(en["settings.not_saved"])).toBeNull();
 });
 
-const UNSET = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false } satisfies Preferences;
+const UNSET = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false } satisfies Preferences;
 
 it("a language-change failure logs a fixed line, never the error object", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -748,7 +770,7 @@ function Probe() {
     {prefs.notSavedUnconfirmed && <output>{en["settings.unconfirmed"]}</output>}
   </>;
 }
-const HOST: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null };
+const HOST: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: false, theme: "dark", textSize: "m", notifications: null, sidebarCollapsed: null };
 type Wire = { preferences?: Preferences; outcome?: PreferenceOutcome | null; snapshotSeq?: number; preferencesUnknownAt?: number; saving?: boolean };
 const probe = (save: () => "sent" | "busy" | "offline", { preferences = HOST, outcome = null, snapshotSeq = 1, preferencesUnknownAt, saving = false }: Wire = {}) => (
   <PreferencesProvider preferences={preferences} snapshotSeq={snapshotSeq} preferencesUnknownAt={preferencesUnknownAt}
@@ -957,7 +979,7 @@ it("a preference change made while a bots save is out is sent when the bots save
   }
   const R1 = "0000000000000001" as Revision;
   const R3 = "0000000000000003" as Revision;
-  const host: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, modelReset: false, firstRun: false };
+  const host: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: null, notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false };
   const save = vi.fn((_: unknown, base: Revision | null | undefined) => (base === R1 ? "busy" : "sent") as "busy" | "sent");
   const tree = (revision: Revision, savingBots: boolean) => (
     <PreferencesProvider preferences={host} revision={revision} saving={false} savingBots={savingBots} inFlight={false} outcome={null} save={save}>
@@ -1062,7 +1084,7 @@ function Controls() {
     <output data-testid="theme">{prefs.theme}</output>
   </>;
 }
-const hostPrefs: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: "m", notifications: null, modelReset: false, firstRun: false };
+const hostPrefs: Preferences = { language: null, sandbox: null, model: null, theme: "dark", textSize: "m", notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false };
 
 it("an accepted save does not roll back when the link drops before its snapshot; the reconnect snapshot releases it (#400)", async () => {
   const save = vi.fn(() => "sent" as const);

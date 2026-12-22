@@ -95,6 +95,7 @@ impl Session {
             theme: preferences.theme,
             text_size: preferences.text_size,
             notifications: preferences.notifications,
+            sidebar_collapsed: preferences.sidebar_collapsed,
             recent_folders: self.recent.iter().cloned().collect(),
             bots: self.bots.clone(),
         }
@@ -185,6 +186,7 @@ fn restore(
         theme: record.theme,
         text_size: record.text_size,
         notifications: record.notifications,
+        sidebar_collapsed: record.sidebar_collapsed,
         model_reset,
         // `start` sets it from the file's absence; a loaded record means the file exists.
         first_run: false,
@@ -418,7 +420,7 @@ impl Managed {
     ///
     /// Applies only if `base` equals the current preferences revision, compared under the saving
     /// lock that every change of the fields takes (#369); otherwise nothing changes (`Stale`).
-    #[allow(clippy::too_many_arguments)] // The six fields of the full preferences command, plus base.
+    #[allow(clippy::too_many_arguments)] // The seven fields of the full preferences command, plus base.
     pub(crate) fn set_preferences(
         &self,
         base: Revision,
@@ -428,6 +430,7 @@ impl Managed {
         theme: Option<Theme>,
         text_size: Option<TextSize>,
         notifications: Option<bool>,
+        sidebar_collapsed: Option<bool>,
     ) -> Save {
         // Before the compare, never after it: a write that waited behind another change must see
         // that change's revision.
@@ -465,6 +468,7 @@ impl Managed {
                 theme,
                 text_size,
                 notifications,
+                sidebar_collapsed,
                 model_reset,
                 first_run: false,
             };
@@ -580,7 +584,7 @@ impl Managed {
     /// `TaskCommand::Preferences` on the acting thread: apply, publish what memory now holds, and
     /// map the outcome. A failed disk write is `Denied` and changed nothing (#395): memory and the
     /// snapshot keep the saved values, so what the UI shows is what is on disk.
-    #[allow(clippy::too_many_arguments)] // The six fields of the full preferences command, plus life and base.
+    #[allow(clippy::too_many_arguments)] // The seven fields of the full preferences command, plus base.
     pub(crate) fn apply_preferences(
         &self,
         life: &Life<Startup, TaskDriver, ChildObservation>,
@@ -591,6 +595,7 @@ impl Managed {
         theme: Option<Theme>,
         text_size: Option<TextSize>,
         notifications: Option<bool>,
+        sidebar_collapsed: Option<bool>,
     ) -> Disposition {
         let saved = self.set_preferences(
             base,
@@ -600,6 +605,7 @@ impl Managed {
             theme,
             text_size,
             notifications,
+            sidebar_collapsed,
         );
         if !matches!(saved, Save::Refused | Save::Stale) {
             self.publish(life);

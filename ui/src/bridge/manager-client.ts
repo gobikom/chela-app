@@ -95,7 +95,7 @@ type Command =
   | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string }
   | { type: "close"; task: TaskId }
   | { type: "bots"; request: string; base: Revision; bots: Bot[] }
-  | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"] } & Omit<SavedPreferences, "textSize">);
+  | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"]; sidebar_collapsed: SavedPreferences["sidebarCollapsed"] } & Omit<SavedPreferences, "textSize" | "sidebarCollapsed">);
 type Options = {
   token: string;
   update: (state: ManagementState) => void;
@@ -345,7 +345,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   const send = (command: Command) => transmit(command) === "sent";
 
   /** `base` is the revision of the snapshot `preferences` was built from, never the client's latest. */
-  function savePreferences({ language, sandbox, model, theme, textSize, notifications }: SavedPreferences, base: Revision | null | undefined): SaveResult {
+  function savePreferences({ language, sandbox, model, theme, textSize, notifications, sidebarCollapsed }: SavedPreferences, base: Revision | null | undefined): SaveResult {
     if (ended) return "offline";
     if (state.status !== "ready" || !ws) {
       publish({ preferenceOutcome: "not_sent" });
@@ -355,7 +355,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       publish({ preferenceOutcome: "not_sent" });
       return "unsupported";
     }
-    return transmit({ type: "preferences", request: newRequest(), base, language, sandbox, model, theme, text_size: textSize, notifications });
+    return transmit({ type: "preferences", request: newRequest(), base, language, sandbox, model, theme, text_size: textSize, notifications, sidebar_collapsed: sidebarCollapsed });
   }
 
   /** The same shape as `savePreferences`, for the full bot list (replace, not merge). */

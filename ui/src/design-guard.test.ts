@@ -89,8 +89,6 @@ export function violations(file: string, text: string): string[] {
 const DESIGN_GUARD_BASELINE: string[] = [
   "chat/ApprovalCard.tsx::px-[5px]",
   "layout/AiServices.tsx::pl-[46px]",
-  "layout/AppShell.tsx::px-[5px]",
-  "layout/AppShell.tsx::px-[5px]",
   "layout/Changes.tsx::pb-[60px]",
   "layout/Palette.tsx::px-[5px]",
   "layout/Welcome.tsx::pb-[72px]",

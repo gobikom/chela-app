@@ -6,7 +6,6 @@ import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 import { plainText } from "../i18n/plain";
-import { plusButton } from "../test/header";
 import { BOT_PRESET_IDS } from "../bots/presets";
 import { FIRST, managedBots } from "../test/bots-app";
 
@@ -177,15 +176,14 @@ it("G10: focus returns to New bot after Escape and after Cancel", async () => {
 it("G10b: focus returns to New bot when the click did not focus it (WebKit), by Escape, Cancel and Start blank", async () => {
   const user = userEvent.setup();
   managedBots({ bots: [] });
-  const cardButton = () => document.querySelector<HTMLElement>("[data-bot-new-card]")!;
-  for (const opener of [newBot, cardButton]) {
-    document.getElementById("home-input")!.focus();
+  for (const opener of [newBot]) {
+    document.getElementById("bots-title")!.focus();
     // jsdom's fireEvent.click moves no focus, like a WebKit click.
     fireEvent.click(opener());
     expect(dialog()).toBeVisible();
     await user.keyboard("{Escape}");
     expect(opener()).toHaveFocus();
-    document.getElementById("home-input")!.focus();
+    document.getElementById("bots-title")!.focus();
     fireEvent.click(opener());
     await user.click(card(new RegExp(en["bots.preset.blank.title"])));
     await user.click(within(dialog()).getByRole("button", { name: en["bots.cancel"] }));
@@ -229,7 +227,6 @@ it("G11: when New bot is blocked the gallery says why and the cards still work",
   const user = userEvent.setup();
   const tasks = [{ task: FIRST, request: null, phase: "ready" }, { task: "0000000000000002", request: "001122aabbccddee", phase: "ready" }];
   managedBots({ bots: [], tasks });
-  await user.click(plusButton());
   await user.click(newBot());
   expect(within(dialog()).getByRole("status")).toHaveTextContent(en["home.full"]);
   await user.click(card(new RegExp(en["bots.preset.blank.title"])));

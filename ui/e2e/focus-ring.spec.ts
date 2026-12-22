@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
+import { openBots } from "./nav";
 
 // #376: a mouse click never leaves a focus ring on the chat log or on a task tab; a key press brings it back. WebKit (the
 // macOS app) is not available here, so the page is driven the way WebKit behaves: focus stays where it was while a pointer
@@ -144,7 +145,8 @@ async function openBotForm(page: Page, theme: Scheme) {
   await installFakeBridge(page, { savedBots: [], savedPreferences: true, theme });
   await page.goto(MANAGED_ROUTE);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  await page.locator("[data-home-bots] [data-bot-new]").click();
+  await openBots(page);
+  await page.locator("[data-bots] [data-bot-new]").click();
   await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ }).click();
   const form = page.getByRole("dialog", { name: "New bot" });
   await expect(form).toBeVisible();
@@ -458,21 +460,17 @@ for (const theme of SCHEMES) {
   test(`${theme}: Home cards draw the ring on their own border, and a disabled card keeps it at full strength`, async ({ page }) => {
     await homeWith(page, theme, { savedBots: [BOT] });
     const starter = page.locator("[data-suggest]").first();
-    const botCard = page.locator("[data-bot-select]").first();
-    const newCard = page.locator("[data-bot-new-card]");
-    for (const [name, card] of [["starter", starter], ["bot", botCard], ["new bot", newCard]] as const) {
-      await tabTo(page, card);
-      await expect.poll(() => shadow(card), { message: `${name} edge` }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
-      await expect(card, name).toHaveCSS("border-top-color", RING[theme]);
-      await expect(card, name).toHaveCSS("outline-color", TRANSPARENT);
-    }
-    await expect(newCard).toHaveCSS("border-top-style", "solid");
+    await tabTo(page, starter);
+    await expect.poll(() => shadow(starter), { message: "starter edge" }).toMatch(new RegExp(`${esc(RING[theme])} 0px 0px 0px 1px(?! inset)`));
+    await expect(starter, "starter").toHaveCSS("border-top-color", RING[theme]);
+    await expect(starter, "starter").toHaveCSS("outline-color", TRANSPARENT);
     await starter.evaluate((el) => el.setAttribute("aria-disabled", "true"));
     await tabTo(page, starter);
     await expect(starter).toHaveCSS("opacity", "1");
     await expect(starter).toHaveCSS("border-top-color", RING[theme]);
     await expect(starter.locator("> *").first()).toHaveCSS("opacity", "0.6");
-    await page.locator("[data-home-bots] [data-bot-new]").click();
+    await openBots(page);
+    await page.locator("[data-bots] [data-bot-new]").click();
     const blank = page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ });
     await tabTo(page, blank);
     await expect(blank).toHaveCSS("border-top-color", RING[theme]);
@@ -500,14 +498,15 @@ for (const theme of SCHEMES) {
 
 test("a click that does not focus New bot (WebKit) still returns focus to it when the gallery closes", async ({ page }) => {
   await homeWith(page, "light", { savedBots: [] });
-  const newCard = page.locator("[data-bot-new-card]");
-  await page.locator("#home-input").focus();
+  await openBots(page);
+  const newCard = page.locator("[data-bots] [data-bot-new]");
+  await page.locator('[data-rail="bots"]').focus();
   // el.click() presses without moving focus, like a WebKit mouse click.
   await newCard.evaluate((el) => (el as HTMLElement).click());
   await expect(page.getByRole("dialog", { name: "Create a bot" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(newCard).toBeFocused();
-  await page.locator("#home-input").focus();
+  await page.locator('[data-rail="bots"]').focus();
   await newCard.evaluate((el) => (el as HTMLElement).click());
   await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ }).click();
   await page.getByRole("dialog", { name: "New bot" }).getByRole("button", { name: "Cancel" }).click();

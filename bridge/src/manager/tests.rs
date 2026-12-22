@@ -1080,6 +1080,7 @@ async fn dispatched_command(owner: &Owner) -> Command {
             theme,
             text_size,
             notifications,
+            sidebar_collapsed,
         } => Command::Preferences {
             request: request.clone(),
             base: *base,
@@ -1089,6 +1090,7 @@ async fn dispatched_command(owner: &Owner) -> Command {
             theme: *theme,
             text_size: *text_size,
             notifications: *notifications,
+            sidebar_collapsed: *sidebar_collapsed,
         },
         Command::Bots {
             request,
@@ -1496,6 +1498,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             theme: Some(Theme::Light),
             text_size: Some(TextSize::L),
             notifications: Some(true),
+            sidebar_collapsed: Some(true),
         }
     );
     let Ok(Checked::Ready(command)) = check(command, true, &with_preferences()) else {
@@ -1513,6 +1516,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         theme: Some(Theme::Light),
         text_size: Some(TextSize::L),
         notifications: Some(true),
+        sidebar_collapsed: Some(true),
         model_reset: false,
         first_run: false,
     };
@@ -1730,7 +1734,7 @@ fn with_preferences() -> Snapshot {
 /// The snapshot frame of [`with_preferences`].
 fn preferences_frame() -> Value {
     let mut frame = models_frame();
-    frame["preferences"] = json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"model_reset":false,"first_run":false});
+    frame["preferences"] = json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"model_reset":false,"first_run":false});
     frame["preferences_revision"] = json!(REV);
     frame
 }
@@ -1790,7 +1794,7 @@ async fn a_preferences_command_reaches_the_owner_and_gets_its_own_result() {
         ),
     ];
     for (fields, expected) in cases {
-        let mut frame = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null});
+        let mut frame = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null});
         frame
             .as_object_mut()
             .unwrap()
@@ -1870,7 +1874,7 @@ async fn preferences_rules_reject_with_fixed_codes_before_any_submit() {
         let (owner, transport) = manager_owner::channel(with_preferences());
         let mut client = Client::start_checked(&transport, host(choice), |_| {});
         assert_eq!(client.next().await, preferences_frame());
-        let mut frame = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null});
+        let mut frame = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null});
         frame
             .as_object_mut()
             .unwrap()
@@ -1891,7 +1895,7 @@ async fn preferences_without_safety_choice_still_save_language_and_model() {
     let (owner, transport) = manager_owner::channel(with_preferences());
     let mut client = Client::start_checked(&transport, host(false), |_| {});
     assert_eq!(client.next().await, preferences_frame());
-    let frame = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"language":"th","sandbox":null,
+    let frame = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"language":"th","sandbox":null,
         "model":"chatgpt-codex/gpt-6.2"});
     client.input.send(Message::text(frame.to_string())).unwrap();
     assert_eq!(
@@ -1918,7 +1922,7 @@ async fn a_host_without_preferences_refuses_the_command_and_omits_the_key() {
             json!({"language":"th","sandbox":"read-only","model":null}),
             json!({"language":null,"sandbox":null,"model":null}),
         ] {
-            let mut frame = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null});
+            let mut frame = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null});
             frame
                 .as_object_mut()
                 .unwrap()
@@ -1941,7 +1945,7 @@ async fn preferences_share_the_single_receipt_with_create_and_close() {
     let (owner, transport) = manager_owner::channel(with_preferences());
     let mut client = Client::start_checked(&transport, host(true), |_| {});
     assert_eq!(client.next().await, preferences_frame());
-    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"language":"th","sandbox":null,"model":null});
+    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"language":"th","sandbox":null,"model":null});
     client.submit("create").await; // pending, not dispatched
     assert_eq!(
         create_reply(&mut client, &save).await,
@@ -1985,7 +1989,7 @@ async fn an_unanswered_save_yields_unknown_once() {
     let (owner, transport) = manager_owner::channel(with_preferences());
     let mut client = Client::start_checked(&transport, host(true), |_| {});
     assert_eq!(client.next().await, preferences_frame());
-    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"language":null,"sandbox":null,"model":null});
+    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"language":null,"sandbox":null,"model":null});
     client.input.send(Message::text(save.to_string())).unwrap();
     // The following busy reply proves the save was admitted (no sleep as a barrier).
     assert_eq!(
@@ -2018,6 +2022,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         theme: None,
         text_size: None,
         notifications: None,
+        sidebar_collapsed: None,
         model_reset: false,
         first_run: false,
     };
@@ -2030,7 +2035,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
     let mut expected = models_frame();
     expected["sandbox_choice"] = json!(true);
     expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
-        "model":"chatgpt-codex/gpt-6.2","theme":null,"text_size":null,"notifications":null,"model_reset":false,"first_run":false});
+        "model":"chatgpt-codex/gpt-6.2","theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"model_reset":false,"first_run":false});
     expected["preferences_revision"] = json!(REV);
     assert_eq!(client.next().await, expected);
     // The same model id from a catalog this snapshot does not carry.
@@ -2045,7 +2050,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         ..with_models()
     }));
     expected["preferences"] = json!({"language":"en","sandbox":"workspace-write",
-        "model":null,"theme":null,"text_size":null,"notifications":null,"model_reset":true,"first_run":false});
+        "model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"model_reset":true,"first_run":false});
     expected["preferences_revision"] = json!(REV);
     assert_eq!(client.next().await, expected);
     // A host that offers no Safety choice never shows a saved one.
@@ -2056,7 +2061,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
     }));
     let mut expected = models_frame();
     expected["preferences"] = json!({"language":"en","sandbox":null,
-        "model":"chatgpt-codex/gpt-6.2","theme":null,"text_size":null,"notifications":null,"model_reset":false,"first_run":false});
+        "model":"chatgpt-codex/gpt-6.2","theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"model_reset":false,"first_run":false});
     expected["preferences_revision"] = json!(REV);
     assert_eq!(client.next().await, expected);
     // The host's first-run flag is carried as is (item 7, AC3/AC4).
@@ -2069,7 +2074,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         ..with_models()
     }));
     let mut expected = models_frame();
-    expected["preferences"] = json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"model_reset":false,"first_run":true});
+    expected["preferences"] = json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"model_reset":false,"first_run":true});
     expected["preferences_revision"] = json!(REV);
     assert_eq!(client.next().await, expected);
     owner.close();
@@ -2232,7 +2237,7 @@ async fn a_snapshot_frame_follows_every_result_frame() {
     let (owner, transport) = manager_owner::channel(with_preferences());
     let mut client = Client::start_checked(&transport, host(true), |_| {});
     assert_eq!(client.next().await, preferences_frame());
-    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"language":"th","sandbox":null,"model":null});
+    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"language":"th","sandbox":null,"model":null});
     // FIFO input plus the busy reply proves the save was admitted: no polling for it.
     client.input.send(Message::text(save.to_string())).unwrap();
     client.input.send(Message::text(save.to_string())).unwrap();
@@ -2277,7 +2282,7 @@ async fn a_result_snapshot_is_written_before_the_next_command_is_read() {
         socket.gate_at_frame = Some((2, gate, started));
     });
     assert_eq!(client.next().await, preferences_frame());
-    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"language":"th","sandbox":null,"model":null});
+    let save = json!({"type":"preferences","request":ID,"base":REV,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"language":"th","sandbox":null,"model":null});
     client.input.send(Message::text(save.to_string())).unwrap();
     client.input.send(Message::text(save.to_string())).unwrap();
     assert_eq!(
@@ -2319,7 +2324,7 @@ async fn a_result_snapshot_is_written_before_the_next_command_is_read() {
 fn revisions_are_paired_with_their_values_and_closed() {
     let command = |base: &str| {
         format!(
-            r#"{{"type":"preferences","request":"0000000000000007",{base}"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null}}"#
+            r#"{{"type":"preferences","request":"0000000000000007",{base}"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null}}"#
         )
     };
     assert!(serde_json::from_str::<WireCommand>(&command(r#""base":"00000000000000ab","#)).is_ok());
@@ -2385,6 +2390,7 @@ fn stale_is_a_result_word() {
         theme: None,
         text_size: None,
         notifications: None,
+        sidebar_collapsed: None,
     };
     let pending = Pending::new(&command, Instant::now());
     assert_eq!(

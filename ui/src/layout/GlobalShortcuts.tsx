@@ -8,7 +8,7 @@ import { isEditable, isTypingIme, resolveGlobalChord, shortcut } from "./shortcu
 export function GlobalShortcuts() {
   const { open: paletteOpen, openPalette, closePalette, opener } = usePalette();
   const { open: sheetOpen, openSheet, closeSheet } = useShortcutsSheet();
-  const { show, newTask } = useSection();
+  const { show, newTask, toggleSidebar } = useSection();
   const { t } = useTranslation();
   const [notice, announce] = useState({ reason: "", sequence: 0 });
 
@@ -31,6 +31,10 @@ export function GlobalShortcuts() {
             openSheet(opener.current);
           } else openSheet();
         }
+      } else if (command === shortcut.sidebar) {
+        if (paletteOpen || otherModalOpen()) return;
+        // Once per press: a held chord must not flip the sidebar back and forth (or queue writes).
+        if (!event.repeat) toggleSidebar();
       } else if (command === shortcut.new_task || command === shortcut.settings) {
         if (paletteOpen || otherModalOpen()) return;
         // A pending approval must not be navigated away from by accident.
@@ -56,7 +60,7 @@ export function GlobalShortcuts() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [paletteOpen, openPalette, closePalette, opener, sheetOpen, openSheet, closeSheet, show, newTask, t]);
+  }, [paletteOpen, openPalette, closePalette, opener, sheetOpen, openSheet, closeSheet, show, newTask, toggleSidebar, t]);
 
   return <div role="status" className="sr-only">{notice.reason && <span key={notice.sequence}>{notice.reason}</span>}</div>;
 }

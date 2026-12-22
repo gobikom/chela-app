@@ -1,23 +1,26 @@
 import { expect, test } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+import { openBots } from "./nav";
 
-// #356: Home lists the saved bots; choosing one starts the next task in its folder with Safety "Edit inside the work
+// #356/#468: the Bots screen lists the saved bots; Message on one starts the next task in its folder with Safety "Edit inside the work
 // folder"; New bot saves the profile, then starts a setup task whose prompt is hidden (the bubble shows a fixed note).
 // Every wait is on a frame the bridge received or on what the page shows.
 
 const BOT = { id: "b0000000-0000-4000-8000-000000000001", name: "Accounting bot", emoji: "🧾", folder: "/Users/somchai/Accounts-2026", model: null };
 const OPTIONS: Parameters<typeof installFakeBridge>[1] = { savedBots: [BOT], savedPreferences: true };
 
-test("EN: Home lists the bot by name and folder name only, and a chosen bot starts the task in its folder", async ({ page }) => {
+test("EN: the Bots screen lists the bot by name and folder name only, and a chosen bot starts the task in its folder", async ({ page }) => {
   const bridge = await installFakeBridge(page, OPTIONS);
   await page.goto(MANAGED_ROUTE);
-  const section = page.locator("[data-home-bots]");
-  await expect(section.getByRole("heading", { name: "Bots" })).toBeVisible();
+  await openBots(page);
+  const section = page.locator("[data-bots]");
+  await expect(section.getByRole("heading", { level: 1, name: "Bots" })).toBeVisible();
   await expect(section).toContainText("Accounting bot");
   await expect(section).toContainText("Accounts-2026");
   await expect(section).not.toContainText("/Users/somchai");
 
   await section.getByRole("button", { name: /Accounting bot/ }).first().click();
+  await page.locator("[data-bot-message]").click();
   await expect(page.locator('[data-chip="bot"]')).toContainText("Accounting bot");
   await page.getByRole("textbox", { name: "Message to chela" }).fill("Sort the receipts");
   await page.getByRole("button", { name: "Send" }).click();
@@ -34,7 +37,8 @@ test("EN: Home lists the bot by name and folder name only, and a chosen bot star
 test("EN: New bot saves the profile, then starts a setup task whose prompt stays hidden", async ({ page }) => {
   const bridge = await installFakeBridge(page, { savedBots: [], savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
-  await page.locator("[data-home-bots] [data-bot-new]").click();
+  await openBots(page);
+  await page.locator("[data-bots] [data-bot-new]").click();
   await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ }).click();
   const form = page.getByRole("dialog", { name: "New bot" });
   await form.getByRole("textbox", { name: /^Name/ }).fill("Accounting bot");
@@ -62,7 +66,8 @@ test("EN: New bot saves the profile, then starts a setup task whose prompt stays
 test("EN: New bot from the Accounting preset pre-fills the form, then creates the bot and its setup task", async ({ page }) => {
   const bridge = await installFakeBridge(page, { savedBots: [], savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
-  await page.locator("[data-home-bots] [data-bot-new]").click();
+  await openBots(page);
+  await page.locator("[data-bots] [data-bot-new]").click();
   await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Accounting bot/ }).click();
   const form = page.getByRole("dialog", { name: "New bot" });
   await expect(form.getByRole("textbox", { name: /^Name/ })).toHaveValue("Accounting bot");
@@ -77,18 +82,20 @@ test("EN: New bot from the Accounting preset pre-fills the form, then creates th
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
-test("TH: the Bots section reads in Thai", async ({ page }) => {
+test("TH: the Bots screen reads in Thai", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("lang", "th"));
   await installFakeBridge(page, OPTIONS);
   await page.goto(MANAGED_ROUTE);
-  await expect(page.locator("[data-home-bots]").getByRole("heading", { name: "บอท" })).toBeVisible();
+  await openBots(page);
+  await expect(page.locator("[data-bots]").getByRole("heading", { level: 1, name: "บอท" })).toBeVisible();
 });
 
 // #426: a click on something that takes no focus (a heading, as WebKit does for a button too) drops focus to the page body.
 test("EN: Escape closes the gallery and the bot form after a click on plain text inside them", async ({ page }) => {
   await installFakeBridge(page, { savedBots: [], savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
-  const opener = page.locator("[data-home-bots] [data-bot-new]");
+  await openBots(page);
+  const opener = page.locator("[data-bots] [data-bot-new]").first();
   await opener.click();
   const gallery = page.getByRole("dialog", { name: "Create a bot" });
   await gallery.getByRole("heading", { name: "Create a bot" }).click();
@@ -109,7 +116,8 @@ test("EN: Escape closes the gallery and the bot form after a click on plain text
 test("EN: Remove asks first and sends the list without the bot", async ({ page }) => {
   const bridge = await installFakeBridge(page, OPTIONS);
   await page.goto(MANAGED_ROUTE);
-  await page.locator("[data-bot-menu]").click();
+  await openBots(page);
+  await page.locator("[data-bot-menu]").first().click();
   await page.getByRole("menuitem", { name: "Remove…" }).click();
   await expect(page.getByText("Its folder and files stay.")).toBeVisible();
   await page.getByRole("button", { name: "Remove bot" }).click();
@@ -118,17 +126,19 @@ test("EN: Remove asks first and sends the list without the bot", async ({ page }
   await expect(page.locator("[data-bot]")).toHaveCount(0);
 });
 
-test("EN: a host without a bot store shows no Bots section", async ({ page }) => {
+test("EN: a host without a bot store shows no Bots slot in the sidebar", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
-  await expect(page.getByRole("heading", { name: "Open tasks" })).toBeVisible();
-  await expect(page.locator("[data-home-bots]")).toHaveCount(0);
+  await expect(page.locator('[data-rail="skills"]')).toBeVisible();
+  await expect(page.locator('[data-rail="bots"]')).toHaveCount(0);
 });
 
 test("EN: closing a bot task asks it to save notes first, then closes it after the turn", async ({ page }) => {
   const bridge = await installFakeBridge(page, OPTIONS);
   await page.goto(MANAGED_ROUTE);
-  await page.locator("[data-home-bots]").getByRole("button", { name: /Accounting bot/ }).first().click();
+  await openBots(page);
+  await page.locator("[data-bots]").getByRole("button", { name: /Accounting bot/ }).first().click();
+  await page.locator("[data-bot-message]").click();
   await page.getByRole("textbox", { name: "Message to chela" }).fill("Sort the receipts");
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
@@ -161,7 +171,8 @@ test("TH: the Remove confirm never breaks inside บอท (or ของ), at an
   await page.addInitScript(() => localStorage.setItem("lang", "th"));
   await installFakeBridge(page, OPTIONS);
   await page.goto(MANAGED_ROUTE);
-  await page.locator("[data-bot-menu]").click();
+  await openBots(page);
+  await page.locator("[data-bot-menu]").first().click();
   await page.getByRole("menuitem").nth(1).click(); // Remove… (the second item; the first is Edit)
   const alert = page.getByRole("alert");
   await expect(alert).toBeVisible();

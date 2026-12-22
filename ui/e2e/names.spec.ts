@@ -22,14 +22,13 @@ test("skill names show grouped, and the loaded instruction layers show", async (
   await page.getByRole("textbox", { name: "Message to chela" }).press("Enter");
   await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
   bridge.push(INFO);
-  await page.getByRole("button", { name: "Customize", exact: true }).click();
-
-  await page.getByRole("tab", { name: "Skills", exact: true }).click();
-  const skills = page.getByRole("tabpanel", { name: "Skills" });
+  await page.locator('[data-rail="skills"]').click();
+  const skills = page.getByRole("main");
   await expect(skills.getByText("chela found 3 skills in this task's folder.")).toBeVisible();
   await expect(skills.getByRole("button", { name: /^Project skills/ })).toHaveAttribute("aria-expanded", "true");
-  await expect(skills.locator("bdi")).toHaveText(["format", "review:quick"]);
+  await expect(skills.locator("bdi:visible")).toHaveText(["format", "review:quick"]);
 
+  await page.locator('[data-rail="settings"]').click();
   await page.getByRole("tab", { name: "Instructions", exact: true }).click();
   const instructions = page.getByRole("tabpanel", { name: "Instructions" });
   await expect(instructions.getByRole("heading", { name: "Loaded for this task" })).toBeVisible();

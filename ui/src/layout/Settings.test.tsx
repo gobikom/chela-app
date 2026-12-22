@@ -30,12 +30,12 @@ async function tab(name: string) {
   await userEvent.setup().click(screen.getByRole("tab", { name }));
 }
 
-it("has one h1 and four page tabs; the default tab is AI services, with no fake controls", () => {
+it("has one h1 and five page tabs; the default tab is AI services, with no fake controls", () => {
   render(<AppShell><Settings /></AppShell>);
   expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Settings"]);
   const tabs = screen.getAllByRole("tab");
-  expect(tabs.map((t) => t.textContent)).toEqual(["AI services", "Safety", "Language & display", "About"]);
-  expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false"]);
+  expect(tabs.map((t) => t.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "About"]);
+  expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false"]);
   // Exactly one tab stop (roving), and the h1 is a programmatic focus target only.
   expect(tabs.filter((t) => t.tabIndex === 0)).toHaveLength(1);
   for (const role of ["switch", "combobox", "checkbox", "textbox"]) expect(screen.queryAllByRole(role), role).toHaveLength(0);
@@ -60,7 +60,7 @@ it("Language & display: a native Language dropdown and segmented Theme and Text 
   expect(screen.getByText("Changes every screen right away.")).toBeInTheDocument();
 });
 
-const notificationPrefs = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false };
+const notificationPrefs = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false };
 
 it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has localized accessible copy and saves on and off", async (lang, copy) => {
   await i18n.changeLanguage(lang);
@@ -85,7 +85,7 @@ it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has 
     await user.click(toggle);
     expect(toggle).not.toBeChecked();
     expect(save.mock.calls).toEqual([true, false].map((notifications) => [{
-      language: null, sandbox: null, model: null, theme: null, textSize: null, notifications,
+      language: null, sandbox: null, model: null, theme: null, textSize: null, notifications, sidebarCollapsed: null,
     }, undefined])); // no `revision` given to this isolated provider, so no base
   } finally {
     vi.unstubAllGlobals();
@@ -182,7 +182,7 @@ it("renders fully in Thai", async () => {
   render(<AppShell><Settings /></AppShell>);
   await act(() => i18n.changeLanguage("th"));
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("ตั้งค่า");
-  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["บริการ AI", "ความปลอดภัย", "ภาษาและการแสดงผล", "เกี่ยวกับ"]);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["บริการ AI", "คำสั่งประจำ", "ความปลอดภัย", "ภาษาและการแสดงผล", "เกี่ยวกับ"]);
   await tab("ภาษาและการแสดงผล");
   expect(screen.getByRole("radio", { name: "ภาษาไทย" })).toBeChecked();
   expect(screen.getByRole("radiogroup", { name: "ธีม" })).toHaveAccessibleDescription(/เลือกตามเครื่อง/);
@@ -511,7 +511,7 @@ it("#427: a failed save is said on the tab of its control (display, safety, AI s
     let node: HTMLElement | null = null;
     let text = "";
     render(<PreferencesContext.Provider value={{ ...api, notSavedSettings: !controls.includes("model" as never), notSavedModel: controls.includes("model" as never), notSavedControls: controls } as never}><AppShell><Settings /></AppShell></PreferencesContext.Provider>);
-    for (const name of ["AI services", "Safety", "Language & display", "About"]) {
+    for (const name of ["AI services", "Instructions", "Safety", "Language & display", "About"]) {
       await tab(name);
       // The one live region stays in the page with the same text, so the failure is announced once and never again on a tab switch.
       const status = notice()!;
@@ -532,7 +532,7 @@ it("#427: a save with no changed control (Welcome skip) whose result is lost sti
     const prefs = usePreferences()!;
     return <button onClick={() => prefs.change({})}>Skip fixture</button>;
   }
-  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: true, theme: null, textSize: null, notifications: null };
+  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: true, theme: null, textSize: null, notifications: null, sidebarCollapsed: null };
   const tree = (outcome: PreferenceOutcome | null) => (
     <SafetyModeProvider mode="choose">
       <PreferencesProvider preferences={host} snapshotSeq={1} saving={false} inFlight={false} outcome={outcome} save={() => "sent"}>
@@ -543,7 +543,7 @@ it("#427: a save with no changed control (Welcome skip) whose result is lost sti
   const { rerender } = render(tree(null));
   await userEvent.setup().click(screen.getByRole("button", { name: "Skip fixture" }));
   rerender(tree("unknown")); // the link dropped before the reply
-  for (const name of ["AI services", "Safety", "Language & display", "About"]) {
+  for (const name of ["AI services", "Instructions", "Safety", "Language & display", "About"]) {
     await tab(name);
     expect(screen.getByText(en["settings.unconfirmed"]), name).not.toHaveClass("sr-only");
   }

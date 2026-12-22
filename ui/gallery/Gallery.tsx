@@ -12,6 +12,7 @@ import { Disclosure } from "../src/ui/Disclosure";
 import { Field, FieldArea } from "../src/ui/Field";
 import { Icon, ICON_NAMES } from "../src/ui/icons";
 import { IconButton } from "../src/ui/IconButton";
+import { NavItem } from "../src/ui/NavItem";
 import { Notice } from "../src/ui/Notice";
 import { PageTabs } from "../src/ui/PageTabs";
 import { Popover } from "../src/ui/Popover";
@@ -197,6 +198,34 @@ function Disclosures() {
   );
 }
 
+function NavItems() {
+  return (
+    <Section primitive="NavItem">
+      <Row label="expanded">
+        <nav aria-label="NavItem gallery, expanded" className="flex w-56 flex-col gap-0.5 rounded-md bg-panel p-2">
+          <NavItem icon="compose" label="New task" />
+          <NavItem icon="search" label="Search" hint="⌘K" />
+          <NavItem icon="list" label="Tasks (current)" current />
+          <NavItem icon="bot" label="Bots" name="Bots, 1 unread" dot />
+          <NavItem icon="slash" label="Skills" />
+          <NavItem icon="diff" label="Changes" name="Changes, 3 files" count={3} />
+          <NavItem icon="settings" label="Disabled, with a reason" reason="Two tasks are open. Close one to start another." />
+        </nav>
+      </Row>
+      <Row label="collapsed">
+        <nav aria-label="NavItem gallery, collapsed" className="flex w-14 flex-col items-center gap-0.5 rounded-md bg-panel p-2">
+          <NavItem icon="compose" label="New task" collapsed />
+          <NavItem icon="list" label="Tasks" collapsed current />
+          <NavItem icon="bot" label="Bots" name="Bots, 1 unread" collapsed dot />
+          <NavItem icon="diff" label="Changes" name="Changes, 3 files" collapsed count={3} />
+          <NavItem icon="settings" label="Settings" collapsed reason="Not available right now." />
+        </nav>
+      </Row>
+      <Row label="focus (Tab)"><span className="text-13 text-muted">Hover: ctl fill. Tab: an inset 2px ring, no gap. Collapsed rows show a tooltip.</span></Row>
+    </Section>
+  );
+}
+
 function RowButtons() {
   return (
     <Section primitive="RowButton">
@@ -204,6 +233,7 @@ function RowButtons() {
         <Card as="ul" variant="list" size="sm" className="w-80">
           <li><RowButton><bdi dir="ltr" className="font-mono text-xs">review:quick</bdi></RowButton></li>
           <li><RowButton><bdi dir="ltr" className="font-mono text-xs">format</bdi><span className="text-xs text-muted">Project skill</span></RowButton></li>
+          <li><RowButton selected><bdi dir="ltr" className="font-mono text-xs">selected</bdi></RowButton></li>
           <li><RowButton disabled><bdi dir="ltr" className="font-mono text-xs">disabled</bdi></RowButton></li>
         </Card>
       </Row>
@@ -378,7 +408,7 @@ export function Gallery() {
           <div className="flex gap-3">{frame("light")}{frame("dark")}</div>
         ) : (
           <>
-            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Cards /><Disclosures /><RowButtons /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><ProviderTiles /><ChatSteps /><Commands /><Icons />
+            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Cards /><Disclosures /><RowButtons /><NavItems /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><ProviderTiles /><ChatSteps /><Commands /><Icons />
           </>
         )}
       </main>

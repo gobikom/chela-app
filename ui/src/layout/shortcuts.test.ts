@@ -74,7 +74,7 @@ it("S3: registry keys resolve globally or are bound in the relevant contextual h
   }
   const handlers = {
     "chat/FindBar.tsx": ["find_next", "find_previous"],
-    "layout/AppShell.tsx": ["first_item", "last_item"],
+    "layout/Sidebar.tsx": ["first_item", "last_item"],
     "layout/ManagedDeck.tsx": ["first_item", "last_item"],
   };
   for (const [path, ids] of Object.entries(handlers)) {

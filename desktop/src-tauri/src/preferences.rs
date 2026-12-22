@@ -75,6 +75,7 @@ pub(crate) struct Record {
     pub theme: Option<Theme>,
     pub text_size: Option<TextSize>,
     pub notifications: Option<bool>,
+    pub sidebar_collapsed: Option<bool>,
     /// Display forms, most recent first, at most [`MAX_RECENT_FOLDERS`].
     pub recent_folders: Vec<String>,
     /// Valid bots only: at most [`MAX_BOTS`], unique ids (#356).
@@ -91,6 +92,7 @@ struct OnDisk<'a> {
     theme: Option<Theme>,
     text_size: Option<TextSize>,
     notifications: Option<bool>,
+    sidebar_collapsed: Option<bool>,
     recent_folders: &'a [String],
     bots: &'a [Bot],
 }
@@ -139,6 +141,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         Value::Bool(enabled) => Some(enabled),
         _ => None,
     };
+    let sidebar_collapsed = match take("sidebar_collapsed") {
+        Value::Bool(collapsed) => Some(collapsed),
+        _ => None,
+    };
     let mut recent_folders: Vec<String> = Vec::new();
     if let Value::Array(items) = take("recent_folders") {
         for item in items {
@@ -171,6 +177,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         theme,
         text_size,
         notifications,
+        sidebar_collapsed,
         recent_folders,
         bots: bot_list,
     })
@@ -185,6 +192,7 @@ fn encode(record: &Record) -> Result<Vec<u8>, SaveError> {
         theme: record.theme,
         text_size: record.text_size,
         notifications: record.notifications,
+        sidebar_collapsed: record.sidebar_collapsed,
         recent_folders: &record.recent_folders,
         bots: &record.bots,
     })

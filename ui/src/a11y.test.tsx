@@ -9,8 +9,7 @@ import { SHOW_APPROVAL_DETAILS } from "./chat/approval-details";
 import i18n, { OFFERED } from "./i18n";
 import { App } from "./App";
 import { ManagedApp } from "./ManagedApp";
-import { ManagedDeck } from "./layout/ManagedDeck";
-import { BOT } from "./test/bots-app";
+import { BOT, DeckOnBots } from "./test/bots-app";
 import { createTaskStore } from "./bridge/store";
 import { FixtureSocket } from "./test/fixture-socket";
 import { plusButton } from "./test/header";
@@ -45,13 +44,14 @@ function managed(extra: object = choice, tasks: object[] = [initial]) {
   return { management, task };
 }
 const press = (name: string) => userEvent.setup().click(screen.getByRole("button", { name }));
+const pressNav = (name: string) => userEvent.setup().click(within(screen.getByRole("navigation", { name: i18n.t("rail.label") })).getByRole("button", { name }));
 const pickTab = (name: string) => userEvent.setup().click(screen.getByRole("tab", { name }));
-/** A screen by its old rail key: Skills, Instructions and Connectors are Customize tabs, AI services is a Settings tab. */
+/** A screen by its key: Skills and Connectors are sidebar slots, Instructions and AI services are Settings tabs. */
 async function rail(key: string) {
-  if (key === "settings") return press(i18n.t("rail.settings"));
-  if (key === "ai_services") { await press(i18n.t("rail.settings")); return pickTab(i18n.t("settings.tab.ai")); }
-  await press(i18n.t("rail.customize"));
-  return pickTab(i18n.t(`${key}.title`));
+  if (key === "settings") return pressNav(i18n.t("rail.settings"));
+  if (key === "ai_services") { await pressNav(i18n.t("rail.settings")); return pickTab(i18n.t("settings.tab.ai")); }
+  if (key === "instructions") { await pressNav(i18n.t("rail.settings")); return pickTab(i18n.t("settings.tab.instructions")); }
+  return pressNav(i18n.t(`rail.${key}`));
 }
 
 function cli(token: string | null = "tok") {
@@ -316,17 +316,17 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
         token: "fixture", open: () => new FixtureSocket() as unknown as WebSocket, inFlight: false, startupFailures: [], create: vi.fn(), close: vi.fn(),
         tasks: [], bots: [BOT], savingBots: false, snapshotSeq: 1, saveBots: vi.fn(() => "sent" as const),
       };
-      const view = render(<ManagedDeck {...props} connected botsOutcome={null} />);
+      const view = render(<DeckOnBots {...props} connected botsOutcome={null} />);
       const u = userEvent.setup();
       await u.click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-menu]`)!);
       await u.click(screen.getByRole("menuitem", { name: i18n.t("bots.edit") }));
       if (unknown) {
         await u.type(screen.getByRole("dialog").querySelector<HTMLElement>("[data-field=name]")!, " 2");
         await u.click(within(screen.getByRole("dialog")).getByRole("button", { name: i18n.t("bots.save") }));
-        view.rerender(<ManagedDeck {...props} connected savingBots botsOutcome={null} />);
-        view.rerender(<ManagedDeck {...props} connected={false} botsOutcome="unknown" botsUnknownAt={1} link="failed" retry={vi.fn()} />);
+        view.rerender(<DeckOnBots {...props} connected savingBots botsOutcome={null} />);
+        view.rerender(<DeckOnBots {...props} connected={false} botsOutcome="unknown" botsUnknownAt={1} link="failed" retry={vi.fn()} />);
       } else {
-        view.rerender(<ManagedDeck {...props} connected={false} botsOutcome={null} link="failed" retry={vi.fn()} />);
+        view.rerender(<DeckOnBots {...props} connected={false} botsOutcome={null} link="failed" retry={vi.fn()} />);
       }
       expect(screen.getByRole("dialog").querySelector("[data-bot-link-lost]")).not.toBeNull();
       await check();
@@ -427,9 +427,28 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       expect(pane().getByText(i18n.t("changes.preview.loading"))).toBeInTheDocument();
       await check();
     });
+    it("sidebar expanded with Recent, then collapsed with a tooltip shown", async () => {
+      managed(choice, [initial, other]);
+      await check();
+      const u = userEvent.setup();
+      await u.click(screen.getByRole("button", { name: i18n.t("rail.collapse") }));
+      await u.hover(screen.getByRole("button", { name: i18n.t("rail.settings") }));
+      await check();
+    });
+    it("Bots screen: empty, then with a bot selected", async () => {
+      managed({ ...choice, bots: [] }, []);
+      await pressNav(i18n.t("rail.bots"));
+      await check();
+    });
+    it("Bots screen with a list and the detail pane", async () => {
+      managed({ ...choice, bots: [BOT] }, []);
+      await pressNav(i18n.t("rail.bots"));
+      await userEvent.setup().click(document.querySelector<HTMLElement>(`[data-bot="${BOT.id}"] [data-bot-select]`)!);
+      await check();
+    });
     it("Changes with no open task", async () => {
       managed(choice, []);
-      await press(i18n.t("rail.changes"));
+      await userEvent.setup().keyboard("{Control>}k{/Control}changes{Enter}"); // the Changes slot shows only while files changed
       await check();
     });
     it("every task tab state: needs OK, working, done, can't continue", async () => {
@@ -612,7 +631,7 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       ["with Safety choice", choice],
       ["Safety unavailable", { ...choice, sandbox_choice: false }],
     ] as const)("first-run Welcome, every step (%s)", async (_name, extra) => {
-      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: true };
+      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: true };
       const { task } = managed({ ...extra, preferences });
       act(() => task(first).frame(info));
       const u = userEvent.setup();
@@ -628,7 +647,7 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       await check(); // step 3: Safety
     });
     it("first-run Welcome step 1 with an API-key service in the catalog, disclosure open", async () => {
-      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: true };
+      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: true };
       const { task } = managed({ ...choice, models: [CLAUDE, GPT, GROK, { id: "api/gpt-6", provider: "openai" }], preferences });
       act(() => task(first).frame(info));
       const u = userEvent.setup();
@@ -637,7 +656,7 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       await check();
     });
     it("Welcome replayed from Settings > About, every step", async () => {
-      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false };
+      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false };
       const { task } = managed({ ...choice, preferences });
       act(() => task(first).frame(info));
       await rail("settings");
@@ -651,7 +670,7 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       }
     });
     it("first-run Welcome step 2 with the native picker: button, failure, then a chosen folder", async () => {
-      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: true };
+      const preferences = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: true };
       let pick: () => Promise<unknown> = () => Promise.reject(new Error("denied"));
       stubIpc(() => pick());
       const { task } = managed({ ...choice, preferences });

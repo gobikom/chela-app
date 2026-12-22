@@ -72,7 +72,6 @@ const EXTRA = {
   doc: "M6 3h9l4 4v14H6z M14 3v5h5 M9 13h7 M9 17h5",
   sparkle: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z",
   shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
-  plug: "M9 3v5 M15 3v5 M6 8h12v3a6 6 0 0 1-12 0z M12 17v4",
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M3 12h18 M12 3c3 3 3 15 0 18 M12 3c-3 3-3 15 0 18",
 } as const;
 type Glyph = IconName | keyof typeof EXTRA;
@@ -146,7 +145,7 @@ export function Palette() {
 
 function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: PaletteTask[]; opener: { current: HTMLElement | null } }) {
   const { t, i18n } = useTranslation();
-  const { show, newTask } = useSection();
+  const { show, newTask, botsSlot } = useSection();
   const changeLanguage = useLanguageChange();
   const modelChoice = useModelChoice();
   const { current: themeNow, change: changeTheme } = useThemeChange();
@@ -175,10 +174,11 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       run: () => newTask?.open(),
     });
     go("go-changes", t("rail.changes"), "diff", "changes files", "changes");
-    go("go-skills", `${t("customize.title")}${sep}${t("skills.title")}`, "sparkle", "customize skills", "skills");
-    go("go-instructions", `${t("customize.title")}${sep}${t("instructions.title")}`, "doc", "customize instructions", "instructions");
-    go("go-connectors", `${t("customize.title")}${sep}${t("connectors.title")}`, "plug", "customize connectors", "connectors");
+    if (botsSlot) go("go-bots", t("rail.bots"), "bot", "bots", "bots");
+    go("go-skills", t("skills.title"), "sparkle", "skills", "skills");
+    go("go-connectors", t("connectors.title"), "plug", "connectors", "connectors");
     go("go-ai", `${t("settings.title")}${sep}${t("settings.tab.ai")}`, "settings", "settings ai services models", "ai_services");
+    go("go-instructions", `${t("settings.title")}${sep}${t("instructions.title")}`, "doc", "settings instructions", "instructions");
     go("go-settings", t("settings.title"), "settings", "settings preferences", "settings");
     go("go-safety", `${t("settings.title")}${sep}${t("settings.tab.safety")}`, "shield", "settings safety", "safety_settings");
     go("go-display", `${t("settings.title")}${sep}${t("settings.tab.display")}`, "globe", "settings language display", "display_settings");
@@ -214,7 +214,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       run: () => openSheet(opener.current),
     });
     return out;
-  }, [tasks, newTask, modelChoice.canChoose, target, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
+  }, [tasks, newTask, botsSlot, modelChoice.canChoose, target, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
 
   const shown = useMemo(() => filterItems(query, items), [items, query]);
   const active = Math.min(index, Math.max(0, shown.length - 1));

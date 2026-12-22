@@ -125,6 +125,8 @@ pub enum WireCommand {
         text_size: Option<TextSize>,
         #[serde(deserialize_with = "required")]
         notifications: Option<bool>,
+        #[serde(deserialize_with = "required")]
+        sidebar_collapsed: Option<bool>,
     },
     /// Replace the stored bot profiles (#356). The full list is always sent, so a retry is safe.
     /// Every entry is validated by the carrier; one bad entry refuses the whole command.
@@ -166,6 +168,7 @@ pub enum Command {
         theme: Option<Theme>,
         text_size: Option<TextSize>,
         notifications: Option<bool>,
+        sidebar_collapsed: Option<bool>,
     },
     /// A validated list (at most `MAX_BOTS`, unique ids). Only sent when the host shows
     /// `Snapshot::bots`.
@@ -637,7 +640,7 @@ mod tests {
     fn preferences_keys_are_required_nullable_and_closed() {
         let decode = |json: &str| serde_json::from_str::<WireCommand>(json);
         let defaults = serde_json::json!({"type":"preferences","request":"0000000000000001","base":"0000000000000001",
-            "language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null});
+            "language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null});
         assert_eq!(
             decode(&defaults.to_string()).unwrap(),
             WireCommand::Preferences {
@@ -649,10 +652,11 @@ mod tests {
                 theme: None,
                 text_size: None,
                 notifications: None,
+                sidebar_collapsed: None,
             }
         );
         assert_eq!(
-            decode(r#"{"type":"preferences","request":"0000000000000001","base":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2","theme":"light","text_size":"l","notifications":true}"#)
+            decode(r#"{"type":"preferences","request":"0000000000000001","base":"0000000000000001","language":"en","sandbox":"workspace-write","model":"glm-5.2","theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true}"#)
                 .unwrap(),
             WireCommand::Preferences {
                 request: 1.into(),
@@ -663,6 +667,7 @@ mod tests {
                 theme: Some(Theme::Light),
                 text_size: Some(TextSize::L),
                 notifications: Some(true),
+                sidebar_collapsed: Some(true),
             }
         );
         let mut off = defaults.clone();
@@ -682,6 +687,7 @@ mod tests {
             "theme",
             "text_size",
             "notifications",
+            "sidebar_collapsed",
         ] {
             let mut bad = defaults.clone();
             bad.as_object_mut().unwrap().remove(key);
@@ -694,6 +700,9 @@ mod tests {
             ("notifications", serde_json::json!("yes")),
             ("notifications", serde_json::json!(1)),
             ("notifications", serde_json::json!({})),
+            ("sidebar_collapsed", serde_json::json!("yes")),
+            ("sidebar_collapsed", serde_json::json!(1)),
+            ("sidebar_collapsed", serde_json::json!({})),
             ("model_reset", serde_json::json!(false)),
             ("theme", serde_json::json!("Light")),
             ("theme", serde_json::json!({"light": null})),

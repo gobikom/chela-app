@@ -69,7 +69,7 @@ it("shows the title, the composer with its chips, and four suggestion cards, and
   expect(folderChip()).toHaveAccessibleName("Folder for this task: ~/Downloads");
   expect(folderChip()).toHaveTextContent("Downloads");
   expect(safetyChip()).toHaveAccessibleName("Safety for this task: Edits in folder");
-  expect(screen.getByRole("button", { name: /^Skills/ })).toBeVisible();
+  expect(within(screen.getByRole("main")).getByRole("button", { name: /^Skills/ })).toBeVisible();
   const cards = SUGGESTIONS.map(({ key }) => screen.getByRole("button", { name: new RegExp(en[`home.suggest.${key}.title` as keyof typeof en]) }));
   expect(cards).toHaveLength(4);
   const body = document.body.textContent ?? "";
@@ -97,16 +97,15 @@ it("the Simplified Chinese translation starter drafts a request for one document
   expect(management.sent).toHaveLength(0);
 });
 
-it("the Simplified Chinese Skills chip names the actual Customize destination", async () => {
+it("the Simplified Chinese Skills chip names the actual destination", async () => {
   await i18n.changeLanguage("zh-Hans");
   managed({}, []);
-  expect(screen.getByRole("button", { name: "个性化" })).toBeVisible();
   const u = user();
-  const chip = screen.getByRole("button", { name: "技能" });
+  const chip = within(screen.getByRole("main")).getByRole("button", { name: "技能" });
   await u.hover(chip);
-  expect(chip.querySelector('[data-tip][data-shown="true"]')).toHaveAttribute("data-label", "打开「个性化」›「技能」");
+  expect(chip.querySelector('[data-tip][data-shown="true"]')).toHaveAttribute("data-label", "打开「技能」");
   await u.click(chip);
-  expect(screen.getByRole("tab", { name: "技能", selected: true })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "技能" })).toBeVisible();
 });
 
 it("Send is disabled with a reason while the draft is empty, and no folder is a reason too", async () => {

@@ -1,6 +1,6 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useTaskAttention, type Attention } from "../bridge/attention";
+import { settledReplyOf, useTaskAttentionDetail, type Attention, type Unseen } from "../bridge/attention";
 import { spoofable, type TaskId, type TaskPhase } from "../bridge/management";
 import type { Client } from "../bridge/client";
 import { useOwner, useOwnerStore } from "../bridge/owner";
@@ -14,13 +14,15 @@ export type TabState = "need" | "run" | "done" | "stopped" | "denied" | "blocked
 
 /** What each task reports up to the deck and the shell: attention, tab state, changed-file count, folder name. */
 export type TaskReport = {
-  attention: Attention | null; state: TabState; changes: number; folder: string | null;
+  attention: Attention | null; /** A reply not seen yet, even while an approval outranks it in `attention`. */ unseen: Unseen | null; /** An unseen settled reply exists, whatever else the task raised since. */ unseenReply: boolean; state: TabState; changes: number; folder: string | null;
   /** The task's latest changed-files frame itself (null until it arrives), and whether the task is Read only: Changes draws from these. */
   data: ChangedFiles | null; readOnly: boolean;
   /** The task's file preview and the way to ask for one (#214). */
   preview: PreviewState | null; openPreview: (path: string) => void;
   /** The task's own info has arrived: `folder` is then final (null = none or suppressed), and a provisional folder no longer counts. */
   known: boolean;
+  /** The first 140 characters of the task's last settled reply and when it settled (this session only; chela's words, text nodes only). */
+  lastReply: string | null; replyAt: number | null;
 };
 
 // Glyphs and tints follow v6 `stMeta` / `.tsi`. `ready` (no turn yet) is neutral and not in v6: nothing is "Done" before it starts.
@@ -77,7 +79,7 @@ export function usePreviewOpener(client: Pick<Client, "send"> | null) {
 
 /** One task's report for the mounted owner. `phase` is null on the single-task page (no process phase there). */
 export function useTaskReport(visible: boolean, interactive: boolean, phase: TaskPhase | null, client: Pick<Client, "send"> | null = null): TaskReport {
-  const attention = useTaskAttention(visible, interactive);
+  const { attention, unseen, unseenReplies } = useTaskAttentionDetail(visible, interactive);
   const running = useOwner((s) => s.running);
   const lastEnd = useOwner((s) => s.lastEnd);
   const stopped = useOwner((s) => s.stopped !== null);
@@ -89,9 +91,19 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
   const preview = useOwner((s) => s.preview);
   const openPreview = usePreviewOpener(client);
+  // The reply of the finished turn, not the one still streaming: the selector yields undefined while the agent is running.
+  const settled = useOwner((s) => (s.running ? undefined : settledReplyOf(s.messages)?.text));
+  const settledId = useOwner((s) => (s.running ? undefined : settledReplyOf(s.messages)?.id));
+  const [reply, setReply] = useState<{ id: string | null; text: string | null; at: number | null }>({ id: null, text: null, at: null });
+  // A new settled reply is a new message id, so two replies with the same words still get their own time.
+  useEffect(() => {
+    if (settled && settledId) setReply((was) => (was.id === settledId && was.text === settled ? was : { id: settledId, text: settled, at: was.id === settledId ? was.at : Date.now() }));
+  }, [settled, settledId]);
   const changes = data ? data.files.length + data.more : 0;
   return {
     attention,
+    unseen,
+    unseenReply: unseenReplies.length > 0,
     state: tabState({ phase, stopped, attention, running, lastEnd, stoppedByYou, denied }),
     changes,
     data,
@@ -101,6 +113,8 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
     // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
     folder: folder === null || spoofable(folder) ? null : basename(folder),
     known,
+    lastReply: reply.text,
+    replyAt: reply.at,
   };
 }
 
@@ -110,8 +124,8 @@ export function TaskReporter({ id, visible, interactive, phase, client, onReport
   onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
   const report = useTaskReport(visible, interactive, phase, client);
-  const { attention, state, changes, folder, known, data, readOnly, preview, openPreview } = report;
-  useEffect(() => { onReport(id, { attention, state, changes, folder, known, data, readOnly, preview, openPreview }); }, [id, attention, state, changes, folder, known, data, readOnly, preview, openPreview, onReport]);
+  const { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt } = report;
+  useEffect(() => { onReport(id, { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt }); }, [id, attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt, onReport]);
   useEffect(() => () => onReport(id, null), [id, onReport]);
   return null;
 }

@@ -1,5 +1,5 @@
 export type Shortcut = {
-  id: "palette" | "help" | "new_task" | "settings" | "find" | "find_next" | "find_previous" | "send" | "newline" | "allow" | "deny" | "move" | "first_item" | "last_item";
+  id: "palette" | "help" | "new_task" | "settings" | "sidebar" | "find" | "find_next" | "find_previous" | "send" | "newline" | "allow" | "deny" | "move" | "first_item" | "last_item";
   group: "general" | "task" | "approval" | "lists";
   labelKey: string;
   apple: string[];
@@ -15,6 +15,7 @@ export const shortcut = {
   help: { id: "help", group: "general", labelKey: "shortcuts.help", apple: ["⌘/", "?"], other: ["Ctrl /", "?"], aria: "Meta+/ Control+/ Shift+/", code: "Slash", key: "/", global: true },
   new_task: { id: "new_task", group: "general", labelKey: "rail.new_task", apple: ["⌘N"], other: ["Ctrl N"], aria: "Meta+N Control+N", code: "KeyN", key: "n", global: true },
   settings: { id: "settings", group: "general", labelKey: "settings.title", apple: ["⌘,"], other: ["Ctrl ,"], aria: "Meta+, Control+,", code: "Comma", key: ",", global: true },
+  sidebar: { id: "sidebar", group: "general", labelKey: "shortcuts.sidebar", apple: ["⌘B"], other: ["Ctrl B"], aria: "Meta+B Control+B", code: "KeyB", key: "b", global: true },
   find: { id: "find", group: "task", labelKey: "shortcuts.find", apple: ["⌘F"], other: ["Ctrl F"], aria: "Meta+F Control+F", code: "KeyF", key: "f", global: true },
   find_next: { id: "find_next", group: "task", labelKey: "shortcuts.find_next", apple: ["⏎"], other: ["⏎"], aria: "Enter", key: "enter", global: false },
   find_previous: { id: "find_previous", group: "task", labelKey: "shortcuts.find_previous", apple: ["⇧⏎"], other: ["Shift ⏎"], aria: "Shift+Enter", key: "enter", global: false },
@@ -49,7 +50,7 @@ export function matchKey(event: Pick<KeyboardEvent, "key" | "code">, entry: Shor
   return event.key.toLowerCase() === entry.key || (entry.code !== undefined && event.code === entry.code);
 }
 
-const globalChords = [shortcut.palette, shortcut.help, shortcut.new_task, shortcut.settings, shortcut.find];
+const globalChords = [shortcut.palette, shortcut.help, shortcut.new_task, shortcut.settings, shortcut.sidebar, shortcut.find];
 
 /** Resolve each chord to a single command, even if logical key and physical code disagree. */
 export function resolveGlobalChord(event: KeyboardEvent) {

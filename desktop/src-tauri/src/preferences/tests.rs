@@ -16,6 +16,7 @@ fn full() -> Record {
         theme: Some(Theme::Light),
         text_size: Some(TextSize::L),
         notifications: Some(true),
+        sidebar_collapsed: Some(true),
         recent_folders: vec!["~/shop".into(), "/srv/data".into()],
         bots: vec![],
     }
@@ -72,6 +73,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             theme: None,
             text_size: None,
             notifications: None,
+            sidebar_collapsed: None,
             recent_folders: vec!["~/shop".into()],
             bots: vec![],
         })
@@ -105,6 +107,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             theme: None,
             text_size: None,
             notifications: None,
+            sidebar_collapsed: None,
             recent_folders: vec!["~/shop".into()],
             bots: vec![],
         };
@@ -122,7 +125,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
 fn version_one_english_and_thai_records_decode_unchanged() {
     for (tag, language) in [("en", Language::En), ("th", Language::Th)] {
         let bytes = format!(
-            r#"{{"version":1,"language":"{tag}","sandbox":"read-only","model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"recent_folders":["~/shop","/srv/data"]}}"#
+            r#"{{"version":1,"language":"{tag}","sandbox":"read-only","model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true,"recent_folders":["~/shop","/srv/data"]}}"#
         );
         assert_eq!(
             decode(bytes.as_bytes()),
@@ -198,6 +201,27 @@ fn notifications_are_an_optional_boolean_and_drop_independently() {
 }
 
 #[test]
+fn sidebar_collapsed_is_an_optional_boolean_and_an_older_file_still_loads() {
+    let mut old: Value = serde_json::from_slice(&encode(&full()).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("sidebar_collapsed");
+    let mut expected = full();
+    expected.sidebar_collapsed = None;
+    assert_eq!(decode(old.to_string().as_bytes()), Ok(expected.clone()));
+    for (value, collapsed) in [
+        (json!("true"), None),
+        (json!(1), None),
+        (json!({}), None),
+        (Value::Null, None),
+        (json!(false), Some(false)),
+        (json!(true), Some(true)),
+    ] {
+        old["sidebar_collapsed"] = value;
+        expected.sidebar_collapsed = collapsed;
+        assert_eq!(decode(old.to_string().as_bytes()), Ok(expected.clone()));
+    }
+}
+
+#[test]
 fn invalid_appearance_fields_drop_independently() {
     for (theme, text_size, expected) in [
         (json!("neon"), json!(7), (None, None)),
@@ -264,6 +288,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
             "notifications",
             "recent_folders",
             "sandbox",
+            "sidebar_collapsed",
             "text_size",
             "theme",
             "version"
@@ -272,7 +297,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
     assert_eq!(
         value,
         json!({"version":1,"language":"th","sandbox":"read-only",
-            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"recent_folders":["~/shop","/srv/data"],"bots":[]})
+            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true,"recent_folders":["~/shop","/srv/data"],"bots":[]})
     );
     // Defaults are written as nulls and an empty list.
     store.save(&Record::default()).unwrap();
@@ -280,7 +305,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
         serde_json::from_slice(&fs::read(dir.path().join(FILE_NAME)).unwrap()).unwrap();
     assert_eq!(
         value,
-        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"recent_folders":[],"bots":[]})
+        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"recent_folders":[],"bots":[]})
     );
 }
 
@@ -361,6 +386,7 @@ fn the_worst_case_record_fits_the_size_limit() {
         theme: Some(Theme::System),
         text_size: Some(TextSize::L),
         notifications: Some(true),
+        sidebar_collapsed: Some(true),
         recent_folders: vec![worst.clone(); MAX_RECENT_FOLDERS],
         // R4: six bots of the widest everything (escaped folder, 4-byte name characters, longest
         // model) share the file with the five recents.

@@ -170,7 +170,7 @@ describe("the new-task action", () => {
   });
   describe("the action waits for any command, with one true reason (create, close, preferences save)", () => {
     const second = "0000000000000002";
-    const prefs = { preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false } };
+    const prefs = { preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false } };
     function two() {
       const sockets = new Map<string, FixtureSocket>();
       const open = (url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; };

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, expect, it } from "vitest";
@@ -15,33 +15,40 @@ function Go({ to }: { to: "skills" | "instructions" | "connectors" | "ai_service
 
 async function open(name: string) {
   const user = userEvent.setup();
-  render(<AppShell><TaskView><Go to="skills" /><Go to="instructions" /><Go to="connectors" /><Go to="ai_services" /></TaskView></AppShell>);
-  await user.click(screen.getByRole("button", { name }));
+  render(<AppShell><Go to="skills" /><Go to="instructions" /><Go to="connectors" /><Go to="ai_services" /><TaskView><p>task</p></TaskView></AppShell>);
+  await user.click(within(screen.getByRole("navigation", { name: "App sections" })).getByRole("button", { name }));
   return user;
 }
 
-it("Customize: one h1, three page tabs, Skills first, the old content in each tab, arrows/Home/End", async () => {
-  const user = await open("Customize");
-  expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Customize"]);
+it("Settings: one h1, five page tabs with Instructions after AI services, arrows/Home/End", async () => {
+  const user = await open("Settings");
+  expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Settings"]);
   const tabs = screen.getAllByRole("tab");
-  expect(tabs.map((t) => t.textContent)).toEqual(["Skills", "Instructions", "Connectors"]);
+  expect(tabs.map((t) => t.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "About"]);
   expect(tabs[0]).toHaveAttribute("aria-selected", "true");
-  expect(screen.getByRole("tabpanel", { name: "Skills" })).toHaveTextContent("Ways of working chela can follow.");
-  await user.tab();
-  expect(tabs[0]).toHaveFocus();
+  tabs[0]!.focus();
   await user.keyboard("{ArrowRight}");
   expect(tabs[1]).toHaveFocus();
   expect(screen.getByRole("tabpanel", { name: "Instructions" })).toHaveTextContent("~/.claude/CLAUDE.md");
   await user.keyboard("{End}");
-  expect(screen.getByRole("tabpanel", { name: "Connectors" })).toHaveTextContent("chela mcp list");
+  expect(tabs[4]).toHaveFocus();
   await user.keyboard("{ArrowRight}");
   expect(tabs[0]).toHaveFocus();
-  expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["0", "-1", "-1"]);
+  expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["0", "-1", "-1", "-1", "-1"]);
 });
 
-it("Settings: AI services, Safety, Language & display, About, each reachable and nothing invented", async () => {
+it("Skills and Connectors are screens of their own, each with one h1 and no page tabs", async () => {
+  const user = await open("Skills");
+  expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Skills"]);
+  expect(screen.queryByRole("tab")).toBeNull();
+  await user.click(within(screen.getByRole("navigation", { name: "App sections" })).getByRole("button", { name: "Connectors" }));
+  expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Connectors"]);
+  expect(screen.getByText("chela mcp list")).toBeInTheDocument();
+});
+
+it("Settings: AI services, Instructions, Safety, Language & display, About, each reachable and nothing invented", async () => {
   const user = await open("Settings");
-  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["AI services", "Safety", "Language & display", "About"]);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "About"]);
   expect(screen.getByRole("tabpanel", { name: "AI services" })).toHaveTextContent("Set up one or more services, then choose a model when you start a task.");
   await user.click(screen.getByRole("tab", { name: "Safety" }));
   expect(screen.getByRole("tabpanel", { name: "Safety" })).toHaveTextContent(/Safety levels can't be chosen on this computer yet\./);
@@ -54,20 +61,19 @@ it("Settings: AI services, Safety, Language & display, About, each reachable and
 });
 
 it("an in-page button opens the AI services tab of Settings and moves focus to the page heading", async () => {
-  const user = await open("Customize");
-  await user.click(screen.getByRole("button", { name: "Settings" }));
-  await user.click(screen.getByRole("tab", { name: "About" }));
-  await user.click(screen.getByRole("button", { name: "Customize" }));
-  expect(screen.getByRole("tab", { name: "Skills" })).toHaveAttribute("aria-selected", "true");
+  const user = await open("Skills");
+  await user.click(screen.getByRole("button", { name: "go ai_services" }));
+  expect(screen.getByRole("tab", { name: "AI services" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "go instructions" }));
+  expect(screen.getByRole("tab", { name: "Instructions" })).toHaveAttribute("aria-selected", "true");
 });
 
-it("switching screens keeps each page's own tab", async () => {
-  const user = await open("Customize");
-  await user.click(screen.getByRole("tab", { name: "Connectors" }));
-  await user.click(screen.getByRole("button", { name: "Settings" }));
+it("switching screens keeps Settings' own tab", async () => {
+  const user = await open("Settings");
   await user.click(screen.getByRole("tab", { name: "About" }));
-  await user.click(screen.getByRole("button", { name: "Customize" }));
-  expect(screen.getByRole("tab", { name: "Connectors" })).toHaveAttribute("aria-selected", "true");
+  await user.click(within(screen.getByRole("navigation", { name: "App sections" })).getByRole("button", { name: "Skills" }));
+  expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   expect(screen.getByRole("tab", { name: "About" })).toHaveAttribute("aria-selected", "true");
 });

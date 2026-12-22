@@ -1,27 +1,27 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Changes } from "./Changes";
 import { totalOf, type ChangesGroup } from "./changes-data";
-import { Customize, type CustomizeTab } from "./Customize";
+import { Connectors } from "./Connectors";
+import { Page } from "./screen";
+import { Sidebar } from "./Sidebar";
+import { Skills } from "./Skills";
+import type { TabState } from "./TaskStatus";
 import { ModelChoiceProvider } from "./model-choice";
-import { Palette, PaletteProvider, usePalette } from "./Palette";
+import { Palette, PaletteProvider } from "./Palette";
 import { GlobalShortcuts } from "./GlobalShortcuts";
 import { ShortcutsSheet, ShortcutsSheetProvider } from "./ShortcutsSheet";
-import { glyphs, matchKey, shortcut } from "./shortcuts";
 import { Settings, type SettingsTab } from "./Settings";
 import { SafetyProvider } from "./safety";
-import { ChelaMark } from "../ui/ChelaMark";
-import { Icon, type IconName } from "../ui/icons";
+import { Icon } from "../ui/icons";
 import { useOnline } from "./online";
-import { TipButton } from "../ui/Tooltip";
-import { Button } from "../ui/Button";
 import { Badge } from "../ui/Badge";
 import { noticeClasses, NoticeIcon } from "../ui/Notice";
 
-/** The four screens the rail reaches. `tasks` is the task view itself (no rail slot: the header tabs are its way in). */
-export type Section = "home" | "tasks" | "changes" | "customize" | "settings";
-/** Everything `show` can open: a screen, or one tab of Customize / Settings. */
-export type Target = Section | CustomizeTab | "ai_services" | "safety_settings" | "display_settings" | "about_settings";
+/** The screens the sidebar reaches. `tasks` is the task view itself (the header tabs and the sidebar both lead to it). */
+export type Section = "home" | "tasks" | "bots" | "skills" | "connectors" | "changes" | "settings";
+/** Everything `show` can open: a screen, or one tab of Settings. */
+export type Target = Section | "instructions" | "ai_services" | "safety_settings" | "display_settings" | "about_settings";
 
 // Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
 // `focusHeading`: the screen was opened by an in-page button (not the rail), so it should move focus to its h1.
@@ -36,11 +36,15 @@ type NewTask = {
   /** Why "another AI service" cannot start now (a create is in flight: it would race the picker request); null when it can. */
   startingReason: string | null;
 };
+/** One row of the sidebar's Recent list: an open task or a chat closed / imported this session (the only history the app has). */
+export type RecentItem = { id: string; title: string; state?: TabState; closed: boolean; current: boolean; open: () => void };
+/** The Bots slot: present only while the host has a bot store; `unread` counts bots with a reply the person has not seen. */
+export type BotsSlot = { unread: number };
+/** The host's remembered sidebar state (`null` saved = none yet); `save` only exists where the host can store it. */
+export type SidebarMemory = { saved: boolean | null; save: (collapsed: boolean) => void };
 type ShellValue = {
   section: Section;
-  customizeTab: CustomizeTab;
   settingsTab: SettingsTab;
-  setCustomizeTab: (tab: CustomizeTab) => void;
   setSettingsTab: (tab: SettingsTab) => void;
   focusHeading: boolean;
   show: (target: Target, options?: ShowOptions) => void;
@@ -54,11 +58,22 @@ type ShellValue = {
   /** The "New task" action the rail's first slot runs; set by the deck (the single-task page has none). */
   newTask: NewTask | null;
   setNewTask: (action: NewTask | null) => void;
+  collapsed: boolean;
+  toggleSidebar: () => void;
+  recent: readonly RecentItem[];
+  setRecent: (items: readonly RecentItem[]) => void;
+  /** What "Show all" does: the deck registers it (it clears a transcript being viewed); Home when none is registered. */
+  showAllRecent: () => void;
+  setShowAllRecent: (action: (() => void) | null) => void;
+  botsSlot: BotsSlot | null;
+  setBotsSlot: (slot: BotsSlot | null) => void;
+  setSidebarMemory: (memory: SidebarMemory | null) => void;
 };
 const noop = () => {};
 const SectionContext = createContext<ShellValue>({
-  section: "tasks", customizeTab: "skills", settingsTab: "ai", setCustomizeTab: noop, setSettingsTab: noop, focusHeading: false,
+  section: "tasks", settingsTab: "ai", setSettingsTab: noop, focusHeading: false,
   show: noop, headerSlot: null, changeGroups: [], setChangeGroups: noop, changesCount: 0, newTask: null, setNewTask: noop,
+  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, setSidebarMemory: noop,
 });
 export const useSection = () => useContext(SectionContext);
 
@@ -88,6 +103,50 @@ export function useNewTaskAction(action: NewTask | null) {
     return () => setNewTask(null);
     // The stable wrapper above always calls the latest `open`.
   }, [action === null, reason, startingReason, setNewTask]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/**
+ * Registers the Recent rows (open tasks first, then chats closed or imported this session). Rows are re-registered only when what
+ * is drawn changes (a signature), so a caller may pass a new array every render; each row's `open` always runs the latest one.
+ */
+export function useRecentRegistry(items: readonly RecentItem[] | null, showAll?: () => void) {
+  const { setRecent, setShowAllRecent } = useSection();
+  const all = useRef(showAll);
+  all.current = showAll;
+  useEffect(() => {
+    setShowAllRecent(() => all.current?.());
+    return () => setShowAllRecent(null);
+  }, [setShowAllRecent]);
+  const latest = useRef(items);
+  latest.current = items;
+  const signature = JSON.stringify((items ?? []).map((item) => [item.id, item.title, item.state, item.closed, item.current]));
+  useEffect(() => {
+    setRecent((latest.current ?? []).map((item) => ({ ...item, open: () => latest.current?.find((now) => now.id === item.id)?.open() })));
+    return () => setRecent([]);
+  }, [signature, setRecent]);
+}
+
+/** Registers the Bots slot while the host has a bot store (`slot` null otherwise, so the slot is absent). */
+export function useBotsSlot(slot: BotsSlot | null) {
+  const { setBotsSlot } = useSection();
+  const unread = slot?.unread;
+  useEffect(() => {
+    setBotsSlot(unread === undefined ? null : { unread });
+    return () => setBotsSlot(null);
+  }, [unread, setBotsSlot]);
+}
+
+/** Registers where the host remembers the sidebar state; none where it cannot (the choice then lasts for the session only). */
+export function useSidebarMemory(memory: SidebarMemory | null) {
+  const { setSidebarMemory } = useSection();
+  const save = useRef(memory?.save);
+  save.current = memory?.save;
+  const saved = memory?.saved ?? null;
+  const present = memory !== null;
+  useEffect(() => {
+    setSidebarMemory(present ? { saved, save: (collapsed) => save.current?.(collapsed) } : null);
+    return () => setSidebarMemory(null);
+  }, [present, saved, setSidebarMemory]);
 }
 
 /** Ref for a screen's h1: focuses it on mount when the screen was opened by an in-page button. */
@@ -121,83 +180,23 @@ export function TaskView({ className, panel, children }: {
         {children}
       </div>
       {section === "changes" && <Changes />}
-      {section === "customize" && <Customize />}
+      {section === "skills" && <SkillsScreen />}
+      {section === "connectors" && <ConnectorsScreen />}
       {section === "settings" && <Settings />}
     </>
   );
 }
 
-type Slot = { key: "home" | Exclude<Section, "tasks">; icon: IconName };
-const SLOTS: readonly Slot[] = [
-  { key: "home", icon: "compose" },
-  { key: "changes", icon: "diff" },
-  { key: "customize", icon: "sliders" },
-  { key: "settings", icon: "settings" },
-];
-
-function RailButton({ slot, index, focus, setFocus, refs, current, count, reason, onActivate }: {
-  slot: Slot; index: number; focus: number; setFocus: (index: number) => void;
-  refs: { current: (HTMLButtonElement | null)[] }; current: boolean; count: number; reason: string | null;
-  onActivate: () => void;
-}) {
+function SkillsScreen() {
   const { t } = useTranslation();
-  const label = t(slot.key === "home" ? "rail.new_task" : `rail.${slot.key}`);
-  const name = slot.key === "changes" && count > 0 ? t("rail.changes_count", { count }) : label;
-  return (
-    <TipButton
-      ref={(el) => { refs.current[index] = el; }}
-      tabIndex={index === focus ? 0 : -1}
-      onFocus={() => setFocus(index)}
-      onActivate={onActivate}
-      label={name}
-      reason={reason}
-      aria-label={name}
-      aria-current={current ? "page" : undefined}
-      data-rail={slot.key}
-      className={`grid h-11 w-11 place-items-center rounded-xl p-0 motion-safe:transition-colors hover:bg-ctl hover:text-fg ${current ? "bg-accent/[.12] text-accent-t before:absolute before:-left-2.5 before:bottom-2.5 before:top-2.5 before:w-[3px] before:rounded-r-sm before:bg-ring before:content-['']" : reason ? "text-dim" : "text-muted"}`}
-    >
-      <Icon name={slot.icon} size={20} />
-      {slot.key === "changes" && count > 0 && (
-        // The number is drawn by CSS, not DOM text: the button's name ("Changes, 14 files") already says it, and a
-        // second visible text node would have to be inside that name (WCAG 2.5.3).
-        <span aria-hidden="true" data-badge data-count={count}
-          className="absolute right-0 top-px h-[18px] min-w-[18px] rounded-full bg-accent px-[5px] text-center text-10.5 font-extrabold leading-[18px] text-accent-fg after:content-[attr(data-count)]" />
-      )}
-    </TipButton>
-  );
+  const heading = useHeadingFocus();
+  return <Page title={t("skills.title")} intro={t("skills.intro")} heading={heading}><Skills /></Page>;
 }
 
-function Rail() {
+function ConnectorsScreen() {
   const { t } = useTranslation();
-  const { section, show, changesCount, newTask } = useSection();
-  const [focus, setFocus] = useState(0);
-  const refs = useRef<(HTMLButtonElement | null)[]>([]);
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.altKey || event.ctrlKey || event.metaKey) return;
-    const last = SLOTS.length - 1;
-    const next = matchKey(event, shortcut.first_item) ? 0
-      : matchKey(event, shortcut.last_item) ? last
-        : { ArrowDown: focus === last ? 0 : focus + 1, ArrowUp: focus === 0 ? last : focus - 1 }[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    setFocus(next);
-    refs.current[next]?.focus();
-  };
-  return (
-    <nav aria-label={t("rail.label")} className="relative z-30 col-start-1 row-start-2 flex flex-col items-center border-e border-line py-2.5">
-      <div role="toolbar" aria-orientation="vertical" onKeyDown={onKeyDown} className="flex flex-col items-center gap-1.5">
-        {SLOTS.map((slot, index) => (
-          <RailButton key={slot.key} slot={slot} index={index} focus={focus} setFocus={setFocus} refs={refs}
-            current={slot.key === section} count={changesCount}
-            reason={slot.key === "home" ? (newTask === null ? t("tabs.soon") : newTask.reason) : null}
-            onActivate={() => {
-              if (slot.key === "home") newTask?.open();
-              else show(slot.key);
-            }} />
-        ))}
-      </div>
-    </nav>
-  );
+  const heading = useHeadingFocus();
+  return <Page title={t("connectors.title")} intro={t("connectors.intro")} heading={heading}><Connectors /></Page>;
 }
 
 /** The offline notice under the header (v6 `banner warn`). The live region is always mounted, so the change is announced. */
@@ -214,26 +213,11 @@ function OfflineBanner() {
 
 function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
   const { t } = useTranslation();
-  const { show } = useSection();
-  const { openPalette } = usePalette();
   const online = useOnline();
   return (
-    <header className="col-span-2 row-start-1 flex min-w-0 items-center gap-1.5 border-b border-line px-3">
-      {/* The way back to the task view from any screen, even with no task open (so no tab to click). */}
-      <button type="button" data-brand onClick={() => show("tasks")}
-        className="flex min-h-[30px] items-center gap-2 rounded-md pe-2.5 font-bold tracking-[-0.02em] hover:text-fg">
-        <ChelaMark size={22} />
-        <span>{t("app.title")}</span>
-        <span className="sr-only">{`, ${t("rail.tasks")}`}</span>
-      </button>
+    <header className="col-start-2 row-start-1 flex min-w-0 items-center gap-1.5 border-b border-line px-3">
       <div ref={slot} className="flex min-w-0 items-center gap-1.5 self-stretch" />
       <span className="flex-1" />
-      <Button variant="secondary" size="sm" data-header="search" aria-haspopup="dialog" aria-keyshortcuts={shortcut.palette.aria} onClick={(event) => openPalette(event.currentTarget)}
-        className="shrink-0 [&:not(:hover)]:text-muted">
-        <Icon name="search" size={14} />
-        {t("header.search")}
-        <kbd className="rounded-sm border border-current px-[5px] py-px font-mono text-10.5 leading-[1.3]">{glyphs(shortcut.palette)[0]}</kbd>
-      </Button>
       {!online && (
         <Badge tone="bad" data-offline-chip className="shrink-0">
           <Icon name="wifioff" size={13} />{t("offline.chip")}
@@ -243,15 +227,15 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
   );
 }
 
-const SECTION_TARGET: Record<Target, { section: Section; customize?: CustomizeTab; settings?: SettingsTab }> = {
+const SECTION_TARGET: Record<Target, { section: Section; settings?: SettingsTab }> = {
   home: { section: "home" },
   tasks: { section: "tasks" },
+  bots: { section: "bots" },
   changes: { section: "changes" },
-  customize: { section: "customize" },
   settings: { section: "settings" },
-  skills: { section: "customize", customize: "skills" },
-  instructions: { section: "customize", customize: "instructions" },
-  connectors: { section: "customize", customize: "connectors" },
+  skills: { section: "skills" },
+  connectors: { section: "connectors" },
+  instructions: { section: "settings", settings: "instructions" },
   ai_services: { section: "settings", settings: "ai" },
   safety_settings: { section: "settings", settings: "safety" },
   display_settings: { section: "settings", settings: "display" },
@@ -259,13 +243,13 @@ const SECTION_TARGET: Record<Target, { section: Section; customize?: CustomizeTa
 };
 
 /**
- * App frame (mockup v6): a 52px header across the top (brand, the task tabs the deck puts in its slot, Search), the
- * 64px icon rail, and `main`. The frame is exactly the window (>= 960x640) and never scrolls: each screen scrolls
+ * App frame (mockup redesign v1): the sidebar down the left (232px, or the 56px icon rail when collapsed), a 52px header above
+ * `main` (the task tabs the deck puts in its slot) and `main`. The frame is exactly the window (>= 960x640) and never scrolls: each screen scrolls
  * itself. Navigation is in-memory only: a reload starts on Tasks.
  */
 export function AppShell({ children, palette = <Palette /> }: { children: ReactNode; palette?: ReactNode }) {
-  const [shown, setShown] = useState<{ section: Section; focusHeading: boolean; customizeTab: CustomizeTab; settingsTab: SettingsTab }>(
-    { section: "tasks", focusHeading: false, customizeTab: "skills", settingsTab: "ai" });
+  const [shown, setShown] = useState<{ section: Section; focusHeading: boolean; settingsTab: SettingsTab }>(
+    { section: "tasks", focusHeading: false, settingsTab: "ai" });
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const [changeGroups, setChangeGroups] = useState<readonly ChangesGroup[]>([]);
   const changesCount = useMemo(() => totalOf(changeGroups), [changeGroups]);
@@ -275,24 +259,59 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
     setShown((now) => ({
       section: goal.section,
       focusHeading: options?.focusHeading === true,
-      customizeTab: goal.customize ?? now.customizeTab,
       settingsTab: goal.settings ?? now.settingsTab,
     }));
   }, []);
+  const [recent, setRecent] = useState<readonly RecentItem[]>([]);
+  const recentAll = useRef<(() => void) | null>(null);
+  const setShowAllRecent = useCallback((action: (() => void) | null) => { recentAll.current = action; }, []);
+  const showAllRecent = useCallback(() => { if (recentAll.current) recentAll.current(); else show("home"); }, [show]);
+  const [botsSlot, setBotsSlot] = useState<BotsSlot | null>(null);
+  // The sidebar starts expanded. The host's remembered choice is adopted once, and only while the person has not chosen yet.
+  const [collapsed, setCollapsed] = useState(false);
+  const collapsedNow = useRef(false);
+  const chosen = useRef(false);
+  const memory = useRef<SidebarMemory | null>(null);
+  const [saved, setSaved] = useState<boolean | null>(null);
+  // A toggle made before the host showed it can save one is held here and saved once it does (never if it never does: session only).
+  const pending = useRef<boolean | null>(null);
+  const setSidebarMemory = useCallback((next: SidebarMemory | null) => {
+    memory.current = next;
+    setSaved(next?.saved ?? null);
+    if (next !== null && pending.current !== null) {
+      const held = pending.current;
+      pending.current = null;
+      next.save(held);
+    }
+  }, []);
+  useEffect(() => {
+    if (saved === null || chosen.current) return;
+    chosen.current = true;
+    collapsedNow.current = saved;
+    setCollapsed(saved);
+  }, [saved]);
+  const toggleSidebar = useCallback(() => {
+    const next = !collapsedNow.current;
+    collapsedNow.current = next;
+    chosen.current = true;
+    setCollapsed(next);
+    if (memory.current === null) pending.current = next;
+    else { pending.current = null; memory.current.save(next); }
+  }, []);
   const value = useMemo<ShellValue>(() => ({
     ...shown, show, headerSlot, changeGroups, setChangeGroups, changesCount, newTask, setNewTask,
-    setCustomizeTab: (customizeTab) => setShown((now) => ({ ...now, customizeTab, focusHeading: false })),
+    collapsed, toggleSidebar, recent, setRecent, showAllRecent, setShowAllRecent, botsSlot, setBotsSlot, setSidebarMemory,
     setSettingsTab: (settingsTab) => setShown((now) => ({ ...now, settingsTab, focusHeading: false })),
-  }), [shown, show, headerSlot, changeGroups, changesCount, newTask]);
+  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, showAllRecent, setShowAllRecent, botsSlot, setSidebarMemory]);
   return (
     <SectionContext.Provider value={value}>
     <SafetyProvider>
     <ModelChoiceProvider>
     <PaletteProvider>
     <ShortcutsSheetProvider>
-    <div className="grid h-screen min-h-[640px] min-w-[960px] grid-cols-[64px_minmax(0,1fr)] grid-rows-[52px_minmax(0,1fr)]">
+    <div data-sidebar-grid className={`grid h-screen min-h-[640px] min-w-[960px] grid-rows-[52px_minmax(0,1fr)] ${collapsed ? "grid-cols-[56px_minmax(0,1fr)]" : "grid-cols-[232px_minmax(0,1fr)]"}`}>
       <Header slot={setHeaderSlot} />
-      <Rail />
+      <Sidebar />
       <main className="col-start-2 row-start-2 flex min-h-0 min-w-0 flex-col"><OfflineBanner />{children}</main>
     </div>
     {palette}

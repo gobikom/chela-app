@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { installFakeBridge, MANAGED_ROUTE, MARKDOWN_REPLY, REPLY, type FakeBridge } from "./fake-bridge";
+import { openBots } from "./nav";
 
 // v6 batch 5c: the Thai design pass. Every v6 screen in Thai at the 960x640 minimum window: no fixed text is clipped,
 // cut with an ellipsis, spilled out of its control or pushed past the window. Thai has no spaces between words, so a
@@ -388,7 +389,7 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await page.context().setOffline(false);
   });
 
-  test("TH: Changes (Files and Folders), Customize tabs, Settings tabs", async ({ page }) => {
+  test("TH: Changes (Files and Folders), Skills, Connectors, Settings tabs", async ({ page }) => {
     await thai(page);
     const bridge = await installFakeBridge(page, { models: MODELS });
     await page.goto(MANAGED_ROUTE);
@@ -400,16 +401,15 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await page.getByRole("button", { name: "โฟลเดอร์", exact: true }).click();
     await check(page, "changes-folders");
 
-    await page.getByRole("button", { name: "ปรับแต่ง", exact: true }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "ปรับแต่ง" })).toBeVisible();
-    for (const [tab, name] of [["สกิล", "skills"], ["คำสั่งประจำ", "instructions"], ["การเชื่อมต่อ", "connectors"]] as const) {
-      await page.getByRole("tab", { name: tab, exact: true }).click();
-      await check(page, `customize-${name}`);
+    for (const [rail, name] of [["skills", "สกิล"], ["connectors", "การเชื่อมต่อ"]] as const) {
+      await page.locator(`[data-rail="${rail}"]`).click();
+      await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+      await check(page, `screen-${rail}`);
     }
 
     await page.locator('[data-rail="settings"]').click();
     await expect(page.getByRole("heading", { level: 1, name: "ตั้งค่า" })).toBeVisible();
-    for (const [tab, name] of [["บริการ AI", "ai"], ["ความปลอดภัย", "safety"], ["ภาษาและการแสดงผล", "display"], ["เกี่ยวกับ", "about"]] as const) {
+    for (const [tab, name] of [["บริการ AI", "ai"], ["คำสั่งประจำ", "instructions"], ["ความปลอดภัย", "safety"], ["ภาษาและการแสดงผล", "display"], ["เกี่ยวกับ", "about"]] as const) {
       await page.getByRole("tab", { name: tab, exact: true }).click();
       await check(page, `settings-${name}`);
       if (name === "ai") {
@@ -426,7 +426,8 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     const BOT = { id: "b0000000-0000-4000-8000-000000000001", name: "Accounting bot", emoji: "🧾", folder: "/Users/somchai/Accounts-2026", model: null };
     const bridge = await installFakeBridge(page, { models: MODELS, savedPreferences: true, theme: "dark", savedBots: [BOT] });
     await page.goto(MANAGED_ROUTE);
-    // The bot form first (Home): another change landed elsewhere, so the save is refused stale and the form stays open.
+    // The bot form first (Bots screen): another change landed elsewhere, so the save is refused stale and the form stays open.
+    await openBots(page);
     await page.locator(`[data-bot="${BOT.id}"] [data-bot-menu]`).click();
     await page.getByRole("menuitem").first().click();
     const form = page.getByRole("dialog");
@@ -461,7 +462,7 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     const bridge = await installFakeBridge(page, { models: MODELS });
     await page.goto(MANAGED_ROUTE);
     await startTask(page, bridge);
-    await page.locator('[data-header="search"]').click();
+    await page.locator('[data-rail="search"]').click();
     await expect(page.locator("[data-palette]")).toBeVisible();
     await check(page, "palette");
     await page.keyboard.type("งาน");

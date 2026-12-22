@@ -242,7 +242,7 @@ describe("task start options in the management contract", () => {
       bots: null,
       botsRevision: null,
       preferencesRevision: "0000000000000003",
-      preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", notifications: true, modelReset: false, firstRun: false },
+      preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", notifications: true, sidebarCollapsed: true, modelReset: false, firstRun: false },
     });
     expect(managementEvent(golden("result_preferences"))).toEqual({
       type: "result", operation: "preferences", id: "00112233aabbccdd", disposition: "accepted",
@@ -259,11 +259,11 @@ describe("task start options in the management contract", () => {
   it("reads preferences only within closed sets, with an offered model or null", () => {
     const models = [{ id: "a", provider: "anthropic" }, { id: "b", provider: "zai" }];
     const base = { type: "snapshot", tasks: [], models, default_model: "a", preferences_revision: REV };
-    const ok = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false };
+    const ok = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false };
     expect(managementEvent(JSON.stringify({ ...base, preferences: ok })))
-      .toMatchObject({ preferences: { language: null, sandbox: null, model: null, notifications: null, modelReset: false, firstRun: false } });
-    expect(managementEvent(JSON.stringify({ ...base, preferences: { language: "en", sandbox: "workspace-write", model: "b", theme: "system", text_size: "s", notifications: false, model_reset: true, first_run: true } })))
-      .toEqual(expect.objectContaining({ preferences: { language: "en", sandbox: "workspace-write", model: "b", theme: "system", textSize: "s", notifications: false, modelReset: true, firstRun: true } }));
+      .toMatchObject({ preferences: { language: null, sandbox: null, model: null, notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false } });
+    expect(managementEvent(JSON.stringify({ ...base, preferences: { language: "en", sandbox: "workspace-write", model: "b", theme: "system", text_size: "s", notifications: false, sidebar_collapsed: null, model_reset: true, first_run: true } })))
+      .toEqual(expect.objectContaining({ preferences: { language: "en", sandbox: "workspace-write", model: "b", theme: "system", textSize: "s", notifications: false, sidebarCollapsed: null, modelReset: true, firstRun: true } }));
     // Without a catalog only the default model (null) can be remembered.
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences: ok, preferences_revision: REV }))).toMatchObject({ preferences: { model: null } });
     for (const patch of [
@@ -295,7 +295,7 @@ describe("task start options in the management contract", () => {
   });
 
   it("pairs preferences with their revision and reads the stale result for the two full writes only", () => {
-    const ok = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false };
+    const ok = { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false };
     const frame = { type: "snapshot", tasks: [], preferences: ok };
     expect(managementEvent(JSON.stringify(frame))).toBeNull(); // values without a token
     expect(managementEvent(JSON.stringify({ type: "snapshot", tasks: [], preferences_revision: REV }))).toBeNull(); // a token alone
@@ -321,7 +321,7 @@ describe("task start options in the management contract", () => {
   it("fits the bridge's worst case with preferences under the size limit", () => {
     const recent_folders = Array.from({ length: 5 }, (_, i) => `/${i}${'\\"'.repeat(511)}`.slice(0, 1024));
     const models = Array.from({ length: 8 }, (_, i) => ({ id: `agent/${i}${"x".repeat(128)}`.slice(0, 128), provider: "claude_code" }));
-    const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, theme: "system", text_size: "l", notifications: false, model_reset: true, first_run: false };
+    const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, theme: "system", text_size: "l", notifications: false, sidebar_collapsed: null, model_reset: true, first_run: false };
     const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id, preferences, preferences_revision: REV });
     expect(raw.length).toBeLessThanOrEqual(16384);
     expect(managementEvent(raw)).toMatchObject({ preferences: { model: models[7]!.id, modelReset: true } });
@@ -373,7 +373,7 @@ describe("bot profiles in the management contract (#356)", () => {
     const folder = `/${'\\"'.repeat(511)}`.slice(0, 1024);
     const recent_folders = Array.from({ length: 5 }, (_, i) => `/${i}${'\\"'.repeat(511)}`.slice(0, 1024));
     const models = Array.from({ length: 8 }, (_, i) => ({ id: `agent/${i}${"x".repeat(128)}`.slice(0, 128), provider: "claude_code" }));
-    const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, theme: "system", text_size: "l", notifications: false, model_reset: true, first_run: false };
+    const preferences = { language: "th", sandbox: "workspace-write", model: models[7]!.id, theme: "system", text_size: "l", notifications: false, sidebar_collapsed: null, model_reset: true, first_run: false };
     const bots = Array.from({ length: 6 }, (_, i) => ({ id: `${i}${"a".repeat(39)}`, name: "𝒜".repeat(40), emoji: "🗂️", folder, model: models[7]!.id }));
     const raw = JSON.stringify({ type: "snapshot", tasks: [initial, next], failed: [next.task, initial.task], recent_folders, sandbox_choice: true, models, default_model: models[0]!.id, preferences, preferences_revision: REV, bots, bots_revision: REV });
     expect(raw.length).toBeGreaterThan(16384);

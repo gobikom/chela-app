@@ -139,6 +139,7 @@ struct PreferencesEntry<'a> {
     theme: Option<Theme>,
     text_size: Option<TextSize>,
     notifications: Option<bool>,
+    sidebar_collapsed: Option<bool>,
     model_reset: bool,
     first_run: bool,
 }
@@ -152,6 +153,7 @@ impl<'a> From<&'a Preferences> for PreferencesEntry<'a> {
             theme: value.theme,
             text_size: value.text_size,
             notifications: value.notifications,
+            sidebar_collapsed: value.sidebar_collapsed,
             model_reset: value.model_reset,
             first_run: value.first_run,
         }
@@ -295,6 +297,7 @@ fn check(
             theme,
             text_size,
             notifications,
+            sidebar_collapsed,
         } => {
             // A host that shows no preferences cannot save them.
             if snapshot.preferences.is_none() || snapshot.preferences_revision.is_none() {
@@ -315,6 +318,7 @@ fn check(
                 theme,
                 text_size,
                 notifications,
+                sidebar_collapsed,
             }));
         }
         WireCommand::Bots {
