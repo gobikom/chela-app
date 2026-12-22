@@ -163,6 +163,12 @@ for (const scheme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Back to Connectors" }).click();
     await page.getByRole("button", { name: /memory/ }).click();
     await expect(page.getByRole("heading", { level: 2, name: "memory" })).toBeVisible();
+    await expect(page.getByText("chela mcp test memory")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Check connection" })).toHaveCount(0);
+    await expectAxeClean(page, `${scheme}: program details`);
+    await page.getByRole("button", { name: "Back to Connectors" }).click();
+    await page.getByRole("button", { name: /github/ }).click();
+    await expect(page.getByRole("heading", { level: 2, name: "github" })).toBeVisible();
     await expectAxeClean(page, `${scheme}: details`);
     await page.evaluate(() => { (window as unknown as Window).__connectorState.test = { outcome: "tested", status: "timeout" }; });
     await page.getByRole("button", { name: "Check connection" }).click();

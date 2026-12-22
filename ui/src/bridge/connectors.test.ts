@@ -17,7 +17,7 @@ describe("connectors bridge", () => {
     expect(await addConnector({ session: 1, name: "a", transport: "web", url: "https://a.example" })).toBe("failed");
     expect(await removeConnector("a")).toBe("failed");
     expect(await testConnector("a")).toEqual({ kind: "failed" });
-    await forgetConnectorFiles();
+    await forgetConnectorFiles(1);
   });
 
   it("sends one closed request to the one command", async () => {
@@ -31,7 +31,7 @@ describe("connectors bridge", () => {
     ]);
   });
 
-  it("sends the ones that run a program to the execution command, with the language, and the rest to the other", async () => {
+  it("sends only an added program to the execution command, with the language, and the rest to the other", async () => {
     const invoke = desktop({ outcome: "done" });
     await setConnectorEnabled("gh", true);
     await testConnector("gh");
@@ -39,8 +39,8 @@ describe("connectors bridge", () => {
     await addConnector({ session: 1, name: "w", transport: "web", url: "https://a.example" });
     await setConnectorEnabled("gh", false);
     await removeConnector("gh");
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["connectors_exec", "connectors_exec", "connectors_exec", "connectors", "connectors", "connectors"]);
-    for (const call of invoke.mock.calls.slice(0, 3)) expect(call[1]).toMatchObject({ lang: expect.stringMatching(/^(en|th|ja|zh_hans)$/) });
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(["connectors", "connectors", "connectors_exec", "connectors", "connectors", "connectors"]);
+    expect(invoke.mock.calls[2]?.[1]).toMatchObject({ lang: expect.stringMatching(/^(en|th|ja|zh_hans)$/) });
     expect(invoke.mock.calls[3]?.[1]).not.toHaveProperty("lang");
   });
 
@@ -53,8 +53,8 @@ describe("connectors bridge", () => {
     expect(await beginConnectorSession()).toBeNull();
     const second = desktop({ outcome: "done" });
     await releaseConnectorFile(4);
-    await forgetConnectorFiles();
-    expect(second.mock.calls).toEqual([["connectors", { request: { action: "release", id: 4 } }], ["connectors", { request: { action: "forget" } }]]);
+    await forgetConnectorFiles(9);
+    expect(second.mock.calls).toEqual([["connectors", { request: { action: "release", id: 4 } }], ["connectors", { request: { action: "forget", session: 9 } }]]);
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
@@ -70,10 +70,11 @@ describe("connectors bridge", () => {
     vi.restoreAllMocks();
   });
 
-  it("reads denied for a check and a toggle", async () => {
-    desktop({ outcome: "denied" });
-    expect(await testConnector("gh")).toEqual({ kind: "denied" });
-    expect(await setConnectorEnabled("gh", true)).toBe("denied");
+  it("reads too_long and denied for an add, and unconfirmed for a remove", async () => {
+    for (const outcome of ["denied", "too_long"]) {
+      desktop({ outcome });
+      expect(await addConnector({ session: 1, name: "p", transport: "program", command: "npx" })).toBe(outcome);
+    }
     desktop({ outcome: "unconfirmed" });
     expect(await removeConnector("gh")).toBe("unconfirmed");
   });

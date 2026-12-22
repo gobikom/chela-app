@@ -328,6 +328,44 @@ describe("Add connector page", () => {
     expect(sent(state, "add")).toHaveLength(0);
   });
 
+  it("the web address rule agrees with the table the desktop test reads", async () => {
+    const { urlIssue, isHttps } = await import("./ConnectorAdd");
+    const table = (await import("../bridge/connector-url-cases.json")).default as { cases: { url: string; token: boolean; ok: boolean }[] };
+    for (const c of table.cases) {
+      const ok = urlIssue(c.url) === null && (!c.token || isHttps(c.url));
+      expect(ok, JSON.stringify(c)).toBe(c.ok);
+    }
+    // 1015 two-byte letters are exactly 2048 UTF-8 bytes (1033 UTF-16 units); one more is over.
+    expect(urlIssue(`https://a.example/${"\u00e9".repeat(1015)}`)).toBeNull();
+    expect(urlIssue(`https://a.example/${"\u00e9".repeat(1016)}`)).toBe("invalid");
+  });
+
+  it("a failed refresh after an unconfirmed save keeps the form off and says so", async () => {
+    const state = desktop();
+    state.add = "unconfirmed";
+    const u = user();
+    await openAdd(u);
+    await u.type(name(), "files");
+    await u.type(screen.getByRole("textbox", { name: text("connectors.add.program") }), "npx");
+    state.list = "failed";
+    await u.click(submit());
+    expect(await screen.findByText(new RegExp(text("connectors.unconfirmed_fail")))).toBeInTheDocument();
+    const adds = sent(state, "add").length;
+    await u.click(submit());
+    expect(sent(state, "add")).toHaveLength(adds);
+  });
+
+  it("the program too long to confirm is one fixed line", async () => {
+    const state = desktop();
+    state.add = "too_long";
+    const u = user();
+    await openAdd(u);
+    await u.type(name(), "files");
+    await u.type(screen.getByRole("textbox", { name: text("connectors.add.program") }), "npx");
+    await u.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(text("connectors.add.too_long"));
+  });
+
   it("the Program options say not to put passwords or keys there", async () => {
     desktop();
     await openAdd(user());
@@ -498,17 +536,16 @@ describe("connector details", () => {
     await screen.findByText(text("connectors.test.ok", { count: 12 }));
   });
 
-  it("Check connection and Use in new tasks of a program say so when it was not allowed", async () => {
+  it("a program connector has no Check, no switch and sends nothing: it shows the Terminal commands instead", async () => {
     const state = desktop();
-    state.test = { outcome: "denied" };
-    state.edit = "denied";
     const u = user();
     await details(u, /memory/);
-    await u.click(screen.getByRole("button", { name: text("connectors.details.check") }));
-    expect(await screen.findByText(text("connectors.add.denied"))).toBeInTheDocument();
-    await u.click(screen.getByRole("switch"));
-    await waitFor(() => expect(screen.getAllByText(text("connectors.add.denied")).length).toBeGreaterThan(0));
-    expect(state.commands.filter((c) => c === "connectors_exec").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByRole("button", { name: text("connectors.details.check") })).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByText(text("connectors.details.program_note"))).toBeInTheDocument();
+    for (const sub of ["test", "enable", "disable"]) expect(screen.getByText(`chela mcp ${sub} memory`)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: text("connectors.remove.button") })).toBeInTheDocument();
+    expect(state.calls.map((c) => c.action).filter((a) => a !== "list" && a !== "begin")).toEqual([]);
   });
 
   it("an unconfirmed remove says so and the list is read again", async () => {
@@ -519,8 +556,10 @@ describe("connector details", () => {
     const before = sent(state, "list").length;
     await u.click(screen.getByRole("button", { name: text("connectors.remove.button") }));
     await u.click(within(await screen.findByRole("dialog")).getByRole("button", { name: text("connectors.remove.yes") }));
-    expect(await screen.findByText(text("connectors.unconfirmed"))).toBeInTheDocument();
+    expect(await screen.findByText(new RegExp(`^${text("connectors.unconfirmed")}`))).toBeInTheDocument();
     await waitFor(() => expect(sent(state, "list").length).toBeGreaterThan(before));
+    // Only said once the list was read again.
+    expect(await screen.findByText(new RegExp(text("connectors.unconfirmed_ok")))).toBeInTheDocument();
     // Focus went back to the button that asked, not to a control that vanished.
     expect(screen.getByRole("button", { name: text("connectors.remove.button") })).toHaveFocus();
   });

@@ -21,6 +21,35 @@ pub(super) const STDOUT_MAX: u64 = 256 * 1024;
 pub(super) const TERM_GRACE: Duration = Duration::from_millis(500);
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+/// Runs between spawn and reap. [`wait_idle`] waits for it to reach zero.
+static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Active;
+
+impl Active {
+    fn enter() -> Self {
+        ACTIVE.fetch_add(1, Ordering::SeqCst);
+        Active
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Waits until no run is in flight (each has signalled and reaped its group) or `limit` passes. `true`: idle.
+pub(crate) fn wait_idle(limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    while ACTIVE.load(Ordering::SeqCst) > 0 {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
 
 /// App shutdown: every run, now and later, stops its group at once.
 pub(crate) fn shutdown() {
@@ -120,6 +149,11 @@ fn stop(mut child: std::process::Child) {
 
 #[cfg(unix)]
 pub(super) fn run(exe: &Path, args: &[OsString], wait: Duration, cancel: &Cancel) -> Ran {
+    // Counted before the shutdown check: either shutdown sees this run and waits for it, or this run sees shutdown.
+    let _active = Active::enter();
+    if SHUTDOWN.load(Ordering::SeqCst) {
+        return Ran::NotRun;
+    }
     let mut command = Command::new(exe);
     if let Some(home) = chela_bridge::wire::chela_home_absolute() {
         command.env("CHELA_HOME", home);

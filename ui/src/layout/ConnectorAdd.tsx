@@ -22,18 +22,34 @@ const ARGS_MAX = 32;
 type Transport = "program" | "web";
 type Problem = "name" | "url" | "command" | "timeout" | "args" | "token";
 
+const encoder = new TextEncoder();
+
 /**
- * Why an address is not accepted: `invalid` (not an http(s) address with a host) or `secret` (it carries a username, password,
- * token or `?query`/`#fragment`: a secret never goes in the address, only in a token file). The desktop checks it again.
+ * The address rule, mirrored by `url_ok` in desktop/src-tauri/src/connectors.rs and checked against the same table
+ * (bridge/connector-url-cases.json) on both sides. Raw text first: at most URL_MAX UTF-8 BYTES, no control character or space, not
+ * starting with `-`, no `?` or `#` anywhere (a query or fragment carries secrets), no `@` in the authority (user name or
+ * password; an `@` in the path is fine). Then it must parse as http or https with a host. `secret`: a place for a secret.
  */
 export function urlIssue(value: string): "invalid" | "secret" | null {
-  if (value === "" || value.length > URL_MAX || value.startsWith("-") || [...value].some((c) => c <= "\u001f" || c === "\u007f" || /\s/.test(c))) return "invalid";
+  if (value === "" || encoder.encode(value).length > URL_MAX || value.startsWith("-") || [...value].some((c) => c <= "\u001f" || (c >= "\u007f" && c <= "\u009f") || /\s/u.test(c))) return "invalid";
+  if (value.includes("?") || value.includes("#")) return "secret";
+  const rest = value.includes("://") ? value.slice(value.indexOf("://") + 3) : "";
+  if (rest.split(/[/\\]/)[0]?.includes("@")) return "secret";
   try {
     const url = new URL(value);
     if ((url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === "") return "invalid";
-    return url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" || value.includes("?") || value.includes("#") || value.includes("@") ? "secret" : null;
+    return url.username !== "" || url.password !== "" || url.search !== "" || url.hash !== "" ? "secret" : null;
   } catch {
     return "invalid";
+  }
+}
+
+/** A token file is only ever sent over https. Parsed, like the desktop's check. */
+export function isHttps(value: string): boolean {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
   }
 }
 
@@ -51,7 +67,7 @@ function problems(input: { name: string; transport: Transport; url: string; comm
     const address = input.url.trim();
     if (urlIssue(address) !== null) found.push("url");
     // A token is only ever sent over https.
-    else if (input.token && !address.toLowerCase().startsWith("https://")) found.push("token");
+    else if (input.token && !isHttps(address)) found.push("token");
   } else {
     const command = input.command.trim();
     if (command === "" || command.length > COMMAND_MAX || command.startsWith("-") || command.includes("\0")) found.push("command");
@@ -70,7 +86,7 @@ function problems(input: { name: string; transport: Transport; url: string; comm
  * program's options are a user-typed contract passed to chela once: they are not stored, echoed, logged or listed back, and the
  * field says not to put passwords or keys there (use an env file, `--env-file`). Running a program is approved natively.
  */
-export function ConnectorAdd({ onBack, onAdded, onUnconfirmed }: { onBack: () => void; onAdded: () => void; onUnconfirmed: () => void }) {
+export function ConnectorAdd({ onBack, onAdded, onUnconfirmed }: { onBack: () => void; onAdded: () => void; onUnconfirmed: () => Promise<boolean> }) {
   const { t } = useTranslation();
   const id = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -83,6 +99,9 @@ export function ConnectorAdd({ onBack, onAdded, onUnconfirmed }: { onBack: () =>
   const [token, setToken] = useState<PickedFile | null>(null);
   const [env, setEnv] = useState<PickedFile | null>(null);
   const [session, setSession] = useState<number | null>(null);
+  const sessionRef = useRef<number | null>(null);
+  // After an unconfirmed save: is the list being read again, was it, or did that fail? Edits stay off until it is read.
+  const [refresh, setRefresh] = useState<"pending" | "ok" | "failed" | null>(null);
   const [more, setMore] = useState(false);
   const [autoload, setAutoload] = useState(true);
   const [timeout, setTimeoutText] = useState("");
@@ -97,8 +116,18 @@ export function ConnectorAdd({ onBack, onAdded, onUnconfirmed }: { onBack: () =>
     heading.current?.focus();
     alive.current = true;
     // One session per visit: the picked files belong to it, and leaving the page forgets them.
-    void beginConnectorSession().then((id) => { if (alive.current) setSession(id); });
-    return () => { alive.current = false; void forgetConnectorFiles(); };
+    void beginConnectorSession().then((id) => {
+      if (id === null) return;
+      // Left before it answered: end that session at once.
+      if (!alive.current) { void forgetConnectorFiles(id); return; }
+      sessionRef.current = id;
+      setSession(id);
+    });
+    return () => {
+      alive.current = false;
+      // This session only: a late cleanup must never end a newer one.
+      if (sessionRef.current !== null) void forgetConnectorFiles(sessionRef.current);
+    };
   }, []);
 
   // The other kind of connector does not use these: let the desktop forget them.
@@ -123,10 +152,12 @@ export function ConnectorAdd({ onBack, onAdded, onUnconfirmed }: { onBack: () =>
   const submit = async (replace: boolean) => {
     if (busy.current || session === null) return;
     setShown(true);
+    if (refresh === "pending" || refresh === "failed") return;
     if (found.length > 0) { focusFirst(); return; }
     busy.current = true;
     setAdding(true);
     setOutcome(null);
+    setRefresh(null);
     const timeoutSecs = timeout.trim() === "" ? undefined : Number(timeout.trim());
     const result = await addConnector({
       session, name, transport: transport === "web" ? "web" : "program", replace,
@@ -139,8 +170,12 @@ export function ConnectorAdd({ onBack, onAdded, onUnconfirmed }: { onBack: () =>
     setAdding(false);
     if (result === "added") { onAdded(); return; }
     setOutcome(result);
-    // The save may have happened: refresh the list underneath so a retry is not made blind.
-    if (result === "unconfirmed") onUnconfirmed();
+    // The save may have happened: read the list again, and keep the form off until that is done.
+    if (result === "unconfirmed") {
+      setRefresh("pending");
+      const refreshed = await onUnconfirmed();
+      if (alive.current) setRefresh(refreshed ? "ok" : "failed");
+    }
   };
 
   const field = (key: Problem, label: string, hint: string, invalid: string, control: (props: Record<string, unknown>) => ReactNode, optional = false) => {
@@ -167,7 +202,12 @@ export function ConnectorAdd({ onBack, onAdded, onUnconfirmed }: { onBack: () =>
           {t("connectors.add.exists_note")}
         </Notice>
       )}
-      {(outcome === "denied" || outcome === "unconfirmed") && (
+      {outcome === "unconfirmed" && (
+        <Notice tone="warn" role="alert" data-connector-error>
+          {t("connectors.unconfirmed")} {t(refresh === "ok" ? "connectors.unconfirmed_ok" : refresh === "failed" ? "connectors.unconfirmed_fail" : "connectors.refreshing")}
+        </Notice>
+      )}
+      {outcome === "denied" && (
         <Notice tone="warn" role="alert" data-connector-error>{t(addErrorKey(outcome))}</Notice>
       )}
       {outcome !== null && outcome !== "exists" && outcome !== "denied" && outcome !== "unconfirmed" && (
@@ -221,7 +261,7 @@ export function ConnectorAdd({ onBack, onAdded, onUnconfirmed }: { onBack: () =>
 
       <div className="flex justify-end gap-2">
         <Button variant="secondary" onClick={onBack}>{t("connectors.cancel")}</Button>
-        <Button ref={submitButton} type="submit" aria-disabled={adding || session === null || undefined} aria-busy={adding || undefined} onClick={(event) => { if (adding) event.preventDefault(); }} data-connector-submit>
+        <Button ref={submitButton} type="submit" aria-disabled={adding || session === null || refresh === "pending" || refresh === "failed" || undefined} aria-busy={adding || undefined} onClick={(event) => { if (adding) event.preventDefault(); }} data-connector-submit>
           {adding ? t("connectors.add.busy") : t("connectors.add.submit")}
         </Button>
       </div>

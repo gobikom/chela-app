@@ -25,7 +25,10 @@ impl Dialog {
 
 impl Approver for Dialog {
     fn approve(&self, prompt: &Prompt<'_>) -> bool {
-        let (_, body) = dialog_text(crate::notify::Lang::En, prompt);
+        // The real approver refuses (false) when the text cannot be shown whole.
+        let Some((_, body)) = dialog_text(crate::notify::Lang::En, prompt) else {
+            return false;
+        };
         self.shown.lock().unwrap().push(body);
         self.allow
     }
@@ -318,6 +321,8 @@ fn named_commands_check_the_name_and_ask_for_json_where_chela_has_it() {
     assert_eq!(build_named("test", ""), Err(Invalid::Name));
 }
 
+const LIST_GH: &str = r#"{"servers":[{"name":"gh","valid":true,"transport":"http","target":"https://mcp.example.com","enabled":true,"auth_token":false,"env_keys":[],"invalid_env_keys":0,"timeout_secs":null}]}"#;
+
 const LIST: &str = r#"{"servers":[
  {"name":"github","valid":true,"transport":"http","target":"https://mcp.example.com","enabled":true,"auth_token":true,"env_keys":[],"invalid_env_keys":0,"timeout_secs":null},
  {"name":"memory","valid":true,"transport":"stdio","target":"npx","enabled":false,"auth_token":false,"env_keys":["SECRET_KEY_NAME","B"],"invalid_env_keys":1,"timeout_secs":60},
@@ -389,7 +394,9 @@ fn a_test_result_is_a_closed_status() {
 fn the_page_cannot_widen_a_request() {
     let ok = |json: &str| serde_json::from_str::<Request>(json).is_ok();
     assert!(ok(r#"{"action":"list"}"#));
-    assert!(ok(r#"{"action":"pick_file","purpose":"token","session":1}"#));
+    assert!(ok(
+        r#"{"action":"pick_file","purpose":"token","session":1}"#
+    ));
     assert!(ok(r#"{"action":"remove","name":"gh"}"#));
     assert!(ok(
         r#"{"action":"add","name":"gh","transport":"web","url":"https://a.example","token_file":3}"#
@@ -472,11 +479,64 @@ fn a_new_add_session_forgets_every_earlier_pick() {
 }
 
 #[test]
+fn forget_ends_only_its_own_session_and_a_stale_one_is_a_no_op() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = begin_session();
+    let newer = begin_session();
+    let id = kept().remember(newer, FilePurpose::Env, regular(dir.path(), "e"));
+    end_session(old);
+    assert!(
+        kept().get(id, newer, FilePurpose::Env).is_some(),
+        "a late cleanup of an older session changed nothing"
+    );
+    assert_eq!(SESSION.load(Ordering::Acquire), newer);
+    end_session(newer);
+    assert_eq!(kept().get(id, newer, FilePurpose::Env), None);
+    assert_ne!(SESSION.load(Ordering::Acquire), newer);
+}
+
+#[test]
+fn a_document_load_voids_the_session_and_its_picks() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = begin_session();
+    let id = kept().remember(session, FilePurpose::Token, regular(dir.path(), "t"));
+    document_loaded();
+    assert_eq!(kept().get(id, session, FilePurpose::Token), None);
+    assert_ne!(SESSION.load(Ordering::Acquire), session);
+}
+
+#[test]
 fn the_identity_flag_is_not_passed_to_the_current_chela() {
     assert_eq!(
         CHELA_IDENTITY_FLAG, None,
         "TODO: wire the flag when chela's parallel change lands"
     );
+}
+
+/// The table shared with the form (ui/src/bridge/connector-url-cases.json).
+#[test]
+fn the_address_rule_matches_the_shared_table() {
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../ui/src/bridge/connector-url-cases.json"
+    ))
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let token = regular(dir.path(), "token.txt");
+    for case in table["cases"].as_array().unwrap() {
+        let url = case["url"].as_str().unwrap();
+        let with_token = case["token"].as_bool().unwrap();
+        let expect = case["ok"].as_bool().unwrap();
+        let built = build_add(&web("gh", url), with_token.then_some(token.as_path()), None);
+        assert_eq!(built.is_ok(), expect, "{url:?} token={with_token}");
+    }
+}
+
+#[test]
+fn the_address_length_cap_counts_utf8_bytes() {
+    let at = |n: usize| format!("https://a.example/{}", "\u{e9}".repeat(n));
+    // 18 ASCII bytes + 2 bytes per letter: 1015 letters is exactly 2048 bytes (only 1033 UTF-16 units).
+    assert!(url_ok(&at(1015)));
+    assert!(!url_ok(&at(1016)), "2050 bytes");
 }
 
 #[test]
@@ -551,25 +611,45 @@ fn what_chela_lists_never_carries_an_argument_a_url_or_an_env_name_to_the_page()
 }
 
 #[test]
-fn the_dialog_names_the_program_file_and_every_option() {
-    let args = vec!["-y".to_owned(), "@x/server".to_owned()];
+fn the_dialog_shows_the_full_path_and_every_option_untruncated_or_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = regular(dir.path(), "npx");
+    let long = "x".repeat(900);
+    let args = vec![
+        "-y".to_owned(),
+        "@x/server".to_owned(),
+        long.clone(),
+        "a\nb".to_owned(),
+    ];
     let prompt = Prompt::AddProgram {
-        program: program_name("/usr/local/bin/npx"),
+        program: &program,
         args: &args,
     };
-    let (title, body) = dialog_text(crate::notify::Lang::En, &prompt);
-    assert!(!title.is_empty());
-    assert!(
-        body.contains("npx") && !body.contains("/usr/local"),
-        "the file name, not the path: {body}"
-    );
-    assert!(body.contains("Options: 2") && body.contains("-y") && body.contains("@x/server"));
-    let run = dialog_text(
+    for lang in [
+        crate::notify::Lang::En,
         crate::notify::Lang::Th,
-        &Prompt::RunProgram { program: "npx" },
-    )
-    .1;
-    assert!(run.contains("npx"));
+        crate::notify::Lang::Ja,
+        crate::notify::Lang::ZhHans,
+    ] {
+        let (title, body) = dialog_text(lang, &prompt).unwrap();
+        assert!(!title.is_empty());
+        assert!(body.contains(program.to_str().unwrap()), "the full path");
+        assert!(body.contains("-y") && body.contains("@x/server"));
+        assert!(body.contains(&long), "an option is never cut");
+        assert!(
+            !body.contains("a\nb") && body.contains("a\\u{a}b"),
+            "a control character is spelled out"
+        );
+    }
+    let too_long = vec!["y".repeat(1000); 4];
+    let big = Prompt::AddProgram {
+        program: &program,
+        args: &too_long,
+    };
+    assert!(
+        dialog_text(crate::notify::Lang::En, &big).is_none(),
+        "refused, not cut"
+    );
 }
 
 #[test]
@@ -578,15 +658,19 @@ fn only_the_execution_capable_requests_are_exec() {
     assert!(exec(
         r#"{"action":"add","name":"a","transport":"program","command":"npx"}"#
     ));
-    assert!(exec(r#"{"action":"test","name":"a"}"#));
-    assert!(exec(r#"{"action":"enable","name":"a"}"#));
+    for json in [
+        r#"{"action":"test","name":"a"}"#,
+        r#"{"action":"enable","name":"a"}"#,
+    ] {
+        assert!(!exec(json), "the app no longer starts a program: {json}");
+    }
     assert!(!exec(
         r#"{"action":"add","name":"a","transport":"web","url":"https://a.example"}"#
     ));
     for json in [
         r#"{"action":"list"}"#,
         r#"{"action":"begin"}"#,
-        r#"{"action":"forget"}"#,
+        r#"{"action":"forget","session":1}"#,
         r#"{"action":"release","id":1}"#,
         r#"{"action":"pick_file","purpose":"env","session":1}"#,
         r#"{"action":"disable","name":"a"}"#,
@@ -793,6 +877,7 @@ mod runs {
     #[test]
     fn enable_disable_remove_and_their_fixed_outcomes() {
         let fake = Fake::new();
+        fake.answer("list", 0, super::LIST_GH);
         assert_eq!(
             execute(&fake.exe, Request::Enable { name: "gh".into() }),
             Reply::Done
@@ -810,6 +895,7 @@ mod runs {
             [
                 vec!["mcp", "list", "--json"],
                 vec!["mcp", "enable", "gh", "--json"],
+                vec!["mcp", "list", "--json"],
                 vec!["mcp", "disable", "gh", "--json"],
                 vec!["mcp", "remove", "gh"]
             ]
@@ -834,6 +920,7 @@ mod runs {
     #[test]
     fn check_connection_reads_chelas_status_even_when_it_exits_1() {
         let fake = Fake::new();
+        fake.answer("list", 0, super::LIST_GH);
         fake.answer(
             "test",
             0,
@@ -934,6 +1021,27 @@ mod runs {
     }
 
     #[test]
+    fn shutdown_waits_for_a_running_group_to_be_signalled_and_reaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, fifo) = sleeper(dir.path());
+        let cancel = run::Cancel::default();
+        let worker = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || run::run(&exe, &[], Duration::from_secs(120), &cancel))
+        };
+        let pid = pid_from(&fifo);
+        assert!(
+            !run::wait_idle(Duration::from_millis(50)),
+            "a run is in flight"
+        );
+        cancel.cancel();
+        // Once idle, this run's group is gone: no descendant is left behind the exit.
+        assert!(run::wait_idle(Duration::from_secs(10)));
+        assert_gone(pid);
+        assert_eq!(worker.join().unwrap(), run::Ran::TimedOut);
+    }
+
+    #[test]
     fn a_timeout_stops_the_whole_group_too() {
         let dir = tempfile::tempdir().unwrap();
         let (exe, fifo) = sleeper(dir.path());
@@ -960,14 +1068,19 @@ mod runs {
         );
     }
 
+    fn program_request(dir: &Path, args: Vec<String>) -> AddRequest {
+        let exe = regular(dir, "npx");
+        AddRequest {
+            args,
+            ..program("files", exe.to_str().unwrap())
+        }
+    }
+
     #[test]
-    fn a_program_is_run_only_after_the_native_dialog_allows_it() {
+    fn a_program_is_added_only_after_the_native_dialog_allows_it() {
         let fake = Fake::new();
         fake.answer("list", 0, r#"{"servers":[]}"#);
-        let req = AddRequest {
-            args: vec!["-y".into(), "@x/server".into()],
-            ..program("files", "/opt/bin/npx")
-        };
+        let req = program_request(fake.dir.path(), vec!["-y".into(), "@x/server".into()]);
         let deny = Dialog::new(false);
         assert_eq!(
             execute_with(&fake.exe, Request::Add(req.clone()), &deny),
@@ -975,13 +1088,33 @@ mod runs {
         );
         assert_eq!(fake.runs(), [["mcp", "list", "--json"]], "no add ran");
         assert_eq!(deny.shown().len(), 1);
-        assert!(deny.shown()[0].contains("npx") && deny.shown()[0].contains("@x/server"));
+        let shown = &deny.shown()[0];
+        assert!(shown.contains(req.command.as_deref().unwrap()) && shown.contains("@x/server"));
         let allow = Dialog::new(true);
         assert_eq!(
             execute_with(&fake.exe, Request::Add(req), &allow),
             Reply::Added
         );
         assert_eq!(fake.runs().last().unwrap()[..3], ["mcp", "add", "files"]);
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_shown_whole_is_refused_and_a_missing_one_is_invalid() {
+        let fake = Fake::new();
+        fake.answer("list", 0, r#"{"servers":[]}"#);
+        let dialog = Dialog::new(true);
+        let too_long = program_request(fake.dir.path(), vec!["y".repeat(1000); 4]);
+        assert_eq!(
+            execute_with(&fake.exe, Request::Add(too_long), &dialog),
+            Reply::TooLong
+        );
+        let missing = program("files", "no-such-program-xyz");
+        assert_eq!(
+            execute_with(&fake.exe, Request::Add(missing), &dialog),
+            Reply::Invalid
+        );
+        assert!(dialog.shown().is_empty());
+        assert!(fake.runs().iter().all(|run| run[1] == "list"), "no add ran");
     }
 
     #[test]
@@ -999,7 +1132,7 @@ mod runs {
     }
 
     #[test]
-    fn check_and_enable_of_a_program_connector_ask_first_and_a_web_one_does_not() {
+    fn check_enable_and_disable_are_for_web_connectors_only_and_fail_closed() {
         let fake = Fake::new();
         fake.answer("list", 0, super::LIST);
         for request in [
@@ -1009,49 +1142,70 @@ mod runs {
             Request::Enable {
                 name: "memory".into(),
             },
+            Request::Disable {
+                name: "memory".into(),
+            },
         ] {
-            let deny = Dialog::new(false);
             assert_eq!(
-                execute_with(&fake.exe, request.clone(), &deny),
-                Reply::Denied
+                execute(&fake.exe, request),
+                Reply::Failed,
+                "a program entry"
             );
-            assert_eq!(deny.shown().len(), 1);
-            assert!(deny.shown()[0].contains("npx"));
         }
-        assert!(
-            fake.runs().iter().all(|run| run[1] == "list"),
-            "neither test nor enable ran"
-        );
-        fake.answer("test", 0, r#"{"status":"ok","tool_count":1}"#);
-        let allow = Dialog::new(true);
-        assert!(matches!(
-            execute_with(
-                &fake.exe,
-                Request::Test {
-                    name: "memory".into()
-                },
-                &allow
-            ),
-            Reply::Tested { .. }
-        ));
-        let web_dialog = Dialog::new(false);
-        assert!(matches!(
-            execute_with(
+        for request in [
+            Request::Test {
+                name: "nobody".into(),
+            },
+            Request::Enable {
+                name: "nobody".into(),
+            },
+        ] {
+            assert_eq!(
+                execute(&fake.exe, request),
+                Reply::NotFound,
+                "no matching row"
+            );
+        }
+        // The list cannot be read, or is over its cap: still no chela call for the connector.
+        fake.answer("list", 1, "");
+        assert_eq!(
+            execute(
                 &fake.exe,
                 Request::Test {
                     name: "github".into()
-                },
-                &web_dialog
+                }
+            ),
+            Reply::Failed
+        );
+        let rows: Vec<String> = (0..201)
+            .map(|n| format!(r#"{{"name":"n{n}","valid":true,"transport":"http","target":"https://a.example","enabled":true,"auth_token":false,"env_keys":[],"invalid_env_keys":0,"timeout_secs":null}}"#))
+            .collect();
+        fake.answer("list", 0, &format!(r#"{{"servers":[{}]}}"#, rows.join(",")));
+        assert_eq!(
+            execute(&fake.exe, Request::Enable { name: "n1".into() }),
+            Reply::Failed
+        );
+        assert!(
+            fake.runs().iter().all(|run| run[1] == "list"),
+            "neither test, enable nor disable ran"
+        );
+        fake.answer("list", 0, super::LIST);
+        fake.answer("test", 0, r#"{"status":"ok","tool_count":1}"#);
+        assert!(matches!(
+            execute(
+                &fake.exe,
+                Request::Test {
+                    name: "github".into()
+                }
             ),
             Reply::Tested { .. }
         ));
-        assert!(web_dialog.shown().is_empty());
     }
 
     #[test]
     fn exit_3_is_unconfirmed_never_nothing_was_changed() {
         let fake = Fake::new();
-        fake.answer("list", 0, r#"{"servers":[]}"#);
+        fake.answer("list", 0, super::LIST);
         fake.answer("add", 3, "");
         fake.answer("disable", 3, "");
         fake.answer("remove", 3, "");
@@ -1060,7 +1214,12 @@ mod runs {
             Reply::Unconfirmed
         );
         assert_eq!(
-            execute(&fake.exe, Request::Disable { name: "a".into() }),
+            execute(
+                &fake.exe,
+                Request::Disable {
+                    name: "github".into()
+                }
+            ),
             Reply::Unconfirmed
         );
         assert_eq!(

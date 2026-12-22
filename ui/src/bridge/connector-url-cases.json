@@ -1,0 +1,30 @@
+{
+  "note": "One table for the web address rule. Read by the Rust test (desktop/src-tauri/src/connectors/tests.rs) and by ConnectorAdd.test.ts / Connectors.test.tsx, so the form and the desktop agree. `ok`: accepted as an address; `token`: with a token file chosen; `ok` is for that combination.",
+  "cases": [
+    { "url": "https://mcp.example.com", "token": false, "ok": true },
+    { "url": "https://mcp.example.com/sse", "token": true, "ok": true },
+    { "url": "http://127.0.0.1:8080/mcp", "token": false, "ok": true },
+    { "url": "http://mcp.example.com", "token": true, "ok": false },
+    { "url": "HTTPS://MCP.EXAMPLE.COM/", "token": true, "ok": true },
+    { "url": "https://a.example:8443/v1/@scope/server", "token": false, "ok": true },
+    { "url": "https://a.example/path@host", "token": true, "ok": true },
+    { "url": "https://user@a.example/mcp", "token": false, "ok": false },
+    { "url": "https://user:secret@a.example/mcp", "token": false, "ok": false },
+    { "url": "https://@a.example/mcp", "token": false, "ok": false },
+    { "url": "https://:@a.example/mcp", "token": false, "ok": false },
+    { "url": "https://a.example/mcp?token=abc", "token": false, "ok": false },
+    { "url": "https://a.example/mcp?", "token": false, "ok": false },
+    { "url": "https://a.example/mcp#frag", "token": false, "ok": false },
+    { "url": "https://a.example/mcp#", "token": false, "ok": false },
+    { "url": "ftp://a.example/mcp", "token": false, "ok": false },
+    { "url": "file:///etc/passwd", "token": false, "ok": false },
+    { "url": "mailto:a@example.com", "token": false, "ok": false },
+    { "url": "https://", "token": false, "ok": false },
+    { "url": "a.example/mcp", "token": false, "ok": false },
+    { "url": "", "token": false, "ok": false },
+    { "url": "-https://a.example", "token": false, "ok": false },
+    { "url": "https://a.example/ x", "token": false, "ok": false },
+    { "url": "https://a.example/\tx", "token": false, "ok": false },
+    { "url": "https://a.example/%40x", "token": false, "ok": true }
+  ]
+}

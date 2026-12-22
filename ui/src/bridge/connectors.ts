@@ -2,9 +2,10 @@ import i18n from "../i18n";
 import { desktopInvoke, notifyLang } from "./desktop";
 
 /**
- * The Connectors page's desktop commands (`connectors` and `connectors_exec` in desktop/src-tauri/src/connectors.rs). The
- * execution-capable requests (add a Program connector, check, enable) go to `connectors_exec`, which has its own permission
- * and asks the person in a NATIVE dialog before chela runs; everything else goes to `connectors`.
+ * The Connectors page's desktop commands (`connectors` and `connectors_exec` in desktop/src-tauri/src/connectors.rs). Adding a
+ * Program connector goes to `connectors_exec`, which has its own permission and asks the person in a NATIVE dialog (full
+ * path, every option) before chela runs; everything else goes to `connectors`. The app only ADDS programs: check, enable and
+ * disable are web-address only, and the desktop refuses them for a program.
  *
  * Program connectors: the program and its options are a user-typed contract. The options are passed to chela once and are never
  * stored, echoed, logged or listed back; a secret belongs in an env file (`--env-file`), never in an option. The page sends a closed
@@ -55,19 +56,19 @@ export type AddInput = {
   replace?: boolean;
 };
 /**
- * `rejected`: chela did not accept the details or a file. `file_problem`: it could not read a file. `unconfirmed`: chela's settings
+ * `too_long`: the program or its options are too long to show whole in the native dialog. `rejected`: chela did not accept the details or a file. `file_problem`: it could not read a file. `unconfirmed`: chela's settings
  * write may or may not have happened. `denied`: the person did not allow the program in the native dialog.
  */
-export type AddOutcome = "added" | "exists" | "invalid" | "rejected" | "file_problem" | "unconfirmed" | "denied" | Refusal;
+export type AddOutcome = "added" | "exists" | "invalid" | "rejected" | "file_problem" | "unconfirmed" | "denied" | "too_long" | Refusal;
 
 /** True inside the desktop shell, the only place chela can be run. */
 export function canManageConnectors(): boolean {
   return desktopInvoke() !== undefined;
 }
 
-/** Does chela run something the person has not seen before (a program)? Those go to the permission that asks natively first. */
+/** The one request that registers a program: it goes to the permission that asks natively first. The app never starts a program. */
 function needsExec(request: { action: string; transport?: string }): boolean {
-  return request.action === "test" || request.action === "enable" || (request.action === "add" && request.transport === "program");
+  return request.action === "add" && request.transport === "program";
 }
 
 async function call(request: { action: string; transport?: string; [key: string]: unknown }): Promise<Record<string, unknown> | null> {
@@ -141,12 +142,12 @@ export async function releaseConnectorFile(id: number): Promise<void> {
   await call({ action: "release", id });
 }
 
-/** The desktop forgets the picked paths (leaving the Add page). Best effort. */
-export async function forgetConnectorFiles(): Promise<void> {
-  await call({ action: "forget" });
+/** The desktop forgets this session's picked paths (leaving the Add page). A stale session is ignored there. Best effort. */
+export async function forgetConnectorFiles(session: number): Promise<void> {
+  await call({ action: "forget", session });
 }
 
-const ADD_OUTCOMES: readonly string[] = ["added", "exists", "invalid", "rejected", "file_problem", "unconfirmed", "denied"];
+const ADD_OUTCOMES: readonly string[] = ["added", "exists", "invalid", "rejected", "file_problem", "unconfirmed", "denied", "too_long"];
 
 export async function addConnector(input: AddInput): Promise<AddOutcome> {
   const reply = await call({
@@ -159,23 +160,22 @@ export async function addConnector(input: AddInput): Promise<AddOutcome> {
 }
 
 /** `not_found`: chela no longer has this connector. */
-/** `unconfirmed`: the change may or may not have been saved. `denied`: the person did not allow the program. */
-export type EditOutcome = "done" | "not_found" | "unconfirmed" | "denied" | Refusal;
+/** `unconfirmed`: the change may or may not have been saved. */
+export type EditOutcome = "done" | "not_found" | "unconfirmed" | Refusal;
 
 async function edit(action: "enable" | "disable" | "remove", name: string): Promise<EditOutcome> {
   const outcome = outcomeOf(await call({ action, name }));
-  return outcome === "done" || outcome === "not_found" || outcome === "unconfirmed" || outcome === "denied" ? outcome : refusal(outcome);
+  return outcome === "done" || outcome === "not_found" || outcome === "unconfirmed" ? outcome : refusal(outcome);
 }
 
 export const setConnectorEnabled = (name: string, enabled: boolean) => edit(enabled ? "enable" : "disable", name);
 export const removeConnector = (name: string) => edit("remove", name);
 
-export type TestResult = { kind: "tested"; status: TestStatus; toolCount: number | null } | { kind: "denied" } | { kind: Refusal };
+export type TestResult = { kind: "tested"; status: TestStatus; toolCount: number | null } | { kind: Refusal };
 
 export async function testConnector(name: string): Promise<TestResult> {
   const reply = await call({ action: "test", name });
   const outcome = outcomeOf(reply);
-  if (outcome === "denied") return { kind: "denied" };
   if (outcome !== "tested") return { kind: refusal(outcome) };
   const status = reply?.status;
   if (typeof status !== "string" || !STATUSES.includes(status)) return { kind: "failed" };

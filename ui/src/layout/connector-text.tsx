@@ -30,6 +30,7 @@ export function addErrorKey(outcome: Exclude<AddOutcome, "added" | "exists">): s
     case "file_problem": return "connectors.add.err_file";
     case "unconfirmed": return "connectors.unconfirmed";
     case "denied": return "connectors.add.denied";
+    case "too_long": return "connectors.add.too_long";
     case "invalid": return "connectors.add.err_invalid";
     default: return refusalKey(outcome);
   }

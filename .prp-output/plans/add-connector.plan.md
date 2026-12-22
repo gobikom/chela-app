@@ -45,3 +45,13 @@ Source: owner-approved mockup `m-add-connector.html` (option X2 in-app form, lay
 - **Cleanup.** The probe is cancellable (process group SIGTERM, grace, SIGKILL) on timeout and app shutdown; stdout is drained in the same loop (no reader thread). Tests use a FIFO readiness handshake and assert the descendant exits.
 - **Exit 3** -> `unconfirmed` ("may have been saved, couldn't be confirmed"); the list is refreshed before a retry.
 - **UI.** Rows use `RowButton`, More options uses `Disclosure`; typed focus target with fallback; focus returns to a stable control after a confirm; mounted live regions for pending work; a busy list keeps its rows.
+
+## Review round 2 (owner chose option A: scope cap)
+
+- **Programs are add-only.** No app path makes chela start a program. Check, Enable and Disable are web-address only: the desktop looks the name up in `mcp list` first and refuses a Program row, and fails closed (no chela call) when the list cannot be read, is over its 200-row cap, or has no matching row. The details page of a Program connector shows a fixed explanation and the Terminal templates `chela mcp test|enable|disable <name>` (name already checked against chela's name rule). `connectors_exec` now covers only add-program.
+- **Native approval of add-program** shows the full absolute executable path (resolved like chela's own lookup) and every option, whole, control characters spelled out. Too long for the dialog (3000 characters) -> `too_long` ("Too long to confirm"), never cut. Any dialog failure (including a panic) counts as "no".
+- **One URL rule on both sides**, one shared table (`ui/src/bridge/connector-url-cases.json`) read by the Rust test and the UI test: parse with `url` / `URL`; no `?` `#`, no `@` in the authority (an `@` in the path is fine); http(s) with a host; token file needs a parsed https scheme; cap in UTF-8 bytes.
+- **Shutdown** waits (3 s, bounded) until each running connector run has signalled and reaped its child group.
+- **Picker sessions.** Forget carries its session; a stale Forget is a no-op; a chat document load (page-load Started) voids the session and every pick.
+- **Exit 3.** Edits stay off until the list refresh completes; the notice says "refreshed" only if it was, else a fixed "couldn't refresh" line (the form then stays off until the page is opened again).
+- **Declined / residual:** secrets typed into a program's options (chela stores them; the form warns and points to an env file); previously saved http+token entries (chela side); symlink-follow at pick time (closed by chela's file-identity flag once released; `CHELA_IDENTITY_FLAG` stays gated); a settings change between the list read and `mcp test` of a web entry.

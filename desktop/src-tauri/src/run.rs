@@ -1103,6 +1103,8 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
                 };
                 match payload.event() {
                     PageLoadEvent::Started => {
+                        // A new chat document: the old one's Add session and picked files are void.
+                        crate::connectors::document_loaded();
                         nav::committed(&mut state, payload.url(), &reload);
                         None
                     }

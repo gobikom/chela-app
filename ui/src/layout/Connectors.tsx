@@ -20,6 +20,13 @@ import { NOTE, SECTION } from "./screen";
  * id). chela runs with an argument vector, no shell, and its own output is never shown: errors are fixed text chosen by exit code.
  * Connector names come from `chela mcp list --json`, are shown only inside `<bdi dir="ltr">` and are never logged (rule #21).
  * Plain web has no desktop to run chela, so it keeps the read-only page below.
+ *
+ * Scope cap (owner decision, option A): the app only ADDS Program connectors; it never makes chela start a program afterwards
+ * (no check, enable or disable for a program; the details page gives the Terminal commands). Adding one is approved in a
+ * native dialog that shows the full path and every option. Declined or residual, on purpose: secrets typed into a program's
+ * options (chela stores options in its settings; the form warns and points to an env file); web connectors with a token that
+ * were saved over http before this check (chela side); a symlink followed at pick time (closed once chela's file-identity flag
+ * ships; `CHELA_IDENTITY_FLAG` stays unset until then); a settings change between the list read and `mcp test` of a web entry.
  */
 const LIST_COMMAND = "chela mcp list";
 
@@ -77,13 +84,14 @@ function ManagedConnectors() {
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<boolean> => {
     const mine = ++latest.current;
     setList((now) => (now.kind === "ok" ? now : { kind: "loading" }));
     const result = await listConnectors();
-    if (!alive.current || mine !== latest.current) return;
+    if (!alive.current || mine !== latest.current) return false;
     // While a check is still running, chela says "busy": keep the list that is already shown instead of calling it a failure.
     setList((now) => result.kind === "ok" ? { kind: "ok", rows: result.rows } : result.kind === "busy" && now.kind === "ok" ? now : { kind: "failed" });
+    return result.kind === "ok";
   }, []);
   useEffect(() => { void load(); }, [load]);
 
@@ -100,13 +108,13 @@ function ManagedConnectors() {
   const toList = () => { setView({ page: "list" }); void load(); };
 
   if (view.page === "add") {
-    return <ConnectorAdd onBack={() => { setBack({ kind: "add" }); toList(); }} onAdded={() => { setNotice("added"); setBack({ kind: "add" }); toList(); }} onUnconfirmed={() => void load()} />;
+    return <ConnectorAdd onBack={() => { setBack({ kind: "add" }); toList(); }} onAdded={() => { setNotice("added"); setBack({ kind: "add" }); toList(); }} onUnconfirmed={load} />;
   }
   if (view.page === "details") {
     const found = list.kind === "ok" ? list.rows.find((row) => row.name === view.name) : undefined;
     if (found?.name) {
       return (
-        <ConnectorDetails row={{ ...found, name: found.name }} onBack={() => { setBack({ kind: "row", name: view.name }); toList(); }} onUnconfirmed={() => void load()}
+        <ConnectorDetails row={{ ...found, name: found.name }} onBack={() => { setBack({ kind: "row", name: view.name }); toList(); }} onUnconfirmed={load}
           onToggled={(enabled) => setList((now) => now.kind === "ok" ? { kind: "ok", rows: now.rows.map((row) => row.name === view.name ? { ...row, enabled } : row) } : now)}
           onRemoved={(how) => { setNotice(how); setBack({ kind: "add" }); toList(); }} />
       );
