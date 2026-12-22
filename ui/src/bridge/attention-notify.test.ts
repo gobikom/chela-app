@@ -68,11 +68,24 @@ describe("useAttentionNotify", () => {
     expect(taskForNotification(5)).toBe("t-1");
   });
 
-  it("asks for nothing while the window has focus", async () => {
-    focused = true;
+  it("asks even when the page still believes it has focus: the desktop decides (#465)", async () => {
+    focused = true; // WKWebView keeps document.hasFocus() true after the window is hidden with Cmd+H
     const { endTurn } = setup();
     await endTurn();
-    expect(invoke).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("notify_attention", { kind: "reply", number: 1, lang: "en" });
+  });
+
+  it("a notice the desktop declined does not use up the kind", async () => {
+    invoke.mockRejectedValue("notify_not_shown");
+    const { endTurn } = setup();
+    await endTurn();
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    invoke.mockResolvedValue(6);
+    await endTurn();
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 
   it("asks for nothing while the toggle is off", async () => {

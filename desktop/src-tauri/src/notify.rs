@@ -3,10 +3,12 @@
 //! posts one OS notification for a task that asks for approval, has a new reply, or hit a problem.
 //!
 //! Invariant: a notification is shown only when (a) the saved toggle is `true` in this session,
-//! (b) the chat window is not focused, and (c) the request came from the chat window on the
+//! (b) the chat window is not in the foreground (not focused, or not visible: hidden with ⌘H, #465),
+//! and (c) the request came from the chat window on the
 //! granted bridge origin (the runtime capability plus `picker::authorize`). Its title and body
 //! come only from the fixed table in [`text`], indexed by the closed [`Kind`] × [`Lang`] and a
-//! tab number in `1..=MAX_TAB`. No text from the page, chela, the file system or the bridge
+//! tab number in `1..=MAX_TAB`. Rust is the single authority on "background": the page asks on
+//! every attention edge and does not gate on its own focus state (#465). No text from the page, chela, the file system or the bridge
 //! reaches the OS (rule #21).
 //!
 //! The OS side is `notify-rust` used directly (no tauri plugin is registered, so no script is
@@ -181,7 +183,8 @@ impl Drop for Tracked {
 pub(crate) trait Shell {
     /// The saved `notifications` preference of this session is `true`.
     fn enabled(&self) -> bool;
-    /// Whether the chat window has focus; `Err` when that cannot be read.
+    /// Whether the chat window is in the foreground: focused and visible (a window hidden with
+    /// ⌘H is in the background even if it still reports focus). `Err` when that cannot be read.
     fn focused(&self) -> Result<bool, ()>;
     /// Posts the notification. `tap`: route a click back for this id (and hold the slot until
     /// the banner is gone); `None`: show it untracked.
@@ -228,6 +231,16 @@ pub(crate) fn decide(
     }
 }
 
+/// Foreground = focused AND visible. A hidden window is never the foreground, whatever the OS
+/// still reports as its focus; a state that cannot be read counts as foreground (fail closed).
+pub(crate) fn foreground(focused: Result<bool, ()>, visible: Result<bool, ()>) -> Result<bool, ()> {
+    match (focused, visible) {
+        (Ok(false), _) | (_, Ok(false)) => Ok(false),
+        (Ok(true), Ok(true)) => Ok(true),
+        _ => Err(()),
+    }
+}
+
 /// What a click does to the chat window, behind a trait so it is unit-tested.
 pub(crate) trait Front {
     fn unminimize(&self);
@@ -270,7 +283,10 @@ impl Shell for Live<'_> {
     }
 
     fn focused(&self) -> Result<bool, ()> {
-        self.window.is_focused().map_err(|_| ())
+        foreground(
+            self.window.is_focused().map_err(|_| ()),
+            self.window.is_visible().map_err(|_| ()),
+        )
     }
 
     fn post(&self, title: &'static str, body: String, tap: Option<Tracked>) -> Result<(), ()> {

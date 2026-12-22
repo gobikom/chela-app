@@ -1328,9 +1328,10 @@ const asked = (invoke: { mock: { calls: unknown[][] } }) => invoke.mock.calls.fi
 
 it("#277: a turn that ends in the background asks for one notification, and its click opens that task", async () => {
   const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
-  const invoke = vi.fn().mockResolvedValue(41);
-  w.__TAURI_INTERNALS__ = { invoke };
   let focused = true;
+  // The desktop alone decides: while the window is in the foreground it declines.
+  const invoke = vi.fn().mockImplementation(() => (focused ? Promise.reject("notify_not_shown") : Promise.resolve(41)));
+  w.__TAURI_INTERNALS__ = { invoke };
   const hasFocus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
   try {
     const { sockets, open, management } = managed();
@@ -1339,12 +1340,12 @@ it("#277: a turn that ends in the background asks for one notification, and its 
     act(() => management().frame({ type: "snapshot", tasks: [initial, other], preferences }));
     const task = sockets.get(`ws://127.0.0.1:44125/task/${second}/ws`)!;
     act(() => task.onopen?.());
-    // Focused: the in-app markers are enough, nothing reaches the desktop.
+    // Focused: the page asks, the desktop declines (no notice), and the kind is not used up.
     await act(async () => { task.frame({ type: "turn_started" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
-    expect(asked(invoke)).toHaveLength(0);
+    expect(asked(invoke)).toHaveLength(1);
     focused = false;
     await act(async () => { task.frame({ type: "turn_started" }); task.frame({ type: "turn_ended", stop_reason: "failed" }); });
-    expect(asked(invoke)).toHaveLength(1);
+    expect(asked(invoke)).toHaveLength(2);
     expect(invoke).toHaveBeenCalledWith("notify_attention", { kind: "problem", number: 2, lang: "en" });
     expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true");
     // An id this page never got does nothing; the minted one opens task 2.

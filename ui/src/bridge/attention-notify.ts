@@ -57,9 +57,11 @@ type Options = {
 };
 
 /**
- * Background notifications for the mounted task owner (#277). While the window does not have focus and the toggle is
- * on, each rising attention edge asks the desktop for one notification, at most once per kind until the window gets
- * focus again (a `focus` event, no timers). The desktop checks the toggle and focus again and picks the fixed text.
+ * Background notifications for the mounted task owner (#277). While the toggle is on, each rising attention edge asks
+ * the desktop for one notification. The desktop alone decides whether the window is in the background (focused and
+ * visible; `document.hasFocus()` stays true in a window hidden with ⌘H, #465) and picks the fixed text. A kind the
+ * desktop actually showed is not asked again until the window gets focus (a `focus` event, no timers); a kind it
+ * declined (`not_shown`) can be asked again on the next edge.
  */
 export function useAttentionNotify({ enabled, number, taskId, interactive, lang }: Options): void {
   const store = useOwnerStore();
@@ -71,13 +73,14 @@ export function useAttentionNotify({ enabled, number, taskId, interactive, lang 
     window.addEventListener("focus", reset);
     const unsubscribe = store.subscribe((now, before) => {
       const { enabled, number, taskId, interactive, lang } = latest.current;
-      if (!enabled || document.hasFocus()) return;
+      if (!enabled) return;
       if (!Number.isInteger(number) || number < 1 || number > MAX_TAB) return;
       for (const kind of notifyKinds(now, before, interactive)) {
         if (sent.has(kind)) continue;
         sent.add(kind);
         void notifyAttention(kind, number, lang).then((id) => {
-          if (id !== null) remember(id, taskId);
+          if (id === "not_shown") sent.delete(kind);
+          else if (id !== null) remember(id, taskId);
         });
       }
     });
