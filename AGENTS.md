@@ -8,7 +8,7 @@ These rules apply to every agent (Claude Code, Codex, chela, others) that change
 `DESIGN.md` is the design source of truth. Read it before you change anything under `ui/` or `desktop/setup/`.
 
 - **Build UI only from the primitives in `ui/src/ui/`** (`Button`, `IconButton`, `Field`, `Select`, `Notice`, `Badge`,
-  `Segmented`, `Switch`, `Card`, `PageTabs`, `Popover`, `Tooltip`, …) and the token classes in `DESIGN.md`. Do not hand-roll a button, field, notice,
+  `Segmented`, `Switch`, `Card`, `Disclosure`, `RowButton`, `PageTabs`, `Popover`, `Tooltip`, …) and the token classes in `DESIGN.md`. Do not hand-roll a button, field, notice,
   badge, tab or segmented control.
 - Pass `className` to a primitive for **layout only** (margin, width, shrink). Colour, size, radius and weight come
   from its props.

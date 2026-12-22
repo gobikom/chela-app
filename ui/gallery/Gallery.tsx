@@ -5,6 +5,7 @@ import { Button } from "../src/ui/Button";
 import { Card } from "../src/ui/Card";
 import { ChelaMark } from "../src/ui/ChelaMark";
 import { CopyCommand } from "../src/ui/CopyCommand";
+import { Disclosure } from "../src/ui/Disclosure";
 import { Field, FieldArea } from "../src/ui/Field";
 import { Icon, ICON_NAMES } from "../src/ui/icons";
 import { IconButton } from "../src/ui/IconButton";
@@ -12,6 +13,7 @@ import { Notice } from "../src/ui/Notice";
 import { PageTabs } from "../src/ui/PageTabs";
 import { Popover } from "../src/ui/Popover";
 import { ScrollFade } from "../src/ui/ScrollFade";
+import { RowButton } from "../src/ui/RowButton";
 import { Segmented } from "../src/ui/Segmented";
 import { Switch } from "../src/ui/Switch";
 import { Select } from "../src/ui/Select";
@@ -179,6 +181,34 @@ function Switches() {
   );
 }
 
+function Disclosures() {
+  const [a, setA] = useState(true);
+  const [b, setB] = useState(false);
+  return (
+    <Section primitive="Disclosure">
+      <Row label="open + count"><Disclosure className="w-80" label="Project skills" count={2} open={a} onToggle={() => setA(!a)}><p className="px-2 text-13 text-muted">The group's body.</p></Disclosure></Row>
+      <Row label="closed + count"><Disclosure className="w-80" label="Other source" count={1} open={b} onToggle={() => setB(!b)}><p className="px-2 text-13 text-muted">The group's body.</p></Disclosure></Row>
+      <Row label="no count"><Disclosure className="w-80" label="Without a count" open={false} onToggle={() => {}}><span /></Disclosure></Row>
+      <Row label="focus (Tab)"><span className="text-13 text-muted">Tab to a header: an inset 2px ring, no gap.</span></Row>
+    </Section>
+  );
+}
+
+function RowButtons() {
+  return (
+    <Section primitive="RowButton">
+      <Row label="in a list">
+        <Card as="ul" variant="list" size="sm" className="w-80">
+          <li><RowButton><bdi dir="ltr" className="font-mono text-xs">review:quick</bdi></RowButton></li>
+          <li><RowButton><bdi dir="ltr" className="font-mono text-xs">format</bdi><span className="text-xs text-muted">Project skill</span></RowButton></li>
+          <li><RowButton disabled><bdi dir="ltr" className="font-mono text-xs">disabled</bdi></RowButton></li>
+        </Card>
+      </Row>
+      <Row label="focus (Tab)"><span className="text-13 text-muted">Hover: ctl-h fill. Tab: an inset 2px ring, no gap.</span></Row>
+    </Section>
+  );
+}
+
 function Cards() {
   const [pick, setPick] = useState("th");
   const [chosen, setChosen] = useState<string | null>("b");
@@ -315,7 +345,7 @@ export function Gallery() {
           <div className="flex gap-3">{frame("light")}{frame("dark")}</div>
         ) : (
           <>
-            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Cards /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><Commands /><Icons />
+            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Cards /><Disclosures /><RowButtons /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><Commands /><Icons />
           </>
         )}
       </main>

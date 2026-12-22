@@ -22,6 +22,14 @@ export type PreviewState =
   | { path: string; status: "loading" }
   | { path: string; status: "text"; text: string }
   | { path: string; status: "refused"; code: PreviewRefusal };
+/**
+ * The details view of one skill (D2): the listed `name` it is for and what is known of its description. The text is
+ * third-party content, drawn as a text node only. `none`: no readable description; `unavailable`: it could not be asked or read.
+ */
+export type SkillDetail = { name: string } & (
+  | { status: "loading" }
+  | { status: "ok"; description: string }
+  | { status: "none" | "unavailable" });
 /** What kind of thing chela asks to do. A closed set derived from the tool id; the tool string itself is never kept. */
 export type ApprovalKind = "command" | "file" | "web" | "agent" | "connector" | "other";
 /**
@@ -154,6 +162,12 @@ export type State = {
   previewNext: string | null;
   /** Counts the requests made on this store, so each gets an id of its own (`p1`, `p2`, ...). */
   previewSeq: number;
+  /** The skill whose details are open for this task, or null (the list shows). Per task; reset when the socket changes. */
+  skillDetail: SkillDetail | null;
+  /** The one `skill_info` request not yet answered: its own id and the name it is for. The client sends it once. */
+  skillOut: { id: string; name: string } | null;
+  /** Counts the skill requests made on this store, so each gets an id of its own (`s1`, `s2`, ...). */
+  skillSeq: number;
   /**
    * The folder (the bridge's display form, home as `~`) and sandbox preset this task was started with, from its
    * `task_info` frame; null until that frame arrives. Read-only, kept across reconnects (a task never changes them);
@@ -165,7 +179,9 @@ export type State = {
     /** Bridge-reported: chela is kept to the folder on this platform (#239). Gates the "only in this folder" line. */
     confined: boolean;
     /** chela's skill names and instruction layers for this task (#222, #224); absent when chela sent none. */
-    skillList?: SkillList; instructions?: InstructionRow[] } | null;
+    skillList?: SkillList; instructions?: InstructionRow[];
+    /** This bridge answers `skill_info` (an older one does not and is never asked). */
+    skillDetails?: true } | null;
   /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
   stopped: StopReason | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -186,6 +202,12 @@ export type State = {
   previewUnreadable: (id: string) => void;
   /** A preview of `path` cannot be asked for (no live socket): show the fixed reason. */
   previewFailed: (path: string, code: PreviewRefusal) => void;
+  /** The user opened the details of skill `name`: it shows as loading and a request is made (a newer one replaces it). `read: false`: nothing can be read for it (no known file), so it shows as having no description at once. */
+  skillAsk: (name: string, read?: boolean) => void;
+  /** Back from the details view. A reply still in flight is then ignored. */
+  skillClose: () => void;
+  /** Request `id` could not be sent or its reply could not be read: it shows as unavailable (no-op unless it is the one out). */
+  skillFailed: (id: string) => void;
   /** The user's Stop was sent for the running turn (no-op when none runs). */
   noteStop: () => void;
   /** The answer to ask `id` was written to the socket (no-op unless that ask is still open). */
@@ -307,6 +329,9 @@ export function createTaskStore(): TaskStore {
     previewOut: null,
     previewNext: null,
     previewSeq: 0,
+    skillDetail: null,
+    skillOut: null,
+    skillSeq: 0,
     taskInfo: null,
     stopped: null,
     error: null,
@@ -323,6 +348,9 @@ export function createTaskStore(): TaskStore {
         preview: null,
         previewOut: null,
         previewNext: null,
+        // A request is per socket: one in flight is lost with it, and the open details read as unavailable, not as loading forever.
+        skillOut: null,
+        ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
         ...(connection === "open" ? { error: null } : { ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) }),
       })),
     addUser: (text, promptStatus, note) => {
@@ -367,6 +395,15 @@ export function createTaskStore(): TaskStore {
       ...(s.previewOut?.path === path && { previewOut: null }),
       ...(s.previewNext === path && { previewNext: null }),
     })),
+    skillAsk: (name, read = true) => set((s) => {
+      if (!read) return { skillDetail: { name, status: "none" }, skillOut: null };
+      // An older bridge would refuse the command: never send it, say unavailable.
+      if (!s.taskInfo?.skillDetails) return { skillDetail: { name, status: "unavailable" }, skillOut: null };
+      const id = `s${s.skillSeq + 1}`;
+      return { skillDetail: { name, status: "loading" }, skillOut: { id, name }, skillSeq: s.skillSeq + 1 };
+    }),
+    skillClose: () => set({ skillDetail: null, skillOut: null }),
+    skillFailed: (id) => set((s) => (s.skillOut?.id === id ? { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" } } : {})),
     noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
     noteAnswer: (id) => set((s) => (s.asks.some((ask) => ask.id === id) ? { answering: id } : {})),
     drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) })),
@@ -420,6 +457,8 @@ export function createTaskStore(): TaskStore {
             // An error that carries a preview request's id answers that request alone: it settles it when it is the
             // one in flight and is ignored otherwise, and it is not the chat's error.
             if (event.id !== undefined) {
+              // The same for a skill request: it reads as unavailable.
+              if (s.skillOut?.id === event.id) return { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } };
               if (s.previewOut?.id !== event.id) return {};
               // The task closed under the request (a preview is served after chela ends, until the close).
               return settled(s);
@@ -429,6 +468,7 @@ export function createTaskStore(): TaskStore {
               // Replies may have been lost with the events: nothing is still coming for the request in flight. A late
               // reply of that request is ignored (its id is no longer the one in flight).
               ...(event.code === "events_lost" && settled(s)),
+              ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
               ...(event.code === "events_lost" ? { ...endTurn(s, false), helpers: stopHelpers(s.helpers, now) } : {}),
             };
@@ -468,8 +508,18 @@ export function createTaskStore(): TaskStore {
               preview: "text" in event ? { path: out.path, status: "text", text: event.text } : { path: out.path, status: "refused", code: event.refused },
             };
           }
+          case "skill_info": {
+            // Only the reply to the request out counts, matched by its id; the details change only while they are still that skill's.
+            const out = s.skillOut;
+            if (out === null || event.id !== out.id) return {};
+            if (s.skillDetail?.name !== out.name) return { skillOut: null };
+            return {
+              skillOut: null,
+              skillDetail: event.status === "ok" ? { name: out.name, status: "ok", description: event.description } : { name: out.name, status: event.status },
+            };
+          }
           case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.instructions && { instructions: event.instructions }) } };
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }) } };
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
             // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,

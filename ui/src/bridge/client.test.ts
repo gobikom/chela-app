@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_ATTEMPTS, STABLE_OPEN_MS, backoff, connect, takeToken } from "./client";
+import { MAX_ATTEMPTS, SKILL_DEADLINE_MS, STABLE_OPEN_MS, backoff, connect, takeToken } from "./client";
 import { createTaskStore } from "./store";
 
 const useStore = createTaskStore();
@@ -957,5 +957,92 @@ describe("file preview over the socket (#214)", () => {
     socket.onclose!();
     expect(useStore.getState()).toMatchObject({ preview: null, previewOut: null, previewNext: null });
     client.close();
+  });
+});
+
+describe("skill details over the socket (D2)", () => {
+  // Its own store: clients of earlier tests that were never closed still watch the shared one.
+  const store = createTaskStore();
+  const clients: ReturnType<typeof connect>[] = [];
+  beforeEach(() => {
+    store.setState(store.getInitialState(), true);
+    store.getState().apply({ type: "task_info", folder: "~/a", sandbox: null, model: null, provider: "chatgpt", skills: 1, connectors: 0, confined: true, skill_details: true });
+  });
+  afterEach(() => { for (const c of clients.splice(0)) c.close(); });
+  const open = () => {
+    const sockets: FakeSocket[] = [];
+    const client = connect({ store, token: "tok", url: "ws://127.0.0.1:1/ws", socket: (url, protocols) => {
+      const s = new FakeSocket(url, protocols);
+      sockets.push(s);
+      return s as unknown as WebSocket;
+    }, delay: () => 100 });
+    clients.push(client);
+    sockets[0]!.onopen!();
+    return { socket: sockets[0]!, client };
+  };
+  const frame = (socket: FakeSocket, value: object) => socket.onmessage!({ data: JSON.stringify(value) });
+
+  it("sends one closed command with the name and an id, and the reply with that id fills the details", () => {
+    const { socket } = open();
+    store.getState().skillAsk("review:quick");
+    expect(socket.sent.map((s) => JSON.parse(s))).toEqual([{ type: "skill_info", id: "s1", name: "review:quick" }]);
+    // Nothing else is sent for the same request, whatever else the store does.
+    store.getState().apply({ type: "turn_started" });
+    expect(socket.sent).toHaveLength(1);
+    frame(socket, { type: "skill_info", id: "s1", status: "ok", description: "Reviews the diff" });
+    expect(store.getState().skillDetail).toEqual({ name: "review:quick", status: "ok", description: "Reviews the diff" });
+  });
+  it("a reply that cannot be read settles the request as unavailable and is not a chat error", () => {
+    const { socket } = open();
+    store.getState().skillAsk("format");
+    frame(socket, { type: "skill_info", id: "s1", status: "ok" });
+    expect(store.getState().skillDetail).toEqual({ name: "format", status: "unavailable" });
+    expect(store.getState().error).toBeNull();
+  });
+  it("with no open socket the details read as unavailable at once", () => {
+    const { socket, client } = open();
+    socket.readyState = 3;
+    store.getState().skillAsk("format");
+    expect(socket.sent).toEqual([]);
+    expect(store.getState().skillDetail).toEqual({ name: "format", status: "unavailable" });
+    client.close();
+    // A closed client no longer watches the store.
+    store.getState().skillAsk("again");
+    expect(store.getState().skillDetail).toEqual({ name: "again", status: "loading" });
+  });
+
+  it("an unanswered request settles as unavailable at the deadline (fake timers), and not before", () => {
+    vi.useFakeTimers();
+    const { socket } = open();
+    store.getState().skillAsk("format");
+    expect(socket.sent).toHaveLength(1);
+    vi.advanceTimersByTime(SKILL_DEADLINE_MS - 1);
+    expect(store.getState().skillDetail).toEqual({ name: "format", status: "loading" });
+    vi.advanceTimersByTime(1);
+    expect(store.getState().skillDetail).toEqual({ name: "format", status: "unavailable" });
+    // An answered request leaves no deadline behind.
+    store.getState().skillAsk("lint");
+    frame(socket, { type: "skill_info", id: "s2", status: "none" });
+    vi.advanceTimersByTime(SKILL_DEADLINE_MS * 2);
+    expect(store.getState().skillDetail).toEqual({ name: "lint", status: "none" });
+  });
+  it("an unreadable skill_info reply is passive: it never ends a running turn, matching request or stale", () => {
+    const { socket } = open();
+    store.getState().apply({ type: "turn_started" });
+    store.getState().skillAsk("format");
+    // Stale: after Back, and again for another skill.
+    store.getState().skillClose();
+    frame(socket, { type: "skill_info", id: "s1", status: "ok" });
+    store.getState().skillAsk("lint");
+    frame(socket, { type: "skill_info", id: "s1", status: "ok", description: 5 });
+    frame(socket, { type: "skill_info", status: "ok" });
+    expect(store.getState().running).toBe(true);
+    expect(store.getState().error).toBeNull();
+    expect(store.getState().skillDetail).toEqual({ name: "lint", status: "loading" });
+    // The one out, unreadable: unavailable, and the turn still runs.
+    frame(socket, { type: "skill_info", id: "s2", status: "ok" });
+    expect(store.getState().skillDetail).toEqual({ name: "lint", status: "unavailable" });
+    expect(store.getState().running).toBe(true);
+    expect(store.getState().error).toBeNull();
   });
 });

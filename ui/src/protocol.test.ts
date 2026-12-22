@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { approvalReply, createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, parseEvent } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -39,17 +39,17 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?" } as const;
+  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
-    body = body.replace(/^ {4}(?:Preview|Error) \{[^}]*\},/gm, (block) =>
+    body = body.replace(/^ {4}(?:Preview|SkillInfo|Error) \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*Option<(?:String|&'static str)>,/g, "$1: OPTIONAL,"));
     // A serde attribute on a variant or field (rename, skip_serializing_if, ...) changes the wire shape in a way
     // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
     // The same attribute on the two optional lists of `TaskInfo` (#222, #224): sent only when chela reported them.
     body = body.replace(/^ {4}TaskInfo \{[^}]*\},/gm, (block) =>
-      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<Vec<InstructionRow>>),/g, "$1: $2,"));
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<Vec<InstructionRow>>|Option<bool>),/g, "$1: $2,"));
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
     const out: Record<string, Record<string, string>> = {};
     for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
@@ -63,7 +63,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }] } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -198,7 +198,8 @@ describe("protocol mirror", () => {
     const rustShape = shapeOf(rust);
     for (const type of EVENT_TYPES) {
       // A preview carries exactly one of text or refused (both, or neither, is malformed: tested below), so its full frame has text only.
-      const fields = type === "preview" ? Object.fromEntries(Object.entries(rustShape[type]!).filter(([k]) => k !== "refused")) : rustShape[type]!;
+      // A skill_info of any status but `ok` carries no description, so its full frame has none.
+      const fields = type === "preview" || type === "skill_info" ? Object.fromEntries(Object.entries(rustShape[type]!).filter(([k]) => k !== (type === "preview" ? "refused" : "description"))) : rustShape[type]!;
       const frame = (omit?: string) =>
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
@@ -214,7 +215,8 @@ describe("protocol mirror", () => {
       "task_info", // PR 7b: the folder bar
       "helper_started", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx
       "changed_files", // item 5, PR 9b: the Changed files section
-      "preview"]; // #214: the preview pane
+      "preview", // #214: the preview pane
+      "skill_info"]; // D2: the skill details; covered in store.test.ts and Skills.test.tsx
     const quiet = [...QUIET];
     expect([...stored, ...quiet, ...deferred].sort()).toEqual([...EVENT_TYPES].sort());
     // quiet and deferred events must not change the conversation
@@ -298,11 +300,13 @@ describe("protocol mirror", () => {
         skills: 3, connectors: 0, confined: true,
         skill_list: { items: [{ name: "review:quick", source: "project_commands" }, { name: "format", source: "project_skills" }], hidden: 1 },
         instructions: [{ kind: "claude", loaded: true, file_count: 1, deduplicated: false }, { kind: "codex", loaded: false, file_count: 0, deduplicated: true }],
+        skill_details: true,
       },
     });
     // An older bridge or chela: neither key is on the event.
     const plain = classifyEvent(readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info.json"), "utf8")) as { event: object };
     expect(plain.event).not.toHaveProperty("skill_list");
+    expect(plain.event).not.toHaveProperty("skill_details");
     expect(plain.event).not.toHaveProperty("instructions");
   });
   it("checks skill names and instruction rows again, and keeps no other text", () => {
@@ -489,5 +493,39 @@ describe("preview frames (#214)", () => {
     const frame = JSON.stringify({ type: "preview", id: "r1", path: "a", text });
     expect(frame.length).toBeGreaterThan(390_000);
     expect(classifyEvent(frame)).toEqual({ kind: "known", event: { type: "preview", id: "r1", path: "a", text } });
+  });
+});
+
+describe("skill_info frames (D2)", () => {
+  const fixture = (name: string) => readFileSync(resolve(process.cwd(), "../contract/fixtures/task", name), "utf8").trim();
+  it("reads the shared contract fixtures", () => {
+    expect(classifyEvent(fixture("skill_info_ok.json"))).toEqual({ kind: "known", event: { type: "skill_info", id: "s1", status: "ok", description: "Reviews the staged diff for obvious bugs." } });
+    expect(classifyEvent(fixture("skill_info_none.json"))).toEqual({ kind: "known", event: { type: "skill_info", id: "s2", status: "none" } });
+  });
+  it("sends the command the bridge's fixture holds, with an id and a name the bridge accepts", () => {
+    const command = JSON.parse(fixture("skill_info_command.json")) as { type: string; id: string; name: string };
+    expect(command).toEqual({ type: "skill_info", id: "s1", name: "review:quick" });
+    expect(command.id).toMatch(/^[A-Za-z0-9_-]{1,32}$/);
+    expect(skillNameOk(command.name)).toBe(true);
+    expect(COMMAND_TYPES).toContain("skill_info");
+  });
+  it("keeps only the fixed fields and strips control and bidi characters from the text", () => {
+    const frame = (extra: object) => JSON.stringify({ type: "skill_info", id: "s1", ...extra });
+    expect(classifyEvent(frame({ status: "ok", description: "a\u202eb\u0007c\u200bd  e", path: "/x", name: "n" }))).toEqual({
+      kind: "known", event: { type: "skill_info", id: "s1", status: "ok", description: "abcd e" },
+    });
+    expect(cleanDescription("x".repeat(900)).length).toBe(501);
+    // An odd status reads as unavailable, never as text.
+    expect(classifyEvent(frame({ status: "weird" }))).toEqual({ kind: "known", event: { type: "skill_info", id: "s1", status: "unavailable" } });
+  });
+  it.each([
+    { status: "ok" },
+    { status: "ok", description: "" },
+    { status: "ok", description: "\u202e\u0007" },
+    { status: "ok", description: 5 },
+    { status: "none", description: "text with another status" },
+    { description: "no status" },
+  ])("an unreadable frame %j is malformed and still names its request", (extra) => {
+    expect(classifyEvent(JSON.stringify({ type: "skill_info", id: "s7", ...extra }))).toMatchObject({ kind: "malformed", previewId: "s7" });
   });
 });

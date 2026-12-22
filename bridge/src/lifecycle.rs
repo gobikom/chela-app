@@ -159,6 +159,7 @@ impl TaskInfo {
             connectors: counts.connectors,
             skill_list: lists.skills.clone(),
             instructions: lists.instructions.clone(),
+            skill_details: Some(true),
         }
     }
 }
@@ -346,12 +347,17 @@ pub fn spawn_with_preview_limits(
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
+    let lists = lists_from_start(&wire.start);
+    let skill_root = launch_pin(&wire.folder, slots, wait);
+    let skill_launch = Arc::new(match (&skill_root, &lists.skills) {
+        (Some(source), Some(list)) => crate::skill_info::snapshot_launch(&source.pin, &list.items),
+        _ => crate::skill_info::Launch::new(),
+    });
     let baselines = watch.as_ref().map(|w| w.resolved.clone());
     let compared = watch.as_ref().map(|w| w.compared.clone());
     let dropped = watch.as_ref().map(|w| w.dropped.clone());
     let skipped = watch.as_ref().map(|w| w.skipped.clone());
     let counts = counts_from_start(&wire.start);
-    let lists = lists_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
@@ -376,6 +382,9 @@ pub fn spawn_with_preview_limits(
             root,
             watch,
             preview,
+            skills: lists.skills.clone(),
+            skill_root,
+            skill_launch,
         },
     ));
     Handle {
@@ -414,6 +423,15 @@ struct Shared {
     watch: Option<FolderWatch>,
     /// The launch-pinned folder a file preview reads from (#214); `None`: no preview.
     preview: Option<crate::preview::Source>,
+    /// The skills chela reported at start: a `skill_info` is answered only for a name in it, and its
+    /// source says which file to read (D2).
+    skills: Option<crate::protocol::SkillList>,
+    /// The launch pin skill descriptions are read from. Unlike `preview` it exists for every
+    /// sandbox preset, a Read only task included (a read follows no link and writes nothing).
+    skill_root: Option<crate::preview::Source>,
+    /// What the launch folder held for each listed skill when the task started: a description is
+    /// read only from a file that is still exactly that one (see `skill_info`).
+    skill_launch: Arc<crate::skill_info::Launch>,
 }
 
 /// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
@@ -428,6 +446,15 @@ fn preview_pin(
     if sandbox == Some(crate::wire::SandboxPreset::ReadOnly) {
         return None;
     }
+    launch_pin(folder, slots, wait)
+}
+
+/// The launch-pinned folder as a read source, whatever the sandbox preset.
+fn launch_pin(
+    folder: &crate::folder::Pinned,
+    slots: &'static std::sync::atomic::AtomicUsize,
+    wait: Duration,
+) -> Option<crate::preview::Source> {
     let pin = Arc::new(crate::snapshot::Pin::of(folder)?);
     let root = folder.path().to_string_lossy().into();
     Some(crate::preview::Source {
@@ -514,6 +541,72 @@ fn preview_request(
         };
         reply(&out, id, path, result);
         drop(listed);
+    });
+}
+
+/// Answers one `skill_info` command (D2) without waiting for the read. The name must be one chela
+/// reported; the bridge builds the path from it and the reported source. Only a fixed status is
+/// ever logged, never a name, path or text (rule #21).
+fn skill_request(
+    state: &Shared,
+    busy: &Arc<AtomicBool>,
+    out: &broadcast::Sender<UiEvent>,
+    id: String,
+    name: String,
+) {
+    use crate::{preview, protocol::SkillSource, skill_info};
+    fn reply(
+        out: &broadcast::Sender<UiEvent>,
+        id: String,
+        result: Result<String, preview::Refusal>,
+    ) {
+        let (status, description) = match result {
+            Ok(text) => ("ok", Some(text)),
+            Err(preview::Refusal::Busy | preview::Refusal::Unavailable) => ("unavailable", None),
+            Err(_) => ("none", None),
+        };
+        tracing::debug!(status, "skill info answered");
+        let _ = out.send(UiEvent::SkillInfo {
+            id,
+            status,
+            description,
+        }); // no listener = no controller connected
+    }
+    let source = state
+        .skills
+        .as_ref()
+        .and_then(|list| list.items.iter().find(|item| item.name == name))
+        .map(|item| item.source);
+    let Some(source) = source else {
+        return reply(out, id, Err(preview::Refusal::NotFound));
+    };
+    // `other`: chela did not say where it comes from, so no file is read.
+    if source == SkillSource::Other {
+        return reply(out, id, Err(preview::Refusal::NotFound));
+    }
+    let Some(root) = state.skill_root.clone() else {
+        return reply(out, id, Err(preview::Refusal::Unavailable));
+    };
+    // A task started inside a secret folder (`.ssh`, `.git`, ...) reads nothing, as `preview` does.
+    if root.secret(".claude/skills/x/SKILL.md") {
+        return reply(out, id, Err(preview::Refusal::NotFound));
+    }
+    let launch = state.skill_launch.clone();
+    let pending = match preview::start_job(&root, busy, move |pin| {
+        skill_info::read_description(pin, &name, source, &launch)
+    }) {
+        Ok(pending) => pending,
+        Err(refusal) => return reply(out, id, Err(refusal)),
+    };
+    let (out, closing) = (out.clone(), state.closing.clone());
+    tokio::spawn(async move {
+        let result = pending.result().await;
+        // No content leaves once the task is closing (#268): the read finished too late.
+        let result = match result {
+            Ok(_) if closing.load(Ordering::Relaxed) => Err(preview::Refusal::Unavailable),
+            other => other,
+        };
+        reply(&out, id, result);
     });
 }
 
@@ -779,6 +872,8 @@ async fn drive(
     };
     // One preview read in flight per task (#214); held by the read's thread until it ends.
     let previewing = Arc::new(AtomicBool::new(false));
+    // The same for a skill's description (D2): one read in flight per task.
+    let skill_reading = Arc::new(AtomicBool::new(false));
     loop {
         tokio::select! {
             event = lines.recv(), if !reader_done && !stopped => {
@@ -914,6 +1009,14 @@ async fn drive(
                         preview_request(&state, &previewing, &out, id, path);
                         continue;
                     }
+                    UiCommand::SkillInfo { id, name } => {
+                        if state.closing.load(Ordering::Relaxed) {
+                            fail_for("agent_stopped", id);
+                            continue;
+                        }
+                        skill_request(&state, &skill_reading, &out, id, name);
+                        continue;
+                    }
                     other => other,
                 };
                 let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
@@ -949,7 +1052,7 @@ async fn drive(
                     }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
                     // Answered above, before any claim: nothing is written to chela for it.
-                    UiCommand::Preview { .. } => Ok(()),
+                    UiCommand::Preview { .. } | UiCommand::SkillInfo { .. } => Ok(()),
                     UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {
                         Ok(body) => {
                             let frame = format!("bridge-answer-{n}");
@@ -1153,6 +1256,9 @@ mod tests {
             root: None,
             watch: None,
             preview: None,
+            skills: None,
+            skill_root: None,
+            skill_launch: Arc::default(),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1193,7 +1299,23 @@ mod tests {
                 wait: crate::preview::READ_WAIT,
                 root: root.to_string_lossy().into(),
             }),
+            skills: None,
+            skill_root: pinned.then(|| crate::preview::Source {
+                pin: Arc::new(crate::snapshot::Pin::at(root).unwrap()),
+                slots: Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0))),
+                wait: crate::preview::READ_WAIT,
+                root: root.to_string_lossy().into(),
+            }),
+            skill_launch: Arc::default(),
         }
+    }
+
+    /// The state a task started with `list` would hold: the skills, and the launch snapshot of the folder as it is now.
+    fn with_skills(mut state: Shared, list: crate::protocol::SkillList) -> Shared {
+        let source = state.skill_root.as_ref().expect("a pinned folder");
+        state.skill_launch = Arc::new(crate::skill_info::snapshot_launch(&source.pin, &list.items));
+        state.skills = Some(list);
+        state
     }
 
     async fn reply_of(events: &mut broadcast::Receiver<UiEvent>) -> UiEvent {
@@ -1298,6 +1420,147 @@ mod tests {
     /// `id_rsa` and the like as plain names: the folder's own path counts for the denylist.
     /// Option A: every reply to a request, whatever its kind, echoes that request's own id and
     /// never the path of an unlisted one.
+    fn skill_event(id: &str, status: &'static str, description: Option<&str>) -> UiEvent {
+        UiEvent::SkillInfo {
+            id: id.into(),
+            status,
+            description: description.map(Into::into),
+        }
+    }
+
+    /// D2: a `skill_info` is answered from the reported list and the skill's own file; every other
+    /// case is a fixed status that carries neither name, path nor file text.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skill_requests_answer_ok_none_and_unavailable() {
+        use crate::protocol::{SkillItem, SkillList, SkillSource};
+        let dir = tempfile::tempdir().unwrap();
+        let put = |rel: &str, body: &str| {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        put(
+            ".claude/skills/format/SKILL.md",
+            "---\ndescription: Formats it\n---\nBODY-TEXT",
+        );
+        put(".claude/skills/bare/SKILL.md", "no frontmatter");
+        let item = |name: &str, source| SkillItem {
+            name: name.into(),
+            source,
+        };
+        let state = with_skills(
+            preview_state(dir.path(), &[], true),
+            SkillList {
+                items: vec![
+                    item("format", SkillSource::ProjectSkills),
+                    item("bare", SkillSource::ProjectSkills),
+                    item("gone", SkillSource::ProjectSkills),
+                    item("elsewhere", SkillSource::Other),
+                ],
+                hidden: 0,
+            },
+        );
+        let busy = Arc::new(AtomicBool::new(false));
+        let (out, mut events) = broadcast::channel(16);
+        let ask = |name: &str| skill_request(&state, &busy, &out, "s1".into(), name.into());
+        ask("format");
+        assert_eq!(
+            reply_of(&mut events).await,
+            skill_event("s1", "ok", Some("Formats it"))
+        );
+        for name in ["bare", "gone", "elsewhere", "not-listed"] {
+            ask(name);
+            assert_eq!(
+                reply_of(&mut events).await,
+                skill_event("s1", "none", None),
+                "{name}"
+            );
+        }
+        // A read in flight: the next request is unavailable at once, the first still answers.
+        let hold = crate::preview::stall_reads_of(".claude/skills/format/SKILL.md");
+        ask("format");
+        ask("format");
+        assert_eq!(
+            reply_of(&mut events).await,
+            skill_event("s1", "unavailable", None)
+        );
+        drop(hold);
+        assert_eq!(
+            reply_of(&mut events).await,
+            skill_event("s1", "ok", Some("Formats it"))
+        );
+        // No pin (a read-only task): unavailable.
+        let mut none = preview_state(dir.path(), &[], false);
+        none.skills = state.skills.clone();
+        skill_request(&none, &busy, &out, "s2".into(), "format".into());
+        assert_eq!(
+            reply_of(&mut events).await,
+            skill_event("s2", "unavailable", None)
+        );
+    }
+
+    /// A Read only task has no Changed files preview, but its skills still have descriptions: the
+    /// skill read uses the launch pin on its own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_read_only_task_still_reads_its_skill_description() {
+        use crate::protocol::{SkillItem, SkillList, SkillSource};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".claude/skills/format/SKILL.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "---\ndescription: Read only works\n---\n").unwrap();
+        let mut state = with_skills(
+            preview_state(dir.path(), &[], true),
+            SkillList {
+                items: vec![SkillItem {
+                    name: "format".into(),
+                    source: SkillSource::ProjectSkills,
+                }],
+                hidden: 0,
+            },
+        );
+        state.preview = None; // what `preview_pin` gives the Read only preset
+        let busy = Arc::new(AtomicBool::new(false));
+        let (out, mut events) = broadcast::channel(16);
+        skill_request(&state, &busy, &out, "s1".into(), "format".into());
+        assert_eq!(
+            reply_of(&mut events).await,
+            skill_event("s1", "ok", Some("Read only works"))
+        );
+    }
+
+    /// The task's close withholds a description whose read finished too late.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_skill_read_finishing_after_close_is_not_delivered() {
+        use crate::protocol::{SkillItem, SkillList, SkillSource};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".claude/skills/format/SKILL.md");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "---\ndescription: LATE-TEXT\n---\n").unwrap();
+        let state = with_skills(
+            preview_state(dir.path(), &[], true),
+            SkillList {
+                items: vec![SkillItem {
+                    name: "format".into(),
+                    source: SkillSource::ProjectSkills,
+                }],
+                hidden: 0,
+            },
+        );
+        let busy = Arc::new(AtomicBool::new(false));
+        let (out, mut events) = broadcast::channel(16);
+        let hold = crate::preview::stall_reads_of(".claude/skills/format/SKILL.md");
+        skill_request(&state, &busy, &out, "s1".into(), "format".into());
+        state.closing.store(true, Ordering::Relaxed);
+        drop(hold);
+        assert_eq!(
+            reply_of(&mut events).await,
+            skill_event("s1", "unavailable", None)
+        );
+    }
+
     #[tokio::test]
     async fn every_preview_reply_echoes_its_request_id() {
         let dir = tempfile::tempdir().unwrap();
@@ -1529,6 +1792,9 @@ mod tests {
                 skipped: skipped.clone(),
             }),
             preview: None,
+            skills: None,
+            skill_root: None,
+            skill_launch: Arc::default(),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1879,6 +2145,9 @@ mod tests {
                 root: None,
                 watch: None,
                 preview: None,
+                skills: None,
+                skill_root: None,
+                skill_launch: Arc::default(),
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),

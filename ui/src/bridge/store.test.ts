@@ -743,3 +743,69 @@ describe("helpers (#344)", () => {
     expect(useStore.getState().activity.map((a) => a.category)).toEqual(["helper_started", "helper_finished"]);
   });
 });
+
+describe("skill details (D2): one request out, the reply matched by id", () => {
+  const st = () => useStore.getState();
+  beforeEach(() => st().apply({ type: "task_info", folder: "~/a", sandbox: null, model: null, provider: "chatgpt", skills: 1, connectors: 0, confined: true, skill_details: true }));
+  const reply = (id: string, body: object) => st().apply({ type: "skill_info", id, ...body } as never);
+
+  it("opening a skill shows loading with an id of its own; the reply with that id fills it in", () => {
+    st().skillAsk("format");
+    expect(st().skillDetail).toEqual({ name: "format", status: "loading" });
+    const out = st().skillOut!;
+    expect(out).toEqual({ id: "s1", name: "format" });
+    reply(out.id, { status: "ok", description: "Formats code" });
+    expect(st().skillDetail).toEqual({ name: "format", status: "ok", description: "Formats code" });
+    expect(st().skillOut).toBeNull();
+  });
+  it.each(["none", "unavailable"] as const)("a %s reply is shown as that state", (status) => {
+    st().skillAsk("format");
+    reply("s1", { status });
+    expect(st().skillDetail).toEqual({ name: "format", status });
+  });
+  it("a reply with another id, or after Back, is ignored", () => {
+    st().skillAsk("format");
+    reply("s9", { status: "ok", description: "stale" });
+    expect(st().skillDetail).toEqual({ name: "format", status: "loading" });
+    st().skillClose();
+    expect(st().skillDetail).toBeNull();
+    reply("s1", { status: "ok", description: "late" });
+    expect(st().skillDetail).toBeNull();
+  });
+  it("a newer ask replaces the one out: only its reply counts", () => {
+    st().skillAsk("a");
+    st().skillAsk("b");
+    expect(st().skillOut).toEqual({ id: "s2", name: "b" });
+    reply("s1", { status: "ok", description: "for a" });
+    expect(st().skillDetail).toEqual({ name: "b", status: "loading" });
+  });
+  it("a bridge that does not say it answers skill_info is never asked", () => {
+    st().apply({ type: "task_info", folder: "~/a", sandbox: null, model: null, provider: "chatgpt", skills: 1, connectors: 0, confined: true });
+    st().skillAsk("format");
+    expect(st().skillDetail).toEqual({ name: "format", status: "unavailable" });
+    expect(st().skillOut).toBeNull();
+  });
+  it("a skill with no known file shows as having no description, with no request", () => {
+    st().skillAsk("x", false);
+    expect(st().skillDetail).toEqual({ name: "x", status: "none" });
+    expect(st().skillOut).toBeNull();
+  });
+  it("an error tied to the request, a failed send, lost events or a new socket read as unavailable", () => {
+    st().skillAsk("a");
+    st().apply({ type: "error", code: "agent_stopped", id: "s1" });
+    expect(st().skillDetail).toEqual({ name: "a", status: "unavailable" });
+    expect(st().error).toBeNull();
+    st().skillAsk("b");
+    st().skillFailed("s9"); // not the one out: nothing changes
+    expect(st().skillDetail).toEqual({ name: "b", status: "loading" });
+    st().skillFailed("s2");
+    expect(st().skillDetail).toEqual({ name: "b", status: "unavailable" });
+    st().skillAsk("c");
+    st().apply({ type: "error", code: "events_lost" });
+    expect(st().skillDetail).toEqual({ name: "c", status: "unavailable" });
+    st().skillAsk("d");
+    st().setConnection("closed");
+    expect(st().skillDetail).toEqual({ name: "d", status: "unavailable" });
+    expect(st().skillOut).toBeNull();
+  });
+});
