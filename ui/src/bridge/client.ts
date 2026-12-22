@@ -6,6 +6,8 @@ const PROTOCOL = "chela.v1.";
 const MANAGED_TERMINAL_CLOSE = 4001;
 const TERMINAL_DRAIN_MS = 1_000;
 const PROMPT_RECEIPT_MS = 3_000;
+/** How long a `skill_info` request may wait for its reply (the bridge's own read gives up after 2 s). */
+export const SKILL_DEADLINE_MS = 5_000;
 export const MAX_MANAGED_PROMPT_BYTES = 64 * 1024; // mirrors Bridge MAX_TEXT
 
 /** Read the launch token from `#t=...` and remove it from the address bar and history. */
@@ -139,6 +141,26 @@ export function connect({
     }
   };
 
+  // A skill's details are asked for through the store (`skillAsk`): the one request out is sent here, once, when a socket
+  // can take it, else it reads as unavailable. Its reply is matched by id in the store.
+  let skillSent: string | null = null;
+  let skillTimer: ReturnType<typeof setTimeout> | undefined;
+  const unwatchSkill = owner.subscribe((state) => {
+    const out = state.skillOut;
+    // The request is answered, replaced or dropped: its deadline goes with it.
+    if (out === null || out.id !== skillSent) clearTimeout(skillTimer);
+    if (out === null || out.id === skillSent) return;
+    skillSent = out.id;
+    if (!ws || ws.readyState !== WebSocket.OPEN || retired) return state.skillFailed(out.id);
+    try {
+      ws.send(JSON.stringify({ type: "skill_info", id: out.id, name: out.name }));
+    } catch {
+      return state.skillFailed(out.id);
+    }
+    // A reply that never comes (a stuck bridge) settles as unavailable: the details never load forever.
+    skillTimer = setTimeout(() => owner.getState().skillFailed(out.id), SKILL_DEADLINE_MS);
+  });
+
   const dial = () => {
     if (closed || retired) return;
     store().setConnection("connecting");
@@ -224,6 +246,12 @@ export function connect({
       // An unreadable reply that names the request in flight settles it (so the queue never sticks); it is not a chat error.
       // Any frame type counts, if it carries that id. A preview-shaped frame with another id is ignored; any other
       // malformed frame with another id is still a dropped frame.
+      // A skill_info reply that cannot be read is passive: it settles the request it names (as unavailable) and is
+      // otherwise discarded. It never ends a turn or becomes a chat error.
+      if (frame?.kind === "malformed" && frame.cause.startsWith("skill_info.")) {
+        if (frame.previewId !== undefined) store().skillFailed(frame.previewId);
+        return;
+      }
       if (frame?.kind === "malformed" && frame.previewId !== undefined) {
         const inFlight = store().previewOut?.id === frame.previewId;
         if (inFlight) store().previewUnreadable(frame.previewId);
@@ -291,6 +319,8 @@ export function connect({
     halt,
     close: () => {
       closed = true;
+      unwatchSkill();
+      clearTimeout(skillTimer);
       clearTimeout(timer);
       clearTimeout(stable);
       clearTimeout(drainTimer);

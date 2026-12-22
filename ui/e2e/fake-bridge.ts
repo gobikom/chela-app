@@ -44,6 +44,8 @@ export type FakeBridge = {
   /** While true, a `preview` is not answered (the pane keeps loading) until `releasePreviews()`. */
   holdPreviews: boolean;
   releasePreviews: () => void;
+  /** What a `skill_info` command is answered with, by skill name; a name not in the map is answered `none`. */
+  skills: Map<string, { status: "ok"; description: string } | { status: "none" | "unavailable" }>;
   /** While true, a `managed_prompt`'s turn is not ended (queued, started, reply text only) until `releaseTurn()`. */
   holdTurn: boolean;
   releaseTurn: () => void;
@@ -101,6 +103,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     // The bridge's own preview fixtures, so the e2e replays what the bridge tests use.
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
+    skills: new Map(),
     holdTurn: false, releaseTurn: () => {},
     holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
     hostPreferences: () => ({ language, theme: saved.theme, text_size: saved.text_size }),
@@ -221,6 +224,9 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         const end = () => ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
         if (bridge.holdTurn) bridge.releaseTurn = () => { bridge.holdTurn = false; end(); };
         else end();
+      }
+      if (command.type === "skill_info") {
+        ws.send(JSON.stringify({ type: "skill_info", id: command.id, ...(bridge.skills.get(String(command.name)) ?? { status: "none" }) }));
       }
       if (command.type === "preview") {
         const answer = () => {

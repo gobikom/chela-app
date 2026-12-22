@@ -210,6 +210,32 @@ fn before_read(_: &str) {}
 /// `NotFound`.
 #[cfg(unix)]
 pub(crate) fn read(pin: &Pin, rel: &str) -> Result<String, Refusal> {
+    read_inner(pin, rel, true).map(|(text, _)| text)
+}
+
+/// What a file was when it was read: its identity (device, inode), modified time and size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    pub(crate) id: crate::snapshot::RootId,
+    mtime: (i64, i64),
+    size: u64,
+}
+
+/// [`read`] with the file's [`FileStamp`] taken from the very handle that was read.
+#[cfg(unix)]
+pub(crate) fn read_stamped(pin: &Pin, rel: &str) -> Result<(String, FileStamp), Refusal> {
+    read_inner(pin, rel, true)
+}
+
+/// The [`FileStamp`] of the regular file `rel` below the pinned folder, reached by the same
+/// link-free descent as [`read`], without reading its content.
+#[cfg(unix)]
+pub(crate) fn stamp(pin: &Pin, rel: &str) -> Result<FileStamp, Refusal> {
+    read_inner(pin, rel, false).map(|(_, stamp)| stamp)
+}
+
+#[cfg(unix)]
+fn read_inner(pin: &Pin, rel: &str, want_text: bool) -> Result<(String, FileStamp), Refusal> {
     use Refusal::{Binary, NotFound, Secret, TooLarge, Unavailable};
     // Also checked by the caller, before anything is started; here so that no caller can forget.
     if secret_name(rel) {
@@ -265,7 +291,17 @@ pub(crate) fn read(pin: &Pin, rel: &str) -> Result<String, Refusal> {
     {
         return Err(NotFound);
     }
-    if u64::try_from(opened.st_size).unwrap_or(0) > MAX_PREVIEW_BYTES as u64 {
+    // `st_mtime` / `st_mtime_nsec` are i64 on Linux but other widths elsewhere, so the cast is needed on some targets.
+    #[allow(clippy::unnecessary_cast)]
+    let stamp = FileStamp {
+        id: crate::snapshot::ids(&opened),
+        mtime: (opened.st_mtime as i64, opened.st_mtime_nsec as i64),
+        size: u64::try_from(opened.st_size).unwrap_or(0),
+    };
+    if !want_text {
+        return Ok((String::new(), stamp));
+    }
+    if stamp.size > MAX_PREVIEW_BYTES as u64 {
         return Err(TooLarge);
     }
     before_read(&so_far);
@@ -295,7 +331,9 @@ pub(crate) fn read(pin: &Pin, rel: &str) -> Result<String, Refusal> {
     if bytes.contains(&0) {
         return Err(Binary);
     }
-    String::from_utf8(bytes).map_err(|_| Binary)
+    String::from_utf8(bytes)
+        .map(|text| (text, stamp))
+        .map_err(|_| Binary)
 }
 
 /// Walks the pinned folder again, one component at a time, never following a link: every
@@ -429,14 +467,37 @@ fn start_counted(
     task: &Arc<AtomicBool>,
     wait: Duration,
 ) -> Result<Pending, Refusal> {
+    spawn_job(slots, pin, task, wait, move |pin| {
+        #[cfg(test)]
+        stall(&rel);
+        read(pin, &rel)
+    })
+}
+
+/// [`start`] for a read that is not of one listed file (a skill's description): the same bounds
+/// (one in flight per task, [`MAX_READS`] overall, a wait), with `job` run on the thread against the
+/// launch pin. The caller has already decided that the read is allowed.
+pub(crate) fn start_job(
+    source: &Source,
+    task: &Arc<AtomicBool>,
+    job: impl FnOnce(&Pin) -> Result<String, Refusal> + Send + 'static,
+) -> Result<Pending, Refusal> {
+    spawn_job(source.slots, source.pin.clone(), task, source.wait, job)
+}
+
+fn spawn_job(
+    slots: &'static AtomicUsize,
+    pin: Arc<Pin>,
+    task: &Arc<AtomicBool>,
+    wait: Duration,
+    job: impl FnOnce(&Pin) -> Result<String, Refusal> + Send + 'static,
+) -> Result<Pending, Refusal> {
     let held = Held::take(task, slots).ok_or(Refusal::Busy)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("chela-preview".into())
         .spawn(move || {
-            #[cfg(test)]
-            stall(&rel);
-            let result = read(&pin, &rel);
+            let result = job(&pin);
             // Free the marks before the result is delivered, so a caller that has its result
             // never finds them still held.
             drop(held);
@@ -455,7 +516,7 @@ static RELEASED: std::sync::Condvar = std::sync::Condvar::new();
 
 /// Blocks until the guard of `stall_reads_of(rel)` drops (woken by it; no clock involved).
 #[cfg(test)]
-fn stall(rel: &str) {
+pub(crate) fn stall(rel: &str) {
     let mut held = STALLED.lock().unwrap();
     while held.iter().any(|p| p == rel) {
         held = RELEASED.wait(held).unwrap();

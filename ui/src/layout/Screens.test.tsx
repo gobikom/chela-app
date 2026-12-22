@@ -49,8 +49,8 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("the skill-name constant is off", () => {
-  expect(SHOW_SKILL_NAMES).toBe(false);
+it("skill names are on (owner sign-off)", () => {
+  expect(SHOW_SKILL_NAMES).toBe(true);
 });
 
 it.each([
@@ -63,7 +63,9 @@ it.each([
   expect(screen.getByRole("tab", { name: "Skills" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText(text)).toBeInTheDocument();
   expect(screen.queryByText(en["skills.agent_model"])).toBeNull();
-  expect(screen.getByText(en["skills.names_hidden"])).toBeInTheDocument();
+  // Names are on, and a task whose chela sent none says so.
+  expect(screen.getByText(en["skills.names_unavailable"])).toBeInTheDocument();
+  expect(screen.queryByText(en["skills.names_hidden"])).toBeNull();
 });
 
 it("Skills with no task info says it was not reported", async () => {

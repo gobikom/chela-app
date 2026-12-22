@@ -117,7 +117,7 @@ fn slash_letter(part: &str) -> bool {
 
 /// Whether `c` draws as itself: rules 1 and 2 (scripts/name-chars.json `drawable` and
 /// `invisible`).
-fn drawable(c: char) -> bool {
+pub(crate) fn drawable(c: char) -> bool {
     (c == ' ' || in_ranges(&DRAWABLE, c)) && !in_ranges(&INVISIBLE, c)
 }
 

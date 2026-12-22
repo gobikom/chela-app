@@ -38,8 +38,8 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("ships with the skill-name gate off (connector names come from chela mcp list, in the desktop only)", () => {
-  expect(SHOW_SKILL_NAMES).toBe(false);
+it("ships with skill names on (owner sign-off); connector names come from chela mcp list in the desktop only", () => {
+  expect(SHOW_SKILL_NAMES).toBe(true);
 });
 
 describe("Skills names", () => {
@@ -57,15 +57,18 @@ describe("Skills names", () => {
     const { container } = render(<Skills />, { wrapper });
     expect(container.querySelector("bdi") !== null).toBe(SHOW_SKILL_NAMES);
   });
-  it("gate on: names in bdi dir=ltr with a fixed source label, and the not-shown count", () => {
+  it("gate on: grouped by source, names in bdi dir=ltr, a count per group, Other starts collapsed, and the not-shown count", () => {
     taskInfo({ skill_list: SKILLS });
     const { container } = render(<Skills showNames />, { wrapper });
+    // Project skills first, then project commands; "Other source" is collapsed, so its name is not in the DOM yet.
     const names = [...container.querySelectorAll("bdi")];
-    expect(names.map((n) => n.textContent)).toEqual(["review:quick", "format", "x"]);
+    expect(names.map((n) => n.textContent)).toEqual(["format", "review:quick"]);
     for (const n of names) expect(n).toHaveAttribute("dir", "ltr");
-    expect(screen.getByText(en["skills.source_project_commands"])).toBeInTheDocument();
-    expect(screen.getByText(en["skills.source_project_skills"])).toBeInTheDocument();
-    expect(screen.getByText(en["skills.source_other"])).toBeInTheDocument();
+    const group = (label: string) => screen.getByRole("button", { name: new RegExp(`^${label}`) });
+    expect(group(en["skills.group_project_skills"])).toHaveAttribute("aria-expanded", "true");
+    expect(group(en["skills.group_project_commands"])).toHaveAttribute("aria-expanded", "true");
+    expect(group(en["skills.group_other"])).toHaveAttribute("aria-expanded", "false");
+    expect(within(group(en["skills.group_other"])).getByText("1")).toBeInTheDocument();
     expect(screen.getByText("Not shown: 2")).toBeInTheDocument();
     expect(screen.queryByText(en["skills.names_hidden"])).toBeNull();
   });

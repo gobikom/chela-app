@@ -582,7 +582,7 @@ async fn attach_notice_matches_the_host() {
     let sandbox = chela_bridge::wire::DEFAULT_SANDBOX.map(|p| p.as_arg());
     assert_eq!(
         next_any(&mut ws).await,
-        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"confined":chela_bridge::wire::confines(chela_bridge::wire::DEFAULT_SANDBOX),"model":"m1","provider":"anthropic","skills":null,"connectors":null})
+        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"confined":chela_bridge::wire::confines(chela_bridge::wire::DEFAULT_SANDBOX),"model":"m1","provider":"anthropic","skills":null,"connectors":null,"skill_details":true})
     );
     assert_eq!(
         next_any(&mut ws).await,
@@ -620,6 +620,7 @@ fn task_info_matches_its_contract_fixtures() {
         connectors: Some(0),
         skill_list: None,
         instructions: None,
+        skill_details: None,
     };
     assert_eq!(
         serde_json::to_string(&event).unwrap(),
@@ -635,6 +636,7 @@ fn task_info_matches_its_contract_fixtures() {
         connectors: None,
         skill_list: None,
         instructions: None,
+        skill_details: None,
     };
     assert_eq!(
         serde_json::to_string(&none).unwrap(),
@@ -683,6 +685,7 @@ fn task_info_matches_its_contract_fixtures() {
                 deduplicated: true,
             },
         ]),
+        skill_details: Some(true),
     };
     assert_eq!(
         serde_json::to_string(&listed).unwrap(),
@@ -699,6 +702,7 @@ fn task_info_matches_its_contract_fixtures() {
         connectors: Some(9999),
         skill_list: None,
         instructions: None,
+        skill_details: None,
     };
     let max = serde_json::to_value(&max).unwrap();
     assert_eq!(

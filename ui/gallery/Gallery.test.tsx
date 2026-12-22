@@ -29,6 +29,13 @@ describe("dev gallery", () => {
     expect(switches.some((el) => el.hasAttribute("disabled"))).toBe(true);
     expect(switches.some((el) => el.className.includes("w-9") && el.firstElementChild!.className.includes("w-9"))).toBe(true);
     expect(container.querySelector('[data-primitive="Switch"] label')).not.toBeNull();
+    // Disclosure: open and closed, with and without a count; RowButton: enabled and disabled rows.
+    const disclosure = container.querySelector('[data-primitive="Disclosure"]')!;
+    expect(disclosure.querySelector('button[aria-expanded="true"]')).not.toBeNull();
+    expect(disclosure.querySelector('button[aria-expanded="false"]')).not.toBeNull();
+    const rows = container.querySelectorAll('[data-primitive="RowButton"] li > button');
+    expect(rows.length).toBeGreaterThan(1);
+    expect([...rows].some((el) => el.hasAttribute("disabled"))).toBe(true);
     const cards = container.querySelector('[data-primitive="Card"]')!;
     expect(cards.querySelector("ul.divide-y")).not.toBeNull();
     expect(cards.querySelector("button.hover\\:border-ring\\/45")).not.toBeNull();

@@ -488,6 +488,8 @@ async fn serve_controller<S, E>(
         let mut final_event = false;
         // The id and listed path of a preview reply that carries file text: rechecked at the write.
         let mut content_of: Option<(String, String)> = None;
+        // The id of a `skill_info` reply that carries a description: rechecked at the write.
+        let mut skill_of: Option<String> = None;
         let replies: Vec<String> = tokio::select! {
             frame = socket.next() => match frame {
                 Some(Ok(Message::Binary(_))) if route.managed() && route.rejects(&slot.0) => vec![],
@@ -495,18 +497,15 @@ async fn serve_controller<S, E>(
                     // After a stop the managed route drops everything except an admissible preview.
                     Ok((command, _)) if route.managed()
                         && route.rejects(&slot.0)
-                        && !(matches!(command, UiCommand::Preview { .. })
+                        && !(command.read_only_id().is_some()
                             && !route.rejects_preview(&slot.0)) => vec![],
                     Err(_) if route.managed() && route.rejects(&slot.0) => vec![],
-                    Ok((UiCommand::Preview { id, .. }, _)) if attached_after_stop => {
-                        vec![error_json_for("agent_stopped", Some(id.as_str()))]
+                    Ok((command, _)) if attached_after_stop && command.read_only_id().is_some() => {
+                        vec![error_json_for("agent_stopped", command.read_only_id())]
                     }
                     Ok((command, receipt)) => {
-                        // A `preview` carries its own id: an error that answers it echoes it.
-                        let tie = match &command {
-                            UiCommand::Preview { id, .. } => Some(id.as_str()),
-                            _ => None,
-                        };
+                        // A `preview` or `skill_info` carries its own id: an error that answers it echoes it.
+                        let tie = command.read_only_id();
                         let preview = tie.is_some();
                         let permit = tokio::select! {
                             biased;
@@ -557,10 +556,13 @@ async fn serve_controller<S, E>(
             event = events.recv() => match event {
                 Ok(event) if event == SANDBOX_NOTICE && std::mem::replace(&mut sandbox_sent, true) => vec![],
                 // Replies on the task-wide broadcast answer the old socket's requests: this one asked for none.
-                Ok(UiEvent::Preview { .. }) if attached_after_stop => vec![],
+                Ok(UiEvent::Preview { .. } | UiEvent::SkillInfo { .. }) if attached_after_stop => vec![],
                 Ok(event) => {
                     if let UiEvent::Preview { id, path, text: Some(_), .. } = &event {
                         content_of = Some((id.clone(), path.clone()));
+                    }
+                    if let UiEvent::SkillInfo { id, description: Some(_), .. } = &event {
+                        skill_of = Some(id.clone());
                     }
                     final_event = route.managed() && matches!(event, UiEvent::AgentStopped { .. });
                     vec![to_json(&event)]
@@ -588,6 +590,9 @@ async fn serve_controller<S, E>(
             // Checked at the write itself: once the close begins, no file text goes out (an id-tied
             // refusal does instead).
             let json = match &content_of {
+                _ if skill_of.is_some() && slot.0.closed_for_preview() => {
+                    withheld_skill(skill_of.as_deref().unwrap_or_default())
+                }
                 Some((id, _)) if slot.0.closed_for_preview() => withheld(id, Refusal::Unavailable),
                 // The row may have been evicted while this reply waited in the queue (#286): the
                 // ChangeSet is read again here, at the write, and nothing is held across the send.
@@ -637,11 +642,20 @@ fn withheld(id: &str, refusal: crate::preview::Refusal) -> String {
     })
 }
 
-/// The id of a frame that is a `preview` command whose id is valid, for tying a refusal to it
+/// A `skill_info` reply withheld at the write: id-tied, no description.
+fn withheld_skill(id: &str) -> String {
+    to_json(&UiEvent::SkillInfo {
+        id: id.to_owned(),
+        status: "unavailable",
+        description: None,
+    })
+}
+
+/// The id of a frame that is a `preview` or `skill_info` command whose id is valid, for tying a refusal to it
 /// (for example its path was refused). Nothing else of the frame is read or echoed.
 fn preview_id_of(raw: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    if value.get("type")?.as_str()? != "preview" {
+    if !matches!(value.get("type")?.as_str()?, "preview" | "skill_info") {
         return None;
     }
     let id = value.get("id")?.as_str()?;

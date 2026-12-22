@@ -27,6 +27,7 @@ pub mod protocol;
 pub mod server;
 pub mod session;
 pub mod setup_check;
+mod skill_info;
 mod snapshot;
 mod start_lists;
 #[cfg(all(test, unix))]
