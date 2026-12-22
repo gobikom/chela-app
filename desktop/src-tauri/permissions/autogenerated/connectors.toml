@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connectors"
+description = "Enables the connectors command without any pre-configured scope."
+commands.allow = ["connectors"]
+
+[[permission]]
+identifier = "deny-connectors"
+description = "Denies the connectors command without any pre-configured scope."
+commands.deny = ["connectors"]

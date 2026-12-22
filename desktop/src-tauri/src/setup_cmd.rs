@@ -732,7 +732,7 @@ fn version_output_with(
 
 /// Reaps `child` after a kill without blocking the caller past [`REAP_GRACE`]: polls briefly, and
 /// if it is still not reaped hands it to a detached thread whose `wait` ends the zombie.
-fn reap_bounded(mut child: std::process::Child) {
+pub(crate) fn reap_bounded(mut child: std::process::Child) {
     let until = Instant::now() + REAP_GRACE;
     loop {
         match child.try_wait() {
@@ -750,7 +750,7 @@ fn reap_bounded(mut child: std::process::Child) {
 }
 
 /// What [`peek_exit`] saw.
-enum Peek {
+pub(crate) enum Peek {
     Running,
     /// Exited; `true` for a clean exit with status 0.
     Exited(bool),
@@ -764,7 +764,7 @@ enum Peek {
 /// being reused until the caller reaps it.
 #[cfg(unix)]
 #[allow(clippy::needless_pass_by_ref_mut)] // same signature as the fallback below
-fn peek_exit(child: &mut std::process::Child) -> Peek {
+pub(crate) fn peek_exit(child: &mut std::process::Child) -> Peek {
     let pid: libc::id_t = child.id();
     // SAFETY: an all-zero siginfo_t is a valid value; waitid only writes into it, for our own
     // child, and does not reap it (WNOWAIT).
@@ -794,7 +794,7 @@ fn peek_exit(child: &mut std::process::Child) -> Peek {
 /// Non-Unix: no non-reaping probe here; `try_wait` reaps, which is the old behaviour (there is no
 /// process group to kill on those targets anyway).
 #[cfg(not(unix))]
-fn peek_exit(child: &mut std::process::Child) -> Peek {
+pub(crate) fn peek_exit(child: &mut std::process::Child) -> Peek {
     match child.try_wait() {
         Ok(Some(status)) => Peek::Exited(status.success()),
         Ok(None) => Peek::Running,
@@ -806,7 +806,7 @@ fn peek_exit(child: &mut std::process::Child) -> Peek {
 /// left running. Never a pattern; only the group this check created. Callers must not have reaped
 /// the child (see [`version_output`]), so the id is still ours.
 #[cfg(unix)]
-fn kill_group(child: &std::process::Child) {
+pub(crate) fn kill_group(child: &std::process::Child) {
     let Ok(pgid) = libc::pid_t::try_from(child.id()) else {
         return;
     };
@@ -819,7 +819,7 @@ fn kill_group(child: &std::process::Child) {
 }
 
 #[cfg(not(unix))]
-fn kill_group(_child: &std::process::Child) {}
+pub(crate) fn kill_group(_child: &std::process::Child) {}
 
 fn runnable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {

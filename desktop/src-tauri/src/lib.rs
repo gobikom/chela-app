@@ -3,6 +3,7 @@
 //! (invariant (iii)).
 
 // Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
+mod connectors;
 #[cfg(test)]
 mod cycle;
 mod diag;
@@ -136,6 +137,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         run::smoke_rendered,
         picker::pick_folder,
+        connectors::connectors,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
@@ -155,6 +157,7 @@ pub fn run() {
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         picker::pick_folder,
+        connectors::connectors,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
