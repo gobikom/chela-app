@@ -438,7 +438,7 @@ fn policy_block_reason_never_reaches_the_ui() {
         "{frame}"
     );
     assert!(
-        matches!(&ev[0], UiEvent::ToolFinished { ok: false, output, .. } if output == chela_bridge::session::POLICY_BLOCKED_OUTPUT)
+        matches!(&ev[0], UiEvent::ToolFinished { ok: false, code, count: 0, .. } if code == "blocked")
     );
 }
 

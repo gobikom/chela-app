@@ -268,14 +268,19 @@ pub enum UiEvent {
         name: String,
         detail: ToolDetail,
     },
-    /// The task's model changed (chela `model_switch`); a syntax-checked id only.
+    /// The task's model changed (chela `model_switch`); a syntax-checked id and its provider,
+    /// which always change together.
     ModelSwitched {
         model: String,
+        provider: Provider,
     },
+    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error` or
+    /// `blocked`) and `count` is the number of result lines of a search (its matches), else 0.
     ToolFinished {
         id: String,
         ok: bool,
-        output: String,
+        code: String,
+        count: u32,
     },
     /// `nonce` (#251): the bridge's own unguessable card nonce (128 random bits, hex). The UI
     /// echoes it in `approval_reply`, so a reply can only ever answer the card it was given for.

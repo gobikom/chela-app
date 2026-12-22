@@ -1,7 +1,7 @@
 {"type":"turn_started"}
 {"type":"tool_started","id":"call_18553f636250481d9274d3d027fc8f60","name":"bash","detail":{"kind":"command","subject":"date"}}
 {"type":"diagnostic","message":"unhandled chela event: \"policy_evaluated\""}
-{"type":"tool_finished","id":"call_18553f636250481d9274d3d027fc8f60","ok":false,"output":"blocked by policy"}
+{"type":"tool_finished","id":"call_18553f636250481d9274d3d027fc8f60","ok":false,"code":"blocked","count":0}
 {"type":"turn_failed","reason":"commands_blocked"}
 {"type":"turn_ended","stop_reason":"error"}
 {"type":"turn_started"}

@@ -1,0 +1,53 @@
+//! What a socket that attaches mid-turn is told (#467): chela's running turn as the events a
+//! socket would have seen, replayed from this record. It holds the steps so far (a tool's name,
+//! its allowlisted detail and, once finished, a fixed result code and count), never any text of the
+//! reply, and the model the task switched to. Everything in it already crossed to the UI once, so
+//! replaying it adds nothing new (rule #21 as for the live events).
+use crate::{models::Provider, protocol::UiEvent, tool_detail::ToolDetail};
+
+/// The most steps kept (the UI keeps at most as many rows).
+pub const MAX_STEPS: usize = 200;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepView {
+    pub id: String,
+    pub name: String,
+    pub detail: ToolDetail,
+    /// `(ok, code, count)` once the call finished.
+    pub done: Option<(bool, String, u32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnView {
+    pub active: bool,
+    pub steps: Vec<StepView>,
+    /// The model the task switched to and its provider (chela `model_switch`).
+    pub model: Option<(String, Provider)>,
+}
+
+impl TurnView {
+    /// The events that bring a fresh socket to this turn: `turn_started` and the steps so far.
+    /// Nothing when no turn is running (the UI keeps its own finished turns).
+    pub fn replay(&self) -> Vec<UiEvent> {
+        if !self.active {
+            return Vec::new();
+        }
+        let mut out = vec![UiEvent::TurnStarted];
+        for step in &self.steps {
+            out.push(UiEvent::ToolStarted {
+                id: step.id.clone(),
+                name: step.name.clone(),
+                detail: step.detail.clone(),
+            });
+            if let Some((ok, code, count)) = &step.done {
+                out.push(UiEvent::ToolFinished {
+                    id: step.id.clone(),
+                    ok: *ok,
+                    code: code.clone(),
+                    count: *count,
+                });
+            }
+        }
+        out
+    }
+}

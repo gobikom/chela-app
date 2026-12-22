@@ -48,6 +48,7 @@ pub(crate) struct Controller {
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
+    turn: watch::Sender<crate::turn_view::TurnView>,
     /// Whether chela runs with `--approval-channel` (Linux only, chela#1008).
     approval_channel: bool,
     /// The fixed `task_info` frame, sent once per socket on attach.
@@ -68,6 +69,7 @@ impl Controller {
             approval: handle.approval.clone(),
             sandbox_unavailable: handle.sandbox_unavailable.clone(),
             changes: handle.changes.clone(),
+            turn: handle.turn.clone(),
             approval_channel: handle.approval_channel,
             info: to_json(&handle.info.event(handle.counts, &handle.lists)),
             closing: handle.closing.clone(),
@@ -353,6 +355,23 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
 }
 
 /// The changed-files snapshot as the latest value, read at send time (like [`approval_frame`]).
+/// The fixed `task_info` frame with the model (and its provider) the task has switched to, if it has.
+fn info_frame(info: &str, model: Option<&(String, crate::models::Provider)>) -> String {
+    let Some((model, provider)) = model else {
+        return info.to_owned();
+    };
+    let Ok(mut frame) = serde_json::from_str::<serde_json::Value>(info) else {
+        return info.to_owned();
+    };
+    if let Some(map) = frame.as_object_mut() {
+        map.insert("model".into(), model.clone().into());
+        if let Ok(p) = serde_json::to_value(provider) {
+            map.insert("provider".into(), p);
+        }
+    }
+    frame.to_string()
+}
+
 fn changes_frame(changes: &mut watch::Receiver<ChangedFiles>) -> String {
     to_json(&changes.borrow_and_update().event())
 }
@@ -444,13 +463,24 @@ async fn serve_controller<S, E>(
     {
         return;
     }
-    // The task's folder and preset never change: once per socket, on attach only.
+    // Read the running turn after subscribing: an event queued for this socket may repeat a replayed
+    // step (the UI keeps one row per call id), but none is missed.
+    let turn = slot.0.turn.borrow().clone();
+    // The task's folder and preset never change: once per socket, on attach only. The model is the
+    // one that is current (a switch is mirrored here), with its provider (#467).
     if socket
-        .send(Message::text(slot.0.info.clone()))
+        .send(Message::text(info_frame(&slot.0.info, turn.model.as_ref())))
         .await
         .is_err()
     {
         return;
+    }
+    // A socket that attaches mid-turn (a reconnect) is brought to it: the turn and its steps so far.
+    // Never reply text: the UI shows whole messages only, so it cannot show a half one as final.
+    for event in turn.replay() {
+        if socket.send(Message::text(to_json(&event))).await.is_err() {
+            return;
+        }
     }
     // The changed-files list (item 5): the current snapshot on attach, then on every change.
     if socket

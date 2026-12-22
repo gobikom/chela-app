@@ -256,6 +256,7 @@ mod tests {
                 approval,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(Default::default()).0,
+                turn: watch::channel(Default::default()).0,
                 approval_channel,
                 info: TASK_INFO.into(),
                 closing: closing.clone(),

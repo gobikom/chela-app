@@ -205,6 +205,8 @@ pub struct Handle {
     /// The files chela's file tools changed in this task (item 5; see `Session::changes`). A
     /// read-only mirror for controller sockets; kept after chela is gone.
     pub changes: watch::Sender<ChangedFiles>,
+    /// The running turn's steps and model switch (#467), mirrored for sockets that attach mid-turn.
+    pub turn: watch::Sender<crate::turn_view::TurnView>,
     /// How many baseline walks have resolved (complete or not) in this task; `None` where the
     /// folder is not compared. Lets a test write its fixture only once the turn's baseline is
     /// taken. Read by nothing in the bridge.
@@ -250,6 +252,7 @@ impl Handle {
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
             changes: watch::channel(ChangedFiles::default()).0,
+            turn: watch::channel(crate::turn_view::TurnView::default()).0,
             baselines: None,
             compared: None,
             dropped: None,
@@ -364,6 +367,7 @@ pub fn spawn_with_preview_limits(
     let (approval, _) = watch::channel(false);
     let (sandbox_unavailable, _) = watch::channel(false);
     let (changes, _) = watch::channel(ChangedFiles::default());
+    let (turn, _) = watch::channel(crate::turn_view::TurnView::default());
     let closing = Arc::new(AtomicBool::new(false));
     let owner = Arc::new(wire.owner);
     let task = tokio::spawn(supervise(
@@ -378,6 +382,7 @@ pub fn spawn_with_preview_limits(
             approval: approval.clone(),
             sandbox_unavailable: sandbox_unavailable.clone(),
             changes: changes.clone(),
+            turn: turn.clone(),
             closing: closing.clone(),
             root,
             watch,
@@ -394,6 +399,7 @@ pub fn spawn_with_preview_limits(
         approval,
         sandbox_unavailable,
         changes,
+        turn,
         baselines,
         compared,
         dropped,
@@ -415,6 +421,7 @@ struct Shared {
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
+    turn: watch::Sender<crate::turn_view::TurnView>,
     /// The task is closing (`Handle::abort`): the one thing that refuses a preview (#268).
     closing: Arc<AtomicBool>,
     /// The task's canonical work folder, for `Session::with_root`.
@@ -847,6 +854,14 @@ async fn drive(
             *current = waiting;
             changed
         });
+        let view = session.view();
+        state.turn.send_if_modified(|current| {
+            if *current == view {
+                return false;
+            }
+            *current = view;
+            true
+        });
         let files = session.changes();
         state.changes.send_if_modified(|current| {
             if current == files {
@@ -1252,6 +1267,7 @@ mod tests {
             approval: watch::channel(false).0,
             sandbox_unavailable: flag.clone(),
             changes: watch::channel(ChangedFiles::default()).0,
+            turn: watch::channel(crate::turn_view::TurnView::default()).0,
             closing: Arc::default(),
             root: None,
             watch: None,
@@ -1289,6 +1305,7 @@ mod tests {
                 ..ChangedFiles::default()
             })
             .0,
+            turn: watch::channel(crate::turn_view::TurnView::default()).0,
             closing: Arc::default(),
             root: None,
             watch: None,
@@ -1782,6 +1799,7 @@ mod tests {
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
             changes: changes.clone(),
+            turn: watch::channel(crate::turn_view::TurnView::default()).0,
             closing: Arc::default(),
             root: None,
             watch: Some(FolderWatch {
@@ -2141,6 +2159,7 @@ mod tests {
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
+                turn: watch::channel(crate::turn_view::TurnView::default()).0,
                 closing: Arc::default(),
                 root: None,
                 watch: None,
@@ -2431,6 +2450,7 @@ mod tests {
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
+                turn: watch::channel(crate::turn_view::TurnView::default()).0,
                 baselines: None,
                 compared: None,
                 dropped: None,
