@@ -69,6 +69,7 @@ fn record(model: Option<&str>) -> Record {
         theme: Some(Theme::System),
         text_size: Some(TextSize::S),
         notifications: None,
+        sidebar_collapsed: None,
         recent_folders: vec!["~/gone".into(), "~/shop".into()],
         bots: vec![],
     }
@@ -153,7 +154,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     let sandbox = SANDBOX_CHOICE.then_some("read-only");
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":"th","sandbox":sandbox,"model":null,"theme":null,"text_size":null,"notifications":null,
+        json!({"version":1,"language":"th","sandbox":sandbox,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,
             "recent_folders":[launch, "/no/such/folder/anywhere", "~/shop"],"bots":[]})
     );
     let life = life();
@@ -165,7 +166,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":"th","sandbox":sandbox,"model":null,"theme":null,"text_size":null,"notifications":null,"model_reset":true,"first_run":false})
+        json!({"language":"th","sandbox":sandbox,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"model_reset":true,"first_run":false})
     );
     assert_eq!(
         snapshot["recent_folders"],
@@ -179,6 +180,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
             &life,
             pbase(&managed),
             Some(Language::En),
+            None,
             None,
             None,
             None,
@@ -199,6 +201,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
             Some(Language::En),
             None,
             catalog.get(OTHER),
+            None,
             None,
             None,
             None
@@ -238,12 +241,13 @@ async fn without_a_store_the_snapshot_has_no_preferences_and_nothing_is_written(
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Refused
     );
     let command = json!({"type":"preferences","request":"0000000000000001",
-        "base":"0000000000000001","language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null});
+        "base":"0000000000000001","language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null});
     socket
         .send(Message::text(command.to_string()))
         .await
@@ -287,11 +291,11 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
     .await;
     assert_eq!(
         first["preferences"],
-        json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"model_reset":false,"first_run":true})
+        json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"model_reset":false,"first_run":true})
     );
     let sandbox = SANDBOX_CHOICE.then_some("read-only");
     let command = json!({"type":"preferences","request":"0000000000000009",
-        "base":first["preferences_revision"],"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true});
+        "base":first["preferences_revision"],"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true});
     socket
         .send(Message::text(command.to_string()))
         .await
@@ -312,6 +316,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
         theme,
         text_size,
         notifications,
+        sidebar_collapsed,
         ..
     } = dispatch.command()
     else {
@@ -326,6 +331,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
         *theme,
         *text_size,
         *notifications,
+        *sidebar_collapsed,
     );
     assert_eq!(disposition, Disposition::Accepted);
     assert!(dispatch.complete(disposition));
@@ -341,7 +347,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,"model_reset":false,"first_run":false})
+        json!({"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true,"model_reset":false,"first_run":false})
     );
     let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
         .unwrap()
@@ -349,7 +355,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
         .to_owned();
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,
+        json!({"version":1,"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true,
             "recent_folders":[launch],"bots":[]})
     );
     assert!(managed.notifications_on());
@@ -392,6 +398,7 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
             foreign.default_model(),
             None,
             None,
+            None,
             None
         ),
         Disposition::Denied
@@ -404,6 +411,7 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
                 pbase(&managed),
                 None,
                 Some(SafetyPreference::ReadOnly),
+                None,
                 None,
                 None,
                 None,
@@ -425,7 +433,8 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
             Some(other),
             Some(Theme::Light),
             Some(TextSize::L),
-            Some(false)
+            Some(false),
+            None
         ),
         Save::Refused
     );
@@ -440,7 +449,8 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
             Some(other),
             Some(Theme::Light),
             Some(TextSize::L),
-            Some(false)
+            Some(false),
+            None
         ),
         Disposition::Denied
     );
@@ -466,6 +476,7 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
             None,
             None,
             catalog.default_model(),
+            None,
             None,
             None,
             None
@@ -734,6 +745,7 @@ async fn an_unreadable_file_that_cannot_be_kept_means_no_store_and_no_write() {
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Refused
@@ -775,6 +787,7 @@ async fn a_save_after_an_unreadable_file_keeps_the_old_bytes_in_the_backup() {
                 None,
                 None,
                 None,
+                None,
                 None
             ),
             Save::Written,
@@ -812,7 +825,17 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     let life = life();
     // The defaults, exactly what the snapshot shows.
     assert_eq!(
-        managed.apply_preferences(&life, pbase(&managed), None, None, None, None, None, None),
+        managed.apply_preferences(
+            &life,
+            pbase(&managed),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Disposition::Accepted
     );
     let snapshot = receive(&mut socket, |v| {
@@ -821,7 +844,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     .await;
     assert_eq!(
         snapshot["preferences"],
-        json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"model_reset":false,"first_run":false})
+        json!({"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"model_reset":false,"first_run":false})
     );
     let launch = chela_bridge::folder::resolve(dir.path().join("work").to_str().unwrap())
         .unwrap()
@@ -829,7 +852,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
         .to_owned();
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,
+        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,
             "recent_folders":[launch],"bots":[]})
     );
     managed.close_listener();
@@ -838,7 +861,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     // rewrite, which shows the write happened), and the first run stays over.
     write(
         &prefs,
-        json!({"version":1,"language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,
+        json!({"version":1,"language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,
             "recent_folders":[launch],"extra":true}),
     );
     let (managed, _, shown) = first_preferences(dir.path(), &prefs).await;
@@ -851,13 +874,14 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Written
     );
     assert_eq!(
         saved(&prefs),
-        json!({"version":1,"language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,
+        json!({"version":1,"language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,
             "recent_folders":[launch],"bots":[]})
     );
     managed.close_listener();
@@ -883,6 +907,7 @@ async fn a_refused_save_keeps_the_first_run() {
             None,
             None,
             foreign.default_model(),
+            None,
             None,
             None,
             None
@@ -916,6 +941,7 @@ async fn a_failed_write_changes_nothing_and_keeps_the_first_run() {
             &life,
             pbase(&managed),
             Some(Language::Th),
+            None,
             None,
             None,
             None,
@@ -1106,6 +1132,7 @@ async fn preferences_save_keeps_bots_and_bots_save_keeps_preferences() {
             None,
             None,
             Some(Theme::Light),
+            None,
             None,
             None
         ),
@@ -1418,7 +1445,7 @@ async fn an_unreadable_file_that_cannot_be_kept_gives_the_not_saved_notice() {
 
 fn preferences_command(request: &str, base: &Value, language: &str) -> Value {
     json!({"type":"preferences","request":request,"base":base,"language":language,"sandbox":null,
-        "model":null,"theme":null,"text_size":null,"notifications":null})
+        "model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null})
 }
 
 fn bots_command(request: &str, base: &Value, ids: &[&str]) -> Value {
@@ -1455,6 +1482,7 @@ fn dispatch(managed: &Managed, life: &Life<Startup, TaskDriver, ChildObservation
             theme,
             text_size,
             notifications,
+            sidebar_collapsed,
             ..
         } => managed.apply_preferences(
             life,
@@ -1465,6 +1493,7 @@ fn dispatch(managed: &Managed, life: &Life<Startup, TaskDriver, ChildObservation
             *theme,
             *text_size,
             *notifications,
+            *sidebar_collapsed,
         ),
         TaskCommand::Bots { base, bots, .. } => managed.apply_bots(life, *base, bots),
         _ => panic!("a preferences or bots command expected"),
@@ -1498,6 +1527,7 @@ async fn a_preferences_write_queued_in_the_bridge_before_a_change_and_dispatched
         managed.set_preferences(
             pbase(&managed),
             Some(Language::En),
+            None,
             None,
             None,
             None,
@@ -1624,7 +1654,7 @@ async fn a_setter_waiting_for_the_saving_lock_compares_after_it_has_the_lock() {
     let holding = managed.lock_saving();
     let outcome = std::thread::scope(|scope| {
         let setter = scope.spawn(|| {
-            managed.set_preferences(base, Some(Language::Th), None, None, None, None, None)
+            managed.set_preferences(base, Some(Language::Th), None, None, None, None, None, None)
         });
         // The event, not a delay: the setter found the lock held and is about to wait.
         contended
@@ -1659,6 +1689,7 @@ async fn refused_and_stale_writes_do_not_bump_the_revision() {
             foreign.default_model(),
             None,
             None,
+            None,
             None
         ),
         Save::Refused
@@ -1668,7 +1699,16 @@ async fn refused_and_stale_writes_do_not_bump_the_revision() {
     // Stale: a revision that is not the current one.
     let wrong = Revision::from(before.0.value() + 7);
     assert_eq!(
-        managed.set_preferences(wrong, Some(Language::Th), None, None, None, None, None),
+        managed.set_preferences(
+            wrong,
+            Some(Language::Th),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Save::Stale
     );
     assert_eq!(managed.set_bots(wrong, &[sample_bot("one")]), Save::Stale);
@@ -1676,7 +1716,16 @@ async fn refused_and_stale_writes_do_not_bump_the_revision() {
     assert!(!prefs.join(FILE_NAME).exists(), "nothing was written");
     // A refused or stale write checks nothing it should not: the current revision still works.
     assert_eq!(
-        managed.set_preferences(before.0, Some(Language::Th), None, None, None, None, None),
+        managed.set_preferences(
+            before.0,
+            Some(Language::Th),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Save::Written
     );
     assert_eq!(managed.revisions().0.value(), before.0.value() + 1);
@@ -1701,6 +1750,7 @@ async fn a_bots_change_does_not_make_a_preferences_write_stale() {
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Written,
@@ -1711,6 +1761,7 @@ async fn a_bots_change_does_not_make_a_preferences_write_stale() {
         managed.set_preferences(
             preferences,
             Some(Language::En),
+            None,
             None,
             None,
             None,
@@ -1747,7 +1798,7 @@ async fn without_a_store_the_snapshot_has_no_revisions() {
     assert!(snapshot.get("bots_revision").is_none(), "{snapshot}");
     let one = Revision::from(1);
     assert_eq!(
-        managed.set_preferences(one, None, None, None, None, None, None),
+        managed.set_preferences(one, None, None, None, None, None, None, None),
         Save::Refused
     );
     assert_eq!(managed.set_bots(one, &[]), Save::Refused);
@@ -1820,6 +1871,7 @@ async fn the_welcome_save_after_a_setup_language_writes_it_once_and_ends_the_fir
             &life(),
             pbase(&managed),
             Some(Language::Ja),
+            None,
             None,
             None,
             None,
