@@ -75,7 +75,7 @@ export function useAiLive(): Live | null {
   const save = useCallback(async (provider: KeyProvider, key: string) => {
     const result = await saveKey(provider, key);
     if (!alive.current) return false;
-    setNotice(result.kind === "refused" ? result.problem : result.kind === "saved" ? null : "keychain_failed");
+    setNotice(result.kind === "refused" ? result.problem : result.kind === "saved" ? null : "store_failed");
     if (result.kind !== "saved") return false;
     // Shown at once from the host's own answer (last four only); the status check follows in the background.
     setStatus((s) => (s === null ? s : { ...s, saved: { ...s.saved, [provider]: result.last4 } }));
@@ -85,7 +85,7 @@ export function useAiLive(): Live | null {
   const remove = useCallback(async (provider: KeyProvider) => {
     const result = await removeKey(provider);
     if (!alive.current) return false;
-    setNotice(result.kind === "refused" ? result.problem : result.kind === "removed" ? null : "keychain_failed");
+    setNotice(result.kind === "refused" ? result.problem : result.kind === "removed" ? null : "store_failed");
     if (result.kind !== "removed") return false;
     setStatus((s) => {
       if (s === null) return s;
@@ -234,7 +234,7 @@ export function KeyField({ provider, name, saved, last4, live }: { provider: Key
         <Button type="submit" variant="primary" size="sm" aria-disabled={busy || value === "" || undefined}>{t("ai.key.save")}</Button>
         {replacing && <Button variant="ghost" size="sm" onClick={() => { setValue(""); setWant("replace"); setReplacing(false); }}>{t("ai.key.cancel")}</Button>}
       </div>
-      <p id={noteId} className="m-0 text-13 text-muted">{t("ai.key.keychain_note")}</p>
+      <p id={noteId} className="m-0 text-13 text-muted">{t("ai.key.storage_note")}</p>
     </form>
   );
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import i18n, { OFFERED, resources } from "../i18n";
 import { TOOL_KINDS } from "../protocol";
+import type { Step } from "../bridge/store";
 import { STEP_KEYS, kindOfStep, stepText } from "./tool-labels";
 
 const t = i18n.t.bind(i18n);
@@ -9,7 +10,10 @@ describe("tool labels (#467)", () => {
   it("takes the kind from the bridge's detail, else from the tool name", () => {
     expect(kindOfStep({ name: "whatever", detail: { kind: "edit" } })).toBe("edit");
     expect(kindOfStep({ name: "bash" })).toBe("command");
-    expect(kindOfStep({ name: "grep" })).toBe("search");
+    expect(kindOfStep({ name: "grep_search" })).toBe("search");
+    expect(kindOfStep({ name: "http_fetch" })).toBe("web");
+    expect(kindOfStep({ name: "web_search" })).toBe("web_search");
+    expect(kindOfStep({ name: "read_files" })).toBe("read");
     expect(kindOfStep({ name: "mcp__drive__list" })).toBe("connector");
     expect(kindOfStep({ name: "mcp__chela__x" })).toBe("other");
     expect(kindOfStep({ name: "toString" })).toBe("other");
@@ -24,12 +28,32 @@ describe("tool labels (#467)", () => {
     expect(read("error")).toBe("Couldn't read sales.xlsx");
     expect(read("stopped")).toBe("Stopped: Reading sales.xlsx");
     // The bridge sends a program name for a command and a connector's name: the label carries it; a search never has a subject.
-    // A command line is free text: it never labels a step, even if a bridge sent one.
-    expect(stepText({ name: "bash", status: "ok", detail: { kind: "command", subject: "rm" } }, t).label).toBe("Ran a command");
+    expect(stepText({ name: "bash", status: "ok", detail: { kind: "command", subject: "git" } }, t).label).toBe("Ran git");
+    expect(stepText({ name: "bash", status: "ok", detail: { kind: "command" } }, t).label).toBe("Ran a command");
     expect(stepText({ name: "mcp__a__b", status: "running", detail: { kind: "connector", subject: "crm" } }, t).label).toBe("Using crm");
-    expect(stepText({ name: "grep", status: "ok", detail: { kind: "search", subject: "x" } }, t).label).toBe("Searched the folder");
+    expect(stepText({ name: "grep_search", status: "ok", detail: { kind: "search", subject: "x" } }, t).label).toBe("Searched files");
     expect(stepText({ name: "read_file", status: "ok" }, t).label).toBe("Read a file");
     expect(stepText({ name: "bash", status: "error" }, t).label).toBe("Command failed");
+  });
+
+  it("reads like the real tools do", async () => {
+    await i18n.changeLanguage("en");
+    const text = (name: string, detail: Parameters<typeof stepText>[0]["detail"], status: "ok" | "running" | "error" = "ok", reason?: Step["reason"]) => stepText({ name, status, detail, ...(reason && { reason }) }, t).label;
+    expect(text("read_files", { kind: "read", count: 3 })).toBe("Read 3 files");
+    expect(text("read_files", { kind: "read", count: 3 }, "running")).toBe("Reading 3 files");
+    expect(text("read_files", { kind: "read", count: 3 }, "error")).toBe("Couldn't read 3 files");
+    expect(text("read_files", { kind: "read", subject: "a.md" })).toBe("Read a.md");
+    expect(text("http_fetch", { kind: "web", subject: "example.com" })).toBe("Fetched example.com");
+    expect(text("http_fetch", { kind: "web" })).toBe("Fetched a web page");
+    expect(text("web_search", { kind: "web_search" })).toBe("Searched the web");
+    expect(text("x_search", { kind: "web_search", subject: "X" })).toBe("Searched X");
+    expect(text("skill", { kind: "skill", subject: "deploy" })).toBe("Used the deploy skill");
+    expect(text("agent", { kind: "agent" })).toBe("Asked a helper");
+    expect(text("bash", { kind: "command", subject: "python3" })).toBe("Ran python3");
+    expect(text("bash", { kind: "command", subject: "git" }, "error", { code: "exit", exit: 2 })).toBe("git failed (exit 2)");
+    expect(text("bash", { kind: "command" }, "error", { code: "exit", exit: 2 })).toBe("Command failed (exit 2)");
+    expect(text("bash", { kind: "command" }, "error", { code: "timeout" })).toBe("Command failed (timed out)");
+    expect(text("bash", { kind: "command" }, "error", { code: "blocked" })).toBe("Command failed · blocked by Safety");
   });
 
   it("puts a subject in as text, whatever it holds", async () => {
@@ -41,7 +65,7 @@ describe("tool labels (#467)", () => {
   it.each(OFFERED)("has every step key in %s, with the subject slot where English has it", (lang) => {
     const strings = resources[lang].translation as Record<string, string>;
     const english = resources.en.translation as Record<string, string>;
-    expect(STEP_KEYS.length).toBe(1 + 4 * 3 * 2 + 5 * 3);
+    expect(STEP_KEYS.length).toBe(1 + 1 + 7 * 3 * 2 + 3 * 3 + 6 + 2 + 5);
     for (const key of STEP_KEYS) {
       expect(strings[key], key).toBeTruthy();
       expect(strings[key]!.includes("{{subject}}"), key).toBe(english[key]!.includes("{{subject}}"));

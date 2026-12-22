@@ -1,4 +1,8 @@
-use crate::{models::Provider, tool_detail::ToolDetail, wire::SandboxPreset};
+use crate::{
+    models::Provider,
+    tool_detail::{CommandText, ToolDetail},
+    wire::SandboxPreset,
+};
 use serde::{Deserialize, Serialize};
 
 /// Longest accepted prompt text (B5).
@@ -110,6 +114,8 @@ pub enum ActivityCategory {
     /// A chela helper (sub-agent) started / finished: announced once each in the Activity list.
     HelperStarted,
     HelperFinished,
+    /// chela blocked an action and said so without naming the call: a turn-level notice, attached to no step.
+    ActionBlocked,
 }
 
 /// What kind of helper chela started, from a closed set. Never carries chela's own `subagent_type`
@@ -261,12 +267,19 @@ pub enum UiEvent {
     },
     /// Chela withdrew the preview it streamed (`message_delta_reset`).
     TextDeltaReset,
+    /// A tool call the bridge does not show (chela bookkeeping, #476) began: the reply's next
+    /// segment starts, so its deltas stream again (what `tool_started` does for a shown call).
+    ReplyContinues,
     /// The tool's name and a bounded display `detail` derived from its input (#467, reopening
     /// #200 for this one field): the raw `input` never crosses, and the detail is never logged.
     ToolStarted {
         id: String,
         name: String,
         detail: ToolDetail,
+        /// The full text of a shell command (#476), bounded, for the UI to show on request. Its
+        /// `Debug` hides the text; never logged, never in `detail`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<CommandText>,
     },
     /// The task's model changed (chela `model_switch`); a syntax-checked id and its provider,
     /// which always change together.
@@ -274,11 +287,15 @@ pub enum UiEvent {
         model: String,
         provider: Provider,
     },
-    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error` or `blocked`).
+    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error`,
+    /// `blocked`, `unknown` (a shell result chela cut or the bridge could not read: ok, but with no mark), or for a failed shell command `exit`, `timeout`, `interrupted`, `signal`,
+    /// `output_limit`); `exit` is the exit status 1..=255 when `code` is `exit` (#476).
     ToolFinished {
         id: String,
         ok: bool,
         code: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit: Option<u8>,
     },
     /// Sent first in the replay to a socket that attaches mid-turn (#467): how many earlier steps,
     /// and how many of them failed, the bridge no longer holds a row for. They count in the totals.

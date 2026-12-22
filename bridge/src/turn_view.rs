@@ -3,7 +3,11 @@
 //! its allowlisted detail and, once finished, a fixed result code and count), never any text of the
 //! reply, and the model the task switched to. Everything in it already crossed to the UI once, so
 //! replaying it adds nothing new (rule #21 as for the live events).
-use crate::{models::Provider, protocol::UiEvent, tool_detail::ToolDetail};
+use crate::{
+    models::Provider,
+    protocol::UiEvent,
+    tool_detail::{CommandText, ToolDetail},
+};
 
 /// The most steps kept (the UI keeps at most as many rows).
 pub const MAX_STEPS: usize = 200;
@@ -13,8 +17,10 @@ pub struct StepView {
     pub id: String,
     pub name: String,
     pub detail: ToolDetail,
-    /// `(ok, code)` once the call finished.
-    pub done: Option<(bool, String)>,
+    /// The shell command text, for the UI's expandable row (#476). Hidden from `Debug`.
+    pub command: Option<CommandText>,
+    /// `(ok, code, exit)` once the call finished.
+    pub done: Option<(bool, String, Option<u8>)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,12 +52,14 @@ impl TurnView {
                 id: step.id.clone(),
                 name: step.name.clone(),
                 detail: step.detail.clone(),
+                command: step.command.clone(),
             });
-            if let Some((ok, code)) = &step.done {
+            if let Some((ok, code, exit)) = &step.done {
                 out.push(UiEvent::ToolFinished {
                     id: step.id.clone(),
                     ok: *ok,
                     code: code.clone(),
+                    exit: *exit,
                 });
             }
         }

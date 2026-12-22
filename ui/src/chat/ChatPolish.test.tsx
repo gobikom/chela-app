@@ -330,7 +330,7 @@ describe("task model chip", () => {
   it("T-U13: shows the provider tile; says why it is locked while chela replies, and the fixed reason otherwise", () => {
     taskInfo();
     render(<TaskModelLabel />, { wrapper });
-    expect(label().querySelector("[data-provider-tile]")).toHaveAttribute("data-letter", en["ai.provider.chatgpt"].charAt(0));
+    expect(label().querySelector("[data-provider-tile]")).toHaveAttribute("data-letter", "G"); // the Settings letter, not the first letter of "ChatGPT (Codex)"
     expect(label()).toHaveAccessibleDescription(en["model.fixed"]);
     expect(label().querySelector("svg")).toBeNull();
     start();

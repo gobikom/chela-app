@@ -570,9 +570,10 @@ pub fn start(handle: AppHandle) {
     start_after_keys(handle);
 }
 
-/// Reads the saved API keys from the Keychain before the first task starts, off the main thread
-/// (a locked Keychain shows a system prompt and waits for the answer). The remembered model is not
-/// known yet, so every provider's key is staged; the start takes only its own model's. A Keychain
+/// Moves keys an earlier version saved in the Keychain into the key file (once, macOS), then reads the
+/// saved API keys from the file before the first task starts, off the main thread (a locked Keychain
+/// may show a system prompt during the move). The remembered model is not
+/// known yet, so every provider's key is staged; the start takes only its own model's. A read
 /// error stages nothing and the app starts without keys (fail closed). Where keys are not offered
 /// it starts at once.
 fn start_after_keys(handle: AppHandle) {
@@ -580,6 +581,8 @@ fn start_after_keys(handle: AppHandle) {
         return start_bridge(handle);
     }
     tauri::async_runtime::spawn_blocking(move || {
+        crate::keys::sweep_at_startup();
+        crate::keys::migrate_once();
         crate::keys::stage_for(&crate::keys::KeyProvider::ALL);
         let target = handle.clone();
         if handle
@@ -825,7 +828,7 @@ fn schedule_management(handle: AppHandle) {
                 Some(true) => {}
             }
             // A task start's key is read here, off the acting thread and outside the lifecycle and
-            // session locks: a locked Keychain may show a prompt and wait. The claim below still
+            // session locks (file I/O). The claim below still
             // checks lease and deadline, so a start that went away first never takes the key.
             if let Some(model) = managed(&handle).queued_start_model()
                 && let Some(provider) = crate::keys::KeyProvider::of_model(&model)

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
+import { PROVIDER_LETTER } from "../ui/ProviderTile";
 
 class FixtureSocket {
   readyState = 1;
@@ -349,7 +350,7 @@ const keyChoice = { ...choice, models: [CLAUDE, GPT, ANTHROPIC, OPENAI], default
 
 type Call = { action: string; [key: string]: unknown };
 /** A fake desktop host: it answers `ai_services` like the real one (the key goes in once and never comes back). */
-function aiHost(over: { keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
+function aiHost(over: { keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
   const saved = new Map<string, string>();
   const calls: Call[] = [];
   const reply = async (request: Call): Promise<unknown> => {
@@ -357,7 +358,7 @@ function aiHost(over: { keys?: boolean; checkable?: boolean; busyAtOpen?: boolea
     switch (request.action) {
       case "status":
         return {
-          outcome: "status", keys: over.keys ?? true, checkable: over.checkable ?? true, problem: over.problem ?? null,
+          outcome: "status", keys: over.keys ?? true, checkable: over.checkable ?? true, problem: over.problem ?? null, notice: over.notice ?? null,
           // A Test holds the live check: the first answer is not live, the one that waits for it is.
           live: !(over.busyAtOpen && request.wait !== true),
           services: Object.entries(over.services ?? {}).map(([provider, state]) => ({ provider, state })),
@@ -416,7 +417,31 @@ it("desktop honesty: no Verified, Connected, Signed out, Sign out, usage, fallba
   await screen.findByText("Signed in");
   const body = screen.getByRole("tabpanel").textContent ?? "";
   for (const text of ["Verified", "Connected", "Signed out", "Sign out", "used this week", "% used", "Spending cap", "Fallback", "Full access"]) expect(body, text).not.toContain(text);
-  expect(screen.queryByRole("button", { name: /sign/i })).toBeNull();
+  // The only "sign" control is the closed "Sign in again" disclosure of the signed-in card: it never signs in itself.
+  expect(screen.getAllByRole("button", { name: /sign/i }).map((b) => [b.textContent, b.getAttribute("aria-expanded")])).toEqual([["Sign in again", "false"]]);
+});
+
+it("a signed-in subscription card hides the Terminal steps behind Sign in again; a card that needs sign-in shows them", async () => {
+  aiHost({ services: { chatgpt: "signed_in", grok: "needs_sign_in" } });
+  const { u } = await openScreen(keyChoice);
+  const accounts = groupRows("Your AI accounts");
+  await within(accounts[1]!).findByText("Signed in");
+  const chatgpt = accounts[1]!, grok = accounts[2]!;
+  expect(within(chatgpt).queryByText("chela login codex")).toBeNull();
+  const again = within(chatgpt).getByRole("button", { name: "Sign in again" });
+  expect(again).toHaveAttribute("aria-expanded", "false");
+  await u.click(again);
+  expect(again).toHaveAttribute("aria-expanded", "true");
+  expect(within(chatgpt).getByText("chela login codex")).toBeVisible();
+  expect(within(grok).queryByRole("button", { name: "Sign in again" })).toBeNull();
+  expect(within(grok).getByText("chela login grok")).toBeVisible();
+});
+
+it("every Settings row mark uses the one shared provider letter", async () => {
+  await openScreen(keyChoice);
+  const letters = (name: string) => groupRows(name).map((r) => r.querySelector("span[aria-hidden='true']")!.textContent);
+  expect(letters("Your AI accounts")).toEqual([PROVIDER_LETTER.claude_code, PROVIDER_LETTER.chatgpt, PROVIDER_LETTER.grok]);
+  expect(letters("Pay-per-use API keys")).toEqual([PROVIDER_LETTER.anthropic, PROVIDER_LETTER.openai]);
 });
 
 it("U1: Save sends the key once, clears the field, shows only bullets and the last four, and the page never holds the key again", async () => {
@@ -426,7 +451,7 @@ it("U1: Save sends the key once, clears the field, shows only bullets and the la
   const field = within(anthropic).getByLabelText("API key for Anthropic API");
   expect(field).toHaveAttribute("type", "password");
   expect(field).toHaveAttribute("autocomplete", "off");
-  expect(within(anthropic).getByText(/Saved in your Mac's Keychain/)).toBeVisible();
+  expect(within(anthropic).getByText(/Saved on this computer, in chela app's own settings, where only your user account can read it/)).toBeVisible();
   const save = within(anthropic).getByRole("button", { name: "Save" });
   await u.click(save); // empty: nothing is sent
   expect(host.calls.filter((c) => c.action === "save")).toHaveLength(0);
@@ -465,20 +490,33 @@ it("Replace shows the empty field again (and Cancel goes back); Remove asks for 
   expect(within(anthropic).getByLabelText("API key for Anthropic API")).toHaveFocus();
 });
 
-it("U7: a Keychain problem shows a fixed warning, at launch and after a refused save, and the field is cleared", async () => {
-  aiHost({ problem: "keychain_locked" });
+it("U7: a key file problem shows a fixed warning, at launch and after a refused save, and the field is cleared", async () => {
+  aiHost({ problem: "store_unreadable" });
   await openScreen(keyChoice);
-  expect(await screen.findByText("Your Keychain is locked. Unlock your Mac's Keychain, then try again.")).toBeVisible();
+  expect(await screen.findByText("chela app couldn't read its saved keys. Save your key again to replace them.")).toBeVisible();
   cleanup();
-  aiHost({ save: "keychain_denied" });
+  aiHost({ save: "store_failed" });
   const { u } = await openScreen(keyChoice);
   const openai = await row("Pay-per-use API keys", "OpenAI API");
   const field = within(openai).getByLabelText("API key for OpenAI API");
   await u.type(field, KEY);
   await u.click(within(openai).getByRole("button", { name: "Save" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("chela app wasn't allowed to use the Keychain.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("The key couldn't be saved. Try again.");
   expect(field).toHaveValue("");
   expect(document.body.innerHTML).not.toContain("SECRETVALUE");
+});
+
+it("#476: a failed move of an earlier version's Keychain key says so, once, above the key rows", async () => {
+  aiHost({ notice: "keychain_move_failed" });
+  await openScreen(keyChoice);
+  const notice = await screen.findByText("chela app couldn't move a key saved by an earlier version out of your Mac's Keychain. Paste the key again to save it.");
+  expect(notice).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+  cleanup();
+  aiHost({});
+  await openScreen(keyChoice);
+  await screen.findByRole("heading", { level: 2, name: "Pay-per-use API keys" });
+  expect(screen.queryByText(/earlier version/)).toBeNull();
 });
 
 it("U3: Test shows Testing…, then a fixed success or plain reason in a live region; the cost note stays", async () => {

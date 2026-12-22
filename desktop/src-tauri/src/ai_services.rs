@@ -1,4 +1,4 @@
-//! Settings › AI services (#469): API keys in the macOS Keychain, live status, and Test.
+//! Settings › AI services (#469): API keys in a per-user file, live status, and Test.
 //!
 //! One command with a closed action set. The page sends a key once (`save`) and never gets it
 //! back: a reply holds the provider and the last four characters only. See [`crate::keys`] for the
@@ -7,7 +7,7 @@
 //!
 //! Every failure is a fixed code from a closed set. The log gets `chela-app: ai_services <action>
 //! <code>` and nothing else.
-use crate::keys::{self, ApiKey, KeyError, KeyProvider, SecretStore};
+use crate::keys::{self, ApiKey, KeyError, KeyNotice, KeyProvider, SecretStore};
 use crate::picker;
 use chela_bridge::models::Provider;
 use serde::{Deserialize, Serialize};
@@ -142,8 +142,10 @@ pub(crate) enum Reply {
         live: bool,
         services: Vec<ServiceStatus>,
         saved: Vec<SavedKey>,
-        /// The Keychain problem from launch, if any.
+        /// The key file problem from this read, if any.
         problem: Option<KeyError>,
+        /// A one-time fact about moving an earlier version's Keychain keys into the file, if any.
+        notice: Option<KeyNotice>,
     },
     Saved {
         provider: KeyProvider,
@@ -234,6 +236,8 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 pub(crate) struct Ctx<'a> {
     /// This build offers keys (macOS). `false`: nothing is stored, probed or shown.
     pub keys_on: bool,
+    /// What the Keychain move left (see `keys::notice`).
+    pub notice: Option<KeyNotice>,
     pub store: &'a dyn SecretStore,
     pub slot: &'a AtomicBool,
     /// The resolved chela; `None` when this session has none.
@@ -274,7 +278,7 @@ fn save(ctx: &Ctx<'_>, provider: KeyProvider, parsed: Result<ApiKey, KeyError>) 
         Ok(key) => key,
         Err(reason) => return refused(reason),
     };
-    // The Keychain updates an existing item in place, so a failed replace leaves the old key as it was.
+    // The file is replaced atomically, so a failed save leaves the old keys as they were.
     if let Err(reason) = ctx.store.set(provider, &key) {
         return refused(reason);
     }
@@ -290,7 +294,7 @@ fn remove(ctx: &Ctx<'_>, provider: KeyProvider) -> Reply {
             reason: KeyError::Unsupported,
         };
     }
-    // A missing item is success; on any other error the Keychain still has the key.
+    // A missing key is success; on any other error the file still has the key.
     match ctx.store.delete(provider) {
         Ok(()) => Reply::Removed { provider },
         Err(reason) => Reply::Refused { reason },
@@ -307,7 +311,7 @@ fn checkable(chela: &Path, wait: Duration) -> bool {
 
 fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
     let keys_on = ctx.keys_on;
-    // Everything the page shows about keys comes from this one read of the Keychain, taken after
+    // Everything the page shows about keys comes from this one read of the key file, taken after
     // the probe: `saved`, the masks and each service's `key_saved` agree with each other.
     let reply = |checkable, live, rows: Option<&[AuthRow]>| {
         let snapshot = if keys_on {
@@ -334,6 +338,7 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
                 .map(|(provider, last4)| SavedKey { provider, last4 })
                 .collect(),
             problem: snapshot.problem,
+            notice: ctx.notice,
         }
     };
     // Off macOS nothing is offered, so nothing is run.
@@ -345,7 +350,7 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
         return reply(false, true, None);
     }
     // One probe at a time. With `wait` the live check waits for a Test in flight, then runs;
-    // without it a busy slot is answered at once, from the Keychain alone.
+    // without it a busy slot is answered at once, from the key file alone.
     let slot = if wait {
         Slot::wait(ctx.slot, ctx.slot_wait, ctx.cancel)
     } else {
@@ -354,7 +359,7 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
     let Some(slot) = slot else {
         return reply(true, false, None);
     };
-    // No keys: `auth status` needs none (a saved key is reported from the Keychain), and a probe is not a task.
+    // No keys: `auth status` needs none (a saved key is reported from the key file), and a probe is not a task.
     let ran = probe::run(
         chela,
         &["auth", "status", "--json"],
@@ -479,7 +484,7 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
     if !checkable(chela, ctx.version_wait) {
         return Reply::Unsupported;
     }
-    // Only this model's own provider key (a Grok or ChatGPT test gets none), read from the Keychain
+    // Only this model's own provider key (a Grok or ChatGPT test gets none), read from the key file
     // now: a deleted or unreadable item gives the child no key. The result says which key it was.
     let provider = KeyProvider::of_model(model);
     let key = match provider.map(|p| ctx.store.get(p)).transpose() {
@@ -599,6 +604,7 @@ pub(crate) async fn ai_services(
         let in_catalog = |id: &str| managed.catalog_has(id);
         let ctx = Ctx {
             keys_on: keys::supported(),
+            notice: keys::notice(),
             store: store.as_ref(),
             slot: &RUNNING,
             chela: chela.as_deref(),
@@ -615,7 +621,7 @@ pub(crate) async fn ai_services(
     Ok(done.unwrap_or_else(|_| {
         crate::stop_log::warning(log_line(action, "failed"));
         Reply::Refused {
-            reason: KeyError::KeychainFailed,
+            reason: KeyError::StoreFailed,
         }
     }))
 }

@@ -126,6 +126,10 @@ pub fn run() {
                 // is open yet: no window, no profile write.
                 std::process::exit(0);
             }
+            // Where the API-key file lives (#476): the app's per-user data folder. No path is logged.
+            if let Ok(dir) = app.path().app_data_dir() {
+                keys::init(dir);
+            }
             // The Setup window is built here, not from the config, so its first frame has the saved Theme (#387).
             run::build_setup_window(&handle)?;
             let init_err = handle.state::<run::Diag>().0.clone();

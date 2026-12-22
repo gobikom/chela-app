@@ -64,7 +64,7 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `Segmented` | Pick one of a few. `kind="radio"` (a form value), `kind="toggle"` (buttons with `aria-pressed`), `fixed` for S / M / L. |
 | `Switch` | An on/off setting that applies at once. `role="switch"` button; `size` md 44x24 / sm 36x20; optional `label` + `description`. Never a checkbox for this, never hand-rolled. |
 | `Card` | Every boxed surface (`rounded-xl`, hairline edge, no shadow). `variant` plain / list (rows with hairlines) / interactive (button card) / selectable (label around a radio) / dashed (empty state, add tile); `pad` xs / sm / md / lg; optional `header`. |
-| `Disclosure` | A collapsible group: a full-width header button (`aria-expanded`, chevron, label, optional count Badge) and a body shown only while open. |
+| `Disclosure` | A collapsible group: a full-width header button (`aria-expanded`, chevron, label, optional count Badge) and a body shown only while open. `variant="row"` is one quiet list row (a chat step) that opens to its body, chevron last. |
 | `RowButton` | A whole list row as one button, inside `Card variant="list"` (hover `ctl-h`, inset focus ring; `selected` = `ctl-h` fill + `aria-current`). For a row that opens something. |
 | `NavItem` | A sidebar row on the `panel`: icon + label (expanded, 232px sidebar) or icon-only with a tooltip (collapsed, 56px rail). Idle `text2`, hover `ctl`, the open screen `ctl-h` + `aria-current="page"`, inset focus ring. Optional key hint, count badge or dot (drawn by CSS, the accessible `name` carries the count); `wrap` lets a long label take more lines instead of an ellipsis. |
 | `PageTabs` | A tablist with a panel (roving tabindex, arrows, Home / End). |

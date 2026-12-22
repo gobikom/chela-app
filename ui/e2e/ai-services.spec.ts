@@ -217,8 +217,8 @@ test("Copy works from the keyboard and the failed-turn chip appears on the task'
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("chela login codex");
 });
 
-// ---- #469: keys in the Keychain, live status and Test (macOS desktop). The host's one `ai_services` command is faked in the page,
-// so no chela runs, no real Keychain or ~/.chela is touched, and no provider is called. Every wait is on what the page shows.
+// ---- #469: keys in a per-user file, live status and Test (macOS desktop). The host's one `ai_services` command is faked in the page,
+// so no chela runs, no real key file or ~/.chela is touched, and no provider is called. Every wait is on what the page shows.
 type AiWindow = typeof window & { __TAURI_INTERNALS__?: unknown; __aiCalls: Record<string, unknown>[]; __aiReplies: string[] };
 const KEY_MODELS = [...MODELS.slice(0, 3), { id: "claude-sonnet-5", provider: "anthropic" }, { id: "gpt-6", provider: "openai" }];
 const KEY = "sk-test-SECRETVALUE-a1F4";

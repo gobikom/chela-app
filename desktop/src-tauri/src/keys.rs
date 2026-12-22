@@ -1,19 +1,37 @@
-//! Provider API keys in the macOS Keychain (#469).
+//! Provider API keys in one per-user file (#469, #476).
 //!
-//! Invariant: a saved key value exists only in (a) the Keychain item
-//! `digital.goko.chela-app.api-key` / `<provider>`, (b) a [`Stage`] ticket that lives for one task start, and (c) the
-//! environment of chela processes this app starts, under the provider's own variable. It never
-//! reaches a page reply, a log line, argv, a file this app writes, an error text or a `Debug`
-//! rendering. Every Keychain failure becomes one fixed [`KeyError`] code.
+//! Invariant: a saved key value exists only in (a) `api-keys.json` in the app's per-user data folder, (b) a
+//! [`Stage`] ticket that lives for one task start, and (c) the environment of chela processes this app starts,
+//! under the provider's own variable. It never reaches a page reply, a log line, argv, any other file this app
+//! writes (and nothing at all is written in the user's project folder), an error text or a `Debug` rendering.
+//! Every store failure becomes one fixed [`KeyError`] code.
 //!
-//! The store is a trait so every test uses [`tests::MemoryStore`]; only the `#[ignore]`d K8 test
-//! touches the real Keychain, under its own throwaway service name.
+//! The file is the single authority: every read opens it fresh, off-lock; writes are serialized by one process
+//! mutex and replace the file atomically (a staged temp file, synced, then renamed over it), so a reader sees the
+//! old or the new whole file and a failed write leaves the old one. Unix: folder 0700 and file 0600, set on create
+//! and repaired on every write. Windows: the file sits under `%APPDATA%\<identifier>`, whose default ACL gives
+//! access to the user, SYSTEM and Administrators only; the app sets no ACL itself. A file that is oversized, not a
+//! regular file, not exactly the expected shape or holding an invalid key reads as `store_unreadable`; the next
+//! Save replaces it with a fresh record.
+//!
+//! The store is a trait so every test uses [`tests::MemoryStore`] or a temp folder; only the `#[ignore]`d K8 test
+//! touches the real Keychain, under its own throwaway service name. The Keychain is used on macOS only to move a
+//! key an earlier version saved there into the file, once (`migrate`).
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
+use tempfile::NamedTempFile;
 
-/// The Keychain `service` of every item this app stores.
+/// The Keychain `service` of the items an earlier version stored (read only to move them out).
 #[cfg(target_os = "macos")]
 const SERVICE: &str = "digital.goko.chela-app.api-key";
+/// The key file's name in the app's data folder.
+const FILE_NAME: &str = "api-keys.json";
+/// A key file larger than this is not read (three keys of at most 512 bytes fit many times over).
+const FILE_MAX: u64 = 64 * 1024;
 /// An API key is at most this many bytes (real keys are far shorter).
 const KEY_MAX: usize = 512;
 /// The page may send at most this many bytes; anything longer is refused before it is parsed.
@@ -43,7 +61,7 @@ impl KeyProvider {
         }
     }
 
-    /// The Keychain `account`.
+    /// The name in the key file (and the Keychain `account` of an earlier version).
     pub(crate) fn account(self) -> &'static str {
         match self {
             Self::Anthropic => "anthropic",
@@ -64,14 +82,15 @@ impl KeyProvider {
     }
 }
 
-/// Why a key operation failed. Closed and fixed: never carries Keychain or key text.
+/// Why a key operation failed. Closed and fixed: never carries file, OS or key text.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum KeyError {
     Invalid,
-    KeychainLocked,
-    KeychainDenied,
-    KeychainFailed,
+    /// The key file could not be read or written (disk, permissions, no data folder).
+    StoreFailed,
+    /// The key file is there but is not a record this app wrote; a Save replaces it.
+    StoreUnreadable,
     Unsupported,
 }
 
@@ -80,21 +99,19 @@ impl KeyError {
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Invalid => "invalid",
-            Self::KeychainLocked => "keychain_locked",
-            Self::KeychainDenied => "keychain_denied",
-            Self::KeychainFailed => "keychain_failed",
+            Self::StoreFailed => "store_failed",
+            Self::StoreUnreadable => "store_unreadable",
             Self::Unsupported => "unsupported",
         }
     }
+}
 
-    /// Maps a Security.framework `OSStatus` to a fixed code. Anything unlisted is `KeychainFailed`.
-    pub(crate) fn from_status(status: i32) -> Self {
-        match status {
-            -25308 => Self::KeychainLocked,        // errSecInteractionNotAllowed
-            -25293 | -128 => Self::KeychainDenied, // errSecAuthFailed, errSecUserCanceled
-            _ => Self::KeychainFailed,
-        }
-    }
+/// A one-time fact the page may show beside the keys. Closed and fixed.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KeyNotice {
+    /// A key an earlier version saved in the Keychain could not be moved to the file (locked, denied, ...).
+    KeychainMoveFailed,
 }
 
 /// A validated API key. The value is reachable only through [`ApiKey::expose`], and has no
@@ -145,22 +162,394 @@ pub(crate) trait SecretStore: Send + Sync {
     fn get(&self, provider: KeyProvider) -> Result<Option<ApiKey>, KeyError>;
     fn set(&self, provider: KeyProvider, key: &ApiKey) -> Result<(), KeyError>;
     fn delete(&self, provider: KeyProvider) -> Result<(), KeyError>;
+
+    /// A counter of this slot's Saves and Removes since launch: unchanged means nobody wrote it.
+    fn epoch(&self, _provider: KeyProvider) -> u64 {
+        0
+    }
+
+    /// The Keychain move's write: `Ok(false)` (nothing written) when `deadline` has passed or the slot
+    /// was saved or removed since `since` was read. The file store decides this under its write lock,
+    /// so a move that missed its deadline can never write after the caller went on.
+    fn set_if_untouched(
+        &self,
+        provider: KeyProvider,
+        key: &ApiKey,
+        since: u64,
+        deadline: Instant,
+    ) -> Result<bool, KeyError> {
+        if Instant::now() >= deadline || self.epoch(provider) != since {
+            return Ok(false);
+        }
+        self.set(provider, key).map(|()| true)
+    }
 }
 
-/// Whether this build can store keys. Off macOS the feature is not offered (no fake capability).
+static KEYS_FILE: OnceLock<PathBuf> = OnceLock::new();
+/// The one authority over the key file in this process: its lock serializes every read-modify-write, and
+/// it holds each slot's write counter, bumped by every Save and Remove under that same lock.
+static WRITE: Mutex<Writes> = Mutex::new(Writes {
+    epochs: BTreeMap::new(),
+});
+
+struct Writes {
+    epochs: BTreeMap<(PathBuf, KeyProvider), u64>,
+}
+
+impl Writes {
+    fn epoch(&self, path: &Path, provider: KeyProvider) -> u64 {
+        self.epochs
+            .get(&(path.to_path_buf(), provider))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn bump(&mut self, path: &Path, provider: KeyProvider) {
+        let n = self
+            .epochs
+            .entry((path.to_path_buf(), provider))
+            .or_insert(0);
+        *n = n.saturating_add(1);
+    }
+}
+
+/// Sets the folder the key file lives in (the app's per-user data folder), once at startup.
+pub(crate) fn init(dir: PathBuf) {
+    let _ = KEYS_FILE.set(dir.join(FILE_NAME));
+}
+
+/// Whether keys are offered: macOS only for now (Linux and Windows desktop builds are not shipped, #464) and
+/// only once the data folder is known. Elsewhere the feature is not offered (no fake capability).
 pub(crate) fn supported() -> bool {
-    cfg!(target_os = "macos")
+    offered(KEYS_FILE.get().is_some())
 }
 
-/// The login Keychain through generic password items. Not the data-protection keychain (it needs
-/// an entitlement); not iCloud-synchronizable.
+fn offered(folder_known: bool) -> bool {
+    cfg!(target_os = "macos") && folder_known
+}
+
+/// The key file of one owner: records `{"version":1,"keys":{"<provider>":"<key>"}}`.
+pub(crate) struct FileStore {
+    path: PathBuf,
+}
+
+impl FileStore {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// Every key in the file. A missing file is empty; anything odd is `StoreUnreadable`.
+    fn read_record(&self) -> Result<BTreeMap<KeyProvider, ApiKey>, KeyError> {
+        // A data folder that is a link may point into a project: nothing is read through it.
+        if self
+            .path
+            .parent()
+            .is_some_and(|dir| folder_state(dir) == Folder::Unsafe)
+        {
+            return Err(KeyError::StoreFailed);
+        }
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => return Err(KeyError::StoreUnreadable), // a link or folder is never followed
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(_) => return Err(KeyError::StoreFailed),
+        }
+        let mut bytes = Vec::new();
+        let read = std::fs::File::open(&self.path)
+            .and_then(|f| f.take(FILE_MAX + 1).read_to_end(&mut bytes));
+        let parsed = match read {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(_) => Err(KeyError::StoreFailed),
+            Ok(_) if bytes.len() as u64 > FILE_MAX => Err(KeyError::StoreUnreadable),
+            Ok(_) => decode(&bytes),
+        };
+        bytes.fill(0);
+        parsed
+    }
+
+    fn write_record(&self, record: &BTreeMap<KeyProvider, ApiKey>) -> Result<(), KeyError> {
+        self.write_record_with(
+            record,
+            io::Write::write_all,
+            std::fs::File::sync_all,
+            |staged, path| {
+                staged
+                    .persist(path)
+                    .map(drop)
+                    .map_err(|failure| failure.file)
+            },
+        )
+    }
+
+    /// The write with its three fallible steps injectable, like the preferences file's `save_with`.
+    /// A failed write, sync or rename removes the staged file, never the destination.
+    fn write_record_with(
+        &self,
+        record: &BTreeMap<KeyProvider, ApiKey>,
+        write: impl FnOnce(&mut std::fs::File, &[u8]) -> io::Result<()>,
+        sync: impl FnOnce(&std::fs::File) -> io::Result<()>,
+        persist: impl FnOnce(NamedTempFile, &Path) -> Result<(), NamedTempFile>,
+    ) -> Result<(), KeyError> {
+        let mut bytes = encode(record);
+        let dir = self.path.parent().ok_or(KeyError::StoreFailed)?;
+        let outcome = (|| {
+            create_folder(dir).map_err(|_| KeyError::StoreFailed)?;
+            sweep_staged(dir);
+            let mut staged = tempfile::Builder::new()
+                .prefix(STAGED_PREFIX)
+                .suffix(STAGED_SUFFIX)
+                .tempfile_in(dir)
+                .map_err(|_| KeyError::StoreFailed)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // On the open staged file (never a path that could be a link): owner-only before it is named.
+                if staged
+                    .as_file()
+                    .set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .is_err()
+                {
+                    return Err(discard(staged));
+                }
+            }
+            if write(staged.as_file_mut(), &bytes).is_err() || sync(staged.as_file()).is_err() {
+                return Err(discard(staged));
+            }
+            persist(staged, &self.path).map_err(discard)?;
+            #[cfg(unix)]
+            let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+            Ok(())
+        })();
+        bytes.fill(0);
+        outcome
+    }
+}
+
+/// Removes the staged file (best effort; the error being reported is the primary one).
+fn discard(staged: NamedTempFile) -> KeyError {
+    let (file, path) = staged.into_parts();
+    drop(file);
+    let _ = path.close();
+    KeyError::StoreFailed
+}
+
+/// What the data folder is, looked at without following a link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Folder {
+    Missing,
+    Real,
+    /// A link, a file or anything that is not a plain folder.
+    Unsafe,
+}
+
+fn folder_state(dir: &Path) -> Folder {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_dir() => Folder::Real,
+        Ok(_) => Folder::Unsafe,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Folder::Missing,
+        Err(_) => Folder::Unsafe,
+    }
+}
+
+/// Creates the data folder owner-only, or repairs its mode. A folder that is a link is refused: the
+/// key file must never land in (or change the mode of) the place a link points to. Folders this call
+/// creates are made one level at a time with no link followed; the mode is set on the opened folder.
+fn create_folder(dir: &Path) -> io::Result<()> {
+    match folder_state(dir) {
+        Folder::Unsafe => return Err(io::Error::other("data folder is not a plain folder")),
+        Folder::Missing => {
+            if let Some(parent) = dir.parent() {
+                // The parents are the platform's own (`~/Library/Application Support`, ...).
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            match builder.create(dir) {
+                Ok(()) => {}
+                // Raced with another creator: it is checked again below.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Folder::Real => {}
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // `O_NOFOLLOW | O_DIRECTORY`: a link swapped in after the check fails to open, and the mode
+        // is set on the opened folder (`fchmod`), never through a path.
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+            .open(dir)?;
+        opened.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    }
+    #[cfg(not(unix))]
+    if folder_state(dir) != Folder::Real {
+        return Err(io::Error::other("data folder is not a plain folder"));
+    }
+    Ok(())
+}
+
+const STAGED_PREFIX: &str = ".api-keys-";
+const STAGED_SUFFIX: &str = ".tmp";
+
+/// Removes staged key files an earlier run left behind (a crash between the write and the rename):
+/// regular files of this app's staging name only, in the key file's own folder. Best effort.
+fn sweep_staged(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with(STAGED_PREFIX)
+            && name.ends_with(STAGED_SUFFIX)
+            && entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Startup cleanup of staged key files (see [`sweep_staged`]), serialized with every write.
+pub(crate) fn sweep_at_startup() {
+    if let Some(dir) = KEYS_FILE.get().and_then(|p| p.parent()) {
+        let _guard = WRITE.lock();
+        if folder_state(dir) == Folder::Real {
+            sweep_staged(dir);
+        }
+    }
+}
+
+fn encode(record: &BTreeMap<KeyProvider, ApiKey>) -> Vec<u8> {
+    let keys: serde_json::Map<String, serde_json::Value> = record
+        .iter()
+        .map(|(p, k)| (p.account().to_owned(), serde_json::Value::from(k.expose())))
+        .collect();
+    serde_json::to_vec(&serde_json::json!({ "version": 1, "keys": keys })).unwrap_or_default()
+}
+
+/// Exactly `{"version":1,"keys":{...}}`: other providers are ignored, any invalid value fails the whole file.
+fn decode(bytes: &[u8]) -> Result<BTreeMap<KeyProvider, ApiKey>, KeyError> {
+    let serde_json::Value::Object(root) =
+        serde_json::from_slice(bytes).map_err(|_| KeyError::StoreUnreadable)?
+    else {
+        return Err(KeyError::StoreUnreadable);
+    };
+    let (Some(serde_json::Value::Number(version)), Some(serde_json::Value::Object(keys))) =
+        (root.get("version"), root.get("keys"))
+    else {
+        return Err(KeyError::StoreUnreadable);
+    };
+    if version.as_u64() != Some(1) {
+        return Err(KeyError::StoreUnreadable);
+    }
+    let mut out = BTreeMap::new();
+    for provider in KeyProvider::ALL {
+        let Some(value) = keys.get(provider.account()) else {
+            continue;
+        };
+        let text = value.as_str().ok_or(KeyError::StoreUnreadable)?;
+        let key = ApiKey::parse(text).map_err(|_| KeyError::StoreUnreadable)?;
+        out.insert(provider, key);
+    }
+    Ok(out)
+}
+
+impl SecretStore for FileStore {
+    fn get(&self, provider: KeyProvider) -> Result<Option<ApiKey>, KeyError> {
+        Ok(self.read_record()?.remove(&provider))
+    }
+
+    fn set(&self, provider: KeyProvider, key: &ApiKey) -> Result<(), KeyError> {
+        let mut guard = WRITE.lock().map_err(|_| KeyError::StoreFailed)?;
+        guard.bump(&self.path, provider);
+        self.put(provider, key)
+    }
+
+    fn delete(&self, provider: KeyProvider) -> Result<(), KeyError> {
+        let mut guard = WRITE.lock().map_err(|_| KeyError::StoreFailed)?;
+        guard.bump(&self.path, provider);
+        let mut record = match self.read_record() {
+            Err(KeyError::StoreUnreadable) => BTreeMap::new(),
+            other => other?,
+        };
+        if record.remove(&provider).is_none() && !self.path.exists() {
+            return Ok(()); // nothing there: no file is created for a remove
+        }
+        self.write_record(&record)
+    }
+
+    fn epoch(&self, provider: KeyProvider) -> u64 {
+        WRITE
+            .lock()
+            .map_or(u64::MAX, |guard| guard.epoch(&self.path, provider))
+    }
+
+    fn set_if_untouched(
+        &self,
+        provider: KeyProvider,
+        key: &ApiKey,
+        since: u64,
+        deadline: Instant,
+    ) -> Result<bool, KeyError> {
+        let mut guard = WRITE.lock().map_err(|_| KeyError::StoreFailed)?;
+        // Both checks under the lock every Save and Remove takes: nothing can slip between them and the write.
+        if Instant::now() >= deadline || guard.epoch(&self.path, provider) != since {
+            return Ok(false);
+        }
+        guard.bump(&self.path, provider);
+        self.put(provider, key).map(|()| true)
+    }
+}
+
+impl FileStore {
+    /// Inserts one key and writes the file. The caller holds the write lock.
+    fn put(&self, provider: KeyProvider, key: &ApiKey) -> Result<(), KeyError> {
+        // A file that cannot be read is replaced by this Save (it holds nothing readable to lose).
+        let mut record = match self.read_record() {
+            Err(KeyError::StoreUnreadable) => BTreeMap::new(),
+            other => other?,
+        };
+        record.insert(provider, key.clone());
+        self.write_record(&record)
+    }
+}
+
+/// The store for this build: the key file once the data folder is known, a refusing store before that.
+pub(crate) fn default_store() -> Box<dyn SecretStore> {
+    match KEYS_FILE.get() {
+        Some(path) => Box::new(FileStore::new(path.clone())),
+        None => Box::new(Unsupported),
+    }
+}
+
+struct Unsupported;
+
+impl SecretStore for Unsupported {
+    fn get(&self, _: KeyProvider) -> Result<Option<ApiKey>, KeyError> {
+        Err(KeyError::Unsupported)
+    }
+    fn set(&self, _: KeyProvider, _: &ApiKey) -> Result<(), KeyError> {
+        Err(KeyError::Unsupported)
+    }
+    fn delete(&self, _: KeyProvider) -> Result<(), KeyError> {
+        Err(KeyError::Unsupported)
+    }
+}
+
+/// The login Keychain through generic password items, as an earlier version stored keys (#469). Read and
+/// delete only, to move a key into the file; it never writes. Not the data-protection keychain.
+// TODO(remove after 0.18): legacy Keychain migration.
 #[cfg(target_os = "macos")]
-pub(crate) struct MacKeychain {
+pub(crate) struct LegacyKeychain {
     service: &'static str,
 }
 
 #[cfg(target_os = "macos")]
-impl MacKeychain {
+impl LegacyKeychain {
     pub(crate) fn new() -> Self {
         Self { service: SERVICE }
     }
@@ -175,75 +564,134 @@ impl MacKeychain {
 const NOT_FOUND: i32 = -25300; // errSecItemNotFound
 
 #[cfg(target_os = "macos")]
-impl SecretStore for MacKeychain {
+impl SecretStore for LegacyKeychain {
     fn get(&self, provider: KeyProvider) -> Result<Option<ApiKey>, KeyError> {
         use security_framework::passwords::get_generic_password;
+        // A locked or access-controlled item answers with an error instead of a system prompt.
+        let _quiet =
+            security_framework::os::macos::keychain::SecKeychain::disable_user_interaction();
         match get_generic_password(self.service, provider.account()) {
             Ok(bytes) => {
                 // Never lossy: a value that is not exactly a valid key is a failure, not a guess.
-                let text = String::from_utf8(bytes).map_err(|_| KeyError::KeychainFailed)?;
+                let text = String::from_utf8(bytes).map_err(|_| KeyError::StoreFailed)?;
                 ApiKey::parse(&text)
                     .map(Some)
-                    .map_err(|_| KeyError::KeychainFailed)
+                    .map_err(|_| KeyError::StoreFailed)
             }
             Err(e) if e.code() == NOT_FOUND => Ok(None),
-            Err(e) => Err(KeyError::from_status(e.code())),
+            Err(_) => Err(KeyError::StoreFailed),
         }
     }
 
-    fn set(&self, provider: KeyProvider, key: &ApiKey) -> Result<(), KeyError> {
-        use security_framework::passwords::set_generic_password;
-        // The library updates an existing item in place: there is no delete-then-add window in
-        // which a failed second write could leave the Keychain without the old key.
-        set_generic_password(self.service, provider.account(), key.expose().as_bytes())
-            .map_err(|e| KeyError::from_status(e.code()))
+    fn set(&self, _: KeyProvider, _: &ApiKey) -> Result<(), KeyError> {
+        Err(KeyError::Unsupported)
     }
 
     fn delete(&self, provider: KeyProvider) -> Result<(), KeyError> {
         use security_framework::passwords::delete_generic_password;
+        let _quiet =
+            security_framework::os::macos::keychain::SecKeychain::disable_user_interaction();
         match delete_generic_password(self.service, provider.account()) {
             Ok(()) => Ok(()),
             Err(e) if e.code() == NOT_FOUND => Ok(()),
-            Err(e) => Err(KeyError::from_status(e.code())),
+            Err(_) => Err(KeyError::StoreFailed),
         }
     }
 }
 
-/// The store for this build: the Keychain on macOS, a refusing store elsewhere.
-pub(crate) fn default_store() -> Box<dyn SecretStore> {
-    #[cfg(target_os = "macos")]
-    {
-        Box::new(MacKeychain::new())
+/// Moves what `legacy` holds into `file`: for each provider, a legacy key is copied when the file has none (the
+/// file wins when it has one), and the legacy item is deleted only once the file holds a key for that provider.
+/// The file store's write lock is the authority on whether a copy may happen: it is written only if `deadline`
+/// has not passed and the provider's slot was not saved or removed since this pass began (a Save or Remove by
+/// the person always wins). Otherwise the legacy value is dropped from memory and the Keychain item is left
+/// alone, so nothing is lost. Any failure stops the pass with a fixed notice; the next launch tries again.
+pub(crate) fn migrate(
+    file: &dyn SecretStore,
+    legacy: &dyn SecretStore,
+    deadline: Instant,
+) -> Option<KeyNotice> {
+    // Read before any slow legacy call: "since launch", not "since this provider's turn".
+    let since: Vec<u64> = KeyProvider::ALL.iter().map(|p| file.epoch(*p)).collect();
+    for (provider, since) in KeyProvider::ALL.into_iter().zip(since) {
+        let moved = (|| {
+            let Some(old) = legacy.get(provider)? else {
+                return Ok(());
+            };
+            let wrote = match file.get(provider) {
+                Ok(Some(_)) => false,
+                Ok(None) | Err(KeyError::StoreUnreadable) => {
+                    if !file.set_if_untouched(provider, &old, since, deadline)? {
+                        return Ok(()); // late or overtaken: leave the Keychain item as it is
+                    }
+                    true
+                }
+                Err(e) => return Err(e),
+            };
+            if !wrote && (Instant::now() >= deadline || file.epoch(provider) != since) {
+                return Ok(());
+            }
+            legacy.delete(provider)
+        })();
+        if moved.is_err() {
+            return Some(KeyNotice::KeychainMoveFailed);
+        }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Box::new(Unsupported)
-    }
+    None
 }
 
-#[cfg(not(target_os = "macos"))]
-struct Unsupported;
+static MIGRATION: OnceLock<Option<KeyNotice>> = OnceLock::new();
 
-#[cfg(not(target_os = "macos"))]
-impl SecretStore for Unsupported {
-    fn get(&self, _: KeyProvider) -> Result<Option<ApiKey>, KeyError> {
-        Err(KeyError::Unsupported)
+/// The longest the start waits for the Keychain move. A Keychain that cannot answer in time is a
+/// failed move (the notice shows, the next launch tries again), never a stuck start.
+const MIGRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Runs `job` on its own thread and waits at most `wait` for its answer: no answer is a failed move.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn run_bounded(
+    job: impl FnOnce() -> Option<KeyNotice> + Send + 'static,
+    wait: std::time::Duration,
+) -> Option<KeyNotice> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("keychain-move".into())
+        .spawn(move || {
+            let _ = tx.send(job());
+        });
+    if spawned.is_err() {
+        return Some(KeyNotice::KeychainMoveFailed);
     }
-    fn set(&self, _: KeyProvider, _: &ApiKey) -> Result<(), KeyError> {
-        Err(KeyError::Unsupported)
-    }
-    fn delete(&self, _: KeyProvider) -> Result<(), KeyError> {
-        Err(KeyError::Unsupported)
-    }
+    rx.recv_timeout(wait)
+        .unwrap_or(Some(KeyNotice::KeychainMoveFailed))
 }
 
-/// What the Keychain holds right now, for the page: provider and last four, nothing else.
+/// Runs the Keychain move at most once per launch, without Keychain prompts (the legacy store reads
+/// with user interaction off) and for at most [`MIGRATION_WAIT`]. Blocking: the caller runs it off
+/// the event loop. A no-op off macOS.
+pub(crate) fn migrate_once() {
+    MIGRATION.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        if supported() {
+            let deadline = Instant::now() + MIGRATION_WAIT;
+            return run_bounded(
+                move || migrate(default_store().as_ref(), &LegacyKeychain::new(), deadline),
+                MIGRATION_WAIT,
+            );
+        }
+        None
+    });
+}
+
+/// The notice the move left, if any.
+pub(crate) fn notice() -> Option<KeyNotice> {
+    MIGRATION.get().copied().flatten()
+}
+
+/// What the key file holds right now, for the page: provider and last four, nothing else.
 /// Built from ONE pass over the items, so the saved list, the mask and each service's `key_saved`
 /// state all come from the same moment.
 pub(crate) struct Snapshot {
     pub saved: Vec<(KeyProvider, Option<String>)>,
-    /// The first Keychain error of the pass. The pass stops there (a locked Keychain would prompt
-    /// once per item), so providers after it are not listed.
+    /// The first store error of the pass. The pass stops there, so providers after it are not listed.
     pub problem: Option<KeyError>,
 }
 
@@ -253,7 +701,7 @@ impl Snapshot {
     }
 }
 
-/// The Keychain is the only authority: nothing is remembered between calls.
+/// The key file is the only authority: nothing is remembered between calls.
 pub(crate) fn snapshot(store: &dyn SecretStore) -> Snapshot {
     let mut saved = Vec::new();
     let mut problem = None;
@@ -322,8 +770,8 @@ pub(crate) fn stage() -> &'static Stage {
     &STAGE
 }
 
-/// Reads `providers` into the stage. Blocking (a locked Keychain may show the system prompt): the
-/// caller runs it off the event loop, before the task start is claimed.
+/// Reads `providers` into the stage. Blocking file I/O: the caller runs it off the event loop, before the
+/// task start is claimed.
 pub(crate) fn stage_for(providers: &[KeyProvider]) {
     if supported() && !providers.is_empty() {
         STAGE.stage(default_store().as_ref(), providers);

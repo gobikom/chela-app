@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type StopReason, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type StopReason, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -103,8 +103,12 @@ export const STEP_LIMIT = 200;
  * deferred to gobikom/chela#386). `stopped`: the turn ended before the result.
  */
 export type Step = {
-  id: string; name: string; detail?: ToolDetail; status: "running" | "ok" | "error" | "stopped";
+  id: string; name: string; detail?: ToolDetail; status: "running" | "ok" | "unknown" | "error" | "stopped";
   startedAt: number; endedAt: number | null;
+  /** The full text of a shell command (#476), for the row to open on demand: untrusted, a text node only, never logged. */
+  command?: string;
+  /** Why a failed call failed: a fixed code and, for `exit`, the exit status. */
+  reason?: { code: FailureCode; exit?: number };
 };
 /** How the last turn went, for the collapsed "Worked for Ns" row; null while a turn runs or before the first. */
 export type TurnSummary = { seconds: number; steps: number; failed: number };
@@ -536,11 +540,14 @@ export function createTaskStore(): TaskStore {
             }
             return { messages: [...s.messages.slice(0, -1), { ...last, preview: (last.preview ?? "") + event.text }] };
           }
+          case "reply_continues":
+            // A call the bridge hides still opens the next segment of the reply: its deltas are live again.
+            return s.replyFinal ? { replyFinal: false } : {};
           case "text_delta_reset":
             return s.messages.some((m) => m.preview !== undefined) ? { messages: dropPreview(s.messages) } : {};
           case "tool_started": {
             if (!s.running || s.steps.some((st) => st.id === event.id)) return {};
-            const step: Step = { id: event.id, name: event.name, ...(event.detail && { detail: event.detail }), status: "running", startedAt: now, endedAt: null };
+            const step: Step = { id: event.id, name: event.name, ...(event.detail && { detail: event.detail }), ...(event.command !== undefined && { command: event.command }), status: "running", startedAt: now, endedAt: null };
             // A tool call opens the next segment of the reply: its deltas are live again.
             return { steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false };
           }
@@ -551,7 +558,7 @@ export function createTaskStore(): TaskStore {
             if (!row) return event.ok ? {} : { stepFailed: s.stepFailed + 1 };
             if (row.status !== "running") return {};
             return {
-              steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: event.ok ? "ok" as const : "error" as const, endedAt: now } : st)),
+              steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: !event.ok ? "error" as const : event.code === "unknown" ? "unknown" as const : "ok" as const, endedAt: now, ...(!event.ok && { reason: { code: event.code, ...(event.exit !== undefined && { exit: event.exit }) } }) } : st)),
               ...(!event.ok && { stepFailed: s.stepFailed + 1 }),
             };
           }

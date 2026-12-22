@@ -1,11 +1,11 @@
 {"type":"turn_started"}
 {"type":"tool_started","id":"t1","name":"read_file","detail":{"kind":"read","subject":"a.txt"}}
 {"type":"tool_finished","id":"t1","ok":true,"code":"ok"}
-{"type":"tool_started","id":"t2","name":"bash","detail":{"kind":"command"}}
+{"type":"tool_started","id":"t2","name":"bash","detail":{"kind":"command","subject":"curl"},"command":"ac21_marker=•••• curl -H ac21_marker https://x"}
 {"type":"tool_finished","id":"t2","ok":false,"code":"error"}
-{"type":"tool_started","id":"t3","name":"grep","detail":{"kind":"search"}}
+{"type":"tool_started","id":"t3","name":"grep_search","detail":{"kind":"search"}}
 {"type":"tool_finished","id":"t3","ok":true,"code":"ok"}
-{"type":"tool_started","id":"t4","name":"web_fetch","detail":{"kind":"web","subject":"example.com"}}
+{"type":"tool_started","id":"t4","name":"http_fetch","detail":{"kind":"web","subject":"example.com"}}
 {"type":"tool_started","id":"t5","name":"edit_file","detail":{"kind":"edit","subject":"a.txt","added":1,"removed":1}}
 {"type":"tool_started","id":"t6","name":"mcp__crm__lookup","detail":{"kind":"connector","subject":"crm"}}
 {"type":"activity","category":"input_not_accepted"}

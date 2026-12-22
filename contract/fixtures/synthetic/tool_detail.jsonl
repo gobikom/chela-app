@@ -3,8 +3,14 @@
 {"type":"tool_call","id":"b","name":"edit_file","input":"{\"file_path\":\"/home/u/report.md\",\"old_string\":\"x\",\"new_string\":\"a\\nb\\nc\"}"}
 {"type":"tool_call","id":"c","name":"mcp__crm__lookup","input":"{\"query\":\"anything\"}"}
 {"type":"tool_call","id":"d","name":"read_file","input":"not json"}
-{"type":"tool_call","id":"e","name":"grep","input":"{\"pattern\":\"password=hunter2\"}"}
+{"type":"tool_call","id":"e","name":"grep_search","input":"{\"pattern\":\"password=hunter2\"}"}
 {"type":"tool_result","id":"e","output":"one\ntwo\n\nthree","is_error":false}
 {"type":"tool_result","id":"b","output":"sk-test-SECRET","is_error":true}
 {"type":"model_switch","from":"a","to":"gpt-6.2-sol"}
+{"type":"tool_call","id":"f","name":"read_files","input":"{\"files\":[{\"path\":\"/a/one.md\"},{\"path\":\"/a/two.md\"},{\"path\":\"/a/three.md\"}]}"}
+{"type":"tool_call","id":"g","name":"http_fetch","input":"{\"url\":\"https://u:sk-test-SECRET@Example.com:8443/p?k=hunter2\"}"}
+{"type":"tool_call","id":"h","name":"report_phase","input":"{\"phase\":\"plan\"}"}
+{"type":"tool_result","id":"h","output":"ok","is_error":false}
+{"type":"tool_call","id":"i","name":"bash","input":"{\"command\":\"API_KEY=sk-test-SECRET git status\"}"}
+{"type":"tool_result","id":"i","output":"{\"stdout\":\"\",\"stderr\":\"sk-test-SECRET\",\"interrupted\":false,\"returnCodeInterpretation\":\"exit_code:2\"}","is_error":false}
 {"type":"turn_end","stop_reason":"done"}

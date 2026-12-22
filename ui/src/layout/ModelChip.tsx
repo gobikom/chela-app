@@ -5,7 +5,7 @@ import { modelLabel, useModelChoice } from "./model-choice";
 import { PopoverPanel } from "./PopoverPanel";
 import { CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
 import { Icon } from "../ui/icons";
-import { ProviderTile } from "../ui/ProviderTile";
+import { PROVIDER_LETTER, ProviderTile } from "../ui/ProviderTile";
 import { TipButton } from "../ui/Tooltip";
 import { usePreferences } from "./preferences";
 
@@ -56,7 +56,7 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
   if (!choice.canChoose) {
     return (
       <span data-chip="model" title={selected.id} className="inline-flex min-h-8 items-center gap-1.5 px-2.5 text-12.5 text-text2">
-        <ProviderTile letter={service.charAt(0)} />
+        <ProviderTile letter={PROVIDER_LETTER[selected.provider]} />
         <span className="sr-only">{`${t("model.chip_label")}: `}</span>
         <span className="truncate">{name}</span>
       </span>
@@ -69,7 +69,7 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
         aria-label={`${t("model.chip_label")}: ${name}, ${service}`}
         onClick={disabled ? undefined : (event) => { const next = event.currentTarget; setAnchor((now) => (now === next ? null : next)); }}
         className={CHIP}>
-        <ProviderTile letter={service.charAt(0)} />
+        <ProviderTile letter={PROVIDER_LETTER[selected.provider]} />
         <span className="min-w-0 truncate">{name}</span>
         <span aria-hidden="true" className="text-icon-10 text-dim">▾</span>
       </button>
@@ -112,7 +112,7 @@ export function TaskModelLabel() {
   return (
     <TipButton data-chip="task-model" title={info.model} reason={t(running ? "model.locked_running" : "model.fixed")} side="above-start"
       className={`group inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-12.5 text-text2 ${CHIP_DISABLED} ${FOCUS_INSET}`}>
-      {service !== null && <ProviderTile letter={service.charAt(0)} />}
+      {service !== null && <ProviderTile letter={PROVIDER_LETTER[info.provider]} />}
       <span className="sr-only">{`${t("model.chip_label")}: `}</span>
       <span className="truncate">{modelLabel(info.model)}</span>
       {running && <span aria-hidden="true"><Icon name="lock" size={12} /></span>}
