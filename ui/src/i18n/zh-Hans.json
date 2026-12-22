@@ -852,8 +852,6 @@
   "ai.key.replace": "替换",
   "ai.key.remove": "移除",
   "ai.key.cancel": "取消",
-  "ai.key.replace_for": "替换 {{service}} 的 API 密钥",
-  "ai.key.remove_for": "移除 {{service}} 的 API 密钥",
   "ai.key.masked": "已保存的密钥，末尾为 {{last4}}",
   "ai.key.masked_short": "已保存的密钥",
   "ai.key.keychain_note": "保存在您 Mac 的钥匙串中。chela 应用只会把它传给 chela，不会再次显示，也不会写入日志。",

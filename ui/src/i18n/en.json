@@ -852,8 +852,6 @@
   "ai.key.replace": "Replace",
   "ai.key.remove": "Remove",
   "ai.key.cancel": "Cancel",
-  "ai.key.replace_for": "Replace the API key for {{service}}",
-  "ai.key.remove_for": "Remove the API key for {{service}}",
   "ai.key.masked": "Saved key ending in {{last4}}",
   "ai.key.masked_short": "Saved key",
   "ai.key.keychain_note": "Saved in your Mac's Keychain. chela app only passes it to chela — it never shows it again or writes it to a log.",

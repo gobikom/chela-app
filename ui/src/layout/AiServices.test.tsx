@@ -434,8 +434,8 @@ it("U1: Save sends the key once, clears the field, shows only bullets and the la
   const done = await row("Pay-per-use API keys", "Anthropic API");
   expect(within(done).getByText("Key saved")).toBeVisible();
   expect(within(done).queryByLabelText("API key for Anthropic API")).toBeNull();
-  expect(within(done).getByRole("button", { name: "Replace the API key for Anthropic API" })).toHaveFocus();
-  expect(within(done).getByRole("button", { name: "Remove the API key for Anthropic API" })).toBeVisible();
+  expect(within(done).getByRole("button", { name: "Replace Anthropic API" })).toHaveFocus();
+  expect(within(done).getByRole("button", { name: "Remove Anthropic API" })).toBeVisible();
   expect(within(done).getByText("Saved key ending in a1F4")).toHaveClass("sr-only");
 });
 

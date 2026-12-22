@@ -384,11 +384,11 @@ fn probe_env_has_key_argv_does_not() {
         fs::read_to_string(f.path("status_argv")).unwrap(),
         "auth\nstatus\n--json\n"
     );
+    // A status check is not a task: it gets no key.
     assert!(
-        fs::read_to_string(f.path("status_env"))
+        !fs::read_to_string(f.path("status_env"))
             .unwrap()
-            .lines()
-            .any(|l| l == format!("ANTHROPIC_API_KEY={KEY}"))
+            .contains(KEY)
     );
     assert_eq!(
         f.test("claude-sonnet-5"),
@@ -403,6 +403,20 @@ fn probe_env_has_key_argv_does_not() {
     let env = fs::read_to_string(f.path("test_env")).unwrap();
     assert!(env.lines().any(|l| l == format!("ANTHROPIC_API_KEY={KEY}")));
     assert!(env.lines().any(|l| l == "CHELA_MODEL=claude-sonnet-5"));
+    // Only the tested model's own provider key: a ChatGPT test gets none of the saved keys.
+    f.save(KeyProvider::Openai, "sk-openai-key-ZZ99");
+    assert_eq!(
+        f.test("gpt-6"),
+        Reply::Tested {
+            result: TestResult::Works
+        }
+    );
+    let env = fs::read_to_string(f.path("test_env")).unwrap();
+    assert!(
+        env.lines()
+            .any(|l| l == "OPENAI_API_KEY=sk-openai-key-ZZ99")
+    );
+    assert!(!env.contains(KEY));
     for file in ["status_argv", "test_argv"] {
         assert!(
             !fs::read_to_string(f.path(file))

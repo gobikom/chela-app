@@ -243,7 +243,10 @@ fn save(ctx: &Ctx<'_>, provider: KeyProvider, parsed: Result<ApiKey, KeyError>) 
     if let Err(reason) = ctx.cache.insert(provider, key) {
         return refused(reason);
     }
-    ctx.cache.set_problem(None);
+    // A launch read that failed left other providers unread: with the Keychain answering now, read them.
+    if ctx.cache.problem().is_some() {
+        ctx.cache.load(ctx.store);
+    }
     Reply::Saved { provider, last4 }
 }
 
@@ -305,11 +308,11 @@ fn status(ctx: &Ctx<'_>) -> Reply {
     if !checkable(chela, ctx.version_wait) {
         return reply(false, Vec::new());
     }
-    let env = ctx.cache.env_pairs();
+    // No keys: `auth status` needs none (a saved key is reported from the cache), and a probe is not a task.
     let ran = probe::run(
         chela,
         &["auth", "status", "--json"],
-        &env,
+        &[],
         ctx.status_wait,
         ctx.cancel,
     );
@@ -429,7 +432,11 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
     if !checkable(chela, ctx.version_wait) {
         return Reply::Unsupported;
     }
-    let mut env = ctx.cache.env_pairs();
+    // Only this model's own provider key (a Grok or ChatGPT test gets none), plus the model.
+    let mut env: Vec<(&'static str, String)> = KeyProvider::of_model(model)
+        .and_then(|p| ctx.cache.env_pair(p))
+        .into_iter()
+        .collect();
     env.push(("CHELA_MODEL", model.to_owned()));
     let ran = probe::run(chela, &["--self-test"], &env, ctx.test_wait, ctx.cancel);
     // `env` held the keys: gone before anything is classified or returned.

@@ -127,8 +127,21 @@ fn load_reads_items_and_fails_closed_on_error() {
     assert_eq!(cache.problem(), None);
     store.failing(Some(KeyError::KeychainLocked));
     cache.load(&store);
-    assert!(cache.saved().is_empty() && cache.env_pairs().is_empty());
     assert_eq!(cache.problem(), Some(KeyError::KeychainLocked));
+    // A failed re-read drops nothing already held, and a good one clears the problem.
+    assert_eq!(
+        cache.saved(),
+        [(KeyProvider::Anthropic, Some("a1F4".into()))]
+    );
+    store.failing(None);
+    cache.load(&store);
+    assert_eq!(cache.problem(), None);
+    // At launch a failure leaves nothing in the cache (fail closed).
+    let fresh = KeyCache::default();
+    store.failing(Some(KeyError::KeychainDenied));
+    fresh.load(&store);
+    assert!(fresh.saved().is_empty() && fresh.env_pairs().is_empty());
+    assert_eq!(fresh.problem(), Some(KeyError::KeychainDenied));
 }
 
 #[test]
@@ -136,6 +149,11 @@ fn launch_env_names_are_the_bridge_allowlist() {
     for p in KeyProvider::ALL {
         assert!(chela_bridge::wire::LAUNCH_ENV_NAMES.contains(&p.env()));
     }
+    // And no name the bridge lets through is missing here: the two lists cannot drift apart.
+    assert_eq!(
+        KeyProvider::ALL.len(),
+        chela_bridge::wire::LAUNCH_ENV_NAMES.len()
+    );
     assert_eq!(
         KeyProvider::of_model("claude-sonnet-5"),
         Some(KeyProvider::Anthropic)

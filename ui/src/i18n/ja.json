@@ -852,8 +852,6 @@
   "ai.key.replace": "置き換え",
   "ai.key.remove": "削除",
   "ai.key.cancel": "キャンセル",
-  "ai.key.replace_for": "{{service}} の API キーを置き換える",
-  "ai.key.remove_for": "{{service}} の API キーを削除する",
   "ai.key.masked": "保存済みのキー（末尾 {{last4}}）",
   "ai.key.masked_short": "保存済みのキー",
   "ai.key.keychain_note": "Mac のキーチェーンに保存されます。chela アプリは chela に渡すだけで、キーを再表示したりログに書き込んだりしません。",

@@ -274,8 +274,9 @@ impl KeyCache {
                 }
             }
         }
+        // Added, never replaced: a failed re-read must not drop a key saved since launch.
         if let Ok(mut keys) = self.keys.write() {
-            *keys = loaded;
+            keys.extend(loaded);
         }
         self.set_problem(problem);
     }
@@ -318,6 +319,14 @@ impl KeyCache {
             .into_iter()
             .filter_map(|p| keys.get(&p).map(|k| (p.env(), k.expose().to_owned())))
             .collect()
+    }
+
+    /// One saved key as an environment pair. The copy is a plain `String` that is freed, not wiped:
+    /// clearing on drop is best effort and covers [`ApiKey`] only.
+    pub(crate) fn env_pair(&self, provider: KeyProvider) -> Option<(&'static str, String)> {
+        let keys = self.keys.read().ok()?;
+        keys.get(&provider)
+            .map(|k| (provider.env(), k.expose().to_owned()))
     }
 
     pub(crate) fn problem(&self) -> Option<KeyError> {

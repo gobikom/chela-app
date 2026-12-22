@@ -852,8 +852,6 @@
   "ai.key.replace": "เปลี่ยน",
   "ai.key.remove": "ลบ",
   "ai.key.cancel": "ยกเลิก",
-  "ai.key.replace_for": "เปลี่ยนคีย์ API ของ {{service}}",
-  "ai.key.remove_for": "ลบคีย์ API ของ {{service}}",
   "ai.key.masked": "คีย์ที่บันทึกไว้ ลงท้ายด้วย {{last4}}",
   "ai.key.masked_short": "คีย์ที่บันทึกไว้",
   "ai.key.keychain_note": "เก็บไว้ในพวงกุญแจ (Keychain) ของ Mac chela app ส่งให้ chela เท่านั้น ไม่แสดงอีกและไม่เขียนลงบันทึก",

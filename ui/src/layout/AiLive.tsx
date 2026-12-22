@@ -62,18 +62,26 @@ export function useAiLive(): Live | null {
     const result = await saveKey(provider, key);
     if (!alive.current) return false;
     setNotice(result.kind === "refused" ? result.problem : result.kind === "saved" ? null : "keychain_failed");
-    if (result.kind === "saved") await refresh();
-    return result.kind === "saved";
+    if (result.kind !== "saved") return false;
+    // Shown at once from the host's own answer (last four only); the status check follows in the background.
+    setStatus((s) => (s === null ? s : { ...s, saved: { ...s.saved, [provider]: result.last4 } }));
+    void refresh();
+    return true;
   }, [refresh]);
   const remove = useCallback(async (provider: KeyProvider) => {
     const result = await removeKey(provider);
     if (!alive.current) return false;
     setNotice(result.kind === "refused" ? result.problem : result.kind === "removed" ? null : "keychain_failed");
-    if (result.kind === "removed") {
-      setLines((all) => ({ ...all, [provider]: undefined }));
-      await refresh();
-    }
-    return result.kind === "removed";
+    if (result.kind !== "removed") return false;
+    setLines((all) => ({ ...all, [provider]: undefined }));
+    setStatus((s) => {
+      if (s === null) return s;
+      const saved = { ...s.saved };
+      delete saved[provider];
+      return { ...s, saved };
+    });
+    void refresh();
+    return true;
   }, [refresh]);
   const test = useCallback(async (provider: Provider, model: string) => {
     setTesting(provider);
@@ -174,10 +182,11 @@ export function KeyField({ provider, name, saved, last4, live }: { provider: Key
     event.preventDefault();
     if (busy || value === "") return;
     setBusy(true);
-    // Cleared whatever the answer: the key is never kept after the host has it.
-    const ok = await live.save(provider, value).catch(() => false);
-    setWant(ok ? "replace" : "field");
+    // The input is emptied before anything is awaited: the key is never kept in the page while the host works, or after.
+    const key = value;
     setValue("");
+    const ok = await live.save(provider, key).catch(() => false);
+    setWant(ok ? "replace" : "field");
     setBusy(false);
     if (ok) setReplacing(false);
   };
@@ -189,13 +198,11 @@ export function KeyField({ provider, name, saved, last4, live }: { provider: Key
           <span aria-hidden="true">••••••••{last4 ?? ""}</span>
           <span className="sr-only">{last4 === null ? t("ai.key.masked_short") : t("ai.key.masked", { last4 })}</span>
         </code>
-        <Button ref={replace} variant="secondary" size="sm" aria-label={t("ai.key.replace_for", { service: name })}
-          onClick={() => { setWant("field"); setReplacing(true); }}>
-          {t("ai.key.replace")}
+        <Button ref={replace} variant="secondary" size="sm" onClick={() => { setWant("field"); setReplacing(true); }}>
+          {t("ai.key.replace")}{" "}<span className="sr-only">{name}</span>
         </Button>
-        <Button variant="danger" size="sm" aria-label={t("ai.key.remove_for", { service: name })}
-          onClick={() => { void live.remove(provider).then((ok) => { if (ok) setWant("field"); }); }}>
-          {t("ai.key.remove")}
+        <Button variant="danger" size="sm" onClick={() => { void live.remove(provider).then((ok) => { if (ok) setWant("field"); }); }}>
+          {t("ai.key.remove")}{" "}<span className="sr-only">{name}</span>
         </Button>
       </div>
     );
