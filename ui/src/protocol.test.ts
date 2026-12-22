@@ -39,7 +39,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?" } as const;
+  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -63,7 +63,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" } } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -159,15 +159,40 @@ describe("protocol mirror", () => {
     expect(JSON.stringify(classified)).not.toContain("ac21_marker");
   });
 
+  it("tool_started carries a re-checked detail; a bad one falls back to name only (#467)", () => {
+    const known = (detail: unknown) => classifyEvent(JSON.stringify({ type: "tool_started", id: "t1", name: "edit_file", detail }));
+    const ok = { kind: "edit", subject: "a.md", added: 3, removed: 1 };
+    expect(known(ok)).toEqual({ kind: "known", event: { type: "tool_started", id: "t1", name: "edit_file", detail: ok } });
+    const nameOnly = { kind: "known", event: { type: "tool_started", id: "t1", name: "edit_file" } };
+    for (const bad of [
+      { kind: "nope" }, { kind: "edit", added: -1 }, { kind: "edit", added: 1.5 }, { kind: "edit", removed: 2e6 },
+      { kind: "read", subject: "x".repeat(201) }, { kind: "read", subject: "" }, { kind: "read", subject: "a\u0007b" },
+      { kind: "read", subject: 5 }, "read", null, [], undefined,
+    ]) expect(known(bad), JSON.stringify(bad)).toEqual(nameOnly);
+    expect(known({ kind: "read", extra: "ac21_marker" })).toEqual({ kind: "known", event: { type: "tool_started", id: "t1", name: "edit_file", detail: { kind: "read" } } });
+  });
+
+  it("text_delta, text_delta_reset and model_switched are known events (#467)", () => {
+    expect(parseEvent('{"type":"text_delta","text":"hi","x":1}')).toEqual({ type: "text_delta", text: "hi" });
+    expect(parseEvent('{"type":"text_delta_reset"}')).toEqual({ type: "text_delta_reset" });
+    expect(parseEvent('{"type":"model_switched","model":"gpt-6.2","provider":"openai"}')).toEqual({ type: "model_switched", model: "gpt-6.2", provider: "openai" });
+    expect(parseEvent('{"type":"model_switched","model":"gpt-6.2","provider":"nope"}')).toEqual({ type: "model_switched", model: "gpt-6.2", provider: "other" });
+    expect(parseEvent('{"type":"tool_finished","id":"t","ok":true,"code":"ok","output":"SECRET"}')).toEqual({ type: "tool_finished", id: "t", ok: true, code: "ok" });
+    expect(parseEvent('{"type":"tool_finished","id":"t","ok":false,"code":"whatever"}')).toEqual({ type: "tool_finished", id: "t", ok: false, code: "error" });
+    expect(classifyEvent('{"type":"model_switched","model":"../x","provider":"openai"}').kind).toBe("malformed");
+    expect(classifyEvent('{"type":"text_delta","text":4}').kind).toBe("malformed");
+  });
+
   it("the contract fixtures' expected UI events carry no tool input and no chela marker (#200)", () => {
     const dir = resolve(process.cwd(), "../contract/fixtures/synthetic");
     for (const name of readdirSync(dir).filter((f) => f.endsWith(".expected.jsonl"))) {
       for (const line of readFileSync(resolve(dir, name), "utf8").split("\n").filter(Boolean)) {
+        // #467: no exemption: a tool's input and output reach no frame, whatever field they would ride in.
         expect(line, name).not.toContain("ac21_marker");
         const classified = classifyEvent(line);
         expect(classified.kind, `${name}: ${line}`).toBe("known");
         if (classified.kind === "known" && classified.event.type === "tool_started") {
-          expect(Object.keys(JSON.parse(line)).sort(), name).toEqual(["id", "name", "type"]);
+          expect(Object.keys(JSON.parse(line)).sort(), name).toEqual(["detail", "id", "name", "type"]);
         }
       }
     }
@@ -204,13 +229,13 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper";
+        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && f === "detail") || (type === "model_switched" && f === "provider") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper";
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
+    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "model_switched", "tool_started", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
       "helper_started", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx
@@ -399,7 +424,7 @@ describe("protocol mirror", () => {
     '{"type":"text","text":5}',
     '{"type":"thinking","text":null}',
     '{"type":"tool_started","id":"1"}',
-    '{"type":"tool_finished","id":"1","ok":"yes","output":""}',
+    '{"type":"tool_finished","id":"1","ok":"yes","code":"ok"}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":true}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","reason":"r"}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":"yes","reason":"r"}',
@@ -415,7 +440,7 @@ describe("protocol mirror", () => {
   it.each([
     '{"type":"tool_started","id":"1","name":"n"}',
     '{"type":"tool_started","id":"1","name":"n","input":"i"}',
-    '{"type":"tool_finished","id":"1","ok":false,"output":""}',
+    '{"type":"tool_finished","id":"1","ok":false,"code":"ok"}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":false,"reason":"r"}',
     '{"type":"approval_resolved","id":"1","decision":"allow","error":null}',
     '{"type":"approval_resolved","id":"1","decision":"deny","error":"why"}',

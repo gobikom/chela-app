@@ -443,13 +443,13 @@ it("a running task's locked chip shows a fixed label, never the text, for a fold
   expect(popover.querySelector("[title]")).toBeNull();
 });
 
-it("a running task's Skills chip opens Customize › Skills", async () => {
+it("a running task's Skills chip opens the skill list in the chat and does not leave it (#467)", async () => {
   managed();
   const u = user();
   const panel = within(document.getElementById(`panel-${first}`) as HTMLElement);
   await u.click(panel.getByRole("button", { name: /^Skills/ }));
-  expect(screen.getByRole("heading", { level: 1, name: "Customize" })).toBeVisible();
-  expect(screen.getByRole("tab", { name: "Skills" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("dialog", { name: "Skills" })).toBeVisible();
+  expect(screen.queryByRole("heading", { level: 1, name: "Customize" })).toBeNull();
 });
 
 it("is localized in Thai, with matching keys", async () => {

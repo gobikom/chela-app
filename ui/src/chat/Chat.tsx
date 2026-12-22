@@ -23,18 +23,38 @@ import { useOnline } from "../layout/online";
 import { answerable, type Message, type PromptDisplay } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button, buttonClasses } from "../ui/Button";
+import { Notice } from "../ui/Notice";
 import { ChelaMark } from "../ui/ChelaMark";
 import { TipButton } from "../ui/Tooltip";
 import { ApprovalCard } from "./ApprovalCard";
-import { COPY_FEEDBACK_MS, CopyButton, type CopyResult } from "./CopyButton";
+import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
 import { FindProvider, useFind } from "./FindBar";
 import { findMarkClass, findMatches } from "./find-text";
 import { Markdown } from "./Markdown";
 import { lexReply, MD_MAX_CHARS } from "./markdown-reply";
-import { Thinking } from "./Thinking";
+import { ReplyActions } from "./ReplyActions";
+import { ComposerInput, SkillsPickerProvider } from "./SkillsPicker";
+import { TurnSteps } from "./TurnSteps";
+import { usePacedText } from "./usePacedText";
+import type { Step, TurnSummary } from "../bridge/store";
 
 const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
+
+/** The running or last turn, for the last reply (#467): its tool steps and whether "Thinking…" shows. */
+type Turn = { steps: Step[]; summary: TurnSummary | null; running: boolean; since: number | null; thinking: boolean; clean: boolean };
+const TurnContext = createContext<Turn | null>(null);
+/** The reply being written: the message it belongs to and what chela has sent of it so far (a preview, never the reply itself). */
+const PreviewContext = createContext<{ id: string; text: string } | null>(null);
+
+/** Reduced motion is read when the reply is drawn, so a change in System Settings applies to the next one. */
+const prefersReducedMotion = () => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** The part of the reply chela has sent but not yet confirmed: plain text, revealed at a steady pace, with a caret. Never copied, never searched. */
+function StreamingText({ received }: { received: string }) {
+  const shown = usePacedText(received, { reduced: prefersReducedMotion() });
+  return <>{shown}<span aria-hidden="true" className="chela-caret ms-0.5 inline-block h-[1em] w-[7px] bg-accent align-text-bottom motion-reduce:hidden" /></>;
+}
 
 const convert = (m: Message): ThreadMessageLike => ({
   id: m.id,
@@ -96,8 +116,10 @@ function MessageText({ text }: { text: string }) {
     if (activeStart !== undefined) activeMark.current?.scrollIntoView?.({ block: "nearest" });
   }, [index, activeStart, navigationRequest, query]);
 
-  const streaming = <MessagePartPrimitive.InProgress><span style={{ fontFamily: "revert" }}>{" \u25CF"}</span></MessagePartPrimitive.InProgress>;
-  if (tree) return <div ref={markdownRef}><Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={beginCopy} />{streaming}</div>;
+  const preview = useContext(PreviewContext);
+  const received = preview?.id === messageId ? preview.text : "";
+  const streaming = received !== "" ? <StreamingText received={received} /> : null;
+  if (tree) return <div ref={markdownRef}><Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={beginCopy} />{streaming && <p className="whitespace-pre-line">{streaming}</p>}</div>;
 
   return (
     <p style={{ whiteSpace: "pre-line" }}>
@@ -134,16 +156,18 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const known = provider !== null && provider !== "other";
   const otherService = known ? models.some((m) => m.provider !== provider) : new Set(models.map((m) => m.provider)).size > 1;
   const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
+  const isLast = useAuiState((s) => s.message.isLast);
+  const turn = useContext(TurnContext);
   const user = who === "chat.you";
+  // The turn's steps sit above the text of the last reply; the copy row waits until that reply is whole.
+  const lastReply = !user && isLast && turn !== null;
+  const finished = !user && !empty && !(isLast && turn?.running === true);
   return (
-    <MessagePrimitive.Root className={user ? "mb-4 flex flex-col items-end" : "mb-4"}>
+    <MessagePrimitive.Root className={`${user ? "mb-4 flex flex-col items-end" : "group mb-4"}`}>
       {user ? <p className="sr-only">{t(who)}</p> : (
-        <div className="mb-1 flex items-center gap-1.5 text-xs text-muted">
-          <p className="flex items-center gap-1.5"><ChelaMark size={14} />{t(who)}</p>
-          {!empty && <CopyButton icon label={t("copy.reply_label")} beginCopy={beginCopy}
-            getText={() => textOf(aui.message().getState())} />}
-        </div>
+        <p className="mb-1 flex items-center gap-1.5 text-xs text-muted"><ChelaMark size={14} />{t(who)}</p>
       )}
+      {lastReply && <TurnSteps steps={turn.steps} summary={turn.summary} running={turn.running} since={turn.since} thinking={turn.thinking} clean={turn.clean} />}
       <div className={user ? "max-w-[80%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-line bg-raised px-4 py-3 text-sm"
         : "min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere]"}>
         <CopyResultContext.Provider value={beginCopy}>
@@ -155,11 +179,41 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {note && <p className="text-xs text-muted" data-prompt-note>{t(note === "codex" ? "chat.imported_note_codex" : "chat.imported_note_claude_code")}</p>}
-      {promptStatus && <p className="text-xs text-muted">{t(`chat.prompt_${promptStatus}`)}</p>}
+      {/* Status by exception (#467): a sent message says nothing. Only "not sure it was sent" is worth a line. */}
+      {promptStatus === "unknown" && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
+      {finished && <ReplyActions beginCopy={beginCopy} getText={() => textOf(aui.message().getState())} />}
     </MessagePrimitive.Root>
   );
 }
 
+
+/**
+ * "Couldn't send. Retry" (#467): the socket refused the last message, which is also back in the box. It stays until the message is
+ * sent (by Retry or by the person) or the task stops, across a reconnect. Retry sends the held text through the same guards as the
+ * composer's Send (open socket, no turn running, online, no prompt awaiting its receipt): while one fails, Retry is disabled.
+ * An alert is announced as it appears.
+ */
+function SendFailed({ held, canRetry, client, onSent }: { held: string | null; canRetry: boolean; client: Pick<Client, "send" | "sendPrompt">; onSent: () => void }) {
+  const { t } = useTranslation();
+  const aui = useAui();
+  const owner = useOwnerStore();
+  if (held === null) return null;
+  const retry = () => {
+    if (!canRetry) return;
+    const sent = client.sendPrompt ? client.sendPrompt(held) : client.send({ type: "prompt", text: held });
+    if (sent !== true) return;
+    if (!client.sendPrompt) owner.getState().addUser(held);
+    onSent();
+    if (aui.composer().getState().text.trim() === held.trim()) aui.composer().setText("");
+  };
+  return (
+    <div className="px-4 pb-2">
+      <Notice role="alert" tone="bad" shape="card" action={<Button variant="secondary" size="sm" disabled={!canRetry} onClick={retry}>{t("chat.retry")}</Button>}>
+        {t("chat.send_failed")}
+      </Notice>
+    </div>
+  );
+}
 
 /** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
 function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
@@ -206,7 +260,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent, steps, turnSummary } = useOwner((s) => s);
   const last = messages[messages.length - 1];
   // Only the newest managed prompt is active: a late receipt for an older one just updates its bubble.
   let promptProgress: Message["promptStatus"];
@@ -217,10 +271,21 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // A card means chela waits on the user, not that it is thinking; it needs a live, open, interactive task.
   const live = interactive && stopped === null && connection === "open";
   const cards = useMemo(() => (live ? asks : []), [live, asks]);
-  const silent = cards.length === 0 && running && turnStartedAt !== null && (!last || last.role !== "assistant" || last.text === "");
-  // A pending (unmarked) empty assistant placeholder would render an empty bubble: hide it until text arrives.
-  // Once a turn ended without text it is marked incomplete and stays visible, so the end is never invisible.
-  const shown = last && last.role === "assistant" && last.text === "" && !last.incomplete ? messages.slice(0, -1) : messages;
+  const silent = cards.length === 0 && running && turnStartedAt !== null && (!last || last.role !== "assistant" || (last.text === "" && last.preview === undefined));
+  // An empty assistant placeholder would render an empty bubble: hide it unless the turn runs, has tool steps to show, or ended
+  // without text (then it is marked incomplete and stays visible, so the end is never invisible).
+  const shown = last && last.role === "assistant" && last.text === "" && last.preview === undefined && !last.incomplete && !running && steps.length === 0 ? messages.slice(0, -1) : messages;
+  const turn = useMemo<Turn>(() => ({ steps, summary: turnSummary, running, since: turnStartedAt, thinking: silent, clean: lastEnd === "clean" }),
+    [steps, turnSummary, running, turnStartedAt, silent, lastEnd]);
+  const preview = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      if (m.preview !== undefined) return { id: m.id, text: m.preview };
+    }
+    return null;
+  }, [messages]);
+  // The last message is the person's own (a prompt queued mid-turn): the turn has no reply to sit above, so its steps stand alone.
+  const standalone = last?.role === "user" && (running || (turnSummary?.steps ?? 0) > 0);
 
   const [toast, setToast] = useState<CopyResult | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -241,6 +306,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} beginCopy={beginCopy} />,
   }), [taskScoped, beginCopy]);
   const restoreDraft = useRef<((text: string) => void) | null>(null);
+  // The text of the last prompt the socket refused, for "Retry". Held here only: never in the store, never logged (rule #21).
+  const [failedPrompt, setFailedPrompt] = useState<string | null>(null);
   // The browser says there is no network: Send is refused (with its reason) and Enter keeps the draft. Stop still works.
   const online = useOnline();
   const onlineNow = useRef(online);
@@ -267,12 +334,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const sent = client.sendPrompt ? client.sendPrompt(text) : client.send({ type: "prompt", text });
       if (sent !== true) {
         const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
+        setFailedPrompt(reason === "send_failed" ? text : null);
         owner.getState().fail(reason);
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error(reason);
       }
       if (!client.sendPrompt) owner.getState().addUser(text);
+      setFailedPrompt(null);
     },
     onCancel: async () => {
       if (client.send({ type: "interrupt" })) owner.getState().noteStop();
@@ -324,8 +393,17 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       : t(lastEnd === "clean" ? "chat.reply_done" : "chat.reply_interrupted"));
   }, [lastEnd, failure, t]);
 
+  const everOpen = useRef(false);
+  if (connection === "open") everOpen.current = true;
+  // Status by exception (#467): nothing is said while all is well. A lost connection after it was open is a banner; the first connect keeps its short line.
+  const reconnecting = interactive && stopped === null && everOpen.current && (connection === "closed" || connection === "connecting");
+  const sendFailed = interactive && stopped === null ? failedPrompt : null;
+  // Retry goes through the composer's own guards.
+  const canRetry = connection === "open" && !busy && online && !messages.some((m) => m.promptStatus === "pending");
   const note =
-    !interactive || stopped !== null ? null : connection !== "open" ? t(`status.${connection}`) : error ? t(`error.${error}`, { code: error, defaultValue: t("error.unknown", { code: error }) }) : null;
+    !interactive || stopped !== null ? null
+      : connection !== "open" ? (reconnecting ? null : t(`status.${connection}`))
+        : error && error !== "send_failed" ? t(`error.${error}`, { code: error, defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
   const statusLine = "px-4 pb-1 text-sm text-muted";
   // No card: either a reconnect lost the ask, or its id is one the app must never answer (#200).
@@ -339,7 +417,6 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
   // Positive feedback only for a genuinely open, error-free connection with a live agent; never replaces
   // the stopped / error / retry text, and not a live region (the status lines above stay the only announcements).
-  const connected = interactive && stopped === null && connection === "open" && !error;
   // Polite one-shot announcement per ask; focus never moves (the user may be typing).
   // Every new ask is announced with its own number in the turn, so two asks in a row never read as the same text;
   // when the shown card moves on to one announced earlier, that is announced too. Cleared when no card is left.
@@ -385,6 +462,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+     <TurnContext.Provider value={turn}>
+      <PreviewContext.Provider value={preview}>
+      <SkillsPickerProvider composerId={composerId} visible={visible}>
       <DraftKeeper keep={restoreDraft} />
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
@@ -416,9 +496,15 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             <ApprovalCard key={card.id} ask={card} index={1} total={cards.length} client={client}
               onFocusLost={() => document.getElementById(composerId)?.focus()} />
           )}
-          {silent && <Thinking since={turnStartedAt} />}
+          {standalone && <TurnSteps steps={steps} summary={turnSummary} running={running} since={turnStartedAt} thinking={silent} clean={lastEnd === "clean"} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
+        {/* Following the reply stops when the person scrolls up (assistant-ui follows only from the bottom); this brings them back. */}
+        <div className="relative h-0 self-center">
+          <ThreadPrimitive.ScrollToBottom asChild>
+            <Button variant="secondary" size="sm" className="absolute -top-12 -translate-x-1/2 shadow-pop disabled:hidden">{t("chat.jump_latest")}</Button>
+          </ThreadPrimitive.ScrollToBottom>
+        </div>
         <p role="status" className={lostAsk ? statusLine : "sr-only"}>
           {lostAsk}
         </p>
@@ -436,7 +522,13 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.text ?? firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
             onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
         )}
-        {connected && <p className="px-4 pb-1 text-sm text-muted"><span aria-hidden="true">✓</span> {t("status.connected")}</p>}
+        {/* Always mounted, like the other live regions: the banner and the alert appear only when something is wrong. */}
+        <div role="status">
+          {reconnecting && (
+            <Notice shape="strip" tone="warn" title={t("status.reconnecting")}>{t("status.reconnecting_body")}</Notice>
+          )}
+        </div>
+        <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => setFailedPrompt(null)} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
           {note}
@@ -459,7 +551,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </div>
         {/* One pre-mounted region outside the busy log. Announce only the changed line, not both statuses again. */}
         <div role="status" aria-atomic="false" className="sr-only" data-testid="chat-progress">
-          <div>{promptProgress ? t(`chat.prompt_${promptProgress}`) : ""}</div>
+          <div>{promptProgress && promptProgress !== "queued" ? t(`chat.prompt_${promptProgress}`) : ""}</div>
           <div>{approvalProgress ? t(`approval.${approvalProgress}`) : ""}</div>
         </div>
         {findAnnouncement}
@@ -471,8 +563,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             {t("chat.input_label")}
           </label>
           {composerId === "composer-input"
-            ? <ComposerPrimitive.Input id="composer-input" {...composerProps} />
-            : <ComposerPrimitive.Input id={composerId} {...composerProps} />}
+            ? <ComposerInput id="composer-input" {...composerProps} />
+            : <ComposerInput id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{bar}</div>
             {busy ? (
@@ -502,6 +594,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       </ThreadPrimitive.Root>
         )}
       </FindProvider>
+      </SkillsPickerProvider>
+      </PreviewContext.Provider>
+     </TurnContext.Provider>
     </AssistantRuntimeProvider>
   );
 }

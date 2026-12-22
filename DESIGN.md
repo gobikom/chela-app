@@ -72,8 +72,16 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `ScrollFade` | A scroll area that shows a fade while more content is below. |
 | `CopyCommand` | A fixed command with a Copy button. Never pass user or chela text. |
 | `ChelaMark`, `Icon` | The brand mark (no tile in the app) and stroke icons. |
+| `ProviderTile` | The 16px tile with the first letter of an AI service, beside a model name. Tokens only (accent tint, `accent-t`); flat inside an `aria-disabled` chip. Decoration: the service is also named in words. |
 
 Pass `className` for **layout only** (margin, width, shrink); colour, size, radius and weight come from props.
+
+## Motion (chat)
+
+The pulsing mark, the shimmering "Thinking…" and working labels, the streaming caret and the fade-in live in `ui/src/index.css` and exist only under
+`prefers-reduced-motion: no-preference` (the global reduce rule is the backstop). Without them every state still reads from its glyph and words
+(spinner → still ring, ✓ / ✗ / ■, "Worked for Ns · N steps"), and the reply appears a line at a time instead of word by word. Colours are `text2` / `fg`
+and the `bg-accent` fill for the caret; nothing new.
 
 ## Guardrails (CI fails on these)
 

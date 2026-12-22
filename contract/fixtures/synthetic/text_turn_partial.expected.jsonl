@@ -1,0 +1,9 @@
+{"type":"turn_started"}
+{"type":"text_delta","text":"Hel"}
+{"type":"text_delta","text":"lo wor"}
+{"type":"text_delta","text":"ld"}
+{"type":"text_delta_reset"}
+{"type":"text_delta","text":"Hello"}
+{"type":"text_delta","text":" there"}
+{"type":"text","text":"Hello there"}
+{"type":"turn_ended","stop_reason":"done"}

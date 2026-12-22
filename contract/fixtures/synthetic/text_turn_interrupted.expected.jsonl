@@ -1,0 +1,4 @@
+{"type":"turn_started"}
+{"type":"text_delta","text":"Partial"}
+{"type":"text_delta_reset"}
+{"type":"turn_ended","stop_reason":"interrupted"}

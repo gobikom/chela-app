@@ -80,11 +80,11 @@ describe("Chat", () => {
     const log = within(screen.getByRole("log"));
     await userEvent.type(screen.getByRole("textbox"), "keep this prompt");
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(log.getByText("Sending…")).toBeVisible();
+    expect(screen.getByTestId("chat-progress")).toHaveTextContent("Sending…");
     receive({ type: "turn_started" });
     receive({ type: "text", text: "Earlier reply" });
     receive({ type: "turn_ended", stop_reason: "done" });
-    expect(log.getByText("Sending…")).toBeVisible();
+    expect(screen.getByTestId("chat-progress")).toHaveTextContent("Sending…");
     act(() => socket.onclose({ code: 4001 }));
     expect(log.getByText("Not sure this message was sent. Copy it to keep it.")).toBeVisible();
     expect(screen.getByText("keep this prompt")).toBeVisible();
@@ -108,28 +108,31 @@ describe("Chat", () => {
     const mutations = new MutationObserver(() => {});
     mutations.observe(progress, { characterData: true, childList: true, subtree: true });
     receive({ type: "managed_prompt_queued", id: prompt.id + 1 });
-    expect(log.getByText(en["chat.prompt_pending"])).toBeVisible();
+    expect(progress).toHaveTextContent(en["chat.prompt_pending"]);
     expect(mutations.takeRecords()).toHaveLength(0);
     mutations.disconnect();
     receive({ type: "managed_prompt_queued", id: prompt.id });
-    expect(progress).toHaveTextContent(en["chat.prompt_queued"]);
+    // Status by exception (#467): a received message says nothing, in the log or to a screen reader.
+    expect(progress).toHaveTextContent(/^$/);
     expect(screen.getByTestId("chat-progress")).toBe(progress);
     act(() => socket.onclose({ code: 4001 }));
-    expect(log.getByText(en["chat.prompt_queued"])).toBeVisible();
-    expect(progress).toHaveTextContent(en["chat.prompt_queued"]);
+    expect(log.queryByText("Sent.")).toBeNull();
+    expect(log.queryByText(en["chat.prompt_pending"])).toBeNull();
+    expect(progress).toHaveTextContent(/^$/);
     expect(screen.getByRole("textbox")).toHaveValue("next draft");
     expect(screen.queryByText(/outcome unknown/)).not.toBeInTheDocument();
     managed.close();
   });
 
-  it("keeps the Japanese queue receipt in the log after disconnect", async () => {
+  it("shows no queue receipt in Japanese either, and keeps the message after disconnect", async () => {
     await i18n.changeLanguage("ja");
     const { managed, receive, socket } = managedChat();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "hello" } });
     fireEvent.click(screen.getByRole("button", { name: "送信" }));
     receive({ type: "managed_prompt_queued", id: 1 });
     act(() => socket.onclose({ code: 4001 }));
-    expect(within(screen.getByRole("log")).getByText("送信しました。")).toBeVisible();
+    expect(within(screen.getByRole("log")).getByText("hello")).toBeVisible();
+    expect(within(screen.getByRole("log")).queryByText(/送信しました/)).toBeNull();
     managed.close();
   });
 
@@ -150,7 +153,7 @@ describe("Chat", () => {
       expect(progress).toHaveTextContent(en["chat.prompt_unknown"]);
       expect(log.getByText(en["chat.prompt_unknown"])).toBeVisible();
       receive({ type: "managed_prompt_queued", id: 1 });
-      expect(progress).toHaveTextContent(en["chat.prompt_queued"]);
+      expect(progress).toHaveTextContent(/^$/);
       send("second prompt");
       act(() => vi.runOnlyPendingTimers());
       expect(progress).toHaveTextContent(en["chat.prompt_unknown"]);
@@ -168,20 +171,20 @@ describe("Chat", () => {
     vi.setSystemTime(1_000_000);
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }, Date.now()));
-    expect(screen.getByText("thinking…").closest("p")).toHaveTextContent("thinking… 0s");
+    expect(screen.getByText("Thinking…").closest("p")).toHaveTextContent("Thinking… 0s");
     act(() => {
       vi.advanceTimersByTime(3000);
     });
-    expect(screen.getByText("thinking…").closest("p")).toHaveTextContent("thinking… 3s");
+    expect(screen.getByText("Thinking…").closest("p")).toHaveTextContent("Thinking… 3s");
   });
 
   it("replaces thinking… with the streamed text", async () => {
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
-    expect(screen.getByText("thinking…").closest('[role="status"]')).toBeInTheDocument();
+    expect(screen.getByText("Thinking…").closest('[role="status"]')).toBeInTheDocument();
     act(() => useStore.getState().apply({ type: "text", text: "Hello there" }));
     expect(await screen.findByText("Hello there")).toBeInTheDocument();
-    expect(screen.queryByText(/thinking…/)).toBeNull();
+    expect(screen.queryByText(/Thinking…/)).toBeNull();
   });
 
   it("renders the thinking line in Thai too", async () => {
@@ -280,7 +283,11 @@ describe("Chat", () => {
   it("says when the connection is lost", () => {
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().setConnection("closed"));
-    expect(screen.getByText("Connection lost. Trying again…")).toBeInTheDocument();
+    expect(screen.getByText(en["status.reconnecting"]).closest('[role="status"]')).toHaveTextContent(en["status.reconnecting_body"]);
+    // The old line is gone, and a connection that was never open keeps its short line instead of the banner.
+    expect(screen.queryByText("Connection lost. Trying again…")).toBeNull();
+    act(() => useStore.getState().setConnection("open"));
+    expect(screen.queryByText(en["status.reconnecting"])).toBeNull();
   });
 
   it("offers an accessible retry once failed, keeps the conversation and calls retry", async () => {
@@ -333,53 +340,54 @@ describe("Chat", () => {
     });
   });
 
-  describe("Connected feedback", () => {
-    it("shows Connected only for an open, error-free connection, in English and Thai", async () => {
+  describe("status by exception (#467)", () => {
+    it("says nothing while all is well: no Connected line, no check mark, in English and Thai", async () => {
       render(<Chat client={client} />, { wrapper });
-      expect(screen.getByText("Connected")).toBeInTheDocument();
+      expect(screen.queryByText(/Connected/)).toBeNull();
+      expect(screen.queryByText("✓")).toBeNull();
       await act(() => i18n.changeLanguage("th"));
-      expect(screen.getByText("เชื่อมต่อแล้ว")).toBeInTheDocument();
+      expect(screen.queryByText("เชื่อมต่อแล้ว")).toBeNull();
     });
 
-    it("hides the check mark from assistive technology so it is not read as 'check mark Connected' (F5)", () => {
+    it("the first connect keeps its short line; only a connection lost after it was open is a banner", () => {
+      useStore.getState().setConnection("connecting");
+      useStore.setState({ connection: "connecting" });
       render(<Chat client={client} />, { wrapper });
-      const mark = screen.getByText("✓");
-      expect(mark).toHaveAttribute("aria-hidden", "true");
-      expect(mark.parentElement).toHaveTextContent("✓ Connected");
+      expect(screen.getByText(en["status.connecting"])).toHaveAttribute("role", "status");
+      expect(screen.queryByText(en["status.reconnecting"])).toBeNull();
     });
 
-    it("never shows while connecting, reconnecting or failed (their own text stays)", () => {
+    it("shows Reconnecting… as a status banner when a connection that was open is lost, and clears it when back", () => {
       render(<Chat client={client} />, { wrapper });
-      for (const c of ["connecting", "closed", "failed"] as const) {
+      for (const c of ["closed", "connecting"] as const) {
         act(() => useStore.getState().setConnection(c));
-        expect(screen.queryByText(/Connected/)).toBeNull();
+        expect(screen.getByText(en["status.reconnecting"]).closest('[role="status"]')).toHaveTextContent(en["status.reconnecting_body"]);
       }
+      act(() => useStore.getState().setConnection("failed"));
+      expect(screen.queryByText(en["status.reconnecting"])).toBeNull();
       expect(screen.getByText(en["status.failed"])).toHaveAttribute("role", "status");
     });
 
-    it("yields to an error on an open socket and returns when the error clears", () => {
+    it("an error on an open socket shows its own line and no Connected", () => {
       render(<Chat client={client} />, { wrapper });
-      act(() => useStore.getState().fail("send_failed"));
+      act(() => useStore.getState().fail("prompt_too_long"));
       expect(screen.queryByText(/Connected/)).toBeNull();
-      expect(screen.getByText(en["error.send_failed"])).toHaveAttribute("role", "status");
-      act(() => useStore.getState().addUser("again"));
-      expect(screen.getByText("Connected")).toBeInTheDocument();
+      expect(screen.getByText(en["error.prompt_too_long"])).toHaveAttribute("role", "status");
     });
 
     it("never hides or replaces a stopped agent", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" }));
-      expect(screen.queryByText(/Connected/)).toBeNull();
+      expect(screen.queryByText(en["status.reconnecting"])).toBeNull();
       expect(screen.getByText("chela stopped.")).toBeInTheDocument();
     });
 
-    it("is independent of the approval card: both show together", () => {
+    it("is independent of the approval card", () => {
       render(<Chat client={client} />, { wrapper });
       act(() => {
         useStore.getState().apply({ type: "turn_started" });
         useStore.getState().apply({ type: "approval_asked", id: "a1", nonce: "n1", tool: "t", action: "x", action_masked: true, reason: "r" });
       });
-      expect(screen.getByText("Connected")).toBeInTheDocument();
       expect(screen.getByRole("group", { name: "chela wants to take an action" })).toBeInTheDocument();
     });
   });
@@ -841,7 +849,55 @@ describe("Chat", () => {
     expect(useStore.getState().error).toBe("send_failed");
     expect(useStore.getState().messages).toEqual([]);
     expect(screen.getByRole("textbox")).toHaveValue("keep me");
-    expect(screen.getByText("That message was not sent. Try again.")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(en["chat.send_failed"]);
+    expect(screen.queryByText("That message was not sent. Try again.")).toBeNull();
+  });
+
+  it("Retry sends the refused message once more, clears the alert and empties the box (#467)", async () => {
+    client.send.mockReturnValueOnce(false);
+    render(<Chat client={client} />, { wrapper });
+    await userEvent.type(screen.getByRole("textbox"), "keep me");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("alert")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: en["chat.retry"] }));
+    expect(client.send).toHaveBeenLastCalledWith({ type: "prompt", text: "keep me" });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(useStore.getState().messages.map((m) => m.text)).toEqual(["keep me"]);
+  });
+
+  it("Retry that is refused again keeps the alert and the text", async () => {
+    client.send.mockReturnValue(false);
+    render(<Chat client={client} />, { wrapper });
+    await userEvent.type(screen.getByRole("textbox"), "keep me");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await userEvent.click(screen.getByRole("button", { name: en["chat.retry"] }));
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveValue("keep me");
+    client.send.mockReturnValue(true);
+  });
+
+  it("the Retry alert survives a reconnect, and Retry waits for the composer's own guards (#467)", async () => {
+    client.send.mockReturnValueOnce(false);
+    render(<Chat client={client} />, { wrapper });
+    await userEvent.type(screen.getByRole("textbox"), "keep me");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("alert")).toBeVisible();
+    // The socket drops and comes back: opening it clears the store's error, but the refused message is still held.
+    act(() => { useStore.getState().setConnection("closed"); });
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(screen.getByRole("button", { name: en["chat.retry"] })).toBeDisabled(); // no open socket: the guard
+    act(() => { useStore.getState().setConnection("open"); });
+    expect(screen.getByRole("alert")).toBeVisible();
+    // A turn running is a guard too (the composer's Send is held while it runs).
+    act(() => { useStore.getState().apply({ type: "turn_started" }); });
+    expect(screen.getByRole("button", { name: en["chat.retry"] })).toBeDisabled();
+    act(() => { useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }); });
+    const retry = screen.getByRole("button", { name: en["chat.retry"] });
+    expect(retry).toBeEnabled();
+    await userEvent.click(retry);
+    expect(client.send).toHaveBeenLastCalledWith({ type: "prompt", text: "keep me" });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("B6: shows interrupt_failed when the interrupt cannot be sent", async () => {
@@ -974,7 +1030,7 @@ describe("Chat", () => {
       expect(live()).toHaveTextContent(title);
       expect(live()).not.toHaveTextContent("Reply interrupted.");
       expect(useStore.getState().activity).toEqual([]);
-      expect(screen.getByText(/Connected/)).toBeInTheDocument();
+      expect(screen.queryByText(/Connected/)).toBeNull();
       managed.close();
     });
 
@@ -1078,6 +1134,7 @@ describe("find and copy", () => {
   const announced = (text: string) => screen.getByText(text, { selector: '[aria-live="polite"]' });
   const feed = (text: string) => act(() => useStore.getState().apply({ type: "text", text }));
   const start = () => act(() => useStore.getState().apply({ type: "turn_started" }));
+  const end = () => act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }));
   afterEach(() => vi.restoreAllMocks());
 
   it.each([{ key: "f", metaKey: true }, { key: "f", ctrlKey: true }, { key: "ด", code: "KeyF", metaKey: true }])(
@@ -1282,8 +1339,7 @@ describe("find and copy", () => {
     feed("\n```");
     expect(lex).not.toHaveBeenCalled();
     expect(announced("2 of 2")).toBeInTheDocument();
-    expect(screen.getByText("●")).toBeVisible();
-    act(() => useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }));
+    end();
     expect(lex).toHaveBeenCalledExactlyOnceWith(`${first}\nMatch\n\`\`\``);
     expect(announced("2 of 3")).toBeInTheDocument();
     expect(active()?.textContent).toBe("match");
@@ -1295,13 +1351,13 @@ describe("find and copy", () => {
     render(<Chat client={client} />, { wrapper });
     start();
     feed("```ts\nfixture\n```");
-    screen.getByRole("button", { name: en["copy.reply_label"] }).focus();
-    await user.tab();
-    expect(screen.getByRole("button", { name: en["copy.code_label"] })).toHaveFocus();
+    end();
+    screen.getByRole("button", { name: en["copy.code_label"] }).focus();
     if (!inside) screen.getByRole("textbox").focus();
     feed("x".repeat(MD_MAX_CHARS));
     expect(screen.queryByRole("button", { name: en["copy.code_label"] })).toBeNull();
     expect(inside ? log() : screen.getByRole("textbox")).toHaveFocus();
+    start();
     await user.keyboard("{Escape}");
     expect(client.send).not.toHaveBeenCalled();
     expect(useStore.getState().running).toBe(true);
@@ -1349,6 +1405,7 @@ describe("find and copy", () => {
     start();
     const literal = "<img src=x> กี่\n  ";
     feed(literal);
+    end();
     openFind();
     search("<img");
     expect(active()?.textContent).toBe("<img");
@@ -1409,6 +1466,7 @@ describe("find and copy", () => {
     act(() => useStore.getState().addUser("next prompt"));
     start();
     feed("second reply");
+    end();
     const [first, second] = screen.getAllByRole("button", { name: en["copy.reply_label"] });
     if (!first || !second) throw new Error("Expected two reply Copy buttons");
     fireEvent.click(first);
@@ -1432,16 +1490,11 @@ describe("find and copy", () => {
 });
 
 describe("a11y structure (item 6b)", () => {
-  it("hides the check mark from assistive tech (F5)", () => {
-    render(<Chat client={client} />, { wrapper });
-    expect(screen.getByText("✓")).toHaveAttribute("aria-hidden", "true");
-  });
-
   it("keeps the status region mounted while empty, then fills it (F7)", () => {
     render(<Chat client={client} />, { wrapper });
     const candidates = screen.getAllByRole("status").filter((el) => el.textContent === "");
     act(() => useStore.getState().setConnection("closed"));
-    expect(candidates).toContain(screen.getByText(en["status.closed"], { selector: '[role="status"]' }));
+    expect(candidates).toContain(screen.getByText(en["status.reconnecting"]).closest('[role="status"]'));
   });
 
   it("an older bridge's raw chela error code is never rendered (#200)", async () => {

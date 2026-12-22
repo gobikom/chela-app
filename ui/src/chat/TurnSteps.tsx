@@ -1,0 +1,107 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { Step, TurnSummary } from "../bridge/store";
+import { Disclosure } from "../ui/Disclosure";
+import { Badge } from "../ui/Badge";
+import { Icon, type IconName } from "../ui/icons";
+import { kindOfStep, stepText } from "./tool-labels";
+import { Thinking, useSecondClock } from "./Thinking";
+import type { ToolKind } from "../protocol";
+
+/** The glyph of each kind of tool: an icon, or `$` for a command. Decorative: the label says it in words. */
+const KIND_ICON: Record<ToolKind, IconName | "$"> = {
+  search: "search", read: "doc", edit: "edit", command: "$", web: "search", connector: "sliders", skill: "sparkle", agent: "sparkle", other: "settings",
+};
+
+const ROW = "flex min-h-7 w-full items-center gap-2 rounded-md px-1 text-start text-13 text-text2";
+
+/** The state mark of a row: a spinner while it runs (still, without motion), then ✓, ✗ or ■. Decorative; the words say the rest. */
+function State({ status }: { status: Step["status"] }) {
+  if (status === "running") {
+    return <span aria-hidden="true" className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-muted border-t-transparent motion-reduce:animate-none" />;
+  }
+  const [glyph, tone] = status === "ok" ? ["✓", "text-ok"] : status === "error" ? ["✗", "text-bad"] : ["■", "text-text2"];
+  return <span aria-hidden="true" className={`w-3.5 shrink-0 text-center ${tone}`}>{glyph}</span>;
+}
+
+function Kind({ kind }: { kind: ToolKind }) {
+  const icon = KIND_ICON[kind];
+  return (
+    <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center text-muted">
+      {icon === "$" ? <span className="font-mono text-12.5">$</span> : <Icon name={icon} size={14} />}
+    </span>
+  );
+}
+
+/** One tool call: a plain row (nothing in it opens: a tool's input and output never reach the page). */
+function StepRow({ step }: { step: Step }) {
+  const { t } = useTranslation();
+  const kind = kindOfStep(step);
+  const { label } = stepText(step, t);
+  const diff = step.detail?.added !== undefined || step.detail?.removed !== undefined;
+  return (
+    <li data-step={step.status} className="list-none">
+      <div className={ROW}>
+        <State status={step.status} />
+        <Kind kind={kind} />
+        {/* A file name or program is the person's own text, in any script: `bdi` keeps its direction from bleeding into the label. */}
+        <bdi dir="auto" className={`min-w-0 truncate ${step.status === "running" ? "chela-shimmer" : ""}`}>{label}</bdi>
+        {diff && (
+          <Badge className="font-mono">
+            {step.detail?.added !== undefined && <span className="text-ok">{`+${step.detail.added}`}</span>}
+            {step.detail?.removed !== undefined && <span className="text-bad">{`−${step.detail.removed}`}</span>}
+          </Badge>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** The step rows, oldest first, on a quiet rule at the left (the timeline). Not a live region: the words are read when the person reaches them. */
+function StepList({ steps, label }: { steps: Step[]; label: string }) {
+  return <ul aria-label={label} className="mb-1.5 ms-1.5 flex flex-col gap-0.5 border-s-2 border-line-subtle ps-3">{steps.map((step) => <StepRow key={step.id} step={step} />)}</ul>;
+}
+
+/**
+ * What chela is doing in the running turn and what it did in the last one (#467): "Thinking… Ns" while it has nothing to show,
+ * one row per tool call, and at the end a single "Worked for Ns · N steps" row that opens the same rows again. A step that
+ * failed stays in the list and is counted. Shown for the task chat only; the text comes from the bridge's bounded detail.
+ */
+export function TurnSteps({ steps, summary, running, since, thinking, clean }: {
+  steps: Step[];
+  summary: TurnSummary | null;
+  running: boolean;
+  since: number | null;
+  /** No reply text yet and nothing waiting on the person: the "Thinking…" header is shown. */
+  thinking: boolean;
+  /** The last turn ended cleanly (✓); otherwise the summary carries ■. */
+  clean: boolean;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const now = useSecondClock(running && (thinking || steps.some((s) => s.status === "running")));
+  if (running) {
+    return (
+      <div data-turn-steps="running">
+        {thinking && since !== null && <Thinking since={since} now={now} />}
+        {steps.length > 0 && <StepList steps={steps} label={t("chat.steps_label")} />}
+      </div>
+    );
+  }
+  if (summary === null || summary.steps === 0) return null;
+  return (
+    <div data-turn-steps="done" className="mb-1.5">
+      <Disclosure open={open} onToggle={() => setOpen(!open)} label={(
+        <span className="inline-flex items-center gap-2">
+          <span aria-hidden="true">{clean ? "✓" : "■"}</span>
+          <span>
+            {t("chat.worked", { seconds: summary.seconds, count: summary.steps })}
+            {summary.failed > 0 && <span className="text-bad">{t("chat.worked_failed", { count: summary.failed })}</span>}
+          </span>
+        </span>
+      )}>
+        <StepList steps={steps} label={t("chat.steps_label")} />
+      </Disclosure>
+    </div>
+  );
+}

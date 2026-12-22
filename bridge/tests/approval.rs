@@ -437,9 +437,7 @@ fn policy_block_reason_never_reaches_the_ui() {
             && !frame.contains("credentials"),
         "{frame}"
     );
-    assert!(
-        matches!(&ev[0], UiEvent::ToolFinished { ok: false, output, .. } if output == chela_bridge::session::POLICY_BLOCKED_OUTPUT)
-    );
+    assert!(matches!(&ev[0], UiEvent::ToolFinished { ok: false, code, .. } if code == "blocked"));
 }
 
 // #251: a repeated approval id never overwrites the recorded action.

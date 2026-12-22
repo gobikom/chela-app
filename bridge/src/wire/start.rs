@@ -142,6 +142,12 @@ pub fn supports_login_grok(found: &str) -> bool {
     })
 }
 
+/// The chela versions that accept `--include-partial-messages` (streamed `message_delta`, #467);
+/// first shipped in chela 1.49.2. The flag is passed unconditionally, so every version in
+/// [`SUPPORTED`] must be in this range (see the test).
+#[cfg(test)]
+pub const PARTIAL_MESSAGES: &str = ">=1.49.2";
+
 /// Never repeats chela's `version` text (#200): a parsed version is shown as its three numbers
 /// only (a pre-release or build tag is dropped), anything else as a fixed word.
 fn check_version(start: &Value) -> Result<()> {
@@ -467,8 +473,8 @@ type PinnedDir = (std::sync::Arc<std::os::fd::OwnedFd>, crate::folder::DirId);
 type PinnedDir = ();
 
 /// Argv order is load-bearing for the test fixtures: the model stays at `$7` and `--cwd DIR`
-/// stays last on every OS, so the optional flags sit between them: `--sandbox P`, then
-/// `--approval-channel`.
+/// stays last on every OS, so the optional flags sit between them: `--include-partial-messages`
+/// (#467), `--sandbox P`, then `--approval-channel`.
 ///
 /// Unix (#196): chela is started in `cwd` (the pinned canonical folder) and told `--cwd .`, so
 /// it never resolves the folder's name itself at startup: its `set_current_dir(".")` stays in
@@ -488,7 +494,8 @@ fn chela_command(
         cmd.env("CHELA_HOME", home);
     }
     cmd.args(["--interactive", "--input-format", "stream-json"])
-        .args(["--output-format", "stream-json", "--model", model]);
+        .args(["--output-format", "stream-json", "--model", model])
+        .arg("--include-partial-messages");
     if let Some(preset) = sandbox {
         cmd.args(["--sandbox", preset.as_arg()]);
     }
@@ -804,6 +811,7 @@ mod tests {
                 "stream-json",
                 "--model",
                 model,
+                "--include-partial-messages",
             ];
             for sandbox in presets {
                 for channel in [false, true] {
@@ -1394,6 +1402,16 @@ pwd -P > ran
             let err = startup_json(line).unwrap_err().to_string();
             assert_eq!(err, format!("invalid chela startup JSON: {class}"));
         }
+    }
+
+    #[test]
+    fn supported_range_implies_partial_messages() {
+        let req = VersionReq::parse(PARTIAL_MESSAGES).unwrap();
+        for v in ["1.50.0", "1.61.0", "1.99.99"] {
+            let v = Version::parse(v).unwrap();
+            assert!(supports(&v) && req.matches(&v), "{v}");
+        }
+        assert!(!req.matches(&Version::parse("1.49.1").unwrap()));
     }
 
     #[test]

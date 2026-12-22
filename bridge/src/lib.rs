@@ -32,6 +32,8 @@ mod snapshot;
 mod start_lists;
 #[cfg(all(test, unix))]
 mod test_script;
+pub mod tool_detail;
+pub mod turn_view;
 pub mod wire;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

@@ -55,9 +55,6 @@ fn card_nonce() -> Option<String> {
     Some(random.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Fixed `tool_finished.output` for a `policy_block`: chela's `reason` is never forwarded (#21).
-pub const POLICY_BLOCKED_OUTPUT: &str = "blocked by policy";
-
 #[derive(Default)]
 pub struct Session {
     pending: BTreeMap<String, Pending>, // approval id -> recorded action_hash + card nonce
@@ -67,6 +64,11 @@ pub struct Session {
     ended: BTreeSet<String>,
     auto_denials: Vec<Value>,
     last_tool: String,
+    /// #467: the running turn's steps and the model it switched to, for a socket attaching mid-turn.
+    steps: Vec<crate::turn_view::StepView>,
+    model: Option<(String, crate::models::Provider)>,
+    /// Steps dropped at the cap, and how many of those failed (totals only; see `TurnView::earlier`).
+    earlier: (u32, u32),
     active: bool,
     /// #190: this running turn hit chela's run-wide bash denial (policy_block), consumed by its turn_error.
     commands_blocked: bool,
@@ -193,6 +195,25 @@ impl Session {
     }
 
     /// Whether a turn is open (started and not yet ended).
+    /// The running turn as a socket attaching mid-turn needs it (#467).
+    pub fn view(&self) -> crate::turn_view::TurnView {
+        crate::turn_view::TurnView {
+            active: self.active && !self.gone,
+            steps: self.steps.clone(),
+            earlier: self.earlier,
+            model: self.model.clone(),
+        }
+    }
+
+    fn finish_step(&mut self, id: &str, ok: bool, code: &str) {
+        if let Some(step) = self.steps.iter_mut().rev().find(|s| s.id == id) {
+            step.done = Some((ok, code.to_owned()));
+        } else if !ok {
+            // A result for a step already dropped at the cap: a failure still counts.
+            self.earlier.1 = self.earlier.1.saturating_add(1);
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         self.active
     }
@@ -333,25 +354,60 @@ impl Session {
         match kind {
             "task_start" | "turn_start" if !self.active => {
                 self.active = true;
+                self.steps.clear();
+                self.earlier = (0, 0);
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnStarted);
             }
             "task_start" | "turn_start" => {}
             "thinking" => out.push(UiEvent::Thinking { text: s(v, "text") }),
             "message" => out.push(UiEvent::Text { text: s(v, "text") }),
+            // #467: a preview of the reply being written; only inside a turn.
+            "message_delta" if self.active => out.push(UiEvent::TextDelta { text: s(v, "text") }),
+            "message_delta_reset" if self.active => out.push(UiEvent::TextDeltaReset),
+            "message_delta" | "message_delta_reset" => {}
+            "model_switch" => {
+                let model = crate::models::shown(v["to"].as_str().unwrap_or_default());
+                if !model.is_empty() {
+                    let provider = crate::models::Provider::for_id(&model);
+                    self.model = Some((model.clone(), provider));
+                    out.push(UiEvent::ModelSwitched { model, provider });
+                }
+            }
             "tool_call" => {
                 self.last_tool = s(v, "id");
                 let (id, name) = (s(v, "id"), s(v, "name"));
-                // The input is read for change tracking only; it never reaches the UI (#200).
-                self.changes
-                    .on_call(&id, &name, v["input"].as_str().unwrap_or_default());
-                out.push(UiEvent::ToolStarted { id, name });
+                let input = v["input"].as_str().unwrap_or_default();
+                self.changes.on_call(&id, &name, input);
+                // #467: only a bounded display summary of the input crosses, never the input.
+                let detail = crate::tool_detail::detail(&name, input);
+                if self.steps.len() >= crate::turn_view::MAX_STEPS {
+                    let gone = self.steps.remove(0);
+                    self.earlier.0 = self.earlier.0.saturating_add(1);
+                    if matches!(gone.done, Some((false, _))) {
+                        self.earlier.1 = self.earlier.1.saturating_add(1);
+                    }
+                }
+                self.steps.push(crate::turn_view::StepView {
+                    id: id.clone(),
+                    name: name.clone(),
+                    detail: detail.clone(),
+                    done: None,
+                });
+                out.push(UiEvent::ToolStarted { id, name, detail });
             }
             "tool_result" => {
-                let (id, ok, output) = (s(v, "id"), v["is_error"] != true, s(v, "output"));
+                let (id, ok) = (s(v, "id"), v["is_error"] != true);
                 // Tracking is stricter than the UI's `ok`: only an explicit `false` lists a write.
                 self.changes.on_result(&id, v["is_error"].as_bool());
-                out.push(UiEvent::ToolFinished { id, ok, output });
+                // #467: chela's output never crosses: a fixed code only.
+                let code = if ok { "ok" } else { "error" };
+                self.finish_step(&id, ok, code);
+                out.push(UiEvent::ToolFinished {
+                    id,
+                    ok,
+                    code: code.to_owned(),
+                });
             }
             "policy_block" => {
                 // Sticky for the rest of the turn: chela ends the turn with turn_error right after this
@@ -365,10 +421,11 @@ impl Session {
                 self.changes.on_blocked(&id);
                 // #21/#190: chela's policy reason is diagnostic text (it even suggests turning the
                 // policy off), so only a fixed marker reaches the UI.
+                self.finish_step(&id, false, "blocked");
                 out.push(UiEvent::ToolFinished {
                     id,
                     ok: false,
-                    output: POLICY_BLOCKED_OUTPUT.to_owned(),
+                    code: "blocked".to_owned(),
                 });
             }
             "approval_request" => self.on_approval(v, &mut out),
@@ -658,6 +715,153 @@ mod tests {
         events.iter().flat_map(|e| s.on_event(e)).collect()
     }
 
+    /// #467 T-B3: the tool input reaches the UI only as a bounded `detail.subject`; the raw input
+    /// text and the detail never reach a log line.
+    #[test]
+    fn tool_input_crosses_only_as_detail_and_is_never_logged() {
+        const MARKER: &str = "ac21_marker";
+        let mut s = Session::default();
+        let (out, logged) = crate::lifecycle::warnings::during(|| {
+            feed(
+                &mut s,
+                &[
+                    json!({"type":"turn_start"}),
+                    json!({"type":"message_delta","text":MARKER}),
+                    json!({"type":"tool_call","id":"t1","name":"read_file",
+                           "input":json!({"path":MARKER,"extra":MARKER}).to_string()}),
+                ],
+            )
+        });
+        assert!(logged.iter().all(|l| !l.contains(MARKER)), "{logged:?}");
+        let started = out
+            .iter()
+            .find(|e| matches!(e, UiEvent::ToolStarted { .. }))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_string(started).unwrap(),
+            format!(
+                r#"{{"type":"tool_started","id":"t1","name":"read_file","detail":{{"kind":"read","subject":"{MARKER}"}}}}"#
+            )
+        );
+    }
+
+    /// #467 T-B5: deltas outside a turn are ignored; a model switch with a bad id is dropped.
+    /// #467 / rule #21: secrets in a tool's input or output reach no log line.
+    #[test]
+    fn tool_secrets_are_never_logged() {
+        let (_, logged) = crate::lifecycle::warnings::during(|| {
+            let mut s = Session::default();
+            feed(
+                &mut s,
+                &[
+                    json!({"type":"turn_start"}),
+                    json!({"type":"tool_call","id":"a","name":"bash","input":"{\"command\":\"tool password=hunter2\"}"}),
+                    json!({"type":"tool_result","id":"a","output":"sk-test-SECRET","is_error":true}),
+                    json!({"type":"tool_call","id":"b","name":"grep","input":"{\"pattern\":\"hunter2\"}"}),
+                    json!({"type":"tool_result","id":"b","output":"file-body-line","is_error":false}),
+                    json!({"type":"policy_block","id":"b","reason":"sk-test-SECRET"}),
+                ],
+            );
+            s.view().replay()
+        });
+        for secret in ["hunter2", "sk-test-SECRET", "file-body-line"] {
+            assert!(logged.iter().all(|l| !l.contains(secret)), "{logged:?}");
+        }
+    }
+
+    /// #467: steps dropped at the cap, and a failure that arrives for one, stay in the totals the replay carries.
+    #[test]
+    fn dropped_steps_and_late_failures_count_in_the_replay_totals() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        let over = crate::turn_view::MAX_STEPS as u32 + 3;
+        for i in 0..over {
+            s.on_event(
+                &json!({"type":"tool_call","id":format!("t{i}"),"name":"bash","input":"{}"}),
+            );
+            if i < 2 {
+                s.on_event(
+                    &json!({"type":"tool_result","id":format!("t{i}"),"output":"","is_error":true}),
+                );
+            }
+        }
+        // t2 was dropped while running: its failure arrives later and still counts.
+        s.on_event(&json!({"type":"tool_result","id":"t2","output":"","is_error":true}));
+        let replay = s.view().replay();
+        assert_eq!(
+            replay[1],
+            UiEvent::EarlierSteps {
+                steps: 3,
+                failed: 3
+            },
+            "{:?}",
+            &replay[..2]
+        );
+    }
+
+    /// #467: a socket attaching mid-turn is told the turn, its steps so far (with fixed results) and the model.
+    #[test]
+    fn the_view_replays_a_running_turn() {
+        let mut s = Session::default();
+        assert!(s.view().replay().is_empty());
+        feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                json!({"type":"tool_call","id":"a","name":"read_file","input":"{\"path\":\"/x/n.md\"}"}),
+                json!({"type":"tool_result","id":"a","output":"body","is_error":false}),
+                json!({"type":"tool_call","id":"b","name":"grep","input":"{\"pattern\":\"p\"}"}),
+                json!({"type":"model_switch","to":"gpt-6.2"}),
+            ],
+        );
+        let v = s.view();
+        assert_eq!(v.model.as_ref().map(|m| m.0.as_str()), Some("gpt-6.2"));
+        let replay = v.replay();
+        assert_eq!(replay.len(), 4, "{replay:?}");
+        assert_eq!(replay[0], UiEvent::TurnStarted);
+        assert!(matches!(&replay[2], UiEvent::ToolFinished { ok: true, code, .. } if code == "ok"));
+        feed(&mut s, &[json!({"type":"turn_end","stop_reason":"done"})]);
+        assert!(s.view().replay().is_empty(), "no turn is running");
+        assert!(s.view().model.is_some(), "the model stays");
+    }
+
+    #[test]
+    fn deltas_outside_a_turn_and_bad_model_switches_are_dropped() {
+        let mut s = Session::default();
+        assert!(
+            feed(
+                &mut s,
+                &[
+                    json!({"type":"message_delta","text":"x"}),
+                    json!({"type":"message_delta_reset"}),
+                    json!({"type":"model_switch","to":"bad id!"}),
+                    json!({"type":"model_switch"}),
+                ]
+            )
+            .is_empty()
+        );
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                json!({"type":"message_delta","text":"a"}),
+                json!({"type":"message_delta_reset"}),
+                json!({"type":"model_switch","to":"gpt-6.2"}),
+            ],
+        );
+        assert_eq!(
+            out[1..],
+            [
+                UiEvent::TextDelta { text: "a".into() },
+                UiEvent::TextDeltaReset,
+                UiEvent::ModelSwitched {
+                    model: "gpt-6.2".into(),
+                    provider: crate::models::Provider::Openai,
+                }
+            ]
+        );
+    }
+
     /// #200: chela's text in an approval ack reason, a fatal error code, an unknown event type or a
     /// `process_end` reason reaches no UI event; only fixed codes do.
     #[test]
@@ -683,7 +887,7 @@ mod tests {
         out.extend(feed(
             &mut s,
             &[
-                call("t", "write_file", MARKER),
+                call("t", "write_file", "a.txt"),
                 json!({"type":MARKER}),
                 json!({"type":"error","code":MARKER,"fatal":true,"message":MARKER}),
                 json!({"type":"turn_start"}),
@@ -703,7 +907,11 @@ mod tests {
         assert!(
             out.contains(&UiEvent::ToolStarted {
                 id: "t".into(),
-                name: "write_file".into()
+                name: "write_file".into(),
+                detail: crate::tool_detail::detail(
+                    "write_file",
+                    r#"{"path":"a.txt","content":"x"}"#
+                ),
             }),
             "{out:?}"
         );

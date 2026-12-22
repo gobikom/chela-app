@@ -1,4 +1,4 @@
-use crate::{models::Provider, wire::SandboxPreset};
+use crate::{models::Provider, tool_detail::ToolDetail, wire::SandboxPreset};
 use serde::{Deserialize, Serialize};
 
 /// Longest accepted prompt text (B5).
@@ -254,15 +254,37 @@ pub enum UiEvent {
     Thinking {
         text: String,
     },
-    /// The tool's name only: chela's `input` (arguments, paths, commands) never crosses (#200).
+    /// A reply being written (chela `message_delta`, #467): a preview only, voided by
+    /// `text_delta_reset` and replaced by the authoritative `text`. Display only, never logged.
+    TextDelta {
+        text: String,
+    },
+    /// Chela withdrew the preview it streamed (`message_delta_reset`).
+    TextDeltaReset,
+    /// The tool's name and a bounded display `detail` derived from its input (#467, reopening
+    /// #200 for this one field): the raw `input` never crosses, and the detail is never logged.
     ToolStarted {
         id: String,
         name: String,
+        detail: ToolDetail,
     },
+    /// The task's model changed (chela `model_switch`); a syntax-checked id and its provider,
+    /// which always change together.
+    ModelSwitched {
+        model: String,
+        provider: Provider,
+    },
+    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error` or `blocked`).
     ToolFinished {
         id: String,
         ok: bool,
-        output: String,
+        code: String,
+    },
+    /// Sent first in the replay to a socket that attaches mid-turn (#467): how many earlier steps,
+    /// and how many of them failed, the bridge no longer holds a row for. They count in the totals.
+    EarlierSteps {
+        steps: u32,
+        failed: u32,
     },
     /// `nonce` (#251): the bridge's own unguessable card nonce (128 random bits, hex). The UI
     /// echoes it in `approval_reply`, so a reply can only ever answer the card it was given for.

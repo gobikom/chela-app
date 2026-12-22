@@ -21,6 +21,49 @@
   stroke-opacity: var(--mark-finger);
 }
 
+/* Chat motion (#467): the pulsing mark, the shimmering "working" label and the streaming caret. They exist only when the
+   person has not asked for reduced motion; without them every state still reads from its glyph and text. Colours are the
+   existing text tokens. */
+@media (prefers-reduced-motion: no-preference) {
+  .chela-pulse {
+    animation: chela-pulse 1.6s ease-in-out infinite;
+  }
+  .chela-shimmer {
+    background: linear-gradient(90deg, hsl(var(--text2)) 0%, hsl(var(--text2)) 40%, hsl(var(--fg)) 50%, hsl(var(--text2)) 60%, hsl(var(--text2)) 100%);
+    background-size: 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: chela-shimmer 2s linear infinite;
+  }
+  .chela-caret {
+    animation: chela-caret 1s steps(1) infinite;
+  }
+  .chela-fade {
+    animation: chela-fade 0.28s ease-out both;
+  }
+}
+@keyframes chela-pulse {
+  50% { opacity: 0.45; }
+}
+@keyframes chela-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+@keyframes chela-caret {
+  50% { opacity: 0; }
+}
+@keyframes chela-fade {
+  from { opacity: 0; transform: translateY(4px); }
+}
+/* Forced colors drop the gradient: the label must stay readable. */
+@media (forced-colors: active) {
+  .chela-shimmer {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
+
 html,
 body {
   height: 100%;

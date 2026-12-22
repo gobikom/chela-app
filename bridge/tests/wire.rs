@@ -12,7 +12,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 async fn run(output: &str) -> Result<wire::Wire> {
     let dir = tempfile::tempdir()?;
     let child = dir.path().join("fake-chela");
-    let mut tail = String::from("--model m1");
+    let mut tail = String::from("--model m1 --include-partial-messages");
     if let Some(p) = wire::DEFAULT_SANDBOX {
         tail.push_str(" --sandbox ");
         tail.push_str(p.as_arg());

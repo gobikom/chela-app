@@ -51,7 +51,7 @@ fn fixtures_replay_to_expected_ui_events() {
         names += 1;
     }
     assert_eq!(
-        names, 14,
+        names, 17,
         "fixture count changed: update this test deliberately"
     );
 }
@@ -78,14 +78,77 @@ fn no_chela_marker_reaches_the_expected_ui_events() {
         frames.iter().any(|f| f.contains("agent_stopped")),
         "{frames:?}"
     );
+    // #467: no exemption: neither a tool's input nor its output reaches any frame (only a basename,
+    // a basename, a host and a connector name do).
     for frame in &frames {
         assert!(!frame.to_lowercase().contains(MARKER), "{frame}");
     }
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.contains(r#""detail":{"kind":"read","subject":"a.txt"}"#)),
+        "{frames:?}"
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.contains(r#""subject":"example.com""#)),
+        "{frames:?}"
+    );
     for entry in fs::read_dir(dir()).unwrap() {
         let path = entry.unwrap().path();
         if path.to_string_lossy().ends_with(".expected.jsonl") {
             let text = fs::read_to_string(&path).unwrap();
-            assert!(!text.contains(MARKER), "{}", path.display());
+            for line in text.lines() {
+                assert!(!line.contains(MARKER), "{}", path.display());
+            }
         }
+    }
+}
+
+/// #467 / rule #21: secrets in a tool's input, a file's body in its output, and a command's
+/// arguments never appear in any serialized frame, in the replay a late socket gets, (the log side is in session.rs).
+#[test]
+fn tool_input_and_output_never_reach_a_frame_or_a_log() {
+    const SECRETS: [&str; 6] = [
+        "sk-test-SECRET",
+        "hunter2",
+        "file-body-line",
+        "arg-secret",
+        "opaque-value",
+        "APP_CONTEXT",
+    ];
+    let events = [
+        serde_json::json!({"type":"turn_start"}),
+        serde_json::json!({"type":"tool_call","id":"a","name":"bash","input":"{\"command\":\"APP_CONTEXT=prefix/opaque-value tool --token=arg-secret password=hunter2\"}"}),
+        serde_json::json!({"type":"tool_result","id":"a","output":"sk-test-SECRET","is_error":false}),
+        serde_json::json!({"type":"tool_call","id":"b","name":"read_file","input":"{\"path\":\"/x/notes.md\"}"}),
+        serde_json::json!({"type":"tool_result","id":"b","output":"file-body-line\nsk-test-SECRET","is_error":false}),
+        serde_json::json!({"type":"tool_call","id":"c","name":"grep","input":"{\"pattern\":\"hunter2\"}"}),
+        serde_json::json!({"type":"tool_result","id":"c","output":"file-body-line: hunter2\nsk-test-SECRET: x","is_error":false}),
+        serde_json::json!({"type":"tool_call","id":"d","name":"web_fetch","input":"{\"url\":\"https://u:sk-test-SECRET@h.example/p?k=hunter2\"}"}),
+        serde_json::json!({"type":"policy_block","id":"d","reason":"sk-test-SECRET"}),
+    ];
+    let mut session = Session::default();
+    let mut frames = Vec::new();
+    for e in &events {
+        for ev in session.on_event(e) {
+            frames.push(serde_json::to_string(&ev).unwrap());
+        }
+    }
+    for ev in session.view().replay() {
+        frames.push(serde_json::to_string(&ev).unwrap());
+    }
+    assert!(frames.len() >= 8, "{frames:?}");
+    for secret in SECRETS {
+        assert!(
+            frames.iter().all(|f| !f.contains(secret)),
+            "{secret}: {frames:?}"
+        );
+    }
+    // What does cross: the basename and the host. A command line has no subject at all.
+    let all = frames.join("\n");
+    for want in [r#""subject":"notes.md""#, r#""subject":"h.example""#] {
+        assert!(all.contains(want), "{want}: {all}");
     }
 }
