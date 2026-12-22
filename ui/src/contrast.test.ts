@@ -280,6 +280,15 @@ const CHIPS = [
   "t|bad|bg|setup error line",
   "t|text2|bg|setup step number",
   "u|ring|bg>ctl-h|focus on a ghost link's hover fill (page)",
+  // #468 NavItem (the sidebar rows, on the panel): idle, hover, current (ctl-h fill) and focus.
+  "t|text2|panel|nav item idle",
+  "t|fg|panel>ctl|nav item hover",
+  "t|fg|panel>ctl-h|nav item current",
+  "u|ring|panel>ctl-h|nav item focus inset ring on the current row",
+  "u|ring|panel>ctl|nav item focus inset ring on hover",
+  "t|accent-fg|accent|nav item count badge",
+  "t|muted|panel|nav item key hint",
+  "t|text2|panel>ctl|nav item idle on hover",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
 

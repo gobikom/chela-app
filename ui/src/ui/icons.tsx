@@ -25,6 +25,11 @@ const PATHS = {
   undo: "M9 14L4 9l5-5 M4 9h11a5 5 0 0 1 0 10h-3",
   chevron: "M9 6l6 6-6 6",
   info: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 11v6 M12 7.5h.01",
+  list: "M9 6h11 M9 12h11 M9 18h11 M4 6h.01 M4 12h.01 M4 18h.01",
+  bot: "M12 3v3 M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z M9 13h.01 M15 13h.01 M9.5 17h5",
+  slash: "M16 4L8 20",
+  plug: "M9 3v5 M15 3v5 M6 8h12v3a6 6 0 0 1-12 0z M12 17v4",
+  sidebar: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M9 5v14",
 } as const;
 
 export type IconName = keyof typeof PATHS;
