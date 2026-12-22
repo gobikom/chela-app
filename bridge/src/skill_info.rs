@@ -568,7 +568,11 @@ mod tests {
                 );
                 (a.dev(), a.ino()) == (b.dev(), b.ino())
             };
-            let want = if one_file { Ok("one".into()) } else { Err(Refusal::NotFound) };
+            let want = if one_file {
+                Ok("one".into())
+            } else {
+                Err(Refusal::NotFound)
+            };
             assert_eq!(ask(r, "same", SkillSource::ProjectCommands), want);
         }
 
