@@ -540,6 +540,9 @@ export function createTaskStore(): TaskStore {
             }
             return { messages: [...s.messages.slice(0, -1), { ...last, preview: (last.preview ?? "") + event.text }] };
           }
+          case "reply_continues":
+            // A call the bridge hides still opens the next segment of the reply: its deltas are live again.
+            return s.replyFinal ? { replyFinal: false } : {};
           case "text_delta_reset":
             return s.messages.some((m) => m.preview !== undefined) ? { messages: dropPreview(s.messages) } : {};
           case "tool_started": {

@@ -22,6 +22,32 @@ beforeEach(async () => {
 afterEach(() => vi.useRealTimers());
 
 describe("TurnSteps", () => {
+  it("a fetch row has the globe, not the magnifier (#476)", () => {
+    const { container } = render(running([step({ id: "w", name: "http_fetch", detail: { kind: "web", subject: "example.com" } }), step({ id: "s", name: "grep_search", detail: { kind: "search" } })], false));
+    const rows = container.querySelectorAll("li");
+    const d = (i: number) => rows[i]!.querySelector("svg path")?.getAttribute("d");
+    expect(d(0)).toContain("M3 12h18");
+    expect(d(1)).not.toBe(d(0));
+  });
+
+  it("focus on an open command row moves to the summary when the turn ends (#476)", () => {
+    const cmd = step({ id: "c", name: "bash", detail: { kind: "command", subject: "git" }, command: "git status" });
+    const { rerender } = render(running([cmd], false));
+    const row = screen.getByRole("button", { expanded: false });
+    row.focus();
+    expect(row).toHaveFocus();
+    rerender(<TurnSteps steps={[cmd]} summary={{ seconds: 3, steps: 1, failed: 0 }} running={false} since={null} thinking={false} clean />);
+    expect(screen.getByRole("button", { name: /Worked for 3s/ })).toHaveFocus();
+  });
+
+  it("focus elsewhere is left alone when the turn ends (#476)", () => {
+    const cmd = step({ id: "c", name: "bash", detail: { kind: "command", subject: "git" }, command: "git status" });
+    const { rerender } = render(<><button>other</button>{running([cmd], false)}</>);
+    screen.getByRole("button", { name: "other" }).focus();
+    rerender(<><button>other</button><TurnSteps steps={[cmd]} summary={{ seconds: 3, steps: 1, failed: 0 }} running={false} since={null} thinking={false} clean /></>);
+    expect(screen.getByRole("button", { name: "other" })).toHaveFocus();
+  });
+
   it("T-U9: one row per step with its state, its words and its +N −M badge", () => {
     render(running([...STEPS.slice(0, 3), step({ id: "5", name: "bash", status: "running", endedAt: null, detail: { kind: "command", subject: "python3" } })]));
     const rows = screen.getAllByRole("listitem");

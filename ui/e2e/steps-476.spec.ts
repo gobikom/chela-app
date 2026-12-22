@@ -11,7 +11,8 @@ const INFO = {
   type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
   skills: 0, connectors: 0, skill_details: true,
 };
-const COMMAND = "API_KEY=sk-test-SECRET git commit -m 'Fix the report'\n  --amend";
+// The bridge masks assignment values before the text leaves it (bridge/src/command_mask.rs).
+const COMMAND = "API_KEY=•••• git commit -m 'Fix the report'\n  --amend";
 
 async function shot(page: Page, name: string) {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` });
@@ -161,4 +162,13 @@ test("Jump to latest stays on one line", async ({ page }) => {
   expect(box.height).toBeLessThan(lineHeight * 2);
   await expect(jump).toHaveCSS("white-space", "nowrap");
   await shot(page, "jump-to-latest");
+});
+
+test("a hidden bookkeeping call does not stop the reply from streaming", async ({ page }) => {
+  const bridge = await startTask(page, "dark");
+  bridge.push({ type: "text", text: "First part. " });
+  await expect(page.getByText("First part.")).toBeVisible();
+  bridge.push({ type: "reply_continues" });
+  bridge.push({ type: "text_delta", text: "Second part is streaming" });
+  await expect(page.getByText("Second part is streaming")).toBeVisible();
 });

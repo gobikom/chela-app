@@ -275,7 +275,7 @@ describe("protocol mirror", () => {
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "model_switched", "tool_started", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
+    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "model_switched", "tool_started", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
       "helper_started", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx

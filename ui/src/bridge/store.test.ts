@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { parseEvent } from "../protocol";
 import { ACTIVITY_LIMIT, HELPER_LIMIT, STEP_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf } from "./store";
 
 const useStore = createTaskStore();
@@ -831,6 +832,21 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "text_delta", text: "draft wording" });
     apply({ type: "text", text: "Final wording" });
     expect(reply()).toEqual({ id: reply().id, role: "assistant", text: "Final wording" });
+  });
+
+  it("a hidden bookkeeping call does not cut the reply's streaming (#476)", () => {
+    // The bridge sends the frame below in place of a tool_started for a call it does not show.
+    const frame = parseEvent('{"type":"reply_continues"}');
+    expect(frame).toEqual({ type: "reply_continues" });
+    apply({ type: "turn_started" });
+    apply({ type: "text", text: "First part. " });
+    apply(frame!);
+    apply({ type: "text_delta", text: "second part" });
+    expect(reply()).toMatchObject({ text: "First part. ", preview: "second part" });
+    // Without the frame the delta after the authoritative text is a late one and is dropped.
+    apply({ type: "text", text: "second part" });
+    apply({ type: "text_delta", text: " late" });
+    expect(reply().preview).toBeUndefined();
   });
 
   it("T-U4: a reset clears the preview and keeps committed text", () => {

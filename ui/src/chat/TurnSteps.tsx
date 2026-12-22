@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Step, TurnSummary } from "../bridge/store";
 import { Disclosure } from "../ui/Disclosure";
@@ -10,7 +10,7 @@ import type { ToolKind } from "../protocol";
 
 /** The glyph of each kind of tool: an icon, or `$` for a command. Decorative: the label says it in words. */
 const KIND_ICON: Record<ToolKind, IconName | "$"> = {
-  search: "search", read: "doc", edit: "edit", command: "$", web: "search", web_search: "search", connector: "sliders", skill: "sparkle", agent: "sparkle", other: "settings",
+  search: "search", read: "doc", edit: "edit", command: "$", web: "globe", web_search: "search", connector: "sliders", skill: "sparkle", agent: "sparkle", other: "settings",
 };
 
 const ROW = "flex min-h-7 w-full items-center gap-2 rounded-md px-1 text-start text-13 text-text2";
@@ -90,9 +90,26 @@ export function TurnSteps({ steps, summary, running, since, thinking, clean }: {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const now = useSecondClock(running && (thinking || steps.some((s) => s.status === "running")));
+  // Keyboard focus inside the running rows (an expanded command row, say) would be lost when the turn ends and the
+  // list is replaced by the collapsed summary: it moves to the summary's button instead.
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const summaryRef = useRef<HTMLButtonElement>(null);
+  const wasRunning = useRef(running);
+  const focusSummary = useRef(false);
+  if (wasRunning.current && !running) {
+    // Read before the commit removes the rows: the focus is still where the person left it.
+    focusSummary.current = !!rowsRef.current?.contains(document.activeElement);
+  }
+  wasRunning.current = running;
+  useEffect(() => {
+    if (!running && focusSummary.current) {
+      focusSummary.current = false;
+      summaryRef.current?.focus();
+    }
+  }, [running]);
   if (running) {
     return (
-      <div data-turn-steps="running">
+      <div data-turn-steps="running" ref={rowsRef}>
         {thinking && since !== null && <Thinking since={since} now={now} />}
         {steps.length > 0 && <StepList steps={steps} label={t("chat.steps_label")} />}
       </div>
@@ -101,7 +118,7 @@ export function TurnSteps({ steps, summary, running, since, thinking, clean }: {
   if (summary === null || summary.steps === 0) return null;
   return (
     <div data-turn-steps="done" className="mb-1.5">
-      <Disclosure open={open} onToggle={() => setOpen(!open)} label={(
+      <Disclosure ref={summaryRef} open={open} onToggle={() => setOpen(!open)} label={(
         <span className="inline-flex items-center gap-2">
           <span aria-hidden="true">{clean ? "✓" : "■"}</span>
           <span>

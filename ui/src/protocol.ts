@@ -103,6 +103,8 @@ export type UiEvent =
   /** A preview of the reply being written (#467): voided by `text_delta_reset`, replaced by the authoritative `text`. */
   | { type: "text_delta"; text: string }
   | { type: "text_delta_reset" }
+  /** A tool call the bridge does not show began (#476): the reply's next segment starts, so its deltas stream again. */
+  | { type: "reply_continues" }
   | { type: "model_switched"; model: string; provider: Provider }
   | { type: "thinking"; text: string }
   /** `command`: the full text of a shell command (#476), for the person to open on demand; untrusted text, drawn as a text node, never logged. */
@@ -184,6 +186,7 @@ export const EVENT_TYPES = [
   "text",
   "text_delta",
   "text_delta_reset",
+  "reply_continues",
   "model_switched",
   "thinking",
   "tool_started",
@@ -217,6 +220,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   text: { text: "string" },
   text_delta: { text: "string" },
   text_delta_reset: {},
+  reply_continues: {},
   model_switched: { model: "string", provider: "provider-id" },
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string", detail: "tool-detail", command: "command?" },
