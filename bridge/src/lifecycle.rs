@@ -347,13 +347,17 @@ pub fn spawn_with_preview_limits(
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
+    let lists = lists_from_start(&wire.start);
     let skill_root = launch_pin(&wire.folder, slots, wait);
+    let skill_launch = Arc::new(match (&skill_root, &lists.skills) {
+        (Some(source), Some(list)) => crate::skill_info::snapshot_launch(&source.pin, &list.items),
+        _ => crate::skill_info::Launch::new(),
+    });
     let baselines = watch.as_ref().map(|w| w.resolved.clone());
     let compared = watch.as_ref().map(|w| w.compared.clone());
     let dropped = watch.as_ref().map(|w| w.dropped.clone());
     let skipped = watch.as_ref().map(|w| w.skipped.clone());
     let counts = counts_from_start(&wire.start);
-    let lists = lists_from_start(&wire.start);
     let (commands, rx) = mpsc::channel(32);
     let (events, _) = broadcast::channel(256);
     let (stopped, _) = watch::channel(None);
@@ -380,6 +384,7 @@ pub fn spawn_with_preview_limits(
             preview,
             skills: lists.skills.clone(),
             skill_root,
+            skill_launch,
         },
     ));
     Handle {
@@ -424,6 +429,9 @@ struct Shared {
     /// The launch pin skill descriptions are read from. Unlike `preview` it exists for every
     /// sandbox preset, a Read only task included (a read follows no link and writes nothing).
     skill_root: Option<crate::preview::Source>,
+    /// What the launch folder held for each listed skill when the task started: a description is
+    /// read only from a file that is still exactly that one (see `skill_info`).
+    skill_launch: Arc<crate::skill_info::Launch>,
 }
 
 /// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
@@ -583,8 +591,9 @@ fn skill_request(
     if root.secret(".claude/skills/x/SKILL.md") {
         return reply(out, id, Err(preview::Refusal::NotFound));
     }
+    let launch = state.skill_launch.clone();
     let pending = match preview::start_job(&root, busy, move |pin| {
-        skill_info::read_description(pin, &name, source)
+        skill_info::read_description(pin, &name, source, &launch)
     }) {
         Ok(pending) => pending,
         Err(refusal) => return reply(out, id, Err(refusal)),
@@ -1249,6 +1258,7 @@ mod tests {
             preview: None,
             skills: None,
             skill_root: None,
+            skill_launch: Arc::default(),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1296,7 +1306,16 @@ mod tests {
                 wait: crate::preview::READ_WAIT,
                 root: root.to_string_lossy().into(),
             }),
+            skill_launch: Arc::default(),
         }
+    }
+
+    /// The state a task started with `list` would hold: the skills, and the launch snapshot of the folder as it is now.
+    fn with_skills(mut state: Shared, list: crate::protocol::SkillList) -> Shared {
+        let source = state.skill_root.as_ref().expect("a pinned folder");
+        state.skill_launch = Arc::new(crate::skill_info::snapshot_launch(&source.pin, &list.items));
+        state.skills = Some(list);
+        state
     }
 
     async fn reply_of(events: &mut broadcast::Receiver<UiEvent>) -> UiEvent {
@@ -1430,16 +1449,18 @@ mod tests {
             name: name.into(),
             source,
         };
-        let mut state = preview_state(dir.path(), &[], true);
-        state.skills = Some(SkillList {
-            items: vec![
-                item("format", SkillSource::ProjectSkills),
-                item("bare", SkillSource::ProjectSkills),
-                item("gone", SkillSource::ProjectSkills),
-                item("elsewhere", SkillSource::Other),
-            ],
-            hidden: 0,
-        });
+        let state = with_skills(
+            preview_state(dir.path(), &[], true),
+            SkillList {
+                items: vec![
+                    item("format", SkillSource::ProjectSkills),
+                    item("bare", SkillSource::ProjectSkills),
+                    item("gone", SkillSource::ProjectSkills),
+                    item("elsewhere", SkillSource::Other),
+                ],
+                hidden: 0,
+            },
+        );
         let busy = Arc::new(AtomicBool::new(false));
         let (out, mut events) = broadcast::channel(16);
         let ask = |name: &str| skill_request(&state, &busy, &out, "s1".into(), name.into());
@@ -1489,15 +1510,17 @@ mod tests {
         let path = dir.path().join(".claude/skills/format/SKILL.md");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "---\ndescription: Read only works\n---\n").unwrap();
-        let mut state = preview_state(dir.path(), &[], true);
+        let mut state = with_skills(
+            preview_state(dir.path(), &[], true),
+            SkillList {
+                items: vec![SkillItem {
+                    name: "format".into(),
+                    source: SkillSource::ProjectSkills,
+                }],
+                hidden: 0,
+            },
+        );
         state.preview = None; // what `preview_pin` gives the Read only preset
-        state.skills = Some(SkillList {
-            items: vec![SkillItem {
-                name: "format".into(),
-                source: SkillSource::ProjectSkills,
-            }],
-            hidden: 0,
-        });
         let busy = Arc::new(AtomicBool::new(false));
         let (out, mut events) = broadcast::channel(16);
         skill_request(&state, &busy, &out, "s1".into(), "format".into());
@@ -1516,14 +1539,16 @@ mod tests {
         let path = dir.path().join(".claude/skills/format/SKILL.md");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "---\ndescription: LATE-TEXT\n---\n").unwrap();
-        let mut state = preview_state(dir.path(), &[], true);
-        state.skills = Some(SkillList {
-            items: vec![SkillItem {
-                name: "format".into(),
-                source: SkillSource::ProjectSkills,
-            }],
-            hidden: 0,
-        });
+        let state = with_skills(
+            preview_state(dir.path(), &[], true),
+            SkillList {
+                items: vec![SkillItem {
+                    name: "format".into(),
+                    source: SkillSource::ProjectSkills,
+                }],
+                hidden: 0,
+            },
+        );
         let busy = Arc::new(AtomicBool::new(false));
         let (out, mut events) = broadcast::channel(16);
         let hold = crate::preview::stall_reads_of(".claude/skills/format/SKILL.md");
@@ -1769,6 +1794,7 @@ mod tests {
             preview: None,
             skills: None,
             skill_root: None,
+            skill_launch: Arc::default(),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -2121,6 +2147,7 @@ mod tests {
                 preview: None,
                 skills: None,
                 skill_root: None,
+                skill_launch: Arc::default(),
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),

@@ -12,7 +12,11 @@
 //! link, only a regular file, at most 64 KiB of UTF-8 text. What leaves is the `description:` line
 //! of the frontmatter, reduced to characters that draw as themselves and cut to
 //! [`MAX_DESCRIPTION_CHARS`]. Nothing is logged here (rule #21).
-use crate::{preview::Refusal, protocol::SkillSource, snapshot::Pin};
+use crate::{
+    preview::{FileStamp, Refusal},
+    protocol::SkillSource,
+    snapshot::Pin,
+};
 
 /// The most characters of a description kept.
 pub(crate) const MAX_DESCRIPTION_CHARS: usize = 500;
@@ -32,10 +36,13 @@ const MD: [&str; 4] = ["md", "mD", "Md", "MD"];
 /// chela keeps whichever its directory listing met first, and the app cannot know which, so
 /// [`read_description`] answers "no description" for that name rather than guess.
 ///
-/// Residual limit, accepted: chela also walks up to the nearest `.git`, and a closer folder shadows
-/// a parent. The app reads only the launch folder, so a skill chela loaded from a parent folder
-/// has no file here (no description), and a file added to the launch folder after launch is read
-/// as if chela had loaded it. The details view says the first in its fixed hint.
+/// chela also walks up to the nearest `.git`; the folder it starts in comes first and a closer
+/// folder shadows a parent (`discover_in_dir`, `entry().or_insert`). The app reads only the launch
+/// folder, so what it shows must be what chela loaded: [`snapshot_launch`] records, when the task
+/// starts, which candidate files existed (identity, modified time, size), and a description is
+/// returned only for a file that is still exactly that one. A skill chela got from a parent
+/// folder had no candidate at launch, and a file added or changed since is not trusted: both read
+/// as "no description", with the details view's fixed hint.
 pub(crate) fn candidates(name: &str, source: SkillSource) -> Vec<String> {
     match source {
         SkillSource::ProjectSkills => vec![format!(".claude/skills/{name}/SKILL.md")],
@@ -122,43 +129,97 @@ fn clean(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// What the launch folder held for each listed skill when the task started: the distinct files
+/// (by identity) among its candidates, with their stamps. An empty entry: no candidate, so chela
+/// loaded the skill from elsewhere (a parent folder).
+pub(crate) type Launch = std::collections::HashMap<String, Vec<FileStamp>>;
+
+/// The distinct files among `name`'s candidates, as they are now (stat only, no content). Case-
+/// insensitive disks give one file for every spelling of `md`: one identity, one entry.
+#[cfg(unix)]
+fn stamps(pin: &Pin, name: &str, source: SkillSource) -> Result<Vec<(String, FileStamp)>, Refusal> {
+    let mut out: Vec<(String, FileStamp)> = Vec::new();
+    for rel in candidates(name, source) {
+        match crate::preview::stamp(pin, &rel) {
+            Ok(stamp) if out.iter().all(|(_, seen)| seen.id != stamp.id) => out.push((rel, stamp)),
+            Ok(_) | Err(Refusal::NotFound) => {}
+            Err(other) => return Err(other),
+        }
+    }
+    Ok(out)
+}
+
+/// Called once when the task starts, on the listed skills (at most [`crate::start_lists::MAX_SKILLS`]).
+/// A pin that cannot be walked gives an empty snapshot: every skill then reads as no description.
+pub(crate) fn snapshot_launch(pin: &Pin, items: &[crate::protocol::SkillItem]) -> Launch {
+    #[cfg(unix)]
+    {
+        items
+            .iter()
+            .take(crate::start_lists::MAX_SKILLS)
+            .filter(|item| item.source != SkillSource::Other)
+            .filter_map(|item| {
+                let found = stamps(pin, &item.name, item.source).ok()?;
+                Some((
+                    item.name.clone(),
+                    found.into_iter().map(|(_, s)| s).collect(),
+                ))
+            })
+            .collect()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pin, items);
+        Launch::new()
+    }
+}
+
 /// Blocking: the description of `name` below the pinned folder. `Ok` is the text; `NotFound` is
-/// "no description" (no file, several files that could be the skill, a file that is too large,
-/// binary, or has no description); `Unavailable` is a read that could not be made.
+/// "no description": no candidate file at launch (the skill came from a parent folder), a file
+/// added, replaced or modified since launch, several different files that could be the skill, or a
+/// file that is too large, binary, or without a description; `Unavailable` is a read that could not
+/// be made.
 #[cfg(unix)]
 pub(crate) fn read_description(
     pin: &Pin,
     name: &str,
     source: SkillSource,
+    launch: &Launch,
 ) -> Result<String, Refusal> {
-    let mut found: Vec<Result<String, Refusal>> = Vec::new();
+    // Exactly one file could be the skill at launch; anything else is no description.
+    let [at_launch] = launch.get(name).map(Vec::as_slice).unwrap_or_default() else {
+        return Err(Refusal::NotFound);
+    };
+    let mut found: Vec<(String, FileStamp)> = Vec::new();
     for rel in candidates(name, source) {
         #[cfg(test)]
         crate::preview::stall(&rel);
-        match crate::preview::read(pin, &rel) {
+        match crate::preview::read_stamped(pin, &rel) {
             Err(Refusal::NotFound) => {}
             Err(Refusal::Unavailable | Refusal::Busy) => return Err(Refusal::Unavailable),
-            // A file that exists but cannot be read as text still counts as a candidate.
-            other => found.push(other),
+            // A file that exists but cannot be read as text is still a candidate (and not the skill's text).
+            Err(_) => return Err(Refusal::NotFound),
+            Ok((text, stamp)) => {
+                if found.iter().all(|(_, seen)| seen.id != stamp.id) {
+                    found.push((text, stamp));
+                }
+            }
         }
     }
-    // What each candidate that exists says. On a case-insensitive disk (APFS) every spelling of
-    // `md` is the same file, so equal answers are one answer; different answers are ambiguous.
-    let said: Vec<Option<String>> = found
-        .iter()
-        .map(|read| read.as_ref().ok().and_then(|text| description_of(text)))
-        .collect();
-    match said.split_first() {
-        Some((first, rest)) if rest.iter().all(|other| other == first) => {
-            first.clone().ok_or(Refusal::NotFound)
-        }
-        // No file, or files that disagree: no description.
+    match found.as_slice() {
+        // The one file, exactly as it was when the task started.
+        [(text, stamp)] if stamp == at_launch => description_of(text).ok_or(Refusal::NotFound),
         _ => Err(Refusal::NotFound),
     }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn read_description(_: &Pin, _: &str, _: SkillSource) -> Result<String, Refusal> {
+pub(crate) fn read_description(
+    _: &Pin,
+    _: &str,
+    _: SkillSource,
+    _: &Launch,
+) -> Result<String, Refusal> {
     Err(Refusal::Unavailable)
 }
 
@@ -309,8 +370,31 @@ mod tests {
             fs::write(path, body).unwrap();
         }
 
+        fn item(name: &str, source: SkillSource) -> crate::protocol::SkillItem {
+            crate::protocol::SkillItem {
+                name: name.into(),
+                source,
+            }
+        }
+
+        /// The launch snapshot of `root` as it is now, for the listed skill `name`.
+        fn launch(root: &Path, name: &str, source: SkillSource) -> Launch {
+            snapshot_launch(&Pin::at(root).unwrap(), &[item(name, source)])
+        }
+
+        /// A task that starts now and is asked at once: nothing changed since launch.
         fn ask(root: &Path, name: &str, source: SkillSource) -> Result<String, Refusal> {
-            read_description(&Pin::at(root).unwrap(), name, source)
+            let at_launch = launch(root, name, source);
+            read_description(&Pin::at(root).unwrap(), name, source, &at_launch)
+        }
+
+        fn ask_later(
+            root: &Path,
+            name: &str,
+            source: SkillSource,
+            at_launch: &Launch,
+        ) -> Result<String, Refusal> {
+            read_description(&Pin::at(root).unwrap(), name, source, at_launch)
         }
 
         #[test]
@@ -480,6 +564,97 @@ mod tests {
                 ask(r, "same", SkillSource::ProjectCommands),
                 Ok("one".into())
             );
+        }
+
+        const SKILL: SkillSource = SkillSource::ProjectSkills;
+        const DOC: &[u8] = b"---\ndescription: Original\n---\n";
+
+        #[test]
+        fn an_unchanged_file_keeps_its_description() {
+            let dir = tempfile::tempdir().unwrap();
+            let r = dir.path();
+            put(r, ".claude/skills/format/SKILL.md", DOC);
+            let at_launch = launch(r, "format", SKILL);
+            assert_eq!(
+                ask_later(r, "format", SKILL, &at_launch),
+                Ok("Original".into())
+            );
+        }
+
+        #[test]
+        fn a_file_added_after_launch_is_not_trusted() {
+            let dir = tempfile::tempdir().unwrap();
+            let r = dir.path();
+            // At launch the folder held nothing for `format`: chela got it from a parent folder.
+            let at_launch = launch(r, "format", SKILL);
+            put(r, ".claude/skills/format/SKILL.md", DOC);
+            assert_eq!(
+                ask_later(r, "format", SKILL, &at_launch),
+                Err(Refusal::NotFound)
+            );
+            // The same for a command, and for a skill the snapshot never heard of.
+            let cmd = launch(r, "recap", SkillSource::ProjectCommands);
+            put(r, ".claude/commands/recap.md", DOC);
+            assert_eq!(
+                ask_later(r, "recap", SkillSource::ProjectCommands, &cmd),
+                Err(Refusal::NotFound)
+            );
+            assert_eq!(
+                ask_later(r, "format", SKILL, &Launch::new()),
+                Err(Refusal::NotFound)
+            );
+        }
+
+        #[test]
+        fn a_file_modified_or_replaced_after_launch_is_not_trusted() {
+            let dir = tempfile::tempdir().unwrap();
+            let r = dir.path();
+            put(r, ".claude/skills/format/SKILL.md", DOC);
+            put(r, ".claude/skills/swap/SKILL.md", DOC);
+            let at_launch = launch(r, "format", SKILL);
+            let swap = launch(r, "swap", SKILL);
+            // A different size is a different file state, whatever the clock says.
+            fs::write(
+                r.join(".claude/skills/format/SKILL.md"),
+                b"---\ndescription: Edited later\n---\n",
+            )
+            .unwrap();
+            assert_eq!(
+                ask_later(r, "format", SKILL, &at_launch),
+                Err(Refusal::NotFound)
+            );
+            // Replaced by another file (a new inode) with the same size.
+            let path = r.join(".claude/skills/swap/SKILL.md");
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, DOC).unwrap();
+            assert_eq!(ask_later(r, "swap", SKILL, &swap), Err(Refusal::NotFound));
+        }
+
+        #[test]
+        fn a_launch_with_several_files_is_ambiguous() {
+            let dir = tempfile::tempdir().unwrap();
+            let r = dir.path();
+            put(r, ".claude/commands/a:b.md", DOC);
+            put(r, ".claude/commands/a/b.md", DOC);
+            let both = launch(r, "a:b", SkillSource::ProjectCommands);
+            assert_eq!(both["a:b"].len(), 2);
+            assert_eq!(
+                ask_later(r, "a:b", SkillSource::ProjectCommands, &both),
+                Err(Refusal::NotFound)
+            );
+        }
+
+        #[test]
+        fn the_snapshot_is_capped_and_skips_other() {
+            let dir = tempfile::tempdir().unwrap();
+            let r = dir.path();
+            let items: Vec<_> = (0..crate::start_lists::MAX_SKILLS + 20)
+                .map(|n| item(&format!("s{n}"), SKILL))
+                .chain([item("o", SkillSource::Other)])
+                .collect();
+            let at_launch = snapshot_launch(&Pin::at(r).unwrap(), &items);
+            assert_eq!(at_launch.len(), crate::start_lists::MAX_SKILLS);
+            assert!(!at_launch.contains_key("o"));
         }
 
         #[test]
