@@ -571,18 +571,22 @@ pub fn start(handle: AppHandle) {
 }
 
 /// Reads the saved API keys from the Keychain before the first task starts, off the main thread
-/// (a locked Keychain shows a system prompt and waits for the answer). A Keychain error leaves
-/// the cache empty and the app starts without keys (fail closed). Where keys are not offered it
-/// starts at once.
+/// (a locked Keychain shows a system prompt and waits for the answer). The remembered model is not
+/// known yet, so every provider's key is staged; the start takes only its own model's. A Keychain
+/// error stages nothing and the app starts without keys (fail closed). Where keys are not offered
+/// it starts at once.
 fn start_after_keys(handle: AppHandle) {
     if !crate::keys::supported() {
         return start_bridge(handle);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        crate::keys::load_cache();
+        crate::keys::stage_for(&crate::keys::KeyProvider::ALL);
         let target = handle.clone();
         if handle
-            .run_on_main_thread(move || start_bridge(target))
+            .run_on_main_thread(move || {
+                start_bridge(target);
+                crate::keys::stage().clear();
+            })
             .is_err()
         {
             stop_log::warning("chela-app: the app loop ended before bridge preparation\n".into());
@@ -820,15 +824,27 @@ fn schedule_management(handle: AppHandle) {
                 Some(false) => continue,
                 Some(true) => {}
             }
+            // A task start's key is read here, off the acting thread and outside the lifecycle and
+            // session locks: a locked Keychain may show a prompt and wait. The claim below still
+            // checks lease and deadline, so a start that went away first never takes the key.
+            if let Some(model) = managed(&handle).queued_start_model()
+                && let Some(provider) = crate::keys::KeyProvider::of_model(&model)
+            {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    crate::keys::stage_for(&[provider]);
+                })
+                .await;
+            }
             let (finished, wait) = tokio::sync::oneshot::channel();
             let app = handle.clone();
             if handle
                 .run_on_main_thread(move || {
                     // A delayed callback never owns a stale reservation. Claim, check
                     // the mailbox deadline, apply and complete on the acting thread.
-                    if managed(&app).run_next(|command| apply_management(&app, command))
-                        == Some(false)
-                    {
+                    let ran = managed(&app).run_next(|command| apply_management(&app, command));
+                    // A staged key lives for this one callback, whether or not a task started.
+                    crate::keys::stage().clear();
+                    if ran == Some(false) {
                         // The action ran but its lease or deadline was gone first.
                         stop_log::warning(
                             "chela-app: task intent finished after its lease ended\n".into(),

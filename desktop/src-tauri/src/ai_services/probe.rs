@@ -217,34 +217,27 @@ pub(super) fn run_until(
 }
 
 /// SIGTERM, a grace for chela's own cleanup, then SIGKILL, then a bounded reap. Ownership is
-/// checked BEFORE any signal: only while the leader is unreaped (still running, or exited and not
-/// yet waited for) does its pid stay ours. When `waitid` cannot see the child (`Lost`) someone
-/// else may have reaped it and the pid may be reused, so nothing is signalled.
+/// checked immediately before EVERY signal: only while the leader is unreaped (still running, or
+/// exited and not yet waited for) does its pid stay ours. When `waitid` cannot see the child
+/// (`Lost`) someone else may have reaped it and the pid may be reused, so nothing more is signalled.
 #[cfg(unix)]
 pub(super) fn stop(mut child: std::process::Child) {
-    if matches!(peek_exit(&mut child), Peek::Lost) {
-        let _ = child.try_wait();
-        return;
-    }
-    term_group(&child);
-    let until = Instant::now() + TERM_GRACE;
-    let mut lost = false;
-    while Instant::now() < until {
-        match peek_exit(&mut child) {
-            Peek::Running => std::thread::sleep(Duration::from_millis(10)),
-            Peek::Exited(_) => break,
-            Peek::Lost => {
-                lost = true;
-                break;
+    let owned = |child: &mut std::process::Child| !matches!(peek_exit(child), Peek::Lost);
+    if owned(&mut child) {
+        term_group(&child);
+        let until = Instant::now() + TERM_GRACE;
+        while Instant::now() < until {
+            match peek_exit(&mut child) {
+                Peek::Running => std::thread::sleep(Duration::from_millis(10)),
+                Peek::Exited(_) | Peek::Lost => break,
             }
         }
+        if owned(&mut child) {
+            kill_group(&child);
+            // `Child::kill` knows if this handle already reaped the child.
+            let _ = child.kill();
+        }
     }
-    if lost {
-        reap_bounded(child);
-        return;
-    }
-    kill_group(&child);
-    let _ = child.kill();
     reap_bounded(child);
 }
 

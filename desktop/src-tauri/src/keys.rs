@@ -1,7 +1,7 @@
 //! Provider API keys in the macOS Keychain (#469).
 //!
 //! Invariant: a saved key value exists only in (a) the Keychain item
-//! `digital.goko.chela-app.api-key` / `<provider>`, (b) the in-memory [`KeyCache`], and (c) the
+//! `digital.goko.chela-app.api-key` / `<provider>`, (b) a [`Stage`] ticket that lives for one task start, and (c) the
 //! environment of chela processes this app starts, under the provider's own variable. It never
 //! reaches a page reply, a log line, argv, a file this app writes, an error text or a `Debug`
 //! rendering. Every Keychain failure becomes one fixed [`KeyError`] code.
@@ -9,9 +9,7 @@
 //! The store is a trait so every test uses [`tests::MemoryStore`]; only the `#[ignore]`d K8 test
 //! touches the real Keychain, under its own throwaway service name.
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex};
 
 /// The Keychain `service` of every item this app stores.
 #[cfg(target_os = "macos")]
@@ -239,184 +237,107 @@ impl SecretStore for Unsupported {
     }
 }
 
-/// The keys in memory: the page's saved-key metadata (provider and last four) without a Keychain
-/// read. A key handed to a chela child is never taken from here but re-read from the Keychain
-/// ([`KeyCache::credential`]), so an item deleted outside the app is not supplied again. A poisoned
-/// lock reads as empty (fail closed).
-#[derive(Default)]
-pub(crate) struct KeyCache {
-    keys: RwLock<HashMap<KeyProvider, ApiKey>>,
-    /// The Keychain problem from the launch read, shown once on the AI services page.
-    problem: Mutex<Option<KeyError>>,
-    /// Counts every change to which key is current (save, remove, a reconcile that finds a
-    /// different or missing item). A result computed under an older number describes a key that is gone.
-    generation: AtomicU64,
-    /// Orders saves, removes, reloads and credential reads against each other.
-    order: Mutex<()>,
+/// What the Keychain holds right now, for the page: provider and last four, nothing else.
+/// Built from ONE pass over the items, so the saved list, the mask and each service's `key_saved`
+/// state all come from the same moment.
+pub(crate) struct Snapshot {
+    pub saved: Vec<(KeyProvider, Option<String>)>,
+    /// The first Keychain error of the pass. The pass stops there (a locked Keychain would prompt
+    /// once per item), so providers after it are not listed.
+    pub problem: Option<KeyError>,
 }
 
-/// The key a child gets, and the generation it was read under.
-pub(crate) struct Credential {
-    pub generation: u64,
-    /// `None`: no usable key for this provider (none saved, or the Keychain could not be read).
-    pub pair: Option<(&'static str, String)>,
+impl Snapshot {
+    pub(crate) fn has(&self, provider: KeyProvider) -> bool {
+        self.saved.iter().any(|(p, _)| *p == provider)
+    }
 }
 
-impl KeyCache {
-    /// Held across a Keychain write and the cache change that follows it.
-    pub(crate) fn order(&self) -> Result<MutexGuard<'_, ()>, KeyError> {
-        self.order.lock().map_err(|_| KeyError::KeychainFailed)
-    }
-
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
-    }
-
-    fn bump(&self) {
-        self.generation.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// Makes the cache agree with one Keychain answer: an item that is there is held, one that is
-    /// missing is evicted. Caller holds the order lock.
-    fn reconcile(&self, provider: KeyProvider, found: Option<ApiKey>) {
-        let Ok(mut keys) = self.keys.write() else {
-            return;
-        };
-        if keys.get(&provider) != found.as_ref() {
-            match found {
-                Some(key) => keys.insert(provider, key),
-                None => keys.remove(&provider),
-            };
-            self.bump();
-        }
-    }
-
-    /// Reads every provider's item and reconciles the cache with it: items found are held, items
-    /// missing are evicted. On the first Keychain error it stops (a locked Keychain would prompt
-    /// per item), remembers the code and leaves the providers not yet read as they were.
-    pub(crate) fn load(&self, store: &dyn SecretStore) {
-        if let Ok(order) = self.order() {
-            self.load_held(store, &order);
-        }
-    }
-
-    /// [`KeyCache::load`] for a caller that already holds the order lock.
-    pub(crate) fn load_held(&self, store: &dyn SecretStore, _order: &MutexGuard<'_, ()>) {
-        let mut problem = None;
-        for provider in KeyProvider::ALL {
-            match store.get(provider) {
-                Ok(found) => self.reconcile(provider, found),
-                Err(e) => {
-                    problem = Some(e);
-                    break;
-                }
+/// The Keychain is the only authority: nothing is remembered between calls.
+pub(crate) fn snapshot(store: &dyn SecretStore) -> Snapshot {
+    let mut saved = Vec::new();
+    let mut problem = None;
+    for provider in KeyProvider::ALL {
+        match store.get(provider) {
+            Ok(Some(key)) => saved.push((provider, key.last4())),
+            Ok(None) => {}
+            Err(e) => {
+                problem = Some(e);
+                break;
             }
         }
-        self.set_problem(problem);
+    }
+    Snapshot { saved, problem }
+}
+
+/// The key a task start will use, read on a worker thread before admission and handed to the
+/// start in one callback. It holds no more than the providers asked for and is emptied when that
+/// callback ends, so no key outlives the start it was read for.
+#[derive(Default)]
+pub(crate) struct Stage {
+    staged: Mutex<Vec<(KeyProvider, ApiKey)>>,
+}
+
+impl Stage {
+    /// Reads `providers` from the store and keeps what is found, replacing anything staged. A read
+    /// error stages nothing for that provider: the start goes ahead without a key.
+    pub(crate) fn stage(&self, store: &dyn SecretStore, providers: &[KeyProvider]) {
+        let found: Vec<_> = providers
+            .iter()
+            .filter_map(|p| store.get(*p).ok().flatten().map(|key| (*p, key)))
+            .collect();
+        if let Ok(mut staged) = self.staged.lock() {
+            *staged = found;
+        }
     }
 
-    /// The key for one provider, as the Keychain holds it now, with the generation it was read
-    /// under. The cache is reconciled first, so a replaced or deleted item is seen at once. An
-    /// unreadable Keychain is an error: nothing is supplied (fail closed).
-    pub(crate) fn credential(
-        &self,
-        store: &dyn SecretStore,
-        provider: Option<KeyProvider>,
-    ) -> Result<Credential, KeyError> {
-        let _order = self.order()?;
-        let Some(provider) = provider else {
-            return Ok(Credential {
-                generation: self.generation(),
-                pair: None,
-            });
-        };
-        let found = store.get(provider)?;
-        let pair = found
-            .as_ref()
-            .map(|k| (provider.env(), k.expose().to_owned()));
-        self.reconcile(provider, found);
-        Ok(Credential {
-            generation: self.generation(),
-            pair,
-        })
-    }
-
-    /// Called after the Keychain accepted the key. Bumps the generation.
-    pub(crate) fn insert(&self, provider: KeyProvider, key: ApiKey) -> Result<(), KeyError> {
-        let mut keys = self.keys.write().map_err(|_| KeyError::KeychainFailed)?;
-        keys.insert(provider, key);
-        self.bump();
-        Ok(())
-    }
-
-    pub(crate) fn remove(&self, provider: KeyProvider) -> Result<(), KeyError> {
-        let mut keys = self.keys.write().map_err(|_| KeyError::KeychainFailed)?;
-        keys.remove(&provider);
-        self.bump();
-        Ok(())
-    }
-
-    /// `(provider, last4)` for every saved key, in provider order. The only view the page gets.
-    pub(crate) fn saved(&self) -> Vec<(KeyProvider, Option<String>)> {
-        let Ok(keys) = self.keys.read() else {
+    /// The staged key for this model's provider, once.
+    pub(crate) fn take(&self, model: &str) -> Vec<(&'static str, String)> {
+        let Some(provider) = KeyProvider::of_model(model) else {
             return Vec::new();
         };
-        KeyProvider::ALL
-            .into_iter()
-            .filter_map(|p| keys.get(&p).map(|k| (p, k.last4())))
-            .collect()
+        let Ok(mut staged) = self.staged.lock() else {
+            return Vec::new();
+        };
+        let Some(at) = staged.iter().position(|(p, _)| *p == provider) else {
+            return Vec::new();
+        };
+        let (_, key) = staged.remove(at);
+        vec![(provider.env(), key.expose().to_owned())]
     }
 
-    pub(crate) fn has(&self, provider: KeyProvider) -> bool {
-        self.keys
-            .read()
-            .is_ok_and(|keys| keys.contains_key(&provider))
-    }
-
-    pub(crate) fn problem(&self) -> Option<KeyError> {
-        self.problem.lock().ok().and_then(|p| *p)
-    }
-
-    pub(crate) fn set_problem(&self, problem: Option<KeyError>) {
-        if let Ok(mut slot) = self.problem.lock() {
-            *slot = problem;
+    pub(crate) fn clear(&self) {
+        if let Ok(mut staged) = self.staged.lock() {
+            staged.clear();
         }
     }
 }
 
-static CACHE: OnceLock<KeyCache> = OnceLock::new();
+static STAGE: Stage = Stage {
+    staged: Mutex::new(Vec::new()),
+};
 
-/// The app's one cache.
-pub(crate) fn cache() -> &'static KeyCache {
-    CACHE.get_or_init(KeyCache::default)
+/// The app's one stage.
+pub(crate) fn stage() -> &'static Stage {
+    &STAGE
 }
 
-/// Reads the Keychain into the app's cache. Blocking (a locked Keychain may show the system
-/// prompt): the caller runs it off the event loop, before the first task.
-pub(crate) fn load_cache() {
-    if supported() {
-        cache().load(default_store().as_ref());
+/// Reads `providers` into the stage. Blocking (a locked Keychain may show the system prompt): the
+/// caller runs it off the event loop, before the task start is claimed.
+pub(crate) fn stage_for(providers: &[KeyProvider]) {
+    if supported() && !providers.is_empty() {
+        STAGE.stage(default_store().as_ref(), providers);
     }
 }
 
-/// The closure the bridge calls at every chela spawn (BC8: a later save applies to later tasks).
-/// A task gets only the key of the provider its model uses, read from the Keychain at that moment;
-/// a missing item or an unreadable Keychain gives it nothing.
+/// The closure the bridge calls at every chela spawn. It reads no Keychain: a start gets the key
+/// staged for its model's provider (one provider, once), or none.
 pub(crate) fn launch_env() -> chela_bridge::app::LaunchEnv {
-    launch_env_with(Arc::from(default_store()), cache())
+    launch_env_with(stage())
 }
 
-pub(crate) fn launch_env_with(
-    store: Arc<dyn SecretStore>,
-    cache: &'static KeyCache,
-) -> chela_bridge::app::LaunchEnv {
-    Arc::new(move |model: &str| {
-        KeyProvider::of_model(model)
-            .and_then(|p| cache.credential(store.as_ref(), Some(p)).ok())
-            .and_then(|c| c.pair)
-            .into_iter()
-            .collect()
-    })
+pub(crate) fn launch_env_with(stage: &'static Stage) -> chela_bridge::app::LaunchEnv {
+    Arc::new(move |model: &str| stage.take(model))
 }
 
 #[cfg(test)]

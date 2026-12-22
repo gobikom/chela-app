@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 const KEY: &str = "sk-test-SECRETVALUE-a1F4";
@@ -65,35 +66,6 @@ fn keychain_errors_map_to_fixed_codes() {
     assert_eq!(KeyError::from_status(i32::MIN), KeyError::KeychainFailed);
 }
 
-/// K5: remove clears the store and the cache, so the next spawn has no variable.
-#[test]
-fn remove_clears_store_cache_and_env() {
-    let (store, cache) = (MemoryStore::default(), KeyCache::default());
-    let key = ApiKey::parse(KEY).unwrap();
-    store.set(KeyProvider::Openai, &key).unwrap();
-    cache.insert(KeyProvider::Openai, key).unwrap();
-    assert_eq!(
-        cache
-            .credential(&store, Some(KeyProvider::Openai))
-            .unwrap()
-            .pair,
-        Some(("OPENAI_API_KEY", KEY.to_owned()))
-    );
-    store.delete(KeyProvider::Openai).unwrap();
-    cache.remove(KeyProvider::Openai).unwrap();
-    assert!(!store.holds(KeyProvider::Openai));
-    assert!(
-        cache
-            .credential(&store, Some(KeyProvider::Openai))
-            .unwrap()
-            .pair
-            .is_none()
-            && cache.saved().is_empty()
-    );
-    // A missing item is success.
-    store.delete(KeyProvider::Openai).unwrap();
-}
-
 /// K7
 #[test]
 fn parse_rejects_bad_keys() {
@@ -122,39 +94,6 @@ fn last4_only_for_long_keys() {
         ApiKey::parse("abcdefghijkl").unwrap().last4().as_deref(),
         Some("ijkl")
     );
-}
-
-/// Launch read: a good item loads; a Keychain error leaves the cache empty (fail closed) and
-/// is remembered once, without reading further items.
-#[test]
-fn load_reads_items_and_fails_closed_on_error() {
-    let (store, cache) = (MemoryStore::default(), KeyCache::default());
-    store
-        .set(KeyProvider::Anthropic, &ApiKey::parse(KEY).unwrap())
-        .unwrap();
-    cache.load(&store);
-    assert_eq!(
-        cache.saved(),
-        [(KeyProvider::Anthropic, Some("a1F4".into()))]
-    );
-    assert_eq!(cache.problem(), None);
-    store.failing(Some(KeyError::KeychainLocked));
-    cache.load(&store);
-    assert_eq!(cache.problem(), Some(KeyError::KeychainLocked));
-    // A failed re-read drops nothing already held, and a good one clears the problem.
-    assert_eq!(
-        cache.saved(),
-        [(KeyProvider::Anthropic, Some("a1F4".into()))]
-    );
-    store.failing(None);
-    cache.load(&store);
-    assert_eq!(cache.problem(), None);
-    // At launch a failure leaves nothing in the cache (fail closed).
-    let fresh = KeyCache::default();
-    store.failing(Some(KeyError::KeychainDenied));
-    fresh.load(&store);
-    assert!(fresh.saved().is_empty());
-    assert_eq!(fresh.problem(), Some(KeyError::KeychainDenied));
 }
 
 #[test]
@@ -205,17 +144,17 @@ fn real_keychain_round_trip() {
     assert_eq!(guard.0.get(KeyProvider::Deepseek).unwrap(), None);
 }
 
-/// Review 2: a reload reconciles the cache with the Keychain: an item that is missing is evicted,
-/// one replaced outside the app is taken, and a failed read keeps what was held (the credential
-/// read, not the cache, decides what a child gets).
+/// The Keychain is the authority: a snapshot reads every item now, so an item added, replaced or
+/// deleted outside the app is what it shows, and one pass gives one consistent answer.
 #[test]
-fn load_evicts_items_missing_from_the_keychain() {
-    let (store, cache) = (MemoryStore::default(), KeyCache::default());
+fn snapshot_reads_the_keychain_each_time() {
+    let store = MemoryStore::default();
     let key = ApiKey::parse(KEY).unwrap();
     store.set(KeyProvider::Anthropic, &key).unwrap();
     store.set(KeyProvider::Openai, &key).unwrap();
-    cache.load(&store);
-    assert_eq!(cache.saved().len(), 2);
+    let first = snapshot(&store);
+    assert_eq!(first.saved.len(), 2);
+    assert!(first.has(KeyProvider::Openai) && first.problem.is_none());
     store.delete(KeyProvider::Openai).unwrap();
     store
         .set(
@@ -223,73 +162,83 @@ fn load_evicts_items_missing_from_the_keychain() {
             &ApiKey::parse("sk-test-NEWER-c3H6").unwrap(),
         )
         .unwrap();
-    let before = cache.generation();
-    cache.load(&store);
+    let second = snapshot(&store);
     assert_eq!(
-        cache.saved(),
+        second.saved,
         [(KeyProvider::Anthropic, Some("c3H6".into()))]
     );
-    assert!(cache.generation() > before);
-    // Nothing changed: the generation stays.
-    let steady = cache.generation();
-    cache.load(&store);
-    assert_eq!(cache.generation(), steady);
+    assert!(!second.has(KeyProvider::Openai));
 }
 
-/// Review 2 and 1: the credential is read from the Keychain when it is needed, only for the
-/// provider asked for; a missing item gives nothing and evicts, an unreadable Keychain is an error.
+/// An unreadable Keychain stops the pass at the first error (no prompt per item) and says so.
 #[test]
-fn credential_is_read_from_the_keychain_for_one_provider() {
-    let (store, cache) = (MemoryStore::default(), KeyCache::default());
-    let key = ApiKey::parse(KEY).unwrap();
-    store.set(KeyProvider::Anthropic, &key).unwrap();
-    store.set(KeyProvider::Openai, &key).unwrap();
-    cache.load(&store);
-    let got = cache.credential(&store, Some(KeyProvider::Openai)).unwrap();
-    assert_eq!(got.pair, Some(("OPENAI_API_KEY", KEY.to_owned())));
-    // A model with no stored provider key gets nothing, whatever is saved.
-    let none = cache.credential(&store, None).unwrap();
-    assert!(none.pair.is_none());
-    store.delete(KeyProvider::Openai).unwrap();
-    let gone = cache.credential(&store, Some(KeyProvider::Openai)).unwrap();
-    assert!(gone.pair.is_none() && !cache.has(KeyProvider::Openai));
-    assert!(
-        gone.generation > got.generation,
-        "the change is a new generation"
-    );
-    store.failing(Some(KeyError::KeychainDenied));
-    assert_eq!(
-        cache.credential(&store, Some(KeyProvider::Anthropic)).err(),
-        Some(KeyError::KeychainDenied)
-    );
-    assert!(
-        cache.has(KeyProvider::Anthropic),
-        "a failed read evicts nothing"
-    );
+fn snapshot_stops_at_the_first_keychain_error() {
+    let store = MemoryStore::default();
+    store
+        .set(KeyProvider::Anthropic, &ApiKey::parse(KEY).unwrap())
+        .unwrap();
+    store.failing(Some(KeyError::KeychainLocked));
+    let shot = snapshot(&store);
+    assert!(shot.saved.is_empty());
+    assert_eq!(shot.problem, Some(KeyError::KeychainLocked));
 }
 
-/// Review 1: the bridge asks for the key of the task's model only.
+/// The routing every provider decision shares follows chela v1.56.0: one leading `chela/` is
+/// dropped first, so a prefixed OpenAI model uses the OpenAI key, never the Anthropic one.
 #[test]
-fn launch_env_supplies_only_the_models_own_key() {
+fn prefixed_models_pick_the_same_key_as_chela_routes() {
+    for (model, want) in [
+        ("gpt-6", Some(KeyProvider::Openai)),
+        ("chela/gpt-6", Some(KeyProvider::Openai)),
+        ("chela/claude-sonnet-5", Some(KeyProvider::Anthropic)),
+        ("chela/deepseek-v4-pro", Some(KeyProvider::Deepseek)),
+        ("deepseek-v4-pro", Some(KeyProvider::Deepseek)),
+        ("agent/claude-sonnet-5", None),
+        ("chela/agent/claude-sonnet-5", None),
+        ("chela/grok-sub/grok-4.7", None),
+        ("chela/chatgpt-codex/gpt-5.5", None),
+        ("chela/opencode/glm-5.2", None),
+        ("chela/glm-5.2", None),
+    ] {
+        assert_eq!(KeyProvider::of_model(model), want, "{model}");
+    }
+}
+
+/// Review (this PR): a start gets only the key staged for its model's provider, once, and a
+/// stage that read nothing (deleted item, unreadable Keychain) supplies no key.
+#[test]
+fn a_stage_hands_one_key_to_one_start() {
     let store = MemoryStore::default();
     let key = ApiKey::parse(KEY).unwrap();
     for p in KeyProvider::ALL {
         store.set(p, &key).unwrap();
     }
-    let store = Arc::new(store);
-    let cache: &'static KeyCache = Box::leak(Box::default());
-    cache.load(store.as_ref());
-    let env = launch_env_with(store.clone(), cache);
+    let stage: &'static Stage = Box::leak(Box::default());
+    let env = launch_env_with(stage);
+    assert!(
+        env("claude-sonnet-5").is_empty(),
+        "nothing staged, nothing supplied"
+    );
+    stage.stage(&store, &KeyProvider::ALL);
+    assert_eq!(env("chela/gpt-6"), [("OPENAI_API_KEY", KEY.to_owned())]);
+    assert!(env("chela/gpt-6").is_empty(), "once");
+    assert!(env("agent/claude-sonnet-5").is_empty());
+    assert!(env("grok-sub/grok-4.7").is_empty());
     assert_eq!(
         env("claude-sonnet-5"),
         [("ANTHROPIC_API_KEY", KEY.to_owned())]
     );
-    assert_eq!(env("gpt-6"), [("OPENAI_API_KEY", KEY.to_owned())]);
-    assert!(env("agent/claude-sonnet-5").is_empty());
-    assert!(env("grok-sub/grok-4").is_empty());
-    // Deleted outside the app: the next spawn gets nothing. Unreadable: nothing either.
+    // Only the asked-for providers are read; a deleted item is not staged; a clear drops the rest.
     store.delete(KeyProvider::Anthropic).unwrap();
+    stage.stage(&store, &[KeyProvider::Anthropic, KeyProvider::Deepseek]);
     assert!(env("claude-sonnet-5").is_empty());
-    store.failing(Some(KeyError::KeychainLocked));
-    assert!(env("gpt-6").is_empty());
+    assert!(env("gpt-6").is_empty(), "openai was not asked for");
+    stage.clear();
+    assert!(env("deepseek-v4-pro").is_empty());
+    store.failing(Some(KeyError::KeychainDenied));
+    stage.stage(&store, &KeyProvider::ALL);
+    assert!(
+        env("gpt-6").is_empty(),
+        "an unreadable Keychain stages nothing"
+    );
 }

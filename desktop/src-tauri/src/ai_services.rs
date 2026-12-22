@@ -7,7 +7,7 @@
 //!
 //! Every failure is a fixed code from a closed set. The log gets `chela-app: ai_services <action>
 //! <code>` and nothing else.
-use crate::keys::{self, ApiKey, KeyCache, KeyError, KeyProvider, SecretStore};
+use crate::keys::{self, ApiKey, KeyError, KeyProvider, SecretStore};
 use crate::picker;
 use chela_bridge::models::Provider;
 use serde::{Deserialize, Serialize};
@@ -152,8 +152,14 @@ pub(crate) enum Reply {
     Removed {
         provider: KeyProvider,
     },
+    /// What a Test found, and which key it was about: the provider and the last four of the key
+    /// the app gave the child (`app_key: false`: none, the child used what its own environment or
+    /// sign-in held). The page shows the result only while that is still the current key.
     Tested {
         result: TestResult,
+        provider: Option<KeyProvider>,
+        app_key: bool,
+        last4: Option<String>,
     },
     Refused {
         reason: KeyError,
@@ -170,7 +176,7 @@ impl Reply {
             Self::Status { .. } => "status",
             Self::Saved { .. } => "saved",
             Self::Removed { .. } => "removed",
-            Self::Tested { result } => result.code(),
+            Self::Tested { result, .. } => result.code(),
             Self::Refused { reason } => reason.code(),
             Self::Busy => "busy",
             Self::Unavailable => "unavailable",
@@ -229,7 +235,6 @@ pub(crate) struct Ctx<'a> {
     /// This build offers keys (macOS). `false`: nothing is stored, probed or shown.
     pub keys_on: bool,
     pub store: &'a dyn SecretStore,
-    pub cache: &'a KeyCache,
     pub slot: &'a AtomicBool,
     /// The resolved chela; `None` when this session has none.
     pub chela: Option<&'a Path>,
@@ -269,24 +274,14 @@ fn save(ctx: &Ctx<'_>, provider: KeyProvider, parsed: Result<ApiKey, KeyError>) 
         Ok(key) => key,
         Err(reason) => return refused(reason),
     };
-    let order = match ctx.cache.order() {
-        Ok(order) => order,
-        Err(reason) => return refused(reason),
-    };
-    // The cache changes only after the Keychain accepted the key (fail closed). The Keychain
-    // updates an existing item in place, so a failed replace leaves the old key as it was.
+    // The Keychain updates an existing item in place, so a failed replace leaves the old key as it was.
     if let Err(reason) = ctx.store.set(provider, &key) {
         return refused(reason);
     }
-    let last4 = key.last4();
-    if let Err(reason) = ctx.cache.insert(provider, key) {
-        return refused(reason);
+    Reply::Saved {
+        provider,
+        last4: key.last4(),
     }
-    // A launch read that failed left other providers unread: with the Keychain answering now, read them.
-    if ctx.cache.problem().is_some() {
-        ctx.cache.load_held(ctx.store, &order);
-    }
-    Reply::Saved { provider, last4 }
 }
 
 fn remove(ctx: &Ctx<'_>, provider: KeyProvider) -> Reply {
@@ -295,15 +290,8 @@ fn remove(ctx: &Ctx<'_>, provider: KeyProvider) -> Reply {
             reason: KeyError::Unsupported,
         };
     }
-    let _order = match ctx.cache.order() {
-        Ok(order) => order,
-        Err(reason) => return Reply::Refused { reason },
-    };
-    // A missing item is success; on any other error the cache keeps the key the Keychain still has.
-    if let Err(reason) = ctx.store.delete(provider) {
-        return Reply::Refused { reason };
-    }
-    match ctx.cache.remove(provider) {
+    // A missing item is success; on any other error the Keychain still has the key.
+    match ctx.store.delete(provider) {
         Ok(()) => Reply::Removed { provider },
         Err(reason) => Reply::Refused { reason },
     }
@@ -319,43 +307,54 @@ fn checkable(chela: &Path, wait: Duration) -> bool {
 
 fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
     let keys_on = ctx.keys_on;
-    let saved: Vec<SavedKey> = if keys_on {
-        ctx.cache
-            .saved()
-            .into_iter()
-            .map(|(provider, last4)| SavedKey { provider, last4 })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let problem = if keys_on { ctx.cache.problem() } else { None };
-    let reply = |checkable, live, services| Reply::Status {
-        keys: keys_on,
-        checkable,
-        live,
-        services,
-        saved: saved.clone(),
-        problem,
+    // Everything the page shows about keys comes from this one read of the Keychain, taken after
+    // the probe: `saved`, the masks and each service's `key_saved` agree with each other.
+    let reply = |checkable, live, rows: Option<&[AuthRow]>| {
+        let snapshot = if keys_on {
+            keys::snapshot(ctx.store)
+        } else {
+            keys::Snapshot {
+                saved: Vec::new(),
+                problem: None,
+            }
+        };
+        let services = if checkable {
+            services(rows, &snapshot)
+        } else {
+            Vec::new()
+        };
+        Reply::Status {
+            keys: keys_on,
+            checkable,
+            live,
+            services,
+            saved: snapshot
+                .saved
+                .into_iter()
+                .map(|(provider, last4)| SavedKey { provider, last4 })
+                .collect(),
+            problem: snapshot.problem,
+        }
     };
     // Off macOS nothing is offered, so nothing is run.
     let Some(chela) = ctx.chela.filter(|_| keys_on) else {
-        return reply(false, true, Vec::new());
+        return reply(false, true, None);
     };
-    // What this chela can do and what is saved never wait for a Test: they do not use the slot.
+    // What this chela can do never waits for a Test: it does not use the slot.
     if !checkable(chela, ctx.version_wait) {
-        return reply(false, true, Vec::new());
+        return reply(false, true, None);
     }
     // One probe at a time. With `wait` the live check waits for a Test in flight, then runs;
-    // without it a busy slot is answered at once, from what is saved.
+    // without it a busy slot is answered at once, from the Keychain alone.
     let slot = if wait {
         Slot::wait(ctx.slot, ctx.slot_wait, ctx.cancel)
     } else {
         Slot::take(ctx.slot)
     };
-    let Some(_slot) = slot else {
-        return reply(true, false, services(None, ctx.cache));
+    let Some(slot) = slot else {
+        return reply(true, false, None);
     };
-    // No keys: `auth status` needs none (a saved key is reported from the cache), and a probe is not a task.
+    // No keys: `auth status` needs none (a saved key is reported from the Keychain), and a probe is not a task.
     let ran = probe::run(
         chela,
         &["auth", "status", "--json"],
@@ -363,6 +362,7 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
         ctx.status_wait,
         ctx.cancel,
     );
+    drop(slot);
     let rows = match ran {
         probe::Ran::Exited {
             code: Some(0),
@@ -371,7 +371,7 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
         } => parse_status(&stdout),
         _ => None,
     };
-    reply(true, true, services(rows.as_deref(), ctx.cache))
+    reply(true, true, rows.as_deref())
 }
 
 /// One row of `chela auth status --json`.
@@ -428,11 +428,11 @@ fn key_provider(provider: Provider) -> Option<KeyProvider> {
 
 /// The state per service. A saved key wins; then chela's report. `rows == None` (the probe failed
 /// or answered something else) leaves every unsaved service `Unknown`. Claude Code is never listed.
-fn services(rows: Option<&[AuthRow]>, cache: &KeyCache) -> Vec<ServiceStatus> {
+fn services(rows: Option<&[AuthRow]>, snapshot: &keys::Snapshot) -> Vec<ServiceStatus> {
     LISTED
         .into_iter()
         .map(|provider| {
-            let saved = key_provider(provider).is_some_and(|k| cache.has(k));
+            let saved = key_provider(provider).is_some_and(|k| snapshot.has(k));
             let row = rows.and_then(|rows| {
                 let want = label(provider)?;
                 rows.iter().find(|r| r.provider == want)
@@ -480,31 +480,29 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
         return Reply::Unsupported;
     }
     // Only this model's own provider key (a Grok or ChatGPT test gets none), read from the Keychain
-    // now: a deleted or unreadable item gives the child no key. The generation read with it says
-    // which credential this run is about.
-    let credential = match ctx
-        .cache
-        .credential(ctx.store, KeyProvider::of_model(model))
-    {
-        Ok(credential) => credential,
+    // now: a deleted or unreadable item gives the child no key. The result says which key it was.
+    let provider = KeyProvider::of_model(model);
+    let key = match provider.map(|p| ctx.store.get(p)).transpose() {
+        Ok(key) => key.flatten(),
         Err(reason) => return Reply::Refused { reason },
     };
-    let generation = credential.generation;
-    let own_key = credential.pair.is_some();
-    let mut env: Vec<(&'static str, String)> = credential.pair.into_iter().collect();
+    let last4 = key.as_ref().and_then(ApiKey::last4);
+    let app_key = key.is_some();
+    let mut env: Vec<(&'static str, String)> = provider
+        .zip(key.as_ref())
+        .map(|(p, k)| (p.env(), k.expose().to_owned()))
+        .into_iter()
+        .collect();
     env.push(("CHELA_MODEL", model.to_owned()));
     let ran = probe::run(chela, &["--self-test"], &env, ctx.test_wait, ctx.cancel);
-    // `env` held the key: gone before anything is classified or returned.
+    // `env` and `key` held the key: gone before anything is classified or returned.
     drop(env);
-    // A save or remove while the child ran changed which key is current: the result is about
-    // another credential, so it is not reported as this one's.
-    if ctx.cache.generation() != generation {
-        return Reply::Tested {
-            result: TestResult::NotRun,
-        };
-    }
+    drop(key);
     Reply::Tested {
-        result: classify(&ran, own_key),
+        result: classify(&ran, app_key),
+        provider,
+        app_key,
+        last4,
     }
 }
 
@@ -602,7 +600,6 @@ pub(crate) async fn ai_services(
         let ctx = Ctx {
             keys_on: keys::supported(),
             store: store.as_ref(),
-            cache: keys::cache(),
             slot: &RUNNING,
             chela: chela.as_deref(),
             in_catalog: &in_catalog,

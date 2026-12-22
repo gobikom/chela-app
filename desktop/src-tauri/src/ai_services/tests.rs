@@ -14,7 +14,6 @@ const SLOT_WAIT: Duration = Duration::from_millis(100);
 struct Fixture {
     dir: tempfile::TempDir,
     store: MemoryStore,
-    cache: KeyCache,
     slot: AtomicBool,
     cancel: Cancel,
     chela: Option<PathBuf>,
@@ -28,7 +27,6 @@ impl Fixture {
         Fixture {
             dir: tempfile::tempdir().unwrap(),
             store: MemoryStore::default(),
-            cache: KeyCache::default(),
             slot: AtomicBool::new(false),
             cancel: Cancel::default(),
             chela: None,
@@ -54,7 +52,7 @@ impl Fixture {
              rec() {{ for n in ANTHROPIC_API_KEY OPENAI_API_KEY DEEPSEEK_API_KEY; do\n\
              eval v=\"\\${{$n}}\"\n\
              case \"$v\" in '') echo \"$n=<unset>\";; sk-test-*) echo \"$n=$v\";; *) echo \"$n=<other>\";; esac\n\
-             done; echo \"CHELA_MODEL=$CHELA_MODEL\"; }}\n\
+             done; case \"$CHELA_MODEL\" in '') echo 'CHELA_MODEL=<unset>';; claude-sonnet-5|chela/claude-sonnet-5|gpt-6|chela/gpt-6) echo \"CHELA_MODEL=$CHELA_MODEL\";; *) echo 'CHELA_MODEL=<other>';; esac; }}\n\
              case \"$1\" in\n\
              --version) echo 'chela {version}' ;;\n\
              auth) rec > '{d}/status_env'; printf '%s\\n' \"$@\" > '{d}/status_argv'\n{status}\n ;;\n\
@@ -72,13 +70,18 @@ impl Fixture {
         let in_catalog = |id: &str| {
             matches!(
                 id,
-                "claude-sonnet-5" | "gpt-6" | "deepseek-v4" | "agent/claude-x"
+                "claude-sonnet-5"
+                    | "chela/claude-sonnet-5"
+                    | "gpt-6"
+                    | "chela/gpt-6"
+                    | "deepseek-v4"
+                    | "agent/claude-x"
+                    | "chela/agent/claude-x"
             )
         };
         let ctx = Ctx {
             keys_on: self.keys_on,
             store: &self.store,
-            cache: &self.cache,
             slot: &self.slot,
             chela: self.chela.as_deref(),
             in_catalog: &in_catalog,
@@ -236,7 +239,7 @@ fn stop_log_never_has_key() {
 }
 
 #[test]
-fn save_and_remove_round_trip_through_store_and_cache() {
+fn save_and_remove_round_trip_through_the_store() {
     let f = Fixture::new();
     assert_eq!(
         f.save(KeyProvider::Openai, "  sk-open-ai-key-9Z8Y \n"),
@@ -247,16 +250,8 @@ fn save_and_remove_round_trip_through_store_and_cache() {
     );
     assert!(f.store.holds(KeyProvider::Openai));
     assert_eq!(
-        f.cache.saved(),
+        keys::snapshot(&f.store).saved,
         [(KeyProvider::Openai, Some("9Z8Y".into()))]
-    );
-    let held = f
-        .cache
-        .credential(&f.store, Some(KeyProvider::Openai))
-        .unwrap();
-    assert_eq!(
-        held.pair,
-        Some(("OPENAI_API_KEY", "sk-open-ai-key-9Z8Y".to_owned()))
     );
     assert_eq!(
         f.handle(Request::Remove {
@@ -266,7 +261,7 @@ fn save_and_remove_round_trip_through_store_and_cache() {
             provider: KeyProvider::Openai
         }
     );
-    assert!(!f.store.holds(KeyProvider::Openai) && f.cache.saved().is_empty());
+    assert!(!f.store.holds(KeyProvider::Openai) && keys::snapshot(&f.store).saved.is_empty());
     // Removing again (item already gone) is success.
     assert_eq!(
         f.handle(Request::Remove {
@@ -308,10 +303,10 @@ fn invalid_keys_are_refused_and_nothing_is_stored() {
             }
         );
     }
-    assert!(!f.store.holds(KeyProvider::Anthropic) && f.cache.saved().is_empty());
+    assert!(!f.store.holds(KeyProvider::Anthropic) && keys::snapshot(&f.store).saved.is_empty());
 }
 
-/// BC1: a locked or denied Keychain refuses with a fixed code and leaves the cache as it was.
+/// BC1: a locked or denied Keychain refuses with a fixed code and leaves the Keychain as it was.
 #[test]
 fn keychain_failures_are_fixed_codes_and_fail_closed() {
     let f = Fixture::new();
@@ -326,11 +321,13 @@ fn keychain_failures_are_fixed_codes_and_fail_closed() {
             f.save(KeyProvider::Anthropic, "sk-other-key-ZZZZ"),
             Reply::Refused { reason: e }
         );
+        f.store.failing(None);
         assert_eq!(
-            f.cache.saved(),
+            keys::snapshot(&f.store).saved,
             [(KeyProvider::Anthropic, Some("a1F4".into()))],
             "save kept the old key"
         );
+        f.store.failing(Some(e));
         // A failed remove keeps the key the Keychain still holds.
         assert_eq!(
             f.handle(Request::Remove {
@@ -338,7 +335,6 @@ fn keychain_failures_are_fixed_codes_and_fail_closed() {
             }),
             Reply::Refused { reason: e }
         );
-        assert!(f.cache.has(KeyProvider::Anthropic));
     }
 }
 
@@ -375,7 +371,7 @@ fn unsupported_platform_hides_keys() {
             problem: None
         }
     );
-    assert!(!f.store.holds(KeyProvider::Anthropic) && f.cache.saved().is_empty());
+    assert!(!f.store.holds(KeyProvider::Anthropic) && keys::snapshot(&f.store).saved.is_empty());
 }
 
 /// Review 10: a request that is not one of the four is a fixed refusal, whatever the page sent, and
@@ -453,12 +449,7 @@ fn probe_env_has_key_argv_does_not() {
         status_env.contains("ANTHROPIC_API_KEY=<unset>"),
         "{status_env}"
     );
-    assert_eq!(
-        f.test("claude-sonnet-5"),
-        Reply::Tested {
-            result: TestResult::Works
-        }
-    );
+    assert_eq!(result_of(f.test("claude-sonnet-5")), TestResult::Works);
     assert_eq!(
         fs::read_to_string(f.path("test_argv")).unwrap(),
         "--self-test\n"
@@ -468,12 +459,7 @@ fn probe_env_has_key_argv_does_not() {
     assert!(env.lines().any(|l| l == "CHELA_MODEL=claude-sonnet-5"));
     // Only the tested model's own provider key: a ChatGPT test gets none of the saved keys.
     f.save(KeyProvider::Openai, "sk-test-openai-ZZ99");
-    assert_eq!(
-        f.test("gpt-6"),
-        Reply::Tested {
-            result: TestResult::Works
-        }
-    );
+    assert_eq!(result_of(f.test("gpt-6")), TestResult::Works);
     let env = fs::read_to_string(f.path("test_env")).unwrap();
     assert!(
         env.lines()
@@ -492,32 +478,59 @@ fn probe_env_has_key_argv_does_not() {
     }
 }
 
-/// Review 2: a key deleted or replaced in the Keychain outside the app is not supplied from the
-/// cache; an unreadable Keychain withholds the key and refuses the Test.
+/// The Keychain is the authority: a key deleted or replaced outside the app is not supplied from
+/// memory (there is none); an unreadable Keychain refuses the Test. The result says which key it
+/// was about, so the page can tell whether it still describes the current one.
 #[cfg(unix)]
 #[test]
-fn test_reads_the_keychain_not_the_cache() {
+fn test_reads_the_keychain_and_says_which_key_it_used() {
     let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
     f.save(KeyProvider::Anthropic, KEY);
-    // Replaced outside the app: the Keychain's value is what the child gets.
+    assert_eq!(
+        f.test("claude-sonnet-5"),
+        Reply::Tested {
+            result: TestResult::Works,
+            provider: Some(KeyProvider::Anthropic),
+            app_key: true,
+            last4: Some("a1F4".into()),
+        }
+    );
+    // Replaced outside the app: the Keychain's value is what the child gets, and what is reported.
     f.store
         .set(
             KeyProvider::Anthropic,
             &ApiKey::parse("sk-test-OUTSIDE-b2G5").unwrap(),
         )
         .unwrap();
-    f.test("claude-sonnet-5");
+    let reply = f.test("chela/claude-sonnet-5");
+    assert!(matches!(&reply, Reply::Tested { last4: Some(l), .. } if l == "b2G5"));
     let env = fs::read_to_string(f.path("test_env")).unwrap();
     assert!(
         env.contains("ANTHROPIC_API_KEY=sk-test-OUTSIDE-b2G5"),
         "{env}"
     );
-    // Deleted outside the app: no key reaches the child, and the cache forgets it.
+    // Deleted outside the app: no key reaches the child, and the result says none was used.
     f.store.delete(KeyProvider::Anthropic).unwrap();
-    f.test("claude-sonnet-5");
+    assert_eq!(
+        f.test("claude-sonnet-5"),
+        Reply::Tested {
+            result: TestResult::Works,
+            provider: Some(KeyProvider::Anthropic),
+            app_key: false,
+            last4: None,
+        }
+    );
     let env = fs::read_to_string(f.path("test_env")).unwrap();
     assert!(env.contains("ANTHROPIC_API_KEY=<unset>"), "{env}");
-    assert!(!f.cache.has(KeyProvider::Anthropic));
+    // A model whose service takes no app key says so (ChatGPT).
+    assert!(matches!(
+        f.test("gpt-6"),
+        Reply::Tested {
+            provider: Some(KeyProvider::Openai),
+            app_key: false,
+            ..
+        }
+    ));
     // Unreadable: refused with the fixed code, nothing run.
     f.save(KeyProvider::Anthropic, KEY);
     let _ = fs::remove_file(f.path("test_argv"));
@@ -531,43 +544,64 @@ fn test_reads_the_keychain_not_the_cache() {
     assert!(!f.path("test_argv").exists(), "the child never started");
 }
 
-/// Review 7: a Save, Replace or Remove while a Test runs makes its result about another
-/// credential, so it is reported as not run, never as Works for the key that is gone.
+/// A prefixed OpenAI model is tested with the OpenAI key (chela strips `chela/` before routing),
+/// and eligibility follows the same routing: `chela/agent/` is Claude Code and is refused.
 #[cfg(unix)]
 #[test]
-fn a_credential_change_during_a_test_discards_the_result() {
-    let f = Fixture::new().chela(
-        "1.56.0",
-        STATUS_JSON,
-        "echo $$ > \"$0.pid\"; while [ ! -e \"$0.go\" ]; do sleep 0.05; done; exit 0",
-    );
+fn prefixed_models_use_chelas_routing() {
+    let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
     f.save(KeyProvider::Anthropic, KEY);
-    let go = f.path("chela.go");
+    f.save(KeyProvider::Openai, "sk-test-openai-ZZ99");
+    let reply = f.test("chela/gpt-6");
+    assert!(matches!(
+        &reply,
+        Reply::Tested { provider: Some(KeyProvider::Openai), app_key: true, last4: Some(l), .. } if l == "ZZ99"
+    ));
+    let env = fs::read_to_string(f.path("test_env")).unwrap();
+    assert!(env.contains("OPENAI_API_KEY=sk-test-openai-ZZ99"), "{env}");
+    assert!(env.contains("ANTHROPIC_API_KEY=<unset>"), "{env}");
+}
+
+/// A status response is built from one read of the Keychain after the probe: a key removed while
+/// the request waited for the slot is not reported saved, mask and `key_saved` alike.
+#[cfg(unix)]
+#[test]
+fn status_reads_the_keychain_once_after_waiting_for_the_slot() {
+    let mut f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
+    f.slot_wait = LONG;
+    f.save(KeyProvider::Deepseek, KEY);
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
     let reply = std::thread::scope(|scope| {
-        let runner = scope.spawn(|| f.test("claude-sonnet-5"));
-        pid_file(&f.path("chela.pid")); // the child holds the old key now
-        assert!(matches!(
-            f.handle(Request::Remove {
-                provider: KeyProvider::Anthropic
-            }),
-            Reply::Removed { .. }
-        ));
-        fs::write(&go, "").unwrap();
-        runner.join().unwrap()
+        let held = Slot::take(&f.slot).unwrap();
+        let store = &f.store;
+        let holder = scope.spawn(move || {
+            go_rx.recv().unwrap();
+            // The key goes away while the status request is (maybe) waiting.
+            store.delete(KeyProvider::Deepseek).unwrap();
+            drop(held);
+        });
+        go_tx.send(()).unwrap();
+        let reply = f.handle(Request::Status { wait: true });
+        holder.join().unwrap();
+        reply
     });
-    assert_eq!(
-        reply,
-        Reply::Tested {
-            result: TestResult::NotRun
+    match reply {
+        Reply::Status {
+            live,
+            saved,
+            services,
+            ..
+        } => {
+            assert!(live);
+            // Whichever side of the delete the read fell on, the two views agree.
+            let listed = saved.iter().any(|k| k.provider == KeyProvider::Deepseek);
+            let marked = services
+                .iter()
+                .any(|s| s.provider == Provider::Deepseek && s.state == ServiceState::KeySaved);
+            assert_eq!(listed, marked);
         }
-    );
-    // The next Test is about the credential as it is now (none saved).
-    assert_eq!(
-        f.test("claude-sonnet-5"),
-        Reply::Tested {
-            result: TestResult::Works
-        }
-    );
+        other => panic!("{other:?}"),
+    }
 }
 
 /// P2: below 1.56.0 nothing is probed and Test is refused.
@@ -652,7 +686,12 @@ fn bad_status_output_is_unknown() {
 #[test]
 fn test_refuses_claude_code_and_unknown_models() {
     let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
-    for model in ["agent/claude-x", "not-in-catalog", ""] {
+    for model in [
+        "agent/claude-x",
+        "chela/agent/claude-x",
+        "not-in-catalog",
+        "",
+    ] {
         assert_eq!(
             f.test(model),
             Reply::Refused {
@@ -691,12 +730,7 @@ fn a_second_probe_is_busy_and_status_does_not_depend_on_the_slot() {
         other => panic!("{other:?}"),
     }
     drop(held);
-    assert_eq!(
-        f.test("claude-sonnet-5"),
-        Reply::Tested {
-            result: TestResult::Works
-        }
-    );
+    assert_eq!(result_of(f.test("claude-sonnet-5")), TestResult::Works);
     assert!(
         Slot::take(&f.slot).is_some(),
         "the slot is released after a run"
@@ -729,6 +763,14 @@ fn status_waits_for_a_running_test_and_then_checks_live() {
             ..
         }
     ));
+}
+
+/// The result of a Test reply; any other reply is a failure of the test itself.
+fn result_of(reply: Reply) -> TestResult {
+    match reply {
+        Reply::Tested { result, .. } => result,
+        other => panic!("not a test result: {other:?}"),
+    }
 }
 
 fn exited(code: i32, err: &str) -> probe::Ran {
@@ -843,7 +885,10 @@ fn a_failed_self_test_is_a_fixed_result() {
     assert_eq!(
         reply,
         Reply::Tested {
-            result: TestResult::KeyRejected
+            result: TestResult::KeyRejected,
+            provider: Some(KeyProvider::Anthropic),
+            app_key: true,
+            last4: Some("a1F4".into()),
         }
     );
     assert!(!serde_json::to_string(&reply).unwrap().contains("LEAK"));
@@ -863,8 +908,21 @@ fn a_hanging_self_test_times_out_and_its_group_is_stopped() {
     let ready = f.path("chela.ready");
     let chela = f.chela.clone().unwrap();
     let cancel = Cancel::default();
-    let ran = probe::run_until(&chela, &["--self-test"], &[], &|| ready.exists(), &cancel);
+    // A separate hard limit: if the child never gets ready the run still ends (and its group is
+    // still stopped), and the test fails instead of hanging.
+    let hard = std::time::Instant::now() + Duration::from_secs(30);
+    let gave_up = std::cell::Cell::new(false);
+    let expired = || {
+        if ready.exists() {
+            return true;
+        }
+        let late = std::time::Instant::now() >= hard;
+        gave_up.set(gave_up.get() || late);
+        late
+    };
+    let ran = probe::run_until(&chela, &["--self-test"], &[], &expired, &cancel);
     assert!(matches!(ran, probe::Ran::TimedOut));
+    assert!(!gave_up.get(), "the child never became ready");
     let (pid, grandchild) = (
         pid_file(&f.path("chela.pid")),
         pid_file(&f.path("chela.gpid")),
@@ -908,12 +966,7 @@ fn a_cancel_stops_a_running_self_test() {
         cancel.cancel();
     });
     // test_wait is LONG: only the cancel can end this run.
-    assert_eq!(
-        f.test("claude-sonnet-5"),
-        Reply::Tested {
-            result: TestResult::Timeout
-        }
-    );
+    assert_eq!(result_of(f.test("claude-sonnet-5")), TestResult::Timeout);
     stopper.join().unwrap();
     wait_gone(pid_file(&f.path("chela.pid")));
 }
