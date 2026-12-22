@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE, MARKDOWN_REPLY, REPLY } from "./fake-bridge";
+import { openBots } from "./nav";
 
 // Every WCAG 2.0/2.1 A and AA rule, color-contrast included (it is tagged wcag2aa). The AAA
 // color-contrast-enhanced rule is not part of these tags: the target is AA.
@@ -16,6 +17,8 @@ const CONTRAST_INCOMPLETE_ALLOWED: { target: string; reason: string }[] = [];
 const NON_TEXT = /only non-text characters/;
 
 async function expectAxeClean(page: Page, step: string) {
+  // Settled first: fonts loaded and every colour transition finished, so axe reads final colours (event-based, no timers).
+  await page.evaluate(() => document.fonts.ready.then(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined)))));
   const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
   // Guard: contrast must really have been evaluated (not silently skipped) on this screen.
   expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
@@ -264,15 +267,24 @@ test("960x640: a very long draft never pushes the page: no vertical overflow and
   await expectAxeClean(page, "960x640 long draft");
 });
 
+/** Collapses the sidebar to its icon rail with the toggle, and waits for it (aria-expanded). */
+async function collapseSidebar(page: Page) {
+  const toggle = page.locator("[data-sidebar-toggle]");
+  await toggle.click();
+  await expect(page.locator("[data-sidebar]")).toHaveAttribute("data-sidebar", "collapsed");
+}
+
 test("tooltips: hover shows the label, the pointer can move onto it, Escape dismisses it, and axe stays clean", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 640 });
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
-  const changes = page.locator('[data-rail="changes"]');
-  await changes.hover();
-  const tip = changes.locator("[data-tip]");
+  // Tooltips belong to the collapsed rail: an expanded row already shows its label.
+  await collapseSidebar(page);
+  const skills = page.locator('[data-rail="skills"]');
+  await skills.hover();
+  const tip = skills.locator("[data-tip]");
   await expect(tip).toBeVisible();
-  await expect(tip).toHaveAttribute("data-label", "Changes");
+  await expect(tip).toHaveAttribute("data-label", "Skills");
   await expectAxeClean(page, "rail tooltip shown");
   // Onto the label itself (hoverable) the way a pointer travels: across the bridge, then onto it. It stays.
   await tip.locator("[data-tip-bridge]").hover();
@@ -281,9 +293,9 @@ test("tooltips: hover shows the label, the pointer can move onto it, Escape dism
   await page.keyboard.press("Escape");
   await expect(tip).toBeHidden();
   // The rail's tooltip appears on keyboard focus too.
-  await page.locator('[data-rail="customize"]').focus();
+  await page.locator('[data-rail="skills"]').focus();
   await page.keyboard.press("ArrowDown");
-  await expect(page.locator('[data-rail="settings"] [data-tip]')).toBeVisible();
+  await expect(page.locator('[data-rail="connectors"] [data-tip]')).toBeVisible();
   await expectAxeClean(page, "rail tooltip on focus");
 });
 
@@ -310,6 +322,7 @@ for (const lang of ["en", "th"] as const) {
       await startTaskWithKeyboard(page);
       bridge.push({ type: "changed_files", files: ["a.md", "b.md"], more: 12, outside: 0, unshown: 0, unlisted: false });
       if (lang === "th") await useThai(page);
+      await collapseSidebar(page);
       const changes = page.locator('[data-rail="changes"]');
       await expect(changes.locator("[data-badge]")).toHaveAttribute("data-count", "14");
       await changes.hover();
@@ -318,8 +331,8 @@ for (const lang of ["en", "th"] as const) {
       await expectLabelInName(page, `badge + tooltip ${lang} ${width}x${height}`);
       // Same by keyboard focus.
       await page.mouse.move(width / 2, height / 2);
-      await page.locator('[data-rail="customize"]').focus();
-      await page.keyboard.press("ArrowUp");
+      await page.locator('[data-rail="connectors"]').focus();
+      await page.keyboard.press("ArrowDown");
       await expect(changes.locator("[data-tip]")).toBeVisible();
       await expectLabelInName(page, `badge + focus tooltip ${lang} ${width}x${height}`);
     });
@@ -341,17 +354,17 @@ async function expectNoZwspInAttributes(page: Page, step: string) {
   expect(found, `U+200B in attributes/values at: ${step}`).toEqual([]);
 }
 
-test("Thai Home with bots: the New bot controls and the gallery pass label-in-name, and no U+200B is in the text", async ({ page }) => {
+test("Thai Bots screen: the New bot controls and the gallery pass label-in-name, and no U+200B is in the text", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("lang", "th"));
   await installFakeBridge(page, { savedBots: [{ id: "b0000000-0000-4000-8000-000000000001", name: "Accounting bot", emoji: "🧾", folder: "/Users/somchai/Accounts-2026", model: null }], savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
-  const bots = page.locator("[data-home-bots]");
+  await openBots(page);
+  const bots = page.locator("[data-bots]");
   await expect(bots.locator("[data-bot-new]")).toBeVisible();
   expect(await page.evaluate(() => document.body.textContent?.includes("\u200b"))).toBe(false);
   await expectLabelInName(page, "th home bots");
   // The exact accessible names: no U+200B, nothing split or doubled by the break hints.
   await expect(bots.getByRole("button", { name: "สร้างบอทใหม่", exact: true })).toHaveCount(1);
-  await expect(bots.getByRole("button", { name: "+ บอทใหม่", exact: true })).toHaveCount(1);
   await expect(bots.getByRole("button", { name: "ตัวเลือกของ Accounting bot", exact: true })).toHaveCount(1);
   await expectNoZwspInAttributes(page, "th home bots");
   await bots.locator("[data-bot-new]").click();
@@ -370,30 +383,32 @@ test("Thai Home with bots: the New bot controls and the gallery pass label-in-na
 test("English gallery: the preset cards pass label-in-name (#413)", async ({ page }) => {
   await installFakeBridge(page, { savedBots: [], savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
-  await page.locator("[data-home-bots] [data-bot-new]").first().click();
+  await openBots(page);
+  await page.locator("[data-bots] [data-bot-new]").first().click();
   await expect(page.getByRole("dialog").locator("[data-preset=accounting]")).toBeVisible();
   await expectLabelInName(page, "en gallery");
 });
 
 for (const lang of ["en", "th"] as const) {
-  test(`960x640 (${lang}): a click aimed at the Skills tab right after hovering the rail is not caught by a tooltip`, async ({ page }) => {
+  test(`960x640 (${lang}): a click aimed at a Settings tab right after hovering the collapsed rail is not caught by a tooltip`, async ({ page }) => {
     await page.setViewportSize({ width: 960, height: 640 });
     await installFakeBridge(page);
     await page.goto(MANAGED_ROUTE);
     await startTaskWithKeyboard(page);
     if (lang === "th") await useThai(page);
-    await page.locator('[data-rail="customize"]').click();
-    const skills = page.getByRole("tab", { name: lang === "en" ? "Skills" : "สกิล" });
+    else await page.locator('[data-rail="settings"]').click();
+    await collapseSidebar(page);
+    const ai = page.getByRole("tab", { name: lang === "en" ? "AI services" : "บริการ AI" });
     const instructions = page.getByRole("tab", { name: lang === "en" ? "Instructions" : "คำสั่งประจำ" });
-    for (const rail of ["home", "customize"]) {
+    for (const rail of ["home", "skills"]) {
       await page.locator(`[data-rail="${rail}"]`).hover();
       await expect(page.locator(`[data-rail="${rail}"] [data-tip]`)).toBeVisible();
       // Straight from the rail to the tab: the click must land on the tab (Playwright fails it if anything intercepts).
       await instructions.click({ timeout: 3000 });
       await expect(instructions).toHaveAttribute("aria-selected", "true");
       await page.locator(`[data-rail="${rail}"]`).hover();
-      await skills.click({ timeout: 3000 });
-      await expect(skills).toHaveAttribute("aria-selected", "true");
+      await ai.click({ timeout: 3000 });
+      await expect(ai).toHaveAttribute("aria-selected", "true");
     }
     // The hoverable part still works: onto the bridge, then the label, and it stays.
     await page.locator('[data-rail="settings"]').hover();
@@ -406,39 +421,40 @@ for (const lang of ["en", "th"] as const) {
 }
 
 for (const lang of ["en", "th"] as const) {
-  test(`960x640 (${lang}): the real pointer path (rail, bridge, tooltip, click Customize, then the page tabs) lands every click`, async ({ page }) => {
+  test(`960x640 (${lang}): the real pointer path (rail, bridge, tooltip, click Skills, then Settings and its tabs) lands every click`, async ({ page }) => {
     await page.setViewportSize({ width: 960, height: 640 });
     await installFakeBridge(page);
     await page.goto(MANAGED_ROUTE);
     await startTaskWithKeyboard(page);
     if (lang === "th") await useThai(page);
-    const customize = page.locator('[data-rail="customize"]');
-    const tip = customize.locator("[data-tip]");
-    const skills = page.getByRole("tab", { name: lang === "en" ? "Skills" : "สกิล" });
-    const instructions = page.getByRole("tab", { name: lang === "en" ? "Instructions" : "คำสั่งประจำ" });
+    await collapseSidebar(page);
+    const skillsRail = page.locator('[data-rail="skills"]');
+    const tip = skillsRail.locator("[data-tip]");
     // 1-2. Hover the rail item, then travel onto the tooltip through the bridge: it is engaged and takes the pointer.
-    await customize.hover();
+    await skillsRail.hover();
     await expect(tip).toBeVisible();
     await tip.locator("[data-tip-bridge]").hover();
     await tip.hover();
     await expect(tip).toHaveClass(/pointer-events-auto/);
-    // 3. Click Customize (from on the tooltip): the screen opens and the tooltip puts itself away.
+    // 3. Click Skills (from on the tooltip): the screen opens and the tooltip puts itself away.
     await tip.click();
-    await expect(page.getByRole("heading", { level: 1, name: lang === "en" ? "Customize" : "ปรับแต่ง" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: lang === "en" ? "Skills" : "สกิล" })).toBeVisible();
     await expect(tip).toBeHidden();
-    // 4-5. Straight on to the page tabs: each click must land on the tab, nothing in the way.
-    await skills.click({ timeout: 3000 });
-    await expect(skills).toHaveAttribute("aria-selected", "true");
+    // 4-5. On to Settings and its tabs: each click must land, nothing in the way.
+    await page.locator('[data-rail="settings"]').click();
+    const ai = page.getByRole("tab", { name: lang === "en" ? "AI services" : "บริการ AI" });
+    const instructions = page.getByRole("tab", { name: lang === "en" ? "Instructions" : "คำสั่งประจำ" });
     await instructions.click({ timeout: 3000 });
     await expect(instructions).toHaveAttribute("aria-selected", "true");
-    await skills.click({ timeout: 3000 });
-    await expect(skills).toHaveAttribute("aria-selected", "true");
+    await ai.click({ timeout: 3000 });
+    await expect(ai).toHaveAttribute("aria-selected", "true");
     // The pointer is still counted over the rail item's tooltip area only if it never left: leaving and entering brings it back.
-    await customize.hover();
+    await skillsRail.hover();
     await expect(tip).toBeVisible();
     await expect(tip).toHaveClass(/pointer-events-none/);
   });
 }
+
 test("command palette: opens by shortcut and by Search, arrows + Enter run, Esc restores focus, axe clean, EN and TH, both viewports", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
@@ -446,7 +462,7 @@ test("command palette: opens by shortcut and by Search, arrows + Enter run, Esc 
   for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) {
     await page.setViewportSize(size);
     // Header button, then Esc: focus comes back to it.
-    const search = page.locator('[data-header="search"]');
+    const search = page.locator('[data-rail="search"]');
     await search.focus();
     await search.click();
     const dialog = page.getByRole("dialog", { name: "Command palette" });
@@ -509,7 +525,7 @@ for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) 
     await page.setViewportSize(size);
     await installFakeBridge(page);
     await page.goto(MANAGED_ROUTE);
-    const search = page.locator('[data-header="search"]');
+    const search = page.locator('[data-rail="search"]');
     await expect(search).toBeEnabled();
     await search.focus();
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -556,7 +572,7 @@ for (const size of [{ width: 1280, height: 800 }, { width: 960, height: 640 }]) 
     await page.goto(MANAGED_ROUTE);
     const html = page.locator("html");
     await expect(html).toHaveAttribute("data-theme", "system"); // nothing saved follows the OS
-    const search = page.locator('[data-header="search"]');
+    const search = page.locator('[data-rail="search"]');
     const settings = (name: string) => page.getByRole("heading", { level: 1, name });
 
     await page.keyboard.press("ControlOrMeta+,");
@@ -673,18 +689,21 @@ test("a stopped task shows the fixed copy and never the bridge's reason", async 
   await expectAxeClean(page, "task stopped");
 });
 
-test("Skills, Instructions and Connectors screens are read-only and axe-clean", async ({ page }) => {
+test("Skills and Connectors screens and the Instructions tab are read-only and axe-clean", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTaskWithKeyboard(page);
-  await page.getByRole("button", { name: "Customize", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Customize", level: 1 })).toBeVisible();
-  for (const name of ["Skills", "Instructions", "Connectors"]) {
-    await page.getByRole("tab", { name, exact: true }).click();
-    await expect(page.getByRole("tabpanel", { name })).toBeVisible();
+  for (const [rail, name] of [["skills", "Skills"], ["connectors", "Connectors"]] as const) {
+    await page.locator(`[data-rail="${rail}"]`).click();
+    await expect(page.getByRole("heading", { name, level: 1 })).toBeVisible();
     await expect(page.locator('[role="switch"], textarea:visible')).toHaveCount(0);
     await expectAxeClean(page, `${name} screen`);
   }
+  await page.locator('[data-rail="settings"]').click();
+  await page.getByRole("tab", { name: "Instructions", exact: true }).click();
+  await expect(page.getByRole("tabpanel", { name: "Instructions" })).toBeVisible();
+  await expect(page.locator('[role="switch"], textarea:visible')).toHaveCount(0);
+  await expectAxeClean(page, "Instructions tab");
 });
 
 test("reads launch appearance before stripping the fragment and connects to management", async ({ page }) => {
@@ -945,6 +964,8 @@ for (const lang of ["en", "th"] as const) {
       // with only a short left-aligned line below (no rows, no cards): the tooltip itself sits at the right.
       bridge.push({ type: "changed_files", files: [], more: 5, outside: 0, unshown: 0, unlisted: false });
       await expect(list.getByText(lang === "en" ? "…and 5 more" : "…และอีก 5 ไฟล์")).toBeVisible();
+      // The sidebar goes to its rail first: the page keeps the width it had before the sidebar (the tooltip's place is part of what is measured).
+      if (page.viewportSize()!.width <= 960) await collapseSidebar(page);
       // The disabled Undo keeps its reason on hover (axe clean with the tooltip shown).
       const undo = page.getByRole("button", { name: lang === "en" ? "Undo all from this task" : "ย้อนกลับทั้งงานนี้" });
       await undo.hover();

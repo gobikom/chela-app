@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
-// Customize > Skills: grouped by chela's own source, and a details view per skill (D2), by keyboard, in both themes.
+// The Skills screen: grouped by chela's own source, and a details view per skill (D2), by keyboard, in both themes.
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 const INFO = {
   type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
@@ -29,9 +29,9 @@ async function openSkills(page: Page, scheme: "light" | "dark") {
   await page.getByRole("textbox", { name: "Message to chela" }).press("Enter");
   await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
   bridge.push(INFO);
-  await page.getByRole("button", { name: "Customize", exact: true }).click();
-  await page.getByRole("tab", { name: "Skills", exact: true }).click();
-  const panel = page.getByRole("tabpanel", { name: "Skills" });
+  await page.locator('[data-rail="skills"]').click();
+  await expect(page.getByRole("heading", { level: 1, name: "Skills" })).toBeVisible();
+  const panel = page.getByRole("main");
   await expect(panel.getByText("chela found 5 skills in this task's folder.")).toBeVisible();
   return { bridge, panel };
 }
@@ -48,7 +48,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(panel.getByRole("button", { name: /^Project skills/ })).toHaveAttribute("aria-expanded", "true");
     await expect(panel.getByRole("button", { name: /^Project commands/ })).toHaveAttribute("aria-expanded", "true");
     await expect(panel.getByRole("button", { name: /^Other source/ })).toHaveAttribute("aria-expanded", "false");
-    await expect(panel.locator("bdi")).toHaveText(["format", "write-tests", "review:quick", "lint"]);
+    await expect(panel.locator("bdi:visible")).toHaveText(["format", "write-tests", "review:quick", "lint"]);
     await expect(panel.getByText("Not shown: 1")).toBeVisible();
     await axe();
 

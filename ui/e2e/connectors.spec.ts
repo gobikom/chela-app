@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
-// Customize > Connectors in the desktop shell: list, Add connector (layout L-A), details. The desktop's one `connectors` command is
+// The Connectors screen in the desktop shell: list, Add connector (layout L-A), details. The desktop's one `connectors` command is
 // faked in the page (a stub `__TAURI_INTERNALS__.invoke`), so no chela runs and no real ~/.chela is read. Every wait is on what the page shows.
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
@@ -62,8 +62,7 @@ async function expectAxeClean(page: Page, step: string) {
 async function openConnectors(page: Page) {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
-  await page.getByRole("button", { name: "Customize", exact: true }).click();
-  await page.getByRole("tab", { name: "Connectors" }).click();
+  await page.locator('[data-rail="connectors"]').click();
   await expect(page.getByRole("button", { name: /github/ })).toBeVisible();
 }
 

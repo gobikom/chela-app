@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+import { openBots } from "./nav";
 
 // #368 style borders: the CSS rules are checked where they matter, in a real browser under forced colors, by
 // comparing what the browser computes for the selected and the unselected state (not by matching the stylesheet text).
@@ -197,7 +198,8 @@ test("bot form: single-line inputs and both selects are the same 36px height", a
   await page.setViewportSize({ width: 1280, height: 800 });
   await installFakeBridge(page, { savedBots: [], savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
-  await page.locator("[data-home-bots] [data-bot-new]").click();
+  await openBots(page);
+  await page.locator("[data-bots] [data-bot-new]").click();
   await page.getByRole("dialog", { name: "Create a bot" }).getByRole("button", { name: /Start blank/ }).click();
   const form = page.getByRole("dialog", { name: "New bot" });
   await expect(form).toBeVisible();

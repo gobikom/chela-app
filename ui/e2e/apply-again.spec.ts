@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+import { openBots } from "./nav";
 
 // #404: a write the host refused `stale` offers one explicit "Apply my change again". The fake host answers `stale` when the page's
 // write was built from an old revision (`changeElsewhere` moves it without telling the page). Every wait is on a frame the host
@@ -58,6 +59,7 @@ test("EN: changed again → the change can no longer apply, the host's value sho
 test("EN: bot edit stale → the form stays open → Apply my change again keeps the change made elsewhere", async ({ page }) => {
   const bridge = await installFakeBridge(page, { savedBots: [BOT], savedPreferences: true, models: MODELS });
   await page.goto(MANAGED_ROUTE);
+  await openBots(page);
   await page.locator(`[data-bot="${BOT.id}"] [data-bot-menu]`).click();
   await page.getByRole("menuitem", { name: "Edit…" }).click();
   const form = page.getByRole("dialog");
