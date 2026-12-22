@@ -110,6 +110,34 @@ describe("useAttentionNotify", () => {
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
+  it("a late decline cannot delete a newer entry (focus cleared it, a newer request owns it)", async () => {
+    const pending: Array<(value: unknown) => void> = [];
+    invoke.mockImplementation(() => new Promise((resolve) => { pending.push(resolve); }));
+    const { endTurn } = setup();
+    await endTurn(); // A: asked, answer delayed
+    await act(async () => { window.dispatchEvent(new Event("focus")); }); // focus clears the entry
+    await endTurn(); // B: asked
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => { pending[1]!(9); }); // B shown
+    await act(async () => { pending[0]!("notify_not_shown"); }); // A's decline arrives late
+    await endTurn(); // still deduped by B's entry
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("a decline of the request in flight asks again for a same-kind edge that arrived meanwhile", async () => {
+    const answers: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    invoke.mockImplementation(() => new Promise((resolve, reject) => { answers.push({ resolve, reject }); }));
+    const { endTurn } = setup();
+    await endTurn(); // A in flight
+    await endTurn(); // B arrives meanwhile: held, not dropped
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => { answers[0]!.reject("notify_not_shown"); });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => { answers[1]!.resolve(3); });
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
   it("a different kind is still sent", async () => {
     const { endTurn, apply } = setup();
     await endTurn();

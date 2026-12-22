@@ -1176,19 +1176,24 @@ test("a listed file still opens after chela has stopped, and the chat stays clos
   await expectAxeClean(page, "preview after stop");
 });
 
-test("#277: with the toggle on, a turn that ends while the window has no focus asks the desktop for exactly one notification", async ({ page }) => {
-  // The desktop IPC stub records every invoke; focus is driven by a flag, then a real `focus` event.
+test("#277: with the toggle on, the desktop alone decides whether a turn end is a background one", async ({ page }) => {
+  // The desktop IPC stub records every invoke and answers like Rust: it declines while `__foreground` is true. The page's
+  // own `document.hasFocus()` stays true throughout (it does after Cmd+H), so only the desktop's answer can differ.
   await page.addInitScript(() => {
-    const w = window as unknown as { __invokes: [string, unknown][]; __focused: boolean; __TAURI_INTERNALS__: unknown };
+    const w = window as unknown as { __invokes: [string, unknown][]; __settled: string[]; __foreground: boolean; __TAURI_INTERNALS__: unknown };
     w.__invokes = [];
-    w.__focused = true;
+    w.__settled = [];
+    w.__foreground = true;
     w.__TAURI_INTERNALS__ = {
       invoke: (cmd: string, args?: unknown) => {
         w.__invokes.push([cmd, args]);
-        return Promise.resolve(cmd === "notify_attention" ? w.__invokes.length : null);
+        if (cmd !== "notify_attention") return Promise.resolve(null);
+        const answer = w.__foreground ? "declined" : "shown";
+        w.__settled.push(answer);
+        return w.__foreground ? Promise.reject("notify_not_shown") : Promise.resolve(w.__invokes.length);
       },
     };
-    document.hasFocus = () => w.__focused;
+    document.hasFocus = () => true;
   });
   const bridge = await installFakeBridge(page, { savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
@@ -1200,19 +1205,25 @@ test("#277: with the toggle on, a turn that ends while the window has no focus a
   await startTaskWithKeyboard(page);
   await expect(page.getByRole("tab", { name: /^Task 1.*Done/ })).toBeVisible();
   const notified = () => page.evaluate(() => (window as unknown as { __invokes: [string, unknown][] }).__invokes.filter(([cmd]) => cmd === "notify_attention"));
-  // That first reply ended while the window had focus: nothing was asked for.
-  expect(await notified()).toEqual([]);
-  await page.evaluate(() => { (window as unknown as { __focused: boolean }).__focused = false; });
+  const settled = () => page.evaluate(() => (window as unknown as { __settled: string[] }).__settled);
+  // The first reply ended in the foreground: the page asked and the desktop declined.
+  await expect.poll(settled).toEqual(["declined"]);
+  // The window is hidden (desktop side only; hasFocus() is still true): the next reply of the same kind is shown.
+  await page.evaluate(() => { (window as unknown as { __foreground: boolean }).__foreground = false; });
   bridge.push({ type: "turn_started" });
   bridge.push({ type: "turn_ended", stop_reason: "done" });
-  await expect.poll(notified).toEqual([["notify_attention", { kind: "reply", number: 1, lang: "en" }]]);
-  // Back in focus: another end asks for nothing more.
-  await page.evaluate(() => { (window as unknown as { __focused: boolean }).__focused = true; window.dispatchEvent(new Event("focus")); });
+  await expect.poll(settled).toEqual(["declined", "shown"]);
+  expect(await notified()).toEqual([
+    ["notify_attention", { kind: "reply", number: 1, lang: "en" }],
+    ["notify_attention", { kind: "reply", number: 1, lang: "en" }],
+  ]);
+  // Back in focus: a shown kind is not asked again until the window gets focus, so another end asks for nothing more.
+  await page.evaluate(() => { (window as unknown as { __foreground: boolean }).__foreground = true; });
   bridge.push({ type: "turn_started" });
   bridge.push({ type: "text", text: "Later reply" });
   bridge.push({ type: "turn_ended", stop_reason: "done" });
   bridge.push({ type: "turn_started" });
   bridge.push({ type: "text", text: "Last reply" });
   await expect(page.getByText("Last reply")).toBeVisible();
-  expect(await notified()).toHaveLength(1);
+  expect(await notified()).toHaveLength(2);
 });

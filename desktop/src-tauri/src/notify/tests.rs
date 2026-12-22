@@ -349,6 +349,8 @@ fn a_hidden_window_is_background_even_if_it_still_reports_focus() {
     assert_eq!(foreground(Ok(true), Ok(true)), Ok(true));
     assert_eq!(foreground(Ok(true), Err(())), Err(()));
     assert_eq!(foreground(Err(()), Ok(true)), Err(()));
+    assert_eq!(foreground(Ok(false), Err(())), Err(()));
+    assert_eq!(foreground(Err(()), Ok(false)), Err(()));
 }
 
 #[test]

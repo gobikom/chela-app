@@ -232,13 +232,11 @@ pub(crate) fn decide(
 }
 
 /// Foreground = focused AND visible. A hidden window is never the foreground, whatever the OS
-/// still reports as its focus; a state that cannot be read counts as foreground (fail closed).
+/// still reports as its focus. Any state that cannot be read fails closed: it is `Err`, which
+/// `decide` treats as foreground, even when the other state says background.
 pub(crate) fn foreground(focused: Result<bool, ()>, visible: Result<bool, ()>) -> Result<bool, ()> {
-    match (focused, visible) {
-        (Ok(false), _) | (_, Ok(false)) => Ok(false),
-        (Ok(true), Ok(true)) => Ok(true),
-        _ => Err(()),
-    }
+    let (focused, visible) = (focused?, visible?);
+    Ok(focused && visible)
 }
 
 /// What a click does to the chat window, behind a trait so it is unit-tested.

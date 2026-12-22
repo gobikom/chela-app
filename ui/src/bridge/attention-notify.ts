@@ -68,20 +68,37 @@ export function useAttentionNotify({ enabled, number, taskId, interactive, lang 
   const latest = useRef({ enabled, number, taskId, interactive, lang });
   latest.current = { enabled, number, taskId, interactive, lang };
   useEffect(() => {
-    const sent = new Set<Attention>();
+    // One entry per kind the desktop has been asked about since the window last got focus. `token` names the request that
+    // owns it: a late decline only clears an entry it still owns (a focus event or a newer request replaces it).
+    // `again` is set when an edge of the same kind arrived while that request was in flight; if the desktop declines,
+    // that edge is asked for then, so a decline never swallows a newer reply.
+    const sent = new Map<Attention, { token: number; again: boolean }>();
+    let tokens = 0;
+    const ask = (kind: Attention) => {
+      const { number, taskId, lang } = latest.current;
+      const token = ++tokens;
+      sent.set(kind, { token, again: false });
+      void notifyAttention(kind, number, lang).then((id) => {
+        const entry = sent.get(kind);
+        if (id !== "not_shown") {
+          if (id !== null) remember(id, taskId);
+          return;
+        }
+        if (entry?.token !== token) return;
+        sent.delete(kind);
+        if (entry.again) ask(kind);
+      });
+    };
     const reset = () => sent.clear();
     window.addEventListener("focus", reset);
     const unsubscribe = store.subscribe((now, before) => {
-      const { enabled, number, taskId, interactive, lang } = latest.current;
+      const { enabled, number, interactive } = latest.current;
       if (!enabled) return;
       if (!Number.isInteger(number) || number < 1 || number > MAX_TAB) return;
       for (const kind of notifyKinds(now, before, interactive)) {
-        if (sent.has(kind)) continue;
-        sent.add(kind);
-        void notifyAttention(kind, number, lang).then((id) => {
-          if (id === "not_shown") sent.delete(kind);
-          else if (id !== null) remember(id, taskId);
-        });
+        const entry = sent.get(kind);
+        if (entry) entry.again = true;
+        else ask(kind);
       }
     });
     return () => {
