@@ -111,15 +111,16 @@ describe("useAttentionNotify", () => {
   });
 
   it("a late decline cannot delete a newer entry (focus cleared it, a newer request owns it)", async () => {
-    const pending: Array<(value: unknown) => void> = [];
-    invoke.mockImplementation(() => new Promise((resolve) => { pending.push(resolve); }));
+    // The desktop declines by rejecting; `notifyAttention` maps that to "not_shown".
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    invoke.mockImplementation(() => new Promise((resolve, reject) => { pending.push({ resolve, reject }); }));
     const { endTurn } = setup();
     await endTurn(); // A: asked, answer delayed
     await act(async () => { window.dispatchEvent(new Event("focus")); }); // focus clears the entry
     await endTurn(); // B: asked
     expect(invoke).toHaveBeenCalledTimes(2);
-    await act(async () => { pending[1]!(9); }); // B shown
-    await act(async () => { pending[0]!("notify_not_shown"); }); // A's decline arrives late
+    await act(async () => { pending[1]!.resolve(9); }); // B shown
+    await act(async () => { pending[0]!.reject("notify_not_shown"); }); // A's decline arrives late
     await endTurn(); // still deduped by B's entry
     expect(invoke).toHaveBeenCalledTimes(2);
   });
@@ -136,6 +137,17 @@ describe("useAttentionNotify", () => {
     await act(async () => { answers[1]!.resolve(3); });
     await endTurn();
     expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("a held edge is dropped when its task closes: a late decline asks for nothing", async () => {
+    const answers: Array<{ reject: (e: unknown) => void }> = [];
+    invoke.mockImplementation(() => new Promise((_resolve, reject) => { answers.push({ reject }); }));
+    const { hook, endTurn } = setup();
+    await endTurn(); // A in flight
+    await endTurn(); // B held behind A
+    hook.unmount(); // the task is closed (the window is hidden, so the desktop would show a notice)
+    await act(async () => { answers[0]!.reject("notify_not_shown"); });
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it("a different kind is still sent", async () => {

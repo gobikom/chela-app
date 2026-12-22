@@ -104,6 +104,8 @@ export function useAttentionNotify({ enabled, number, taskId, interactive, lang 
     return () => {
       window.removeEventListener("focus", reset);
       unsubscribe();
+      // The task is gone: drop every entry (and any held edge), so a late answer owns nothing and asks for nothing.
+      sent.clear();
     };
   }, [store]);
 }
