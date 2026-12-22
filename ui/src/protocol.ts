@@ -9,7 +9,12 @@ export type UiCommand =
    * Read one listed file as text (#214). `path` is a name from the last `changed_files`; the bridge checks it against its
    * own list. `id` (1 to 32 of `[A-Za-z0-9_-]`) names the request: every reply to it carries it back.
    */
-  | { type: "preview"; id: string; path: string };
+  | { type: "preview"; id: string; path: string }
+  /**
+   * Read one skill's description (D2). `name` is one of the names in `task_info.skill_list`; the bridge decides which
+   * file that is. `id` is shaped like a preview id: the reply carries it back.
+   */
+  | { type: "skill_info"; id: string; name: string };
 
 export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable", "helper_started", "helper_finished"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
@@ -121,8 +126,17 @@ export type UiEvent =
    * 64 KiB) or `refused`. `path` is "" when the request named nothing in the list or the task has no preview.
    */
   | { type: "preview"; id: string; path: string; text: string } | { type: "preview"; id: string; path: string; refused: PreviewRefusal }
-  /** `id` is set only when the error answers a `preview` command (it is that command's id). */
+  /**
+   * The answer to a `skill_info` command: the request's own `id` and a fixed `status`. `ok` carries the skill's
+   * `description` (plain text, at most 500 characters plus a cut marker); `none`: no readable description; `unavailable`: not
+   * readable now. Never a name or a path.
+   */
+  | { type: "skill_info"; id: string; status: "ok"; description: string } | { type: "skill_info"; id: string; status: "none" | "unavailable" }
+  /** `id` is set only when the error answers a `preview` or `skill_info` command (it is that command's id). */
   | { type: "error"; code: string; id?: string };
+
+/** The longest description the bridge sends, in characters, before its cut marker (bridge/src/skill_info.rs `MAX_DESCRIPTION_CHARS`). */
+export const MAX_SKILL_DESCRIPTION = 500;
 
 /** Why a preview was refused (bridge/src/preview.rs `Refusal`): fixed codes, each with its own words in i18n. */
 export const PREVIEW_REFUSALS = ["too_large", "binary", "secret", "not_found", "not_listed", "busy", "unavailable"] as const;
@@ -161,10 +175,11 @@ export const EVENT_TYPES = [
   "helper_ended",
   "changed_files",
   "preview",
+  "skill_info",
   "error",
 ] as const satisfies readonly UiEvent["type"][];
 
-export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview"] as const satisfies readonly UiCommand["type"][];
+export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info"] as const satisfies readonly UiCommand["type"][];
 
 type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?";
 
@@ -192,6 +207,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
+  skill_info: { id: "string", status: "string", description: "string?" },
   error: { code: "string", id: "string?" },
 };
 
@@ -379,7 +395,24 @@ function classifyInner(raw: string): Classified {
     if (typeof refused !== "string") return unreadable("preview.refused");
     return { kind: "known", event: { type, id, path, refused: PREVIEW_REFUSALS.find((allowed) => allowed === refused) ?? "unavailable" } };
   }
+  // A skill's description is third-party text (D2): the fixed fields only, the status from a closed set, the text
+  // reduced to what draws as itself and cut. `ok` without text, or text with another status, is not a contract frame.
+  if (type === "skill_info") {
+    const { id, status, description } = record as { id: string; status: string; description?: string };
+    const unreadable = (cause: string): Classified => ({ kind: "malformed", cause, previewId: id });
+    if (status === "ok") {
+      const text = typeof description === "string" ? cleanDescription(description) : "";
+      return text === "" ? unreadable("skill_info.description") : { kind: "known", event: { type, id, status, description: text } };
+    }
+    if (description !== undefined) return unreadable("skill_info.description");
+    return { kind: "known", event: { type, id, status: status === "none" ? "none" : "unavailable" } };
+  }
   return { kind: "known", event: value as UiEvent };
+}
+
+/** A description as the UI draws it: no control, format (bidi) or line-separator character, one run of spaces, at most 501 characters. */
+export function cleanDescription(text: string): string {
+  return [...text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "").replace(/ {2,}/g, " ").trim()].slice(0, MAX_SKILL_DESCRIPTION + 1).join("");
 }
 
 /** The known event, or null for anything else. */

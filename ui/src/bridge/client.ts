@@ -139,6 +139,21 @@ export function connect({
     }
   };
 
+  // A skill's details are asked for through the store (`skillAsk`): the one request out is sent here, once, when a socket
+  // can take it, else it reads as unavailable. Its reply is matched by id in the store.
+  let skillSent: string | null = null;
+  const unwatchSkill = owner.subscribe((state) => {
+    const out = state.skillOut;
+    if (out === null || out.id === skillSent) return;
+    skillSent = out.id;
+    if (!ws || ws.readyState !== WebSocket.OPEN || retired) return state.skillFailed(out.id);
+    try {
+      ws.send(JSON.stringify({ type: "skill_info", id: out.id, name: out.name }));
+    } catch {
+      state.skillFailed(out.id);
+    }
+  });
+
   const dial = () => {
     if (closed || retired) return;
     store().setConnection("connecting");
@@ -224,6 +239,11 @@ export function connect({
       // An unreadable reply that names the request in flight settles it (so the queue never sticks); it is not a chat error.
       // Any frame type counts, if it carries that id. A preview-shaped frame with another id is ignored; any other
       // malformed frame with another id is still a dropped frame.
+      if (frame?.kind === "malformed" && frame.previewId !== undefined && store().skillOut?.id === frame.previewId) {
+        // An unreadable reply that names the skill request out: it reads as unavailable. Not a chat error.
+        store().skillFailed(frame.previewId);
+        return;
+      }
       if (frame?.kind === "malformed" && frame.previewId !== undefined) {
         const inFlight = store().previewOut?.id === frame.previewId;
         if (inFlight) store().previewUnreadable(frame.previewId);
@@ -291,6 +311,7 @@ export function connect({
     halt,
     close: () => {
       closed = true;
+      unwatchSkill();
       clearTimeout(timer);
       clearTimeout(stable);
       clearTimeout(drainTimer);

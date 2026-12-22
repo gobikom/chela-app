@@ -959,3 +959,52 @@ describe("file preview over the socket (#214)", () => {
     client.close();
   });
 });
+
+describe("skill details over the socket (D2)", () => {
+  // Its own store: clients of earlier tests that were never closed still watch the shared one.
+  const store = createTaskStore();
+  const clients: ReturnType<typeof connect>[] = [];
+  beforeEach(() => store.setState(store.getInitialState(), true));
+  afterEach(() => { for (const c of clients.splice(0)) c.close(); });
+  const open = () => {
+    const sockets: FakeSocket[] = [];
+    const client = connect({ store, token: "tok", url: "ws://127.0.0.1:1/ws", socket: (url, protocols) => {
+      const s = new FakeSocket(url, protocols);
+      sockets.push(s);
+      return s as unknown as WebSocket;
+    }, delay: () => 100 });
+    clients.push(client);
+    sockets[0]!.onopen!();
+    return { socket: sockets[0]!, client };
+  };
+  const frame = (socket: FakeSocket, value: object) => socket.onmessage!({ data: JSON.stringify(value) });
+
+  it("sends one closed command with the name and an id, and the reply with that id fills the details", () => {
+    const { socket } = open();
+    store.getState().skillAsk("review:quick");
+    expect(socket.sent.map((s) => JSON.parse(s))).toEqual([{ type: "skill_info", id: "s1", name: "review:quick" }]);
+    // Nothing else is sent for the same request, whatever else the store does.
+    store.getState().apply({ type: "turn_started" });
+    expect(socket.sent).toHaveLength(1);
+    frame(socket, { type: "skill_info", id: "s1", status: "ok", description: "Reviews the diff" });
+    expect(store.getState().skillDetail).toEqual({ name: "review:quick", status: "ok", description: "Reviews the diff" });
+  });
+  it("a reply that cannot be read settles the request as unavailable and is not a chat error", () => {
+    const { socket } = open();
+    store.getState().skillAsk("format");
+    frame(socket, { type: "skill_info", id: "s1", status: "ok" });
+    expect(store.getState().skillDetail).toEqual({ name: "format", status: "unavailable" });
+    expect(store.getState().error).toBeNull();
+  });
+  it("with no open socket the details read as unavailable at once", () => {
+    const { socket, client } = open();
+    socket.readyState = 3;
+    store.getState().skillAsk("format");
+    expect(socket.sent).toEqual([]);
+    expect(store.getState().skillDetail).toEqual({ name: "format", status: "unavailable" });
+    client.close();
+    // A closed client no longer watches the store.
+    store.getState().skillAsk("again");
+    expect(store.getState().skillDetail).toEqual({ name: "again", status: "loading" });
+  });
+});

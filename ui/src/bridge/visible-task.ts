@@ -12,5 +12,7 @@ export function useVisibleTask() {
   const subscribe = store ? store.subscribe : never;
   const info = useSyncExternalStore(subscribe, () => store?.getState().taskInfo ?? null, () => null);
   const failure = useSyncExternalStore(subscribe, () => store?.getState().failure ?? null, () => null);
-  return { info, failure };
+  // The open skill details of this task (D2), and the store they live in: the Skills panel asks and closes through it.
+  const skill = useSyncExternalStore(subscribe, () => store?.getState().skillDetail ?? null, () => null);
+  return { info, failure, skill, store };
 }
