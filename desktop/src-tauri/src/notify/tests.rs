@@ -64,7 +64,7 @@ fn text_is_fixed_per_kind_and_lang() {
         (Kind::Approval, Lang::Ja, "タスク 2 は許可を待っています。"),
         (Kind::Reply, Lang::Ja, "タスク 2 に新しい返信があります。"),
         (Kind::Problem, Lang::Ja, "タスク 2 は完了前に止まりました。"),
-        (Kind::Approval, Lang::ZhHans, "任务 2 需要您的允许。"),
+        (Kind::Approval, Lang::ZhHans, "任务 2 正在等待您确认是否允许继续。"),
         (Kind::Reply, Lang::ZhHans, "任务 2 有新回复。"),
         (Kind::Problem, Lang::ZhHans, "任务 2 尚未完成就停止了。"),
     ];
