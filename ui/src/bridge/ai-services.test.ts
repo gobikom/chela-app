@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aiStatus, canManageKeys, removeKey, saveKey, testService } from "./ai-services";
+import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, testService } from "./ai-services";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -82,15 +82,23 @@ describe("ai-services bridge", () => {
     ]);
   });
 
-  it("service_rejected is a known test result", async () => {
-    desktop({ outcome: "tested", result: "service_rejected" });
-    expect(await testService("m")).toEqual({ kind: "tested", result: "service_rejected" });
+  it("a Test result says which key it was about", async () => {
+    desktop({ outcome: "tested", result: "service_rejected", provider: "openai", app_key: true, last4: "9Z8Y" });
+    expect(await testService("m")).toEqual({ kind: "tested", result: "service_rejected", mark: "9Z8Y" });
+    desktop({ outcome: "tested", result: "works", provider: "openai", app_key: true, last4: null });
+    expect(await testService("m")).toEqual({ kind: "tested", result: "works", mark: "short" });
+    desktop({ outcome: "tested", result: "works", provider: null, app_key: false, last4: null });
+    expect(await testService("m")).toEqual({ kind: "tested", result: "works", mark: "none" });
+    expect(keyMark({ openai: "9Z8Y", deepseek: null }, "openai")).toBe("9Z8Y");
+    expect(keyMark({ openai: "9Z8Y", deepseek: null }, "deepseek")).toBe("short");
+    expect(keyMark({ openai: "9Z8Y" }, "anthropic")).toBe("none");
+    expect(keyMark({ openai: "9Z8Y" }, "chatgpt")).toBe("none");
   });
 
   it("a test result outside the closed list becomes service_error", async () => {
     desktop({ outcome: "tested", result: "works" });
-    expect(await testService("m")).toEqual({ kind: "tested", result: "works" });
+    expect(await testService("m")).toEqual({ kind: "tested", result: "works", mark: "none" });
     desktop({ outcome: "tested", result: "SECRET raw chela text" });
-    expect(await testService("m")).toEqual({ kind: "tested", result: "service_error" });
+    expect(await testService("m")).toEqual({ kind: "tested", result: "service_error", mark: "none" });
   });
 });

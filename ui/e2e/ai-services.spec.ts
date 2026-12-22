@@ -244,7 +244,12 @@ async function installKeyHost(page: Page, { checkable = true }: { checkable?: bo
               };
             case "save": saved.set(String(request.provider), String(request.key)); return { outcome: "saved", provider: request.provider, last4: String(request.key).slice(-4) };
             case "remove": saved.delete(String(request.provider)); return { outcome: "removed", provider: request.provider };
-            case "test": return { outcome: "tested", result: request.model === "chatgpt-codex/gpt-6.2" ? "works" : "key_rejected" };
+            case "test": {
+              // The real host says which key the Test used: the last four of the app's key, or none.
+              const owner = request.model === "chatgpt-codex/gpt-6.2" ? undefined : "openai";
+              const key = owner === undefined ? undefined : saved.get(owner);
+              return { outcome: "tested", result: owner === undefined ? "works" : "key_rejected", provider: owner ?? null, app_key: key !== undefined, last4: key?.slice(-4) ?? null };
+            }
             default: return { outcome: "failed" };
           }
         })();

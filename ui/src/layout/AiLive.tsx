@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { aiStatus, canManageKeys, removeKey, saveKey, testService, type AiStatus, type KeyProblem, type KeyProvider, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
+import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, testService, type AiStatus, type KeyProblem, type KeyProvider, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
 import type { Provider } from "../protocol";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -19,13 +19,15 @@ const STATE_TEXT: Record<ServiceState, string> = {
   unknown: "ai.status.unknown",
 };
 
-export type TestLine = { kind: "running" } | { kind: "done"; result: TestResult | Refusal };
+/** `mark`: which key the result is about (see `KeyMark`); `null` for a refusal, which describes no key. */
+export type TestLine = { kind: "running" } | { kind: "done"; result: TestResult | Refusal; mark: string | null };
 
 export type Live = {
   status: AiStatus;
   notice: KeyProblem | null;
   /** The service being tested right now, if any (the host runs one at a time). */
   testing: Provider | null;
+  /** What each service's Test said, only while it still describes the current key: a result about a key that was replaced, removed or edited elsewhere is not here. */
   lines: Partial<Record<Provider, TestLine>>;
   /** What the pill says: a saved key and chela's report win; a chela too old to report leaves only what this app knows. */
   state: (provider: Provider) => ServiceState | "not_checkable";
@@ -42,8 +44,6 @@ export function useAiLive(): Live | null {
   const [lines, setLines] = useState<Partial<Record<Provider, TestLine>>>({});
   const latest = useRef(0);
   const alive = useRef(true);
-  /** Counts the saves and removes of each service. A Test that started under an older count describes a key that is gone. */
-  const credential = useRef<Partial<Record<Provider, number>>>({});
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
@@ -58,37 +58,35 @@ export function useAiLive(): Live | null {
       setStatus(next);
       return next;
     };
-    const first = await answer(false);
-    // A Test was holding the live check (this tab may have been opened during it): ask again, and the host answers once it ends.
-    if (first !== null && first.checkable && !first.live) await answer(true);
+    let next = await answer(false);
+    // A Test was holding the live check (this tab may have been opened during it): keep asking while the answer is not
+    // live. Each ask is held by the host until the Test ends, so this waits on the event, not on a timer; a quick
+    // answer (the host is shutting down) is paced so it cannot spin.
+    while (next !== null && next.checkable && !next.live) {
+      const began = Date.now();
+      next = await answer(true);
+      if (Date.now() - began < 500) await new Promise((resolve) => setTimeout(resolve, 500));
+    }
   }, []);
   useEffect(() => {
     if (canManageKeys()) void refresh();
   }, [refresh]);
-
-  /** A key was saved, replaced or removed: an earlier result no longer describes it, so a finished one is cleared and a running one will be dropped. */
-  const credentialChanged = useCallback((provider: Provider) => {
-    credential.current[provider] = (credential.current[provider] ?? 0) + 1;
-    setLines((all) => (all[provider]?.kind === "done" ? { ...all, [provider]: undefined } : all));
-  }, []);
 
   const save = useCallback(async (provider: KeyProvider, key: string) => {
     const result = await saveKey(provider, key);
     if (!alive.current) return false;
     setNotice(result.kind === "refused" ? result.problem : result.kind === "saved" ? null : "keychain_failed");
     if (result.kind !== "saved") return false;
-    credentialChanged(provider);
     // Shown at once from the host's own answer (last four only); the status check follows in the background.
     setStatus((s) => (s === null ? s : { ...s, saved: { ...s.saved, [provider]: result.last4 } }));
     void refresh();
     return true;
-  }, [refresh, credentialChanged]);
+  }, [refresh]);
   const remove = useCallback(async (provider: KeyProvider) => {
     const result = await removeKey(provider);
     if (!alive.current) return false;
     setNotice(result.kind === "refused" ? result.problem : result.kind === "removed" ? null : "keychain_failed");
     if (result.kind !== "removed") return false;
-    credentialChanged(provider);
     setStatus((s) => {
       if (s === null) return s;
       const saved = { ...s.saved };
@@ -97,27 +95,28 @@ export function useAiLive(): Live | null {
     });
     void refresh();
     return true;
-  }, [refresh, credentialChanged]);
+  }, [refresh]);
   const test = useCallback(async (provider: Provider, model: string) => {
     setTesting(provider);
     setLines((all) => ({ ...all, [provider]: { kind: "running" } }));
-    const started = credential.current[provider] ?? 0;
     const out = await testService(model);
     if (!alive.current) return;
     setTesting(null);
-    // The key was saved, replaced or removed while the host ran this: the result is about the old one and is not shown.
-    const stale = (credential.current[provider] ?? 0) !== started;
-    setLines((all) => ({ ...all, [provider]: stale ? undefined : { kind: "done", result: out.kind === "tested" ? out.result : out.kind } }));
+    setLines((all) => ({ ...all, [provider]: { kind: "done", result: out.kind === "tested" ? out.result : out.kind, mark: out.kind === "tested" ? out.mark : null } }));
     await refresh();
   }, [refresh]);
 
   if (status === null || !status.keys) return null;
+  const current: Partial<Record<Provider, TestLine>> = {};
+  for (const [name, line] of Object.entries(lines) as [Provider, TestLine | undefined][]) {
+    if (line !== undefined && (line.kind === "running" || line.mark === null || line.mark === keyMark(status.saved, name))) current[name] = line;
+  }
   const state = (provider: Provider): ServiceState | "not_checkable" => {
     if (provider === "claude_code") return "not_checkable";
     if (provider in status.saved) return "key_saved";
     return status.checkable ? (status.services[provider] ?? "unknown") : "not_checkable";
   };
-  return { status, notice, testing, lines, state, save, remove, test };
+  return { status, notice, testing, lines: current, state, save, remove, test };
 }
 
 /** A status pill: a Badge, not a button. */

@@ -108,12 +108,26 @@ export async function removeKey(provider: KeyProvider): Promise<RemoveResult> {
   return { kind: refusal(outcome) };
 }
 
-export type TestOutcome = { kind: "tested"; result: TestResult } | { kind: Refusal };
+/**
+ * Which key a Test was about: the last four characters of the key the app gave chela, `short` for a key too short to show
+ * any, `none` when the app gave none (chela used its own sign-in or environment). A result is shown only while this still
+ * equals the service's current mark (`keyMark`), so a replaced, removed or externally edited key never keeps a result.
+ */
+export type KeyMark = string;
+export const keyMark = (saved: Partial<Record<KeyProvider, string | null>>, provider: Provider): KeyMark => {
+  if (!(KEY_PROVIDERS as readonly string[]).includes(provider) || !(provider in saved)) return "none";
+  return saved[provider as KeyProvider] ?? "short";
+};
+
+export type TestOutcome = { kind: "tested"; result: TestResult; mark: KeyMark } | { kind: Refusal };
 
 /** One real `chela --self-test` against this model. It may use a very small part of the plan or credit. */
 export async function testService(model: string): Promise<TestOutcome> {
   const reply = await call({ action: "test", model });
   const outcome = outcomeOf(reply);
-  if (reply !== null && outcome === "tested") return { kind: "tested", result: oneOf(TEST_RESULTS, reply.result) ?? "service_error" };
+  if (reply !== null && outcome === "tested") {
+    const mark = reply.app_key !== true ? "none" : typeof reply.last4 === "string" && LAST4.test(reply.last4) ? reply.last4 : "short";
+    return { kind: "tested", result: oneOf(TEST_RESULTS, reply.result) ?? "service_error", mark };
+  }
   return { kind: refusal(outcome) };
 }

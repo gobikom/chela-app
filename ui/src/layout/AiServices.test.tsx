@@ -370,8 +370,13 @@ function aiHost(over: { keys?: boolean; checkable?: boolean; busyAtOpen?: boolea
       case "remove":
         saved.delete(String(request.provider));
         return { outcome: "removed", provider: request.provider };
-      case "test":
-        return { outcome: "tested", result: await (over.test?.() ?? Promise.resolve("works")) };
+      case "test": {
+        const owner = { "claude-sonnet-5": "anthropic", "gpt-6": "openai" }[String(request.model)];
+        // The key is read when the Test starts, before the child runs, as the real host does.
+        const key = owner === undefined ? undefined : saved.get(owner);
+        const result = await (over.test?.() ?? Promise.resolve("works"));
+        return { outcome: "tested", result, provider: owner ?? null, app_key: key !== undefined, last4: key?.slice(-4) ?? null };
+      }
       default:
         return { outcome: "unavailable" };
     }
@@ -531,24 +536,34 @@ it("a tab opened while a Test runs asks again and ends with the live check, not 
   expect(host.calls.filter((c) => c.action === "status").map((c) => c.wait)).toEqual([false, true]);
 });
 
-it("a Remove or Replace clears the earlier result, and a result that comes back after one is dropped", async () => {
+it("a result is shown only while it describes the current key: Replace or Remove hides it, another service's change does not", async () => {
   let release: (result: string) => void = () => {};
   aiHost({ test: () => new Promise<string>((resolve) => { release = resolve; }) });
   const { u } = await openScreen(keyChoice);
-  let openai = await row("Pay-per-use API keys", "OpenAI API");
-  await u.type(within(openai).getByLabelText("API key for OpenAI API"), KEY);
-  await u.click(within(openai).getByRole("button", { name: "Save" }));
-  openai = await row("Pay-per-use API keys", "OpenAI API");
-  await u.click(await within(openai).findByRole("button", { name: /^Test / }));
+  const saveKey = async (service: string, key: string) => {
+    const r = await row("Pay-per-use API keys", service);
+    await u.type(within(r).getByLabelText(`API key for ${service}`), key);
+    await u.click(within(r).getByRole("button", { name: "Save" }));
+    await within(await row("Pay-per-use API keys", service)).findByText(/^••••••••/);
+  };
+  await saveKey("OpenAI API", "sk-test-OPENAI-key-1111");
+  await saveKey("Anthropic API", "sk-test-ANTHRO-key-2222");
+  const openai = await row("Pay-per-use API keys", "OpenAI API");
+  await u.click(within(openai).getByRole("button", { name: /^Test / }));
   await act(async () => release("works"));
   expect(await within(openai).findByText("✓ Works · tested just now")).toBeVisible();
-  // Replace: the old key's result is no longer shown.
+  // Another service's key changes: this result stays.
+  const anthropic = await row("Pay-per-use API keys", "Anthropic API");
+  await u.click(within(anthropic).getByRole("button", { name: /^Remove/ }));
+  await within(anthropic).findByLabelText("API key for Anthropic API");
+  expect(within(openai).getByText("✓ Works · tested just now")).toBeVisible();
+  // Replace: the result about the old key is no longer shown.
   await u.click(within(openai).getByRole("button", { name: /^Replace/ }));
   await u.type(within(openai).getByLabelText("API key for OpenAI API"), "sk-test-NEWKEY-9Z8Y");
   await u.click(within(openai).getByRole("button", { name: "Save" }));
   await within(openai).findByText("••••••••9Z8Y");
   expect(within(openai).queryByText("✓ Works · tested just now")).toBeNull();
-  // A Test that is still running when the key is removed: its answer is for a key that is gone.
+  // A Test still running when its key is removed: its answer is about a key that is gone, so nothing is shown.
   await u.click(within(openai).getByRole("button", { name: /^Test / }));
   expect(within(openai).getByRole("status")).toHaveTextContent("Testing…");
   await u.click(within(openai).getByRole("button", { name: /^Remove/ }));
