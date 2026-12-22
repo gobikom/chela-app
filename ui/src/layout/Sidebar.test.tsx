@@ -167,3 +167,12 @@ it("a screen that opens from the sidebar keeps focus on its slot", async () => {
   await user().click(slot);
   expect(slot).toHaveFocus();
 });
+
+it("S6c: with focus on the toggle, the shortcut keeps focus on the toggle that replaces it", async () => {
+  managedBots({ screen: "home" });
+  const u = user();
+  screen.getByRole("button", { name: "Collapse sidebar" }).focus();
+  await u.keyboard("{Control>}b{/Control}");
+  expect(sidebar()).toHaveAttribute("data-sidebar", "collapsed");
+  expect(screen.getByRole("button", { name: "Expand sidebar" })).toHaveFocus();
+});

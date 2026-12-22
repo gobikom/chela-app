@@ -19,7 +19,7 @@ type Slot = { key: "home" | "search" | Exclude<Section, "home" | "settings">; ic
 
 /**
  * The collapse / expand button. It sits at the top while expanded and at the bottom on the rail, so it is a new element after a flip:
- * a flip by this button hands focus to the one that replaces it.
+ * a flip while this button has focus (a click, or the shortcut) hands focus to the one that replaces it.
  */
 function SidebarToggle({ flipped }: { flipped: MutableRefObject<boolean> }) {
   const { t } = useTranslation();
@@ -31,8 +31,9 @@ function SidebarToggle({ flipped }: { flipped: MutableRefObject<boolean> }) {
   const name = t(collapsed ? "rail.expand" : "rail.collapse");
   return (
     <TipButton ref={self} label={name} aria-label={name} side={collapsed ? "right" : "below-end"} data-sidebar-toggle
+      onFocus={() => { flipped.current = true; }} onBlur={() => { flipped.current = false; }}
       aria-expanded={!collapsed} aria-controls={SIDEBAR_ID} aria-keyshortcuts={shortcut.sidebar.aria}
-      onActivate={() => { flipped.current = true; toggleSidebar(); }} className={iconButtonClasses("shrink-0")}>
+      onActivate={() => toggleSidebar()} className={iconButtonClasses("shrink-0")}>
       <span aria-hidden="true" className={collapsed ? "rtl:-scale-x-100" : "-scale-x-100 rtl:scale-x-100"}><Icon name="sidebar" size={18} /></span>
     </TipButton>
   );
@@ -70,7 +71,7 @@ export function Sidebar() {
   const { t } = useTranslation();
   const { section, show, changesCount, newTask, botsSlot, collapsed } = useSection();
   const { openPalette } = usePalette();
-  const [focus, setFocus] = useState(0);
+  const [focusKey, setFocusKey] = useState("home");
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const flipped = useRef(false);
   const slots: Slot[] = [
@@ -79,7 +80,7 @@ export function Sidebar() {
     { key: "skills", icon: "slash" }, { key: "connectors", icon: "plug" },
     ...(changesCount > 0 ? [{ key: "changes", icon: "diff" } as const] : []),
   ];
-  const at = Math.min(focus, slots.length - 1);
+  const at = Math.max(0, slots.findIndex((slot) => slot.key === focusKey));
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
@@ -89,7 +90,7 @@ export function Sidebar() {
         : { ArrowDown: at === last ? 0 : at + 1, ArrowUp: at === 0 ? last : at - 1 }[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    setFocus(next);
+    setFocusKey(slots[next]!.key);
     refs.current[next]?.focus();
   };
 
@@ -117,7 +118,7 @@ export function Sidebar() {
           return (
             <NavItem key={slot.key} ref={(el) => { refs.current[index] = el; }} icon={slot.icon} label={base} name={name}
               collapsed={collapsed} current={slot.key === section}
-              tabIndex={index === at ? 0 : -1} onFocus={() => setFocus(index)}
+              tabIndex={index === at ? 0 : -1} onFocus={() => setFocusKey(slot.key)}
               data-rail={slot.key}
               reason={slot.key === "home" ? (newTask === null ? t("tabs.soon") : newTask.reason) : null}
               count={count} dot={slot.key === "bots" && unread > 0}
