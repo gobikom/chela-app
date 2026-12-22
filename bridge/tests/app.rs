@@ -14,6 +14,7 @@ async fn start_with(dir: &Path, body: &str) -> Running {
         model: "m1".into(),
         port: 0,
         ui_dir: None,
+        launch_env: None,
     })
     .await
     .unwrap()
@@ -205,6 +206,7 @@ async fn missing_chela_is_err_with_path() {
         model: "m1".into(),
         port: 0,
         ui_dir: None,
+        launch_env: None,
     })
     .await
     .unwrap_err()
@@ -229,6 +231,7 @@ fn config(chela: std::path::PathBuf, dir: &Path) -> Config {
         model: "m1".into(),
         port: 0,
         ui_dir: None,
+        launch_env: None,
     }
 }
 
