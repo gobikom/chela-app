@@ -117,8 +117,14 @@ const lastLines = (output: string): string =>
 /** The reply with no preview standing (a preview is never promoted). The same array when none stands. */
 function dropPreview(messages: Message[]): Message[] {
   return messages.some((m) => m.preview !== undefined)
-    ? messages.map((m) => { if (m.preview === undefined) return m; const { preview: _drop, ...rest } = m; return rest; })
+    ? messages.map(withoutPreview)
     : messages;
+}
+function withoutPreview(m: Message): Message {
+  if (m.preview === undefined) return m;
+  const rest = { ...m };
+  delete rest.preview;
+  return rest;
 }
 
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
@@ -484,8 +490,7 @@ export function createTaskStore(): TaskStore {
               return { messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
             }
             // The authoritative text replaces the preview it was streamed as.
-            const { preview: _drop, ...rest } = last;
-            return { messages: [...s.messages.slice(0, -1), { ...rest, text: last.text + event.text }] };
+            return { messages: [...s.messages.slice(0, -1), { ...withoutPreview(last), text: last.text + event.text }] };
           }
           case "text_delta": {
             if (!s.running) return {};

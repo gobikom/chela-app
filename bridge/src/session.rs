@@ -355,7 +355,7 @@ impl Session {
                 let input = v["input"].as_str().unwrap_or_default();
                 self.changes.on_call(&id, &name, input);
                 // #467: only a bounded display summary of the input crosses, never the input.
-                let detail = Some(crate::tool_detail::detail(&name, input));
+                let detail = crate::tool_detail::detail(&name, input);
                 out.push(UiEvent::ToolStarted { id, name, detail });
             }
             "tool_result" => {
@@ -782,10 +782,10 @@ mod tests {
             out.contains(&UiEvent::ToolStarted {
                 id: "t".into(),
                 name: "write_file".into(),
-                detail: Some(crate::tool_detail::detail(
+                detail: crate::tool_detail::detail(
                     "write_file",
                     r#"{"path":"a.txt","content":"x"}"#
-                )),
+                ),
             }),
             "{out:?}"
         );

@@ -15,11 +15,11 @@ describe("Thinking", () => {
     render(<Thinking since={Date.now()} />);
     const status = screen.getByRole("status");
     const before = status.textContent;
-    expect(status.closest("p")).toHaveTextContent("thinking… 0s");
+    expect(status.closest("p")).toHaveTextContent("Thinking… 0s");
     act(() => {
       vi.advanceTimersByTime(3000);
     });
     expect(status.textContent).toBe(before);
-    expect(status.closest("p")).toHaveTextContent("thinking… 3s");
+    expect(status.closest("p")).toHaveTextContent("Thinking… 3s");
   });
 });

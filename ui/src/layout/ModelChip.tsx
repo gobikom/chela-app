@@ -4,18 +4,13 @@ import { useOwner } from "../bridge/owner";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { PopoverPanel } from "./PopoverPanel";
 import { CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
+import { Icon } from "../ui/icons";
+import { ProviderTile } from "../ui/ProviderTile";
 import { TipButton } from "../ui/Tooltip";
 import { usePreferences } from "./preferences";
 
 const CHIP = `group inline-flex min-h-8 max-w-[min(100%,max(220px,calc(220px*var(--text-scale))))] items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`;
 const NOTE = "px-2.5 py-1 text-xs text-muted";
-
-/** One-letter mark of a service, drawn beside the model name (decoration: the service is also named in words). */
-function Mark({ letter }: { letter: string }) {
-  // Drawn by CSS, not DOM text: the chip's name already says the service, and a visible letter that is not in that name
-  // fails WCAG 2.5.3 (Label in Name).
-  return <span aria-hidden="true" data-letter={letter} className="grid h-4 w-4 shrink-0 place-items-center rounded-sm bg-accent/[.12] font-mono text-icon-10 font-extrabold text-accent-t group-aria-disabled:bg-transparent group-aria-disabled:text-current after:content-[attr(data-letter)]" />;
-}
 
 /**
  * Home's model picker (v6 `03-pop-model`, deviation D4): only the models the bridge really offers (the same catalog
@@ -61,7 +56,7 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
   if (!choice.canChoose) {
     return (
       <span data-chip="model" title={selected.id} className="inline-flex min-h-8 items-center gap-1.5 px-2.5 text-12.5 text-text2">
-        <Mark letter={service.charAt(0)} />
+        <ProviderTile letter={service.charAt(0)} />
         <span className="sr-only">{`${t("model.chip_label")}: `}</span>
         <span className="truncate">{name}</span>
       </span>
@@ -74,7 +69,7 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
         aria-label={`${t("model.chip_label")}: ${name}, ${service}`}
         onClick={disabled ? undefined : (event) => { const next = event.currentTarget; setAnchor((now) => (now === next ? null : next)); }}
         className={CHIP}>
-        <Mark letter={service.charAt(0)} />
+        <ProviderTile letter={service.charAt(0)} />
         <span className="min-w-0 truncate">{name}</span>
         <span aria-hidden="true" className="text-icon-10 text-dim">▾</span>
       </button>
@@ -111,14 +106,16 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
 export function TaskModelLabel() {
   const { t } = useTranslation();
   const info = useOwner((s) => s.taskInfo);
+  const running = useOwner((s) => s.running);
   if (!info || info.model === null) return null;
   const service = info.provider === "other" ? null : t(`ai.provider.${info.provider}`);
   return (
-    <TipButton data-chip="task-model" title={info.model} reason={t("model.fixed")} side="above-start"
+    <TipButton data-chip="task-model" title={info.model} reason={t(running ? "model.locked_running" : "model.fixed")} side="above-start"
       className={`group inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-12.5 text-text2 ${CHIP_DISABLED} ${FOCUS_INSET}`}>
-      {service !== null && <Mark letter={service.charAt(0)} />}
+      {service !== null && <ProviderTile letter={service.charAt(0)} />}
       <span className="sr-only">{`${t("model.chip_label")}: `}</span>
       <span className="truncate">{modelLabel(info.model)}</span>
+      {running && <span aria-hidden="true"><Icon name="lock" size={12} /></span>}
     </TipButton>
   );
 }

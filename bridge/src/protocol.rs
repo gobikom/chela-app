@@ -1,4 +1,4 @@
-use crate::{models::Provider, wire::SandboxPreset};
+use crate::{models::Provider, tool_detail::ToolDetail, wire::SandboxPreset};
 use serde::{Deserialize, Serialize};
 
 /// Longest accepted prompt text (B5).
@@ -266,8 +266,7 @@ pub enum UiEvent {
     ToolStarted {
         id: String,
         name: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        detail: Option<crate::tool_detail::ToolDetail>,
+        detail: ToolDetail,
     },
     /// The task's model changed (chela `model_switch`); a syntax-checked id only.
     ModelSwitched {

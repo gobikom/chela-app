@@ -16,7 +16,7 @@ import { SkillDetails } from "./SkillDetails";
 export const SHOW_SKILL_NAMES = true;
 
 /** The groups, in the order shown (mockup G-A): chela's own `source` values, nothing guessed. */
-const GROUPS: readonly SkillSource[] = ["project_skills", "project_commands", "other"];
+export const GROUPS: readonly SkillSource[] = ["project_skills", "project_commands", "other"];
 
 /**
  * Skills of the visible task: how many chela loaded, their names grouped by where chela found them, and a details view per

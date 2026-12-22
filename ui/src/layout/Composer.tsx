@@ -1,5 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { useSkillsPicker } from "../chat/SkillsPicker";
 import { plainText } from "../i18n/plain";
 import { buttonClasses, FOCUS_INSET } from "../ui/Button";
 import { FIELD_FOCUS_WITHIN } from "../ui/Field";
@@ -24,14 +25,18 @@ export function SendGlyph() {
 }
 
 /**
- * "/ Skills" (v6 P0-2): the way to the Skills page. It lists no skill names (chela does not report them) and starts
- * no skill; typing "/" in the message is just text.
+ * "/ Skills" (v6 P0-2). On Home it is the way to the Skills page: it lists no skill names and starts no skill; typing "/" in the
+ * message is just text. Inside a task chat (#467) it opens the searchable skill list instead and never leaves the chat.
  */
 export function SkillsChip() {
   const { t } = useTranslation();
   const { show } = useSection();
+  const picker = useSkillsPicker();
+  const chip = useRef<HTMLButtonElement>(null);
   return (
-    <TipButton label={t("home.skills_hint")} side="above-start" data-chip="skills" onActivate={() => show("skills", { focusHeading: true })}
+    <TipButton ref={chip} label={t(picker ? "chat.skills.chip_hint" : "home.skills_hint")} side="above-start" data-chip="skills"
+      {...(picker && { "aria-haspopup": "dialog" as const, "aria-expanded": picker.open })}
+      onActivate={() => (picker ? picker.toggleFromChip(chip.current!) : show("skills", { focusHeading: true }))}
       className={`inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg ${FOCUS_INSET}`}>
       <span aria-hidden="true" className="font-mono text-accent-t">/</span>
       {t("home.skills")}

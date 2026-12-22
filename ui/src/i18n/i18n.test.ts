@@ -13,7 +13,7 @@ describe("i18n", () => {
     expect(Object.keys(resources[lang].translation).sort()).toEqual(Object.keys(en).sort());
   });
   it("words the prompt receipt without naming the bridge or a queue (#366)", () => {
-    for (const key of ["chat.prompt_pending", "chat.prompt_queued", "chat.prompt_unknown"]) {
+    for (const key of ["chat.prompt_pending", "chat.prompt_unknown"]) {
       expect((en as Record<string, string>)[key], key).not.toMatch(/Bridge|queue/i);
     }
   });

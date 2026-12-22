@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { applyAppearance, currentTheme } from "../src/appearance";
 import { Badge } from "../src/ui/Badge";
+import { ProviderTile } from "../src/ui/ProviderTile";
+import { TurnSteps } from "../src/chat/TurnSteps";
+import type { Step } from "../src/bridge/store";
 import { Button } from "../src/ui/Button";
 import { Card } from "../src/ui/Card";
 import { ChelaMark } from "../src/ui/ChelaMark";
@@ -300,6 +303,36 @@ function Marks() {
   );
 }
 
+function ProviderTiles() {
+  return (
+    <Section primitive="ProviderTile">
+      <Row label="letters">{["G", "C", "A", "Z"].map((letter) => <ProviderTile key={letter} letter={letter} />)}</Row>
+      <Row label="in a disabled chip"><span className="group inline-flex items-center gap-1.5 text-12.5 text-text2" aria-disabled="true"><ProviderTile letter="G" />gpt-6.2-sol</span></Row>
+    </Section>
+  );
+}
+
+const STEPS: Step[] = [
+  { id: "1", name: "grep", detail: { kind: "search", subject: "sales" }, status: "ok", startedAt: 0, endedAt: 1400 },
+  { id: "2", name: "read_file", detail: { kind: "read", subject: "sales-2026-12.xlsx" }, status: "ok", startedAt: 1400, endedAt: 2700 },
+  { id: "3", name: "bash", detail: { kind: "command", subject: "python3 chart.py" }, status: "error", output: "ModuleNotFoundError: No module named 'matplotlib'", startedAt: 2700, endedAt: 4000 },
+  { id: "4", name: "edit_file", detail: { kind: "edit", subject: "report.md", added: 12, removed: 3 }, status: "ok", startedAt: 4000, endedAt: 5000 },
+  { id: "5", name: "bash", detail: { kind: "command", subject: "python3 summarize.py" }, status: "running", startedAt: 5000, endedAt: null },
+];
+
+function ChatSteps() {
+  return (
+    <Section primitive="TurnSteps">
+      <Row label="running">
+        <div className="w-96"><TurnSteps steps={STEPS} summary={null} running since={Date.now() - 12_000} thinking clean={false} /></div>
+      </Row>
+      <Row label="done">
+        <div className="w-96"><TurnSteps steps={STEPS.slice(0, 4)} summary={{ seconds: 9, steps: 4, failed: 1 }} running={false} since={null} thinking={false} clean /></div>
+      </Row>
+    </Section>
+  );
+}
+
 function Commands() {
   return (
     <Section primitive="CopyCommand">
@@ -345,7 +378,7 @@ export function Gallery() {
           <div className="flex gap-3">{frame("light")}{frame("dark")}</div>
         ) : (
           <>
-            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Cards /><Disclosures /><RowButtons /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><Commands /><Icons />
+            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Cards /><Disclosures /><RowButtons /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><ProviderTiles /><ChatSteps /><Commands /><Icons />
           </>
         )}
       </main>
