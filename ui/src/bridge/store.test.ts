@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { ACTIVITY_LIMIT, HELPER_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf } from "./store";
+import { ACTIVITY_LIMIT, HELPER_LIMIT, STEP_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf } from "./store";
 
 const useStore = createTaskStore();
 
@@ -807,5 +807,115 @@ describe("skill details (D2): one request out, the reply matched by id", () => {
     st().setConnection("closed");
     expect(st().skillDetail).toEqual({ name: "d", status: "unavailable" });
     expect(st().skillOut).toBeNull();
+  });
+});
+
+describe("streamed reply and tool steps (#467)", () => {
+  const apply = (e: Parameters<ReturnType<typeof useStore.getState>["apply"]>[0], now?: number) => useStore.getState().apply(e, now);
+  const reply = () => useStore.getState().messages.at(-1)!;
+
+  it("T-U2: text_delta accumulates into the preview and never into the text", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "Hel" });
+    apply({ type: "text_delta", text: "lo" });
+    expect(reply()).toMatchObject({ text: "", preview: "Hello" });
+  });
+
+  it("a delta outside a turn is ignored", () => {
+    apply({ type: "text_delta", text: "x" });
+    expect(useStore.getState().messages).toEqual([]);
+  });
+
+  it("T-U3: the authoritative text replaces a different preview", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "draft wording" });
+    apply({ type: "text", text: "Final wording" });
+    expect(reply()).toEqual({ id: reply().id, role: "assistant", text: "Final wording" });
+  });
+
+  it("T-U4: a reset clears the preview and keeps committed text", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text", text: "kept" });
+    apply({ type: "text_delta", text: "gone" });
+    apply({ type: "text_delta_reset" });
+    expect(reply()).toMatchObject({ text: "kept" });
+    expect(reply().preview).toBeUndefined();
+    const before = useStore.getState().messages;
+    apply({ type: "text_delta_reset" });
+    expect(useStore.getState().messages).toBe(before);
+  });
+
+  it("T-U5: a turn that ends with a preview standing drops it and reads as incomplete", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "never confirmed" });
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(reply()).toMatchObject({ text: "", incomplete: true });
+    expect(reply().preview).toBeUndefined();
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "lost message" });
+    apply({ type: "turn_ended", stop_reason: "done" });
+    expect(reply()).toMatchObject({ text: "", incomplete: true });
+  });
+
+  it("tracks a step from running to ok / error, keeping the bridge's detail and only the last lines of output", () => {
+    apply({ type: "turn_started" }, 1000);
+    apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "ls" } }, 2000);
+    apply({ type: "tool_started", id: "a", name: "bash" }, 2100);
+    apply({ type: "tool_started", id: "b", name: "read_file" }, 2200);
+    expect(useStore.getState().steps).toHaveLength(2);
+    apply({ type: "tool_finished", id: "a", ok: true, output: "1\n2\n3\n4\n5\n" }, 3000);
+    apply({ type: "tool_finished", id: "b", ok: false, output: "" }, 3100);
+    apply({ type: "tool_finished", id: "zz", ok: true, output: "x" }, 3200);
+    expect(useStore.getState().steps).toEqual([
+      { id: "a", name: "bash", detail: { kind: "command", subject: "ls" }, status: "ok", output: "3\n4\n5", startedAt: 2000, endedAt: 3000 },
+      { id: "b", name: "read_file", status: "error", startedAt: 2200, endedAt: 3100 },
+    ]);
+  });
+
+  it("caps an output at 600 characters", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "tool_started", id: "a", name: "bash" });
+    apply({ type: "tool_finished", id: "a", ok: true, output: "x".repeat(5000) });
+    expect(useStore.getState().steps[0]!.output).toHaveLength(600);
+  });
+
+  it("T-U7: keeps at most STEP_LIMIT steps, the newest", () => {
+    apply({ type: "turn_started" });
+    for (let i = 0; i < STEP_LIMIT + 5; i++) apply({ type: "tool_started", id: `t${i}`, name: "bash" });
+    const steps = useStore.getState().steps;
+    expect(steps).toHaveLength(STEP_LIMIT);
+    expect(steps[0]!.id).toBe("t5");
+  });
+
+  it("ignores a step outside a turn and resets steps when the next turn starts", () => {
+    apply({ type: "tool_started", id: "a", name: "bash" });
+    expect(useStore.getState().steps).toEqual([]);
+    apply({ type: "turn_started" });
+    apply({ type: "tool_started", id: "a", name: "bash" });
+    apply({ type: "turn_ended", stop_reason: "done" });
+    apply({ type: "tool_started", id: "late", name: "bash" });
+    expect(useStore.getState().steps.map((st) => st.id)).toEqual(["a"]);
+    apply({ type: "turn_started" });
+    expect(useStore.getState()).toMatchObject({ steps: [], turnSummary: null });
+  });
+
+  it("turn end stops running steps (neutral, not failed) and summarises the turn", () => {
+    apply({ type: "turn_started" }, 1000);
+    apply({ type: "tool_started", id: "a", name: "bash" }, 1500);
+    apply({ type: "tool_started", id: "b", name: "bash" }, 1600);
+    apply({ type: "tool_finished", id: "b", ok: false, output: "boom" }, 1700);
+    apply({ type: "turn_ended", stop_reason: "interrupted" }, 10_400);
+    const s = useStore.getState();
+    expect(s.steps.map((st) => st.status)).toEqual(["stopped", "error"]);
+    expect(s.turnSummary).toEqual({ seconds: 9, steps: 2, failed: 1 });
+  });
+
+  it("model_switched updates the task's model only", () => {
+    apply({ type: "task_info", folder: "~", sandbox: null, model: "a", provider: "chatgpt", skills: null, connectors: null, confined: false });
+    apply({ type: "model_switched", model: "b" });
+    expect(useStore.getState().taskInfo).toMatchObject({ model: "b", folder: "~" });
+    useStore.setState(useStore.getInitialState(), true);
+    apply({ type: "model_switched", model: "b" });
+    expect(useStore.getState().taskInfo).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ const describeDrop = (frame: Extract<Classified, { kind: "malformed" }> | null):
   frame === null ? "non-text frame" : frame.cause;
 
 /** Valid events this UI does not display. Each kind is noted once per socket, by its fixed name only. */
-export const QUIET = new Set(["thinking", "tool_started", "tool_finished", "diagnostic"]);
+export const QUIET = new Set(["thinking", "diagnostic"]);
 
 export type Client = {
   send: (command: UiCommand) => boolean;

@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type StopReason, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type StopReason, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -7,6 +7,11 @@ export type PromptStatus = "pending" | "queued" | "unknown";
 export type Message = {
   id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
+  /**
+   * The reply being written (#467): chela's `message_delta` text so far, a preview only. It is never promoted to `text`:
+   * the authoritative `message` replaces it, `message_delta_reset` or the end of the turn voids it.
+   */
+  preview?: string;
   /** A user message that went out with an imported chat attached as context: the chat itself is never kept here. */
   note?: PromptNote;
 };
@@ -90,6 +95,32 @@ function stopHelpers(helpers: Helper[], now: number): Helper[] {
     : helpers;
 }
 
+/** At most this many tool steps are kept for the running or last turn (the oldest are dropped). */
+export const STEP_LIMIT = 200;
+/** The most lines and characters of a finished tool's output that are kept. */
+const STEP_OUTPUT_LINES = 3;
+const STEP_OUTPUT_CHARS = 600;
+/**
+ * One tool call of the running or last turn (#467). `detail` is the bridge's bounded display summary (untrusted text, drawn
+ * as a text node, never logged); `output` is the last lines of the result. `stopped`: the turn ended before the result.
+ */
+export type Step = {
+  id: string; name: string; detail?: ToolDetail; status: "running" | "ok" | "error" | "stopped";
+  output?: string; startedAt: number; endedAt: number | null;
+};
+/** How the last turn went, for the collapsed "Worked for Ns" row; null while a turn runs or before the first. */
+export type TurnSummary = { seconds: number; steps: number; failed: number };
+
+const lastLines = (output: string): string =>
+  output.replace(/\s+$/, "").split("\n").slice(-STEP_OUTPUT_LINES).join("\n").slice(-STEP_OUTPUT_CHARS);
+
+/** The reply with no preview standing (a preview is never promoted). The same array when none stands. */
+function dropPreview(messages: Message[]): Message[] {
+  return messages.some((m) => m.preview !== undefined)
+    ? messages.map((m) => { if (m.preview === undefined) return m; const { preview: _drop, ...rest } = m; return rest; })
+    : messages;
+}
+
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
 
 export type State = {
@@ -98,6 +129,9 @@ export type State = {
   messages: Message[];
   running: boolean;
   turnStartedAt: number | null;
+  /** The tool calls of the running or last turn, oldest first (#467); reset by `turn_started`. */
+  steps: Step[];
+  turnSummary: TurnSummary | null;
   /** Why the last turn ended; null while a turn runs or before the first one. Set only by endTurn. */
   lastEnd: "clean" | "interrupted" | "failed" | null;
   /** Reason the bridge gave for the running or last turn's failure; set only by `turn_failed` while running, reset by `turn_started`. */
@@ -267,13 +301,19 @@ function settled(s: State): Partial<State> {
   };
 }
 
-function endTurn(s: State, clean: boolean, stopReason?: string): Partial<State> {
+function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()): Partial<State> {
   if (!s.running) return {};
+  // Steps still running are stopped (neutral, not failed); the summary counts failures.
+  const steps = s.steps.some((st) => st.status === "running")
+    ? s.steps.map((st) => (st.status === "running" ? { ...st, status: "stopped" as const, endedAt: now } : st))
+    : s.steps;
   // A recorded failure overrides a clean stop reason (fail closed) and any later "interrupted" cause.
   const failed = s.failure !== null;
   return {
     running: false,
     turnStartedAt: null,
+    steps,
+    turnSummary: { seconds: Math.max(0, Math.round((now - (s.turnStartedAt ?? now)) / 1000)), steps: steps.length, failed: steps.filter((st) => st.status === "error").length },
     pendingApprovals: [],
     approvalNonces: new Map(),
     asks: [],
@@ -282,7 +322,10 @@ function endTurn(s: State, clean: boolean, stopReason?: string): Partial<State> 
     stopSent: false,
     stoppedByYou: !failed && !clean && s.stopSent && stopReason === "interrupted",
     lastEnd: failed ? "failed" : clean ? "clean" : "interrupted",
-    messages: clean && !failed ? s.messages : markLastAssistant(s.messages, s.failure ?? undefined),
+    // A preview still standing is dropped, never promoted to the reply, and its reply reads as incomplete.
+    messages: clean && !failed && !s.messages.some((m) => m.preview !== undefined)
+      ? s.messages
+      : markLastAssistant(dropPreview(s.messages), s.failure ?? undefined),
   };
 }
 
@@ -312,6 +355,8 @@ export function createTaskStore(): TaskStore {
     messages: [],
     running: false,
     turnStartedAt: null,
+    steps: [],
+    turnSummary: null,
     lastEnd: null,
     failure: null,
     pendingApprovals: [],
@@ -412,10 +457,12 @@ export function createTaskStore(): TaskStore {
         switch (event.type) {
           case "turn_started": {
             // A second turn_started means the earlier turn's end was lost: end it, marked incomplete.
-            const ended = endTurn(s, false);
+            const ended = endTurn(s, false, undefined, now);
             return {
               running: true,
               turnStartedAt: now,
+              steps: [],
+              turnSummary: null,
               lastEnd: null,
               failure: null,
               pendingApprovals: [],
@@ -436,10 +483,34 @@ export function createTaskStore(): TaskStore {
             if (!last || last.role !== "assistant") {
               return { messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
             }
-            return { messages: [...s.messages.slice(0, -1), { ...last, text: last.text + event.text }] };
+            // The authoritative text replaces the preview it was streamed as.
+            const { preview: _drop, ...rest } = last;
+            return { messages: [...s.messages.slice(0, -1), { ...rest, text: last.text + event.text }] };
           }
+          case "text_delta": {
+            if (!s.running) return {};
+            const last = s.messages[s.messages.length - 1];
+            if (!last || last.role !== "assistant") {
+              return { messages: [...s.messages, { id: nextId(), role: "assistant", text: "", preview: event.text }] };
+            }
+            return { messages: [...s.messages.slice(0, -1), { ...last, preview: (last.preview ?? "") + event.text }] };
+          }
+          case "text_delta_reset":
+            return s.messages.some((m) => m.preview !== undefined) ? { messages: dropPreview(s.messages) } : {};
+          case "tool_started": {
+            if (!s.running || s.steps.some((st) => st.id === event.id)) return {};
+            const step: Step = { id: event.id, name: event.name, ...(event.detail && { detail: event.detail }), status: "running", startedAt: now, endedAt: null };
+            return { steps: [...s.steps, step].slice(-STEP_LIMIT) };
+          }
+          case "tool_finished": {
+            if (!s.running || !s.steps.some((st) => st.id === event.id && st.status === "running")) return {};
+            const output = lastLines(event.output);
+            return { steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: event.ok ? "ok" as const : "error" as const, ...(output && { output }), endedAt: now } : st)) };
+          }
+          case "model_switched":
+            return s.taskInfo ? { taskInfo: { ...s.taskInfo, model: event.model } } : {};
           case "turn_ended":
-            return { ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason), helpers: stopHelpers(s.helpers, now) };
+            return { ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now), helpers: stopHelpers(s.helpers, now) };
           case "turn_failed":
             // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
             return s.running
@@ -447,7 +518,7 @@ export function createTaskStore(): TaskStore {
               : { activity: [...s.activity, { id: ++activityId, category: "upstream_warning" as const }].slice(-ACTIVITY_LIMIT) };
           case "agent_stopped":
             return {
-              ...endTurn(s, false),
+              ...endTurn(s, false, undefined, now),
               helpers: stopHelpers(s.helpers, now),
               stopped: event.reason,
             };
@@ -562,7 +633,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           default:
-            return {}; // thinking and tools: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
+            return {}; // thinking: not shown. diagnostic: bridge-internal (e.g. unhandled chela event "provider_usage"), never shown to the user.
         }
       }),
   }));

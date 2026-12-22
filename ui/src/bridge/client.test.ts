@@ -439,7 +439,7 @@ describe("connect hardening", () => {
     expect(useStore.getState()).toBe(before);
   });
 
-  it.each(["thinking", "tool_started", "tool_finished", "diagnostic"])(
+  it.each(["thinking", "diagnostic"])(
     "%s is noted once per socket by its kind alone and leaves the stream intact",
     (kind) => {
       const info = vi.spyOn(console, "info").mockImplementation(() => {});
@@ -447,8 +447,6 @@ describe("connect hardening", () => {
         JSON.stringify(
           {
             thinking: { type: "thinking", text: `secret-${n}` },
-            tool_started: { type: "tool_started", id: `i${n}`, name: `secret-${n}` },
-            tool_finished: { type: "tool_finished", id: `i${n}`, ok: true, output: `secret-${n}` },
             diagnostic: { type: "diagnostic", message: `secret-${n}` },
           }[kind],
         );
