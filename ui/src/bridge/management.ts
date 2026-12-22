@@ -60,6 +60,7 @@ export type Preferences = {
   theme: Theme | null;
   textSize: TextSize | null;
   notifications: boolean | null;
+  sidebarCollapsed: boolean | null;
   /** A saved model was dropped because it is no longer offered. */
   modelReset: boolean;
   /** The host has no saved preferences yet (item 7): set by the desktop, never sent back. */
@@ -201,19 +202,21 @@ function offeredModels(value: unknown): OfferedModel[] | null {
 
 function preferencesOf(value: unknown, models: OfferedModel[]): Preferences | null {
   const input = record(value);
-  if (!input || Object.keys(input).length !== 8) return null;
+  if (!input || Object.keys(input).length !== 9) return null;
   const language = input.language === null ? null : PREFERENCE_LANGUAGES.find((allowed) => allowed === input.language);
   const sandbox = input.sandbox === null ? null : SAFETY_PREFERENCES.find((allowed) => allowed === input.sandbox);
   const model = input.model === null ? null : models.find((offered) => offered.id === input.model)?.id;
   const theme = input.theme === null ? null : THEMES.find((allowed) => allowed === input.theme);
   const textSize = input.text_size === null ? null : TEXT_SIZES.find((allowed) => allowed === input.text_size);
   const notifications = input.notifications;
+  const sidebarCollapsed = input.sidebar_collapsed;
   if (language === undefined || sandbox === undefined || model === undefined || theme === undefined || textSize === undefined
     || (notifications !== null && typeof notifications !== "boolean")
+    || (sidebarCollapsed !== null && typeof sidebarCollapsed !== "boolean")
     || typeof input.model_reset !== "boolean" || typeof input.first_run !== "boolean") {
     return null;
   }
-  return { language, sandbox, model, theme, textSize, notifications, modelReset: input.model_reset, firstRun: input.first_run };
+  return { language, sandbox, model, theme, textSize, notifications, sidebarCollapsed, modelReset: input.model_reset, firstRun: input.first_run };
 }
 
 const BOT_KEYS = ["id", "name", "emoji", "folder", "model"];

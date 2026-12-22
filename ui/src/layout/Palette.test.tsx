@@ -326,7 +326,7 @@ describe("running", () => {
 
   it("P1/P2: marks the host theme, leaves it runnable without saving, and sends only the chosen theme", async () => {
     const change = vi.fn();
-    render(<PreferencesContext.Provider value={{ theme: "dark", change, textSize: "m", notifications: false, available: true,
+    render(<PreferencesContext.Provider value={{ theme: "dark", change, textSize: "m", notifications: false, sidebarCollapsed: null, available: true,
       notSavedSettings: false, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {},
       replaying: false, replay: () => {}, opener: null }}><AppShell><TaskView><Registry /></TaskView></AppShell></PreferencesContext.Provider>);
     const user = userEvent.setup();

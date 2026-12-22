@@ -60,7 +60,7 @@ it("Language & display: a native Language dropdown and segmented Theme and Text 
   expect(screen.getByText("Changes every screen right away.")).toBeInTheDocument();
 });
 
-const notificationPrefs = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, modelReset: false, firstRun: false };
+const notificationPrefs = { language: null, sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: null, modelReset: false, firstRun: false };
 
 it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has localized accessible copy and saves on and off", async (lang, copy) => {
   await i18n.changeLanguage(lang);
@@ -85,7 +85,7 @@ it.each([["en", en], ["th", th]] as const)("isolated Notifications row (%s) has 
     await user.click(toggle);
     expect(toggle).not.toBeChecked();
     expect(save.mock.calls).toEqual([true, false].map((notifications) => [{
-      language: null, sandbox: null, model: null, theme: null, textSize: null, notifications,
+      language: null, sandbox: null, model: null, theme: null, textSize: null, notifications, sidebarCollapsed: null,
     }, undefined])); // no `revision` given to this isolated provider, so no base
   } finally {
     vi.unstubAllGlobals();
@@ -532,7 +532,7 @@ it("#427: a save with no changed control (Welcome skip) whose result is lost sti
     const prefs = usePreferences()!;
     return <button onClick={() => prefs.change({})}>Skip fixture</button>;
   }
-  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: true, theme: null, textSize: null, notifications: null };
+  const host: Preferences = { language: null, sandbox: null, model: null, modelReset: false, firstRun: true, theme: null, textSize: null, notifications: null, sidebarCollapsed: null };
   const tree = (outcome: PreferenceOutcome | null) => (
     <SafetyModeProvider mode="choose">
       <PreferencesProvider preferences={host} snapshotSeq={1} saving={false} inFlight={false} outcome={outcome} save={() => "sent"}>

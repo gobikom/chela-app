@@ -7,20 +7,22 @@ import { forgetLanguage, isOffered, rememberLanguage } from "../i18n";
 import { useModelChoice } from "./model-choice";
 import { DEFAULT_SAFETY, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
-export type Control = "language" | "sandbox" | "model" | "theme" | "textSize" | "notifications";
+export type Control = "language" | "sandbox" | "model" | "theme" | "textSize" | "notifications" | "sidebarCollapsed";
 /** What a control just changed to. A model is its id; the default model is sent as null. */
-type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize; notifications?: boolean };
+type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize; notifications?: boolean; sidebarCollapsed?: boolean };
 /** What `stage` accepts: a `Change`, plus the default model as null (a re-applied default pick, #404). */
 type Staged = Omit<Change, "model"> & { model?: string | null };
 
 /** The Settings tab each saved control lives on: the not-saved notice and the apply-again action show only there (#427, #404). */
-export const TAB_OF: Record<Control, "ai" | "safety" | "display"> = { model: "ai", sandbox: "safety", language: "display", theme: "display", textSize: "display", notifications: "display" };
+export const TAB_OF: Record<Control, "ai" | "safety" | "display"> = { model: "ai", sandbox: "safety", language: "display", theme: "display", textSize: "display", notifications: "display", sidebarCollapsed: "display" };
 
 /** What a `stale` refusal dropped, kept for one explicit "Apply my change again" (#404): the values the refused write carried. */
 type Offer = { values: Partial<Preferences>; at: number | undefined };
 
 type Api = {
   notifications: boolean;
+  /** The saved sidebar state; `null` while the host has none (or cannot save one). */
+  sidebarCollapsed: boolean | null;
   theme: Theme;
   textSize: TextSize;
   /** The host has sent its remembered choices, so saving works. Before that (and on a host that cannot save) nothing is promised. */
@@ -143,6 +145,8 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
   const [textSize, setTextSize] = useState(currentTextSize);
   const [localNotifications, setLocalNotifications] = useState<boolean>();
   const notifications = localNotifications ?? ((holding.current?.values.notifications ?? preferences?.notifications) === true);
+  const [localSidebar, setLocalSidebar] = useState<boolean>();
+  const sidebarCollapsed = localSidebar ?? holding.current?.values.sidebarCollapsed ?? preferences?.sidebarCollapsed ?? null;
   const [failed, setFailed] = useState<readonly Control[]>([]);
   const [stale, setStale] = useState(false);
   // The flag and its controls move together in one state, so every update is a functional one over the latest value: two outcomes
@@ -246,6 +250,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       touched.current.delete(control);
       delete values.current[control];
       if (control === "notifications") setLocalNotifications(undefined);
+      if (control === "sidebarCollapsed") setLocalSidebar(undefined);
       if (control === "model") setModelPicked(false);
       if (fallbackLanguage && control === "language" && !isOffered(latest.current.preferences?.language)) {
         // The fill below skips a host with no language, so the refused one would stay on screen: back to the default.
@@ -266,6 +271,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     // Only offered choices enter values.current; every untouched field is the current snapshot's.
     const language = touched.current.has("language") ? values.current.language ?? null : held.language;
     const notifications = values.current.notifications ?? held.notifications;
+    const sidebarCollapsed = values.current.sidebarCollapsed ?? held.sidebarCollapsed;
     const result = send({
       language,
       sandbox: safetyMode !== "choose" ? null : touched.current.has("sandbox") ? values.current.sandbox ?? null : held.sandbox,
@@ -273,6 +279,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       theme: touched.current.has("theme") ? values.current.theme ?? null : held.theme,
       textSize: touched.current.has("textSize") ? values.current.textSize ?? null : held.textSize,
       notifications,
+      sidebarCollapsed,
     }, base);
     if (result === "busy") return; // another command is pending: try again when it ends
     queued.current = null;
@@ -282,7 +289,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       againSent.current = new Set([...controls].filter((control) => againQueued.current.has(control)));
       for (const control of againSent.current) againQueued.current.delete(control);
       sent.current = controls;
-      sentValues.current = Object.fromEntries([...controls].map((control) => [control, control === "notifications" ? notifications : values.current[control] ?? null]));
+      sentValues.current = Object.fromEntries([...controls].map((control) => [control, control === "notifications" ? notifications : control === "sidebarCollapsed" ? sidebarCollapsed : values.current[control] ?? null]));
       writing.current = true;
       pingSent.current = notifications === true ? ping : undefined;
       sentLanguage.current = language === null ? null : isOffered(language) ? language : undefined; // an unoffered one is left alone
@@ -436,6 +443,11 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       values.current.notifications = next.notifications;
       setLocalNotifications(next.notifications);
     }
+    if (next.sidebarCollapsed !== undefined) {
+      controls.add("sidebarCollapsed");
+      values.current.sidebarCollapsed = next.sidebarCollapsed;
+      setLocalSidebar(next.sidebarCollapsed);
+    }
     applyAppearance({ theme: next.theme, size: next.textSize });
     queued.current = controls;
   }, []);
@@ -491,6 +503,8 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
         else next.textSize = value as TextSize;
       } else if (control === "notifications" && typeof value === "boolean") {
         next.notifications = value;
+      } else if (control === "sidebarCollapsed" && typeof value === "boolean") {
+        next.sidebarCollapsed = value;
       } else {
         dropped.push(control);
         continue;
@@ -517,6 +531,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
   const value = useMemo<Api>(() => ({
     available: hasPreferences,
     notifications,
+    sidebarCollapsed,
     theme,
     textSize,
     change,
@@ -539,7 +554,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     replaying,
     replay,
     opener,
-  }), [hasPreferences, notifications, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, unconfirmed, notSavedControls, unconfirmedControls, offeredList, applying, gone, appliedAgain, canApplyAgain, applyAgain, modelPicked, modelDropped, seen, markSeen, replaying, replay, opener]);
+  }), [hasPreferences, notifications, sidebarCollapsed, theme, textSize, preferences?.modelReset, preferences?.firstRun, change, failed, stale, unconfirmed, notSavedControls, unconfirmedControls, offeredList, applying, gone, appliedAgain, canApplyAgain, applyAgain, modelPicked, modelDropped, seen, markSeen, replaying, replay, opener]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }
 

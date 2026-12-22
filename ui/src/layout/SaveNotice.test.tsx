@@ -8,7 +8,7 @@ import { PreferenceSaveNotice } from "./SaveNotice";
 
 type Api = NonNullable<ContextType<typeof PreferencesContext>>;
 const base: Api = {
-  theme: "dark", change: () => {}, textSize: "m", notifications: false, available: true,
+  theme: "dark", change: () => {}, textSize: "m", notifications: false, sidebarCollapsed: null, available: true,
   notSavedSettings: false, notSavedModel: false, modelGone: false, firstRun: false, markSeen: () => {},
   replaying: false, replay: () => {}, opener: null,
 };

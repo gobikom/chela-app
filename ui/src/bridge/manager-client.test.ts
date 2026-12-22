@@ -124,7 +124,7 @@ it.each(["update", "initial"])("accepts setup diagnostics in the %s snapshot wit
   const socket = sockets[0]!;
   const base = {
     ...snapshot(task),
-    preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false },
+    preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false },
     preferences_revision: "0000000000000001",
   };
   const setup_check = {
@@ -144,7 +144,7 @@ it.each(["update", "initial"])("accepts setup diagnostics in the %s snapshot wit
       status: "ready", fault: null, setupCheck: { ...rows, signIn: sign_in },
     }));
     expect(socket.closes).toBe(0);
-    expect(manager.savePreferences({ language: "th", sandbox: null, model: null, theme: null, textSize: null, notifications: null }, at(1))).toBe("sent");
+    expect(manager.savePreferences({ language: "th", sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: null }, at(1))).toBe("sent");
   } finally {
     manager.close();
   }
@@ -346,7 +346,7 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
   const socket = sockets[0]!;
   const golden = (name: string) =>
     readFileSync(resolve(process.cwd(), `../contract/fixtures/management/${name}.json`), "utf8").trim();
-  const choice = { language: "th", sandbox: "read-only", model: null, theme: "light", textSize: "l", notifications: true } as const;
+  const choice = { language: "th", sandbox: "read-only", model: null, theme: "light", textSize: "l", notifications: true, sidebarCollapsed: true } as const;
   // Before any snapshot (offline), and on a host without preferences (unsupported), nothing is sent.
   expect(manager.savePreferences(choice, at(1))).toBe("offline");
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ status: "connecting", preferenceOutcome: "not_sent" }));
@@ -358,7 +358,7 @@ it("saves preferences exactly as the shared golden frame, only on a host that sh
   socket.frame(JSON.parse(golden("snapshot_preferences")) as object);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
     status: "ready", fault: null,
-    preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", notifications: true, modelReset: false, firstRun: false },
+    preferences: { language: "th", sandbox: "read-only", model: "chatgpt-codex/gpt-6.2", theme: "light", textSize: "l", notifications: true, sidebarCollapsed: true, modelReset: false, firstRun: false },
   }));
   expect(manager.savePreferences(choice, at(3))).toBe("sent");
   const sent = socket.sent[0]!;
@@ -385,7 +385,7 @@ it("accepts notifications in the first snapshot of a fresh connection", () => {
   const raw = readFileSync(resolve(process.cwd(), "../contract/fixtures/management/snapshot_preferences.json"), "utf8");
   socket.frame(JSON.parse(raw) as object);
   expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
-    status: "ready", fault: null, preferences: expect.objectContaining({ notifications: true }),
+    status: "ready", fault: null, preferences: expect.objectContaining({ notifications: true, sidebarCollapsed: true }),
   }));
   manager.close();
 });
@@ -404,10 +404,10 @@ it("keeps preference outcomes apart from the task outcome", () => {
       return socket as unknown as WebSocket;
     },
   });
-  const snapshot = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false }, preferences_revision: "0000000000000001" };
+  const snapshot = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false }, preferences_revision: "0000000000000001" };
   const first = sockets[0]!;
   first.frame(snapshot);
-  const choice = { language: "en", sandbox: null, model: null, theme: null, textSize: null, notifications: null } as const;
+  const choice = { language: "en", sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: null } as const;
   // A task outcome stays put while saves come and go.
   expect(manager.create()).toBe(true);
   first.frame({ type: "rejected", reason: "busy" });
@@ -449,7 +449,7 @@ it("keeps preference outcomes apart from the task outcome", () => {
   manager.close();
 });
 
-const SAVING_SNAPSHOT = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false }, preferences_revision: "0000000000000001" };
+const SAVING_SNAPSHOT = { type: "snapshot", tasks: [], preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false }, preferences_revision: "0000000000000001" };
 
 /** A ready manager on a host that can save, with fake timers. */
 function savingFixture() {
@@ -469,7 +469,7 @@ function savingFixture() {
   sockets[0]!.frame(SAVING_SNAPSHOT);
   return { manager, sockets, update };
 }
-const CHOICE = { language: "en", sandbox: null, model: null, theme: null, textSize: null, notifications: null } as const;
+const CHOICE = { language: "en", sandbox: null, model: null, theme: null, textSize: null, notifications: null, sidebarCollapsed: null } as const;
 
 it("sends the exact Japanese language tag when saving preferences", () => {
   const { manager, sockets } = savingFixture();
@@ -579,7 +579,7 @@ it("saves bots only on a host with a bot store, one command at a time, and repor
 const REV = (n: number) => n.toString(16).padStart(16, "0");
 const saved = (revision: number, language: string | null = null) => ({
   type: "snapshot", tasks: [],
-  preferences: { language, sandbox: null, model: null, theme: null, text_size: null, notifications: null, model_reset: false, first_run: false },
+  preferences: { language, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false },
   preferences_revision: REV(revision), bots: [], bots_revision: REV(revision + 100),
 });
 const sentOf = (socket: Socket, index: number) => JSON.parse(socket.sent[index]!) as { type: string; request: string; base: string };
