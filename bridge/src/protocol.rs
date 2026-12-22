@@ -267,6 +267,10 @@ pub enum UiEvent {
         id: String,
         name: String,
         detail: ToolDetail,
+        /// The full text of a shell command (#476), bounded, for the UI to show on request. Its
+        /// `Debug` hides the text; never logged, never in `detail`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<crate::tool_detail::CommandText>,
     },
     /// The task's model changed (chela `model_switch`); a syntax-checked id and its provider,
     /// which always change together.
@@ -274,11 +278,15 @@ pub enum UiEvent {
         model: String,
         provider: Provider,
     },
-    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error` or `blocked`).
+    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error`,
+    /// `blocked`, or for a failed shell command `exit`, `timeout`, `interrupted`, `signal`,
+    /// `output_limit`); `exit` is the exit status 1..=255 when `code` is `exit` (#476).
     ToolFinished {
         id: String,
         ok: bool,
         code: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit: Option<u8>,
     },
     /// Sent first in the replay to a socket that attaches mid-turn (#467): how many earlier steps,
     /// and how many of them failed, the bridge no longer holds a row for. They count in the totals.

@@ -19,6 +19,7 @@ const ERROR_CODES: &[&str] = &[
     "credits_exhausted",
     "delivery_watchdog_panicked",
     "delivery_watchdog_spawn_failed",
+    "goal_nudge",
     "interrupt_token_unavailable",
     "mcp_init_failed",
     "memory_mcp_init_failed",
@@ -43,6 +44,7 @@ const ERROR_CODES: &[&str] = &[
     "token_expired",
     "turn_error",
     "turn_failed",
+    "unplanned_edit_warning",
     "usage",
 ];
 

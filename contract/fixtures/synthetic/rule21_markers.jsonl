@@ -1,11 +1,11 @@
 {"type":"turn_start"}
 {"type":"tool_call","id":"t1","name":"read_file","input":"{\"path\":\"a.txt\",\"note\":\"ac21_marker\"}"}
 {"type":"tool_result","id":"t1","output":"ac21_marker file body line","is_error":false}
-{"type":"tool_call","id":"t2","name":"bash","input":"{\"command\":\"curl -H ac21_marker https://x\"}"}
+{"type":"tool_call","id":"t2","name":"bash","input":"{\"command\":\"ac21_marker=1 curl -H ac21_marker https://x\"}"}
 {"type":"tool_result","id":"t2","output":"ac21_marker","is_error":true}
-{"type":"tool_call","id":"t3","name":"grep","input":"{\"pattern\":\"ac21_marker\"}"}
+{"type":"tool_call","id":"t3","name":"grep_search","input":"{\"pattern\":\"ac21_marker\"}"}
 {"type":"tool_result","id":"t3","output":"a.txt:1:ac21_marker\nb.txt:2:ac21_marker","is_error":false}
-{"type":"tool_call","id":"t4","name":"web_fetch","input":"{\"url\":\"https://u:ac21_marker@example.com/ac21_marker?k=ac21_marker\"}"}
+{"type":"tool_call","id":"t4","name":"http_fetch","input":"{\"url\":\"https://u:ac21_marker@example.com/ac21_marker?k=ac21_marker\"}"}
 {"type":"tool_call","id":"t5","name":"edit_file","input":"{\"file_path\":\"a.txt\",\"old_string\":\"ac21_marker\",\"new_string\":\"ac21_marker\"}"}
 {"type":"tool_call","id":"t6","name":"mcp__crm__lookup","input":"{\"query\":\"ac21_marker\"}"}
 {"type":"input_ack","input_id":"x1","status":"rejected","reason":"ac21_marker"}

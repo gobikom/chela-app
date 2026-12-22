@@ -21,6 +21,20 @@ fn stable(event: &UiEvent) -> String {
     serde_json::to_string(&event).unwrap()
 }
 
+/// The frame without its `command` field. Owner decision (#476): the full text of a shell command
+/// crosses to the UI, in that one field of `tool_started` and nowhere else (it is for the person to
+/// open on demand); rule #21 stays absolute for everything else, so these checks look at the frame
+/// with it removed and assert separately that it sits only on `tool_started`.
+fn without_command(frame: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(frame).unwrap();
+    if let Some(map) = v.as_object_mut()
+        && map.remove("command").is_some()
+    {
+        assert_eq!(map["type"], "tool_started", "{frame}");
+    }
+    v.to_string()
+}
+
 #[test]
 fn fixtures_replay_to_expected_ui_events() {
     let mut names = 0;
@@ -81,8 +95,19 @@ fn no_chela_marker_reaches_the_expected_ui_events() {
     // #467: no exemption: neither a tool's input nor its output reaches any frame (only a basename,
     // a basename, a host and a connector name do).
     for frame in &frames {
-        assert!(!frame.to_lowercase().contains(MARKER), "{frame}");
+        assert!(
+            !without_command(frame).to_lowercase().contains(MARKER),
+            "{frame}"
+        );
     }
+    // The marker in a shell command's env value rides only the `command` field of `tool_started`,
+    // never `detail.subject` (the program token is `curl`).
+    assert!(
+        frames.iter().any(|f| f
+            .contains(r#""detail":{"kind":"command","subject":"curl"},"command":"#)
+            && f.contains(MARKER)),
+        "{frames:?}"
+    );
     assert!(
         frames
             .iter()
@@ -100,7 +125,11 @@ fn no_chela_marker_reaches_the_expected_ui_events() {
         if path.to_string_lossy().ends_with(".expected.jsonl") {
             let text = fs::read_to_string(&path).unwrap();
             for line in text.lines() {
-                assert!(!line.contains(MARKER), "{}", path.display());
+                assert!(
+                    !without_command(line).contains(MARKER),
+                    "{}",
+                    path.display()
+                );
             }
         }
     }
@@ -124,9 +153,9 @@ fn tool_input_and_output_never_reach_a_frame_or_a_log() {
         serde_json::json!({"type":"tool_result","id":"a","output":"sk-test-SECRET","is_error":false}),
         serde_json::json!({"type":"tool_call","id":"b","name":"read_file","input":"{\"path\":\"/x/notes.md\"}"}),
         serde_json::json!({"type":"tool_result","id":"b","output":"file-body-line\nsk-test-SECRET","is_error":false}),
-        serde_json::json!({"type":"tool_call","id":"c","name":"grep","input":"{\"pattern\":\"hunter2\"}"}),
+        serde_json::json!({"type":"tool_call","id":"c","name":"grep_search","input":"{\"pattern\":\"hunter2\"}"}),
         serde_json::json!({"type":"tool_result","id":"c","output":"file-body-line: hunter2\nsk-test-SECRET: x","is_error":false}),
-        serde_json::json!({"type":"tool_call","id":"d","name":"web_fetch","input":"{\"url\":\"https://u:sk-test-SECRET@h.example/p?k=hunter2\"}"}),
+        serde_json::json!({"type":"tool_call","id":"d","name":"http_fetch","input":"{\"url\":\"https://u:sk-test-SECRET@h.example/p?k=hunter2\"}"}),
         serde_json::json!({"type":"policy_block","id":"d","reason":"sk-test-SECRET"}),
     ];
     let mut session = Session::default();
@@ -140,15 +169,26 @@ fn tool_input_and_output_never_reach_a_frame_or_a_log() {
         frames.push(serde_json::to_string(&ev).unwrap());
     }
     assert!(frames.len() >= 8, "{frames:?}");
+    let shown: Vec<String> = frames.iter().map(|f| without_command(f)).collect();
     for secret in SECRETS {
         assert!(
-            frames.iter().all(|f| !f.contains(secret)),
-            "{secret}: {frames:?}"
+            shown.iter().all(|f| !f.contains(secret)),
+            "{secret}: {shown:?}"
         );
     }
-    // What does cross: the basename and the host. A command line has no subject at all.
-    let all = frames.join("\n");
-    for want in [r#""subject":"notes.md""#, r#""subject":"h.example""#] {
+    // What does cross: the basename, the host and the shell program name (the full command text
+    // only in `command`, live and in the replay).
+    let all = shown.join("\n");
+    for want in [
+        r#""subject":"notes.md""#,
+        r#""subject":"h.example""#,
+        r#""subject":"tool""#,
+    ] {
         assert!(all.contains(want), "{want}: {all}");
     }
+    let with_command = frames
+        .iter()
+        .filter(|f| f.contains(r#""command":"#))
+        .count();
+    assert_eq!(with_command, 2, "live + replay: {frames:?}");
 }

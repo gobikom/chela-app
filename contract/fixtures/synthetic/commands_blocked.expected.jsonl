@@ -1,5 +1,5 @@
 {"type":"turn_started"}
-{"type":"tool_started","id":"call_18553f636250481d9274d3d027fc8f60","name":"bash","detail":{"kind":"command"}}
+{"type":"tool_started","id":"call_18553f636250481d9274d3d027fc8f60","name":"bash","detail":{"kind":"command","subject":"date"},"command":"date"}
 {"type":"diagnostic","message":"unhandled chela event: \"policy_evaluated\""}
 {"type":"tool_finished","id":"call_18553f636250481d9274d3d027fc8f60","ok":false,"code":"blocked"}
 {"type":"turn_failed","reason":"commands_blocked"}

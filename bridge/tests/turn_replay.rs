@@ -75,7 +75,19 @@ async fn a_socket_attaching_mid_turn_is_replayed_the_turn_and_its_steps() {
         1,
         "{types:?}"
     );
-    let text = serde_json::to_string(&attach).unwrap();
+    // #476: the command text crosses in `command` of `tool_started` (replayed too) and nowhere else.
+    let mut shown = attach.clone();
+    let mut with_command = 0;
+    for frame in &mut shown {
+        if let Some(map) = frame.as_object_mut()
+            && map.remove("command").is_some()
+        {
+            assert_eq!(map["type"], "tool_started");
+            with_command += 1;
+        }
+    }
+    assert_eq!(with_command, 1, "{types:?}");
+    let text = serde_json::to_string(&shown).unwrap();
     for secret in ["SECRET-BODY", "opaque-value", "APP_CONTEXT"] {
         assert!(!text.contains(secret), "{secret}");
     }
