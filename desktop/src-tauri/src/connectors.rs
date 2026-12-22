@@ -278,7 +278,7 @@ pub(crate) fn file_ok(path: &Path) -> bool {
 fn url_ok(url: &str) -> bool {
     if !text_ok(url, URL_MAX)
         || url.starts_with('-')
-        || url.chars().any(|c| c.is_control() || c.is_whitespace())
+        || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\u{feff}')
         || url.contains(['?', '#'])
     {
         return false;
@@ -681,6 +681,25 @@ impl Approver for NativeApprover {
 
 /// Add or replace: checks the values, then the name, asks for approval of a program, then runs `chela mcp add`.
 fn add(exe: &Path, req: &AddRequest, approver: &dyn Approver, cancel: &run::Cancel) -> Reply {
+    // The command is resolved ONCE. The dialog shows this absolute path and `chela mcp add --command` gets this same path, so
+    // what the person approved is what is saved. An unresolvable command is refused.
+    let resolved;
+    let req = if req.transport == Transport::Program {
+        let command = req.command.as_deref().unwrap_or_default().trim();
+        let Some(program) = chela_bridge::wire::resolve_chela(Path::new(command))
+            .filter(|p| p.is_absolute())
+            .and_then(|p| p.to_str().map(str::to_owned))
+        else {
+            return Reply::Invalid;
+        };
+        resolved = AddRequest {
+            command: Some(program),
+            ..req.clone()
+        };
+        &resolved
+    } else {
+        req
+    };
     let (token, env) = {
         let table = kept();
         let find = |id: Option<u32>, purpose| match id {
@@ -708,13 +727,9 @@ fn add(exe: &Path, req: &AddRequest, approver: &dyn Approver, cancel: &run::Canc
         return Reply::Exists;
     }
     if req.transport == Transport::Program {
-        let command = req.command.as_deref().unwrap_or_default().trim();
-        // The person approves the file that will run, so show where the name resolves, as chela's own lookup would.
-        let Some(program) = chela_bridge::wire::resolve_chela(Path::new(command)) else {
-            return Reply::Invalid;
-        };
+        let program = Path::new(req.command.as_deref().unwrap_or_default());
         let prompt = Prompt::AddProgram {
-            program: &program,
+            program,
             args: &req.args,
         };
         if dialog_text(crate::notify::Lang::En, &prompt).is_none() {

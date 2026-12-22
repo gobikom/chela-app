@@ -53,7 +53,7 @@ pub(crate) fn wait_idle(limit: Duration) -> bool {
 
 /// App shutdown: every run, now and later, stops its group at once.
 pub(crate) fn shutdown() {
-    SHUTDOWN.store(true, Ordering::Release);
+    SHUTDOWN.store(true, Ordering::SeqCst);
 }
 
 /// A handle that stops one run.
@@ -67,7 +67,7 @@ impl Cancel {
     }
 
     fn stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire) || SHUTDOWN.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) || SHUTDOWN.load(Ordering::SeqCst)
     }
 }
 

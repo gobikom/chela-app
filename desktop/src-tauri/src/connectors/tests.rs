@@ -1095,7 +1095,12 @@ mod runs {
             execute_with(&fake.exe, Request::Add(req), &allow),
             Reply::Added
         );
-        assert_eq!(fake.runs().last().unwrap()[..3], ["mcp", "add", "files"]);
+        let last = fake.runs().last().unwrap().clone();
+        assert_eq!(last[..3], ["mcp", "add", "files"]);
+        // What was shown is what is saved: the same absolute path, in the dialog and after `--command`.
+        let at = last.iter().position(|a| a == "--command").unwrap();
+        assert!(Path::new(&last[at + 1]).is_absolute());
+        assert!(shown.contains(&last[at + 1]));
     }
 
     #[test]

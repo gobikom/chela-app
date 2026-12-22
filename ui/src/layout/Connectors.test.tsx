@@ -564,6 +564,19 @@ describe("connector details", () => {
     expect(screen.getByRole("button", { name: text("connectors.remove.button") })).toHaveFocus();
   });
 
+  it("the unconfirmed notice survives the details page unmounting when the refresh fails", async () => {
+    const state = desktop();
+    state.edit = "unconfirmed";
+    const u = user();
+    await details(u, /github/);
+    await u.click(screen.getByRole("button", { name: text("connectors.remove.button") }));
+    state.list = "failed";
+    await u.click(within(await screen.findByRole("dialog")).getByRole("button", { name: text("connectors.remove.yes") }));
+    // The failed refresh leaves no row to show, so the details page is gone; the list still says it.
+    const notice = await screen.findByText(new RegExp(text("connectors.unconfirmed_fail")));
+    expect(notice.closest("[data-connector-unconfirmed]")).not.toBeNull();
+  });
+
   it("Back during a check keeps the list, and the busy list does not turn into a failure", async () => {
     const state = desktop();
     const u = user();

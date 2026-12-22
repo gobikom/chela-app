@@ -26,7 +26,9 @@ import { NOTE, SECTION } from "./screen";
  * native dialog that shows the full path and every option. Declined or residual, on purpose: secrets typed into a program's
  * options (chela stores options in its settings; the form warns and points to an env file); web connectors with a token that
  * were saved over http before this check (chela side); a symlink followed at pick time (closed once chela's file-identity flag
- * ships; `CHELA_IDENTITY_FLAG` stays unset until then); a settings change between the list read and `mcp test` of a web entry.
+ * ships; `CHELA_IDENTITY_FLAG` stays unset until then); a settings change between the list read and `mcp test` or `enable` of a web
+ * entry (another local process that can rewrite chela's settings already has the person's privileges). The "may have been saved"
+ * notice lives here, at the list, so it survives the Add or details page unmounting.
  */
 const LIST_COMMAND = "chela mcp list";
 
@@ -77,6 +79,8 @@ function ManagedConnectors() {
   const { t } = useTranslation();
   const [view, setView] = useState<View>({ page: "list" });
   const [list, setList] = useState<List>({ kind: "loading" });
+  // After an unconfirmed change (chela exit 3): the list is read again; this is what the person is told, on the list too.
+  const [unconfirmed, setUnconfirmed] = useState<"pending" | "ok" | "failed" | null>(null);
   const [notice, setNotice] = useState<"added" | "removed" | "gone" | null>(null);
   // What takes focus when the list comes back: the row that was opened, or the Add button.
   const [back, setBack] = useState<Target | null>(null);
@@ -104,17 +108,24 @@ function ManagedConnectors() {
     if (target) { target.focus(); setBack(null); }
   }, [view, list, back]);
 
-  const open = (next: View, from: Target) => { setBack(from); setNotice(null); setView(next); };
+  const afterUnconfirmed = useCallback(async (): Promise<boolean> => {
+    setUnconfirmed("pending");
+    const ok = await load();
+    if (alive.current) setUnconfirmed(ok ? "ok" : "failed");
+    return ok;
+  }, [load]);
+
+  const open = (next: View, from: Target) => { setUnconfirmed(null); setBack(from); setNotice(null); setView(next); };
   const toList = () => { setView({ page: "list" }); void load(); };
 
   if (view.page === "add") {
-    return <ConnectorAdd onBack={() => { setBack({ kind: "add" }); toList(); }} onAdded={() => { setNotice("added"); setBack({ kind: "add" }); toList(); }} onUnconfirmed={load} />;
+    return <ConnectorAdd onBack={() => { setBack({ kind: "add" }); toList(); }} onAdded={() => { setNotice("added"); setBack({ kind: "add" }); toList(); }} onUnconfirmed={afterUnconfirmed} />;
   }
   if (view.page === "details") {
     const found = list.kind === "ok" ? list.rows.find((row) => row.name === view.name) : undefined;
     if (found?.name) {
       return (
-        <ConnectorDetails row={{ ...found, name: found.name }} onBack={() => { setBack({ kind: "row", name: view.name }); toList(); }} onUnconfirmed={load}
+        <ConnectorDetails row={{ ...found, name: found.name }} onBack={() => { setBack({ kind: "row", name: view.name }); toList(); }} onUnconfirmed={afterUnconfirmed}
           onToggled={(enabled) => setList((now) => now.kind === "ok" ? { kind: "ok", rows: now.rows.map((row) => row.name === view.name ? { ...row, enabled } : row) } : now)}
           onRemoved={(how) => { setNotice(how); setBack({ kind: "add" }); toList(); }} />
       );
@@ -123,6 +134,11 @@ function ManagedConnectors() {
   return (
     <div>
       <p className="text-13 text-muted">{t("connectors.intro")}</p>
+      {unconfirmed !== null && (
+        <Notice tone="warn" role="alert" className="mt-3" data-connector-unconfirmed>
+          {t("connectors.unconfirmed")} {t(unconfirmed === "ok" ? "connectors.unconfirmed_ok" : unconfirmed === "failed" ? "connectors.unconfirmed_fail" : "connectors.refreshing")}
+        </Notice>
+      )}
       {notice === "added" && <Notice tone="info" role="status" className="mt-3" title={t("connectors.add.done")} data-connector-notice>{t("connectors.add.done_note")}</Notice>}
       {notice === "removed" && <Notice tone="info" role="status" className="mt-3" title={t("connectors.remove.done")} data-connector-notice>{t("connectors.remove.done_note")}</Notice>}
       {notice === "gone" && <Notice tone="info" role="status" className="mt-3" data-connector-notice>{t("connectors.details.gone")}</Notice>}

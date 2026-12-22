@@ -25,6 +25,7 @@
     { "url": "-https://a.example", "token": false, "ok": false },
     { "url": "https://a.example/ x", "token": false, "ok": false },
     { "url": "https://a.example/\tx", "token": false, "ok": false },
+    { "url": "https://a.example/\uFEFFx", "token": false, "ok": false },
     { "url": "https://a.example/%40x", "token": false, "ok": true }
   ]
 }

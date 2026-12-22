@@ -55,3 +55,8 @@ Source: owner-approved mockup `m-add-connector.html` (option X2 in-app form, lay
 - **Picker sessions.** Forget carries its session; a stale Forget is a no-op; a chat document load (page-load Started) voids the session and every pick.
 - **Exit 3.** Edits stay off until the list refresh completes; the notice says "refreshed" only if it was, else a fixed "couldn't refresh" line (the form then stays off until the page is opened again).
 - **Declined / residual:** secrets typed into a program's options (chela stores them; the form warns and points to an env file); previously saved http+token entries (chela side); symlink-follow at pick time (closed by chela's file-identity flag once released; `CHELA_IDENTITY_FLAG` stays gated); a settings change between the list read and `mcp test` of a web entry.
+
+## Final fixes (r3)
+
+- Add-program resolves the command once to an absolute path; the dialog shows it and `chela mcp add --command` gets the same path (unresolvable -> invalid). Shutdown flag and active-run counter use SeqCst. U+FEFF in an address is refused on both sides (table case added). The "may have been saved" notice lives at the Connectors list so it survives the details page unmounting.
+- Declined (residual): the concurrent replacement of an entry between the list check and `enable`/`test` of a web connector; another local process that can write chela's settings already has the person's privileges.
