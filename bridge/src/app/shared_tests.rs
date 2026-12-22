@@ -1285,6 +1285,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             theme: Some(crate::preferences::Theme::System),
             text_size: Some(crate::preferences::TextSize::L),
             notifications: Some(false),
+            sidebar_collapsed: Some(false),
             model_reset: true,
             // `false` is the longer encoding.
             first_run: false,
@@ -1341,7 +1342,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
         };
         assert_eq!(
             frame["preferences"],
-            json!({"language":"th","sandbox":sandbox,"model":model(7),"theme":"system","text_size":"l","notifications":false,"model_reset":true,"first_run":false})
+            json!({"language":"th","sandbox":sandbox,"model":model(7),"theme":"system","text_size":"l","notifications":false,"sidebar_collapsed":false,"model_reset":true,"first_run":false})
         );
         assert_eq!(
             frame["setup_check"],

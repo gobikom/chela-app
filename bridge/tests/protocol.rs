@@ -756,6 +756,7 @@ fn preferences_frames_match_their_contract_fixtures() {
         theme,
         text_size,
         notifications,
+        sidebar_collapsed,
     } = command
     else {
         panic!("preferences command expected")
@@ -773,6 +774,7 @@ fn preferences_frames_match_their_contract_fixtures() {
         )
     );
     assert_eq!(notifications, Some(true));
+    assert_eq!(sidebar_collapsed, Some(true));
     // The remembered Safety level is chela's own preset spelling.
     assert_eq!(
         SandboxPreset::from(SafetyPreference::ReadOnly),
@@ -792,8 +794,10 @@ fn preferences_frames_match_their_contract_fixtures() {
         serde_json::from_value(preferences["text_size"].clone()).unwrap();
     let notifications: Option<bool> =
         serde_json::from_value(preferences["notifications"].clone()).unwrap();
+    let sidebar_collapsed: Option<bool> =
+        serde_json::from_value(preferences["sidebar_collapsed"].clone()).unwrap();
     assert_eq!(
-        json!({"language":language,"sandbox":sandbox,"theme":theme,"text_size":text_size,"notifications":notifications,
+        json!({"language":language,"sandbox":sandbox,"theme":theme,"text_size":text_size,"notifications":notifications,"sidebar_collapsed":sidebar_collapsed,
             "model":preferences["model"],"model_reset":preferences["model_reset"],
             "first_run":preferences["first_run"]}),
         *preferences

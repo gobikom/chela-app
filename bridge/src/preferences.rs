@@ -91,6 +91,7 @@ pub struct Preferences {
     pub theme: Option<Theme>,
     pub text_size: Option<TextSize>,
     pub notifications: Option<bool>,
+    pub sidebar_collapsed: Option<bool>,
     pub model_reset: bool,
     pub first_run: bool,
 }
