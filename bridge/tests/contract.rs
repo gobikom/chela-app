@@ -51,7 +51,7 @@ fn fixtures_replay_to_expected_ui_events() {
         names += 1;
     }
     assert_eq!(
-        names, 14,
+        names, 17,
         "fixture count changed: update this test deliberately"
     );
 }
@@ -78,14 +78,39 @@ fn no_chela_marker_reaches_the_expected_ui_events() {
         frames.iter().any(|f| f.contains("agent_stopped")),
         "{frames:?}"
     );
+    // #467: the tool input is the one place the marker may appear, as `tool_started.detail.subject`.
     for frame in &frames {
-        assert!(!frame.to_lowercase().contains(MARKER), "{frame}");
+        assert!(
+            !without_subject(frame).to_lowercase().contains(MARKER),
+            "{frame}"
+        );
     }
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.contains(r#""detail":{"kind":"read","subject":"ac21_marker"}"#)),
+        "{frames:?}"
+    );
     for entry in fs::read_dir(dir()).unwrap() {
         let path = entry.unwrap().path();
         if path.to_string_lossy().ends_with(".expected.jsonl") {
             let text = fs::read_to_string(&path).unwrap();
-            assert!(!text.contains(MARKER), "{}", path.display());
+            for line in text.lines() {
+                assert!(
+                    !without_subject(line).contains(MARKER),
+                    "{}",
+                    path.display()
+                );
+            }
         }
     }
+}
+
+/// The frame with `detail.subject` removed (the one field that may carry tool input, #467).
+fn without_subject(frame: &str) -> String {
+    let mut v: serde_json::Value = serde_json::from_str(frame).unwrap();
+    if let Some(detail) = v.get_mut("detail").and_then(|d| d.as_object_mut()) {
+        detail.remove("subject");
+    }
+    v.to_string()
 }

@@ -1,6 +1,6 @@
 {"type":"turn_started"}
-{"type":"tool_started","id":"t1","name":"read_file"}
+{"type":"tool_started","id":"t1","name":"read_file","detail":{"kind":"read","subject":"a.txt"}}
 {"type":"tool_finished","id":"t1","ok":true,"output":"data"}
-{"type":"tool_started","id":"t2","name":"bash"}
+{"type":"tool_started","id":"t2","name":"bash","detail":{"kind":"command"}}
 {"type":"tool_finished","id":"t2","ok":false,"output":"blocked by policy"}
 {"type":"turn_ended","stop_reason":"done"}

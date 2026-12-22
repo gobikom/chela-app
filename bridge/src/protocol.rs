@@ -254,10 +254,24 @@ pub enum UiEvent {
     Thinking {
         text: String,
     },
-    /// The tool's name only: chela's `input` (arguments, paths, commands) never crosses (#200).
+    /// A reply being written (chela `message_delta`, #467): a preview only, voided by
+    /// `text_delta_reset` and replaced by the authoritative `text`. Display only, never logged.
+    TextDelta {
+        text: String,
+    },
+    /// Chela withdrew the preview it streamed (`message_delta_reset`).
+    TextDeltaReset,
+    /// The tool's name and a bounded display `detail` derived from its input (#467, reopening
+    /// #200 for this one field): the raw `input` never crosses, and the detail is never logged.
     ToolStarted {
         id: String,
         name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<crate::tool_detail::ToolDetail>,
+    },
+    /// The task's model changed (chela `model_switch`); a syntax-checked id only.
+    ModelSwitched {
+        model: String,
     },
     ToolFinished {
         id: String,

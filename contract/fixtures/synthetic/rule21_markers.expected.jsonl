@@ -1,5 +1,5 @@
 {"type":"turn_started"}
-{"type":"tool_started","id":"t1","name":"read_file"}
+{"type":"tool_started","id":"t1","name":"read_file","detail":{"kind":"read","subject":"ac21_marker"}}
 {"type":"tool_finished","id":"t1","ok":true,"output":"data"}
 {"type":"activity","category":"input_not_accepted"}
 {"type":"diagnostic","message":"unhandled chela event: \"other\""}

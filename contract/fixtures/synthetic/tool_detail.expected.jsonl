@@ -1,0 +1,7 @@
+{"type":"turn_started"}
+{"type":"tool_started","id":"a","name":"bash","detail":{"kind":"command","subject":"ls -la","more_lines":2}}
+{"type":"tool_started","id":"b","name":"edit_file","detail":{"kind":"edit","subject":"report.md","added":3,"removed":1}}
+{"type":"tool_started","id":"c","name":"mcp__crm__lookup","detail":{"kind":"connector"}}
+{"type":"tool_started","id":"d","name":"read_file","detail":{"kind":"read"}}
+{"type":"model_switched","model":"gpt-6.2-sol"}
+{"type":"turn_ended","stop_reason":"done"}

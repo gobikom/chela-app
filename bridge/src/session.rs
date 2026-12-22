@@ -339,13 +339,24 @@ impl Session {
             "task_start" | "turn_start" => {}
             "thinking" => out.push(UiEvent::Thinking { text: s(v, "text") }),
             "message" => out.push(UiEvent::Text { text: s(v, "text") }),
+            // #467: a preview of the reply being written; only inside a turn.
+            "message_delta" if self.active => out.push(UiEvent::TextDelta { text: s(v, "text") }),
+            "message_delta_reset" if self.active => out.push(UiEvent::TextDeltaReset),
+            "message_delta" | "message_delta_reset" => {}
+            "model_switch" => {
+                let model = crate::models::shown(v["to"].as_str().unwrap_or_default());
+                if !model.is_empty() {
+                    out.push(UiEvent::ModelSwitched { model });
+                }
+            }
             "tool_call" => {
                 self.last_tool = s(v, "id");
                 let (id, name) = (s(v, "id"), s(v, "name"));
-                // The input is read for change tracking only; it never reaches the UI (#200).
-                self.changes
-                    .on_call(&id, &name, v["input"].as_str().unwrap_or_default());
-                out.push(UiEvent::ToolStarted { id, name });
+                let input = v["input"].as_str().unwrap_or_default();
+                self.changes.on_call(&id, &name, input);
+                // #467: only a bounded display summary of the input crosses, never the input.
+                let detail = Some(crate::tool_detail::detail(&name, input));
+                out.push(UiEvent::ToolStarted { id, name, detail });
             }
             "tool_result" => {
                 let (id, ok, output) = (s(v, "id"), v["is_error"] != true, s(v, "output"));
@@ -658,6 +669,73 @@ mod tests {
         events.iter().flat_map(|e| s.on_event(e)).collect()
     }
 
+    /// #467 T-B3: the tool input reaches the UI only as a bounded `detail.subject`; the raw input
+    /// text and the detail never reach a log line.
+    #[test]
+    fn tool_input_crosses_only_as_detail_and_is_never_logged() {
+        const MARKER: &str = "ac21_marker";
+        let mut s = Session::default();
+        let (out, logged) = crate::lifecycle::warnings::during(|| {
+            feed(
+                &mut s,
+                &[
+                    json!({"type":"turn_start"}),
+                    json!({"type":"message_delta","text":MARKER}),
+                    json!({"type":"tool_call","id":"t1","name":"read_file",
+                           "input":json!({"path":MARKER,"extra":MARKER}).to_string()}),
+                ],
+            )
+        });
+        assert!(logged.iter().all(|l| !l.contains(MARKER)), "{logged:?}");
+        let started = out
+            .iter()
+            .find(|e| matches!(e, UiEvent::ToolStarted { .. }))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_string(started).unwrap(),
+            format!(
+                r#"{{"type":"tool_started","id":"t1","name":"read_file","detail":{{"kind":"read","subject":"{MARKER}"}}}}"#
+            )
+        );
+    }
+
+    /// #467 T-B5: deltas outside a turn are ignored; a model switch with a bad id is dropped.
+    #[test]
+    fn deltas_outside_a_turn_and_bad_model_switches_are_dropped() {
+        let mut s = Session::default();
+        assert!(
+            feed(
+                &mut s,
+                &[
+                    json!({"type":"message_delta","text":"x"}),
+                    json!({"type":"message_delta_reset"}),
+                    json!({"type":"model_switch","to":"bad id!"}),
+                    json!({"type":"model_switch"}),
+                ]
+            )
+            .is_empty()
+        );
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                json!({"type":"message_delta","text":"a"}),
+                json!({"type":"message_delta_reset"}),
+                json!({"type":"model_switch","to":"gpt-6.2"}),
+            ],
+        );
+        assert_eq!(
+            out[1..],
+            [
+                UiEvent::TextDelta { text: "a".into() },
+                UiEvent::TextDeltaReset,
+                UiEvent::ModelSwitched {
+                    model: "gpt-6.2".into()
+                }
+            ]
+        );
+    }
+
     /// #200: chela's text in an approval ack reason, a fatal error code, an unknown event type or a
     /// `process_end` reason reaches no UI event; only fixed codes do.
     #[test]
@@ -683,7 +761,7 @@ mod tests {
         out.extend(feed(
             &mut s,
             &[
-                call("t", "write_file", MARKER),
+                call("t", "write_file", "a.txt"),
                 json!({"type":MARKER}),
                 json!({"type":"error","code":MARKER,"fatal":true,"message":MARKER}),
                 json!({"type":"turn_start"}),
@@ -703,7 +781,11 @@ mod tests {
         assert!(
             out.contains(&UiEvent::ToolStarted {
                 id: "t".into(),
-                name: "write_file".into()
+                name: "write_file".into(),
+                detail: Some(crate::tool_detail::detail(
+                    "write_file",
+                    r#"{"path":"a.txt","content":"x"}"#
+                )),
             }),
             "{out:?}"
         );
