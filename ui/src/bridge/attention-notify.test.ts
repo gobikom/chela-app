@@ -68,11 +68,24 @@ describe("useAttentionNotify", () => {
     expect(taskForNotification(5)).toBe("t-1");
   });
 
-  it("asks for nothing while the window has focus", async () => {
-    focused = true;
+  it("asks even when the page still believes it has focus: the desktop decides (#465)", async () => {
+    focused = true; // WKWebView keeps document.hasFocus() true after the window is hidden with Cmd+H
     const { endTurn } = setup();
     await endTurn();
-    expect(invoke).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("notify_attention", { kind: "reply", number: 1, lang: "en" });
+  });
+
+  it("a notice the desktop declined does not use up the kind", async () => {
+    invoke.mockRejectedValue("notify_not_shown");
+    const { endTurn } = setup();
+    await endTurn();
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    invoke.mockResolvedValue(6);
+    await endTurn();
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 
   it("asks for nothing while the toggle is off", async () => {
@@ -95,6 +108,46 @@ describe("useAttentionNotify", () => {
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     await endTurn();
     expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("a late decline cannot delete a newer entry (focus cleared it, a newer request owns it)", async () => {
+    // The desktop declines by rejecting; `notifyAttention` maps that to "not_shown".
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    invoke.mockImplementation(() => new Promise((resolve, reject) => { pending.push({ resolve, reject }); }));
+    const { endTurn } = setup();
+    await endTurn(); // A: asked, answer delayed
+    await act(async () => { window.dispatchEvent(new Event("focus")); }); // focus clears the entry
+    await endTurn(); // B: asked
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => { pending[1]!.resolve(9); }); // B shown
+    await act(async () => { pending[0]!.reject("notify_not_shown"); }); // A's decline arrives late
+    await endTurn(); // still deduped by B's entry
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("a decline of the request in flight asks again for a same-kind edge that arrived meanwhile", async () => {
+    const answers: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    invoke.mockImplementation(() => new Promise((resolve, reject) => { answers.push({ resolve, reject }); }));
+    const { endTurn } = setup();
+    await endTurn(); // A in flight
+    await endTurn(); // B arrives meanwhile: held, not dropped
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => { answers[0]!.reject("notify_not_shown"); });
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => { answers[1]!.resolve(3); });
+    await endTurn();
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("a held edge is dropped when its task closes: a late decline asks for nothing", async () => {
+    const answers: Array<{ reject: (e: unknown) => void }> = [];
+    invoke.mockImplementation(() => new Promise((_resolve, reject) => { answers.push({ reject }); }));
+    const { hook, endTurn } = setup();
+    await endTurn(); // A in flight
+    await endTurn(); // B held behind A
+    hook.unmount(); // the task is closed (the window is hidden, so the desktop would show a notice)
+    await act(async () => { answers[0]!.reject("notify_not_shown"); });
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it("a different kind is still sent", async () => {

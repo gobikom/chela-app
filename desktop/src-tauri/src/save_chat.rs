@@ -165,7 +165,10 @@ mod tests {
         // A leap day.
         assert_eq!(default_name(1, 1_709_164_800), "chela-task-1-2024-02-29.md");
         // An imported chat (number 0) has no task number.
-        assert_eq!(default_name(0, 1_797_292_800), "chela-imported-2026-12-15.md");
+        assert_eq!(
+            default_name(0, 1_797_292_800),
+            "chela-imported-2026-12-15.md"
+        );
         assert_eq!(default_name(0, 0), "chela-imported-1970-01-01.md");
         // Before 1970 does not panic.
         assert_eq!(default_name(1, -1), "chela-task-1-1969-12-31.md");

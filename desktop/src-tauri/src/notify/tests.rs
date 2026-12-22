@@ -64,7 +64,11 @@ fn text_is_fixed_per_kind_and_lang() {
         (Kind::Approval, Lang::Ja, "タスク 2 は許可を待っています。"),
         (Kind::Reply, Lang::Ja, "タスク 2 に新しい返信があります。"),
         (Kind::Problem, Lang::Ja, "タスク 2 は完了前に止まりました。"),
-        (Kind::Approval, Lang::ZhHans, "任务 2 正在等待您确认是否允许继续。"),
+        (
+            Kind::Approval,
+            Lang::ZhHans,
+            "任务 2 正在等待您确认是否允许继续。",
+        ),
         (Kind::Reply, Lang::ZhHans, "任务 2 有新回复。"),
         (Kind::Problem, Lang::ZhHans, "任务 2 尚未完成就停止了。"),
     ];
@@ -335,4 +339,31 @@ fn the_test_outcomes_are_fixed_words() {
         words,
         ["\"attempted\"", "\"attempted_settings\"", "\"unavailable\""]
     );
+}
+
+#[test]
+fn a_hidden_window_is_background_even_if_it_still_reports_focus() {
+    assert_eq!(foreground(Ok(true), Ok(false)), Ok(false));
+    assert_eq!(foreground(Ok(false), Ok(false)), Ok(false));
+    assert_eq!(foreground(Ok(false), Ok(true)), Ok(false));
+    assert_eq!(foreground(Ok(true), Ok(true)), Ok(true));
+    assert_eq!(foreground(Ok(true), Err(())), Err(()));
+    assert_eq!(foreground(Err(()), Ok(true)), Err(()));
+    assert_eq!(foreground(Ok(false), Err(())), Err(()));
+    assert_eq!(foreground(Err(()), Ok(false)), Err(()));
+}
+
+#[test]
+fn a_hidden_window_gets_the_reply_notice() {
+    let shell = Fake::new(true, foreground(Ok(true), Ok(false)));
+    let got = decide(
+        &shell,
+        slots(),
+        &AtomicU32::new(4),
+        Kind::Reply,
+        1,
+        Lang::En,
+    );
+    assert_eq!(got, Ok(Some(4)));
+    assert_eq!(shell.posted.borrow().len(), 1);
 }

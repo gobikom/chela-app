@@ -81,13 +81,18 @@ describe("background notifications (#277)", () => {
     expect(invoke).toHaveBeenCalledWith("notify_attention", { kind: "approval", number: 2, lang: "th" });
   });
 
+  it("tells a declined notification (window in the foreground, toggle off) from a refused one", async () => {
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue("notify_not_shown") };
+    expect(await notifyAttention("reply", 1, "en")).toBe("not_shown");
+  });
+
   it("is null without IPC, on any refusal, and for anything but a positive integer id", async () => {
     expect(await notifyAttention("reply", 1, "en")).toBeNull();
     for (const result of [null, undefined, 0, -1, 1.5, "3", {}]) {
       w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue(result) };
       expect(await notifyAttention("reply", 1, "en")).toBeNull();
     }
-    for (const error of ["notify_not_shown", "notify_failed", new Error("not allowed by ACL")]) {
+    for (const error of ["notify_failed", new Error("not allowed by ACL")]) {
       w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockRejectedValue(error) };
       expect(await notifyAttention("reply", 1, "en")).toBeNull();
     }

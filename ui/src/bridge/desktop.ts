@@ -83,17 +83,18 @@ export function notifyLang(language: string | undefined): NotifyLang {
 /**
  * Asks the desktop for one background notification (#277). Only closed values go over: the attention kind, the tab
  * number and the language; the desktop picks the fixed text and refuses while the window is focused or the saved
- * toggle is off. Resolves to the id a click will come back with, or `null` (not shown, untracked, refused, or not the
- * desktop). A refusal is never shown (rule #21).
+ * toggle is off. Resolves to the id a click will come back with, `"not_shown"` (the desktop judged the window to be in
+ * the foreground or the toggle off: the page may ask again later), or `null` (untracked, refused, or not the desktop).
+ * A refusal is never shown (rule #21).
  */
-export async function notifyAttention(kind: "approval" | "problem" | "reply", number: number, lang: NotifyLang): Promise<number | null> {
+export async function notifyAttention(kind: "approval" | "problem" | "reply", number: number, lang: NotifyLang): Promise<number | "not_shown" | null> {
   const tauri = internals();
   if (!tauri?.invoke) return null;
   try {
     const id = await tauri.invoke("notify_attention", { kind, number, lang });
     return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return error === "notify_not_shown" ? "not_shown" : null;
   }
 }
 

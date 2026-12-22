@@ -278,7 +278,9 @@ pub(crate) fn file_ok(path: &Path) -> bool {
 fn url_ok(url: &str) -> bool {
     if !text_ok(url, URL_MAX)
         || url.starts_with('-')
-        || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\u{feff}')
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\u{feff}')
         || url.contains(['?', '#'])
     {
         return false;

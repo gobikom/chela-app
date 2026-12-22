@@ -91,10 +91,7 @@ impl Session {
         Record {
             language: preferences.language,
             sandbox: preferences.sandbox,
-            model: preferences
-                .model
-                .as_ref()
-                .map(|m| m.as_str().to_owned()),
+            model: preferences.model.as_ref().map(|m| m.as_str().to_owned()),
             theme: preferences.theme,
             text_size: preferences.text_size,
             notifications: preferences.notifications,
