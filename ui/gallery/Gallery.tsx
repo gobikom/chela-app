@@ -193,6 +193,8 @@ function Disclosures() {
       <Row label="open + count"><Disclosure className="w-80" label="Project skills" count={2} open={a} onToggle={() => setA(!a)}><p className="px-2 text-13 text-muted">The group's body.</p></Disclosure></Row>
       <Row label="closed + count"><Disclosure className="w-80" label="Other source" count={1} open={b} onToggle={() => setB(!b)}><p className="px-2 text-13 text-muted">The group's body.</p></Disclosure></Row>
       <Row label="no count"><Disclosure className="w-80" label="Without a count" open={false} onToggle={() => {}}><span /></Disclosure></Row>
+      <Row label="row, open"><Disclosure variant="row" className="w-80" label="Ran git" open onToggle={() => {}}><pre className="ms-2 rounded-md border border-line-subtle bg-ctl px-2 py-1 font-mono text-12.5 text-fg">git status --short</pre></Disclosure></Row>
+      <Row label="row, closed"><Disclosure variant="row" className="w-80" label="Ran npm" open={false} onToggle={() => {}}><span /></Disclosure></Row>
       <Row label="focus (Tab)"><span className="text-13 text-muted">Tab to a header: an inset 2px ring, no gap.</span></Row>
     </Section>
   );
@@ -343,9 +345,9 @@ function ProviderTiles() {
 }
 
 const STEPS: Step[] = [
-  { id: "1", name: "grep", detail: { kind: "search" }, status: "ok", startedAt: 0, endedAt: 1400 },
+  { id: "1", name: "grep_search", detail: { kind: "search" }, status: "ok", startedAt: 0, endedAt: 1400 },
   { id: "2", name: "read_file", detail: { kind: "read", subject: "sales-2026-12.xlsx" }, status: "ok", startedAt: 1400, endedAt: 2700 },
-  { id: "3", name: "bash", detail: { kind: "command", subject: "python3" }, status: "error", startedAt: 2700, endedAt: 4000 },
+  { id: "3", name: "bash", detail: { kind: "command", subject: "python3" }, command: "python3 report.py --month 2026-12", status: "error", reason: { code: "exit", exit: 2 }, startedAt: 2700, endedAt: 4000 },
   { id: "4", name: "edit_file", detail: { kind: "edit", subject: "report.md", added: 12, removed: 3 }, status: "ok", startedAt: 4000, endedAt: 5000 },
   { id: "5", name: "bash", detail: { kind: "command", subject: "python3" }, status: "running", startedAt: 5000, endedAt: null },
 ];

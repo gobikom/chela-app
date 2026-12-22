@@ -54,7 +54,7 @@ export const APPROVAL_CANCELLED = "approval_cancelled";
 export const APPROVAL_AUTO_DENY_CODES = ["no_readable_action", "malformed_approval", "duplicate_approval", "approval_limit", "approval_unavailable"] as const;
 export type ApprovalAutoDenyCode = (typeof APPROVAL_AUTO_DENY_CODES)[number];
 /** chela's fatal `error.code` values as the bridge forwards them (bridge/src/codes.rs `ERROR_CODES`), plus its `missing`. */
-export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocked", "compact_hook_failed", "compact_interrupted", "compact_noop", "compact_transcript_unavailable", "context_exhausted", "credits_exhausted", "delivery_watchdog_panicked", "delivery_watchdog_spawn_failed", "interrupt_token_unavailable", "mcp_init_failed", "memory_mcp_init_failed", "other", "panic", "policy_capability_denied", "policy_waived", "post_compact_context_added", "post_compact_hook_failed", "prompt", "provider_auth", "provider_init", "provider_warning", "result_path", "retry_failed", "sandbox_confinement_downgraded", "sandbox_gh_conflict", "sandbox_unavailable", "server_error", "share_unknown", "signal_thread_dead", "token_expired", "turn_error", "turn_failed", "usage", "missing"] as const;
+export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocked", "compact_hook_failed", "compact_interrupted", "compact_noop", "compact_transcript_unavailable", "context_exhausted", "credits_exhausted", "delivery_watchdog_panicked", "delivery_watchdog_spawn_failed", "goal_nudge", "interrupt_token_unavailable", "mcp_init_failed", "memory_mcp_init_failed", "other", "panic", "policy_capability_denied", "policy_waived", "post_compact_context_added", "post_compact_hook_failed", "prompt", "provider_auth", "provider_init", "provider_warning", "result_path", "retry_failed", "sandbox_confinement_downgraded", "sandbox_gh_conflict", "sandbox_unavailable", "server_error", "share_unknown", "signal_thread_dead", "token_expired", "turn_error", "turn_failed", "unplanned_edit_warning", "usage", "missing"] as const;
 /**
  * The `error.code` values this UI keeps (#200). Anything else, such as an older bridge's raw chela code, reads as
  * `unknown`, so no upstream text reaches `error.unknown`'s `{{code}}`.
@@ -84,10 +84,15 @@ export function modelIdOk(id: unknown): id is string {
 }
 
 /** The kinds of tool the bridge names in `tool_started.detail` (bridge/src/tool_detail.rs `ToolKind`). */
-export const TOOL_KINDS = ["search", "read", "edit", "command", "web", "connector", "skill", "agent", "other"] as const;
+export const TOOL_KINDS = ["search", "read", "edit", "command", "web", "web_search", "connector", "skill", "agent", "other"] as const;
 export type ToolKind = (typeof TOOL_KINDS)[number];
 /** A bounded, display-only summary of a tool call (#467). `subject` is untrusted text: draw it as a text node, never log it. */
-export type ToolDetail = { kind: ToolKind; subject?: string; added?: number; removed?: number };
+export type ToolDetail = { kind: ToolKind; subject?: string; count?: number; added?: number; removed?: number };
+/** Why a tool call ended (bridge/src/tool_detail.rs `Failure::code` plus `ok` and `blocked`). An unknown code reads as `error`. */
+export const FAILURE_CODES = ["ok", "error", "blocked", "exit", "timeout", "interrupted", "signal", "output_limit"] as const;
+export type FailureCode = (typeof FAILURE_CODES)[number];
+/** The longest command text the bridge sends: 2,000 characters plus a "…" (bridge/src/tool_detail.rs `COMMAND_MAX`). */
+export const MAX_COMMAND_TEXT = 2001;
 /** bridge/src/tool_detail.rs `SUBJECT_MAX`. */
 export const MAX_TOOL_SUBJECT = 200;
 const MAX_TOOL_COUNT = 1_000_000;
@@ -100,9 +105,10 @@ export type UiEvent =
   | { type: "text_delta_reset" }
   | { type: "model_switched"; model: string; provider: Provider }
   | { type: "thinking"; text: string }
-  | { type: "tool_started"; id: string; name: string; detail?: ToolDetail }
-  /** `code` is a fixed word (ok, error, blocked): chela's output never reaches the page. */
-  | { type: "tool_finished"; id: string; ok: boolean; code: string }
+  /** `command`: the full text of a shell command (#476), for the person to open on demand; untrusted text, drawn as a text node, never logged. */
+  | { type: "tool_started"; id: string; name: string; detail?: ToolDetail; command?: string }
+  /** `code` is a fixed word (see `FAILURE_CODES`), `exit` the exit status 1..255 when it is `exit`: chela's output never reaches the page. */
+  | { type: "tool_finished"; id: string; ok: boolean; code: FailureCode; exit?: number }
   /** Sent first in a replay to a socket that attaches mid-turn: how many earlier steps (and failures) the bridge no longer holds rows for. */
   | { type: "earlier_steps"; steps: number; failed: number }
   /**
@@ -203,7 +209,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?" | "boolean?" | "tool-detail";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -213,8 +219,8 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   text_delta_reset: {},
   model_switched: { model: "string", provider: "provider-id" },
   thinking: { text: "string" },
-  tool_started: { id: "string", name: "string", detail: "tool-detail" },
-  tool_finished: { id: "string", ok: "boolean", code: "string" },
+  tool_started: { id: "string", name: "string", detail: "tool-detail", command: "command?" },
+  tool_finished: { id: "string", ok: "boolean", code: "string", exit: "exit?" },
   earlier_steps: { steps: "count", failed: "count" },
   approval_asked: { id: "string", nonce: "string", tool: "string", action: "string", action_masked: "boolean", reason: "string" },
   approval_resolved: { id: "string", decision: "string", error: "string|null" },
@@ -284,23 +290,34 @@ function readToolDetail(value: unknown): ToolDetail | undefined {
   const kind = TOOL_KINDS.find((allowed) => allowed === raw.kind);
   if (!kind) return undefined;
   const count = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= MAX_TOOL_COUNT ? v : v === undefined ? undefined : null);
-  const added = count(raw.added), removed = count(raw.removed);
-  if (added === null || removed === null) return undefined;
+  const added = count(raw.added), removed = count(raw.removed), files = count(raw.count);
+  if (added === null || removed === null || files === null) return undefined;
   const subject = raw.subject;
   if (subject !== undefined && (typeof subject !== "string" || subject.length === 0 || [...subject].length > MAX_TOOL_SUBJECT || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(subject))) return undefined;
   return {
     kind,
     ...(subject !== undefined && { subject }),
+    ...(files !== undefined && { count: files }),
     ...(added !== undefined && { added }),
     ...(removed !== undefined && { removed }),
   };
 }
 
+/** A `tool_started.command`: 1..MAX_COMMAND_TEXT characters, no control characters but newline and tab; else undefined (the row just does not open). */
+function readCommand(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length === 0 || [...value].length > MAX_COMMAND_TEXT || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value.replace(/[\n\t]/g, ""))) return undefined;
+  return value;
+}
+
+/** A `tool_finished.exit`: an integer 1..255, else undefined. */
+const readExit = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 255 ? value : undefined;
+
 const fieldOk = (value: unknown, field: Field) => {
   // Read by `readSkillList` / `readInstructions` in `classifyInner`, never through this check.
   // `tool-detail` is read by `readToolDetail`: a bad or missing one fails closed to a name-only step.
   // `provider-id` of a `model_switched` is read in `classifyInner` (an odd one reads as "other").
-  if (field === "skill-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id") return true;
+  if (field === "skill-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?") return true;
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
@@ -419,12 +436,15 @@ function classifyInner(raw: string): Classified {
   if (type === "tool_started") {
     const { id, name } = record as Extract<UiEvent, { type: "tool_started" }>;
     const detail = readToolDetail(record.detail);
-    return { kind: "known", event: { type, id, name, ...(detail && { detail }) } };
+    const command = detail?.kind === "command" ? readCommand(record.command) : undefined;
+    return { kind: "known", event: { type, id, name, ...(detail && { detail }), ...(command !== undefined && { command }) } };
   }
   // A finished call is projected to its fixed code: an older bridge's `output` never rides along (#467).
   if (type === "tool_finished") {
-    const { id, ok, code } = record as Extract<UiEvent, { type: "tool_finished" }>;
-    return { kind: "known", event: { type, id, ok, code: code === "ok" || code === "blocked" ? code : "error" } };
+    const { id, ok } = record as Extract<UiEvent, { type: "tool_finished" }>;
+    const code = FAILURE_CODES.find((allowed) => allowed === record.code) ?? "error";
+    const exit = code === "exit" ? readExit(record.exit) : undefined;
+    return { kind: "known", event: { type, id, ok, code, ...(exit !== undefined && { exit }) } };
   }
   if (type === "text_delta") return { kind: "known", event: { type, text: (record as { text: string }).text } };
   if (type === "model_switched") return modelIdOk(record.model) ? { kind: "known", event: { type, model: record.model, provider: PROVIDERS.find((allowed) => allowed === record.provider && allowed !== "other") ?? "other" } } : { kind: "malformed", cause: "model_switched.model" };

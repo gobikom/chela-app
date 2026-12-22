@@ -10,7 +10,7 @@ import type { ToolKind } from "../protocol";
 
 /** The glyph of each kind of tool: an icon, or `$` for a command. Decorative: the label says it in words. */
 const KIND_ICON: Record<ToolKind, IconName | "$"> = {
-  search: "search", read: "doc", edit: "edit", command: "$", web: "search", connector: "sliders", skill: "sparkle", agent: "sparkle", other: "settings",
+  search: "search", read: "doc", edit: "edit", command: "$", web: "search", web_search: "search", connector: "sliders", skill: "sparkle", agent: "sparkle", other: "settings",
 };
 
 const ROW = "flex min-h-7 w-full items-center gap-2 rounded-md px-1 text-start text-13 text-text2";
@@ -33,26 +33,36 @@ function Kind({ kind }: { kind: ToolKind }) {
   );
 }
 
-/** One tool call: a plain row (nothing in it opens: a tool's input and output never reach the page). */
+/** One tool call: a plain row. A command row opens to show the command text the bridge sent (bounded, #476); a tool's output never reaches the page. */
 function StepRow({ step }: { step: Step }) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
   const kind = kindOfStep(step);
   const { label } = stepText(step, t);
   const diff = step.detail?.added !== undefined || step.detail?.removed !== undefined;
+  const content = (
+    <>
+      <State status={step.status} />
+      <Kind kind={kind} />
+      {/* A file name or program is the person's own text, in any script: `bdi` keeps its direction from bleeding into the label. */}
+      <bdi dir="auto" className={`min-w-0 truncate ${step.status === "running" ? "chela-shimmer" : ""}`}>{label}</bdi>
+      {diff && (
+        <Badge className="font-mono">
+          {step.detail?.added !== undefined && <span className="text-ok">{`+${step.detail.added}`}</span>}
+          {step.detail?.removed !== undefined && <span className="text-bad">{`−${step.detail.removed}`}</span>}
+        </Badge>
+      )}
+    </>
+  );
+  if (!step.command) {
+    return <li data-step={step.status} className="list-none"><div className={ROW}>{content}</div></li>;
+  }
   return (
     <li data-step={step.status} className="list-none">
-      <div className={ROW}>
-        <State status={step.status} />
-        <Kind kind={kind} />
-        {/* A file name or program is the person's own text, in any script: `bdi` keeps its direction from bleeding into the label. */}
-        <bdi dir="auto" className={`min-w-0 truncate ${step.status === "running" ? "chela-shimmer" : ""}`}>{label}</bdi>
-        {diff && (
-          <Badge className="font-mono">
-            {step.detail?.added !== undefined && <span className="text-ok">{`+${step.detail.added}`}</span>}
-            {step.detail?.removed !== undefined && <span className="text-bad">{`−${step.detail.removed}`}</span>}
-          </Badge>
-        )}
-      </div>
+      <Disclosure variant="row" open={open} onToggle={() => setOpen(!open)} label={content}>
+        {/* The command is the model's text: a text node only, left-to-right, wrapped, never markup. */}
+        <pre className="ms-9 mb-1 mt-0.5 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line-subtle bg-ctl px-2 py-1 font-mono text-12.5 text-fg"><bdi dir="ltr">{step.command}</bdi></pre>
+      </Disclosure>
     </li>
   );
 }
@@ -64,7 +74,7 @@ function StepList({ steps, label }: { steps: Step[]; label: string }) {
 
 /**
  * What chela is doing in the running turn and what it did in the last one (#467): "Thinking… Ns" while it has nothing to show,
- * one row per tool call, and at the end a single "Worked for Ns · N steps" row that opens the same rows again. A step that
+ * one row per tool call (a command row opens to its command text), and at the end a single "Worked for Ns · N steps" row that opens the same rows again. A step that
  * failed stays in the list and is counted. Shown for the task chat only; the text comes from the bridge's bounded detail.
  */
 export function TurnSteps({ steps, summary, running, since, thinking, clean }: {

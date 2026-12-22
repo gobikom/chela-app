@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { approvalReply, createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, FAILURE_CODES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -39,7 +39,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail" } as const;
+  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -50,6 +50,9 @@ describe("protocol mirror", () => {
     // The same attribute on the two optional lists of `TaskInfo` (#222, #224): sent only when chela reported them.
     body = body.replace(/^ {4}TaskInfo \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<Vec<InstructionRow>>|Option<bool>),/g, "$1: $2,"));
+    // The optional `command` of `tool_started` and `exit` of `tool_finished` (#476): sent only for a shell command / an exit failure.
+    body = body.replace(/^ {4}(?:ToolStarted|ToolFinished) \{[^}]*\},/gm, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<CommandText>|Option<u8>),/g, "$1: $2,"));
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
     const out: Record<string, Record<string, string>> = {};
     for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
@@ -63,7 +66,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" } } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2 } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -188,14 +191,51 @@ describe("protocol mirror", () => {
     for (const name of readdirSync(dir).filter((f) => f.endsWith(".expected.jsonl"))) {
       for (const line of readFileSync(resolve(dir, name), "utf8").split("\n").filter(Boolean)) {
         // #467: no exemption: a tool's input and output reach no frame, whatever field they would ride in.
-        expect(line, name).not.toContain("ac21_marker");
+        // #476: only the `command` field of `tool_started` may carry a command's text (owner decision).
+        const frame = Object.fromEntries(Object.entries(JSON.parse(line) as Record<string, unknown>).filter(([k]) => k !== "command"));
+        expect(JSON.stringify(frame), name).not.toContain("ac21_marker");
         const classified = classifyEvent(line);
         expect(classified.kind, `${name}: ${line}`).toBe("known");
         if (classified.kind === "known" && classified.event.type === "tool_started") {
-          expect(Object.keys(JSON.parse(line)).sort(), name).toEqual(["detail", "id", "name", "type"]);
+          // #476: a shell command's text rides `command`, in this one field and no other.
+          const keys = Object.keys(JSON.parse(line)).filter((k) => k !== "command").sort();
+          expect(keys, name).toEqual(["detail", "id", "name", "type"]);
         }
       }
     }
+  });
+
+  it("reads a command's text and an exit status, and drops a bad one without losing the step (#476)", () => {
+    const started = (extra: object, detail: object = { kind: "command", subject: "git" }) => classifyEvent(JSON.stringify({ type: "tool_started", id: "a", name: "bash", detail, ...extra }));
+    expect(started({ command: "git status\n  --short" })).toEqual({ kind: "known", event: { type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "git" }, command: "git status\n  --short" } });
+    for (const bad of ["", 5, null, "a\u001bb", "x".repeat(2002), "a\u202eb"]) {
+      expect(started({ command: bad }), JSON.stringify(bad)).toEqual({ kind: "known", event: { type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "git" } } });
+    }
+    // Only a command step carries one.
+    expect(started({ command: "ls" }, { kind: "read" })).toEqual({ kind: "known", event: { type: "tool_started", id: "a", name: "bash", detail: { kind: "read" } } });
+    expect(started({ command: "ls" }, undefined)).toMatchObject({ kind: "known", event: { type: "tool_started" } });
+    const finished = (code: unknown, exit?: unknown) => classifyEvent(JSON.stringify({ type: "tool_finished", id: "a", ok: false, code, exit }));
+    expect(finished("exit", 2)).toEqual({ kind: "known", event: { type: "tool_finished", id: "a", ok: false, code: "exit", exit: 2 } });
+    for (const exit of [0, 256, -1, 1.5, "2", null]) expect(finished("exit", exit), String(exit)).toEqual({ kind: "known", event: { type: "tool_finished", id: "a", ok: false, code: "exit" } });
+    expect(finished("timeout", 3)).toEqual({ kind: "known", event: { type: "tool_finished", id: "a", ok: false, code: "timeout" } });
+    // An unknown or odd code reads as a plain error; no frame text becomes a code.
+    for (const code of ["ac21_marker", "__proto__"]) expect(finished(code)).toEqual({ kind: "known", event: { type: "tool_finished", id: "a", ok: false, code: "error" } });
+    for (const code of FAILURE_CODES) expect(finished(code)).toMatchObject({ kind: "known", event: { code } });
+  });
+
+  it("every failure code the bridge sends is one this UI knows (bridge/src/tool_detail.rs Failure::code)", () => {
+    const rs = readFileSync(resolve(process.cwd(), "../bridge/src/tool_detail.rs"), "utf8");
+    const body = rs.split("pub fn code(self)")[1]!.split("\n    }\n")[0]!;
+    const sent = [...body.matchAll(/=> "([a-z_]+)"/g)].map((m) => m[1]!);
+    expect(sent.length).toBe(6);
+    for (const code of sent) expect(FAILURE_CODES, code).toContain(code);
+    for (const code of FAILURE_CODES.filter((c) => c !== "ok" && c !== "blocked")) expect(sent, code).toContain(code);
+  });
+
+  it("reads a read_files count and rejects an odd one", () => {
+    const frame = (count: unknown) => classifyEvent(JSON.stringify({ type: "tool_started", id: "a", name: "read_files", detail: { kind: "read", count } }));
+    expect(frame(3)).toEqual({ kind: "known", event: { type: "tool_started", id: "a", name: "read_files", detail: { kind: "read", count: 3 } } });
+    for (const count of [-1, 1.5, "3", null]) expect(frame(count)).toEqual({ kind: "known", event: { type: "tool_started", id: "a", name: "read_files" } });
   });
 
   it("SHAPE equals the Rust field names and types of every UiEvent variant", () => {
@@ -229,7 +269,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && f === "detail") || (type === "model_switched" && f === "provider") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper";
+        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper";
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }

@@ -1,4 +1,8 @@
-use crate::{models::Provider, tool_detail::ToolDetail, wire::SandboxPreset};
+use crate::{
+    models::Provider,
+    tool_detail::{CommandText, ToolDetail},
+    wire::SandboxPreset,
+};
 use serde::{Deserialize, Serialize};
 
 /// Longest accepted prompt text (B5).
@@ -270,7 +274,7 @@ pub enum UiEvent {
         /// The full text of a shell command (#476), bounded, for the UI to show on request. Its
         /// `Debug` hides the text; never logged, never in `detail`.
         #[serde(skip_serializing_if = "Option::is_none")]
-        command: Option<crate::tool_detail::CommandText>,
+        command: Option<CommandText>,
     },
     /// The task's model changed (chela `model_switch`); a syntax-checked id and its provider,
     /// which always change together.

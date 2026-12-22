@@ -868,8 +868,24 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "tool_finished", id: "zz", ok: true, code: "ok" }, 3200);
     expect(useStore.getState().steps).toEqual([
       { id: "a", name: "bash", detail: { kind: "command", subject: "ls" }, status: "ok", startedAt: 2000, endedAt: 3000 },
-      { id: "b", name: "read_file", status: "error", startedAt: 2200, endedAt: 3100 },
+      { id: "b", name: "read_file", status: "error", reason: { code: "error" }, startedAt: 2200, endedAt: 3100 },
     ]);
+  });
+
+  it("keeps a command's text and why a call failed (#476)", () => {
+    apply({ type: "turn_started" }, 1000);
+    apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "git" }, command: "git status" }, 2000);
+    apply({ type: "tool_started", id: "b", name: "bash", detail: { kind: "command", subject: "npm" }, command: "npm test" }, 2100);
+    apply({ type: "tool_started", id: "c", name: "bash" }, 2200);
+    apply({ type: "tool_finished", id: "a", ok: false, code: "exit", exit: 2 }, 3000);
+    apply({ type: "tool_finished", id: "b", ok: true, code: "ok" }, 3100);
+    apply({ type: "tool_finished", id: "c", ok: false, code: "timeout" }, 3200);
+    const [a, b, c] = useStore.getState().steps;
+    expect(a).toMatchObject({ command: "git status", status: "error", reason: { code: "exit", exit: 2 } });
+    expect(b).toMatchObject({ command: "npm test", status: "ok" });
+    expect(b!.reason).toBeUndefined();
+    expect(c).toMatchObject({ status: "error", reason: { code: "timeout" } });
+    expect(c!.command).toBeUndefined();
   });
 
   it("T-U7: keeps at most STEP_LIMIT steps, the newest", () => {
