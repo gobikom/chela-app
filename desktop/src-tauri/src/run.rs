@@ -1103,6 +1103,8 @@ fn build_chat(handle: &AppHandle, url: &str, port: u16) {
                 };
                 match payload.event() {
                     PageLoadEvent::Started => {
+                        // A new chat document: the old one's Add session and picked files are void.
+                        crate::connectors::document_loaded();
                         nav::committed(&mut state, payload.url(), &reload);
                         None
                     }
@@ -2202,6 +2204,8 @@ fn deliver(
 
 /// Chat close or native exit (main thread): end first, then stop. A replayed exit finds nothing.
 pub fn stop(handle: &AppHandle) -> bool {
+    // Any `chela mcp` run in flight (a connector check, an add) stops its process group now.
+    crate::connectors::shutdown();
     let bridge = handle.state::<Bridge>();
     let cutoff = bridge.shutdown_deadline(Instant::now());
     smoke_reveal_cutoff("Quit wait", Some(cutoff));

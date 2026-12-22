@@ -8,6 +8,11 @@ function internals(): TauriInternals | undefined {
   return typeof found?.invoke === "function" ? found : undefined;
 }
 
+/** The desktop shell's `invoke`, or `undefined` on plain web. For a bridge module that owns its own closed command (`connectors.ts`). */
+export function desktopInvoke(): ((command: string, args?: object) => Promise<unknown>) | undefined {
+  return internals()?.invoke;
+}
+
 /** True only inside the desktop shell, where the chat window was granted `pick_folder`. */
 export function hasNativePicker(): boolean {
   return internals() !== undefined;

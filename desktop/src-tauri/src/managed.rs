@@ -765,6 +765,11 @@ impl Managed {
         }
     }
 
+    /// The chela executable this launch runs (the Connectors page runs `chela mcp ...` with it).
+    pub(crate) fn chela_path(&self) -> Option<PathBuf> {
+        self.session().as_ref().map(|s| s.config.chela.clone())
+    }
+
     pub(crate) fn setup_inputs(&self) -> Option<SetupInputs> {
         self.session().as_ref().and_then(|s| s.setup_inputs.clone())
     }

@@ -50,11 +50,17 @@ pub(crate) enum Key {
     QuitMoreTimeHint,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     QuitExtended,
+    ConnectorTitle,
+    ConnectorIntro,
+    ConnectorProgram,
+    ConnectorOptions,
+    ConnectorAllow,
+    ConnectorDeny,
 }
 
 impl Key {
     #[cfg(test)]
-    const ALL: [Key; 10] = [
+    const ALL: [Key; 16] = [
         Key::NotifyApproval,
         Key::NotifyReply,
         Key::NotifyProblem,
@@ -65,6 +71,12 @@ impl Key {
         Key::QuitMoreTime,
         Key::QuitMoreTimeHint,
         Key::QuitExtended,
+        Key::ConnectorTitle,
+        Key::ConnectorIntro,
+        Key::ConnectorProgram,
+        Key::ConnectorOptions,
+        Key::ConnectorAllow,
+        Key::ConnectorDeny,
     ];
 
     const fn id(self) -> &'static str {
@@ -79,6 +91,12 @@ impl Key {
             Key::QuitMoreTime => "native.quit.more_time",
             Key::QuitMoreTimeHint => "native.quit.more_time_hint",
             Key::QuitExtended => "native.quit.extended",
+            Key::ConnectorTitle => "native.connector.title",
+            Key::ConnectorIntro => "native.connector.intro",
+            Key::ConnectorProgram => "native.connector.program",
+            Key::ConnectorOptions => "native.connector.options",
+            Key::ConnectorAllow => "native.connector.allow",
+            Key::ConnectorDeny => "native.connector.deny",
         }
     }
 }

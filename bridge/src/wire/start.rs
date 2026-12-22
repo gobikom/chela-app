@@ -366,6 +366,25 @@ fn program_path(
     }
 }
 
+/// The chela executable exactly as a task launch resolves it ([`program_path`] against the bridge's own working directory and
+/// `PATH`), for any other run of chela (the Connectors page). `None`: nothing matches.
+pub fn resolve_chela(executable: &Path) -> Option<PathBuf> {
+    let base = std::env::current_dir().ok()?;
+    program_path(executable, &base, std::env::var_os("PATH").as_deref())
+}
+
+/// `CHELA_HOME` made absolute against the bridge's working directory when it is set and relative, else `None` (chela then reads
+/// the environment as it is). A task launch and every other run of chela pass this same value, so they use the same settings
+/// folder whatever folder chela is started in.
+pub fn chela_home_absolute() -> Option<std::ffi::OsString> {
+    let home = std::env::var_os("CHELA_HOME").filter(|h| !h.is_empty())?;
+    let path = PathBuf::from(&home);
+    if path.is_absolute() {
+        return None;
+    }
+    Some(std::env::current_dir().ok()?.join(path).into_os_string())
+}
+
 /// The spawn's step in the child, before chela is executed: enter the held, verified directory
 /// (`fchdir`, never its path) and, belt and braces, require that `.` has the pinned identity.
 /// Async-signal-safe: `fchdir(2)` and `stat(2)` only, no allocation. The `pre_exec` closure
@@ -465,6 +484,9 @@ fn chela_command(
     approval_channel: bool,
 ) -> Command {
     let mut cmd = Command::new(executable);
+    if let Some(home) = chela_home_absolute() {
+        cmd.env("CHELA_HOME", home);
+    }
     cmd.args(["--interactive", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--model", model]);
     if let Some(preset) = sandbox {

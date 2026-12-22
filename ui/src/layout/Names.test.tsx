@@ -6,7 +6,6 @@ import { createTaskStore } from "../bridge/store";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { parseEvent } from "../protocol";
-import { SHOW_CONNECTOR_NAMES } from "./Connectors";
 import { Instructions } from "./Instructions";
 import { SHOW_SKILL_NAMES, Skills } from "./Skills";
 
@@ -39,9 +38,8 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("ships with skill names on (owner sign-off) and connector names off", () => {
+it("ships with skill names on (owner sign-off); connector names come from chela mcp list in the desktop only", () => {
   expect(SHOW_SKILL_NAMES).toBe(true);
-  expect(SHOW_CONNECTOR_NAMES).toBe(false);
 });
 
 describe("Skills names", () => {

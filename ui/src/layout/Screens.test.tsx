@@ -6,7 +6,6 @@ import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
 import { ManagedApp } from "../ManagedApp";
-import { SHOW_CONNECTOR_NAMES } from "./Connectors";
 import { SHOW_SKILL_NAMES } from "./Skills";
 
 class FixtureSocket {
@@ -50,9 +49,8 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
 });
 
-it("skill names are on (owner sign-off), connector names are off", () => {
+it("skill names are on (owner sign-off)", () => {
   expect(SHOW_SKILL_NAMES).toBe(true);
-  expect(SHOW_CONNECTOR_NAMES).toBe(false);
 });
 
 it.each([
@@ -99,6 +97,12 @@ it.each([
   await i18n.changeLanguage("zh-Hans");
   await open("连接", info({ connectors }));
   expect(screen.getByText(text)).toBeVisible();
+});
+
+it("plain web Connectors has no rows, no management action and no data hook for one", async () => {
+  await open("Connectors", info({ connectors: 2 }));
+  for (const label of ["Add connector", "Add…", "Remove", "Check connection"]) expect(screen.queryByRole("button", { name: new RegExp(label) })).toBeNull();
+  expect(document.querySelector("[data-connector-row], [data-connector-add-button], [data-connector-list]")).toBeNull();
 });
 
 it("Connectors copy writes the exact constant", async () => {
