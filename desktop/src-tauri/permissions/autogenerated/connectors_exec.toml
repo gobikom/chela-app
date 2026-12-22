@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connectors-exec"
+description = "Enables the connectors_exec command without any pre-configured scope."
+commands.allow = ["connectors_exec"]
+
+[[permission]]
+identifier = "deny-connectors-exec"
+description = "Denies the connectors_exec command without any pre-configured scope."
+commands.deny = ["connectors_exec"]

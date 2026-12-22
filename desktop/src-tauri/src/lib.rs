@@ -138,6 +138,7 @@ pub fn run() {
         run::smoke_rendered,
         picker::pick_folder,
         connectors::connectors,
+        connectors::connectors_exec,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
@@ -158,6 +159,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         picker::pick_folder,
         connectors::connectors,
+        connectors::connectors_exec,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,

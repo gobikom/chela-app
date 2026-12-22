@@ -11,6 +11,14 @@
 //!   table of at most [`KEPT_MAX`] entries) and is passed to chela as one argv item. This app never opens,
 //!   reads, stores or logs the file or what is in it: only a metadata check (absolute, regular, not a link).
 //!   The page gets an id and the file name, for display inside `<bdi>` only.
+//! - Two commands, two permissions (`capabilities` audit): `connectors` never starts a user program; `connectors_exec` is the
+//!   only way to add a Program connector, check any connector (`mcp test` starts its program) or enable one. Each of those
+//!   also needs a NATIVE approval ([`Approver`], a system dialog from Rust, never the WebView) that names the exact program
+//!   file and options, and the command runs only if the person allows it there.
+//! - Secrets: a web address may not hold a user name, password, query or fragment, and a token file needs https
+//!   ([`url_ok`], [`build_add`]). Program options are a user-typed program contract: the form tells the person to keep
+//!   passwords and keys in an environment file (`--env-file`); options are held only in form state until submit, are
+//!   never stored, echoed back, listed or logged here (the list gives no arguments and the log lines carry no text).
 //! - The page gets a closed [`Reply`]. chela's stderr is never read; its stdout is parsed into the closed
 //!   rows below and discarded. Errors are fixed outcomes chosen by exit code only. Logs carry only the
 //!   subcommand and the exit code.
@@ -19,10 +27,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 mod run;
 
@@ -81,6 +90,9 @@ pub(crate) struct AddRequest {
     pub command: Option<String>,
     #[serde(default)]
     pub args: Vec<String>,
+    /// The Add session (from `Begin`) the file ids belong to.
+    #[serde(default)]
+    pub session: u32,
     #[serde(default)]
     pub token_file: Option<u32>,
     #[serde(default)]
@@ -97,13 +109,43 @@ pub(crate) struct AddRequest {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     List {},
-    PickFile { purpose: FilePurpose },
+    /// Starts an Add session: older picks stop working. Answered with [`Reply::Session`].
+    Begin {},
+    PickFile {
+        purpose: FilePurpose,
+        session: u32,
+    },
+    /// Forgets one picked file (Clear).
+    Release {
+        id: u32,
+    },
+    /// Ends the Add session and forgets every pick.
     Forget {},
     Add(AddRequest),
-    Enable { name: String },
-    Disable { name: String },
-    Test { name: String },
-    Remove { name: String },
+    Enable {
+        name: String,
+    },
+    Disable {
+        name: String,
+    },
+    Test {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+impl Request {
+    /// The requests that can start a user program: add of a Program connector, check (`mcp test`) and enable. Only
+    /// `connectors_exec` takes these, and only `connectors` takes the rest.
+    pub(crate) fn needs_exec(&self) -> bool {
+        match self {
+            Request::Add(req) => req.transport == Transport::Program,
+            Request::Test { .. } | Request::Enable { .. } => true,
+            _ => false,
+        }
+    }
 }
 
 /// chela's `mcp test` statuses.
@@ -164,6 +206,10 @@ pub(crate) enum Reply {
         name: String,
     },
     Cancelled,
+    /// An Add session was started.
+    Session {
+        id: u32,
+    },
     Added,
     /// The name is taken and `replace` was not asked for.
     Exists,
@@ -173,8 +219,11 @@ pub(crate) enum Reply {
     Rejected,
     /// chela exit 1: it could not read a file it was given.
     FileProblem,
-    /// chela exit 3: it could not write its settings.
-    NotSaved,
+    /// chela exit 3: its settings may or may not have been written (the failure can come after the rename). The page
+    /// refreshes the list before it offers a retry.
+    Unconfirmed,
+    /// The person did not allow the program in the native dialog; nothing ran.
+    Denied,
     Done,
     NotFound,
     Tested {
@@ -217,14 +266,34 @@ pub(crate) fn file_ok(path: &Path) -> bool {
         && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
-/// The URL rule of chela (`http`/`https` with a host), plus a length cap, no control character or space.
+/// The URL rule of chela (`http`/`https` with a host), plus a length cap, no control character or space, and no secret
+/// carrier: no user name, password, query string or fragment (a token goes in a token file).
 fn url_ok(url: &str) -> bool {
     text_ok(url, URL_MAX)
         && !url.starts_with('-')
         && !url.chars().any(|c| c.is_control() || c.is_whitespace())
-        && url::Url::parse(url)
-            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.has_host())
+        && url::Url::parse(url).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.has_host()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.query().is_none()
+                && u.fragment().is_none()
+        })
 }
+
+/// A token is sent as a Bearer header, so a token file needs an https address.
+fn is_https(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
+}
+
+/// TODO(chela identity flag): a parallel chela change adds a flag that makes chela verify the picked file's identity
+/// (device and inode, taken at pick time in [`Kept`]) on the descriptor it reads. Its name is not final, so no flag is passed
+/// to the current chela. When it lands, set this to `Some("--...")`, add the identity to the argument vector in
+/// [`build_add`], and gate on `chela --version` (`wire::supports_*`). Until then [`add`] re-checks the identity here, right
+/// before the run, which narrows the window but does not close it.
+#[allow(dead_code)]
+const CHELA_IDENTITY_FLAG: Option<&str> = None;
 
 /// The argument vector of `chela mcp add`, built only from checked values. `token` and `env` are the
 /// resolved paths of the picked files.
@@ -254,6 +323,9 @@ pub(crate) fn build_add(
             }
             argv.extend(["--url".into(), url.into()]);
             if let Some(path) = token {
+                if !is_https(url) {
+                    return Err(Invalid::Combination);
+                }
                 if !file_ok(path) {
                     return Err(Invalid::File);
                 }
@@ -373,10 +445,10 @@ pub(crate) fn parse_test(stdout: &[u8]) -> Option<(TestStatus, Option<u32>)> {
     Some((status, count))
 }
 
-/// The fixed log line for one run: the subcommand and the exit code only (rule #21).
-fn note(sub: &'static str, ran: &run::Ran) {
+/// The fixed log line for one run: the subcommand and the exit code only, never an argument, name, address or path (rule #21).
+fn log_line(sub: &'static str, ran: &run::Ran) -> Option<String> {
     let ending = match ran {
-        run::Ran::Exited { code: Some(0), .. } => return,
+        run::Ran::Exited { code: Some(0), .. } => return None,
         run::Ran::Exited {
             code: Some(code), ..
         } => format!("exit={code}"),
@@ -384,18 +456,26 @@ fn note(sub: &'static str, ran: &run::Ran) {
         run::Ran::TimedOut => "timeout".to_owned(),
         run::Ran::NotRun => "not-run".to_owned(),
     };
-    crate::stop_log::warning(format!("chela-app: mcp {sub} {ending}\n"));
+    Some(format!("chela-app: mcp {sub} {ending}\n"))
 }
 
-fn exec(exe: &Path, sub: &'static str, argv: &[OsString], wait: Duration) -> run::Ran {
-    let ran = run::run(exe, argv, wait);
-    note(sub, &ran);
+fn exec(
+    exe: &Path,
+    sub: &'static str,
+    argv: &[OsString],
+    wait: Duration,
+    cancel: &run::Cancel,
+) -> run::Ran {
+    let ran = run::run(exe, argv, wait, cancel);
+    if let Some(line) = log_line(sub, &ran) {
+        crate::stop_log::warning(line);
+    }
     ran
 }
 
-fn list_rows(exe: &Path) -> Option<Vec<Row>> {
+fn list_rows(exe: &Path, cancel: &run::Cancel) -> Option<Vec<Row>> {
     let argv: Vec<OsString> = vec!["mcp".into(), "list".into(), "--json".into()];
-    match exec(exe, "list", &argv, LIST_WAIT) {
+    match exec(exe, "list", &argv, LIST_WAIT, cancel) {
         run::Ran::Exited {
             code: Some(0),
             stdout,
@@ -404,49 +484,171 @@ fn list_rows(exe: &Path) -> Option<Vec<Row>> {
     }
 }
 
+/// A file's identity (device, inode) taken when it was picked, compared again right before chela runs.
+pub(crate) type Identity = Option<(u64, u64)>;
+
+#[cfg(unix)]
+pub(crate) fn identity_of(path: &Path) -> Identity {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn identity_of(_: &Path) -> Identity {
+    None
+}
+
 /// The session-only table of picked files.
 struct Kept {
     next: u32,
-    items: Vec<(u32, FilePurpose, PathBuf)>,
+    items: Vec<Picked>,
+}
+
+struct Picked {
+    id: u32,
+    session: u32,
+    purpose: FilePurpose,
+    path: PathBuf,
+    identity: Identity,
 }
 
 static KEPT: Mutex<Kept> = Mutex::new(Kept {
     next: 1,
     items: Vec::new(),
 });
+/// The current Add session. A pick or an add from an older one is refused, and a dialog that returns after the session
+/// changed is dropped.
+static SESSION: AtomicU32 = AtomicU32::new(1);
 
 fn kept() -> MutexGuard<'static, Kept> {
     KEPT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Starts a new Add session: every earlier pick is forgotten.
+pub(crate) fn begin_session() -> u32 {
+    kept().items.clear();
+    SESSION
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1)
+        .max(1)
+}
+
 impl Kept {
-    fn remember(&mut self, purpose: FilePurpose, path: PathBuf) -> u32 {
+    fn remember(&mut self, session: u32, purpose: FilePurpose, path: PathBuf) -> u32 {
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
         // One file per purpose is in use at a time: a new pick replaces the older one of its purpose.
-        self.items.retain(|(_, p, _)| *p != purpose);
-        self.items.push((id, purpose, path));
+        self.items.retain(|p| p.purpose != purpose);
+        let identity = identity_of(&path);
+        self.items.push(Picked {
+            id,
+            session,
+            purpose,
+            path,
+            identity,
+        });
         while self.items.len() > KEPT_MAX {
             self.items.remove(0);
         }
         id
     }
 
-    fn get(&self, id: u32, purpose: FilePurpose) -> Option<PathBuf> {
-        self.items
+    /// The path of a pick of this session and purpose whose file is still the same file.
+    fn get(&self, id: u32, session: u32, purpose: FilePurpose) -> Option<PathBuf> {
+        let picked = self
+            .items
             .iter()
-            .find(|(i, p, _)| *i == id && *p == purpose)
-            .map(|(_, _, path)| path.clone())
+            .find(|p| p.id == id && p.session == session && p.purpose == purpose)?;
+        (picked.identity.is_some() && identity_of(&picked.path) == picked.identity)
+            .then(|| picked.path.clone())
     }
 }
 
-/// Add or replace: checks the values, then the name, then runs `chela mcp add`.
-fn add(exe: &Path, req: &AddRequest) -> Reply {
+/// What the native dialog shows: the exact program file and options, and the work they allow.
+pub(crate) enum Prompt<'a> {
+    /// Registering a Program connector: the file name of the program and every option.
+    AddProgram {
+        program: &'a str,
+        args: &'a [String],
+    },
+    /// Starting an already registered program (`mcp test`, `enable`): its file name as chela lists it.
+    RunProgram { program: &'a str },
+}
+
+/// The native approval. The real one is a system dialog (not the WebView); tests use a fake.
+pub(crate) trait Approver {
+    fn approve(&self, prompt: &Prompt<'_>) -> bool;
+}
+
+/// The program's file name, as shown to the person: the last path component of what was typed.
+pub(crate) fn program_name(command: &str) -> &str {
+    command
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(command)
+}
+
+/// The dialog text in `lang`: fixed words plus the program's file name and every option.
+pub(crate) fn dialog_text(lang: crate::notify::Lang, prompt: &Prompt<'_>) -> (String, String) {
+    use crate::i18n::{Key, text};
+    let mut body = format!(
+        "{}\n\n{}: {}",
+        text(lang, Key::ConnectorIntro),
+        text(lang, Key::ConnectorProgram),
+        match prompt {
+            Prompt::AddProgram { program, .. } | Prompt::RunProgram { program } => *program,
+        }
+    );
+    if let Prompt::AddProgram { args, .. } = prompt {
+        body.push_str(&format!(
+            "\n{}: {}",
+            text(lang, Key::ConnectorOptions),
+            args.len()
+        ));
+        for arg in args.iter().take(ARGS_MAX) {
+            body.push_str(&format!(
+                "\n  {}",
+                arg.chars().take(200).collect::<String>()
+            ));
+        }
+    }
+    (text(lang, Key::ConnectorTitle).to_owned(), body)
+}
+
+struct NativeApprover {
+    window: WebviewWindow,
+    lang: crate::notify::Lang,
+}
+
+impl Approver for NativeApprover {
+    fn approve(&self, prompt: &Prompt<'_>) -> bool {
+        use crate::i18n::{Key, text};
+        let (title, body) = dialog_text(self.lang, prompt);
+        self.window
+            .app_handle()
+            .dialog()
+            .message(body)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .parent(&self.window)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                text(self.lang, Key::ConnectorAllow).to_owned(),
+                text(self.lang, Key::ConnectorDeny).to_owned(),
+            ))
+            .blocking_show()
+    }
+}
+
+/// Add or replace: checks the values, then the name, asks for approval of a program, then runs `chela mcp add`.
+fn add(exe: &Path, req: &AddRequest, approver: &dyn Approver, cancel: &run::Cancel) -> Reply {
     let (token, env) = {
         let table = kept();
         let find = |id: Option<u32>, purpose| match id {
             None => Ok(None),
-            Some(id) => table.get(id, purpose).map(Some).ok_or(()),
+            Some(id) => table.get(id, req.session, purpose).map(Some).ok_or(()),
         };
         match (
             find(req.token_file, FilePurpose::Token),
@@ -459,7 +661,7 @@ fn add(exe: &Path, req: &AddRequest) -> Reply {
     let Ok(argv) = build_add(req, token.as_deref(), env.as_deref()) else {
         return Reply::Invalid;
     };
-    let Some(rows) = list_rows(exe) else {
+    let Some(rows) = list_rows(exe, cancel) else {
         return Reply::Failed;
     };
     let taken = rows
@@ -468,27 +670,62 @@ fn add(exe: &Path, req: &AddRequest) -> Reply {
     if taken && !req.replace {
         return Reply::Exists;
     }
-    match exec(exe, "add", &argv, EDIT_WAIT) {
+    if req.transport == Transport::Program {
+        let command = req.command.as_deref().unwrap_or_default().trim();
+        let prompt = Prompt::AddProgram {
+            program: program_name(command),
+            args: &req.args,
+        };
+        if !approver.approve(&prompt) {
+            return Reply::Denied;
+        }
+    }
+    // Last look at the picked files, as close to the run as this side can get.
+    let same = |id: Option<u32>, purpose| {
+        id.is_none_or(|id| kept().get(id, req.session, purpose).is_some())
+    };
+    if !same(req.token_file, FilePurpose::Token) || !same(req.env_file, FilePurpose::Env) {
+        return Reply::Invalid;
+    }
+    match exec(exe, "add", &argv, EDIT_WAIT, cancel) {
         run::Ran::Exited { code: Some(0), .. } => {
             // Only the files this add used: a second add (another page) keeps its own picks.
             kept()
                 .items
-                .retain(|(id, _, _)| Some(*id) != req.token_file && Some(*id) != req.env_file);
+                .retain(|p| Some(p.id) != req.token_file && Some(p.id) != req.env_file);
             Reply::Added
         }
         run::Ran::Exited { code: Some(2), .. } => Reply::Rejected,
         run::Ran::Exited { code: Some(1), .. } => Reply::FileProblem,
-        run::Ran::Exited { code: Some(3), .. } => Reply::NotSaved,
+        run::Ran::Exited { code: Some(3), .. } => Reply::Unconfirmed,
         _ => Reply::Failed,
     }
 }
 
-fn named(exe: &Path, sub: &'static str, name: &str) -> Reply {
+fn named(
+    exe: &Path,
+    sub: &'static str,
+    name: &str,
+    approver: &dyn Approver,
+    cancel: &run::Cancel,
+) -> Reply {
     let Ok(argv) = build_named(sub, name) else {
         return Reply::Invalid;
     };
+    if sub == "test" || sub == "enable" {
+        // Both can start the connector's program: ask first when it is one (the list gives its file name, never its options).
+        if let Some(rows) = list_rows(exe, cancel)
+            && let Some(row) = rows.iter().find(|r| r.name.as_deref() == Some(name))
+            && row.transport == "program"
+            && !approver.approve(&Prompt::RunProgram {
+                program: row.target.as_deref().unwrap_or("?"),
+            })
+        {
+            return Reply::Denied;
+        }
+    }
     let wait = if sub == "test" { TEST_WAIT } else { EDIT_WAIT };
-    match exec(exe, sub, &argv, wait) {
+    match exec(exe, sub, &argv, wait, cancel) {
         run::Ran::Exited { code: Some(0), .. } if sub != "test" => Reply::Done,
         // `test` exits 1 for a failed check but still prints its status.
         run::Ran::Exited {
@@ -509,22 +746,26 @@ fn named(exe: &Path, sub: &'static str, name: &str) -> Reply {
             Reply::NotFound
         }
         run::Ran::Exited { code: Some(2), .. } if sub == "remove" => Reply::NotFound,
+        run::Ran::Exited { code: Some(3), .. } if sub != "test" => Reply::Unconfirmed,
         _ => Reply::Failed,
     }
 }
 
 /// Runs one request that needs chela. Blocking.
-pub(crate) fn execute(exe: &Path, request: Request) -> Reply {
+fn execute(exe: &Path, request: Request, approver: &dyn Approver, cancel: &run::Cancel) -> Reply {
     match request {
         Request::List {} => {
-            list_rows(exe).map_or(Reply::Failed, |connectors| Reply::Listed { connectors })
+            list_rows(exe, cancel).map_or(Reply::Failed, |connectors| Reply::Listed { connectors })
         }
-        Request::Add(req) => add(exe, &req),
-        Request::Enable { name } => named(exe, "enable", &name),
-        Request::Disable { name } => named(exe, "disable", &name),
-        Request::Test { name } => named(exe, "test", &name),
-        Request::Remove { name } => named(exe, "remove", &name),
-        Request::PickFile { .. } | Request::Forget {} => Reply::Failed,
+        Request::Add(req) => add(exe, &req, approver, cancel),
+        Request::Enable { name } => named(exe, "enable", &name, approver, cancel),
+        Request::Disable { name } => named(exe, "disable", &name, approver, cancel),
+        Request::Test { name } => named(exe, "test", &name, approver, cancel),
+        Request::Remove { name } => named(exe, "remove", &name, approver, cancel),
+        Request::Begin {}
+        | Request::PickFile { .. }
+        | Request::Release { .. }
+        | Request::Forget {} => Reply::Failed,
     }
 }
 
@@ -566,7 +807,14 @@ fn display_name(path: &Path) -> String {
         .collect()
 }
 
-async fn pick(window: WebviewWindow, purpose: FilePurpose) -> Result<Reply, &'static str> {
+async fn pick(
+    window: WebviewWindow,
+    purpose: FilePurpose,
+    session: u32,
+) -> Result<Reply, &'static str> {
+    if session != SESSION.load(Ordering::Acquire) {
+        return Ok(Reply::Invalid);
+    }
     let picked = picker::open(window, Picker::ChatConnector, Dialog::File(None)).await?;
     let Some(picked) = picked else {
         return Ok(Reply::Cancelled);
@@ -580,43 +828,102 @@ async fn pick(window: WebviewWindow, purpose: FilePurpose) -> Result<Reply, &'st
         return Ok(Reply::Failed);
     };
     let name = display_name(&path);
-    let id = kept().remember(purpose, path);
+    let mut table = kept();
+    // A dialog that returns after the session ended (Clear, Back, a new Add page) is dropped, not remembered.
+    if session != SESSION.load(Ordering::Acquire) {
+        return Ok(Reply::Cancelled);
+    }
+    let id = table.remember(session, purpose, path);
     Ok(Reply::Picked { id, name })
 }
 
-/// The Connectors page's one command. The page sends a closed request and gets a closed reply.
-#[tauri::command]
-pub(crate) async fn connectors(
-    window: WebviewWindow,
-    request: Request,
-) -> Result<Reply, &'static str> {
-    use tauri::Manager;
+fn gate(window: &WebviewWindow) -> Result<(), &'static str> {
     let url = window.url().ok();
     if let Err(why) = picker::authorize(window.label(), url.as_ref(), picker::granted()) {
         crate::stop_log::warning(format!("chela-app: connectors refused ({why:?})\n"));
         return Err(FAILED);
     }
+    Ok(())
+}
+
+async fn run_request(
+    window: WebviewWindow,
+    request: Request,
+    lang: Option<crate::notify::Lang>,
+) -> Result<Reply, &'static str> {
     match request {
-        Request::PickFile { purpose } => return pick(window, purpose).await,
+        Request::Begin {} => {
+            return Ok(Reply::Session {
+                id: begin_session(),
+            });
+        }
+        Request::PickFile { purpose, session } => return pick(window, purpose, session).await,
+        Request::Release { id } => {
+            kept().items.retain(|p| p.id != id);
+            return Ok(Reply::Done);
+        }
         Request::Forget {} => {
-            kept().items.clear();
+            begin_session();
             return Ok(Reply::Done);
         }
         _ => {}
     }
     let handle = window.app_handle().clone();
-    let Some(exe) = crate::run::managed(&handle).chela_path() else {
+    let Some(exe) = crate::run::managed(&handle)
+        .chela_path()
+        .and_then(|p| chela_bridge::wire::resolve_chela(&p))
+    else {
         return Ok(Reply::Unavailable);
     };
     let Some(running) = Running::take() else {
         return Ok(Reply::Busy);
     };
+    let approver = NativeApprover {
+        window,
+        lang: lang.unwrap_or(crate::notify::Lang::En),
+    };
     let done = tauri::async_runtime::spawn_blocking(move || {
         let _running = running;
-        execute(&exe, request)
+        execute(&exe, request, &approver, &run::Cancel::default())
     })
     .await;
     Ok(done.unwrap_or(Reply::Failed))
+}
+
+/// The Connectors page's command for everything that never starts a user program. The page sends a closed request and gets
+/// a closed reply. An execution-capable request is refused here: it has its own command and permission.
+#[tauri::command]
+pub(crate) async fn connectors(
+    window: WebviewWindow,
+    request: Request,
+) -> Result<Reply, &'static str> {
+    gate(&window)?;
+    if request.needs_exec() {
+        crate::stop_log::warning("chela-app: connectors refused (needs exec)\n".into());
+        return Err(FAILED);
+    }
+    run_request(window, request, None).await
+}
+
+/// The execution-capable operations: add a Program connector, check a connector, enable one. Each asks the person in a
+/// native dialog before chela runs (see [`Approver`]).
+#[tauri::command]
+pub(crate) async fn connectors_exec(
+    window: WebviewWindow,
+    request: Request,
+    lang: Option<crate::notify::Lang>,
+) -> Result<Reply, &'static str> {
+    gate(&window)?;
+    if !request.needs_exec() {
+        crate::stop_log::warning("chela-app: connectors_exec refused (not exec)\n".into());
+        return Err(FAILED);
+    }
+    run_request(window, request, lang).await
+}
+
+/// App shutdown: stops any run in flight and every later one.
+pub(crate) fn shutdown() {
+    run::shutdown();
 }
 
 #[cfg(test)]

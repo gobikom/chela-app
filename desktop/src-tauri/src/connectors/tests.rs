@@ -2,6 +2,43 @@
 //! `chela` here is a script in a temp folder that records its arguments and prints canned output.
 use super::*;
 use std::fs;
+use std::sync::Mutex;
+
+/// A fake native dialog: answers as told and records what it was shown.
+struct Dialog {
+    allow: bool,
+    shown: Mutex<Vec<String>>,
+}
+
+impl Dialog {
+    fn new(allow: bool) -> Self {
+        Dialog {
+            allow,
+            shown: Mutex::new(vec![]),
+        }
+    }
+
+    fn shown(&self) -> Vec<String> {
+        self.shown.lock().unwrap().clone()
+    }
+}
+
+impl Approver for Dialog {
+    fn approve(&self, prompt: &Prompt<'_>) -> bool {
+        let (_, body) = dialog_text(crate::notify::Lang::En, prompt);
+        self.shown.lock().unwrap().push(body);
+        self.allow
+    }
+}
+
+/// `execute` with a dialog that allows everything.
+fn execute(exe: &Path, request: Request) -> Reply {
+    super::execute(exe, request, &Dialog::new(true), &run::Cancel::default())
+}
+
+fn execute_with(exe: &Path, request: Request, dialog: &Dialog) -> Reply {
+    super::execute(exe, request, dialog, &run::Cancel::default())
+}
 
 fn add_req(name: &str, transport: Transport) -> AddRequest {
     AddRequest {
@@ -12,6 +49,7 @@ fn add_req(name: &str, transport: Transport) -> AddRequest {
         args: vec![],
         token_file: None,
         env_file: None,
+        session: 0,
         autoload: None,
         timeout_secs: None,
         replace: false,
@@ -351,7 +389,7 @@ fn a_test_result_is_a_closed_status() {
 fn the_page_cannot_widen_a_request() {
     let ok = |json: &str| serde_json::from_str::<Request>(json).is_ok();
     assert!(ok(r#"{"action":"list"}"#));
-    assert!(ok(r#"{"action":"pick_file","purpose":"token"}"#));
+    assert!(ok(r#"{"action":"pick_file","purpose":"token","session":1}"#));
     assert!(ok(r#"{"action":"remove","name":"gh"}"#));
     assert!(ok(
         r#"{"action":"add","name":"gh","transport":"web","url":"https://a.example","token_file":3}"#
@@ -371,29 +409,191 @@ fn the_page_cannot_widen_a_request() {
 }
 
 #[test]
-fn a_picked_file_stays_here_one_per_purpose_and_a_wrong_id_finds_nothing() {
+fn a_picked_file_belongs_to_one_session_one_purpose_and_the_same_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let a_path = regular(dir.path(), "a");
+    let b_path = regular(dir.path(), "b");
+    let c_path = regular(dir.path(), "c");
     let mut table = Kept {
         next: 1,
         items: vec![],
     };
-    let a = table.remember(FilePurpose::Token, "/a".into());
-    let b = table.remember(FilePurpose::Env, "/b".into());
-    assert_eq!(table.get(a, FilePurpose::Token), Some("/a".into()));
+    let a = table.remember(7, FilePurpose::Token, a_path.clone());
+    let b = table.remember(7, FilePurpose::Env, b_path.clone());
+    assert_eq!(table.get(a, 7, FilePurpose::Token), Some(a_path.clone()));
     assert_eq!(
-        table.get(a, FilePurpose::Env),
+        table.get(a, 7, FilePurpose::Env),
         None,
         "an id is for its purpose only"
     );
-    assert_eq!(table.get(b, FilePurpose::Env), Some("/b".into()));
-    let c = table.remember(FilePurpose::Token, "/c".into());
     assert_eq!(
-        table.get(a, FilePurpose::Token),
+        table.get(a, 8, FilePurpose::Token),
+        None,
+        "a pick is for its Add session only"
+    );
+    assert_eq!(table.get(b, 7, FilePurpose::Env), Some(b_path));
+    let c = table.remember(7, FilePurpose::Token, c_path);
+    assert_eq!(
+        table.get(a, 7, FilePurpose::Token),
         None,
         "a new pick replaces the old one"
     );
-    assert_eq!(table.get(c, FilePurpose::Token), Some("/c".into()));
-    assert_eq!(table.get(999, FilePurpose::Token), None);
+    assert!(table.get(c, 7, FilePurpose::Token).is_some());
+    assert_eq!(table.get(999, 7, FilePurpose::Token), None);
     assert!(table.items.len() <= KEPT_MAX);
+    // The file at the picked path was swapped for another one: its identity no longer matches.
+    fs::remove_file(&a_path).unwrap();
+    let again = table.remember(7, FilePurpose::Token, regular(dir.path(), "d"));
+    let swapped = table
+        .items
+        .iter()
+        .find(|p| p.id == again)
+        .unwrap()
+        .path
+        .clone();
+    fs::remove_file(&swapped).unwrap();
+    fs::write(dir.path().join("other"), "y").unwrap();
+    fs::rename(dir.path().join("other"), &swapped).unwrap();
+    assert_eq!(
+        table.get(again, 7, FilePurpose::Token),
+        None,
+        "a different file at the same path is refused"
+    );
+}
+
+#[test]
+fn a_new_add_session_forgets_every_earlier_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = kept().remember(4_000_001, FilePurpose::Token, regular(dir.path(), "t"));
+    let first = begin_session();
+    let second = begin_session();
+    assert_ne!(first, second);
+    assert_eq!(kept().get(id, 4_000_001, FilePurpose::Token), None);
+}
+
+#[test]
+fn the_identity_flag_is_not_passed_to_the_current_chela() {
+    assert_eq!(
+        CHELA_IDENTITY_FLAG, None,
+        "TODO: wire the flag when chela's parallel change lands"
+    );
+}
+
+#[test]
+fn a_web_address_may_not_carry_a_secret() {
+    for bad in [
+        "https://user:pw-SENTINEL@a.example/mcp",
+        "https://user@a.example/mcp",
+        "https://a.example/mcp?token=SENTINEL",
+        "https://a.example/mcp?",
+        "https://a.example/mcp#SENTINEL",
+    ] {
+        let req = web("gh", bad);
+        assert_eq!(build_add(&req, None, None), Err(Invalid::Url), "{bad}");
+    }
+    assert!(build_add(&web("gh", "https://a.example/mcp/v1"), None, None).is_ok());
+}
+
+#[test]
+fn a_token_file_needs_https() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = regular(dir.path(), "token.txt");
+    assert_eq!(
+        build_add(&web("gh", "http://a.example"), Some(&token), None),
+        Err(Invalid::Combination)
+    );
+    assert!(build_add(&web("gh", "https://a.example"), Some(&token), None).is_ok());
+    // Without a token file, plain http is still allowed (a local server).
+    assert!(build_add(&web("gh", "http://127.0.0.1:8080"), None, None).is_ok());
+}
+
+#[test]
+fn the_log_line_names_the_subcommand_and_the_exit_only() {
+    let ran = run::Ran::Exited {
+        code: Some(2),
+        stdout: b"SENTINEL-ARG SENTINEL-URL".to_vec(),
+    };
+    assert_eq!(
+        log_line("add", &ran).as_deref(),
+        Some("chela-app: mcp add exit=2\n")
+    );
+    assert_eq!(
+        log_line(
+            "list",
+            &run::Ran::Exited {
+                code: Some(0),
+                stdout: vec![]
+            }
+        ),
+        None
+    );
+    assert_eq!(
+        log_line("test", &run::Ran::TimedOut).as_deref(),
+        Some("chela-app: mcp test timeout\n")
+    );
+}
+
+#[test]
+fn what_chela_lists_never_carries_an_argument_a_url_or_an_env_name_to_the_page() {
+    let list = r#"{"servers":[{"name":"p","valid":true,"transport":"stdio","target":"npx","enabled":true,"auth_token":false,
+      "env_keys":["ENV-KEY-SENTINEL"],"invalid_env_keys":0,"args":["ARG-SENTINEL"],"url":"https://u:URL-SENTINEL@a.example/?k=Q-SENTINEL","command":"/x/CMD-SENTINEL"}]}"#;
+    let rows = parse_list(list.as_bytes()).unwrap();
+    let sent = serde_json::to_string(&rows).unwrap();
+    for sentinel in [
+        "ENV-KEY-SENTINEL",
+        "ARG-SENTINEL",
+        "URL-SENTINEL",
+        "Q-SENTINEL",
+        "CMD-SENTINEL",
+    ] {
+        assert!(!sent.contains(sentinel), "{sentinel}");
+    }
+}
+
+#[test]
+fn the_dialog_names_the_program_file_and_every_option() {
+    let args = vec!["-y".to_owned(), "@x/server".to_owned()];
+    let prompt = Prompt::AddProgram {
+        program: program_name("/usr/local/bin/npx"),
+        args: &args,
+    };
+    let (title, body) = dialog_text(crate::notify::Lang::En, &prompt);
+    assert!(!title.is_empty());
+    assert!(
+        body.contains("npx") && !body.contains("/usr/local"),
+        "the file name, not the path: {body}"
+    );
+    assert!(body.contains("Options: 2") && body.contains("-y") && body.contains("@x/server"));
+    let run = dialog_text(
+        crate::notify::Lang::Th,
+        &Prompt::RunProgram { program: "npx" },
+    )
+    .1;
+    assert!(run.contains("npx"));
+}
+
+#[test]
+fn only_the_execution_capable_requests_are_exec() {
+    let exec = |json: &str| serde_json::from_str::<Request>(json).unwrap().needs_exec();
+    assert!(exec(
+        r#"{"action":"add","name":"a","transport":"program","command":"npx"}"#
+    ));
+    assert!(exec(r#"{"action":"test","name":"a"}"#));
+    assert!(exec(r#"{"action":"enable","name":"a"}"#));
+    assert!(!exec(
+        r#"{"action":"add","name":"a","transport":"web","url":"https://a.example"}"#
+    ));
+    for json in [
+        r#"{"action":"list"}"#,
+        r#"{"action":"begin"}"#,
+        r#"{"action":"forget"}"#,
+        r#"{"action":"release","id":1}"#,
+        r#"{"action":"pick_file","purpose":"env","session":1}"#,
+        r#"{"action":"disable","name":"a"}"#,
+        r#"{"action":"remove","name":"a"}"#,
+    ] {
+        assert!(!exec(json), "{json}");
+    }
 }
 
 #[cfg(unix)]
@@ -526,7 +726,7 @@ mod runs {
         for (code, want) in [
             (2, Reply::Rejected),
             (1, Reply::FileProblem),
-            (3, Reply::NotSaved),
+            (3, Reply::Unconfirmed),
             (4, Reply::Failed),
             (127, Reply::Failed),
         ] {
@@ -574,9 +774,10 @@ mod runs {
         let dir = tempfile::tempdir().unwrap();
         let token = regular(dir.path(), "token.txt");
         fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-        let id = kept().remember(FilePurpose::Token, token.clone());
+        let id = kept().remember(77, FilePurpose::Token, token.clone());
         let req = AddRequest {
             token_file: Some(id),
+            session: 77,
             ..web("gh", "https://a.example")
         };
         assert_eq!(execute(&fake.exe, Request::Add(req)), Reply::Added);
@@ -584,7 +785,7 @@ mod runs {
         assert_eq!(runs[1][5], "--auth-token-file");
         assert_eq!(runs[1][6], token.to_str().unwrap());
         assert!(
-            kept().get(id, FilePurpose::Token).is_none(),
+            kept().get(id, 77, FilePurpose::Token).is_none(),
             "the picked path is forgotten after an add"
         );
     }
@@ -607,6 +808,7 @@ mod runs {
         assert_eq!(
             fake.runs(),
             [
+                vec!["mcp", "list", "--json"],
                 vec!["mcp", "enable", "gh", "--json"],
                 vec!["mcp", "disable", "gh", "--json"],
                 vec!["mcp", "remove", "gh"]
@@ -622,7 +824,7 @@ mod runs {
             execute(&fake.exe, Request::Remove { name: "gh".into() }),
             Reply::NotFound
         );
-        fake.answer("remove", 3, "");
+        fake.answer("remove", 1, "");
         assert_eq!(
             execute(&fake.exe, Request::Remove { name: "gh".into() }),
             Reply::Failed
@@ -668,23 +870,225 @@ mod runs {
         );
     }
 
-    #[test]
-    fn a_run_that_will_not_finish_is_stopped_and_a_missing_chela_is_not_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let sleeper = fs::canonicalize(dir.path()).unwrap().join("chela");
-        fs::write(&sleeper, "#!/bin/sh\nsleep 30\n").unwrap();
-        fs::set_permissions(
-            &sleeper,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    /// A `chela` that starts a descendant in the same group, tells the test its pid through a FIFO (the readiness
+    /// handshake: the write blocks until the test reads), then waits.
+    fn sleeper(dir: &Path) -> (PathBuf, PathBuf) {
+        let root = fs::canonicalize(dir).unwrap();
+        let fifo = root.join("ready");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a plain mkfifo on a path in the test's own temp folder.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let exe = root.join("chela");
+        fs::write(
+            &exe,
+            format!(
+                "#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\n",
+                fifo.display()
+            ),
         )
         .unwrap();
-        // A wait of zero is the deadline already passed: the group is killed at once.
-        assert_eq!(run::run(&sleeper, &[], Duration::ZERO), run::Ran::TimedOut);
-        let missing = dir.path().join("nope");
+        fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        (exe, fifo)
+    }
+
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// Reads the descendant's pid (blocks until the script is up), then waits until that process is gone.
+    fn pid_from(fifo: &Path) -> i32 {
+        fs::read_to_string(fifo).unwrap().trim().parse().unwrap()
+    }
+
+    fn assert_gone(pid: i32) {
+        // The kill is already delivered when `run` returns; the parent that reaps the orphan runs in another process, so
+        // give it scheduler turns (no sleeping on a clock: the loop ends as soon as the process is gone).
+        for _ in 0..2_000_000 {
+            if !alive(pid) {
+                return;
+            }
+            std::thread::yield_now();
+        }
+        panic!("the descendant {pid} is still running");
+    }
+
+    #[test]
+    fn cancelling_stops_the_whole_group_and_the_run_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, fifo) = sleeper(dir.path());
+        let cancel = run::Cancel::default();
+        let worker = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || run::run(&exe, &[], Duration::from_secs(120), &cancel))
+        };
+        let pid = pid_from(&fifo);
+        assert!(alive(pid));
+        cancel.cancel();
         assert_eq!(
-            run::run(&missing, &[], Duration::from_secs(1)),
+            worker.join().unwrap(),
+            run::Ran::TimedOut,
+            "the run ended: there is no reader left to wait for"
+        );
+        assert_gone(pid);
+    }
+
+    #[test]
+    fn a_timeout_stops_the_whole_group_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, fifo) = sleeper(dir.path());
+        // The deadline is far enough that the script is up first (the handshake read is what proves it).
+        let worker = std::thread::spawn(move || {
+            run::run(&exe, &[], Duration::from_secs(2), &run::Cancel::default())
+        });
+        let pid = pid_from(&fifo);
+        assert_eq!(worker.join().unwrap(), run::Ran::TimedOut);
+        assert_gone(pid);
+    }
+
+    #[test]
+    fn a_missing_chela_is_not_run() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            run::run(
+                &dir.path().join("nope"),
+                &[],
+                Duration::from_secs(1),
+                &run::Cancel::default()
+            ),
             run::Ran::NotRun
         );
+    }
+
+    #[test]
+    fn a_program_is_run_only_after_the_native_dialog_allows_it() {
+        let fake = Fake::new();
+        fake.answer("list", 0, r#"{"servers":[]}"#);
+        let req = AddRequest {
+            args: vec!["-y".into(), "@x/server".into()],
+            ..program("files", "/opt/bin/npx")
+        };
+        let deny = Dialog::new(false);
+        assert_eq!(
+            execute_with(&fake.exe, Request::Add(req.clone()), &deny),
+            Reply::Denied
+        );
+        assert_eq!(fake.runs(), [["mcp", "list", "--json"]], "no add ran");
+        assert_eq!(deny.shown().len(), 1);
+        assert!(deny.shown()[0].contains("npx") && deny.shown()[0].contains("@x/server"));
+        let allow = Dialog::new(true);
+        assert_eq!(
+            execute_with(&fake.exe, Request::Add(req), &allow),
+            Reply::Added
+        );
+        assert_eq!(fake.runs().last().unwrap()[..3], ["mcp", "add", "files"]);
+    }
+
+    #[test]
+    fn a_web_connector_needs_no_dialog() {
+        let fake = Fake::new();
+        fake.answer("list", 0, r#"{"servers":[]}"#);
+        let dialog = Dialog::new(false);
+        let reply = execute_with(
+            &fake.exe,
+            Request::Add(web("gh", "https://a.example")),
+            &dialog,
+        );
+        assert_eq!(reply, Reply::Added);
+        assert!(dialog.shown().is_empty());
+    }
+
+    #[test]
+    fn check_and_enable_of_a_program_connector_ask_first_and_a_web_one_does_not() {
+        let fake = Fake::new();
+        fake.answer("list", 0, super::LIST);
+        for request in [
+            Request::Test {
+                name: "memory".into(),
+            },
+            Request::Enable {
+                name: "memory".into(),
+            },
+        ] {
+            let deny = Dialog::new(false);
+            assert_eq!(
+                execute_with(&fake.exe, request.clone(), &deny),
+                Reply::Denied
+            );
+            assert_eq!(deny.shown().len(), 1);
+            assert!(deny.shown()[0].contains("npx"));
+        }
+        assert!(
+            fake.runs().iter().all(|run| run[1] == "list"),
+            "neither test nor enable ran"
+        );
+        fake.answer("test", 0, r#"{"status":"ok","tool_count":1}"#);
+        let allow = Dialog::new(true);
+        assert!(matches!(
+            execute_with(
+                &fake.exe,
+                Request::Test {
+                    name: "memory".into()
+                },
+                &allow
+            ),
+            Reply::Tested { .. }
+        ));
+        let web_dialog = Dialog::new(false);
+        assert!(matches!(
+            execute_with(
+                &fake.exe,
+                Request::Test {
+                    name: "github".into()
+                },
+                &web_dialog
+            ),
+            Reply::Tested { .. }
+        ));
+        assert!(web_dialog.shown().is_empty());
+    }
+
+    #[test]
+    fn exit_3_is_unconfirmed_never_nothing_was_changed() {
+        let fake = Fake::new();
+        fake.answer("list", 0, r#"{"servers":[]}"#);
+        fake.answer("add", 3, "");
+        fake.answer("disable", 3, "");
+        fake.answer("remove", 3, "");
+        assert_eq!(
+            execute(&fake.exe, Request::Add(web("a", "https://a.example"))),
+            Reply::Unconfirmed
+        );
+        assert_eq!(
+            execute(&fake.exe, Request::Disable { name: "a".into() }),
+            Reply::Unconfirmed
+        );
+        assert_eq!(
+            execute(&fake.exe, Request::Remove { name: "a".into() }),
+            Reply::Unconfirmed
+        );
+    }
+
+    #[test]
+    fn credential_sentinels_never_reach_chelas_argv_or_the_reply() {
+        let fake = Fake::new();
+        fake.answer("list", 0, r#"{"servers":[]}"#);
+        for url in [
+            "https://user:SENTINEL-PW@a.example/",
+            "https://a.example/?key=SENTINEL-Q",
+            "https://a.example/#SENTINEL-F",
+        ] {
+            assert_eq!(
+                execute(&fake.exe, Request::Add(web("gh", url))),
+                Reply::Invalid
+            );
+        }
+        assert!(
+            fake.runs().is_empty(),
+            "a refused address never starts chela"
+        );
+        let argv: String = fake.runs().concat().concat();
+        assert!(!argv.contains("SENTINEL"));
     }
 
     #[test]
