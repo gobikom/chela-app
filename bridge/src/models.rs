@@ -73,9 +73,17 @@ pub enum Provider {
     Anthropic,
 }
 
+/// The id as chela v1.56.0 routes it: one leading `chela/` is dropped first (`main.rs`
+/// `resolve_model_and_mode`), so `chela/gpt-6` is OpenAI and `chela/agent/x` is Claude Code. The
+/// one function every provider decision uses: task launch, Settings rows, Test and key selection.
+pub fn routing_id(id: &str) -> &str {
+    id.strip_prefix("chela/").unwrap_or(id)
+}
+
 impl Provider {
     /// Prefix table in chela's order (most specific first).
     pub fn for_id(id: &str) -> Self {
+        let id = routing_id(id);
         const OPENAI: [&str; 4] = ["gpt-", "o1-", "o3-", "o4-"];
         if id.starts_with("agent/") {
             Self::ClaudeCode
@@ -275,6 +283,17 @@ mod tests {
             ("opencode/glm-5.2", Opencode),
             ("opencode/gpt-5.5", Opencode),
             ("agent/claude-sonnet-5", ClaudeCode),
+            // chela v1.56.0 drops one leading `chela/` before it routes.
+            ("chela/gpt-6", Openai),
+            ("chela/claude-sonnet-5", Anthropic),
+            ("chela/deepseek-v4-pro", Deepseek),
+            ("chela/agent/claude-sonnet-5", ClaudeCode),
+            ("chela/chatgpt-codex/gpt-5.5", Chatgpt),
+            ("chela/grok-sub/grok-4.7", Grok),
+            ("chela/opencode/glm-5.2", Opencode),
+            ("chela/glm-5.2", Zai),
+            // Only one prefix is dropped.
+            ("chela/chela/gpt-6", Anthropic),
         ] {
             assert_eq!(Provider::for_id(id), provider, "{id}");
         }

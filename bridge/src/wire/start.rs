@@ -1267,8 +1267,8 @@ pwd -P > ran
         write_script(
             &exe,
             &format!(
-                // Only the listed names are recorded: the inherited environment never reaches disk.
-                "#!/bin/sh\nenv | grep -E '^(ANTHROPIC_API_KEY|PATH)=(sk-test-|/nowhere)' > '{}'\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
+                // Fixed markers only, from shell builtins: the inherited environment never reaches disk.
+                "#!/bin/sh\n{{ case \"$ANTHROPIC_API_KEY\" in sk-test-*) echo \"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\";; esac\nif [ \"$PATH\" = /nowhere ]; then echo PATH=/nowhere; fi; }} > '{}'\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
                 env_out.display(),
                 argv_out.display()
             ),
