@@ -41,7 +41,7 @@ const LOOK: Record<CardVariant, string> = {
   list: `${surface} bg-card divide-y divide-row-line overflow-hidden`,
   interactive: `${surface} text-start text-fg *:aria-disabled:opacity-60 ${CLICKABLE}`,
   selectable: `${surface} bg-card cursor-pointer motion-safe:transition-[border-color] hover:border-line-subtle has-[:checked]:border-ring ${FOCUS_WITHIN}`,
-  dashed: "rounded-xl border border-dashed border-line-subtle bg-transparent text-muted",
+  dashed: "rounded-xl border border-dashed border-line-subtle bg-transparent",
 };
 
 /** The one card surface. `className` is layout only (margin, width, min-height, flex, grid); text size and colour come from `size` / `tone`. */
@@ -54,7 +54,9 @@ export const Card = forwardRef<HTMLElement, Props>(function Card(
   const fillClass = variant !== "interactive" ? "" : fill === "ctl" ? "bg-ctl hover:bg-ctl-h" : "bg-card hover:border-ring/45";
   const live = variant === "dashed" && Tag === "button" ? `${CLICKABLE} hover:border-ring/45 hover:text-fg aria-disabled:text-dim` : "";
   const padding = variant === "list" ? "p-0" : PAD[pad];
-  const text = `${size ? SIZE[size] : ""} ${tone ? TONE[tone] : ""}`;
+  // One text colour class: dashed defaults to muted, an explicit tone replaces it (two colour utilities resolve by stylesheet order).
+  const toneClass = tone ? TONE[tone] : variant === "dashed" ? "text-muted" : "";
+  const text = `${size ? SIZE[size] : ""} ${toneClass}`;
   const type = Tag === "button" ? { type: "button" as const } : {};
   return (
     <Tag ref={ref} {...type} {...rest} className={`${LOOK[variant]} ${padding} ${edge} ${fillClass} ${live} ${text} ${className}`.replace(/\s+/g, " ").trim()}>

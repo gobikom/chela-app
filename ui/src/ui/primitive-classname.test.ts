@@ -11,13 +11,25 @@ const PRIMITIVES = new Set(["Card", "Switch"]);
 export function textClassNames(source: string): string[] {
   const file = ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const out: string[] = [];
+  // Same-file string constants (`const CARD = "…"`) are resolved, so typography can't hide behind a name.
+  const consts = new Map<string, ts.Node>();
+  const findConsts = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) consts.set(n.name.text, n.initializer);
+    ts.forEachChild(n, findConsts);
+  };
+  findConsts(file);
   const visit = (node: ts.Node) => {
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && PRIMITIVES.has(node.tagName.getText(file))) {
       for (const attr of node.attributes.properties) {
         if (!ts.isJsxAttribute(attr) || attr.name.getText(file) !== "className" || !attr.initializer) continue;
         const text: string[] = [];
+        const seen = new Set<string>();
         const collect = (n: ts.Node) => {
           if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) text.push(n.text);
+          if (ts.isIdentifier(n) && consts.has(n.text) && !seen.has(n.text)) {
+            seen.add(n.text);
+            collect(consts.get(n.text)!);
+          }
           ts.forEachChild(n, collect);
         };
         collect(attr.initializer);
@@ -44,5 +56,7 @@ describe("primitive className is layout only (Card, Switch)", () => {
     expect(textClassNames('<Switch className={`-my-2 ${x ? "text-muted" : ""}`} />')).toEqual(["Switch::text-muted"]);
     expect(textClassNames('<Card className="m-6 w-56 text-center" />')).toEqual([]);
     expect(textClassNames('<div className="text-sm"><Card className="mt-4" /></div>')).toEqual([]);
+    expect(textClassNames('const CARD = "w-full text-sm"; const x = <Card className={CARD} />;')).toEqual(["Card::text-sm"]);
+    expect(textClassNames('const BOX = `mt-2 ${"font-medium"}`; const x = <Card className={`${BOX} grow`} />;')).toEqual(["Card::font-medium"]);
   });
 });
