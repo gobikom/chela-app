@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import type { Helper } from "../bridge/store";
 import { modelLabel, useModelChoice } from "./model-choice";
+import { Card } from "../ui/Card";
 
 /** At most this many rows are drawn; the rest are counted. */
 export const HELPER_ROWS = 12;
@@ -45,7 +46,7 @@ function ordered(helpers: Helper[]): Helper[] {
 }
 
 /** The task's helpers (chela sub-agents): what kind, which model, how it ended and how long it took. Shown only when there is one. */
-export function Helpers({ className }: { className?: string }) {
+export function Helpers() {
   const { t } = useTranslation();
   const helpers = useOwner((s) => s.helpers);
   const taskModel = useOwner((s) => s.taskInfo?.model ?? null);
@@ -60,7 +61,7 @@ export function Helpers({ className }: { className?: string }) {
   const elapsed = (h: Helper) =>
     h.status === "running" ? (now - h.startedAt) / 1000 : (h.durationSecs ?? ((h.endedAt ?? h.startedAt) - h.startedAt) / 1000);
   return (
-    <section aria-labelledby="helpers-title" className={className}>
+    <Card as="section" aria-labelledby="helpers-title">
       <h2 id="helpers-title" className="text-sm font-semibold">{t("workspace.helpers.title")}</h2>
       <p className="mt-2 text-sm text-muted">
         {running > 0 ? t("workspace.helpers.running_count", { count: running }) : t("workspace.helpers.all_finished")}
@@ -81,6 +82,6 @@ export function Helpers({ className }: { className?: string }) {
         ))}
       </ul>
       {rows.length > shown.length && <p className="mt-2 text-sm text-muted">{t("workspace.helpers.more", { count: rows.length - shown.length })}</p>}
-    </section>
+    </Card>
   );
 }

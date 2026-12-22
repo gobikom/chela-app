@@ -1,3 +1,4 @@
+import { Card } from "../ui/Card";
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreferenceLanguage } from "../bridge/management";
@@ -38,18 +39,14 @@ export function LanguageSwitch({ variant = "segmented", persist = true }: { vari
     return (
       <div role="radiogroup" aria-label="Language / ภาษา" className="flex flex-col gap-2">
         {CARDS.map((l) => (
-          <label
-            key={l.code}
-            lang={l.code}
-            className="flex min-h-[62px] cursor-pointer items-center gap-3 rounded-xl border border-card-line bg-card px-3.5 py-3 text-sm motion-safe:transition-[border-color] hover:border-line-subtle has-[:checked]:border-ring has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ring"
-          >
+          <Card as="label" variant="selectable" key={l.code} lang={l.code} className="flex min-h-[62px] items-center gap-3 text-sm">
             <input type="radio" name="lang" value={l.code} checked={current === l.code} onChange={() => change(l.code)} className="peer sr-only" />
             <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
             <span className="min-w-0">
               <span className="block text-15 font-semibold">{l.big}</span>
               <span className="block text-muted">{t("welcome.lang_use", { lng: l.code })}</span>
             </span>
-          </label>
+          </Card>
         ))}
       </div>
     );

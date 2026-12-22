@@ -4,7 +4,8 @@ import { BreakHints } from "../i18n/BreakHints";
 import { BOT_LIMIT, spoofable, type Bot, type Revision } from "../bridge/management";
 import { unsafeName } from "./drawable";
 import { basename } from "./folder";
-import { Button, FOCUS_EDGE } from "../ui/Button";
+import { Button } from "../ui/Button";
+import { Card } from "../ui/Card";
 import { IconButton } from "../ui/IconButton";
 import { Notice } from "../ui/Notice";
 
@@ -57,10 +58,10 @@ export function HomeBots({ bots, selectedId, usable, busy, onSelect, onNew, onEd
         ))}
         {!full && (
           <li className="flex">
-            <button type="button" data-bot-new-card aria-disabled={!canNew || undefined} onClick={(event) => { if (canNew) onNew(event.currentTarget); }}
-              className={`flex min-h-[64px] w-full items-center justify-center rounded-xl border border-dashed border-line-subtle bg-transparent p-3 text-13 text-muted hover:border-ring/45 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:text-dim focus-visible:border-solid ${FOCUS_EDGE}`}>
+            <Card as="button" variant="dashed" data-bot-new-card aria-disabled={!canNew || undefined} onClick={(event) => { if (canNew) onNew(event.currentTarget); }}
+              className="flex min-h-[64px] w-full items-center justify-center">
               <BreakHints text={`+ ${t("bots.new_card")}`} />
-            </button>
+            </Card>
           </li>
         )}
       </ul>
@@ -100,9 +101,9 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove, revi
   );
   return (
     <li ref={root} data-bot={bot.id} className="relative flex">
-      <button type="button" data-bot-select={bot.id} aria-pressed={selected} aria-disabled={!usable || busy || undefined}
+      <Card as="button" variant="interactive" selected={selected} data-bot-select={bot.id} aria-pressed={selected} aria-disabled={!usable || busy || undefined}
         aria-describedby={usable ? undefined : "home-bots-unavailable"} onClick={() => { if (usable && !busy) onSelect(); }}
-        className={`flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 rounded-xl border bg-card py-2.5 ps-3.5 pe-11 text-start text-fg hover:border-ring/45 aria-disabled:cursor-not-allowed *:aria-disabled:opacity-60 ${FOCUS_EDGE} ${selected ? "border-ring" : "border-card-line"}`}>
+        className="flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 py-2.5 pe-11">
         <span className="flex min-w-0 items-center gap-2 text-14 font-semibold">
           <span aria-hidden="true">{bot.emoji}</span>
           <bdi dir="auto" className="block min-w-0 truncate" data-bot-name>{name}</bdi>
@@ -112,7 +113,7 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove, revi
           <span className="sr-only">{t("bots.folder_label", { name: folder })}</span>
           <bdi aria-hidden="true" dir="ltr" className="block min-w-0 truncate" data-bot-folder>{folder}</bdi>
         </span>
-      </button>
+      </Card>
       <div className="absolute end-1.5 top-1.5">
         <IconButton ref={button} aria-haspopup="menu" aria-expanded={panel !== null} aria-controls={panel === null ? undefined : menuId}
           aria-label={label} data-bot-menu={bot.id}

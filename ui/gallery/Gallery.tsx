@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { applyAppearance, currentTheme } from "../src/appearance";
 import { Badge } from "../src/ui/Badge";
 import { Button } from "../src/ui/Button";
+import { Card } from "../src/ui/Card";
 import { ChelaMark } from "../src/ui/ChelaMark";
 import { CopyCommand } from "../src/ui/CopyCommand";
 import { Field, FieldArea } from "../src/ui/Field";
@@ -12,6 +13,7 @@ import { PageTabs } from "../src/ui/PageTabs";
 import { Popover } from "../src/ui/Popover";
 import { ScrollFade } from "../src/ui/ScrollFade";
 import { Segmented } from "../src/ui/Segmented";
+import { Switch } from "../src/ui/Switch";
 import { Select } from "../src/ui/Select";
 import { TipButton } from "../src/ui/Tooltip";
 
@@ -160,6 +162,63 @@ function Segments() {
   );
 }
 
+function Switches() {
+  const [on, setOn] = useState(true);
+  const [off, setOff] = useState(false);
+  const [small, setSmall] = useState(true);
+  return (
+    <Section primitive="Switch">
+      <Row label="md off / on"><Switch aria-label="Off" checked={off} onChange={setOff} /><Switch aria-label="On" checked={on} onChange={setOn} /></Row>
+      <Row label="sm off / on"><Switch size="sm" aria-label="Small off" checked={false} onChange={() => {}} /><Switch size="sm" aria-label="Small on" checked={small} onChange={setSmall} /></Row>
+      <Row label="disabled"><Switch aria-label="Disabled off" checked={false} onChange={() => {}} disabled /><Switch aria-label="Disabled on" checked onChange={() => {}} disabled /></Row>
+      <Row label="focus (Tab)"><span className="text-13 text-muted">Tab to a switch: a 2px outline inside the track, in the ink that contrasts with it (no gap).</span></Row>
+      <Row label="label + hint"><Switch label="Notifications" description="Tell me when a task needs me or finishes." checked={on} onChange={setOn} /></Row>
+      <Row label="sm + label"><Switch size="sm" label="Show hidden (2)" checked={small} onChange={setSmall} /></Row>
+      <Row label="disabled + label"><Switch label="Sound" description="Not available here." checked={false} onChange={() => {}} disabled /></Row>
+    </Section>
+  );
+}
+
+function Cards() {
+  const [pick, setPick] = useState("th");
+  const [chosen, setChosen] = useState<string | null>("b");
+  return (
+    <Section primitive="Card">
+      <Row label="plain md + header"><Card as="section" aria-label="Plain card" header={<h3 className="text-sm font-semibold">Changed files</h3>} className="w-80"><p className="mt-2 text-13 text-muted">3 files changed in this task.</p></Card></Row>
+      <Row label="pad xs / sm / md / lg">
+        {(["xs", "sm", "md", "lg"] as const).map((pad) => <Card key={pad} pad={pad} className="text-13 text-text2">pad {pad}</Card>)}
+      </Row>
+      <Row label="list">
+        <Card as="ul" variant="list" className="w-80 text-sm">
+          <li className="flex justify-between px-4 py-2"><span>Claude Code</span><span className="text-xs text-muted">Loaded</span></li>
+          <li className="flex justify-between px-4 py-2"><span>Folder</span><span className="text-xs text-muted">Loaded</span></li>
+        </Card>
+      </Row>
+      <Row label="interactive">
+        <Card as="button" variant="interactive" className="flex w-56 flex-col gap-1" onClick={() => {}}><span className="text-13.5 font-semibold">Rest / hover / focus</span><span className="text-xs text-muted">Hover: border ring/45. Tab: border ring + 1px edge.</span></Card>
+        <Card as="button" variant="interactive" selected className="flex w-56 flex-col gap-1" aria-pressed onClick={() => {}}><span className="text-13.5 font-semibold">Selected</span><span className="text-xs text-muted">Border = ring.</span></Card>
+        <Card as="button" variant="interactive" aria-disabled="true" className="flex w-56 flex-col gap-1"><span className="text-13.5 font-semibold">Disabled</span><span className="text-xs text-muted">Content at .6.</span></Card>
+      </Row>
+      <Row label="selectable (radio)">
+        <div role="radiogroup" aria-label="Gallery language" className="flex w-72 flex-col gap-2">
+          {[["th", "Selected / not selected"], ["en", "English"], ["ja", "Keyboard focus: border + edge, no gap"]].map(([code, text]) => (
+            <Card as="label" variant="selectable" key={code} className="flex items-center gap-3 text-sm">
+              <input type="radio" name="g-card" value={code} checked={pick === code} onChange={() => setPick(code!)} className="peer sr-only" />
+              <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
+              <span>{text}</span>
+            </Card>
+          ))}
+        </div>
+      </Row>
+      <Row label="dashed">
+        <Card variant="dashed" pad="lg" className="w-56 text-center text-13">Empty state</Card>
+        <Card as="button" variant="dashed" className="w-56" onClick={() => setChosen(chosen === null ? "b" : null)}>+ Add tile</Card>
+        <Card as="button" variant="dashed" aria-disabled="true" className="w-56">+ Disabled tile</Card>
+      </Row>
+    </Section>
+  );
+}
+
 function Tabs() {
   const [active, setActive] = useState<"one" | "two" | "three">("one");
   return (
@@ -256,7 +315,7 @@ export function Gallery() {
           <div className="flex gap-3">{frame("light")}{frame("dark")}</div>
         ) : (
           <>
-            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><Commands /><Icons />
+            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Cards /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><Commands /><Icons />
           </>
         )}
       </main>

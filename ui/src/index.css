@@ -176,7 +176,7 @@ body:lang(zh-Hans) {
   [role="tab"].page-tab[aria-selected="true"] {
     border-bottom-color: Highlight;
   }
-  /* Notification switch: authored fills are dropped, so track and thumb take system colours. Off = ButtonFace track with a
+  /* Switch primitive (ui/Switch.tsx): authored fills are dropped, so track and thumb take system colours. Off = ButtonFace track with a
      ButtonText outline and thumb; on = Highlight track with a HighlightText thumb (the thumb also moves). */
   .switch-track {
     forced-color-adjust: none;
@@ -186,16 +186,16 @@ body:lang(zh-Hans) {
   .switch-track::after {
     background-color: ButtonText !important;
   }
-  input:checked + .switch-track {
+  .switch-track[aria-checked="true"] {
     background-color: Highlight !important;
     border-color: Highlight !important;
   }
-  input:checked + .switch-track::after {
+  .switch-track[aria-checked="true"]::after {
     background-color: HighlightText !important;
   }
   /* forced-color-adjust: none keeps the authored accent ring, which can fall below contrast on the forced canvas, so the
      keyboard focus ring takes a system colour. */
-  input:focus-visible + .switch-track {
+  .switch-track:focus-visible {
     outline-color: CanvasText !important;
   }
   [role="tab"].task-tab {

@@ -14,7 +14,9 @@ import { LanguageSwitch } from "./LanguageSwitch";
 import { useFocusFallback } from "./focus-fallback";
 import { noticesFor, TAB_OF, usePreferences, type Control } from "./preferences";
 import { SafetyChoiceSection } from "./SafetyChoice";
-import { CARD, NOTE, Page } from "./screen";
+import { NOTE, Page } from "./screen";
+import { Card } from "../ui/Card";
+import { Switch } from "../ui/Switch";
 import { SetupCheck, SetupCheckContext } from "./SetupCheck";
 
 export type SettingsTab = "ai" | "safety" | "display" | "setup" | "about";
@@ -78,11 +80,8 @@ export function NotificationsRow() {
         </p>
         {line?.settings && <div className="mt-1.5"><Button variant="secondary" size="sm" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
       </div>
-      <label data-pref-control="notifications" className="-my-2 grid min-h-11 shrink-0 cursor-pointer place-items-center">
-        <input type="checkbox" role="switch" className="peer sr-only" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
-          checked={preferences.notifications} onChange={(event) => toggle(event.currentTarget.checked)} />
-        <span aria-hidden="true" className="switch-track relative h-6 w-11 rounded-full border border-transparent bg-switch-off after:absolute after:left-0.5 after:top-0.5 after:h-[18px] after:w-[18px] after:rounded-full after:bg-white after:content-[''] peer-checked:border-switch-on peer-checked:bg-switch-on peer-checked:after:translate-x-5 peer-checked:after:bg-switch-on-thumb peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring" />
-      </label>
+      <Switch data-pref-control="notifications" className="-my-2 self-start" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
+        checked={preferences.notifications} onChange={toggle} />
     </div>
   );
 }
@@ -91,8 +90,8 @@ export function NotificationsRow() {
 function controlTarget(control: Control): HTMLElement | null {
   const root = document.querySelector<HTMLElement>(`[data-pref-control="${control}"]`);
   if (!root) return null;
-  if (root.matches("select, input")) return root;
-  return root.querySelector<HTMLElement>("input:checked, input[role=switch], select");
+  if (root.matches("select, input, [role=switch]")) return root;
+  return root.querySelector<HTMLElement>("input:checked, [role=switch], select");
 }
 
 /** Only settings that work today; rows without a backend are left out (issue #185). */
@@ -170,7 +169,7 @@ export function Settings() {
           </div>
         )}
         {settingsTab === "display" && (
-          <div className={CARD}>
+          <Card variant="list">
             <Row label={t("lang.label")} hint={t("settings.lang_hint")}><LanguageSwitch /></Row>
             <Row label={t("settings.theme")} hint={t("settings.theme_hint")} labelId={themeLabel} hintId={themeHint}>
               <ThemeSwitch labelledBy={themeLabel} describedBy={themeHint} />
@@ -179,7 +178,7 @@ export function Settings() {
               <TextSizeSwitch labelledBy={textSizeLabel} describedBy={textSizeHint} />
             </Row>
             <NotificationsRow />
-          </div>
+          </Card>
         )}
         {active === "setup" && diagnostics && (
           <SetupCheck check={diagnostics.setupCheck ?? null} status={diagnostics.status} pending={diagnostics.firstSnapshotPending} onOpenAi={() => {
@@ -189,7 +188,7 @@ export function Settings() {
         )}
         {settingsTab === "about" && (
           <>
-            <div className={CARD}>
+            <Card variant="list">
               <Row label={t("settings.version")}>
                 <span className="font-mono text-xs text-muted">{t("settings.version_value", { version })}</span>
               </Row>
@@ -199,7 +198,7 @@ export function Settings() {
                   <Button ref={replayButton} variant="secondary" onClick={() => preferences.replay(replayButton.current)}>{t("settings.replay_button")}</Button>
                 </Row>
               )}
-            </div>
+            </Card>
             <p className="text-sm text-muted">{t("settings.more_soon")}</p>
           </>
         )}

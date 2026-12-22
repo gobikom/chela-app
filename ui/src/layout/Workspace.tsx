@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { Helpers } from "./Helpers";
+import { Card } from "../ui/Card";
 
 /**
  * Whether Changed files and the Changes screen list file paths. Off: only counts and fixed lines reach the DOM.
@@ -8,9 +9,6 @@ import { Helpers } from "./Helpers";
  * is on. Paths stay text: drawn in `<bdi dir="ltr">`, a name that could spoof another is counted as unshown, never drawn.
  */
 export const SHOW_PATHS = true;
-
-/** v6 card tokens (`.card`): the right pane's sections. */
-const CARD = "rounded-xl border border-card-line bg-card p-3.5";
 
 /** The task's Changed files: what chela's own file tools changed, plus fixed lines for what the list cannot show. Not interactive. */
 function ChangedFiles({ showPaths }: { showPaths: boolean }) {
@@ -22,7 +20,7 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   // "Hasn't changed any files" is said only when nothing at all is known to have changed or may have.
   const nothing = total === 0 && !changes?.outside && !changes?.unshown && !changes?.unlisted;
   return (
-    <section aria-labelledby="changes-title" className={CARD}>
+    <Card as="section" aria-labelledby="changes-title">
       <h2 id="changes-title" className="text-sm font-semibold">{t("workspace.changes.title")}</h2>
       {readOnly ? (
         <p className="mt-2 text-sm text-muted">{t("workspace.changes.read_only")}</p>
@@ -49,7 +47,7 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
           )}
         </>
       )}
-    </section>
+    </Card>
   );
 }
 
@@ -64,8 +62,8 @@ export function Workspace({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = 
       className="flex h-full min-w-0 flex-col gap-3.5 overflow-y-auto border-l border-line bg-panel p-4 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
     >
       <ChangedFiles showPaths={showPaths} />
-      <Helpers className={CARD} />
-      <section aria-labelledby="activity-title" className={CARD}>
+      <Helpers />
+      <Card as="section" aria-labelledby="activity-title">
         <h2 id="activity-title" className="text-sm font-semibold">{t("workspace.activity")}</h2>
         {activity.length === 0 && <p className="mt-2 text-sm text-muted">{t("workspace.empty")}</p>}
         {/* Keep the live region mounted across empty states and retain each occurrence on eviction and translation. */}
@@ -74,7 +72,7 @@ export function Workspace({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = 
             <li key={id}>{t(`workspace.activity.${category}`)}</li>
           ))}
         </ul>
-      </section>
+      </Card>
     </aside>
   );
 }

@@ -91,9 +91,7 @@ const DESIGN_GUARD_BASELINE: string[] = [
   "layout/AiServices.tsx::pl-[46px]",
   "layout/AppShell.tsx::px-[5px]",
   "layout/AppShell.tsx::px-[5px]",
-  "layout/Changes.tsx::p-[22px]",
   "layout/Changes.tsx::pb-[60px]",
-  "layout/Changes.tsx::p-[22px]",
   "layout/Palette.tsx::px-[5px]",
   "layout/Welcome.tsx::pb-[72px]",
 ];

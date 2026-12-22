@@ -316,6 +316,13 @@ describe.each(THEMES)("%s contrast chips", (theme) => {
     expect(measure(theme, "#ffffff", "card>switch-off")).toBeGreaterThanOrEqual(3);
     for (const surface of [...SURFACES.slice(0, 3), "ctl"]) expect(measure(theme, "ring", `${surface}>seg-track`), `pill edge vs track on ${surface}`).toBeGreaterThanOrEqual(3);
   });
+  it("keeps the Switch focus outline (inset 2px, no gap) at 3:1 on its own track: fg on the off track, the thumb ink on the on track (#375)", () => {
+    for (const surface of ["card", "panel", "bg"]) expect(measure(theme, "fg", `${surface}>switch-off`), `fg on off track over ${surface}`).toBeGreaterThanOrEqual(3);
+    expect(measure(theme, "switch-on-thumb", "switch-on")).toBeGreaterThanOrEqual(3);
+  });
+  it("keeps the selected Card border (ring) at 3:1 on the card and the panel (#375)", () => {
+    for (const surface of ["card", "panel", "bg"]) expect(measure(theme, "ring", surface), `selected border on ${surface}`).toBeGreaterThanOrEqual(3);
+  });
   it("keeps the ring at 3:1 on every surface and the selected-tab cue distinct from the tab surface (F1)", () => {
     for (const surface of SURFACES) expect(measure(theme, "ring", surface), `ring on ${surface}`).toBeGreaterThanOrEqual(3);
     expect(measure(theme, "raised", "bg")).toBeLessThan(3);

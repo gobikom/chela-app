@@ -6,9 +6,9 @@ import { CopyCommand } from "../ui/CopyCommand";
 import { LOGIN_COMMAND } from "./login-command";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { usePreferences } from "./preferences";
-import { CARD } from "./screen";
 import { Select } from "../ui/Select";
 import { Badge } from "../ui/Badge";
+import { Card } from "../ui/Card";
 
 
 /** The steps line above the command. `chela login codex` and `chela login grok` both print a link and a code (device-code flow); they open no browser. */
@@ -165,7 +165,7 @@ function ModelDefault() {
   return (
     <section className="flex flex-col gap-2">
       <h2 className="lbl">{t("ai.group.defaults")}</h2>
-      <div className={CARD}>
+      <Card variant="list">
         <div className="flex min-h-[58px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 text-sm">
           <div className="flex min-w-[150px] flex-1 flex-col">
             <label htmlFor={id}>{t("ai.new_tasks")}</label>
@@ -188,7 +188,7 @@ function ModelDefault() {
             <span id={id} className="min-w-0 font-semibold [overflow-wrap:anywhere]">{choice.models[0] !== undefined && label(choice.models[0])}</span>
           )}
         </div>
-      </div>
+      </Card>
       {preferences?.modelGone && <p className="text-sm text-muted">{t("ai.saved_model_gone")}</p>}
     </section>
   );
@@ -213,7 +213,7 @@ export function AiServices() {
 
       <section className="flex flex-col gap-2">
         <h2 className="lbl">{t("ai.group.accounts")}</h2>
-        <ul className={CARD}>
+        <Card as="ul" variant="list">
           <AccountRow provider="claude_code" failed={failedProvider === "claude_code"}>
             <p>{t("ai.signin.claude_code")}</p>
           </AccountRow>
@@ -224,23 +224,23 @@ export function AiServices() {
           <AccountRow provider="grok" failed={failedProvider === "grok"}>
             <DeviceSteps command={LOGIN_COMMAND.grok!} />
           </AccountRow>
-        </ul>
+        </Card>
       </section>
 
       <section className="flex flex-col gap-2">
         <h2 className="lbl">{t("ai.group.keys")}</h2>
-        <ul className={CARD}>
+        <Card as="ul" variant="list">
           {keyed.map((provider) => <AccountRow key={provider} provider={provider} failed={failedProvider === provider} />)}
-        </ul>
+        </Card>
         <p className="text-13 text-muted">{t("ai.keys.note")}</p>
       </section>
 
       {neutral.length > 0 && (
         <section className="flex flex-col gap-2">
           <h2 className="lbl">{t("ai.group.other")}</h2>
-          <ul className={CARD}>
+          <Card as="ul" variant="list">
             {neutral.map((provider) => <AccountRow key={provider} provider={provider} failed={failedProvider === provider} />)}
-          </ul>
+          </Card>
         </section>
       )}
 

@@ -391,7 +391,7 @@ it("the notification result region is in the accessibility tree from the first r
     expect(status.className).not.toMatch(/\bhidden\b|empty:hidden/);
     // Same place in every language: the switch is beside the text, never wrapped below it.
     const sw = screen.getByRole("switch", { name: th["settings.notifications"] });
-    expect(sw.closest("label")!.parentElement!.className).not.toMatch(/wrap/);
+    expect(sw.closest("[data-pref-control]")!.parentElement!.className).not.toMatch(/wrap/);
   } finally {
     vi.unstubAllGlobals();
     await i18n.changeLanguage("en");

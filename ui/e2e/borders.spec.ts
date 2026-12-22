@@ -88,7 +88,7 @@ test.describe("forced colors: selected and unselected states stay distinguishabl
     expect((await underline(display)).width, "selected underline width").not.toBe("0px");
 
     const input = page.getByRole("switch", { name: "Notifications in the background" });
-    const track = input.locator("xpath=following-sibling::span");
+    const track = input; // the Switch button is its own track (thumb = ::after)
     const offTrack = await paint(track);
     const offThumb = await paint(track, "::after");
     await input.check({ force: true });

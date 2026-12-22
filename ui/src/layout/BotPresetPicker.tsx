@@ -8,12 +8,13 @@ import type { BotPresetDraft } from "./BotForm";
 import { tabStops } from "./folder";
 import { isTypingIme } from "./shortcuts";
 import { useEscapeFromBody } from "./useEscapeFromBody";
-import { Button, FOCUS_EDGE } from "../ui/Button";
+import { Button } from "../ui/Button";
+import { Card } from "../ui/Card";
 import { IconButton } from "../ui/IconButton";
 
 // The name is title + description + example (label-in-name, #413). The `{" "}` between the spans is invisible in the flex column,
 // but gives the visible text word breaks, so a checker comparing it with the name finds every word.
-const CARD = `flex h-full w-full flex-col items-start gap-1 rounded-xl border border-card-line bg-ctl p-3 text-start hover:bg-ctl-h ${FOCUS_EDGE}`;
+const CARD = "flex h-full w-full flex-col items-start gap-1";
 
 /**
  * Step 1 of "New bot" (#356 PR-2): a gallery of ready-made starts. Picking one only hands its fixed text to the form
@@ -71,22 +72,22 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
           <ul role="list" aria-label={t("bots.preset_group")} className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 min-[420px]:grid-cols-2 min-[640px]:grid-cols-3">
             {BOT_PRESET_IDS.map((preset) => (
               <li key={preset} className="flex">
-                <button type="button" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}
+                <Card as="button" variant="interactive" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}
                   aria-labelledby={`${id}-${preset}-t ${id}-${preset}-d ${id}-${preset}-e`}>
                   <span aria-hidden="true" className="text-2xl leading-none">{BOT_PRESET_EMOJI[preset]}</span>
                   <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg"><BreakHints text={t(`bots.preset.${preset}.title`)} /></span>{" "}
                   <span id={`${id}-${preset}-d`} className="text-13 text-text2"><BreakHints text={t(`bots.preset.${preset}.desc`)} /></span>{" "}
                   <span id={`${id}-${preset}-e`} className="text-13 text-accent-t"><BreakHints text={t(`bots.preset.${preset}.example`)} /></span>
-                </button>
+                </Card>
               </li>
             ))}
             <li className="flex">
-              <button type="button" data-preset="blank" onClick={() => onPick(null)} className={CARD}
+              <Card as="button" variant="interactive" data-preset="blank" onClick={() => onPick(null)} className={CARD}
                 aria-labelledby={`${id}-blank-t ${id}-blank-d`}>
                 <span aria-hidden="true" className="grid size-6 place-items-center text-muted"><Icon name="plus" size={20} /></span>
                 <span id={`${id}-blank-t`} className="text-14 font-semibold text-fg">{t("bots.preset.blank.title")}</span>{" "}
                 <span id={`${id}-blank-d`} className="text-13 text-text2">{t("bots.preset.blank.desc")}</span>
-              </button>
+              </Card>
             </li>
           </ul>
           <div className="flex justify-end">

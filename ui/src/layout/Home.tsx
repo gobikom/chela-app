@@ -13,7 +13,8 @@ import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
 import { useSendReason } from "./send-reason";
-import { Button, FOCUS_EDGE, FOCUS_INSET } from "../ui/Button";
+import { Button, FOCUS_INSET } from "../ui/Button";
+import { Card } from "../ui/Card";
 import { Field } from "../ui/Field";
 import { Badge } from "../ui/Badge";
 import { Notice, noticeClasses, NoticeIcon } from "../ui/Notice";
@@ -147,13 +148,13 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
         )}
         <section aria-label={t("home.suggestions")} className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2.5">
           {SUGGESTIONS.map(({ key, icon }) => (
-            <button key={key} type="button" data-suggest={key} aria-disabled={holding || undefined} aria-describedby={holding ? "home-error" : undefined}
+            <Card as="button" variant="interactive" key={key} data-suggest={key} aria-disabled={holding || undefined} aria-describedby={holding ? "home-error" : undefined}
               onClick={() => { if (holding) return; onDraft(t(`home.suggest.${key}.prompt`)); document.getElementById("home-input")?.focus(); }}
-              className={`flex flex-col gap-1 rounded-xl border border-card-line bg-card p-3.5 text-start text-fg hover:border-ring/45 aria-disabled:cursor-not-allowed *:aria-disabled:opacity-60 ${FOCUS_EDGE}`}>
+              className="flex flex-col gap-1">
               <span className="text-accent-t"><Icon name={icon} size={18} /></span>
               <span className="text-13.5 font-semibold">{t(`home.suggest.${key}.title`)}</span>
               <span className="text-xs leading-[1.45] text-muted">{t(`home.suggest.${key}.desc`)}</span>
-            </button>
+            </Card>
           ))}
         </section>
         <OpenTasks tasks={openTasks} onOpen={onOpenTask} hiddenCount={hiddenCount} onHide={onHideTask} />
@@ -212,11 +213,11 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
       {/* Always mounted so the count after each keystroke is announced. */}
       <p role="status" className="sr-only">{used ? t("home.tasks.shown", { count: shown.length }) : ""}</p>
       {tasks.length === 0 ? (
-        <p className="rounded-xl border border-card-line bg-card px-3.5 py-3 text-13 text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</p>
+        <Card as="p" pad="sm" className="text-13 text-muted" data-home-tasks-empty>{t("home.tasks.empty")}</Card>
       ) : visible.length === 0 ? null : shown.length === 0 ? (
-        <p className="rounded-xl border border-card-line bg-card px-3.5 py-3 text-13 text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</p>
+        <Card as="p" pad="sm" className="text-13 text-muted" data-home-tasks-none>{t("home.tasks.none_match")}</Card>
       ) : (
-        <ul className="m-0 flex list-none flex-col divide-y divide-row-line overflow-hidden rounded-xl border border-card-line bg-card p-0">
+        <Card as="ul" variant="list" className="m-0 flex list-none flex-col">
           {shown.map((row) => (
             <li key={row.id} className="flex min-w-0 items-center">
               <button type="button" data-open-task={row.id} onClick={() => onOpen(row.id)}
@@ -242,7 +243,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
               {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={tabTitle(row.number, row.folder, row.name, true, row.botText)} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}
             </li>
           ))}
-        </ul>
+        </Card>
       )}
     </section>
   );
@@ -263,7 +264,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
         )}
       </div>
       <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t("home.history.soon")}</p>
-      {tasks.length > 0 && onOpen && <ul className="m-0 flex list-none flex-col divide-y divide-row-line overflow-hidden rounded-xl border border-card-line bg-card p-0">
+      {tasks.length > 0 && onOpen && <Card as="ul" variant="list" className="m-0 flex list-none flex-col">
         {tasks.map((task) => {
           const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
           const name = task.name && !unsafeName(task.name) ? task.name : null;
@@ -282,7 +283,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
             </li>
           );
         })}
-      </ul>}
+      </Card>}
     </section>
   );
 }
