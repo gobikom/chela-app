@@ -1,0 +1,175 @@
+use super::*;
+use std::sync::Mutex;
+
+const KEY: &str = "sk-test-SECRETVALUE-a1F4";
+
+/// The only store any unit test uses: in memory, with an injectable failure.
+#[derive(Default)]
+pub(crate) struct MemoryStore {
+    items: Mutex<HashMap<KeyProvider, String>>,
+    fail: Mutex<Option<KeyError>>,
+}
+
+impl MemoryStore {
+    pub(crate) fn failing(&self, e: Option<KeyError>) {
+        *self.fail.lock().unwrap() = e;
+    }
+
+    pub(crate) fn holds(&self, p: KeyProvider) -> bool {
+        self.items.lock().unwrap().contains_key(&p)
+    }
+
+    fn check(&self) -> Result<(), KeyError> {
+        self.fail.lock().unwrap().map_or(Ok(()), Err)
+    }
+}
+
+impl SecretStore for MemoryStore {
+    fn get(&self, p: KeyProvider) -> Result<Option<ApiKey>, KeyError> {
+        self.check()?;
+        let items = self.items.lock().unwrap();
+        items.get(&p).map(|v| ApiKey::parse(v)).transpose()
+    }
+    fn set(&self, p: KeyProvider, key: &ApiKey) -> Result<(), KeyError> {
+        self.check()?;
+        self.items
+            .lock()
+            .unwrap()
+            .insert(p, key.expose().to_owned());
+        Ok(())
+    }
+    fn delete(&self, p: KeyProvider) -> Result<(), KeyError> {
+        self.check()?;
+        self.items.lock().unwrap().remove(&p);
+        Ok(())
+    }
+}
+
+/// K1: neither the key nor a request holding it prints any part of the value.
+#[test]
+fn debug_redacts() {
+    let key = ApiKey::parse(KEY).unwrap();
+    let shown = format!("{key:?}");
+    assert_eq!(shown, "ApiKey(****)");
+    assert!(!shown.contains("SECRET") && !shown.contains("a1F4"));
+}
+
+/// K4: the OSStatus table, and anything unknown.
+#[test]
+fn keychain_errors_map_to_fixed_codes() {
+    assert_eq!(KeyError::from_status(-25308), KeyError::KeychainLocked);
+    assert_eq!(KeyError::from_status(-25293), KeyError::KeychainDenied);
+    assert_eq!(KeyError::from_status(-128), KeyError::KeychainDenied);
+    assert_eq!(KeyError::from_status(-25294), KeyError::KeychainFailed);
+    assert_eq!(KeyError::from_status(0), KeyError::KeychainFailed);
+    assert_eq!(KeyError::from_status(i32::MIN), KeyError::KeychainFailed);
+}
+
+/// K5: remove clears the store and the cache, so the next spawn has no variable.
+#[test]
+fn remove_clears_store_cache_and_env() {
+    let (store, cache) = (MemoryStore::default(), KeyCache::default());
+    let key = ApiKey::parse(KEY).unwrap();
+    store.set(KeyProvider::Openai, &key).unwrap();
+    cache.insert(KeyProvider::Openai, key).unwrap();
+    assert_eq!(cache.env_pairs(), [("OPENAI_API_KEY", KEY.to_owned())]);
+    store.delete(KeyProvider::Openai).unwrap();
+    cache.remove(KeyProvider::Openai).unwrap();
+    assert!(!store.holds(KeyProvider::Openai));
+    assert!(cache.env_pairs().is_empty() && cache.saved().is_empty());
+    // A missing item is success.
+    store.delete(KeyProvider::Openai).unwrap();
+}
+
+/// K7
+#[test]
+fn parse_rejects_bad_keys() {
+    for bad in [
+        "",
+        "   ",
+        "has space",
+        "line\nbreak",
+        "nul\0byte",
+        "tab\there",
+        "naïve-key",
+        &"k".repeat(513),
+    ] {
+        assert_eq!(ApiKey::parse(bad).err(), Some(KeyError::Invalid), "{bad:?}");
+    }
+    assert_eq!(ApiKey::parse("  sk-abc\n").unwrap().expose(), "sk-abc");
+    assert!(ApiKey::parse(&"k".repeat(512)).is_ok());
+}
+
+#[test]
+fn last4_only_for_long_keys() {
+    assert_eq!(ApiKey::parse(KEY).unwrap().last4().as_deref(), Some("a1F4"));
+    assert_eq!(ApiKey::parse("sk-short").unwrap().last4(), None);
+    assert_eq!(ApiKey::parse("abcdefghijk").unwrap().last4(), None);
+    assert_eq!(
+        ApiKey::parse("abcdefghijkl").unwrap().last4().as_deref(),
+        Some("ijkl")
+    );
+}
+
+/// Launch read: a good item loads; a Keychain error leaves the cache empty (fail closed) and
+/// is remembered once, without reading further items.
+#[test]
+fn load_reads_items_and_fails_closed_on_error() {
+    let (store, cache) = (MemoryStore::default(), KeyCache::default());
+    store
+        .set(KeyProvider::Anthropic, &ApiKey::parse(KEY).unwrap())
+        .unwrap();
+    cache.load(&store);
+    assert_eq!(
+        cache.saved(),
+        [(KeyProvider::Anthropic, Some("a1F4".into()))]
+    );
+    assert_eq!(cache.problem(), None);
+    store.failing(Some(KeyError::KeychainLocked));
+    cache.load(&store);
+    assert!(cache.saved().is_empty() && cache.env_pairs().is_empty());
+    assert_eq!(cache.problem(), Some(KeyError::KeychainLocked));
+}
+
+#[test]
+fn launch_env_names_are_the_bridge_allowlist() {
+    for p in KeyProvider::ALL {
+        assert!(chela_bridge::wire::LAUNCH_ENV_NAMES.contains(&p.env()));
+    }
+    assert_eq!(
+        KeyProvider::of_model("claude-sonnet-5"),
+        Some(KeyProvider::Anthropic)
+    );
+    assert_eq!(KeyProvider::of_model("agent/claude-sonnet-5"), None);
+}
+
+/// K6 (off macOS the feature is hidden; on macOS it is offered).
+#[test]
+fn supported_follows_the_platform() {
+    assert_eq!(supported(), cfg!(target_os = "macos"));
+}
+
+/// K8: the real Keychain, with a throwaway service. Ignored by default; it can show an access
+/// prompt on an unsigned build and must never touch the app's own item.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "touches the real login Keychain"]
+fn real_keychain_round_trip() {
+    struct Cleanup(MacKeychain);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = self.0.delete(KeyProvider::Deepseek);
+        }
+    }
+    let service: &'static str =
+        Box::leak(format!("digital.goko.chela-app.test.{}", std::process::id()).into_boxed_str());
+    let guard = Cleanup(MacKeychain::with_service(service));
+    let key = ApiKey::parse(KEY).unwrap();
+    assert_eq!(guard.0.get(KeyProvider::Deepseek).unwrap(), None);
+    guard.0.set(KeyProvider::Deepseek, &key).unwrap();
+    guard.0.set(KeyProvider::Deepseek, &key).unwrap(); // replace
+    assert_eq!(guard.0.get(KeyProvider::Deepseek).unwrap(), Some(key));
+    guard.0.delete(KeyProvider::Deepseek).unwrap();
+    guard.0.delete(KeyProvider::Deepseek).unwrap();
+    assert_eq!(guard.0.get(KeyProvider::Deepseek).unwrap(), None);
+}

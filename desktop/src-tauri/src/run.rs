@@ -428,6 +428,7 @@ fn launch_config_from(
             model: model.to_string_lossy().into_owned(),
             port: 0,
             ui_dir,
+            launch_env: Some(crate::keys::launch_env()),
         };
         return Ok((config, Vec::new()));
     }
@@ -444,6 +445,7 @@ fn launch_config_from(
         model: settings.model,
         port: 0,
         ui_dir,
+        launch_env: Some(crate::keys::launch_env()),
     };
     Ok((config, settings.models))
 }
@@ -3151,6 +3153,7 @@ exec sleep 60
                         model: settings.model,
                         port: 0,
                         ui_dir: Some(dir.path().to_owned()),
+                        launch_env: None,
                     },
                     &[],
                     None,
@@ -3348,6 +3351,7 @@ exec sleep 60
             model: "smoke-model".into(),
             port: 0,
             ui_dir: None,
+            launch_env: None,
         };
         let l = Life::<Startup, Running>::default();
         let pending = l

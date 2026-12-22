@@ -9,6 +9,7 @@ mod cycle;
 mod diag;
 mod i18n;
 mod import_chat;
+mod keys;
 mod life;
 mod managed;
 mod nav;
