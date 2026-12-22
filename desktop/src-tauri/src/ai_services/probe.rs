@@ -6,23 +6,31 @@
 //! The environment is the inherited one plus an absolute `CHELA_HOME` and the caller's pairs
 //! (cached API keys, `CHELA_MODEL`). The pairs are never in argv, never logged. Output is read
 //! into memory up to a cap, handed back for classification, and dropped by the caller.
-use crate::connectors::run::{Cancel, nonblocking, stop};
-use crate::setup_cmd::{Peek, kill_group, peek_exit};
+use crate::connectors::run::Cancel;
+#[cfg(unix)]
+use crate::connectors::run::nonblocking;
+#[cfg(unix)]
+use crate::setup_cmd::{Peek, kill_group, peek_exit, reap_bounded};
 use std::path::Path;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// The most stdout read from one run.
+#[cfg(unix)]
 pub(super) const STDOUT_MAX: usize = 64 * 1024;
 /// The most stderr read from one run.
+#[cfg(unix)]
 pub(super) const STDERR_MAX: usize = 8 * 1024;
 
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
+#[cfg(unix)]
 struct Active;
 
+#[cfg(unix)]
 impl Active {
     fn enter() -> Self {
         ACTIVE.fetch_add(1, Ordering::SeqCst);
@@ -30,6 +38,7 @@ impl Active {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Active {
     fn drop(&mut self) {
         ACTIVE.fetch_sub(1, Ordering::SeqCst);
@@ -55,6 +64,7 @@ pub(crate) fn shutdown() {
 
 /// How a probe ended. Holds the child's output only for the caller to classify; it has no
 /// `Debug`, so it cannot be printed by accident.
+#[cfg_attr(not(unix), allow(dead_code))] // only the Unix probe builds `Exited`
 pub(super) enum Ran {
     /// It exited. `code` is `None` when a signal ended it.
     Exited {
@@ -107,6 +117,20 @@ pub(super) fn run(
     wait: Duration,
     cancel: &Cancel,
 ) -> Ran {
+    let deadline = Instant::now() + wait;
+    run_until(exe, args, env, &|| Instant::now() >= deadline, cancel)
+}
+
+/// [`run`] with the deadline as a check, so a test can end a hung run when it is ready instead of
+/// guessing how long the child takes to start.
+#[cfg(unix)]
+pub(super) fn run_until(
+    exe: &Path,
+    args: &[&str],
+    env: &[(&'static str, String)],
+    expired: &dyn Fn() -> bool,
+    cancel: &Cancel,
+) -> Ran {
     // Counted before the shutdown check: shutdown either sees this run and waits, or this run sees it.
     let _active = Active::enter();
     if SHUTDOWN.load(Ordering::SeqCst) {
@@ -115,6 +139,12 @@ pub(super) fn run(
     let mut command = Command::new(exe);
     if let Some(home) = chela_bridge::wire::chela_home_absolute() {
         command.env("CHELA_HOME", home);
+    }
+    // A test run starts from none of the developer's provider keys: nothing it checks depends on
+    // the machine it runs on.
+    #[cfg(test)]
+    for name in chela_bridge::wire::LAUNCH_ENV_NAMES {
+        command.env_remove(name);
     }
     for (name, value) in env {
         command.env(name, value);
@@ -146,7 +176,6 @@ pub(super) fn run(
         stop(child);
         return Ran::NotRun;
     }
-    let deadline = Instant::now() + wait;
     let (mut out, mut err) = (Vec::new(), Vec::new());
     loop {
         let read = drain(&mut stdout, &mut out, STDOUT_MAX)
@@ -179,11 +208,59 @@ pub(super) fn run(
                 return Ran::NotRun;
             }
         }
-        if cancel.stopped() || SHUTDOWN.load(Ordering::SeqCst) || Instant::now() >= deadline {
+        if cancel.stopped() || SHUTDOWN.load(Ordering::SeqCst) || expired() {
             stop(child);
             return Ran::TimedOut;
         }
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// SIGTERM, a grace for chela's own cleanup, then SIGKILL, then a bounded reap. Ownership is
+/// checked BEFORE any signal: only while the leader is unreaped (still running, or exited and not
+/// yet waited for) does its pid stay ours. When `waitid` cannot see the child (`Lost`) someone
+/// else may have reaped it and the pid may be reused, so nothing is signalled.
+#[cfg(unix)]
+pub(super) fn stop(mut child: std::process::Child) {
+    if matches!(peek_exit(&mut child), Peek::Lost) {
+        let _ = child.try_wait();
+        return;
+    }
+    term_group(&child);
+    let until = Instant::now() + TERM_GRACE;
+    let mut lost = false;
+    while Instant::now() < until {
+        match peek_exit(&mut child) {
+            Peek::Running => std::thread::sleep(Duration::from_millis(10)),
+            Peek::Exited(_) => break,
+            Peek::Lost => {
+                lost = true;
+                break;
+            }
+        }
+    }
+    if lost {
+        reap_bounded(child);
+        return;
+    }
+    kill_group(&child);
+    let _ = child.kill();
+    reap_bounded(child);
+}
+
+#[cfg(unix)]
+const TERM_GRACE: Duration = Duration::from_millis(500);
+
+#[cfg(unix)]
+fn term_group(child: &std::process::Child) {
+    if let Ok(pgid) = libc::pid_t::try_from(child.id())
+        && pgid > 1
+    {
+        // SAFETY: plain syscall naming this run's own process group; the leader is not yet reaped
+        // (checked by the caller), so the pid is ours.
+        unsafe {
+            libc::kill(-pgid, libc::SIGTERM);
+        }
     }
 }
 
