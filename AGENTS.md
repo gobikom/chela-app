@@ -1,0 +1,27 @@
+# AGENTS.md — rules for coding agents in chela-app
+
+These rules apply to every agent (Claude Code, Codex, chela, others) that changes code in this repo.
+`CLAUDE.md` points here, so there is one copy of the rules.
+
+## UI: primitives and tokens only
+
+`DESIGN.md` is the design source of truth. Read it before you change anything under `ui/` or `desktop/setup/`.
+
+- **Build UI only from the primitives in `ui/src/ui/`** (`Button`, `IconButton`, `Field`, `Select`, `Notice`, `Badge`,
+  `Segmented`, `PageTabs`, `Popover`, `Tooltip`, …) and the token classes in `DESIGN.md`. Do not hand-roll a button, field, notice,
+  badge, tab or segmented control.
+- Pass `className` to a primitive for **layout only** (margin, width, shrink). Colour, size, radius and weight come
+  from its props.
+- **No new colour, radius, shadow or focus style in a component.** Change a token in `desktop/setup/tokens.css` (all three theme
+  blocks) instead. Use only `shadow-pop` and `shadow-modal` for elevation. Never use cyan as text, border,
+  outline or ring.
+- **Missing primitive?** Do not build a one-off. Add or extend the primitive in `ui/src/ui/`, add it to the
+  gallery (`ui/gallery/`) in every state, light and dark, and update `DESIGN.md` in the same PR. Switch and Card
+  are not primitives yet (#375).
+- **Any visual change needs a mockup and a WCAG contrast check first**, approved by the owner before code.
+- Never add to the design-guard baselines (`DESIGN_GUARD_BASELINE`, `FIELD_BASELINE`, `TONE_BASELINE`); they only shrink.
+
+## Text and logs (rule #21)
+
+No raw user text, names, paths or values in UI logs. Use fixed i18n keys in every offered language
+(EN / TH / JA / ZH).
