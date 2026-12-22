@@ -1,0 +1,81 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { aiStatus, canManageKeys, removeKey, saveKey, testService } from "./ai-services";
+
+const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+afterEach(() => { delete w.__TAURI_INTERNALS__; });
+const desktop = (answer: unknown | ((args: { request: Record<string, unknown> }) => unknown)) => {
+  const invoke = vi.fn(async (_command: string, args?: object) => (typeof answer === "function" ? (answer as (a: object) => unknown)(args ?? {}) : answer));
+  w.__TAURI_INTERNALS__ = { invoke };
+  return invoke;
+};
+
+describe("ai-services bridge", () => {
+  it("is off on plain web and every call fails closed there", async () => {
+    expect(canManageKeys()).toBe(false);
+    expect(await aiStatus()).toBe("failed");
+    expect(await saveKey("anthropic", "k")).toEqual({ kind: "failed" });
+    expect(await removeKey("anthropic")).toEqual({ kind: "failed" });
+    expect(await testService("m")).toEqual({ kind: "failed" });
+  });
+
+  it("sends one closed request to the one command", async () => {
+    const invoke = desktop({ outcome: "removed" });
+    expect(canManageKeys()).toBe(true);
+    await removeKey("openai");
+    await testService("gpt-6");
+    expect(invoke.mock.calls).toEqual([
+      ["ai_services", { request: { action: "remove", provider: "openai" } }],
+      ["ai_services", { request: { action: "test", model: "gpt-6" } }],
+    ]);
+  });
+
+  it("reads a status through closed lists: unknown providers, states and malformed last4 are dropped", async () => {
+    desktop({
+      outcome: "status", keys: true, checkable: true, problem: "keychain_locked",
+      services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "mystery", state: "signed_in" }, { provider: "grok", state: "weird" }, null],
+      saved: [{ provider: "anthropic", last4: "a1F4" }, { provider: "openai", last4: "toolong" }, { provider: "zai", last4: "abcd" }],
+    });
+    expect(await aiStatus()).toEqual({
+      keys: true, checkable: true, problem: "keychain_locked",
+      services: { chatgpt: "signed_in" },
+      saved: { anthropic: "a1F4", openai: null },
+    });
+    desktop({ outcome: "status", keys: "yes", problem: "other", services: "x", saved: 3 });
+    expect(await aiStatus()).toEqual({ keys: false, checkable: false, problem: null, services: {}, saved: {} });
+  });
+
+  it("an unknown outcome, a throw or a non-object is failed; busy, unavailable and unsupported pass through", async () => {
+    for (const answer of [{ outcome: "weird" }, null, "text", 5, { nothing: 1 }]) {
+      desktop(answer);
+      expect(await aiStatus()).toBe("failed");
+      expect(await testService("m")).toEqual({ kind: "failed" });
+    }
+    w.__TAURI_INTERNALS__ = { invoke: async () => { throw new Error("SECRET"); } };
+    expect(await saveKey("anthropic", "k")).toEqual({ kind: "failed" });
+    for (const outcome of ["busy", "unavailable", "unsupported"] as const) {
+      desktop({ outcome });
+      expect(await testService("m")).toEqual({ kind: outcome });
+      expect(await aiStatus()).toBe(outcome);
+    }
+  });
+
+  it("a save reply never needs the key: only the last four are read, and a refusal is a fixed code", async () => {
+    const invoke = desktop({ outcome: "saved", provider: "anthropic", last4: "a1F4", key: "sk-LEAK" });
+    expect(await saveKey("anthropic", "sk-typed-key-a1F4")).toEqual({ kind: "saved", last4: "a1F4" });
+    expect(invoke.mock.calls[0]?.[1]).toEqual({ request: { action: "save", provider: "anthropic", key: "sk-typed-key-a1F4" } });
+    desktop({ outcome: "saved", last4: "sk-typed-key-a1F4" });
+    expect(await saveKey("anthropic", "k")).toEqual({ kind: "saved", last4: null });
+    desktop({ outcome: "refused", reason: "keychain_denied" });
+    expect(await saveKey("anthropic", "k")).toEqual({ kind: "refused", problem: "keychain_denied" });
+    expect(await removeKey("anthropic")).toEqual({ kind: "refused", problem: "keychain_denied" });
+    desktop({ outcome: "refused", reason: "<script>" });
+    expect(await saveKey("anthropic", "k")).toEqual({ kind: "refused", problem: "keychain_failed" });
+  });
+
+  it("a test result outside the closed list becomes service_error", async () => {
+    desktop({ outcome: "tested", result: "works" });
+    expect(await testService("m")).toEqual({ kind: "tested", result: "works" });
+    desktop({ outcome: "tested", result: "SECRET raw chela text" });
+    expect(await testService("m")).toEqual({ kind: "tested", result: "service_error" });
+  });
+});

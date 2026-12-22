@@ -565,6 +565,28 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       screen.getByRole("combobox", { name: i18n.t("ai.new_tasks") });
       await check();
     });
+    it("AI services with the Keychain key fields, live pills, Test and its result (#469)", async () => {
+      const keyed = { ...choice, models: [...choice.models, { id: "claude-sonnet-5", provider: "anthropic" }, { id: "gpt-6", provider: "openai" }] };
+      const saved = [{ provider: "anthropic", last4: "a1F4" }];
+      stubIpc(async (...args: unknown[]) => {
+        const request = (args[1] as { request?: { action?: string } } | undefined)?.request;
+        if (request?.action === "test") return { outcome: "tested", result: "key_rejected" };
+        return {
+          outcome: "status", keys: true, checkable: true, problem: "keychain_locked", saved,
+          services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: "key_saved" }, { provider: "openai", state: "not_set_up" }],
+        };
+      });
+      const { task } = managed(keyed);
+      act(() => task(first).frame(info));
+      await rail("ai_services");
+      await screen.findByText(i18n.t("ai.status.signed_in"));
+      screen.getByLabelText(i18n.t("ai.key.label", { service: i18n.t("ai.provider.openai") }));
+      screen.getByText(i18n.t("ai.key.problem.keychain_locked"));
+      await check();
+      await userEvent.setup().click(screen.getAllByRole("button", { name: i18n.t("ai.test.button") })[0]!);
+      await screen.findByText(i18n.t("ai.test.fail.key_rejected"));
+      await check();
+    });
     it("AI services v6 rows on the single-task page", async () => {
       const { socket } = cli();
       act(() => socket()!.onopen?.());
