@@ -9,7 +9,8 @@ import { usePreferences } from "./preferences";
 import { Select } from "../ui/Select";
 import { Badge } from "../ui/Badge";
 import { Card } from "../ui/Card";
-import { Disclosure } from "../ui/Disclosure";
+import { Button } from "../ui/Button";
+import { Icon } from "../ui/icons";
 import { PROVIDER_LETTER } from "../ui/ProviderTile";
 import { Notice } from "../ui/Notice";
 import { KEY_PROVIDERS, type KeyProvider } from "../bridge/ai-services";
@@ -170,12 +171,26 @@ function DeviceSteps({ command }: { command: string }) {
   );
 }
 
-/** The Terminal how-to of a subscription card. Once the account is signed in it is only needed to sign in again, so it sits closed behind that name. */
+/**
+ * The Terminal how-to of a subscription card. Once the account is signed in it is only needed to sign in again, so it sits
+ * closed behind a secondary button of that name (`aria-expanded`), the same control look as the Test button beside it.
+ */
 function SignInSteps({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const body = useId();
   if (!signedIn) return <>{children}</>;
-  return <Disclosure variant="row" open={open} onToggle={() => setOpen(!open)} label={t("ai.signin.again")}>{children}</Disclosure>;
+  return (
+    <>
+      <div>
+        <Button variant="secondary" size="sm" aria-expanded={open} aria-controls={body} onClick={() => setOpen(!open)}>
+          {t("ai.signin.again")}
+          <span aria-hidden="true" className={`inline-flex ${open ? "rotate-90" : ""}`}><Icon name="chevron" size={14} /></span>
+        </Button>
+      </div>
+      <div id={body} hidden={!open} className="flex flex-col gap-2">{open && children}</div>
+    </>
+  );
 }
 
 /** "Model for new tasks" as a select (v6 Defaults). Only where the bridge offers models; nothing here is live status. */

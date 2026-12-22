@@ -61,7 +61,7 @@ function StepRow({ step }: { step: Step }) {
     <li data-step={step.status} className="list-none">
       <Disclosure variant="row" open={open} onToggle={() => setOpen(!open)} label={content}>
         {/* The command is the model's text: a text node only, left-to-right, wrapped, never markup. */}
-        <pre className="ms-9 mb-1 mt-0.5 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md border border-line-subtle bg-ctl px-2 py-1 font-mono text-12.5 text-fg"><bdi dir="ltr">{step.command}</bdi></pre>
+        <pre className="ms-9 mb-1 mt-0.5 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line-subtle bg-ctl px-2 py-1 font-mono text-12.5 text-fg"><bdi dir="ltr">{step.command}</bdi></pre>
       </Disclosure>
     </li>
   );
