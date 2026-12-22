@@ -329,7 +329,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         delete copy[id];
         return copy;
       }
-      if (now && now.attention === next.attention && now.unseen === next.unseen && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.lastReply === next.lastReply && now.replyAt === next.replyAt && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
+      if (now && now.attention === next.attention && now.unseen === next.unseen && now.unseenReply === next.unseenReply && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.lastReply === next.lastReply && now.replyAt === next.replyAt && now.readOnly === next.readOnly && now.preview === next.preview && now.openPreview === next.openPreview) return all;
       return { ...all, [id]: next };
     });
   }, [setReports]);
@@ -518,7 +518,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         // A create that is refused never gets a row: keep only the latest few, so none can pile up.
         if (startFolders.current.size >= 8) startFolders.current.delete(startFolders.current.keys().next().value as string);
         startFolders.current.set(request, folder);
-        follow.current = { request, known: tasksRef.current.map((task) => task.task) };
+        follow.current = { request, known: tasksRef.current.map((task) => task.task), from: sectionRef.current };
         if (home) homeRequest.current = request;
       },
       folder,
@@ -530,7 +530,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   }
   // The create to show once its task appears (the latest start, from the Welcome or from Home), by its request id.
   // `known`: the tasks listed when it was sent; a create the bridge already had (duplicate) shows the next task not in it.
-  const follow = useRef<{ request: string; known: TaskId[] } | null>(null);
+  // `from`: the section it was sent in; the person is only taken to the new task while still there.
+  const follow = useRef<{ request: string; known: TaskId[]; from: string } | null>(null);
   // Each started task keeps the folder it was started in until its own report brings the real one. Matched by request id
   // alone, so it never depends on which start is being followed.
   useEffect(() => {
@@ -567,10 +568,14 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
     }
     if (followedRow) {
+      const from = followed?.from;
       follow.current = null;
-      setRequested(followedRow.task);
-      // Followed to the new task, wherever it was started from.
-      if (sectionRef.current === "home" || sectionRef.current === "bots") show("tasks");
+      // Followed to the new task only while the person is still where the create began: one who has gone on to Bots (or
+      // anywhere else) while it was pending stays there, with their search and selection.
+      if (from === undefined || sectionRef.current === from) {
+        setRequested(followedRow.task);
+        if (sectionRef.current === "home" || sectionRef.current === "bots") show("tasks");
+      }
     } else if (added) {
       // Home's task appeared, but a later start is the one being followed.
     } else if (!inFlight && outcome !== null && outcome !== "accepted" && outcome !== "duplicate") {
@@ -618,13 +623,21 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   }, [bots, selectedBotId]);
   // The Bots screen's rows: a bot's last reply, when it settled and whether it is unseen exist only while its task is open (memory only).
   const botRows = useMemo(() => {
+    // A bot can have several open chats: it is unread when ANY of them has an unseen reply, and the preview (and "Open chat")
+    // is the chat whose reply is shown: an unread one first, then the most recent reply, then the newest chat.
     const rows: Record<string, BotRow> = {};
+    const rank = (row: BotRow) => (row.unread ? 2 : 0) + (row.lastReply !== null ? 1 : 0);
+    let anyUnread: Record<string, boolean> = {};
     for (const task of tasks) {
       const id = botByTask[task.task];
       if (id === undefined || !bots?.some((bot) => bot.id === id)) continue;
       const report = reports[task.task];
-      rows[id] = { taskId: task.task, lastReply: report?.lastReply ?? null, at: report?.replyAt ?? null, unread: report?.unseen === "reply" };
+      const next: BotRow = { taskId: task.task, lastReply: report?.lastReply ?? null, at: report?.replyAt ?? null, unread: report?.unseenReply === true };
+      if (next.unread) anyUnread = { ...anyUnread, [id]: true };
+      const kept = rows[id];
+      if (kept === undefined || rank(next) > rank(kept) || (rank(next) === rank(kept) && (next.at ?? 0) >= (kept.at ?? 0))) rows[id] = next;
     }
+    for (const id of Object.keys(anyUnread)) rows[id] = { ...rows[id]!, unread: true };
     return rows;
   }, [tasks, botByTask, bots, reports]);
   const unreadBots = Object.values(botRows).filter((row) => row.unread).length;
@@ -650,7 +663,14 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     });
     return [...open, ...earlier];
   })();
-  useRecentRegistry(recentItems, () => { setViewing(null); show("home"); });
+  // "Show all" brings up the lists on Home: once they are on screen, focus moves to their heading (never left on the sidebar
+  // link that is gone from under it, never taken by the message box).
+  const [listFocus, setListFocus] = useState(0);
+  useRecentRegistry(recentItems, () => { setViewing(null); show("home"); setListFocus((n) => n + 1); });
+  useEffect(() => {
+    if (listFocus === 0 || section !== "home") return;
+    (document.getElementById("closed-tasks-title") ?? document.getElementById("home-tasks-title"))?.focus();
+  }, [listFocus, section]);
   // A task row names its bot, and keeps its started-in folder, only while the task is open.
   useEffect(() => {
     setFolderByTask((all) => {

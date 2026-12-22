@@ -193,6 +193,9 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
   const [resync, setResync] = useState(0);
   const [seen, setSeen] = useState(false);
   const [replaying, setReplaying] = useState(false);
+  // While the first-run Welcome is up, nothing may be written: a save creates the preferences file and ends the first run.
+  const firstRunOpen = useRef(false);
+  firstRunOpen.current = preferences?.firstRun === true && !seen && !replaying;
   const markSeen = useCallback(() => { setSeen(true); setReplaying(false); }, []);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
   const replay = useCallback((from?: HTMLElement | null) => { setOpener(from ?? null); setReplaying(true); }, []);
@@ -463,6 +466,12 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       setApplying((all) => (all.some(here) ? all.filter((control) => !edited.includes(control)) : all));
       setGone((all) => (all.some(here) ? all.filter((control) => !here(control)) : all));
       setApplied((all) => (all.some(here) ? all.filter((control) => !here(control)) : all));
+    }
+    // A sidebar choice made during the Welcome waits for the Welcome's own first save and goes out in it (never a write of its own).
+    if (firstRunOpen.current && edited.length === 1 && edited[0] === "sidebarCollapsed") {
+      values.current.sidebarCollapsed = next.sidebarCollapsed;
+      setLocalSidebar(next.sidebarCollapsed);
+      return;
     }
     stage(next);
     if (next.notifications !== undefined) pingNext.current = onAccepted;

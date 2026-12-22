@@ -246,3 +246,54 @@ it("B11: a second reply with the same words is a new reply and gets its own time
   expect(row(BOT.id).querySelector("[data-bot-time]")).toHaveTextContent("Fri");
   now.mockRestore();
 });
+
+it("B12: a bot with several open chats is unread when any has an unseen reply, and Open chat opens the chat shown in the preview", async () => {
+  const { user, app, socket: first } = await withReply();
+  // A second chat with the same bot, started from Home.
+  await user.click(document.querySelector<HTMLElement>('[data-rail="home"]')!);
+  expect(document.querySelector('[data-chip="bot"]')).toHaveTextContent("Accounting bot");
+  await user.type(box(), "More{Enter}");
+  await waitFor(() => expect(app.sent("create")).toHaveLength(2));
+  const request = app.sent("create")[1]!.request;
+  app.accept("create", request);
+  app.snapshot({ tasks: [{ task: FIRST, request: app.sent("create")[0]!.request, phase: "ready" }, { task: SECOND, request, phase: "ready" }] });
+  const second = app.task(SECOND);
+  act(() => second.onopen?.());
+  await waitFor(() => expect(prompts(second as never)).toHaveLength(1));
+  act(() => {
+    second.frame({ type: "task_info", folder: BOT.folder, sandbox: "workspace-write", model: null, provider: "other", skills: null, connectors: null, confined: true });
+    second.frame({ type: "managed_prompt_queued", id: prompts(second as never)[0]!.id });
+    second.frame({ type: "turn_started" });
+    second.frame({ type: "text", text: "Second chat answer" });
+    second.frame({ type: "turn_ended", stop_reason: "done" });
+  });
+  // The second chat is on screen; the first one answers in the background.
+  act(() => {
+    first.frame({ type: "turn_started" });
+    first.frame({ type: "text", text: "First chat news" });
+    first.frame({ type: "turn_ended", stop_reason: "done" });
+  });
+  await user.click(document.querySelector<HTMLElement>('[data-rail="bots"]')!);
+  await waitFor(() => expect(row(BOT.id).querySelector("[data-bot-reply]")).toHaveTextContent("First chat news"));
+  expect(document.querySelector('[data-rail="bots"]')).toHaveAccessibleName(/1 unread/);
+  await user.click(select(BOT.id));
+  await user.click(detail().querySelector<HTMLElement>("[data-bot-open-chat]")!);
+  expect(await screen.findByText("First chat news")).toBeVisible();
+});
+
+it("B13: a Home send still pending does not pull the person out of Bots when its task appears", async () => {
+  const user = userEvent.setup();
+  const app = managedBots();
+  await messageBot(user, BOT.id);
+  await user.type(box(), "Sort{Enter}");
+  await waitFor(() => expect(app.sent("create")).toHaveLength(1));
+  const request = app.sent("create")[0]!.request;
+  // The person goes on to Bots while the create is still pending.
+  await user.click(document.querySelector<HTMLElement>('[data-rail="bots"]')!);
+  expect(document.querySelector('[data-rail="bots"]')).toHaveAttribute("aria-current", "page");
+  app.accept("create", request);
+  app.snapshot({ tasks: [{ task: FIRST, request, phase: "ready" }] });
+  await waitFor(() => expect(row(BOT.id).querySelector("[data-bot-reply], [data-bot-open]")).not.toBeUndefined());
+  expect(document.querySelector('[data-rail="bots"]')).toHaveAttribute("aria-current", "page");
+  expect(document.querySelector('[data-rail="tasks"]')).not.toHaveAttribute("aria-current", "page");
+});

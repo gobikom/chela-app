@@ -68,7 +68,7 @@ test("Cmd/Ctrl+B collapses and expands, and the choice survives a relaunch from 
   await expect(state(page)).toHaveAttribute("data-sidebar", "expanded");
 });
 
-test("a Recent row brings its task up, and Show all goes to Tasks", async ({ page }) => {
+test("a Recent row brings its task up", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await startTask(page);
@@ -77,6 +77,29 @@ test("a Recent row brings its task up, and Show all goes to Tasks", async ({ pag
   await row.click();
   await expect(page.getByRole("tab", { name: /^(Task|งาน) 1/ })).toHaveAttribute("aria-selected", "true");
   await expect(row).toHaveAttribute("aria-current", "page");
+});
+
+const CHAT = [
+  { type: "user", message: { role: "user", content: "Where is the quarterly report?" } },
+  { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "It is in the finance folder." }] } },
+].map((record) => JSON.stringify(record)).join("\n");
+
+test("Show all lists every earlier chat on Home and puts focus on its heading, from another screen", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  // Six imported chats: one more than Recent shows.
+  for (let n = 0; n < 6; n++) {
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Import a chat…" }).click();
+    await (await chooser).setFiles({ name: `session-${n}.jsonl`, mimeType: "application/json", buffer: Buffer.from(CHAT) });
+    await page.getByRole("button", { name: "Back to Home" }).click();
+  }
+  await expect(page.locator("[data-recent-item]")).toHaveCount(5);
+  await openRail(page, "skills");
+  await page.locator("[data-recent-all]").click();
+  // Home is up with all six chats listed, and focus is on the "Earlier chats" heading, not the message box or the sidebar.
+  await expect(page.locator("[data-closed-task]")).toHaveCount(6);
+  await expect(page.getByRole("heading", { name: "Earlier chats" })).toBeFocused();
 });
 
 test("keyboard: the primary slots are one vertical toolbar with arrows, and a sidebar item draws a visible focus ring", async ({ page }) => {

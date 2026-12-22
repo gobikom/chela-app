@@ -693,3 +693,22 @@ it("a first run with a host language: Get started saves it too", async () => {
   expect(saves(management)).toHaveLength(1);
   expect(saves(management)[0]).toMatchObject({ language: "ja" });
 });
+
+it("a sidebar toggle made before the first snapshot writes nothing during Welcome, and rides in Welcome's own first save", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => { const socket = new FixtureSocket(); sockets.set(url, socket); return socket as unknown as WebSocket; };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  const u = userEvent.setup();
+  await u.keyboard("{Control>}b{/Control}");
+  expect(document.querySelector("[data-sidebar]")).toHaveAttribute("data-sidebar", "collapsed");
+  act(() => management.frame({
+    type: "snapshot", tasks: [initial], recent_folders: ["~/shop"], sandbox_choice: true, models: [CLAUDE, GPT], default_model: CLAUDE.id, preferences: prefs(),
+  }));
+  // Welcome is still up, and nothing was written (a write would create the file and end the first run).
+  expect(screen.getByRole("dialog", { name: "Welcome to chela" })).toBeVisible();
+  expect(saves(management)).toHaveLength(0);
+  await u.click(screen.getByRole("button", { name: "Skip" }));
+  expect(saves(management)).toHaveLength(1);
+  expect(saves(management)[0]).toMatchObject({ sidebar_collapsed: true });
+});
