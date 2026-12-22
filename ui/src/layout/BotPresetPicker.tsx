@@ -72,7 +72,7 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
           <ul role="list" aria-label={t("bots.preset_group")} className="m-0 grid list-none grid-cols-1 gap-2.5 p-0 min-[420px]:grid-cols-2 min-[640px]:grid-cols-3">
             {BOT_PRESET_IDS.map((preset) => (
               <li key={preset} className="flex">
-                <Card as="button" variant="interactive" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}
+                <Card as="button" variant="interactive" fill="ctl" pad="compact" data-preset={preset} onClick={() => onPick(presetDraft(preset, t))} className={CARD}
                   aria-labelledby={`${id}-${preset}-t ${id}-${preset}-d ${id}-${preset}-e`}>
                   <span aria-hidden="true" className="text-2xl leading-none">{BOT_PRESET_EMOJI[preset]}</span>
                   <span id={`${id}-${preset}-t`} className="text-14 font-semibold text-fg"><BreakHints text={t(`bots.preset.${preset}.title`)} /></span>{" "}
@@ -82,7 +82,7 @@ export function BotPresetPicker({ onPick, onCancel, blocked = null }: { onPick: 
               </li>
             ))}
             <li className="flex">
-              <Card as="button" variant="interactive" data-preset="blank" onClick={() => onPick(null)} className={CARD}
+              <Card as="button" variant="interactive" fill="ctl" pad="compact" data-preset="blank" onClick={() => onPick(null)} className={CARD}
                 aria-labelledby={`${id}-blank-t ${id}-blank-d`}>
                 <span aria-hidden="true" className="grid size-6 place-items-center text-muted"><Icon name="plus" size={20} /></span>
                 <span id={`${id}-blank-t`} className="text-14 font-semibold text-fg">{t("bots.preset.blank.title")}</span>{" "}

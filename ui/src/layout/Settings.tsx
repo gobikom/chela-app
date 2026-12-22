@@ -80,7 +80,7 @@ export function NotificationsRow() {
         </p>
         {line?.settings && <div className="mt-1.5"><Button variant="secondary" size="sm" onClick={openSettings}>{t("settings.notifications_open")}</Button></div>}
       </div>
-      <Switch data-pref-control="notifications" className="-my-2 self-start" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
+      <Switch data-pref-control="notifications" className="-my-2" aria-labelledby={labelId} aria-describedby={line ? `${hintId} ${lineId}` : hintId}
         checked={preferences.notifications} onChange={toggle} />
     </div>
   );

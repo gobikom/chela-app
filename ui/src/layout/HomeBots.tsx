@@ -101,9 +101,9 @@ function BotCard({ bot, selected, usable, busy, onSelect, onEdit, onRemove, revi
   );
   return (
     <li ref={root} data-bot={bot.id} className="relative flex">
-      <Card as="button" variant="interactive" selected={selected} data-bot-select={bot.id} aria-pressed={selected} aria-disabled={!usable || busy || undefined}
+      <Card as="button" variant="interactive" pad="menu" selected={selected} data-bot-select={bot.id} aria-pressed={selected} aria-disabled={!usable || busy || undefined}
         aria-describedby={usable ? undefined : "home-bots-unavailable"} onClick={() => { if (usable && !busy) onSelect(); }}
-        className="flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5 py-2.5 pe-11">
+        className="flex min-h-[64px] w-full min-w-0 flex-col justify-center gap-0.5">
         <span className="flex min-w-0 items-center gap-2 text-14 font-semibold">
           <span aria-hidden="true">{bot.emoji}</span>
           <bdi dir="auto" className="block min-w-0 truncate" data-bot-name>{name}</bdi>

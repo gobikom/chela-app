@@ -219,9 +219,11 @@ export function Changes({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}
           {shown.length === 0
             ? <Card as="p" variant="dashed" pad="lg" className="m-3 text-center">{t("changes.no_tasks")}</Card>
             : shown.map((group) => <Group key={group.id} group={group} view={view} showPaths={showPaths} onOpen={openFile} picked={picked?.id === group.id ? picked.path : null} />)}
-          <Card pad="sm" className="mt-4 flex items-start gap-2.5 text-13 text-text2">
-            <span aria-hidden="true" className="mt-0.5 text-muted"><Icon name="info" /></span>
-            <span>{t("changes.note")}</span>
+          <Card pad="sm" className="mt-4">
+            <div className="flex items-start gap-2.5 text-13 text-text2">
+              <span aria-hidden="true" className="mt-0.5 text-muted"><Icon name="info" /></span>
+              <span>{t("changes.note")}</span>
+            </div>
           </Card>
         </div>
       </div>

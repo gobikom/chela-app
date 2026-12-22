@@ -17,6 +17,14 @@ describe("Card", () => {
     expect(screen.getByTestId("md")).toHaveClass("p-3.5");
     expect(screen.getByTestId("lg")).toHaveClass("p-[22px]");
   });
+  it("menu padding reserves room at the end; fill=ctl keeps the control fill and hovers to ctl-h, with an offset-0 focus edge", () => {
+    render(<><Card pad="menu" data-testid="m" /><Card as="button" variant="interactive" fill="ctl" pad="compact">Tile</Card></>);
+    expect(screen.getByTestId("m")).toHaveClass("pe-11", "ps-3.5", "py-2.5");
+    const tile = screen.getByRole("button", { name: "Tile" });
+    expect(tile).toHaveClass("bg-ctl", "hover:bg-ctl-h", "p-3", "focus-visible:outline-offset-0", "focus-visible:shadow-focus-edge");
+    expect(tile).not.toHaveClass("bg-card");
+    expect(tile).not.toHaveClass("hover:border-ring/45");
+  });
   it("list splits rows with hairlines and has no padding of its own", () => {
     render(<Card as="ul" variant="list"><li>One</li><li>Two</li></Card>);
     const list = screen.getByRole("list");

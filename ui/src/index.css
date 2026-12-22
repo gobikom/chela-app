@@ -186,17 +186,20 @@ body:lang(zh-Hans) {
   .switch-track::after {
     background-color: ButtonText !important;
   }
-  .switch-track[aria-checked="true"] {
+  [role="switch"][aria-checked="true"] > .switch-track {
     background-color: Highlight !important;
     border-color: Highlight !important;
   }
-  .switch-track[aria-checked="true"]::after {
+  [role="switch"][aria-checked="true"] > .switch-track::after {
     background-color: HighlightText !important;
   }
-  /* forced-color-adjust: none keeps the authored accent ring, which can fall below contrast on the forced canvas, so the
-     keyboard focus ring takes a system colour. */
-  .switch-track:focus-visible {
-    outline-color: CanvasText !important;
+  /* The focus outline sits inside the track, so it takes the system colour that contrasts with the track: ButtonText on the
+     ButtonFace off track, HighlightText on the Highlight on track (CanvasText on Highlight is ~1.4:1). */
+  [role="switch"]:focus-visible > .switch-track {
+    outline-color: ButtonText !important;
+  }
+  [role="switch"][aria-checked="true"]:focus-visible > .switch-track {
+    outline-color: HighlightText !important;
   }
   [role="tab"].task-tab {
     border-bottom-color: transparent;

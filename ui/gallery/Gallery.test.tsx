@@ -27,7 +27,7 @@ describe("dev gallery", () => {
     expect(switches.some((el) => el.getAttribute("aria-checked") === "true")).toBe(true);
     expect(switches.some((el) => el.getAttribute("aria-checked") === "false")).toBe(true);
     expect(switches.some((el) => el.hasAttribute("disabled"))).toBe(true);
-    expect(switches.some((el) => el.className.includes("w-9"))).toBe(true);
+    expect(switches.some((el) => el.className.includes("w-9") && el.firstElementChild!.className.includes("w-9"))).toBe(true);
     expect(container.querySelector('[data-primitive="Switch"] label')).not.toBeNull();
     const cards = container.querySelector('[data-primitive="Card"]')!;
     expect(cards.querySelector("ul.divide-y")).not.toBeNull();
