@@ -1,0 +1,133 @@
+import { desktopInvoke } from "./desktop";
+import type { Provider } from "../protocol";
+
+/**
+ * Settings › AI services, desktop only (`ai_services` in desktop/src-tauri/src/ai_services.rs). API keys live in the macOS
+ * Keychain: the page sends a key ONCE (`saveKey`) and never gets it back, only the provider and its last four characters.
+ * It reads a closed reply; anything else is `failed`. Nothing here keeps a key in a module variable, a store or a log, and
+ * chela's own text never reaches the page (rule #21): results are fixed words that the UI maps to fixed i18n text.
+ */
+
+export const KEY_PROVIDERS = ["anthropic", "openai", "deepseek"] as const;
+export type KeyProvider = (typeof KEY_PROVIDERS)[number];
+
+export const SERVICE_STATES = ["signed_in", "needs_sign_in", "key_saved", "set_outside", "not_set_up", "unknown"] as const;
+export type ServiceState = (typeof SERVICE_STATES)[number];
+
+export const TEST_RESULTS = ["works", "key_rejected", "not_signed_in", "unreachable", "credential_unreadable", "service_error", "service_rejected", "model_not_testable", "timeout", "not_run"] as const;
+export type TestResult = (typeof TEST_RESULTS)[number];
+
+export const KEY_PROBLEMS = ["invalid", "keychain_locked", "keychain_denied", "keychain_failed", "unsupported"] as const;
+export type KeyProblem = (typeof KEY_PROBLEMS)[number];
+
+/** `busy`: another check is running. `unavailable`: no chela yet. `unsupported`: this chela is too old for it. `failed`: anything else. */
+export type Refusal = "busy" | "unavailable" | "unsupported" | "failed";
+
+export type AiStatus = {
+  /** This build can keep keys (macOS desktop). `false`: show today's screen. */
+  keys: boolean;
+  /** This chela (1.56.0 or later) reports status and can be tested. */
+  checkable: boolean;
+  /** `services` is from a status check that ran now. `false`: it could not run yet, so only saved keys are marked. */
+  live: boolean;
+  services: Partial<Record<Provider, ServiceState>>;
+  /** Saved keys: only the last four characters (or `null` for a short key). */
+  saved: Partial<Record<KeyProvider, string | null>>;
+  /** A Keychain problem from launch. */
+  problem: KeyProblem | null;
+};
+
+/** True inside the desktop shell, the only place keys can be kept. */
+export function canManageKeys(): boolean {
+  return desktopInvoke() !== undefined;
+}
+
+async function call(request: { action: string; [key: string]: unknown }): Promise<Record<string, unknown> | null> {
+  const invoke = desktopInvoke();
+  if (!invoke) return null;
+  try {
+    const reply = await invoke("ai_services", { request });
+    return typeof reply === "object" && reply !== null && typeof (reply as { outcome?: unknown }).outcome === "string" ? (reply as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+const outcomeOf = (reply: Record<string, unknown> | null): string => (reply === null ? "failed" : String(reply.outcome));
+const refusal = (outcome: string): Refusal => (outcome === "busy" || outcome === "unavailable" || outcome === "unsupported" ? outcome : "failed");
+const oneOf = <T extends string>(list: readonly T[], value: unknown): T | null => (list as readonly unknown[]).includes(value) ? (value as T) : null;
+const LAST4 = /^[\x21-\x7E]{4}$/;
+const PROVIDERS: readonly Provider[] = ["claude_code", "anthropic", "chatgpt", "openai", "grok", "zai", "deepseek", "opencode"];
+
+/** Reads the status, or the refusal when the host did not answer one (no host, a refusal, or a reply of another shape). */
+export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
+  // `wait`: if a Test is running, the host holds this answer until it has ended and then checks live.
+  const reply = await call({ action: "status", wait });
+  if (outcomeOf(reply) !== "status" || reply === null) return refusal(outcomeOf(reply));
+  const services: AiStatus["services"] = {};
+  for (const item of Array.isArray(reply.services) ? reply.services : []) {
+    const row = item as { provider?: unknown; state?: unknown };
+    const provider = oneOf(PROVIDERS, row?.provider);
+    const state = oneOf(SERVICE_STATES, row?.state);
+    if (provider !== null && state !== null) services[provider] = state;
+  }
+  const saved: AiStatus["saved"] = {};
+  for (const item of Array.isArray(reply.saved) ? reply.saved : []) {
+    const row = item as { provider?: unknown; last4?: unknown };
+    const provider = oneOf(KEY_PROVIDERS, row?.provider);
+    if (provider !== null) saved[provider] = typeof row.last4 === "string" && LAST4.test(row.last4) ? row.last4 : null;
+  }
+  return {
+    keys: reply.keys === true,
+    checkable: reply.checkable === true,
+    live: reply.live !== false,
+    services,
+    saved,
+    problem: oneOf(KEY_PROBLEMS, reply.problem),
+  };
+}
+
+export type SaveResult = { kind: "saved"; last4: string | null } | { kind: "refused"; problem: KeyProblem } | { kind: Refusal };
+
+/** Sends the key to the host, once. The caller clears its input right after this settles; nothing is kept here. */
+export async function saveKey(provider: KeyProvider, key: string): Promise<SaveResult> {
+  const reply = await call({ action: "save", provider, key });
+  const outcome = outcomeOf(reply);
+  if (reply !== null && outcome === "saved") return { kind: "saved", last4: typeof reply.last4 === "string" && LAST4.test(reply.last4) ? reply.last4 : null };
+  if (reply !== null && outcome === "refused") return { kind: "refused", problem: oneOf(KEY_PROBLEMS, reply.reason) ?? "keychain_failed" };
+  return { kind: refusal(outcome) };
+}
+
+export type RemoveResult = { kind: "removed" } | { kind: "refused"; problem: KeyProblem } | { kind: Refusal };
+
+export async function removeKey(provider: KeyProvider): Promise<RemoveResult> {
+  const reply = await call({ action: "remove", provider });
+  const outcome = outcomeOf(reply);
+  if (reply !== null && outcome === "removed") return { kind: "removed" };
+  if (reply !== null && outcome === "refused") return { kind: "refused", problem: oneOf(KEY_PROBLEMS, reply.reason) ?? "keychain_failed" };
+  return { kind: refusal(outcome) };
+}
+
+/**
+ * Which key a Test was about: the last four characters of the key the app gave chela, `short` for a key too short to show
+ * any, `none` when the app gave none (chela used its own sign-in or environment). A result is shown only while this still
+ * equals the service's current mark (`keyMark`), so a replaced, removed or externally edited key never keeps a result.
+ */
+export type KeyMark = string;
+export const keyMark = (saved: Partial<Record<KeyProvider, string | null>>, provider: Provider): KeyMark => {
+  if (!(KEY_PROVIDERS as readonly string[]).includes(provider) || !(provider in saved)) return "none";
+  return saved[provider as KeyProvider] ?? "short";
+};
+
+export type TestOutcome = { kind: "tested"; result: TestResult; mark: KeyMark } | { kind: Refusal };
+
+/** One real `chela --self-test` against this model. It may use a very small part of the plan or credit. */
+export async function testService(model: string): Promise<TestOutcome> {
+  const reply = await call({ action: "test", model });
+  const outcome = outcomeOf(reply);
+  if (reply !== null && outcome === "tested") {
+    const mark = reply.app_key !== true ? "none" : typeof reply.last4 === "string" && LAST4.test(reply.last4) ? reply.last4 : "short";
+    return { kind: "tested", result: oneOf(TEST_RESULTS, reply.result) ?? "service_error", mark };
+  }
+  return { kind: refusal(outcome) };
+}

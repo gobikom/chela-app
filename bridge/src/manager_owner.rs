@@ -349,6 +349,17 @@ impl Owner {
         !state.closed && state.dispatched.is_none() && state.queued.is_some()
     }
 
+    /// Reads the queued intent without claiming it, so a host can prepare for it off the acting
+    /// thread (the claim, with its lease and deadline checks, still happens in `run_next`).
+    pub fn peek_queued<R>(&self, read: impl FnOnce(&Command) -> R) -> Option<R> {
+        let mut state = self.0.lock().unwrap();
+        state.expire(Instant::now());
+        if state.closed || state.dispatched.is_some() {
+            return None;
+        }
+        state.queued.as_ref().map(|(_, command)| read(command))
+    }
+
     /// Low-level claim for callers that must hold the reservation across steps; prefer
     /// `run_next`. Call at the native dispatch boundary, not from a cancelable observation.
     pub fn try_dispatch(&self) -> Option<Dispatch> {
@@ -781,6 +792,33 @@ mod tests {
         lease.submit(create(4), by).unwrap();
         drop(lease);
         assert!(owner.try_dispatch().is_none());
+    }
+
+    #[test]
+    fn peek_reads_the_queued_intent_without_claiming_it() {
+        let (owner, transport) = channel(Snapshot::default());
+        assert_eq!(owner.peek_queued(|_| ()), None, "nothing queued");
+        let mut lease = transport.connect().unwrap();
+        lease.submit(create(4), deadline()).unwrap();
+        assert_eq!(
+            owner.peek_queued(|command| command == &create(4)),
+            Some(true)
+        );
+        assert_eq!(
+            owner.peek_queued(|_| ()),
+            Some(()),
+            "peeking claims nothing"
+        );
+        let mut ran = false;
+        assert_eq!(
+            owner.run_next(|_| {
+                ran = true;
+                Disposition::Accepted
+            }),
+            Some(true)
+        );
+        assert!(ran);
+        assert_eq!(owner.peek_queued(|_| ()), None);
     }
 
     #[test]

@@ -126,6 +126,7 @@ pub(super) fn fixture(dir: &Path, model: &str) -> Config {
         model: model.into(),
         port: 0,
         ui_dir: None,
+        launch_env: None,
     }
 }
 

@@ -26,6 +26,7 @@ fn fixture_config(dir: &Path, label: &str) -> Config {
         model: label.into(),
         port: 0,
         ui_dir: None,
+        launch_env: None,
     }
 }
 
@@ -1387,6 +1388,31 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
 
 /// A launch folder the policy refuses (the home folder, an ancestor such as `/`) fails the start
 /// with the fixed message before anything is spawned.
+/// #469 B3: the host's launch env is read at every task start, so a key saved after launch
+/// applies to the next task (a running chela keeps the env it started with).
+#[cfg(unix)]
+#[tokio::test]
+async fn launch_env_is_read_at_every_prepare() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let reads = Arc::new(AtomicUsize::new(0));
+    let counter = reads.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = std::fs::canonicalize(dir.path()).unwrap();
+    let config = Config {
+        launch_env: Some(Arc::new(move |model: &str| {
+            assert_eq!(model, "A", "the task's model is passed to the host");
+            counter.fetch_add(1, Ordering::SeqCst);
+            Vec::new()
+        })),
+        ..fixture_config(&cwd, "A")
+    };
+    for expected in 1..=2 {
+        let (startup, _pending) = prepare_driver(&config, &TaskStart::default()).unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), expected);
+        startup.owner.stop();
+    }
+}
+
 #[test]
 fn a_refused_launch_folder_fails_the_start_with_a_fixed_message() {
     let mut cwds = vec![std::path::PathBuf::from("/")];

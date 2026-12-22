@@ -18,6 +18,11 @@ gtk = "0.19"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# keys (#469): provider API keys in the login Keychain (generic password items). macOS only; it uses
+# the `core-foundation` 0.10 already in the lock.
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
 # Socket tests: the Linux task tests and the cross-platform model tests (managed/model_tests.rs).
 [dev-dependencies]
 # Mock runtime for the picker's ACL test (picker.rs); the feature adds no crates.

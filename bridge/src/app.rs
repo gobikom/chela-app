@@ -28,6 +28,11 @@ use tokio::task::JoinHandle;
 use tower_http::services::ServeDir;
 pub use wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset};
 
+/// Variables a host adds to the environment of a chela it starts, read at each spawn. The
+/// argument is the model the task runs, so the host can supply only that model's provider key.
+/// Only names in [`wire::LAUNCH_ENV_NAMES`] reach the child; values are never logged.
+pub type LaunchEnv = Arc<dyn Fn(&str) -> Vec<(&'static str, String)> + Send + Sync>;
+
 pub struct Config {
     pub chela: PathBuf,
     pub cwd: PathBuf,
@@ -35,6 +40,8 @@ pub struct Config {
     /// 0 picks an ephemeral port (the desktop always does).
     pub port: u16,
     pub ui_dir: Option<PathBuf>,
+    /// `None` for the standalone CLI bridge, which has no key store.
+    pub launch_env: Option<LaunchEnv>,
 }
 
 /// Owns the desktop listener. Task drivers and admission are owned by the desktop
@@ -585,8 +592,19 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         .model
         .as_ref()
         .map_or(config.model.as_str(), crate::models::ModelId::as_str);
-    let (owner, handshake) =
-        wire::prepare(&config.chela, &cwd, model, sandbox, wire::WRITE_TIMEOUT)?;
+    let extra_env = config
+        .launch_env
+        .as_ref()
+        .map(|f| f(model))
+        .unwrap_or_default();
+    let (owner, handshake) = wire::prepare(
+        &config.chela,
+        &cwd,
+        model,
+        sandbox,
+        &extra_env,
+        wire::WRITE_TIMEOUT,
+    )?;
     let attempt = Arc::new(());
     let pending = PendingDriver {
         attempt: attempt.clone(),
@@ -933,6 +951,7 @@ mod tests {
             model: "m1".into(),
             port: 0,
             ui_dir: None,
+            launch_env: None,
         };
         let (startup, pending) = prepare(config()).unwrap();
         let port = pending.port();

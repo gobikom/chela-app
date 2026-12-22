@@ -24,3 +24,7 @@ These rules apply to every agent (Claude Code, Codex, chela, others) that change
 
 No raw user text, names, paths or values in UI logs. Use fixed i18n keys in every offered language
 (EN / TH / JA / ZH).
+
+## Secrets (owner decision 2026-12-22, #469)
+
+The app stores no secrets, except provider API keys in the macOS Keychain (Settings › AI services). A key goes only into the env of chela processes the app starts, under its provider's variable. It is never sent back to the page, logged, put in argv, or written to `config.json`, `preferences.json` or any other file. A task gets only the key of the provider its model uses, read from the Keychain when the task starts (a deleted or unreadable item gives it nothing); the status check gets none, and a Test gets only the tested model's. Known residual: the chela process holding that one key passes its environment on to the tools it runs (git, shell commands), as if you had exported the key in your shell. Stripping provider keys from tool environments is chela's to do (tracked as a chela issue), and the app does not claim it. Any other new secret storage still needs an owner decision.

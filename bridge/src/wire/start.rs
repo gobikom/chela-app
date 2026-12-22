@@ -148,6 +148,19 @@ pub fn supports_login_grok(found: &str) -> bool {
 #[cfg(test)]
 pub const PARTIAL_MESSAGES: &str = ">=1.49.2";
 
+/// The chela versions that have `chela auth status --json` (first tag v1.56.0) and a
+/// `--self-test` that reads `CHELA_MODEL`: what Settings › AI services needs (#469).
+pub const AI_SERVICES: &str = ">=1.56.0";
+
+/// Whether a `chela --version` number can report service status and be tested ([`AI_SERVICES`]).
+pub fn supports_ai_services(found: &str) -> bool {
+    Version::parse(found).is_ok_and(|v| {
+        VersionReq::parse(AI_SERVICES)
+            .expect("valid AI_SERVICES")
+            .matches(&v)
+    })
+}
+
 /// Never repeats chela's `version` text (#200): a parsed version is shown as its three numbers
 /// only (a pre-release or build tag is dropped), anything else as a fixed word.
 fn check_version(start: &Value) -> Result<()> {
@@ -244,7 +257,14 @@ pub async fn start_with(
     #[cfg(unix)]
     let cwd = &crate::folder::check_launch(cwd, DEFAULT_SANDBOX).map_err(error)?;
     let folder = crate::folder::pin(cwd).map_err(|_| error(crate::folder::FOLDER_CHANGED))?;
-    let (owner, handshake) = prepare(executable, &folder, model, DEFAULT_SANDBOX, write_timeout)?;
+    let (owner, handshake) = prepare(
+        executable,
+        &folder,
+        model,
+        DEFAULT_SANDBOX,
+        &[],
+        write_timeout,
+    )?;
     match handshake.run().await {
         Ok((events, start, input)) => Ok(Wire {
             owner,
@@ -283,6 +303,7 @@ pub(crate) fn prepare(
     folder: &Pinned,
     model: &str,
     sandbox: Option<SandboxPreset>,
+    extra_env: &[(&'static str, String)],
     write_timeout: Duration,
 ) -> Result<(Owner, Handshake)> {
     let mut random = [0; 32];
@@ -304,7 +325,7 @@ pub(crate) fn prepare(
     let pinned = folder.dir().zip(folder.id());
     #[cfg(not(unix))]
     let pinned = None;
-    let cmd = chela_command(
+    let mut cmd = chela_command(
         executable,
         folder.path(),
         pinned,
@@ -312,6 +333,7 @@ pub(crate) fn prepare(
         sandbox,
         APPROVAL_CHANNEL,
     );
+    apply_launch_env(&mut cmd, extra_env);
     // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
     let pending = child_process::start(cmd, Policy::default())?;
     let handshake = Handshake {
@@ -321,6 +343,20 @@ pub(crate) fn prepare(
         write_timeout,
     };
     Ok((pending.owner, handshake))
+}
+
+/// The only variable names a host may add to chela's environment (#469): the pay-per-use
+/// provider API keys. Anything else is dropped, so a host cannot override `PATH` or the like.
+pub const LAUNCH_ENV_NAMES: [&str; 3] = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"];
+
+/// Sets the host's allowlisted variables on chela's environment, after the inherited one so
+/// they win. Environment only: a value never goes to argv, a log or an error text.
+fn apply_launch_env(cmd: &mut Command, extra_env: &[(&'static str, String)]) {
+    for (name, value) in extra_env {
+        if LAUNCH_ENV_NAMES.contains(name) {
+            cmd.env(name, value);
+        }
+    }
 }
 
 /// The program to execute, decided in the bridge (the parent), never by the child's `execvp`:
@@ -938,7 +974,7 @@ mod tests {
         );
         let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
         let (owner, _handshake) =
-            prepare(&resolved, &folder, "m", None, Duration::from_secs(1)).unwrap();
+            prepare(&resolved, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert!(
             work.path().join("legit-ran").exists(),
@@ -958,7 +994,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
         let name = Path::new("chela-sec196-no-such-program");
-        let error = prepare(name, &folder, "m", None, Duration::from_secs(1))
+        let error = prepare(name, &folder, "m", None, &[], Duration::from_secs(1))
             .err()
             .expect("refused");
         assert!(
@@ -987,7 +1023,7 @@ pwd -P > ran
         assert!(relative.is_relative() && relative.components().count() > 1);
         let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
         let (owner, _handshake) =
-            prepare(relative, &folder, "m", None, Duration::from_secs(1)).unwrap();
+            prepare(relative, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         // It ran, in the work folder.
         let ran = std::fs::read_to_string(work.path().join("ran")).unwrap();
@@ -1014,7 +1050,7 @@ pwd -P > ran
         std::fs::rename(&work, base.join("moved")).unwrap();
         std::os::unix::fs::symlink(victim.path(), &work).unwrap();
         let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+            prepare(&exe, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert!(!victim.path().join("ran").exists(), "never in the target");
         let ran = std::fs::read_to_string(base.join("moved/ran")).unwrap();
@@ -1033,7 +1069,8 @@ pwd -P > ran
         let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap().with_other_identity();
-        let (owner, handshake) = prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+        let (owner, handshake) =
+            prepare(&exe, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
         let error = handshake.run().await.err().expect("refused");
         assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
@@ -1056,7 +1093,7 @@ pwd -P > ran
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap();
         let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+            prepare(&exe, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert_eq!(
             std::fs::read_to_string(work.join("dirfds")).unwrap(),
@@ -1109,7 +1146,7 @@ pwd -P > ran
         }
         let folder = crate::folder::pin(&work).unwrap();
         let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, Duration::from_secs(1)).unwrap();
+            prepare(&exe, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert_eq!(
             std::fs::read_to_string(work.join("leaked")).unwrap(),
@@ -1203,7 +1240,7 @@ pwd -P > ran
         ] {
             let _ = std::fs::remove_file(&out);
             let (owner, _handshake) =
-                prepare(&exe, &folder, "m", sandbox, Duration::from_secs(1)).unwrap();
+                prepare(&exe, &folder, "m", sandbox, &[], Duration::from_secs(1)).unwrap();
             let teardown = lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await;
             drop(teardown);
             let argv = std::fs::read_to_string(&out).unwrap();
@@ -1216,6 +1253,63 @@ pwd -P > ran
                 None => assert_eq!(flag, None),
             }
         }
+    }
+
+    /// #469 B1/B2: the host's allowlisted variables reach chela's environment (over an
+    /// inherited value of the same name) and never its argv; an unlisted name is dropped.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launch_env_reaches_child_env_not_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        let env_out = dir.path().join("env");
+        let argv_out = dir.path().join("argv");
+        write_script(
+            &exe,
+            &format!(
+                // Fixed markers only, from shell builtins: the inherited environment never reaches disk.
+                "#!/bin/sh\n{{ case \"$ANTHROPIC_API_KEY\" in sk-test-*) echo \"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\";; esac\nif [ \"$PATH\" = /nowhere ]; then echo PATH=/nowhere; fi; }} > '{}'\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
+                env_out.display(),
+                argv_out.display()
+            ),
+        );
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let folder = crate::folder::pin(&std::fs::canonicalize(&work).unwrap()).unwrap();
+        let key = "sk-test-XYZW1234".to_owned();
+        let extra = [
+            ("ANTHROPIC_API_KEY", key.clone()),
+            ("PATH", "/nowhere".to_owned()),
+        ];
+        let (owner, _handshake) =
+            prepare(&exe, &folder, "m", None, &extra, Duration::from_secs(1)).unwrap();
+        drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+        let env = std::fs::read_to_string(&env_out).unwrap();
+        assert!(env.lines().any(|l| l == format!("ANTHROPIC_API_KEY={key}")));
+        assert!(!env.lines().any(|l| l == "PATH=/nowhere"), "unlisted name");
+        let argv = std::fs::read_to_string(&argv_out).unwrap();
+        assert!(!argv.contains("sk-test"), "the key is never in argv");
+    }
+
+    /// An inherited value of the same name is overridden by the host's.
+    #[cfg(unix)]
+    #[test]
+    fn launch_env_overrides_an_inherited_value_and_drops_unlisted_names() {
+        let mut cmd = Command::new("chela");
+        cmd.env("OPENAI_API_KEY", "outer");
+        apply_launch_env(
+            &mut cmd,
+            &[
+                ("OPENAI_API_KEY", "inner".into()),
+                ("HOME", "/evil".into()),
+                ("CHELA_HOME", "/evil".into()),
+            ],
+        );
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert_eq!(
+            envs,
+            [(OsStr::new("OPENAI_API_KEY"), Some(OsStr::new("inner")))]
+        );
     }
 
     /// The stderr drain ends with its `Input` even while a grandchild still holds the pipe's
@@ -1412,6 +1506,16 @@ pwd -P > ran
             assert!(supports(&v) && req.matches(&v), "{v}");
         }
         assert!(!req.matches(&Version::parse("1.49.1").unwrap()));
+    }
+
+    #[test]
+    fn ai_services_is_chela_1_56_and_later() {
+        for yes in ["1.56.0", "1.56.1+abc", "1.99.3"] {
+            assert!(supports_ai_services(yes), "{yes}");
+        }
+        for no in ["1.55.9", "1.50.0", "garbage", ""] {
+            assert!(!supports_ai_services(no), "{no}");
+        }
     }
 
     #[test]

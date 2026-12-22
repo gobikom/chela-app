@@ -36,6 +36,7 @@ while IFS= read -r _command; do :; done
         model: "fixture".into(),
         port: 0,
         ui_dir: Some(ui.clone()),
+        launch_env: None,
     };
     let (server, owner) = TaskServer::bind(ui).unwrap();
     let life = Life::new(Startup::child_observation, ChildObservation::confirmed_gone);

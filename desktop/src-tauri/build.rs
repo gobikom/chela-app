@@ -22,6 +22,7 @@ fn main() {
             "recheck_setup",
             "connectors",
             "connectors_exec",
+            "ai_services",
         ]),
     ))
     .expect("failed to run tauri-build");

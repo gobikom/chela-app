@@ -9,6 +9,9 @@ import { usePreferences } from "./preferences";
 import { Select } from "../ui/Select";
 import { Badge } from "../ui/Badge";
 import { Card } from "../ui/Card";
+import { Notice } from "../ui/Notice";
+import { KEY_PROVIDERS, type KeyProvider } from "../bridge/ai-services";
+import { KeyField, StatusPill, TestButton, TestResultLine, useAiLive, type Live } from "./AiLive";
 
 
 /** The steps line above the command. `chela login codex` and `chela login grok` both print a link and a code (device-code flow); they open no browser. */
@@ -109,16 +112,25 @@ const PAY_PER_USE: readonly Provider[] = ["anthropic", "openai", "deepseek"];
 /** Always shown in the pay-per-use group (the README's two API-key services). */
 const API_KEYS: readonly Provider[] = ["anthropic", "openai"];
 
+const isKeyProvider = (provider: Provider): provider is KeyProvider => (KEY_PROVIDERS as readonly string[]).includes(provider);
+
 /**
- * One v6 row: mark, name and subtitle, and exactly one status chip. The chip states only what the app can know: how the
- * service is set up (a fixed label) or that the visible task's last turn failed for this service. Never "Verified".
+ * One v6 row: mark, name and subtitle, and exactly one status pill. Without the live status (the web page, the CLI page,
+ * Linux, Windows, or before the host answers) the pill states only how a service is set up (a fixed label) or that the
+ * visible task's last turn failed for this service: never "Verified". With it (macOS desktop) the pill is chela's own
+ * report, plus a Test button and a result line. A pill is a Badge, never a button.
  */
-function AccountRow({ provider, failed, children }: { provider: Provider; failed: boolean; children?: ReactNode }) {
+function AccountRow({ provider, failed, live, model, children }: { provider: Provider; failed: boolean; live?: Live | null; model?: string | null; children?: ReactNode }) {
   const { t } = useTranslation();
   const mark = MARK[provider] ?? MARK.other;
+  const resultId = useId();
   const setup = ACCOUNTS.includes(provider)
     ? provider === "claude_code" ? "ai.chip.claude_code" : "ai.chip.terminal"
     : "ai.chip.outside";
+  const state = live?.state(provider);
+  const hasKey = !isKeyProvider(provider) || state === "key_saved" || state === "set_outside";
+  const testable = live != null && live.status.checkable && provider !== "claude_code";
+  const keyed = live != null && isKeyProvider(provider);
   return (
     <li className="px-4 py-3 text-sm">
       <div className="flex min-h-[34px] flex-wrap items-center gap-x-3 gap-y-1">
@@ -131,11 +143,20 @@ function AccountRow({ provider, failed, children }: { provider: Provider; failed
         </div>
         {failed ? (
           <Badge tone="warn"><span aria-hidden="true" className="text-11">✕</span>{t("ai.chip.failed")}</Badge>
+        ) : state !== undefined ? (
+          <StatusPill state={state} />
         ) : (
           <Badge><span aria-hidden="true" className="text-11">–</span>{t(setup)}</Badge>
         )}
+        {testable && <TestButton provider={provider} name={t(`ai.provider.${provider}`)} live={live} model={model ?? null} hasKey={hasKey} describedBy={resultId} />}
       </div>
-      {children !== undefined && <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-13 text-text2">{children}</div>}
+      {(children !== undefined || keyed || testable) && (
+        <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-13 text-text2">
+          {children}
+          {keyed && <KeyField provider={provider} name={t(`ai.provider.${provider}`)} saved={state === "key_saved"} last4={live.status.saved[provider] ?? null} live={live} />}
+          {testable && <TestResultLine id={resultId} provider={provider} live={live} model={model ?? null} hasKey={hasKey} />}
+        </div>
+      )}
     </li>
   );
 }
@@ -199,6 +220,11 @@ export function AiServices() {
   const { t } = useTranslation();
   const { info, failure } = useVisibleTask();
   const choice = useModelChoice();
+  const live = useAiLive();
+  const modelOf = (provider: Provider) => choice.models.find((m) => m.provider === provider)?.id ?? null;
+  const row = (provider: Provider, children?: ReactNode) => (
+    <AccountRow key={provider} provider={provider} failed={failedProvider === provider} live={live} model={modelOf(provider)}>{children}</AccountRow>
+  );
   const failedProvider = failure !== null && STATUS[failure] !== undefined && info !== null ? info.provider : null;
   // Services the bridge offers (or the task runs) beyond the fixed rows get a row too, so none is hidden.
   // A service may bill per use or by subscription (OpenCode Zen vs Go, Z.ai): unless it is known to be pay-per-use it
@@ -206,40 +232,37 @@ export function AiServices() {
   const offered = serviceProviders(choice.models, info).filter((p) => !ACCOUNTS.includes(p));
   const keyed = [...API_KEYS, ...offered.filter((p) => PAY_PER_USE.includes(p) && !API_KEYS.includes(p))];
   const neutral = offered.filter((p) => !PAY_PER_USE.includes(p));
+  // A Keychain problem: from this launch's read, or from the last save or remove.
+  const notice = live ? live.notice ?? live.status.problem : null;
 
   return (
     <div className="flex flex-col gap-[22px]">
-      <p className="text-13 text-muted">{t("ai.intro")}</p>
+      <p className="text-13 text-muted">{t(live ? "ai.intro_live" : "ai.intro")}</p>
+      {live && !live.status.checkable && <p className="m-0 text-13 text-muted">{t("ai.status.update_chela")}</p>}
 
       <section className="flex flex-col gap-2">
         <h2 className="lbl">{t("ai.group.accounts")}</h2>
         <Card as="ul" variant="list">
-          <AccountRow provider="claude_code" failed={failedProvider === "claude_code"}>
-            <p>{t("ai.signin.claude_code")}</p>
-          </AccountRow>
-          <AccountRow provider="chatgpt" failed={failedProvider === "chatgpt"}>
-            <DeviceSteps command={LOGIN_COMMAND.chatgpt!} />
-            <p className="text-muted">{t("ai.signin.chatgpt_alt")}</p>
-          </AccountRow>
-          <AccountRow provider="grok" failed={failedProvider === "grok"}>
-            <DeviceSteps command={LOGIN_COMMAND.grok!} />
-          </AccountRow>
+          {row("claude_code", <p>{t("ai.signin.claude_code")}</p>)}
+          {row("chatgpt", <><DeviceSteps command={LOGIN_COMMAND.chatgpt!} /><p className="text-muted">{t("ai.signin.chatgpt_alt")}</p></>)}
+          {row("grok", <DeviceSteps command={LOGIN_COMMAND.grok!} />)}
         </Card>
       </section>
 
       <section className="flex flex-col gap-2">
         <h2 className="lbl">{t("ai.group.keys")}</h2>
+        {live && (notice !== null) && <Notice tone="warn" role="alert">{t(`ai.key.problem.${notice}`)}</Notice>}
         <Card as="ul" variant="list">
-          {keyed.map((provider) => <AccountRow key={provider} provider={provider} failed={failedProvider === provider} />)}
+          {keyed.map((provider) => row(provider))}
         </Card>
-        <p className="text-13 text-muted">{t("ai.keys.note")}</p>
+        <p className="text-13 text-muted">{t(live ? "ai.test.note" : "ai.keys.note")}</p>
       </section>
 
       {neutral.length > 0 && (
         <section className="flex flex-col gap-2">
           <h2 className="lbl">{t("ai.group.other")}</h2>
           <Card as="ul" variant="list">
-            {neutral.map((provider) => <AccountRow key={provider} provider={provider} failed={failedProvider === provider} />)}
+            {neutral.map((provider) => row(provider))}
           </Card>
         </section>
       )}

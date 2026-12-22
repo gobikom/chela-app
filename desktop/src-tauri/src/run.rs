@@ -428,6 +428,7 @@ fn launch_config_from(
             model: model.to_string_lossy().into_owned(),
             port: 0,
             ui_dir,
+            launch_env: Some(crate::keys::launch_env()),
         };
         return Ok((config, Vec::new()));
     }
@@ -444,6 +445,7 @@ fn launch_config_from(
         model: settings.model,
         port: 0,
         ui_dir,
+        launch_env: Some(crate::keys::launch_env()),
     };
     Ok((config, settings.models))
 }
@@ -565,7 +567,31 @@ pub fn start(handle: AppHandle) {
         });
         return;
     }
-    start_bridge(handle);
+    start_after_keys(handle);
+}
+
+/// Reads the saved API keys from the Keychain before the first task starts, off the main thread
+/// (a locked Keychain shows a system prompt and waits for the answer). The remembered model is not
+/// known yet, so every provider's key is staged; the start takes only its own model's. A Keychain
+/// error stages nothing and the app starts without keys (fail closed). Where keys are not offered
+/// it starts at once.
+fn start_after_keys(handle: AppHandle) {
+    if !crate::keys::supported() {
+        return start_bridge(handle);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::keys::stage_for(&crate::keys::KeyProvider::ALL);
+        let target = handle.clone();
+        if handle
+            .run_on_main_thread(move || {
+                start_bridge(target);
+                crate::keys::stage().clear();
+            })
+            .is_err()
+        {
+            stop_log::warning("chela-app: the app loop ended before bridge preparation\n".into());
+        }
+    });
 }
 
 /// Also the in-app setup's start after it saved `config.json` (`setup_cmd::setup_save`): the
@@ -798,15 +824,27 @@ fn schedule_management(handle: AppHandle) {
                 Some(false) => continue,
                 Some(true) => {}
             }
+            // A task start's key is read here, off the acting thread and outside the lifecycle and
+            // session locks: a locked Keychain may show a prompt and wait. The claim below still
+            // checks lease and deadline, so a start that went away first never takes the key.
+            if let Some(model) = managed(&handle).queued_start_model()
+                && let Some(provider) = crate::keys::KeyProvider::of_model(&model)
+            {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    crate::keys::stage_for(&[provider]);
+                })
+                .await;
+            }
             let (finished, wait) = tokio::sync::oneshot::channel();
             let app = handle.clone();
             if handle
                 .run_on_main_thread(move || {
                     // A delayed callback never owns a stale reservation. Claim, check
                     // the mailbox deadline, apply and complete on the acting thread.
-                    if managed(&app).run_next(|command| apply_management(&app, command))
-                        == Some(false)
-                    {
+                    let ran = managed(&app).run_next(|command| apply_management(&app, command));
+                    // A staged key lives for this one callback, whether or not a task started.
+                    crate::keys::stage().clear();
+                    if ran == Some(false) {
                         // The action ran but its lease or deadline was gone first.
                         stop_log::warning(
                             "chela-app: task intent finished after its lease ended\n".into(),
@@ -2206,6 +2244,7 @@ fn deliver(
 pub fn stop(handle: &AppHandle) -> bool {
     // Any `chela mcp` run in flight (a connector check, an add) stops its process group now.
     crate::connectors::shutdown();
+    crate::ai_services::shutdown();
     let bridge = handle.state::<Bridge>();
     let cutoff = bridge.shutdown_deadline(Instant::now());
     smoke_reveal_cutoff("Quit wait", Some(cutoff));
@@ -3151,6 +3190,7 @@ exec sleep 60
                         model: settings.model,
                         port: 0,
                         ui_dir: Some(dir.path().to_owned()),
+                        launch_env: None,
                     },
                     &[],
                     None,
@@ -3348,6 +3388,7 @@ exec sleep 60
             model: "smoke-model".into(),
             port: 0,
             ui_dir: None,
+            launch_env: None,
         };
         let l = Life::<Startup, Running>::default();
         let pending = l

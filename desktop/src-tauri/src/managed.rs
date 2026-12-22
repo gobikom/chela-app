@@ -659,6 +659,27 @@ impl Managed {
         Some(self.session().as_ref()?.owner.has_queued())
     }
 
+    /// The model the queued intent would start a task with, if it is a task start: its own choice,
+    /// else the launch model. Read without claiming, so keys can be fetched off the acting thread
+    /// before the claim (which still checks lease and deadline).
+    pub(crate) fn queued_start_model(&self) -> Option<String> {
+        let session = self.session();
+        let session = session.as_ref()?;
+        let launch = session.config.model.clone();
+        session
+            .owner
+            .peek_queued(|command| match command {
+                TaskCommand::Create { start, .. } => Some(
+                    start
+                        .model
+                        .as_ref()
+                        .map_or(launch, |model| model.as_str().to_owned()),
+                ),
+                _ => None,
+            })
+            .flatten()
+    }
+
     /// Test-only: holds a reservation across async steps. Production claims through
     /// `run_next`, which never lets a reservation outlive the acting thread's call.
     #[cfg(test)]
@@ -765,6 +786,13 @@ impl Managed {
     /// The chela executable this launch runs (the Connectors page runs `chela mcp ...` with it).
     pub(crate) fn chela_path(&self) -> Option<PathBuf> {
         self.session().as_ref().map(|s| s.config.chela.clone())
+    }
+
+    /// `id` is a model this session offers (its catalog is fixed for the session).
+    pub(crate) fn catalog_has(&self, id: &str) -> bool {
+        self.session()
+            .as_ref()
+            .is_some_and(|s| s.catalog.get(id).is_some())
     }
 
     pub(crate) fn setup_inputs(&self) -> Option<SetupInputs> {

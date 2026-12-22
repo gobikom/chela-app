@@ -37,7 +37,7 @@ use std::time::Duration;
 use tauri::{Manager, WebviewWindow};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
-mod run;
+pub(crate) mod run;
 
 /// The fixed error when the request was refused (never a path or a system message).
 pub(crate) const FAILED: &str = "connectors_failed";

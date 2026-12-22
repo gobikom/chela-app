@@ -82,6 +82,7 @@ async fn run() -> Result<()> {
         model: args.model,
         port: args.port,
         ui_dir: args.ui_dir,
+        launch_env: None,
     })
     .await?;
     // A failed announce stops chela again; the guard removes the url file when it drops.

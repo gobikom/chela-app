@@ -87,6 +87,7 @@ pub(super) fn config(dir: &Path, exe: &Path, model: &str) -> Config {
         model: model.into(),
         port: 0,
         ui_dir: Some(assets),
+        launch_env: None,
     }
 }
 
@@ -102,6 +103,7 @@ fn the_session_catalog_needs_valid_extras_and_tolerates_a_legacy_default() {
         model: model.into(),
         port: 0,
         ui_dir: None,
+        launch_env: None,
     };
     let silent = |line: &str| panic!("unexpected warning: {line}");
     let extras = vec!["chatgpt-codex/gpt-6.2".to_owned()];

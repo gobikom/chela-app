@@ -80,6 +80,7 @@ while read -r _; do :; done
         model: "fixture".into(),
         port: 0,
         ui_dir: Some(assets.clone()),
+        launch_env: None,
     };
     assert!(managed.prepare(TaskStart::default()).is_err());
     managed.start(config(), &[], None).unwrap();
@@ -220,6 +221,7 @@ async fn run_next_applies_without_holding_the_session_lock() {
                 model: "fixture".into(),
                 port: 0,
                 ui_dir: Some(assets),
+                launch_env: None,
             },
             &[],
             None,
@@ -300,6 +302,7 @@ while read -r _; do :; done
                 model: "fixture".into(),
                 port: 0,
                 ui_dir: Some(assets),
+                launch_env: None,
             },
             &[],
             None,
