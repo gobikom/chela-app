@@ -14,7 +14,7 @@ export type KeyProvider = (typeof KEY_PROVIDERS)[number];
 export const SERVICE_STATES = ["signed_in", "needs_sign_in", "key_saved", "set_outside", "not_set_up", "unknown"] as const;
 export type ServiceState = (typeof SERVICE_STATES)[number];
 
-export const TEST_RESULTS = ["works", "key_rejected", "not_signed_in", "unreachable", "credential_unreadable", "service_error", "model_not_testable", "timeout", "not_run"] as const;
+export const TEST_RESULTS = ["works", "key_rejected", "not_signed_in", "unreachable", "credential_unreadable", "service_error", "service_rejected", "model_not_testable", "timeout", "not_run"] as const;
 export type TestResult = (typeof TEST_RESULTS)[number];
 
 export const KEY_PROBLEMS = ["invalid", "keychain_locked", "keychain_denied", "keychain_failed", "unsupported"] as const;
@@ -28,6 +28,8 @@ export type AiStatus = {
   keys: boolean;
   /** This chela (1.56.0 or later) reports status and can be tested. */
   checkable: boolean;
+  /** `services` is from a status check that ran now. `false`: it could not run yet, so only saved keys are marked. */
+  live: boolean;
   services: Partial<Record<Provider, ServiceState>>;
   /** Saved keys: only the last four characters (or `null` for a short key). */
   saved: Partial<Record<KeyProvider, string | null>>;
@@ -57,9 +59,10 @@ const oneOf = <T extends string>(list: readonly T[], value: unknown): T | null =
 const LAST4 = /^[\x21-\x7E]{4}$/;
 const PROVIDERS: readonly Provider[] = ["claude_code", "anthropic", "chatgpt", "openai", "grok", "zai", "deepseek", "opencode"];
 
-/** Reads the status. `null`: the host did not answer a status (no host, a refusal, or a reply of another shape). */
-export async function aiStatus(): Promise<AiStatus | Refusal> {
-  const reply = await call({ action: "status" });
+/** Reads the status, or the refusal when the host did not answer one (no host, a refusal, or a reply of another shape). */
+export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
+  // `wait`: if a Test is running, the host holds this answer until it has ended and then checks live.
+  const reply = await call({ action: "status", wait });
   if (outcomeOf(reply) !== "status" || reply === null) return refusal(outcomeOf(reply));
   const services: AiStatus["services"] = {};
   for (const item of Array.isArray(reply.services) ? reply.services : []) {
@@ -77,6 +80,7 @@ export async function aiStatus(): Promise<AiStatus | Refusal> {
   return {
     keys: reply.keys === true,
     checkable: reply.checkable === true,
+    live: reply.live !== false,
     services,
     saved,
     problem: oneOf(KEY_PROBLEMS, reply.problem),

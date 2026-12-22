@@ -868,6 +868,7 @@
   "ai.test.fail.unreachable": "✗ เชื่อมต่อกับบริการไม่ได้",
   "ai.test.fail.credential_unreadable": "✗ อ่านข้อมูลเข้าสู่ระบบที่บันทึกไว้ไม่ได้",
   "ai.test.fail.service_error": "✗ บริการตอบกลับมาเป็นข้อผิดพลาด",
+  "ai.test.fail.service_rejected": "✗ บริการปฏิเสธหรือทำคำขอไม่สำเร็จ",
   "ai.test.fail.model_not_testable": "✗ โมเดลนี้ทดสอบที่นี่ไม่ได้",
   "ai.test.fail.timeout": "✗ ไม่มีคำตอบภายในเวลาที่กำหนด",
   "ai.test.fail.not_run": "✗ เริ่มการทดสอบไม่ได้",

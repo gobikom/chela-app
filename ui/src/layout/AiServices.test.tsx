@@ -349,7 +349,7 @@ const keyChoice = { ...choice, models: [CLAUDE, GPT, ANTHROPIC, OPENAI], default
 
 type Call = { action: string; [key: string]: unknown };
 /** A fake desktop host: it answers `ai_services` like the real one (the key goes in once and never comes back). */
-function aiHost(over: { keys?: boolean; checkable?: boolean; problem?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
+function aiHost(over: { keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
   const saved = new Map<string, string>();
   const calls: Call[] = [];
   const reply = async (request: Call): Promise<unknown> => {
@@ -358,6 +358,8 @@ function aiHost(over: { keys?: boolean; checkable?: boolean; problem?: string | 
       case "status":
         return {
           outcome: "status", keys: over.keys ?? true, checkable: over.checkable ?? true, problem: over.problem ?? null,
+          // A Test holds the live check: the first answer is not live, the one that waits for it is.
+          live: !(over.busyAtOpen && request.wait !== true),
           services: Object.entries(over.services ?? {}).map(([provider, state]) => ({ provider, state })),
           saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
         };
@@ -383,7 +385,7 @@ const row = async (group: string, name: string) => {
   await screen.findByRole("heading", { level: 2, name: group });
   return groupRows(group).find((r) => rowName(r) === name)!;
 };
-const testButton = (r: HTMLElement) => within(r).getByRole("button", { name: "Test" });
+const testButton = (r: HTMLElement) => within(r).getByRole("button", { name: /^Test / });
 
 it("macOS desktop: each row has one live pill, a Test button except Claude, and no pill is a button", async () => {
   aiHost({ services: { chatgpt: "signed_in", grok: "needs_sign_in", anthropic: "not_set_up", openai: "set_outside" } });
@@ -396,7 +398,7 @@ it("macOS desktop: each row has one live pill, a Test button except Claude, and 
     expect(r.querySelectorAll("span.rounded-full"), rowName(r)!).toHaveLength(1);
     expect(chipOf(r).closest("button")).toBeNull();
   }
-  expect(within(accounts[0]!).queryByRole("button", { name: "Test" })).toBeNull();
+  expect(within(accounts[0]!).queryByRole("button", { name: /^Test / })).toBeNull();
   for (const r of [...accounts.slice(1), ...groupRows("Pay-per-use API keys")]) expect(testButton(r)).toBeVisible();
   expect(screen.getByText("Test sends one tiny request to the service. It may use a very small part of your plan or credit.")).toBeVisible();
   expect(screen.getByText(/chela app can't check usage\./)).toBeVisible();
@@ -498,6 +500,7 @@ it.each([
   ["unreachable", "✗ Couldn't reach the service."],
   ["credential_unreadable", "✗ The saved sign-in couldn't be read."],
   ["service_error", "✗ The service answered with an error."],
+  ["service_rejected", "✗ The service refused or failed the request."],
   ["model_not_testable", "✗ This model can't be tested here."],
   ["timeout", "✗ No answer in time."],
   ["not_run", "✗ The test couldn't start."],
@@ -510,6 +513,49 @@ it.each([
   await u.click(testButton(chatgpt));
   expect(await within(chatgpt).findByText(text)).toHaveClass("text-bad");
   expect(document.body.textContent).not.toContain("anything-else");
+});
+
+it("each Test button names its service, so a list of buttons tells them apart", async () => {
+  aiHost({ services: { chatgpt: "signed_in" } });
+  await openScreen(keyChoice);
+  await row("Your AI accounts", "ChatGPT");
+  const names = screen.getAllByRole("button", { name: /^Test / }).map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  expect(names).toEqual(["Test ChatGPT", "Test Grok", "Test Anthropic API", "Test OpenAI API"]);
+  expect(screen.getAllByRole("button", { name: /^Test / }).every((b) => !b.hasAttribute("aria-label"))).toBe(true);
+});
+
+it("a tab opened while a Test runs asks again and ends with the live check, not today's screen", async () => {
+  const host = aiHost({ services: { chatgpt: "signed_in" }, busyAtOpen: true });
+  await openScreen(keyChoice);
+  await within(await row("Your AI accounts", "ChatGPT")).findByText("Signed in");
+  expect(host.calls.filter((c) => c.action === "status").map((c) => c.wait)).toEqual([false, true]);
+});
+
+it("a Remove or Replace clears the earlier result, and a result that comes back after one is dropped", async () => {
+  let release: (result: string) => void = () => {};
+  aiHost({ test: () => new Promise<string>((resolve) => { release = resolve; }) });
+  const { u } = await openScreen(keyChoice);
+  let openai = await row("Pay-per-use API keys", "OpenAI API");
+  await u.type(within(openai).getByLabelText("API key for OpenAI API"), KEY);
+  await u.click(within(openai).getByRole("button", { name: "Save" }));
+  openai = await row("Pay-per-use API keys", "OpenAI API");
+  await u.click(await within(openai).findByRole("button", { name: /^Test / }));
+  await act(async () => release("works"));
+  expect(await within(openai).findByText("✓ Works · tested just now")).toBeVisible();
+  // Replace: the old key's result is no longer shown.
+  await u.click(within(openai).getByRole("button", { name: /^Replace/ }));
+  await u.type(within(openai).getByLabelText("API key for OpenAI API"), "sk-test-NEWKEY-9Z8Y");
+  await u.click(within(openai).getByRole("button", { name: "Save" }));
+  await within(openai).findByText("••••••••9Z8Y");
+  expect(within(openai).queryByText("✓ Works · tested just now")).toBeNull();
+  // A Test that is still running when the key is removed: its answer is for a key that is gone.
+  await u.click(within(openai).getByRole("button", { name: /^Test / }));
+  expect(within(openai).getByRole("status")).toHaveTextContent("Testing…");
+  await u.click(within(openai).getByRole("button", { name: /^Remove/ }));
+  await within(openai).findByLabelText("API key for OpenAI API");
+  await act(async () => release("works"));
+  await waitFor(() => expect(within(openai).getByRole("status")).toHaveTextContent("Save a key first."));
+  expect(within(openai).queryByText("✓ Works · tested just now")).toBeNull();
 });
 
 it("U6: Test without a model or a key is aria-disabled with the reason visible, and pressing it does nothing", async () => {
@@ -530,7 +576,7 @@ it("AC7: an older chela keeps keys but hides status and Test, and says to update
   aiHost({ checkable: false });
   await openScreen(keyChoice);
   expect(await screen.findByText("Update chela to check and test services.")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Test / })).toBeNull();
   expect(groupRows("Your AI accounts").map((r) => chipOf(r).textContent)).toEqual(["Can't check here", "Can't check here", "Can't check here"]);
   expect(within(groupRows("Pay-per-use API keys")[0]!).getByLabelText("API key for Anthropic API")).toBeVisible();
 });
@@ -542,7 +588,7 @@ it("U4: a host without keys (Linux, Windows) or a refused status leaves today's 
   expect(groupRows("Your AI accounts").map((r) => chipOf(r).textContent)).toEqual(["–Set up in Claude Code", "–Set up in Terminal", "–Set up in Terminal"]);
   expect(screen.getByText("API keys are set up in chela itself, outside this app.")).toBeVisible();
   expect(screen.getByRole("tabpanel").querySelectorAll("input, textarea")).toHaveLength(0);
-  expect(screen.queryByRole("button", { name: "Test" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Test / })).toBeNull();
 });
 
 it("the new text exists in all four languages with the same placeholders", () => {

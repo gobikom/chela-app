@@ -36,12 +36,12 @@ describe("ai-services bridge", () => {
       saved: [{ provider: "anthropic", last4: "a1F4" }, { provider: "openai", last4: "toolong" }, { provider: "zai", last4: "abcd" }],
     });
     expect(await aiStatus()).toEqual({
-      keys: true, checkable: true, problem: "keychain_locked",
+      keys: true, checkable: true, live: true, problem: "keychain_locked",
       services: { chatgpt: "signed_in" },
       saved: { anthropic: "a1F4", openai: null },
     });
     desktop({ outcome: "status", keys: "yes", problem: "other", services: "x", saved: 3 });
-    expect(await aiStatus()).toEqual({ keys: false, checkable: false, problem: null, services: {}, saved: {} });
+    expect(await aiStatus()).toEqual({ keys: false, checkable: false, live: true, problem: null, services: {}, saved: {} });
   });
 
   it("an unknown outcome, a throw or a non-object is failed; busy, unavailable and unsupported pass through", async () => {
@@ -70,6 +70,21 @@ describe("ai-services bridge", () => {
     expect(await removeKey("anthropic")).toEqual({ kind: "refused", problem: "keychain_denied" });
     desktop({ outcome: "refused", reason: "<script>" });
     expect(await saveKey("anthropic", "k")).toEqual({ kind: "refused", problem: "keychain_failed" });
+  });
+
+  it("a status can ask to wait for a running Test, and says whether it was a live check", async () => {
+    const invoke = desktop({ outcome: "status", keys: true, checkable: true, live: false, services: [], saved: [], problem: null });
+    expect(await aiStatus()).toMatchObject({ live: false });
+    await aiStatus(true);
+    expect(invoke.mock.calls.map((c) => (c[1] as { request: object }).request)).toEqual([
+      { action: "status", wait: false },
+      { action: "status", wait: true },
+    ]);
+  });
+
+  it("service_rejected is a known test result", async () => {
+    desktop({ outcome: "tested", result: "service_rejected" });
+    expect(await testService("m")).toEqual({ kind: "tested", result: "service_rejected" });
   });
 
   it("a test result outside the closed list becomes service_error", async () => {

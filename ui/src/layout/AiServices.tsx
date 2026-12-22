@@ -148,7 +148,7 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
         ) : (
           <Badge><span aria-hidden="true" className="text-11">–</span>{t(setup)}</Badge>
         )}
-        {testable && <TestButton provider={provider} live={live} model={model ?? null} hasKey={hasKey} describedBy={resultId} />}
+        {testable && <TestButton provider={provider} name={t(`ai.provider.${provider}`)} live={live} model={model ?? null} hasKey={hasKey} describedBy={resultId} />}
       </div>
       {(children !== undefined || keyed || testable) && (
         <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-13 text-text2">

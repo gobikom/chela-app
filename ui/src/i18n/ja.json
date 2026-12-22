@@ -868,6 +868,7 @@
   "ai.test.fail.unreachable": "✗ サービスに接続できませんでした。",
   "ai.test.fail.credential_unreadable": "✗ 保存済みのサインイン情報を読み取れませんでした。",
   "ai.test.fail.service_error": "✗ サービスがエラーを返しました。",
+  "ai.test.fail.service_rejected": "✗ サービスがリクエストを拒否、または処理に失敗しました。",
   "ai.test.fail.model_not_testable": "✗ このモデルはここではテストできません。",
   "ai.test.fail.timeout": "✗ 時間内に応答がありませんでした。",
   "ai.test.fail.not_run": "✗ テストを開始できませんでした。",

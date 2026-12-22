@@ -868,6 +868,7 @@
   "ai.test.fail.unreachable": "✗ 无法连接到服务。",
   "ai.test.fail.credential_unreadable": "✗ 无法读取已保存的登录信息。",
   "ai.test.fail.service_error": "✗ 服务返回了错误。",
+  "ai.test.fail.service_rejected": "✗ 服务拒绝了请求或处理失败。",
   "ai.test.fail.model_not_testable": "✗ 此模型无法在这里测试。",
   "ai.test.fail.timeout": "✗ 未在规定时间内收到回应。",
   "ai.test.fail.not_run": "✗ 无法开始测试。",

@@ -868,6 +868,7 @@
   "ai.test.fail.unreachable": "✗ Couldn't reach the service.",
   "ai.test.fail.credential_unreadable": "✗ The saved sign-in couldn't be read.",
   "ai.test.fail.service_error": "✗ The service answered with an error.",
+  "ai.test.fail.service_rejected": "✗ The service refused or failed the request.",
   "ai.test.fail.model_not_testable": "✗ This model can't be tested here.",
   "ai.test.fail.timeout": "✗ No answer in time.",
   "ai.test.fail.not_run": "✗ The test couldn't start.",

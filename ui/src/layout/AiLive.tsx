@@ -42,6 +42,8 @@ export function useAiLive(): Live | null {
   const [lines, setLines] = useState<Partial<Record<Provider, TestLine>>>({});
   const latest = useRef(0);
   const alive = useRef(true);
+  /** Counts the saves and removes of each service. A Test that started under an older count describes a key that is gone. */
+  const credential = useRef<Partial<Record<Provider, number>>>({});
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
@@ -49,31 +51,44 @@ export function useAiLive(): Live | null {
 
   const refresh = useCallback(async () => {
     const mine = ++latest.current;
-    const next = await aiStatus();
-    // A late answer (an older refresh, or the tab was closed) is dropped.
-    if (!alive.current || mine !== latest.current || typeof next === "string") return;
-    setStatus(next);
+    const answer = async (wait: boolean) => {
+      const next = await aiStatus(wait);
+      // A late answer (an older refresh, or the tab was closed) is dropped.
+      if (!alive.current || mine !== latest.current || typeof next === "string") return null;
+      setStatus(next);
+      return next;
+    };
+    const first = await answer(false);
+    // A Test was holding the live check (this tab may have been opened during it): ask again, and the host answers once it ends.
+    if (first !== null && first.checkable && !first.live) await answer(true);
   }, []);
   useEffect(() => {
     if (canManageKeys()) void refresh();
   }, [refresh]);
+
+  /** A key was saved, replaced or removed: an earlier result no longer describes it, so a finished one is cleared and a running one will be dropped. */
+  const credentialChanged = useCallback((provider: Provider) => {
+    credential.current[provider] = (credential.current[provider] ?? 0) + 1;
+    setLines((all) => (all[provider]?.kind === "done" ? { ...all, [provider]: undefined } : all));
+  }, []);
 
   const save = useCallback(async (provider: KeyProvider, key: string) => {
     const result = await saveKey(provider, key);
     if (!alive.current) return false;
     setNotice(result.kind === "refused" ? result.problem : result.kind === "saved" ? null : "keychain_failed");
     if (result.kind !== "saved") return false;
+    credentialChanged(provider);
     // Shown at once from the host's own answer (last four only); the status check follows in the background.
     setStatus((s) => (s === null ? s : { ...s, saved: { ...s.saved, [provider]: result.last4 } }));
     void refresh();
     return true;
-  }, [refresh]);
+  }, [refresh, credentialChanged]);
   const remove = useCallback(async (provider: KeyProvider) => {
     const result = await removeKey(provider);
     if (!alive.current) return false;
     setNotice(result.kind === "refused" ? result.problem : result.kind === "removed" ? null : "keychain_failed");
     if (result.kind !== "removed") return false;
-    setLines((all) => ({ ...all, [provider]: undefined }));
+    credentialChanged(provider);
     setStatus((s) => {
       if (s === null) return s;
       const saved = { ...s.saved };
@@ -82,14 +97,17 @@ export function useAiLive(): Live | null {
     });
     void refresh();
     return true;
-  }, [refresh]);
+  }, [refresh, credentialChanged]);
   const test = useCallback(async (provider: Provider, model: string) => {
     setTesting(provider);
     setLines((all) => ({ ...all, [provider]: { kind: "running" } }));
+    const started = credential.current[provider] ?? 0;
     const out = await testService(model);
     if (!alive.current) return;
     setTesting(null);
-    setLines((all) => ({ ...all, [provider]: { kind: "done", result: out.kind === "tested" ? out.result : out.kind } }));
+    // The key was saved, replaced or removed while the host ran this: the result is about the old one and is not shown.
+    const stale = (credential.current[provider] ?? 0) !== started;
+    setLines((all) => ({ ...all, [provider]: stale ? undefined : { kind: "done", result: out.kind === "tested" ? out.result : out.kind } }));
     await refresh();
   }, [refresh]);
 
@@ -116,6 +134,7 @@ const FAIL: Record<TestResult | Refusal, string> = {
   unreachable: "ai.test.fail.unreachable",
   credential_unreadable: "ai.test.fail.credential_unreadable",
   service_error: "ai.test.fail.service_error",
+  service_rejected: "ai.test.fail.service_rejected",
   model_not_testable: "ai.test.fail.model_not_testable",
   timeout: "ai.test.fail.timeout",
   not_run: "ai.test.fail.not_run",
@@ -133,13 +152,13 @@ function reasonOf({ model, hasKey }: TestProps): string | null {
 }
 
 /** The Test button. `aria-disabled` (not `disabled`) keeps it focusable; the reason is in the line, linked by `describedBy`. */
-export function TestButton({ describedBy, ...props }: TestProps & { describedBy: string }) {
+export function TestButton({ describedBy, name, ...props }: TestProps & { describedBy: string; name: string }) {
   const { t } = useTranslation();
   const blocked = reasonOf(props) !== null || props.live.testing !== null;
   return (
     <Button variant="secondary" size="sm" aria-disabled={blocked || undefined} aria-describedby={describedBy}
       onClick={() => { if (!blocked && props.model !== null) void props.live.test(props.provider, props.model); }}>
-      {t("ai.test.button")}
+      {t("ai.test.button")}{" "}<span className="sr-only">{name}</span>
     </Button>
   );
 }

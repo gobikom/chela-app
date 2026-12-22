@@ -583,7 +583,7 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       screen.getByLabelText(i18n.t("ai.key.label", { service: i18n.t("ai.provider.openai") }));
       screen.getByText(i18n.t("ai.key.problem.keychain_locked"));
       await check();
-      await userEvent.setup().click(screen.getAllByRole("button", { name: i18n.t("ai.test.button") })[0]!);
+      await userEvent.setup().click(screen.getAllByRole("button", { name: new RegExp(`^${i18n.t("ai.test.button")} `) })[0]!);
       await screen.findByText(i18n.t("ai.test.fail.key_rejected"));
       await check();
     });
