@@ -16,8 +16,9 @@ use tokio::{
 
 pub use start::{
     APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, DEFAULT_SANDBOX, LOGIN_GROK, SANDBOX_CHOICE,
-    SANDBOX_REFUSED, SUPPORTED, SandboxPreset, confines, display_version, folder_confined,
-    older_than_supported, chela_home_absolute, resolve_chela, start, start_with, supported_version, supports_login_grok,
+    SANDBOX_REFUSED, SUPPORTED, SandboxPreset, chela_home_absolute, confines, display_version,
+    folder_confined, older_than_supported, resolve_chela, start, start_with, supported_version,
+    supports_login_grok,
 };
 pub(crate) use start::{Handshake, prepare, supports};
 
