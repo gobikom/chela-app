@@ -31,6 +31,8 @@ export type FakeBridge = {
   sent: Record<string, unknown>[];
   /** Pushes a frame to the open task socket. */
   push: (frame: object) => void;
+  /** Closes the open task socket from the host side (the page then shows its reconnecting state). */
+  drop: () => void;
   /** Commands the UI sent on `/manage`, parsed. */
   managed: Record<string, unknown>[];
   /** While true, a `create` is not answered (the create stays in flight) until `release()`. */
@@ -48,6 +50,8 @@ export type FakeBridge = {
   skills: Map<string, { status: "ok"; description: string } | { status: "none" | "unavailable" }>;
   /** While true, a `managed_prompt`'s turn is not ended (queued, started, reply text only) until `releaseTurn()`. */
   holdTurn: boolean;
+  /** While true, a `managed_prompt`'s turn starts but sends no reply text: the test pushes the frames itself (#467). */
+  quietTurn: boolean;
   releaseTurn: () => void;
   /** While true, the next `preferences` write is applied by the host but its result (and snapshot) are held until `releasePreferences()`. */
   holdPreferences: boolean;
@@ -99,12 +103,12 @@ const CATALOG = [
 export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
   const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
-    sent: [], push: () => {}, managed: [], hold: false, release: () => {},
+    sent: [], push: () => {}, drop: () => {}, managed: [], hold: false, release: () => {},
     // The bridge's own preview fixtures, so the e2e replays what the bridge tests use.
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
     skills: new Map(),
-    holdTurn: false, releaseTurn: () => {},
+    holdTurn: false, quietTurn: false, releaseTurn: () => {},
     holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
     hostPreferences: () => ({ language, theme: saved.theme, text_size: saved.text_size }),
     changeElsewhere: {
@@ -209,6 +213,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   });
   await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
     bridge.push = (frame) => ws.send(JSON.stringify(frame));
+    bridge.drop = () => ws.close();
     ws.send(JSON.stringify(taskInfo));
     ws.send(JSON.stringify(changedFiles));
     ws.onMessage((raw) => {
@@ -220,7 +225,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       if (command.type === "managed_prompt") {
         ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
         ws.send(JSON.stringify({ type: "turn_started" }));
-        ws.send(JSON.stringify({ type: "text", text: reply }));
+        if (!bridge.quietTurn) ws.send(JSON.stringify({ type: "text", text: reply }));
         const end = () => ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
         if (bridge.holdTurn) bridge.releaseTurn = () => { bridge.holdTurn = false; end(); };
         else end();

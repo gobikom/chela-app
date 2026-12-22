@@ -167,7 +167,7 @@ describe("skill list", () => {
     const list = screen.getByRole("listbox", { name: "Skills" });
     expect(within(list).getAllByRole("group").map((g) => g.getAttribute("aria-labelledby") && document.getElementById(g.getAttribute("aria-labelledby")!)!.textContent))
       .toEqual(["Project skills", "Project commands", "Other source"]);
-    expect(box()).toHaveAttribute("role", "combobox");
+    expect(box()).toHaveAttribute("aria-controls", list.id);
     await u.type(box(), "rev");
     expect(within(list).getAllByRole("option").map((o) => o.textContent)).toEqual(["/review", "/revert-file", "/pr-review"]);
     expect(within(list).getAllByRole("option")[0]).toHaveAttribute("aria-selected", "true");
@@ -181,7 +181,7 @@ describe("skill list", () => {
     expect(box()).toHaveValue("/pr-review ");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(box()).toHaveFocus();
-    expect(box()).not.toHaveAttribute("role", "combobox");
+    expect(box()).not.toHaveAttribute("aria-controls");
   });
 
   it("Escape closes the list and keeps the text; the same text does not reopen it until it changes", async () => {

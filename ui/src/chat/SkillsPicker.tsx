@@ -151,12 +151,12 @@ function Highlighted({ name, query }: { name: string; query: string }) {
   );
 }
 
-/** The task chat's message box: the same input, plus the list's keys and its combobox wiring while the list is open from typing `/`. */
+/** The task chat's message box: the same input, plus the list's keys and its listbox wiring (a textarea may not take role=combobox) while the list is open from typing `/`. */
 export function ComposerInput(props: ComponentProps<typeof ComposerPrimitive.Input>) {
   const picker = useSkillsPicker();
   const wired = picker !== null && picker.slashOpen;
   return (
     <ComposerPrimitive.Input {...props} onKeyDown={picker?.onKeyDown}
-      {...(wired && { role: "combobox", "aria-expanded": true, "aria-controls": picker.listId, "aria-activedescendant": picker.activeId, "aria-autocomplete": "list" as const })} />
+      {...(wired && { "aria-controls": picker.listId, "aria-activedescendant": picker.activeId, "aria-autocomplete": "list" as const })} />
   );
 }
