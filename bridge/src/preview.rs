@@ -291,6 +291,8 @@ fn read_inner(pin: &Pin, rel: &str, want_text: bool) -> Result<(String, FileStam
     {
         return Err(NotFound);
     }
+    // `st_mtime` / `st_mtime_nsec` are i64 on Linux but other widths elsewhere, so the cast is needed on some targets.
+    #[allow(clippy::unnecessary_cast)]
     let stamp = FileStamp {
         id: crate::snapshot::ids(&opened),
         mtime: (opened.st_mtime as i64, opened.st_mtime_nsec as i64),

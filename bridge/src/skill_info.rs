@@ -557,13 +557,19 @@ mod tests {
                 ask(r, "ns:solo", SkillSource::ProjectCommands),
                 Ok("alone".into())
             );
-            // Files that agree are one answer, whatever the spelling.
+            // Two spellings: one file on a case-insensitive disk (reads), two files on a case-sensitive one (ambiguous).
             put(r, ".claude/commands/same.md", body("one").as_bytes());
             fs::write(r.join(".claude/commands/same.Md"), body("one")).unwrap();
-            assert_eq!(
-                ask(r, "same", SkillSource::ProjectCommands),
-                Ok("one".into())
-            );
+            let one_file = {
+                use std::os::unix::fs::MetadataExt;
+                let (a, b) = (
+                    fs::metadata(r.join(".claude/commands/same.md")).unwrap(),
+                    fs::metadata(r.join(".claude/commands/same.Md")).unwrap(),
+                );
+                (a.dev(), a.ino()) == (b.dev(), b.ino())
+            };
+            let want = if one_file { Ok("one".into()) } else { Err(Refusal::NotFound) };
+            assert_eq!(ask(r, "same", SkillSource::ProjectCommands), want);
         }
 
         const SKILL: SkillSource = SkillSource::ProjectSkills;
