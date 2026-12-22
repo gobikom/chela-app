@@ -47,7 +47,7 @@ export function filterSkills(items: readonly Entry[], query: string): { source: 
  * chela's model decides to use it. Skill names are third-party text (rule #21): text nodes only, never logged.
  * Zero matches: the list says so and Enter is a normal send, so a typed `/command` chela knows still goes out.
  */
-export function SkillsPickerProvider({ composerId, children }: { composerId: string; children: ReactNode }) {
+export function SkillsPickerProvider({ composerId, visible = true, children }: { composerId: string; /** This task's chat is the one on screen: a hidden task's picker is closed and cannot open. */ visible?: boolean; children: ReactNode }) {
   const { t } = useTranslation();
   const aui = useAui();
   const text = useAuiState((s) => s.composer.text);
@@ -59,8 +59,12 @@ export function SkillsPickerProvider({ composerId, children }: { composerId: str
   const [active, setActive] = useState(0);
   const slashQuery = /^\/[^\s]*$/.test(text) ? text.slice(1) : null;
   useEffect(() => { if (slashQuery === null) setDismissed(false); }, [slashQuery]);
-  const slash = chip === null && slashQuery !== null && !dismissed && list !== null && list.items.length > 0;
-  const open = chip !== null || slash;
+  const slash = visible && chip === null && slashQuery !== null && !dismissed && list !== null && list.items.length > 0;
+  const open = visible && (chip !== null || slash);
+  // Task panels stay mounted when hidden: the picker closes with the chat, so it never sits over another task or edits a hidden draft.
+  useEffect(() => {
+    if (!visible) { setChip(null); setTyped(""); }
+  }, [visible]);
   const query = chip !== null ? typed : slashQuery ?? "";
   const groups = useMemo(() => filterSkills(list?.items ?? [], query), [list, query]);
   const flat = useMemo(() => groups.flatMap((g) => g.names), [groups]);
@@ -68,6 +72,11 @@ export function SkillsPickerProvider({ composerId, children }: { composerId: str
   const at = Math.min(active, Math.max(0, flat.length - 1));
   const optionId = (name: string) => `${listId}-${name}`;
   const activeId = open && flat.length > 0 ? optionId(flat[at]!) : undefined;
+
+  // Arrow keys move the selection inside an overflowing list: keep the chosen option on screen (nearest edge, so nothing jumps).
+  useEffect(() => {
+    if (activeId !== undefined) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+  }, [activeId]);
 
   const close = (refocus: boolean) => {
     setChip(null);

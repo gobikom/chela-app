@@ -103,7 +103,7 @@ describe("tool steps in the chat", () => {
     apply({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "sales.xlsx" } });
     expect(screen.getByText("Thinking…").closest("p")).toHaveTextContent(/Thinking… \d+s/);
     expect(screen.getByRole("listitem")).toHaveTextContent("Reading sales.xlsx");
-    apply({ type: "tool_finished", id: "a", ok: true, output: "" });
+    apply({ type: "tool_finished", id: "a", ok: true, code: "ok", count: 0 });
     apply({ type: "text", text: "Done reading." });
     expect(await screen.findByText("Done reading.")).toBeInTheDocument();
     expect(screen.queryByText("Thinking…")).toBeNull();
@@ -158,6 +158,19 @@ describe("Copy row", () => {
 describe("skill list", () => {
   const chat = () => render(<Chat client={client} bar={<SkillsChip />} />, { wrapper });
   const box = () => screen.getByLabelText("Message to chela") as HTMLTextAreaElement;
+
+  it("the list closes when the chat is hidden and does not open while it is hidden (a hidden task's panel stays mounted)", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    const view = render(<Chat client={client} bar={<SkillsChip />} visible />, { wrapper });
+    await u.type(box(), "/");
+    expect(screen.getByRole("listbox", { name: "Skills" })).toBeInTheDocument();
+    view.rerender(<Chat client={client} bar={<SkillsChip />} visible={false} />);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    view.rerender(<Chat client={client} bar={<SkillsChip />} visible />);
+    // Back on screen the draft "/" is still there, but the list was closed with the chat: it does not reopen by itself... until typed again.
+    expect(box()).toHaveValue("/");
+  });
 
   it.each([{ name: "isComposing", init: { isComposing: true } }, { name: "keyCode 229", init: { keyCode: 229 } }])("Enter that confirms an input-method choice ($name) neither inserts a skill nor sends", async ({ init }) => {
     const u = userEvent.setup();
@@ -319,7 +332,7 @@ describe("axe", () => {
     start();
     apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "ls" } });
     apply({ type: "tool_started", id: "b", name: "edit_file", detail: { kind: "edit", subject: "a.md", added: 2, removed: 1 } });
-    apply({ type: "tool_finished", id: "b", ok: false, output: "no" });
+    apply({ type: "tool_finished", id: "b", ok: false, code: "error", count: 0 });
     apply({ type: "text_delta", text: "partial reply\n" });
     expect((await a11yViolations(document.body)).failing).toEqual([]);
     apply({ type: "text", text: "Final reply" });

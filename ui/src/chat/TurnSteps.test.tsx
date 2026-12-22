@@ -7,10 +7,10 @@ import { TurnSteps } from "./TurnSteps";
 
 const step = (over: Partial<Step> & Pick<Step, "id" | "name">): Step => ({ status: "ok", startedAt: 1_000_000, endedAt: 1_001_000, ...over });
 const STEPS: Step[] = [
-  step({ id: "1", name: "grep", detail: { kind: "search", subject: "sales" } }),
+  step({ id: "1", name: "grep", detail: { kind: "search" }, count: 14 }),
   step({ id: "2", name: "read_file", detail: { kind: "read", subject: "report.md" } }),
   step({ id: "3", name: "edit_file", detail: { kind: "edit", subject: "report.md", added: 12, removed: 3 } }),
-  step({ id: "4", name: "bash", status: "error", detail: { kind: "command", subject: "python3 chart.py", more_lines: 2 }, output: "line one\nModuleNotFoundError", endedAt: 1_002_000 }),
+  step({ id: "4", name: "bash", status: "error", detail: { kind: "command", subject: "python3" }, endedAt: 1_002_000 }),
 ];
 const running = (steps: Step[], thinking = true) => <TurnSteps steps={steps} summary={null} running since={1_000_000 - 12_000} thinking={thinking} clean={false} />;
 
@@ -23,15 +23,16 @@ afterEach(() => vi.useRealTimers());
 
 describe("TurnSteps", () => {
   it("T-U9: one row per step with its state, its words and its +N −M badge", () => {
-    render(running([...STEPS.slice(0, 3), step({ id: "5", name: "bash", status: "running", endedAt: null, detail: { kind: "command", subject: "python3 summarize.py" } })]));
+    render(running([...STEPS.slice(0, 3), step({ id: "5", name: "bash", status: "running", endedAt: null, detail: { kind: "command", subject: "python3" } })]));
     const rows = screen.getAllByRole("listitem");
     expect(rows.map((r) => r.getAttribute("data-step"))).toEqual(["ok", "ok", "ok", "running"]);
-    expect(rows[0]).toHaveTextContent("Searched sales");
+    expect(rows[0]).toHaveTextContent("Searched the folder");
+    expect(rows[0]).toHaveTextContent("14 matches");
     expect(rows[1]).toHaveTextContent("Read report.md");
     expect(rows[2]).toHaveTextContent("Edited report.md");
     expect(rows[2]).toHaveTextContent("+12");
     expect(rows[2]).toHaveTextContent("−3");
-    expect(rows[3]).toHaveTextContent("Running a command");
+    expect(rows[3]).toHaveTextContent("Running python3");
     expect(screen.getByRole("list", { name: "Steps" })).toBeInTheDocument();
   });
 
@@ -45,42 +46,18 @@ describe("TurnSteps", () => {
     expect(screen.queryByText("Thinking…")).toBeNull();
   });
 
-  it("a running command starts open with the command; a finished one opens on click and on Enter, and Space closes it", async () => {
-    vi.useRealTimers();
-    const u = userEvent.setup();
-    render(running([step({ id: "9", name: "bash", status: "running", endedAt: null, detail: { kind: "command", subject: "python3 summarize.py", more_lines: 3 } })], false));
-    const row = screen.getByRole("button", { name: /Running a command/ });
-    expect(row).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText("python3 summarize.py")).toBeVisible();
-    expect(screen.getByText("+3 more lines")).toBeVisible();
-    await u.click(row);
-    expect(row).toHaveAttribute("aria-expanded", "false");
-    row.focus();
-    await u.keyboard("{Enter}");
-    expect(row).toHaveAttribute("aria-expanded", "true");
-    await u.keyboard(" ");
-    expect(row).toHaveAttribute("aria-expanded", "false");
-  });
-
-  it("a failed step shows ✗ and its last output lines when opened", async () => {
-    vi.useRealTimers();
-    const u = userEvent.setup();
-    render(running(STEPS.slice(3), false));
-    const row = screen.getByRole("button", { name: /Command failed/ });
-    expect(row).toHaveAttribute("aria-expanded", "false");
-    expect(within(row).getByText("✗")).toHaveAttribute("aria-hidden", "true");
-    await u.click(row);
-    expect(screen.getByText("ModuleNotFoundError")).toBeVisible();
-  });
-
-  it("a step with nothing to show is not a button", () => {
-    render(running(STEPS.slice(0, 2), false));
+  it("no row opens: a tool's input and output never reach the page", () => {
+    render(running([...STEPS, step({ id: "9", name: "bash", status: "running", endedAt: null, detail: { kind: "command", subject: "python3" } })], false));
     expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(5);
+    const failed = screen.getAllByRole("listitem")[3]!;
+    expect(failed).toHaveTextContent("Couldn't run python3");
+    expect(within(failed).getByText("✗")).toHaveAttribute("aria-hidden", "true");
   });
 
   it("a stopped step reads Stopped: …, with ■ and no failure", () => {
     render(running([step({ id: "1", name: "bash", status: "stopped", detail: { kind: "command", subject: "x" } })], false));
-    expect(screen.getByRole("listitem")).toHaveTextContent("Stopped: Running a command");
+    expect(screen.getByRole("listitem")).toHaveTextContent("Stopped: Running x");
     expect(screen.getByText("■")).toBeInTheDocument();
   });
 

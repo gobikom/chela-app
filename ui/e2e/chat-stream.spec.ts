@@ -43,6 +43,8 @@ async function startTask(page: Page, opts: { holdTurn?: boolean; quiet?: boolean
   await box.fill("Plan my folder");
   await box.press("Enter");
   await expect(page.getByRole("tab", { name: /^Task 1/ })).toBeVisible();
+  // The tab showing does not mean the task socket and the held turn are ready: wait for the fake to have seen the prompt.
+  await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(1);
   bridge.push(INFO);
   return { bridge, box };
 }
@@ -58,7 +60,7 @@ test("a reply streams in as a preview, then the final text replaces it", async (
   await shot(page, "01-streaming-midway");
   // Not final: no Copy row while the reply is a preview.
   await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
-  bridge.push({ type: "tool_finished", id: "a", ok: true, output: "" });
+  bridge.push({ type: "tool_finished", id: "a", ok: true, code: "ok", count: 0 });
   bridge.push({ type: "text_delta_reset" });
   bridge.push({ type: "text", text: "The plan is ready." });
   bridge.releaseTurn();
@@ -86,14 +88,18 @@ test("Copy row is reachable by keyboard and shown on focus", async ({ page }) =>
   await shot(page, "05-copy-focused");
 });
 
-test("Interrupt drops the preview and marks the reply incomplete", async ({ page }) => {
+test("Stop sends an interrupt; its one interrupted ending drops the preview and says the reply is incomplete", async ({ page }) => {
   const { bridge } = await startTask(page);
   await expect(page.getByText("Thinking…")).toBeVisible();
   bridge.push({ type: "text_delta", text: "Half a thought that never" });
   await expect(page.getByText("Half a thought that never")).toBeVisible();
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect.poll(() => bridge.sent.filter((c) => c.type === "interrupt").length).toBe(1);
+  // The host answers the interrupt with exactly one interrupted ending (the held turn is not also released).
   bridge.push({ type: "turn_ended", stop_reason: "interrupted" });
-  bridge.releaseTurn();
   await expect(page.getByText("Half a thought that never")).toHaveCount(0);
+  await expect(page.getByText("No reply — interrupted before any text.")).toBeVisible();
+  expect(bridge.sent.filter((c) => c.type === "interrupt")).toHaveLength(1);
 });
 
 test("typing / opens the Skills picker, filters, and Enter inserts by keyboard", async ({ page }) => {

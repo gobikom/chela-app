@@ -188,27 +188,27 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
 
 
 /**
- * "Couldn't send. Retry" (#467): the socket refused the last message. The message is also back in the box, so Retry is a shortcut:
- * it sends the held text once more and, when it goes, empties the box if the person has not changed it. An alert is announced as it appears.
+ * "Couldn't send. Retry" (#467): the socket refused the last message, which is also back in the box. It stays until the message is
+ * sent (by Retry or by the person) or the task stops, across a reconnect. Retry sends the held text through the same guards as the
+ * composer's Send (open socket, no turn running, online, no prompt awaiting its receipt): while one fails, Retry is disabled.
+ * An alert is announced as it appears.
  */
-function SendFailed({ show, failed, client }: { show: boolean; failed: { current: string | null }; client: Pick<Client, "send" | "sendPrompt"> }) {
+function SendFailed({ held, canRetry, client, onSent }: { held: string | null; canRetry: boolean; client: Pick<Client, "send" | "sendPrompt">; onSent: () => void }) {
   const { t } = useTranslation();
   const aui = useAui();
   const owner = useOwnerStore();
-  const text = failed.current;
-  if (!show) return null;
+  if (held === null) return null;
   const retry = () => {
-    const held = failed.current;
-    if (held === null) return;
+    if (!canRetry) return;
     const sent = client.sendPrompt ? client.sendPrompt(held) : client.send({ type: "prompt", text: held });
     if (sent !== true) return;
     if (!client.sendPrompt) owner.getState().addUser(held);
-    failed.current = null;
+    onSent();
     if (aui.composer().getState().text.trim() === held.trim()) aui.composer().setText("");
   };
   return (
     <div className="px-4 pb-2">
-      <Notice role="alert" tone="bad" shape="card" action={text !== null && <Button variant="secondary" size="sm" onClick={retry}>{t("chat.retry")}</Button>}>
+      <Notice role="alert" tone="bad" shape="card" action={<Button variant="secondary" size="sm" disabled={!canRetry} onClick={retry}>{t("chat.retry")}</Button>}>
         {t("chat.send_failed")}
       </Notice>
     </div>
@@ -307,7 +307,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   }), [taskScoped, beginCopy]);
   const restoreDraft = useRef<((text: string) => void) | null>(null);
   // The text of the last prompt the socket refused, for "Retry". Held here only: never in the store, never logged (rule #21).
-  const failedPrompt = useRef<string | null>(null);
+  const [failedPrompt, setFailedPrompt] = useState<string | null>(null);
   // The browser says there is no network: Send is refused (with its reason) and Enter keeps the draft. Stop still works.
   const online = useOnline();
   const onlineNow = useRef(online);
@@ -334,13 +334,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const sent = client.sendPrompt ? client.sendPrompt(text) : client.send({ type: "prompt", text });
       if (sent !== true) {
         const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
-        failedPrompt.current = reason === "send_failed" ? text : null;
+        setFailedPrompt(reason === "send_failed" ? text : null);
         owner.getState().fail(reason);
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error(reason);
       }
       if (!client.sendPrompt) owner.getState().addUser(text);
+      setFailedPrompt(null);
     },
     onCancel: async () => {
       if (client.send({ type: "interrupt" })) owner.getState().noteStop();
@@ -396,7 +397,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   if (connection === "open") everOpen.current = true;
   // Status by exception (#467): nothing is said while all is well. A lost connection after it was open is a banner; the first connect keeps its short line.
   const reconnecting = interactive && stopped === null && everOpen.current && (connection === "closed" || connection === "connecting");
-  const sendFailed = interactive && stopped === null && connection === "open" && error === "send_failed";
+  const sendFailed = interactive && stopped === null ? failedPrompt : null;
+  // Retry goes through the composer's own guards.
+  const canRetry = connection === "open" && !busy && online && !messages.some((m) => m.promptStatus === "pending");
   const note =
     !interactive || stopped !== null ? null
       : connection !== "open" ? (reconnecting ? null : t(`status.${connection}`))
@@ -461,7 +464,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     <AssistantRuntimeProvider runtime={runtime}>
      <TurnContext.Provider value={turn}>
       <PreviewContext.Provider value={preview}>
-      <SkillsPickerProvider composerId={composerId}>
+      <SkillsPickerProvider composerId={composerId} visible={visible}>
       <DraftKeeper keep={restoreDraft} />
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
@@ -525,7 +528,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             <Notice shape="strip" tone="warn" title={t("status.reconnecting")}>{t("status.reconnecting_body")}</Notice>
           )}
         </div>
-        <SendFailed show={sendFailed} failed={failedPrompt} client={client} />
+        <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => setFailedPrompt(null)} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
           {note}

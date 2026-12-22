@@ -161,7 +161,7 @@ describe("protocol mirror", () => {
 
   it("tool_started carries a re-checked detail; a bad one falls back to name only (#467)", () => {
     const known = (detail: unknown) => classifyEvent(JSON.stringify({ type: "tool_started", id: "t1", name: "edit_file", detail }));
-    const ok = { kind: "edit", subject: "a.md", more_lines: 2, added: 3, removed: 1 };
+    const ok = { kind: "edit", subject: "a.md", added: 3, removed: 1 };
     expect(known(ok)).toEqual({ kind: "known", event: { type: "tool_started", id: "t1", name: "edit_file", detail: ok } });
     const nameOnly = { kind: "known", event: { type: "tool_started", id: "t1", name: "edit_file" } };
     for (const bad of [
@@ -175,8 +175,11 @@ describe("protocol mirror", () => {
   it("text_delta, text_delta_reset and model_switched are known events (#467)", () => {
     expect(parseEvent('{"type":"text_delta","text":"hi","x":1}')).toEqual({ type: "text_delta", text: "hi" });
     expect(parseEvent('{"type":"text_delta_reset"}')).toEqual({ type: "text_delta_reset" });
-    expect(parseEvent('{"type":"model_switched","model":"gpt-6.2"}')).toEqual({ type: "model_switched", model: "gpt-6.2" });
-    expect(classifyEvent('{"type":"model_switched","model":"../x"}').kind).toBe("malformed");
+    expect(parseEvent('{"type":"model_switched","model":"gpt-6.2","provider":"openai"}')).toEqual({ type: "model_switched", model: "gpt-6.2", provider: "openai" });
+    expect(parseEvent('{"type":"model_switched","model":"gpt-6.2","provider":"nope"}')).toEqual({ type: "model_switched", model: "gpt-6.2", provider: "other" });
+    expect(parseEvent('{"type":"tool_finished","id":"t","ok":true,"code":"ok","count":3,"output":"SECRET"}')).toEqual({ type: "tool_finished", id: "t", ok: true, code: "ok", count: 3 });
+    expect(parseEvent('{"type":"tool_finished","id":"t","ok":false,"code":"whatever","count":1}')).toEqual({ type: "tool_finished", id: "t", ok: false, code: "error", count: 1 });
+    expect(classifyEvent('{"type":"model_switched","model":"../x","provider":"openai"}').kind).toBe("malformed");
     expect(classifyEvent('{"type":"text_delta","text":4}').kind).toBe("malformed");
   });
 
@@ -184,10 +187,8 @@ describe("protocol mirror", () => {
     const dir = resolve(process.cwd(), "../contract/fixtures/synthetic");
     for (const name of readdirSync(dir).filter((f) => f.endsWith(".expected.jsonl"))) {
       for (const line of readFileSync(resolve(dir, name), "utf8").split("\n").filter(Boolean)) {
-        // #467: the tool input crosses only as `tool_started.detail.subject`.
-        const parsed = JSON.parse(line) as { detail?: { subject?: string } };
-        if (parsed.detail) delete parsed.detail.subject;
-        expect(JSON.stringify(parsed), name).not.toContain("ac21_marker");
+        // #467: no exemption: a tool's input and output reach no frame, whatever field they would ride in.
+        expect(line, name).not.toContain("ac21_marker");
         const classified = classifyEvent(line);
         expect(classified.kind, `${name}: ${line}`).toBe("known");
         if (classified.kind === "known" && classified.event.type === "tool_started") {
@@ -228,7 +229,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && f === "detail") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper";
+        const projected = type === "turn_failed" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && f === "detail") || (type === "model_switched" && f === "provider") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper";
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
@@ -423,7 +424,7 @@ describe("protocol mirror", () => {
     '{"type":"text","text":5}',
     '{"type":"thinking","text":null}',
     '{"type":"tool_started","id":"1"}',
-    '{"type":"tool_finished","id":"1","ok":"yes","output":""}',
+    '{"type":"tool_finished","id":"1","ok":"yes","code":"ok","count":0}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":true}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","reason":"r"}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":"yes","reason":"r"}',
@@ -439,7 +440,7 @@ describe("protocol mirror", () => {
   it.each([
     '{"type":"tool_started","id":"1","name":"n"}',
     '{"type":"tool_started","id":"1","name":"n","input":"i"}',
-    '{"type":"tool_finished","id":"1","ok":false,"output":""}',
+    '{"type":"tool_finished","id":"1","ok":false,"code":"ok","count":0}',
     '{"type":"approval_asked","id":"1","nonce":"n1","tool":"t","action":"a","action_masked":false,"reason":"r"}',
     '{"type":"approval_resolved","id":"1","decision":"allow","error":null}',
     '{"type":"approval_resolved","id":"1","decision":"deny","error":"why"}',

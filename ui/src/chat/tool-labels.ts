@@ -2,8 +2,8 @@ import type { TFunction } from "i18next";
 import type { Step } from "../bridge/store";
 import { TOOL_KINDS, type ToolKind } from "../protocol";
 
-/** The tool kinds whose label can name what they act on (a file, a pattern, a url). The others never carry a subject here. */
-const SUBJECT_KINDS = new Set<ToolKind>(["search", "read", "edit", "web"]);
+/** The tool kinds whose label can name what they act on: a file name, a program, a host, a connector. The bridge sends no subject for the others. */
+const SUBJECT_KINDS = new Set<ToolKind>(["read", "edit", "web", "command", "connector"]);
 
 const NAMES: Record<string, ToolKind> = {
   bash: "command", monitor_start: "command", monitor_stop: "command",

@@ -97,22 +97,17 @@ function stopHelpers(helpers: Helper[], now: number): Helper[] {
 
 /** At most this many tool steps are kept for the running or last turn (the oldest are dropped). */
 export const STEP_LIMIT = 200;
-/** The most lines and characters of a finished tool's output that are kept. */
-const STEP_OUTPUT_LINES = 3;
-const STEP_OUTPUT_CHARS = 600;
 /**
  * One tool call of the running or last turn (#467). `detail` is the bridge's bounded display summary (untrusted text, drawn
- * as a text node, never logged); `output` is the last lines of the result. `stopped`: the turn ended before the result.
+ * as a text node, never logged); `count` is a search's match count. A tool's output never reaches the page, so none is kept
+ * (live output is deferred to gobikom/chela#386). `stopped`: the turn ended before the result.
  */
 export type Step = {
   id: string; name: string; detail?: ToolDetail; status: "running" | "ok" | "error" | "stopped";
-  output?: string; startedAt: number; endedAt: number | null;
+  count?: number; startedAt: number; endedAt: number | null;
 };
 /** How the last turn went, for the collapsed "Worked for Ns" row; null while a turn runs or before the first. */
 export type TurnSummary = { seconds: number; steps: number; failed: number };
-
-const lastLines = (output: string): string =>
-  output.replace(/\s+$/, "").split("\n").slice(-STEP_OUTPUT_LINES).join("\n").slice(-STEP_OUTPUT_CHARS);
 
 /** The reply with no preview standing (a preview is never promoted). The same array when none stands. */
 function dropPreview(messages: Message[]): Message[] {
@@ -137,6 +132,16 @@ export type State = {
   turnStartedAt: number | null;
   /** The tool calls of the running or last turn, oldest first (#467); reset by `turn_started`. */
   steps: Step[];
+  /** How many tool calls the running or last turn made and how many failed, counted apart from the capped `steps` rows. */
+  stepTotal: number;
+  stepFailed: number;
+  /**
+   * The running turn's reply has its authoritative `text`: a `text_delta` that arrives now is a late one from that
+   * reply and is ignored, until a tool call opens the next segment of the turn (chela sends no segment id).
+   */
+  replyFinal: boolean;
+  /** The socket dropped while a turn ran: the turn that a reattached socket replays continues that reply. */
+  dropped: boolean;
   turnSummary: TurnSummary | null;
   /** Why the last turn ended; null while a turn runs or before the first one. Set only by endTurn. */
   lastEnd: "clean" | "interrupted" | "failed" | null;
@@ -257,6 +262,14 @@ export type State = {
   apply: (event: UiEvent, now?: number) => void;
 };
 
+/** The reply without the marks a lost connection gave it (the turn it continues is running again). */
+function withoutMarks(m: Message): Message {
+  const rest = { ...m };
+  delete rest.incomplete;
+  delete rest.failure;
+  return rest;
+}
+
 /** Mark the running turn's reply: the latest assistant message, even when a prompt queued mid-turn follows it. */
 function markLastAssistant(messages: Message[], failure?: TurnFailureReason): Message[] {
   const marker = { incomplete: true, ...(failure && { failure }) };
@@ -319,7 +332,8 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     running: false,
     turnStartedAt: null,
     steps,
-    turnSummary: { seconds: Math.max(0, Math.round((now - (s.turnStartedAt ?? now)) / 1000)), steps: steps.length, failed: steps.filter((st) => st.status === "error").length },
+    turnSummary: { seconds: Math.max(0, Math.round((now - (s.turnStartedAt ?? now)) / 1000)), steps: s.stepTotal, failed: s.stepFailed },
+    replyFinal: false,
     pendingApprovals: [],
     approvalNonces: new Map(),
     asks: [],
@@ -362,6 +376,10 @@ export function createTaskStore(): TaskStore {
     running: false,
     turnStartedAt: null,
     steps: [],
+    stepTotal: 0,
+    stepFailed: 0,
+    replyFinal: false,
+    dropped: false,
     turnSummary: null,
     lastEnd: null,
     failure: null,
@@ -402,7 +420,7 @@ export function createTaskStore(): TaskStore {
         // A request is per socket: one in flight is lost with it, and the open details read as unavailable, not as loading forever.
         skillOut: null,
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
-        ...(connection === "open" ? { error: null } : { ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) }),
+        ...(connection === "open" ? { error: null } : { ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()), ...(s.running && { dropped: true }) }),
       })),
     addUser: (text, promptStatus, note) => {
       const id = nextId();
@@ -462,12 +480,20 @@ export function createTaskStore(): TaskStore {
       set((s) => {
         switch (event.type) {
           case "turn_started": {
+            const tail = s.messages[s.messages.length - 1];
+            // A socket that attached mid-turn is told the turn that was running when it dropped: it continues that reply.
+            const resumed = s.dropped && tail?.role === "assistant" ? tail : null;
             // A second turn_started means the earlier turn's end was lost: end it, marked incomplete.
             const ended = endTurn(s, false, undefined, now);
+            const base = ended.messages ?? s.messages;
             return {
               running: true,
               turnStartedAt: now,
               steps: [],
+              stepTotal: 0,
+              stepFailed: 0,
+              replyFinal: false,
+              dropped: false,
               turnSummary: null,
               lastEnd: null,
               failure: null,
@@ -481,19 +507,19 @@ export function createTaskStore(): TaskStore {
               stoppedByYou: false,
               error: null,
               helpers: stopHelpers(s.helpers, now),
-              messages: [...(ended.messages ?? s.messages), { id: nextId(), role: "assistant", text: "" }],
+              messages: resumed ? s.messages.map((m) => (m === resumed ? withoutMarks(m) : m)) : [...base, { id: nextId(), role: "assistant", text: "" }],
             };
           }
           case "text": {
             const last = s.messages[s.messages.length - 1];
             if (!last || last.role !== "assistant") {
-              return { messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
+              return { replyFinal: true, messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
             }
-            // The authoritative text replaces the preview it was streamed as.
-            return { messages: [...s.messages.slice(0, -1), { ...withoutPreview(last), text: last.text + event.text }] };
+            // The authoritative text replaces the preview it was streamed as; a delta that follows is a late one.
+            return { replyFinal: true, messages: [...s.messages.slice(0, -1), { ...withoutPreview(last), text: last.text + event.text }] };
           }
           case "text_delta": {
-            if (!s.running) return {};
+            if (!s.running || s.replyFinal) return {};
             const last = s.messages[s.messages.length - 1];
             if (!last || last.role !== "assistant") {
               return { messages: [...s.messages, { id: nextId(), role: "assistant", text: "", preview: event.text }] };
@@ -505,15 +531,19 @@ export function createTaskStore(): TaskStore {
           case "tool_started": {
             if (!s.running || s.steps.some((st) => st.id === event.id)) return {};
             const step: Step = { id: event.id, name: event.name, ...(event.detail && { detail: event.detail }), status: "running", startedAt: now, endedAt: null };
-            return { steps: [...s.steps, step].slice(-STEP_LIMIT) };
+            // A tool call opens the next segment of the reply: its deltas are live again.
+            return { steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false };
           }
           case "tool_finished": {
             if (!s.running || !s.steps.some((st) => st.id === event.id && st.status === "running")) return {};
-            const output = lastLines(event.output);
-            return { steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: event.ok ? "ok" as const : "error" as const, ...(output && { output }), endedAt: now } : st)) };
+            return {
+              steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: event.ok ? "ok" as const : "error" as const, ...(event.count > 0 && { count: event.count }), endedAt: now } : st)),
+              ...(!event.ok && { stepFailed: s.stepFailed + 1 }),
+            };
           }
           case "model_switched":
-            return s.taskInfo ? { taskInfo: { ...s.taskInfo, model: event.model } } : {};
+            // The model and its provider change together, so the tile never shows the old service beside the new model.
+            return s.taskInfo ? { taskInfo: { ...s.taskInfo, model: event.model, provider: event.provider } } : {};
           case "turn_ended":
             return { ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now), helpers: stopHelpers(s.helpers, now) };
           case "turn_failed":

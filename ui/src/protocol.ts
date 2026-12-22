@@ -87,7 +87,7 @@ export function modelIdOk(id: unknown): id is string {
 export const TOOL_KINDS = ["search", "read", "edit", "command", "web", "connector", "skill", "agent", "other"] as const;
 export type ToolKind = (typeof TOOL_KINDS)[number];
 /** A bounded, display-only summary of a tool call (#467). `subject` is untrusted text: draw it as a text node, never log it. */
-export type ToolDetail = { kind: ToolKind; subject?: string; more_lines?: number; added?: number; removed?: number };
+export type ToolDetail = { kind: ToolKind; subject?: string; added?: number; removed?: number };
 /** bridge/src/tool_detail.rs `SUBJECT_MAX`. */
 export const MAX_TOOL_SUBJECT = 200;
 const MAX_TOOL_COUNT = 1_000_000;
@@ -98,10 +98,11 @@ export type UiEvent =
   /** A preview of the reply being written (#467): voided by `text_delta_reset`, replaced by the authoritative `text`. */
   | { type: "text_delta"; text: string }
   | { type: "text_delta_reset" }
-  | { type: "model_switched"; model: string }
+  | { type: "model_switched"; model: string; provider: Provider }
   | { type: "thinking"; text: string }
   | { type: "tool_started"; id: string; name: string; detail?: ToolDetail }
-  | { type: "tool_finished"; id: string; ok: boolean; output: string }
+  /** `code` is a fixed word (ok, error, blocked) and `count` a search's match count: chela's output never reaches the page. */
+  | { type: "tool_finished"; id: string; ok: boolean; code: string; count: number }
   /**
    * `nonce`: the bridge's unguessable card nonce (#251), echoed in `approval_reply`. `action_masked`: `action` is
    * chela's own masked `action_display`; when false it is chela's raw action text, which the UI shows only because
@@ -207,10 +208,10 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   text: { text: "string" },
   text_delta: { text: "string" },
   text_delta_reset: {},
-  model_switched: { model: "string" },
+  model_switched: { model: "string", provider: "provider-id" },
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string", detail: "tool-detail" },
-  tool_finished: { id: "string", ok: "boolean", output: "string" },
+  tool_finished: { id: "string", ok: "boolean", code: "string", count: "count" },
   approval_asked: { id: "string", nonce: "string", tool: "string", action: "string", action_masked: "boolean", reason: "string" },
   approval_resolved: { id: "string", decision: "string", error: "string|null" },
   approval_auto_denied: { id: "string", code: "string" },
@@ -279,14 +280,13 @@ function readToolDetail(value: unknown): ToolDetail | undefined {
   const kind = TOOL_KINDS.find((allowed) => allowed === raw.kind);
   if (!kind) return undefined;
   const count = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= MAX_TOOL_COUNT ? v : v === undefined ? undefined : null);
-  const more = count(raw.more_lines), added = count(raw.added), removed = count(raw.removed);
-  if (more === null || added === null || removed === null) return undefined;
+  const added = count(raw.added), removed = count(raw.removed);
+  if (added === null || removed === null) return undefined;
   const subject = raw.subject;
   if (subject !== undefined && (typeof subject !== "string" || subject.length === 0 || [...subject].length > MAX_TOOL_SUBJECT || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(subject))) return undefined;
   return {
     kind,
     ...(subject !== undefined && { subject }),
-    ...(more !== undefined && { more_lines: more }),
     ...(added !== undefined && { added }),
     ...(removed !== undefined && { removed }),
   };
@@ -295,7 +295,8 @@ function readToolDetail(value: unknown): ToolDetail | undefined {
 const fieldOk = (value: unknown, field: Field) => {
   // Read by `readSkillList` / `readInstructions` in `classifyInner`, never through this check.
   // `tool-detail` is read by `readToolDetail`: a bad or missing one fails closed to a name-only step.
-  if (field === "skill-list?" || field === "instructions?" || field === "tool-detail") return true;
+  // `provider-id` of a `model_switched` is read in `classifyInner` (an odd one reads as "other").
+  if (field === "skill-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id") return true;
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
@@ -416,8 +417,13 @@ function classifyInner(raw: string): Classified {
     const detail = readToolDetail(record.detail);
     return { kind: "known", event: { type, id, name, ...(detail && { detail }) } };
   }
+  // A finished call is projected to its fixed code and count: an older bridge's `output` never rides along (#467).
+  if (type === "tool_finished") {
+    const { id, ok, code, count } = record as Extract<UiEvent, { type: "tool_finished" }>;
+    return { kind: "known", event: { type, id, ok, code: code === "ok" || code === "blocked" ? code : "error", count: Math.min(count, MAX_TOOL_COUNT) } };
+  }
   if (type === "text_delta") return { kind: "known", event: { type, text: (record as { text: string }).text } };
-  if (type === "model_switched") return modelIdOk(record.model) ? { kind: "known", event: { type, model: record.model } } : { kind: "malformed", cause: "model_switched.model" };
+  if (type === "model_switched") return modelIdOk(record.model) ? { kind: "known", event: { type, model: record.model, provider: PROVIDERS.find((allowed) => allowed === record.provider && allowed !== "other") ?? "other" } } : { kind: "malformed", cause: "model_switched.model" };
   // An ask: project to the fixed fields, so nothing else chela sent rides along into the store.
   if (type === "approval_asked") {
     const { id, nonce, tool, action, action_masked, reason } = record as Extract<UiEvent, { type: "approval_asked" }>;

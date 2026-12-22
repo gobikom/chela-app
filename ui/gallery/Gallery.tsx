@@ -313,11 +313,11 @@ function ProviderTiles() {
 }
 
 const STEPS: Step[] = [
-  { id: "1", name: "grep", detail: { kind: "search", subject: "sales" }, status: "ok", startedAt: 0, endedAt: 1400 },
+  { id: "1", name: "grep", detail: { kind: "search" }, status: "ok", count: 14, startedAt: 0, endedAt: 1400 },
   { id: "2", name: "read_file", detail: { kind: "read", subject: "sales-2026-12.xlsx" }, status: "ok", startedAt: 1400, endedAt: 2700 },
-  { id: "3", name: "bash", detail: { kind: "command", subject: "python3 chart.py" }, status: "error", output: "ModuleNotFoundError: No module named 'matplotlib'", startedAt: 2700, endedAt: 4000 },
+  { id: "3", name: "bash", detail: { kind: "command", subject: "python3" }, status: "error", startedAt: 2700, endedAt: 4000 },
   { id: "4", name: "edit_file", detail: { kind: "edit", subject: "report.md", added: 12, removed: 3 }, status: "ok", startedAt: 4000, endedAt: 5000 },
-  { id: "5", name: "bash", detail: { kind: "command", subject: "python3 summarize.py" }, status: "running", startedAt: 5000, endedAt: null },
+  { id: "5", name: "bash", detail: { kind: "command", subject: "python3" }, status: "running", startedAt: 5000, endedAt: null },
 ];
 
 function ChatSteps() {

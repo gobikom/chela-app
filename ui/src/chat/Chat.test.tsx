@@ -877,6 +877,29 @@ describe("Chat", () => {
     client.send.mockReturnValue(true);
   });
 
+  it("the Retry alert survives a reconnect, and Retry waits for the composer's own guards (#467)", async () => {
+    client.send.mockReturnValueOnce(false);
+    render(<Chat client={client} />, { wrapper });
+    await userEvent.type(screen.getByRole("textbox"), "keep me");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("alert")).toBeVisible();
+    // The socket drops and comes back: opening it clears the store's error, but the refused message is still held.
+    act(() => { useStore.getState().setConnection("closed"); });
+    expect(screen.getByRole("alert")).toBeVisible();
+    expect(screen.getByRole("button", { name: en["chat.retry"] })).toBeDisabled(); // no open socket: the guard
+    act(() => { useStore.getState().setConnection("open"); });
+    expect(screen.getByRole("alert")).toBeVisible();
+    // A turn running is a guard too (the composer's Send is held while it runs).
+    act(() => { useStore.getState().apply({ type: "turn_started" }); });
+    expect(screen.getByRole("button", { name: en["chat.retry"] })).toBeDisabled();
+    act(() => { useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }); });
+    const retry = screen.getByRole("button", { name: en["chat.retry"] });
+    expect(retry).toBeEnabled();
+    await userEvent.click(retry);
+    expect(client.send).toHaveBeenLastCalledWith({ type: "prompt", text: "keep me" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("B6: shows interrupt_failed when the interrupt cannot be sent", async () => {
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
