@@ -698,7 +698,7 @@ test("reads launch appearance before stripping the fragment and connects to mana
 
 for (const [lang, connected, settings, display, language] of [
   ["ja", "タスクを操作できます", "設定", "言語と表示", "言語"],
-  ["zh-Hans", "任务管理功能已连接", "设置", "语言和显示", "语言"],
+  ["zh-Hans", "已连接，可以管理任务", "设置", "语言和显示", "语言"],
 ] as const) test(`switches to ${lang} and restores it from the host on relaunch`, async ({ page }) => {
   const bridge = await installFakeBridge(page, { savedPreferences: true });
   await page.goto(MANAGED_ROUTE);
