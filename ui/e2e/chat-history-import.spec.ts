@@ -43,6 +43,7 @@ async function installHost(page: Page, scenario: Scenario) {
               { source: "codex", status: cx > 0 ? "found" : "missing", count: cx }] };
           }
           case "import_sources":
+            await (window as unknown as { __gate?: Promise<void> }).__gate;
             return { outcome: "imported", items: ids!.map((n) => kind === "unreadable" && n === 2
               ? { id: n, outcome: "failed" }
               : { id: n, outcome: "picked", text: chat(TITLES[n - 1]!), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false }) };
@@ -162,6 +163,22 @@ test("one found: tick two, Import stays on the tab, says how many, the rows turn
   await expect(row(page, "Fix the login page").getByText(w.already)).toBeVisible();
   await expect(page.locator("[data-import-run]")).toHaveAttribute("aria-disabled", "true");
   await expect(page.locator("[data-recent-item]")).toHaveCount(2);
+});
+
+test("leaving the tab while a batch runs does not lose it: the chat still lands in Recent", async ({ page }) => {
+  const w = await start(page, "one");
+  await page.evaluate(() => {
+    const g = window as unknown as { __gate?: Promise<void>; __open?: () => void };
+    g.__gate = new Promise<void>((resolve) => { g.__open = resolve; });
+  });
+  await box(page, "Fix the login page on the shop site").check();
+  await page.locator("[data-import-run]").click();
+  await page.getByRole("tab", { name: "About" }).click();
+  await expect(page.locator("[data-import-list]")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __open: () => void }).__open());
+  await expect(page.locator("[data-recent-item]")).toHaveCount(1);
+  await page.getByRole("tab", { name: w.tab }).click();
+  await expect(row(page, "Fix the login page").getByText(w.already)).toBeVisible();
 });
 
 test("unreadable: one chat fails, the partial line says Imported 1 of 2", async ({ page }) => {

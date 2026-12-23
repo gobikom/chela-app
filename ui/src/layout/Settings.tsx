@@ -148,7 +148,7 @@ function ChatHistoryTab({ clear }: { clear: ReturnType<typeof useHistoryClear> }
       {importer && (
         <section aria-labelledby="history-import-title" className="flex flex-col gap-2">
           <h2 id="history-import-title" className={SECTION_HEADING}>{t("settings.history.import_heading")}</h2>
-          <ChatImport importer={importer} fallbackIntro={t("settings.history.import_intro")}>
+          <ChatImport importer={importer} rescanKey={clear.cleared} fallbackIntro={t("settings.history.import_intro")}>
             <div>
               <Button variant="ghost" size="sm" data-import-file aria-disabled={importer.busy || undefined} onClick={() => { if (!importer.busy) importer.importFile(); }}>
                 {t("settings.history.import_file")}
@@ -179,6 +179,8 @@ function useHistoryClear() {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<"cleared" | "failed" | null>(null);
+  // Counts successful Clears, so the import picker looks again (its list was made before the chats were deleted).
+  const [cleared, setCleared] = useState(0);
   const opener = useRef<HTMLButtonElement>(null);
   const keep = useRef<HTMLButtonElement>(null);
   const yes = useRef<HTMLButtonElement>(null);
@@ -186,7 +188,7 @@ function useHistoryClear() {
   useEffect(() => { if (open) keep.current?.focus(); }, [open]);
   const close = () => { setOpen(false); opener.current?.focus(); };
   return {
-    kept: control?.kept === true, open, busy, done, setOpen, opener, keep, yes, close,
+    kept: control?.kept === true, open, busy, done, cleared, setOpen, opener, keep, yes, close,
     start: () => { setDone(null); setOpen(true); },
     confirm: async () => {
       if (!control) return;
@@ -194,6 +196,7 @@ function useHistoryClear() {
       const outcome = await control.clear();
       setBusy(false);
       setDone(outcome);
+      if (outcome === "cleared") setCleared((n) => n + 1);
       close();
     },
   };

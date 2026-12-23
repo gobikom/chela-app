@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { ClosedTask, ClosedTasks } from "../bridge/closed-tasks";
 import { newHistoryId } from "../bridge/chat-history";
 import type { TaskId } from "../bridge/management";
+import { importSources } from "../bridge/chat-sources";
 import { canRereadChat, importChat, rereadChat, type ImportFileResult } from "../bridge/desktop";
 import { parseChat, type ImportedChat } from "../chat/import-chat";
 
@@ -83,4 +84,50 @@ export function ImportChatNotice({ notice, quiet = false }: { notice: Notice; qu
 export function ImportChatInline({ notice }: { notice: Notice }) {
   const { t } = useTranslation();
   return notice ? <p data-import-inline className="m-0 text-13 text-warn">{t(`import.${notice.kind}`)}</p> : null;
+}
+
+/**
+ * What a picker batch came to. `added`: scan ids kept now. `already`: scan ids whose chat is already kept (same source and origin), not added again.
+ * `failed`: could not be read or parsed. `gone`: no longer the file the scan saw (the list is out of date). A string: nothing was read, retry.
+ */
+export type FoundBatch = { added: number[]; already: number[]; failed: number; gone: number } | "busy" | "unavailable";
+
+/**
+ * Bulk import from the desktop's scan (#492). It lives in the deck so a batch finishes, and is kept, even if Settings is left meanwhile. One batch
+ * at a time (a second call while one runs answers `busy` and sends nothing). A chat whose (source, origin) is already in the list is not added
+ * again, whatever the store did with the first copy (a slow or failed write cannot let it in twice).
+ */
+export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) => void) {
+  const [batching, setBatching] = useState(false);
+  const running = useRef(false);
+  const importFoundBatch = useCallback(async (scan: number, ids: readonly number[]): Promise<FoundBatch> => {
+    if (running.current) return "busy";
+    running.current = true;
+    setBatching(true);
+    try {
+      const answer = await importSources(scan, ids);
+      if (answer === null || typeof answer === "string") return answer === "busy" ? "busy" : "unavailable";
+      const out = { added: [] as number[], already: [] as number[], failed: 0, gone: 0 };
+      for (const item of answer.items) {
+        if (item.outcome === "gone") { out.gone += 1; continue; }
+        if (item.outcome !== "picked") { out.failed += 1; continue; }
+        const row = item.source === "codex" ? "imported-codex" : "imported-claude-code";
+        if (closedTasks.getState().some((kept) => kept.source === row && kept.origin === item.origin)) { out.already.push(item.id); continue; }
+        const parsed = parseChat(item.text);
+        if (!parsed.ok) { out.failed += 1; continue; }
+        const { chat } = parsed;
+        persist(closedTasks.addImported({
+          historyId: newHistoryId(), source: item.source === "codex" ? "codex" : "claude-code", messages: chat.messages,
+          // Only the end of a very large file was read: older messages are not shown, whatever the parser kept.
+          truncated: chat.truncated || item.tail, importId: item.importId, origin: item.origin,
+        }));
+        out.added.push(item.id);
+      }
+      return out;
+    } finally {
+      running.current = false;
+      setBatching(false);
+    }
+  }, [closedTasks, persist]);
+  return { importFoundBatch, batching };
 }

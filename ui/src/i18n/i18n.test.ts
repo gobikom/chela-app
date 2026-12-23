@@ -210,7 +210,7 @@ const HISTORY_KEYS = [
   "settings.history.selected_other", "settings.history.import_none", "settings.history.import_button_one", "settings.history.import_button_other",
   "settings.history.imported_one", "settings.history.imported_other", "settings.history.imported_partial_one",
   "settings.history.imported_partial_other", "settings.history.untitled", "settings.history.looking", "settings.history.unavailable",
-  "settings.history.empty_title", "settings.history.empty_body", "settings.history.empty_none", "settings.history.again", "settings.history.cap",
+  "settings.history.empty_title", "settings.history.empty_body", "settings.history.empty_none", "settings.history.again", "settings.history.stale", "settings.history.import_retry", "settings.history.evict", "settings.history.cap",
 ] as const;
 
 describe("chat history strings (#483)", () => {

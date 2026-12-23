@@ -1254,7 +1254,7 @@
   "settings.history.list_heading": "チャットを選ぶ",
   "settings.history.found_one": "{{count}} 件のチャットが見つかりました",
   "settings.history.found_other": "{{count}} 件のチャットが見つかりました",
-  "settings.history.select_new": "新しいものをすべて選ぶ",
+  "settings.history.select_new": "未インポートのチャットをすべて選択",
   "settings.history.select_none": "選択を解除",
   "settings.history.already": "インポート済み",
   "settings.history.selected_one": "{{count}} 件を選択中",
@@ -1262,8 +1262,8 @@
   "settings.history.import_none": "チャットをインポート",
   "settings.history.import_button_one": "{{count}} 件のチャットをインポート",
   "settings.history.import_button_other": "{{count}} 件のチャットをインポート",
-  "settings.history.imported_one": "{{count}} 件のチャットをインポートしました。最近に表示されます。",
-  "settings.history.imported_other": "{{count}} 件のチャットをインポートしました。最近に表示されます。",
+  "settings.history.imported_one": "{{count}} 件のチャットをインポートしました。「最近」に表示されます。",
+  "settings.history.imported_other": "{{count}} 件のチャットをインポートしました。「最近」に表示されます。",
   "settings.history.imported_partial_one": "{{total}} 件中 {{ok}} 件をインポートしました。{{count}} 件は読み取れませんでした。",
   "settings.history.imported_partial_other": "{{total}} 件中 {{ok}} 件をインポートしました。{{count}} 件は読み取れませんでした。",
   "settings.history.untitled": "無題のチャット",
@@ -1273,5 +1273,8 @@
   "settings.history.empty_body": "このタブでは、他のアプリのチャットを chela に取り込み、読み返したり続きから再開したりできます。",
   "settings.history.empty_none": "この Mac に Claude Code や Codex のチャットは見つかりませんでした。",
   "settings.history.again": "もう一度確認",
-  "settings.history.cap": "一度にインポートできるのは最大 {{max}} 件です。"
+  "settings.history.cap": "一度にインポートできるのは最大 {{max}} 件です。",
+  "settings.history.stale": "一部のチャットは、一覧の作成後に移動または変更されました。もう一度確認すると一覧が更新されます。",
+  "settings.history.import_retry": "今はインポートできません。選択はそのままです。もう一度お試しください。",
+  "settings.history.evict": "「最近」には新しいチャットが {{max}} 件まで保存されます。インポートすると、古い保存済みチャットは削除されます。"
 }
