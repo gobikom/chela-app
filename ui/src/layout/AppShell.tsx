@@ -21,7 +21,7 @@ import { noticeClasses, NoticeIcon } from "../ui/Notice";
 /** The screens the sidebar reaches. `tasks` is the task view itself (the header tabs and the sidebar both lead to it). */
 export type Section = "home" | "tasks" | "bots" | "skills" | "connectors" | "changes" | "settings";
 /** Everything `show` can open: a screen, or one tab of Settings. */
-export type Target = Section | "instructions" | "ai_services" | "safety_settings" | "display_settings" | "about_settings";
+export type Target = Section | "instructions" | "ai_services" | "safety_settings" | "display_settings" | "history_settings" | "about_settings";
 
 // Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
 // `focusHeading`: the screen was opened by an in-page button (not the rail), so it should move focus to its h1.
@@ -239,6 +239,7 @@ const SECTION_TARGET: Record<Target, { section: Section; settings?: SettingsTab 
   ai_services: { section: "settings", settings: "ai" },
   safety_settings: { section: "settings", settings: "safety" },
   display_settings: { section: "settings", settings: "display" },
+  history_settings: { section: "settings", settings: "history" },
   about_settings: { section: "settings", settings: "about" },
 };
 

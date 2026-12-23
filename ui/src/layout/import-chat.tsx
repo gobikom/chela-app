@@ -7,7 +7,8 @@ import { canRereadChat, importChat, rereadChat, type ImportFileResult } from "..
 import { parseChat, type ImportedChat } from "../chat/import-chat";
 
 type Kind = "failed" | "too_large" | "unrecognised" | "empty" | "refresh_failed";
-type Notice = { kind: Kind; n: number } | null;
+export type ImportNotice = { kind: Kind; n: number } | null;
+type Notice = ImportNotice;
 
 function read(file: ImportFileResult): { chat: ImportedChat; id?: number; tail: boolean } | { kind: Kind } | null {
   if (file.outcome === "cancelled") return null;

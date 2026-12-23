@@ -9,6 +9,7 @@ import type { TaskId } from "../bridge/management";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { unsafeName } from "./drawable";
+import type { ImportNotice } from "./import-chat";
 
 /**
  * Chat history between launches (#483). The desktop keeps Earlier chats in a user-only folder on this computer; this hook is the page's
@@ -24,6 +25,13 @@ export type ChatHistoryControl = { kept: boolean; clear: () => Promise<"cleared"
 export const ChatHistoryContext = createContext<ChatHistoryControl | null>(null);
 export function useChatHistoryControl(): ChatHistoryControl | null {
   return useContext(ChatHistoryContext);
+}
+
+/** What Settings › Chat history needs to bring a chat in: start the file picker, whether one is running, and the last failure (a fixed kind, never a path). */
+export type ChatImportControl = { importFile: () => void; busy: boolean; notice: ImportNotice };
+export const ChatImportContext = createContext<ChatImportControl | null>(null);
+export function useChatImportControl(): ChatImportControl | null {
+  return useContext(ChatImportContext);
 }
 
 /** What Home shows about the history, as fixed lines. */

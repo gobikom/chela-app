@@ -39,7 +39,7 @@ import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { unsafeName } from "./drawable";
 import { useTaskNumbers } from "./taskNumbers";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
-import { ChatHistoryContext, ChatHistoryStatus, useChatHistory } from "./chat-history";
+import { ChatHistoryContext, ChatHistoryStatus, ChatImportContext, useChatHistory } from "./chat-history";
 import { ImportChatNotice, useImportChat } from "./import-chat";
 import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
 import { Welcome } from "./Welcome";
@@ -976,8 +976,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     setHomeFocus((n) => n + 1);
   };
   const saveChat = useSaveChat();
-  const onImported = useCallback((id: TaskId) => { importedHistory(id); setViewing(id); }, [importedHistory]);
+  // A chat picked from Settings › Chat history opens at once, on Home (where an Earlier chat is viewed).
+  const onImported = useCallback((id: TaskId) => { importedHistory(id); setViewing(id); show("home"); }, [importedHistory, show]);
   const importChat = useImportChat(closedTasks, onImported, refreshedHistory);
+  const { importFile: pickImportFile, busy: importBusy, notice: importNotice } = importChat;
+  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice }), [pickImportFile, importBusy, importNotice]);
   const [removeFailed, setRemoveFailed] = useState<TaskId | null>(null);
   const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task) => {
@@ -1071,6 +1074,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
 
   return (
     <ChatHistoryContext.Provider value={history.control}>
+    <ChatImportContext.Provider value={importControl}>
     <div className="flex flex-1 min-h-0 flex-col"
       onFocusCapture={(event) => { if (event.target instanceof HTMLElement) lastFocus.current = event.target; }}
       onBlurCapture={(event) => {
@@ -1086,7 +1090,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       {/* Always mounted, so the text is announced when it appears (a region that appears already filled often is not). */}
       <p role="status" className="sr-only" data-bot-applied>{botApplied ? t("settings.applied") : ""}</p>
       <SaveChatNotice notice={saveChat.notice} />
-      <ImportChatNotice notice={importChat.notice} />
+      {/* A refresh failure shows here; a file pick shows in Settings › Chat history, next to its button. */}
+      <ImportChatNotice notice={importChat.notice?.kind === "refresh_failed" ? importChat.notice : null} />
       <ChatHistoryStatus notices={history.notices} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task) => (
@@ -1189,7 +1194,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           }} />
       )}
       {homeOn && !viewedClosed && (
-        <Home closedTasks={closedList} historyKept={history.kept} historyNotices={history.notices} onDismissHistoryNotice={history.dismiss} onOpenClosed={(id) => { setHomeError(null); setViewing(id); }} onImportChat={() => { void importChat.importFile(); }} importing={importChat.busy} openTasks={ordered.map((task) => ({
+        <Home closedTasks={closedList} historyKept={history.kept} historyNotices={history.notices} onDismissHistoryNotice={history.dismiss} onOpenClosed={(id) => { setHomeError(null); setViewing(id); }} openTasks={ordered.map((task) => ({
             id: task.task, number: numberOf(task.task), folder: folderOf(task.task),
             ...labels[task.task],
             bot: bots?.find((bot) => bot.id === botByTask[task.task]) ?? null,
@@ -1228,6 +1233,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       <Welcome folderStart={welcomeStart} />
       </VisibleTask>
     </div>
+    </ChatImportContext.Provider>
     </ChatHistoryContext.Provider>
   );
 }

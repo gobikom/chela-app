@@ -182,6 +182,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
     go("go-settings", t("settings.title"), "settings", "settings preferences", "settings");
     go("go-safety", `${t("settings.title")}${sep}${t("settings.tab.safety")}`, "shield", "settings safety", "safety_settings");
     go("go-display", `${t("settings.title")}${sep}${t("settings.tab.display")}`, "globe", "settings language display", "display_settings");
+    go("go-history", `${t("settings.title")}${sep}${t("settings.tab.history")}`, "doc", "settings chat history import clear", "history_settings");
     go("go-about", `${t("settings.title")}${sep}${t("settings.tab.about")}`, "settings", "settings about version", "about_settings");
     out.push({
       key: "act-folder", group: "actions", label: t("palette.new_elsewhere"), sub: reasonNew ?? undefined, reason: reasonNew, icon: "folder",

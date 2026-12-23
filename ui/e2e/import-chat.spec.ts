@@ -1,7 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
-// #352: on plain web "Import a chat…" opens a file chooser (.jsonl), lists the chat under Earlier chats, opens it
+// #352 / #492: on plain web Settings › Chat history › "Choose a file…" opens a file chooser (.jsonl), lists the chat under Earlier chats, opens it
 // read-only and Find works. The fixture is small and synthetic. Every wait is on an event or on what the page shows.
 
 const FILE = [
@@ -11,15 +11,23 @@ const FILE = [
   { type: "user", message: { role: "user", content: [{ type: "tool_result", content: "TOOL OUTPUT" }] } },
 ].map((record) => JSON.stringify(record)).join("\n");
 
+/** The one way in: Settings › Chat history › Choose a file… (the Home button is gone). */
+async function chooseFile(page: Page, file: { name: string; buffer: Buffer }) {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Chat history" }).click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Choose a file…" }).click();
+  await (await chooser).setFiles({ ...file, mimeType: "application/json" });
+}
+
 test("EN: imports a Claude Code file, opens it read-only and finds text in it", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   const closed = page.locator("[data-home-closed]");
   await expect(closed.getByRole("heading", { name: "Earlier chats" })).toBeVisible();
 
-  const chooser = page.waitForEvent("filechooser");
-  await closed.getByRole("button", { name: "Import a chat…" }).click();
-  await (await chooser).setFiles({ name: "session.jsonl", mimeType: "application/json", buffer: Buffer.from(FILE) });
+  await expect(closed.getByRole("button", { name: /Import/ })).toHaveCount(0);
+  await chooseFile(page, { name: "session.jsonl", buffer: Buffer.from(FILE) });
 
   await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
   await expect(page.getByText("Where is the quarterly report?")).toBeVisible();
@@ -43,19 +51,18 @@ test("EN: imports a Claude Code file, opens it read-only and finds text in it", 
 test("EN: a file that is not a chat shows one fixed notice", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
-  const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Import a chat…" }).click();
-  await (await chooser).setFiles({ name: "notes.jsonl", mimeType: "application/json", buffer: Buffer.from("hello\nworld") });
+  await chooseFile(page, { name: "notes.jsonl", buffer: Buffer.from("hello\nworld") });
+  // The failure is one fixed line on the tab, next to the button, and the person stays there.
   await expect(page.getByRole("status").filter({ hasText: "This file isn't a Claude Code or Codex chat." })).toHaveCount(1);
+  await expect(page.getByRole("tab", { name: "Chat history" })).toHaveAttribute("aria-selected", "true");
+  await page.locator('[data-rail="home"]').click();
   await expect(page.locator("[data-closed-task]")).toHaveCount(0);
 });
 
 test("EN: Continue in chela starts a new task; the bubble shows only the typed text and the note", async ({ page }) => {
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
-  const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Import a chat…" }).click();
-  await (await chooser).setFiles({ name: "session.jsonl", mimeType: "application/json", buffer: Buffer.from(FILE) });
+  await chooseFile(page, { name: "session.jsonl", buffer: Buffer.from(FILE) });
   await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
 
   const section = page.locator("[data-continue]");

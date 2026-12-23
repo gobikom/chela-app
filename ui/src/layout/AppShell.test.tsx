@@ -215,7 +215,11 @@ it("is one tab stop with vertical arrow, Home and End navigation through the pri
     expect(byName(name)).toHaveFocus();
     expect(within(screen.getByRole("toolbar")).getAllByRole("button").filter((b) => b.getAttribute("tabindex") === "0")).toEqual([byName(name)]);
   }
-  await user.tab(); // past the toolbar: Settings, then the page
+  await user.tab(); // past the toolbar: the empty Recent's header and its link (#492), then Settings, then the page
+  expect(byName("Recent")).toHaveFocus();
+  await user.tab();
+  expect(byName("Import chats from other apps")).toHaveFocus();
+  await user.tab();
   expect(byName("Settings")).toHaveFocus();
   await user.tab();
   expect(byName("after")).toHaveFocus();

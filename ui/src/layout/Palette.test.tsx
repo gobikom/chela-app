@@ -216,7 +216,7 @@ describe("content", () => {
     expect(names()).toEqual([
       "Task 1 · DownloadsWorking", "Task 2 · ShopDone",
       "New task", "Changes", "Skills", "Connectors",
-      "Settings › AI services", "Settings › Instructions", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › About",
+      "Settings › AI services", "Settings › Instructions", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › Chat history", "Settings › About",
       "New task in another folder…", "เปลี่ยนภาษาเป็นไทย", "Theme: Dark", "Theme: Light", "Theme: SystemCurrent", expect.stringMatching(/^Keyboard shortcuts/),
     ]);
   });

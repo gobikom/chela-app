@@ -98,16 +98,16 @@ test("Remove from list deletes the stored copy: the row stays gone after a reloa
   await expect(closedSection(page).locator("[data-closed-task]")).toHaveCount(0);
 });
 
-test("Settings › About › Clear chat history asks first; Keep changes nothing, Delete empties the list for good", async ({ page }) => {
+test("Settings › Chat history › Clear chat history asks first; Keep changes nothing, Delete empties the list for good", async ({ page }) => {
   await installFakeBridge(page);
   await installHistory(page);
   await page.goto(MANAGED_ROUTE);
   await closeTask1(page);
   await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("put"));
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByRole("tab", { name: "About" }).click();
+  await page.getByRole("tab", { name: "Chat history" }).click();
   const clear = page.getByRole("button", { name: "Clear chat history…" });
-  // The About page does not scroll the shell (its always-mounted result line is screen-reader only).
+  // The tab does not scroll the shell (its always-mounted result lines are screen-reader only).
   expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBe(0);
   await clear.click();
   const dialog = page.getByRole("dialog", { name: "Delete chat history?" });

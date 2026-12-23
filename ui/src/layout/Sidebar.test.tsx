@@ -3,9 +3,10 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
+import en from "../i18n/en.json";
 import { FIXTURE_REVISION } from "../test/fixture-socket";
 import { BOT, FIRST, managedBots, openBots } from "../test/bots-app";
-import { AppShell, useBotsSlot, useRecentRegistry, useSidebarMemory, type RecentItem } from "./AppShell";
+import { AppShell, useSection, useBotsSlot, useRecentRegistry, useSidebarMemory, type RecentItem } from "./AppShell";
 import { RECENT_LIMIT } from "./Sidebar";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
@@ -75,9 +76,27 @@ it("S5: Recent shows the first rows then Show all, names a closed chat as closed
   expect(rows()).toHaveLength(0);
 });
 
-it("S5b: with nothing to list there is no Recent section", () => {
+function Where() {
+  const { section, settingsTab } = useSection();
+  return <p data-where>{section}/{settingsTab}</p>;
+}
+
+it("S5b: with nothing to list, Recent says so and offers one link to Settings › Chat history (#492)", async () => {
+  render(<AppShell><Rows items={[]} /><Where /></AppShell>);
+  expect(screen.getByRole("button", { name: "Recent" })).toHaveAttribute("aria-expanded", "true");
+  expect(document.querySelector("[data-recent-empty]")).toHaveTextContent(en["rail.recent_none"]);
+  expect(document.querySelector("[data-recent-item]")).toBeNull();
+  await user().click(screen.getByRole("button", { name: en["rail.recent_import"] }));
+  expect(document.querySelector("[data-where]")).toHaveTextContent("settings/history");
+});
+
+it("S5b2: collapsed, the empty Recent link is not drawn; with rows it is gone", async () => {
   render(<AppShell><Rows items={[]} /></AppShell>);
-  expect(screen.queryByRole("button", { name: "Recent" })).toBeNull();
+  await user().click(screen.getByRole("button", { name: "Collapse sidebar" }));
+  expect(screen.queryByRole("button", { name: en["rail.recent_import"] })).toBeNull();
+  cleanup();
+  render(<AppShell><Rows items={[{ id: "a", title: "Chat A", closed: false, current: false, open: () => {} }]} /></AppShell>);
+  expect(screen.queryByRole("button", { name: en["rail.recent_import"] })).toBeNull();
 });
 
 it("S5d: collapsed, the Recent section is not drawn", async () => {

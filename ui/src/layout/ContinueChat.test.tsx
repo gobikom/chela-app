@@ -40,7 +40,9 @@ const requestOf = (m: FixtureSocket) => (JSON.parse(creates(m)[0]!) as { request
 async function openImported() {
   const ctx = setup();
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: en["home.closed.import"] }));
+  await user.click(await screen.findByRole("button", { name: "Settings" }));
+  await user.click(await screen.findByRole("tab", { name: en["settings.tab.history"] }));
+  await user.click(await screen.findByRole("button", { name: en["settings.history.import_file"] }));
   await screen.findByRole("heading", { name: en["closed.imported_claude_code"] });
   return { ...ctx, user };
 }

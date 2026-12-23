@@ -32,19 +32,32 @@ async function home() {
   await screen.findByRole("heading", { name: en["home.closed.title"] });
   return userEvent.setup();
 }
-const importButton = () => screen.getByRole("button", { name: en["home.closed.import"] });
-const notice = () => document.querySelector("[data-import-notice]") as HTMLElement;
+const importButton = () => screen.getByRole("button", { name: en["settings.history.import_file"] });
+// The deck shows a refresh failure and Settings › Chat history shows a file failure; each is a status line, so read whichever has text.
+const notice = () => {
+  const all = [...document.querySelectorAll<HTMLElement>("[data-import-notice]")];
+  return all.find((line) => line.textContent) ?? all[0]!;
+};
+/** The one way in (#492): Settings › Chat history › Choose a file…. */
+async function pickFile(user: ReturnType<typeof userEvent.setup>) {
+  if (!screen.queryByRole("button", { name: en["settings.history.import_file"] })) {
+    await user.click(document.querySelector('[data-rail="settings"]') as HTMLElement);
+    await user.click(screen.getByRole("tab", { name: en["settings.tab.history"] }));
+  }
+  await user.click(importButton());
+}
 
-it("offers Import a chat… with the Earlier chats heading even when the list is empty", async () => {
+it("has no Import button on Home (the Earlier chats section stays, with its hint, even when the list is empty)", async () => {
   await home();
-  expect(importButton()).toBeVisible();
+  expect(screen.queryByRole("button", { name: en["settings.history.import_file"] })).toBeNull();
+  expect(document.querySelector("[data-home-history-soon]")).not.toBeNull();
   expect(document.querySelector("[data-closed-task]")).toBeNull();
 });
 
 it("a picked file becomes a row 'Imported from Claude Code' and its read-only view opens", async () => {
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "Plan my trip"], ["assistant", "Here is **a plan**"]), 3));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   const view = await waitFor(() => { const v = document.querySelector("[data-closed-view]") as HTMLElement; expect(v).not.toBeNull(); return v; });
   expect(within(view).getByRole("heading", { name: en["closed.imported_claude_code"] })).toBeInTheDocument();
   expect(within(view).getByText("Plan my trip")).toBeVisible();
@@ -64,7 +77,7 @@ it("a Codex file says Codex", async () => {
   const text = jl({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "hello codex" }] } });
   vi.mocked(importChat).mockResolvedValue(picked(text));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   expect(await screen.findByRole("heading", { name: en["closed.imported_codex"] })).toBeInTheDocument();
   // No import id (web): no Refresh.
   expect(screen.queryByRole("button", { name: en["closed.refresh"] })).toBeNull();
@@ -73,7 +86,7 @@ it("a Codex file says Codex", async () => {
 it("a cancel changes nothing and shows nothing", async () => {
   vi.mocked(importChat).mockResolvedValue({ outcome: "cancelled" });
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   await waitFor(() => expect(importChat).toHaveBeenCalledTimes(1));
   expect(document.querySelector("[data-closed-task]")).toBeNull();
   expect(notice()).toHaveTextContent("");
@@ -87,7 +100,7 @@ it.each([
 ])("%j shows one fixed notice and no row", async (result, key) => {
   vi.mocked(importChat).mockResolvedValue(result);
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   await waitFor(() => expect(notice()).toHaveTextContent((en as Record<string, string>)[key]!));
   expect(document.querySelector("[data-closed-task]")).toBeNull();
 });
@@ -95,7 +108,7 @@ it.each([
 it("says when older messages are not shown", async () => {
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "x".repeat(1_500_000)], ["assistant", "y".repeat(1_500_000)])));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   expect(await screen.findByText(en["closed.imported_truncated"])).toBeVisible();
 });
 
@@ -114,7 +127,7 @@ it("Refresh of a chat read from the tail of a very large file keeps saying older
 it("Refresh re-reads and replaces the messages in place; a failure keeps the old ones", async () => {
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "first version"]), 5));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   await screen.findByText("first version");
   vi.mocked(rereadChat).mockResolvedValueOnce(picked(claude(["user", "first version"], ["assistant", "second version"]), 5));
   await user.click(screen.getByRole("button", { name: en["closed.refresh"] }));
@@ -139,7 +152,7 @@ it("on the web (no desktop) there is no Refresh even for a row with an import id
   vi.mocked(canRereadChat).mockReturnValue(false);
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "hi there"]), 2));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   await screen.findByText("hi there");
   expect(screen.queryByRole("button", { name: en["closed.refresh"] })).toBeNull();
 });
@@ -147,7 +160,7 @@ it("on the web (no desktop) there is no Refresh even for a row with an import id
 it("Find, Save chat and Remove work on an imported chat", async () => {
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "needle in a haystack"], ["assistant", "reply text"])));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   await screen.findByText("needle in a haystack");
   await user.keyboard("{Control>}f{/Control}");
   await user.type(await screen.findByRole("searchbox", { name: "Find text" }), "needle");
@@ -165,13 +178,12 @@ it("Find, Save chat and Remove work on an imported chat", async () => {
   expect(labels).toEqual(["Claude Code"]);
   await user.click(screen.getByRole("button", { name: en["closed.remove"] }));
   expect(document.querySelector("[data-closed-task]")).toBeNull();
-  expect(importButton()).toBeVisible();
 });
 
 it("removing an imported row makes the desktop forget its id, once no other row shares it", async () => {
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "first import"]), 7));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   await screen.findByText("first import");
   await user.click(screen.getByRole("button", { name: en["closed.remove"] }));
   await waitFor(() => expect(forgetChat).toHaveBeenCalledWith(7));
@@ -185,7 +197,7 @@ it("a Codex chat is labelled Codex and saved as an imported file with ## Codex",
   );
   vi.mocked(importChat).mockResolvedValue(picked(codex));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   await screen.findByText("codex answer");
   expect([...document.querySelectorAll("[data-closed-message=assistant] > span")].map((n) => n.textContent)).toEqual(["Codex"]);
   await user.click(screen.getByRole("button", { name: en["closed.save"] }));
@@ -201,9 +213,9 @@ it("on the web a new Import click supersedes a pick that is still pending", asyn
   vi.mocked(importChat).mockImplementationOnce(() => new Promise((resolve) => { first = resolve; }));
   vi.mocked(importChat).mockResolvedValueOnce(picked(claude(["user", "second pick"])));
   const user = await home();
-  await user.click(importButton());
+  await pickFile(user);
   expect(importButton()).not.toHaveAttribute("aria-disabled", "true");
-  await user.click(importButton());
+  await pickFile(user);
   await screen.findByText("second pick");
   expect(importChat).toHaveBeenCalledTimes(2);
   // The older pick finally ends as cancelled: nothing more happens.

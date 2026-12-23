@@ -44,7 +44,7 @@ it("shows a closed task with a reply under Earlier chats, and no rows before any
   expect(document.querySelector("[data-home-history-soon]")).toHaveTextContent("Closed tasks and imported chats stay here (up to 10) until you reload or quit the app.");
 });
 
-it("has no rows when nothing closed (the section keeps only Import a chat…)", () => {
+it("has no rows when nothing closed (the section keeps its hint)", () => {
   const sockets = new Map<string, FixtureSocket>();
   render(<ManagedApp token="fixture" open={(url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; }} />);
   act(() => sockets.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [] }));
@@ -89,7 +89,7 @@ it("saves the chat with the transcript and removes the row, focusing the list he
   await user.click(screen.getByRole("button", { name: en["closed.remove"] }));
   expect(document.querySelector("[data-closed-view]")).toBeNull();
   expect(document.querySelector("[data-closed-task]")).toBeNull();
-  // The section stays (it holds Import a chat…), so its heading takes the focus.
+  // The section stays (it holds the Earlier chats hint), so its heading takes the focus.
   expect(document.getElementById("closed-tasks-title")).toHaveFocus();
 });
 
