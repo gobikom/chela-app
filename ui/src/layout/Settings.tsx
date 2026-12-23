@@ -9,7 +9,7 @@ import { Notice } from "../ui/Notice";
 import { PageTabs, tabId, type PageTab } from "../ui/PageTabs";
 import { Popover } from "../ui/Popover";
 import { AiServices } from "./AiServices";
-import { useChatHistoryControl } from "./chat-history";
+import { useChatHistoryControl, useChatImportControl } from "./chat-history";
 import { useHeadingFocus, useSection } from "./AppShell";
 import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
 import { Instructions } from "./Instructions";
@@ -21,8 +21,9 @@ import { NOTE, Page } from "./screen";
 import { Card } from "../ui/Card";
 import { Switch } from "../ui/Switch";
 import { SetupCheck, SetupCheckContext } from "./SetupCheck";
+import { ImportChatInline } from "./import-chat";
 
-export type SettingsTab = "ai" | "instructions" | "safety" | "display" | "setup" | "about";
+export type SettingsTab = "ai" | "instructions" | "safety" | "display" | "setup" | "history" | "about";
 
 function Row({ label, hint, labelId, hintId, children }: { label: string; hint?: string; labelId?: string; hintId?: string; children: ReactNode }) {
   return (
@@ -99,7 +100,7 @@ function controlTarget(control: Control): HTMLElement | null {
 
 
 /**
- * Settings › About › Chat history (#483): shown only where the desktop keeps Earlier chats on this computer. Clear asks first, in a
+ * Settings › Chat history › Clear (#483, moved from About in #492): shown only where the desktop keeps Earlier chats on this computer. Clear asks first, in a
  * small dialog that starts on Keep; Escape, an outside press and tabbing out all mean Keep. The result is one fixed line.
  */
 function ChatHistoryRow({ result }: { result: ReturnType<typeof useHistoryClear> }) {
@@ -128,6 +129,45 @@ function ChatHistoryRow({ result }: { result: ReturnType<typeof useHistoryClear>
         </Popover>
       )}
     </Row>
+  );
+}
+
+const SECTION_HEADING = "m-0 text-xs font-semibold uppercase tracking-[.04em] text-muted";
+
+/**
+ * Settings › Chat history (#492): bring a chat in from a file, and Clear. The found-chats picker (PR5) goes above the file link. Where the desktop keeps
+ * no history there is nothing to clear, so only the file link shows (plain web, other systems). Results are fixed lines, always mounted so a change
+ * is announced; never a path, a file name or chat text (rule #21).
+ */
+function ChatHistoryTab({ clear }: { clear: ReturnType<typeof useHistoryClear> }) {
+  const { t } = useTranslation();
+  const importer = useChatImportControl();
+  return (
+    <div className="flex flex-col gap-3">
+      {importer && (
+        <section aria-labelledby="history-import-title" className="flex flex-col gap-2">
+          <h2 id="history-import-title" className={SECTION_HEADING}>{t("settings.history.import_heading")}</h2>
+          <p className="m-0 text-13 text-muted">{t("settings.history.import_intro")}</p>
+          <div>
+            <Button variant="ghost" size="sm" data-import-file aria-disabled={importer.busy || undefined} onClick={() => { if (!importer.busy) importer.importFile(); }}>
+              {t("settings.history.import_file")}
+            </Button>
+          </div>
+          {/* Only a file pick fails here; a Refresh failure stays in the deck, next to the chat it belongs to. */}
+          <ImportChatInline notice={importer.notice?.kind === "refresh_failed" ? null : importer.notice} />
+        </section>
+      )}
+      {clear.kept && (
+        <section aria-labelledby="history-clear-title" className="flex flex-col gap-2">
+          <h2 id="history-clear-title" className={SECTION_HEADING}>{t("settings.history.clear_heading")}</h2>
+          <Card variant="list"><ChatHistoryRow result={clear} /></Card>
+        </section>
+      )}
+      {/* Always mounted so the result is announced when it appears. */}
+      <p role="status" data-history-clear-result className={clear.done === "failed" ? "text-sm text-warn" : clear.done === "cleared" ? "text-sm text-muted" : "sr-only"}>
+        {clear.done === "cleared" ? t("settings.history_cleared") : clear.done === "failed" ? t("settings.history_clear_failed") : ""}
+      </p>
+    </div>
   );
 }
 
@@ -170,17 +210,18 @@ export function Settings() {
   const historyClear = useHistoryClear();
   const againButton = useRef<HTMLButtonElement>(null);
   const staleBody = useId();
-  const { settingsTab, setSettingsTab } = useSection();
+  const { settingsTab, setSettingsTab, historyTab } = useSection();
   const diagnostics = useContext(SetupCheckContext);
   // The native shell can show an unavailable result; a plain browser never shows this tab.
   const showSetup = diagnostics !== null && hasNativePicker();
-  const active = settingsTab === "setup" && !showSetup ? "ai" : settingsTab;
+  const active = (settingsTab === "setup" && !showSetup) || (settingsTab === "history" && !historyTab) ? "ai" : settingsTab;
   const tabs: PageTab<SettingsTab>[] = [
     { id: "ai", label: t("settings.tab.ai") },
     { id: "instructions", label: t("settings.tab.instructions") },
     { id: "safety", label: t("settings.tab.safety") },
     { id: "display", label: t("settings.tab.display") },
     ...(showSetup ? [{ id: "setup" as const, label: t("settings.tab.setup") }] : []),
+    ...(historyTab ? [{ id: "history" as const, label: t("settings.tab.history") }] : []),
     { id: "about", label: t("settings.tab.about") },
   ];
   // #404: every notice about saved settings comes from one derived list (`noticesFor`), each scoped to its own controls. This tab
@@ -252,6 +293,7 @@ export function Settings() {
             document.getElementById(tabId("settings", "ai"))?.focus();
           }} />
         )}
+        {active === "history" && <ChatHistoryTab clear={historyClear} />}
         {settingsTab === "about" && (
           <>
             <Card variant="list">
@@ -264,12 +306,7 @@ export function Settings() {
                   <Button ref={replayButton} variant="secondary" onClick={() => preferences.replay(replayButton.current)}>{t("settings.replay_button")}</Button>
                 </Row>
               )}
-              {historyClear.kept && <ChatHistoryRow result={historyClear} />}
             </Card>
-            {/* Always mounted so the result is announced when it appears. */}
-            <p role="status" data-history-clear-result className={historyClear.done === "failed" ? "text-sm text-warn" : historyClear.done === "cleared" ? "text-sm text-muted" : "sr-only"}>
-              {historyClear.done === "cleared" ? t("settings.history_cleared") : historyClear.done === "failed" ? t("settings.history_clear_failed") : ""}
-            </p>
             <p className="text-sm text-muted">{t("settings.more_soon")}</p>
           </>
         )}

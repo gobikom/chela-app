@@ -4,6 +4,7 @@ import { useState } from "react";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
 import { AppShell, TaskView, useSection } from "./AppShell";
+import { OffersHistory } from "../test/offers-history";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 
@@ -15,7 +16,7 @@ function Go({ to }: { to: "skills" | "instructions" | "connectors" | "ai_service
 
 async function open(name: string) {
   const user = userEvent.setup();
-  render(<AppShell><Go to="skills" /><Go to="instructions" /><Go to="connectors" /><Go to="ai_services" /><TaskView><p>task</p></TaskView></AppShell>);
+  render(<AppShell><OffersHistory /><Go to="skills" /><Go to="instructions" /><Go to="connectors" /><Go to="ai_services" /><TaskView><p>task</p></TaskView></AppShell>);
   await user.click(within(screen.getByRole("navigation", { name: "App sections" })).getByRole("button", { name }));
   return user;
 }
@@ -24,17 +25,17 @@ it("Settings: one h1, five page tabs with Instructions after AI services, arrows
   const user = await open("Settings");
   expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Settings"]);
   const tabs = screen.getAllByRole("tab");
-  expect(tabs.map((t) => t.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "About"]);
+  expect(tabs.map((t) => t.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "Chat history", "About"]);
   expect(tabs[0]).toHaveAttribute("aria-selected", "true");
   tabs[0]!.focus();
   await user.keyboard("{ArrowRight}");
   expect(tabs[1]).toHaveFocus();
   expect(screen.getByRole("tabpanel", { name: "Instructions" })).toHaveTextContent("~/.claude/CLAUDE.md");
   await user.keyboard("{End}");
-  expect(tabs[4]).toHaveFocus();
+  expect(tabs[5]).toHaveFocus();
   await user.keyboard("{ArrowRight}");
   expect(tabs[0]).toHaveFocus();
-  expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["0", "-1", "-1", "-1", "-1"]);
+  expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["0", "-1", "-1", "-1", "-1", "-1"]);
 });
 
 it("Skills and Connectors are screens of their own, each with one h1 and no page tabs", async () => {
@@ -48,7 +49,7 @@ it("Skills and Connectors are screens of their own, each with one h1 and no page
 
 it("Settings: AI services, Instructions, Safety, Language & display, About, each reachable and nothing invented", async () => {
   const user = await open("Settings");
-  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "About"]);
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "Chat history", "About"]);
   expect(screen.getByRole("tabpanel", { name: "AI services" })).toHaveTextContent("Set up one or more services, then choose a model when you start a task.");
   await user.click(screen.getByRole("tab", { name: "Safety" }));
   expect(screen.getByRole("tabpanel", { name: "Safety" })).toHaveTextContent(/Safety levels can't be chosen on this computer yet\./);

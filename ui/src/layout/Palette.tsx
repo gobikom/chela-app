@@ -145,7 +145,7 @@ export function Palette() {
 
 function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: PaletteTask[]; opener: { current: HTMLElement | null } }) {
   const { t, i18n } = useTranslation();
-  const { show, newTask, botsSlot } = useSection();
+  const { show, newTask, botsSlot, historyTab } = useSection();
   const changeLanguage = useLanguageChange();
   const modelChoice = useModelChoice();
   const { current: themeNow, change: changeTheme } = useThemeChange();
@@ -182,6 +182,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
     go("go-settings", t("settings.title"), "settings", "settings preferences", "settings");
     go("go-safety", `${t("settings.title")}${sep}${t("settings.tab.safety")}`, "shield", "settings safety", "safety_settings");
     go("go-display", `${t("settings.title")}${sep}${t("settings.tab.display")}`, "globe", "settings language display", "display_settings");
+    if (historyTab) go("go-history", `${t("settings.title")}${sep}${t("settings.tab.history")}`, "doc", "settings chat history import clear", "history_settings");
     go("go-about", `${t("settings.title")}${sep}${t("settings.tab.about")}`, "settings", "settings about version", "about_settings");
     out.push({
       key: "act-folder", group: "actions", label: t("palette.new_elsewhere"), sub: reasonNew ?? undefined, reason: reasonNew, icon: "folder",
@@ -214,7 +215,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       run: () => openSheet(opener.current),
     });
     return out;
-  }, [tasks, newTask, botsSlot, modelChoice.canChoose, target, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
+  }, [tasks, newTask, botsSlot, historyTab, modelChoice.canChoose, target, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
 
   const shown = useMemo(() => filterItems(query, items), [items, query]);
   const active = Math.min(index, Math.max(0, shown.length - 1));

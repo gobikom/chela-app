@@ -15,12 +15,12 @@ function nextSocket() {
   return { promise, publish };
 }
 
-test("plain web Settings has five tabs", async ({ page }) => {
+test("plain web Settings has six tabs", async ({ page }) => {
   await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByRole("tablist", { name: "Settings" }).getByRole("tab")).toHaveText([
-    "AI services", "Instructions", "Safety", "Language & display", "About",
+    "AI services", "Instructions", "Safety", "Language & display", "Chat history", "About",
   ]);
 });
 

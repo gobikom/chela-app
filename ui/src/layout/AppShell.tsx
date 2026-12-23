@@ -21,7 +21,7 @@ import { noticeClasses, NoticeIcon } from "../ui/Notice";
 /** The screens the sidebar reaches. `tasks` is the task view itself (the header tabs and the sidebar both lead to it). */
 export type Section = "home" | "tasks" | "bots" | "skills" | "connectors" | "changes" | "settings";
 /** Everything `show` can open: a screen, or one tab of Settings. */
-export type Target = Section | "instructions" | "ai_services" | "safety_settings" | "display_settings" | "about_settings";
+export type Target = Section | "instructions" | "ai_services" | "safety_settings" | "display_settings" | "history_settings" | "about_settings";
 
 // Default (no AppShell, e.g. a bare ManagedDeck in tests): always on Tasks.
 // `focusHeading`: the screen was opened by an in-page button (not the rail), so it should move focus to its h1.
@@ -47,6 +47,8 @@ type ShellValue = {
   settingsTab: SettingsTab;
   setSettingsTab: (tab: SettingsTab) => void;
   focusHeading: boolean;
+  /** Counts every explicit request to focus the screen heading (a repeat is a new number), so asking twice in a row still moves focus. */
+  focusRequest: number;
   show: (target: Target, options?: ShowOptions) => void;
   /** The header's slot: the deck draws the task tabs there (null until the header mounts, and with no shell). */
   headerSlot: HTMLElement | null;
@@ -67,13 +69,16 @@ type ShellValue = {
   setShowAllRecent: (action: (() => void) | null) => void;
   botsSlot: BotsSlot | null;
   setBotsSlot: (slot: BotsSlot | null) => void;
+  /** Whether this workspace can bring chats in (#492): the deck registers it, and the Settings tab, the sidebar link and the palette entry all follow it. */
+  historyTab: boolean;
+  setHistoryTab: (offered: boolean) => void;
   setSidebarMemory: (memory: SidebarMemory | null) => void;
 };
 const noop = () => {};
 const SectionContext = createContext<ShellValue>({
-  section: "tasks", settingsTab: "ai", setSettingsTab: noop, focusHeading: false,
+  section: "tasks", settingsTab: "ai", setSettingsTab: noop, focusHeading: false, focusRequest: 0,
   show: noop, headerSlot: null, changeGroups: [], setChangeGroups: noop, changesCount: 0, newTask: null, setNewTask: noop,
-  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, setSidebarMemory: noop,
+  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, historyTab: false, setHistoryTab: noop, setSidebarMemory: noop,
 });
 export const useSection = () => useContext(SectionContext);
 
@@ -136,6 +141,15 @@ export function useBotsSlot(slot: BotsSlot | null) {
   }, [unread, setBotsSlot]);
 }
 
+/** Registers that this workspace offers Settings › Chat history (the page that imports a chat): one flag for the tab, the Recent link and the palette entry. */
+export function useChatHistoryTab(offered: boolean) {
+  const { setHistoryTab } = useSection();
+  useEffect(() => {
+    setHistoryTab(offered);
+    return () => setHistoryTab(false);
+  }, [offered, setHistoryTab]);
+}
+
 /** Registers where the host remembers the sidebar state; none where it cannot (the choice then lasts for the session only). */
 export function useSidebarMemory(memory: SidebarMemory | null) {
   const { setSidebarMemory } = useSection();
@@ -151,13 +165,15 @@ export function useSidebarMemory(memory: SidebarMemory | null) {
 
 /** Ref for a screen's h1: focuses it on mount when the screen was opened by an in-page button. */
 export function useHeadingFocus() {
-  const { focusHeading } = useSection();
+  const { focusHeading, focusRequest } = useSection();
   const heading = useRef<HTMLHeadingElement>(null);
+  // On mount, and on every new request while the screen is already up (Recent › Import chats, asked twice in a row, from any Settings tab);
+  // a re-render with the same request number must not pull focus back.
   useEffect(() => {
     if (focusHeading) heading.current?.focus();
-    // Mount only: a later re-render must not pull focus back.
+    // `focusHeading` is read when the request number changes (or on mount), never on its own.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [focusRequest]);
   return heading;
 }
 
@@ -239,6 +255,7 @@ const SECTION_TARGET: Record<Target, { section: Section; settings?: SettingsTab 
   ai_services: { section: "settings", settings: "ai" },
   safety_settings: { section: "settings", settings: "safety" },
   display_settings: { section: "settings", settings: "display" },
+  history_settings: { section: "settings", settings: "history" },
   about_settings: { section: "settings", settings: "about" },
 };
 
@@ -248,8 +265,8 @@ const SECTION_TARGET: Record<Target, { section: Section; settings?: SettingsTab 
  * itself. Navigation is in-memory only: a reload starts on Tasks.
  */
 export function AppShell({ children, palette = <Palette /> }: { children: ReactNode; palette?: ReactNode }) {
-  const [shown, setShown] = useState<{ section: Section; focusHeading: boolean; settingsTab: SettingsTab }>(
-    { section: "tasks", focusHeading: false, settingsTab: "ai" });
+  const [shown, setShown] = useState<{ section: Section; focusHeading: boolean; focusRequest: number; settingsTab: SettingsTab }>(
+    { section: "tasks", focusHeading: false, focusRequest: 0, settingsTab: "ai" });
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const [changeGroups, setChangeGroups] = useState<readonly ChangesGroup[]>([]);
   const changesCount = useMemo(() => totalOf(changeGroups), [changeGroups]);
@@ -259,6 +276,7 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
     setShown((now) => ({
       section: goal.section,
       focusHeading: options?.focusHeading === true,
+      focusRequest: options?.focusHeading === true ? now.focusRequest + 1 : now.focusRequest,
       settingsTab: goal.settings ?? now.settingsTab,
     }));
   }, []);
@@ -267,6 +285,7 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
   const setShowAllRecent = useCallback((action: (() => void) | null) => { recentAll.current = action; }, []);
   const showAllRecent = useCallback(() => { if (recentAll.current) recentAll.current(); else show("home"); }, [show]);
   const [botsSlot, setBotsSlot] = useState<BotsSlot | null>(null);
+  const [historyTab, setHistoryTab] = useState(false);
   // The sidebar starts expanded. The host's remembered choice is adopted once, and only while the person has not chosen yet.
   const [collapsed, setCollapsed] = useState(false);
   const collapsedNow = useRef(false);
@@ -300,9 +319,9 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
   }, []);
   const value = useMemo<ShellValue>(() => ({
     ...shown, show, headerSlot, changeGroups, setChangeGroups, changesCount, newTask, setNewTask,
-    collapsed, toggleSidebar, recent, setRecent, showAllRecent, setShowAllRecent, botsSlot, setBotsSlot, setSidebarMemory,
+    collapsed, toggleSidebar, recent, setRecent, showAllRecent, setShowAllRecent, botsSlot, setBotsSlot, historyTab, setHistoryTab, setSidebarMemory,
     setSettingsTab: (settingsTab) => setShown((now) => ({ ...now, settingsTab, focusHeading: false })),
-  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, showAllRecent, setShowAllRecent, botsSlot, setSidebarMemory]);
+  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, showAllRecent, setShowAllRecent, botsSlot, historyTab, setSidebarMemory]);
   return (
     <SectionContext.Provider value={value}>
     <SafetyProvider>

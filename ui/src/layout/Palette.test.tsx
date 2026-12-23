@@ -8,6 +8,7 @@ import { AppShell, TaskView, useNewTaskAction } from "./AppShell";
 import { usePaletteTasks } from "./Palette";
 import { PreferencesContext } from "./preferences";
 import { useTabTitle } from "./TaskStatus";
+import { OffersHistory } from "../test/offers-history";
 
 const select = vi.fn();
 const openNew = vi.fn();
@@ -19,7 +20,7 @@ function Registry({ tasks = ["Downloads", "Shop"], reason = null }: { tasks?: st
   useNewTaskAction({ reason, open: openNew, openWithModel: openNew, startingReason: null });
   return null;
 }
-const shell = (children = <Registry />) => render(<AppShell><TaskView>{children}<button type="button">task button</button></TaskView></AppShell>);
+const shell = (children = <Registry />, offers = true) => render(<AppShell>{offers && <OffersHistory />}<TaskView>{children}<button type="button">task button</button></TaskView></AppShell>);
 const searchButton = () => document.querySelector<HTMLButtonElement>('[data-rail="search"]')!;
 const dialog = () => screen.queryByRole("dialog", { name: /Command palette|ค้นหาคำสั่ง/ });
 const combo = () => screen.getByRole("combobox");
@@ -216,9 +217,16 @@ describe("content", () => {
     expect(names()).toEqual([
       "Task 1 · DownloadsWorking", "Task 2 · ShopDone",
       "New task", "Changes", "Skills", "Connectors",
-      "Settings › AI services", "Settings › Instructions", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › About",
+      "Settings › AI services", "Settings › Instructions", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › Chat history", "Settings › About",
       "New task in another folder…", "เปลี่ยนภาษาเป็นไทย", "Theme: Dark", "Theme: Light", "Theme: SystemCurrent", expect.stringMatching(/^Keyboard shortcuts/),
     ]);
+  });
+
+  it("has no Settings › Chat history entry where the workspace cannot import a chat (#492)", async () => {
+    shell(<Registry />, false);
+    await userEvent.setup().click(searchButton());
+    expect(names().some((name) => name.includes("Chat history"))).toBe(false);
+    expect(names()).toContain("Settings › About");
   });
 
   it("omits Attach, Agents, MCP and technical details, and omits Model while there is no choice to make", async () => {

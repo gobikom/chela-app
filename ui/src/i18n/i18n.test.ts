@@ -203,6 +203,7 @@ const HISTORY_KEYS = [
   "history.save_failed", "history.unavailable", "history.set_aside", "history.not_kept", "history.dismiss",
   "settings.history", "settings.history_hint", "settings.history_clear", "settings.history_clear_title", "settings.history_clear_confirm",
   "settings.history_clear_yes", "settings.history_clear_no", "settings.history_cleared", "settings.history_clear_failed",
+  "settings.history.clear_heading", "settings.history.import_heading", "settings.history.import_intro", "settings.history.import_file",
 ] as const;
 
 describe("chat history strings (#483)", () => {

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "../ui/Button";
 import { ChelaMark } from "../ui/ChelaMark";
 import { Disclosure } from "../ui/Disclosure";
 import { Icon, type IconName } from "../ui/icons";
@@ -41,9 +42,21 @@ function SidebarToggle({ flipped }: { flipped: MutableRefObject<boolean> }) {
 
 function Recent({ flipped }: { flipped: MutableRefObject<boolean> }) {
   const { t } = useTranslation();
-  const { recent, showAllRecent } = useSection();
+  const { recent, showAllRecent, show, historyTab } = useSection();
   const [open, setOpen] = useState(true);
-  if (recent.length === 0) return null;
+  // Where chats cannot be brought in (the single-task page) an empty Recent stays out of the way, as before.
+  if (recent.length === 0 && !historyTab) return null;
+  if (recent.length === 0) {
+    // Nothing to list yet: say so, and offer the one way to bring chats in (Settings › Chat history). A link, so a ghost Button (DESIGN: ghost = navigation).
+    return (
+      <div onFocus={() => { flipped.current = true; }} onBlur={() => { flipped.current = false; }} className="flex min-h-0 flex-col">
+        <Disclosure label={t("rail.recent")} open={open} onToggle={() => setOpen(!open)} className="mt-3 min-h-0 overflow-y-auto">
+          <p data-recent-empty className="m-0 px-2 py-1 text-13 text-muted">{t("rail.recent_none")}</p>
+          <Button variant="ghost" size="sm" data-recent-import onClick={() => show("history_settings", { focusHeading: true })}>{t("rail.recent_import")}</Button>
+        </Disclosure>
+      </div>
+    );
+  }
   const rows = recent.slice(0, RECENT_LIMIT);
   return (
     // Focus inside Recent when the sidebar collapses is handed to the Expand button that replaces it (the rows are gone then).

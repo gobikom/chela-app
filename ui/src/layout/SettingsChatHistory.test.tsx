@@ -6,7 +6,8 @@ import i18n, { OFFERED } from "../i18n";
 import en from "../i18n/en.json";
 import { a11yViolations } from "../test/axe";
 import { AppShell } from "./AppShell";
-import { ChatHistoryContext, type ChatHistoryControl } from "./chat-history";
+import { OffersHistory } from "../test/offers-history";
+import { ChatHistoryContext, ChatImportContext, type ChatHistoryControl, type ChatImportControl } from "./chat-history";
 import { Settings } from "./Settings";
 
 beforeEach(async () => {
@@ -16,16 +17,17 @@ beforeEach(async () => {
 });
 afterEach(() => cleanup());
 
-async function about(control: ChatHistoryControl | null) {
-  render(<ChatHistoryContext.Provider value={control}><AppShell><Settings /></AppShell></ChatHistoryContext.Provider>);
-  await userEvent.setup().click(screen.getByRole("tab", { name: i18n.t("settings.tab.about") }));
+const noImport: ChatImportControl = { importFile: () => {}, busy: false, notice: null };
+async function about(control: ChatHistoryControl | null, importer: ChatImportControl | null = noImport, tab = "history") {
+  render(<ChatHistoryContext.Provider value={control}><ChatImportContext.Provider value={importer}><AppShell><OffersHistory /><Settings /></AppShell></ChatImportContext.Provider></ChatHistoryContext.Provider>);
+  await userEvent.setup().click(screen.getByRole("tab", { name: i18n.t(`settings.tab.${tab}`) }));
 }
 const kept = (clear: ChatHistoryControl["clear"] = vi.fn(async () => "cleared" as const)): ChatHistoryControl => ({ kept: true, clear });
 const opener = () => screen.getByRole("button", { name: i18n.t("settings.history_clear") });
 const dialog = () => screen.getByRole("dialog");
 const result = () => document.querySelector("[data-history-clear-result]") as HTMLElement;
 
-describe("Settings › About › Chat history", () => {
+describe("Settings › Chat history", () => {
   it("has no row where history is not kept (web, other systems, no provider)", async () => {
     await about(null);
     expect(screen.queryByText(en["settings.history"])).toBeNull();
@@ -35,13 +37,18 @@ describe("Settings › About › Chat history", () => {
     expect(screen.queryByRole("button", { name: en["settings.history_clear"] })).toBeNull();
   });
 
-  it("shows the row after Replay setup's place in the card, with a hint and one Clear button", async () => {
+  it("shows Clear under its own heading, with a hint and one Clear button; About no longer has it", async () => {
     await about(kept());
+    expect(screen.getByRole("heading", { level: 2, name: en["settings.history.clear_heading"] })).toBeVisible();
     const row = screen.getByText(en["settings.history"], { selector: "span" }).closest("[data-row]") as HTMLElement;
     expect(within(row).getByText(en["settings.history_hint"])).toBeVisible();
     expect(opener()).toHaveAttribute("aria-haspopup", "dialog");
     expect(opener()).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("dialog")).toBeNull();
+    cleanup();
+    await about(kept(), noImport, "about");
+    expect(screen.queryByRole("button", { name: en["settings.history_clear"] })).toBeNull();
+    expect(document.querySelector("[data-history-clear-result]")).toBeNull();
   });
 
   it("opens a dialog named by its title and described by its text, with focus on Keep", async () => {
@@ -125,6 +132,83 @@ describe("Settings › About › Chat history", () => {
     expect(clear).toHaveBeenCalledTimes(1);
     finish("cleared");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("is the tab between Setup check and About, and shows only the file link where nothing is kept (web, other systems)", async () => {
+    await about({ kept: false, clear: vi.fn() });
+    const names = screen.getAllByRole("tab").map((tab) => tab.textContent);
+    expect(names.indexOf(en["settings.tab.history"])).toBe(names.indexOf(en["settings.tab.about"]) - 1);
+    expect(screen.getByRole("heading", { level: 2, name: en["settings.history.import_heading"] })).toBeVisible();
+    expect(screen.getByText(en["settings.history.import_intro"])).toBeVisible();
+    expect(screen.getByRole("button", { name: en["settings.history.import_file"] })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: en["settings.history.clear_heading"] })).toBeNull();
+    expect(screen.getAllByRole("button").filter((b) => b.closest('[role="tabpanel"]'))).toHaveLength(1);
+  });
+
+  it("the file link starts the picker once; while one is open it does nothing", async () => {
+    const importFile = vi.fn();
+    await about(kept(), { importFile, busy: false, notice: null });
+    await userEvent.setup().click(screen.getByRole("button", { name: en["settings.history.import_file"] }));
+    expect(importFile).toHaveBeenCalledTimes(1);
+    cleanup();
+    const again = vi.fn();
+    await about(kept(), { importFile: again, busy: true, notice: null });
+    const link = screen.getByRole("button", { name: en["settings.history.import_file"] });
+    expect(link).toHaveAttribute("aria-disabled", "true");
+    await userEvent.setup().click(link);
+    expect(again).not.toHaveBeenCalled();
+  });
+
+  it("shows no inline line for a Refresh failure (the deck keeps it)", async () => {
+    await about(kept(), { importFile: () => {}, busy: false, notice: { kind: "refresh_failed", n: 1 } });
+    expect(document.querySelector("[data-import-inline]")).toBeNull();
+  });
+
+  it("shows a failure inline, next to the button, as plain text (the deck's one live region announces it)", async () => {
+    await about(kept(), { importFile: () => {}, busy: false, notice: { kind: "unrecognised", n: 1 } });
+    const line = document.querySelector("[data-import-inline]") as HTMLElement;
+    expect(line).toHaveTextContent(en["import.unrecognised"]);
+    expect(line).not.toHaveAttribute("role");
+    cleanup();
+    await about(kept(), { importFile: () => {}, busy: false, notice: null });
+    expect(document.querySelector("[data-import-inline]")).toBeNull();
+  });
+
+  it("has no tab where the workspace cannot import a chat (a bare shell registered nothing)", () => {
+    render(<AppShell><Settings /></AppShell>);
+    expect(screen.queryByRole("tab", { name: en["settings.tab.history"] })).toBeNull();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toContain(en["settings.tab.about"]);
+  });
+
+  it("the Recent link from another Settings tab opens Chat history and puts focus on the Settings heading", async () => {
+    await about(kept(), noImport, "about");
+    expect(screen.getByRole("tab", { name: en["settings.tab.about"] })).toHaveAttribute("aria-selected", "true");
+    await userEvent.setup().click(screen.getByRole("button", { name: en["rail.recent_import"] }));
+    expect(screen.getByRole("tab", { name: en["settings.tab.history"] })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+  });
+
+  it("asking twice in a row still moves focus: About opened from the palette, then the Recent link by keyboard", async () => {
+    const user = userEvent.setup();
+    await about(kept(), noImport, "ai");
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    await user.keyboard("Settings › About");
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: en["settings.tab.about"] })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+    // Focus is in the sidebar link now; the request flag is still on from the palette, so only a request number can tell this is a new ask.
+    const link = screen.getByRole("button", { name: en["rail.recent_import"] });
+    link.focus();
+    expect(link).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: en["settings.tab.history"] })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+  });
+
+  it("has no import section without an import provider (a bare Settings)", async () => {
+    await about(kept(), null);
+    expect(screen.queryByRole("button", { name: en["settings.history.import_file"] })).toBeNull();
+    expect(opener()).toBeVisible();
   });
 
   it.each(OFFERED)("has the row, dialog and result line in %s with no accessibility violations", async (lang) => {

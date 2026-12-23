@@ -89,8 +89,10 @@ test("Show all lists every earlier chat on Home and puts focus on its heading, f
   await page.goto(MANAGED_ROUTE);
   // Six imported chats: one more than Recent shows.
   for (let n = 0; n < 6; n++) {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("tab", { name: "Chat history" }).click();
     const chooser = page.waitForEvent("filechooser");
-    await page.getByRole("button", { name: "Import a chat…" }).click();
+    await page.getByRole("button", { name: "Choose a file…" }).click();
     await (await chooser).setFiles({ name: `session-${n}.jsonl`, mimeType: "application/json", buffer: Buffer.from(CHAT) });
     await page.getByRole("button", { name: "Back to Home" }).click();
   }

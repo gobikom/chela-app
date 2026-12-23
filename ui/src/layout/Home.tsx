@@ -14,7 +14,7 @@ import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
 import { useSendReason } from "./send-reason";
-import { Button, FOCUS_INSET } from "../ui/Button";
+import { FOCUS_INSET } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Checkbox } from "../ui/Checkbox";
 import { Field } from "../ui/Field";
@@ -75,9 +75,6 @@ export type HomeProps = {
   historyKept?: boolean;
   historyNotices?: HistoryNotices;
   onDismissHistoryNotice?: () => void;
-  /** "Import a chat…" (#352): shown with the Earlier chats section, even when that list is empty. */
-  onImportChat?: () => void;
-  importing?: boolean;
   /** The stored bots (#356): only to name the bot chosen for the next task (the list is the Bots screen); null when the host has none. */
   bots?: Bot[] | null;
   selectedBotId?: string | null;
@@ -92,7 +89,7 @@ const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-t
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, onImportChat, importing = false, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
@@ -148,7 +145,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           ))}
         </section>
         <OpenTasks tasks={openTasks} onOpen={onOpenTask} hiddenCount={hiddenCount} onHide={onHideTask} />
-        {((closedTasks.length > 0 && onOpenClosed) || onImportChat) && <ClosedTasksList tasks={closedTasks} onOpen={onOpenClosed} onImport={onImportChat} importing={importing} kept={historyKept} notices={historyNotices} onDismissNotice={onDismissHistoryNotice} />}
+        {onOpenClosed && <ClosedTasksList tasks={closedTasks} onOpen={onOpenClosed} kept={historyKept} notices={historyNotices} onDismissNotice={onDismissHistoryNotice} />}
       </div>
     </div>
   );
@@ -243,18 +240,13 @@ function shown(format: Intl.DateTimeFormat, ms: number): string {
   return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? format.format(ms) : "";
 }
 
-function ClosedTasksList({ tasks, onOpen, onImport, importing, kept, notices, onDismissNotice }: { tasks: readonly ClosedTask[]; onOpen?: (id: TaskId) => void; onImport?: () => void; importing: boolean; kept: boolean; notices?: HistoryNotices; onDismissNotice?: () => void }) {
+function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { tasks: readonly ClosedTask[]; onOpen?: (id: TaskId) => void; kept: boolean; notices?: HistoryNotices; onDismissNotice?: () => void }) {
   const { t, i18n } = useTranslation();
   const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
   return (
     <section aria-labelledby="closed-tasks-title" data-home-closed className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2.5">
         <h2 id="closed-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted outline-none focus:[outline-style:none]">{t("home.closed.title")}</h2>
-        {onImport && (
-          <Button variant="secondary" size="sm" data-import-chat aria-disabled={importing || undefined} onClick={() => { if (!importing) onImport(); }}>
-            {t("home.closed.import")}
-          </Button>
-        )}
       </div>
       {notices && onDismissNotice && <ChatHistoryNotices notices={notices} onDismiss={onDismissNotice} />}
       <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t(kept ? "home.history.kept" : "home.history.soon")}</p>

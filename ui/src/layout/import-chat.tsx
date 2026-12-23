@@ -6,8 +6,12 @@ import type { TaskId } from "../bridge/management";
 import { canRereadChat, importChat, rereadChat, type ImportFileResult } from "../bridge/desktop";
 import { parseChat, type ImportedChat } from "../chat/import-chat";
 
+/** How long a failure stays on screen. */
+export const NOTICE_MS = 8000;
+
 type Kind = "failed" | "too_large" | "unrecognised" | "empty" | "refresh_failed";
-type Notice = { kind: Kind; n: number } | null;
+export type ImportNotice = { kind: Kind; n: number } | null;
+type Notice = ImportNotice;
 
 function read(file: ImportFileResult): { chat: ImportedChat; id?: number; tail: boolean } | { kind: Kind } | null {
   if (file.outcome === "cancelled") return null;
@@ -21,6 +25,13 @@ export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId)
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
+  // The notice and its expiry live here, in the deck's state, so no screen or tab shows its own copy of the clock: switching tabs neither replays
+  // an expired failure nor drops a fresh one. A newer failure has a new `n`, so it gets its own full time.
+  useEffect(() => {
+    if (!notice) return;
+    const id = window.setTimeout(() => setNotice((now) => (now === notice ? null : now)), NOTICE_MS);
+    return () => window.clearTimeout(id);
+  }, [notice]);
   const fail = useCallback((kind: Kind) => setNotice((now) => ({ kind, n: (now?.n ?? 0) + 1 })), []);
   const start = useCallback(async (run: () => Promise<void>) => {
     if (working.current) return;
@@ -59,15 +70,17 @@ export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId)
   return { notice, busy, importFile, refresh };
 }
 
-/** The result line, always mounted so a change is announced. Fixed text only: never a path, a file name or file content. */
-export function ImportChatNotice({ notice }: { notice: Notice }) {
+/**
+ * The one live region for an import failure, always mounted at deck level so a failure is announced wherever the person is. Fixed text only: never a
+ * path, a file name or file content. `quiet`: the same text is shown inline (Settings › Chat history is open), so this copy is for screen readers only.
+ */
+export function ImportChatNotice({ notice, quiet = false }: { notice: Notice; quiet?: boolean }) {
   const { t } = useTranslation();
-  const [shown, setShown] = useState<Notice>(notice);
-  useEffect(() => { setShown(notice); }, [notice]);
-  useEffect(() => {
-    if (!shown) return;
-    const id = window.setTimeout(() => setShown(null), 8000);
-    return () => window.clearTimeout(id);
-  }, [shown]);
-  return <p role="status" data-import-notice className={shown ? "shrink-0 px-5 py-1.5 text-13 text-warn" : "sr-only"}>{shown ? t(`import.${shown.kind}`) : ""}</p>;
+  return <p role="status" data-import-notice className={notice && !quiet ? "shrink-0 px-5 py-1.5 text-13 text-warn" : "sr-only"}>{notice ? t(`import.${notice.kind}`) : ""}</p>;
+}
+
+/** The same failure, drawn next to the button it came from while Chat history is open (not a live region: the deck's one announces it). */
+export function ImportChatInline({ notice }: { notice: Notice }) {
+  const { t } = useTranslation();
+  return notice ? <p data-import-inline className="m-0 text-13 text-warn">{t(`import.${notice.kind}`)}</p> : null;
 }
