@@ -1,0 +1,131 @@
+//! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
+//! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
+use super::{Entry, HistoryError, ListedEntry, Notice, State, Store};
+use serde::{Deserialize, Serialize};
+
+/// The closed request. No `Debug` derive: `Put` holds chat content, so `Debug` is written by hand.
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Request {
+    List {},
+    Put { entry: Entry },
+    Remove { id: String },
+    Clear {},
+    DismissNotice {},
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::List { .. } => "Request::List",
+            Self::Put { .. } => "Request::Put(****)",
+            Self::Remove { .. } => "Request::Remove",
+            Self::Clear { .. } => "Request::Clear",
+            Self::DismissNotice { .. } => "Request::DismissNotice",
+        })
+    }
+}
+
+impl Request {
+    pub(crate) fn action(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "list",
+            Self::Put { .. } => "put",
+            Self::Remove { .. } => "remove",
+            Self::Clear { .. } => "clear",
+            Self::DismissNotice { .. } => "dismiss_notice",
+        }
+    }
+}
+
+/// The page's answer. `Ok` carries the listing; every other variant is one fixed word.
+#[derive(Serialize, Debug)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(crate) enum Reply {
+    Ok {
+        entries: Vec<ListedEntry>,
+        notice: &'static str,
+    },
+    Saved,
+    Removed,
+    Cleared,
+    Dismissed,
+    NotOffered,
+    Unavailable,
+    NotSaved,
+    Invalid,
+}
+
+impl Reply {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Ok { .. } => "ok",
+            Self::Saved => "saved",
+            Self::Removed => "removed",
+            Self::Cleared => "cleared",
+            Self::Dismissed => "dismissed",
+            Self::NotOffered => "not_offered",
+            Self::Unavailable => "unavailable",
+            Self::NotSaved => "not_saved",
+            Self::Invalid => "invalid",
+        }
+    }
+
+    /// Only these are worth a log line: the ones that say something went wrong.
+    pub(crate) fn is_failure(&self) -> bool {
+        matches!(self, Self::Unavailable | Self::NotSaved | Self::Invalid)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all_failures() -> Vec<Self> {
+        vec![
+            Self::Unavailable,
+            Self::NotSaved,
+            Self::Invalid,
+            Self::NotOffered,
+            Self::Removed,
+        ]
+    }
+}
+
+fn failed(error: HistoryError) -> Reply {
+    match error {
+        HistoryError::Unavailable => Reply::Unavailable,
+        HistoryError::NotSaved => Reply::NotSaved,
+        HistoryError::Invalid => Reply::Invalid,
+        HistoryError::Removed => Reply::Removed,
+    }
+}
+
+/// Reads the page's request. serde's text (field names, values) is dropped here and never reaches the
+/// reply or the log.
+pub(crate) fn decode(value: serde_json::Value) -> Result<Request, Reply> {
+    serde_json::from_value::<Request>(value).map_err(|_| Reply::Invalid)
+}
+
+/// One request against the store. The caller holds the process-wide lock.
+pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
+    match request {
+        Request::List { .. } => match store.list(st) {
+            Ok(listing) => Reply::Ok {
+                entries: listing.entries,
+                notice: Notice::word(st.notice()),
+            },
+            Err(e) => failed(e),
+        },
+        Request::Put { entry } => store.put(st, &entry).map_or_else(failed, |()| Reply::Saved),
+        Request::Remove { id } => store
+            .remove(st, &id)
+            .map_or_else(failed, |()| Reply::Removed),
+        Request::Clear { .. } => store.clear(st).map_or_else(failed, |()| Reply::Cleared),
+        Request::DismissNotice { .. } => {
+            st.dismiss();
+            Reply::Dismissed
+        }
+    }
+}
+
+/// The one fixed log line. Both words come from closed sets.
+pub(crate) fn log_line(action: &'static str, code: &'static str) -> String {
+    format!("chela-app: chat history {action} {code}\n")
+}

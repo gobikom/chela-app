@@ -3,6 +3,8 @@
 //! (invariant (iii)).
 
 mod ai_services;
+#[allow(dead_code)] // wired to a command in the next commit (#483)
+mod chat_history;
 // Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
 mod connectors;
 #[cfg(test)]

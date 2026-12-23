@@ -303,7 +303,7 @@ impl FileStore {
         let dir = self.path.parent().ok_or(KeyError::StoreFailed)?;
         let outcome = (|| {
             create_folder(dir).map_err(|_| KeyError::StoreFailed)?;
-            sweep_staged(dir);
+            sweep_staged(dir, STAGED_PREFIX, STAGED_SUFFIX);
             let mut staged = tempfile::Builder::new()
                 .prefix(STAGED_PREFIX)
                 .suffix(STAGED_SUFFIX)
@@ -344,14 +344,14 @@ fn discard(staged: NamedTempFile) -> KeyError {
 
 /// What the data folder is, looked at without following a link.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Folder {
+pub(crate) enum Folder {
     Missing,
     Real,
     /// A link, a file or anything that is not a plain folder.
     Unsafe,
 }
 
-fn folder_state(dir: &Path) -> Folder {
+pub(crate) fn folder_state(dir: &Path) -> Folder {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.file_type().is_dir() => Folder::Real,
         Ok(_) => Folder::Unsafe,
@@ -363,7 +363,7 @@ fn folder_state(dir: &Path) -> Folder {
 /// Creates the data folder owner-only, or repairs its mode. A folder that is a link is refused: the
 /// key file must never land in (or change the mode of) the place a link points to. Folders this call
 /// creates are made one level at a time with no link followed; the mode is set on the opened folder.
-fn create_folder(dir: &Path) -> io::Result<()> {
+pub(crate) fn create_folder(dir: &Path) -> io::Result<()> {
     match folder_state(dir) {
         Folder::Unsafe => return Err(io::Error::other("data folder is not a plain folder")),
         Folder::Missing => {
@@ -406,15 +406,15 @@ const STAGED_SUFFIX: &str = ".tmp";
 
 /// Removes staged key files an earlier run left behind (a crash between the write and the rename):
 /// regular files of this app's staging name only, in the key file's own folder. Best effort.
-fn sweep_staged(dir: &Path) {
+pub(crate) fn sweep_staged(dir: &Path, prefix: &str, suffix: &str) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if name.starts_with(STAGED_PREFIX)
-            && name.ends_with(STAGED_SUFFIX)
+        if name.starts_with(prefix)
+            && name.ends_with(suffix)
             && entry.file_type().is_ok_and(|t| t.is_file())
         {
             let _ = std::fs::remove_file(entry.path());
@@ -427,7 +427,7 @@ pub(crate) fn sweep_at_startup() {
     if let Some(dir) = KEYS_FILE.get().and_then(|p| p.parent()) {
         let _guard = WRITE.lock();
         if folder_state(dir) == Folder::Real {
-            sweep_staged(dir);
+            sweep_staged(dir, STAGED_PREFIX, STAGED_SUFFIX);
         }
     }
 }
