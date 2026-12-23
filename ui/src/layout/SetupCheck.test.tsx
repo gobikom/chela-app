@@ -72,7 +72,7 @@ it("ends Checking on a native host whose snapshots omit setup check, but accepts
   expect(panel().getAllByRole("listitem")).toHaveLength(5);
   expect(panel().getByText(/These checks ran when chela app started/)).toBeVisible();
   // Only the AI services tab (open first) asks the host, for its status (#469); the Setup check page calls nothing.
-  expect(invoke.mock.calls.filter(([command]) => command !== "preferences_notice" && command !== "ai_services")).toHaveLength(0);
+  expect(invoke.mock.calls.filter(([command]) => command !== "preferences_notice" && command !== "ai_services" && command !== "chat_history")).toHaveLength(0);
 });
 
 it("shows Checking, not unavailable, before the first snapshot, then the real state", async () => {

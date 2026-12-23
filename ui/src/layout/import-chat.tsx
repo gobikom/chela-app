@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ClosedTask, ClosedTasks } from "../bridge/closed-tasks";
+import { newHistoryId } from "../bridge/chat-history";
 import type { TaskId } from "../bridge/management";
 import { canRereadChat, importChat, rereadChat, type ImportFileResult } from "../bridge/desktop";
 import { parseChat, type ImportedChat } from "../chat/import-chat";
@@ -16,7 +17,7 @@ function read(file: ImportFileResult): { chat: ImportedChat; id?: number } | { k
 }
 
 /** Imports a chat file (#352) and refreshes an imported row; each failure is one fixed line, a cancel shows nothing. */
-export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId) => void) {
+export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId) => void, onRefreshed?: (id: TaskId) => void) {
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
   const working = useRef(false);
@@ -41,7 +42,8 @@ export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId)
       if (result === null || mine !== latest.current) return;
       if ("kind" in result) { fail(result.kind); return; }
       const { chat, id } = result;
-      onImported(closedTasks.addImported({ source: chat.source, messages: chat.messages, truncated: chat.truncated, ...(id !== undefined && { importId: id }) }));
+      // The chat id is assigned with the row, so the list order and the stored order agree from the start.
+      onImported(closedTasks.addImported({ historyId: newHistoryId(), source: chat.source, messages: chat.messages, truncated: chat.truncated, ...(id !== undefined && { importId: id }) }));
     } finally {
       if (desktop) { working.current = false; setBusy(false); }
     }
@@ -51,7 +53,8 @@ export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId)
     const result = read(await rereadChat(task.importId));
     if (result === null || "kind" in result) { fail("refresh_failed"); return; }
     closedTasks.replaceImported(task.id, { messages: result.chat.messages, truncated: result.chat.truncated });
-  }), [start, fail, closedTasks]);
+    onRefreshed?.(task.id);
+  }), [start, fail, closedTasks, onRefreshed]);
   return { notice, busy, importFile, refresh };
 }
 

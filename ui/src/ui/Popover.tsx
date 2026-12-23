@@ -23,8 +23,10 @@ export function placePopover(anchor: Box, width: number, viewport: { width: numb
  * room it has (it scrolls inside), closed by Escape or an outside press, and focus goes back to the anchor.
  * It is a non-modal dialog; the content owns its own roles.
  */
-export function Popover({ anchor, label, onClose, width = 340, escapeScope = "document", children }: {
+export function Popover({ anchor, label, labelledBy, describedBy, onClose, width = 340, escapeScope = "document", children }: {
   anchor: HTMLElement | null; label: string; onClose: () => void; width?: number; escapeScope?: "document" | "popover"; children: ReactNode;
+  /** A dialog with its own visible title and text: named by that title (`label` is then only the fallback) and described by that text. */
+  labelledBy?: string; describedBy?: string;
 }) {
   const box = useRef<HTMLDivElement>(null);
   // Invisible until placed, but never `visibility: hidden`: the panel's first focus runs before the placement renders,
@@ -67,7 +69,7 @@ export function Popover({ anchor, label, onClose, width = 340, escapeScope = "do
   }, [anchor, width, escapeScope]);
   if (!anchor) return null;
   return createPortal(
-    <div ref={box} role="dialog" aria-label={label} style={{ ...style, width }}
+    <div ref={box} role="dialog" aria-label={labelledBy ? undefined : label} aria-labelledby={labelledBy} aria-describedby={describedBy} style={{ ...style, width }}
       className="fixed z-50 flex flex-col gap-px overflow-auto rounded-xl border border-line-subtle bg-raised p-1.5 shadow-pop">
       {children}
     </div>,

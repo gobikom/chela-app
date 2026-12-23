@@ -1,0 +1,268 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  clearHistory, dismissHistoryNotice, listHistory, newHistoryId, putHistory, quitReady, removeHistory,
+  type HistoryEntry, type HistoryNotice, type StoredChat, type StoredMessage,
+} from "../bridge/chat-history";
+import { fitsCap, type ClosedInput, type ClosedMessage, type ClosedTask, type ClosedTasks } from "../bridge/closed-tasks";
+import type { TaskId } from "../bridge/management";
+import { Button } from "../ui/Button";
+import { Notice } from "../ui/Notice";
+import { unsafeName } from "./drawable";
+
+/**
+ * Chat history between launches (#483). The desktop keeps Earlier chats in a user-only folder on this computer; this hook is the page's
+ * side of it. A chat is saved when its task closes, when a chat is imported or refreshed, and at Quit (every open task is closed through the
+ * normal close path first); a chat still open is never written, so a crash loses chats still open. Where the host does not keep history
+ * (plain web, a desktop that does not offer it) nothing here does anything and the lists stay in memory, as before.
+ * It never logs and never shows anything stored beyond the chats themselves (rule #21): every failure is one fixed line.
+ */
+type Mode = "pending" | "memory" | "kept" | "unavailable";
+
+/** What Settings › About needs: whether history is kept, and Clear. */
+export type ChatHistoryControl = { kept: boolean; clear: () => Promise<"cleared" | "failed"> };
+export const ChatHistoryContext = createContext<ChatHistoryControl | null>(null);
+export function useChatHistoryControl(): ChatHistoryControl | null {
+  return useContext(ChatHistoryContext);
+}
+
+/** What Home shows about the history, as fixed lines. */
+export type HistoryNotices = { setAside: boolean; notKept: boolean; unavailable: boolean; saveFailed: boolean };
+
+const NAME_CHARS = 200;
+
+function toStored(message: ClosedMessage): StoredMessage {
+  return {
+    role: message.role, text: message.text,
+    ...(message.incomplete === true && { incomplete: true as const }),
+    ...(message.promptStatus && { promptStatus: message.promptStatus }),
+    ...(message.note && { note: message.note }),
+  };
+}
+
+function toMessage(message: StoredMessage, index: number): ClosedMessage {
+  return {
+    id: `h${index}`, role: message.role, text: message.text,
+    ...(message.incomplete === true && { incomplete: true }),
+    ...(message.promptStatus && { promptStatus: message.promptStatus }),
+    ...(message.note && { note: message.note }),
+  };
+}
+
+/** The rows the page lists: a stored chat comes back as a closed row. */
+function rowOf(chat: StoredChat): ClosedTask {
+  return {
+    id: `history-${chat.id}` as TaskId, source: chat.source, number: chat.number, name: chat.name, folder: chat.folder, closedAt: chat.closedAt,
+    messages: chat.tooLong ? null : chat.messages.map(toMessage), historyId: chat.id,
+    ...(chat.truncated && { truncated: true }),
+  };
+}
+
+function build(row: ClosedTask): HistoryEntry {
+  const messages = row.messages?.map(toStored) ?? null;
+  const fits = messages !== null && fitsCap(messages);
+  const imported = row.source !== "closed";
+  return {
+    version: 1, id: row.historyId ?? "", source: row.source, number: imported ? 0 : row.number,
+    // Only text the host would accept: a display name is clipped, a folder it would refuse is left out. An imported chat's file path is never stored.
+    name: imported || row.name === null ? null : row.name.slice(0, NAME_CHARS),
+    folder: imported || row.folder === null || row.folder.length > 1000 || unsafeName(row.folder) ? null : row.folder,
+    closedAt: row.closedAt, truncated: row.truncated === true, tooLong: !fits, messages: fits ? messages : [],
+  };
+}
+
+export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
+  const [mode, setMode] = useState<Mode>("pending");
+  const [hostNotice, setHostNotice] = useState<HistoryNotice>("none");
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const modeRef = useRef<Mode>("pending");
+  // Resolves once the list has answered: nothing is written before the page knows the host's generation.
+  const listed = useRef<{ promise: Promise<void>; done: () => void } | null>(null);
+  if (listed.current === null) {
+    let done = () => {};
+    listed.current = { promise: new Promise<void>((resolve) => { done = resolve; }), done };
+  }
+  // The ONE write queue: the latest entry per chat, written one at a time. An entry leaves it when it is written or dropped.
+  const queued = useRef(new Map<string, HistoryEntry>());
+  const running = useRef(false);
+  const waiters = useRef<(() => void)[]>([]);
+  // The host's write generation as the page last saw it (list, clear). A write from before a Clear is dropped by the host.
+  const generation = useRef(0);
+  // While the host clears, the queue waits; it resumes with the generation the Clear returned.
+  const clearing = useRef(false);
+
+  const rowFor = useCallback((historyId: string) => closedTasks.getState().find((row) => row.historyId === historyId), [closedTasks]);
+
+  const settle = useCallback((entry: HistoryEntry, result: "saved" | "stale" | "not_saved") => {
+    // Dropped on purpose (removed or cleared): not a failure, nothing to show.
+    if (result === "stale") return;
+    const row = rowFor(entry.id);
+    if (row) closedTasks.markUnsaved(row.id, result === "not_saved");
+    setFailed((now) => {
+      if ((result === "not_saved") === now.has(entry.id)) return now;
+      const next = new Set(now);
+      if (result === "not_saved") next.add(entry.id); else next.delete(entry.id);
+      return next;
+    });
+  }, [closedTasks, rowFor]);
+
+  const pump = useCallback(async () => {
+    if (running.current) return;
+    running.current = true;
+    await listed.current?.promise;
+    for (let next = queued.current.entries().next(); !next.done && !clearing.current; next = queued.current.entries().next()) {
+      const [id, entry] = next.value;
+      queued.current.delete(id);
+      if (modeRef.current !== "kept") continue;
+      // The wrapper answers instead of throwing; a throw anyway is a failed save, never a stuck queue.
+      settle(entry, await putHistory(entry, generation.current).catch(() => "not_saved" as const));
+    }
+    running.current = false;
+    if (queued.current.size === 0) waiters.current.splice(0).forEach((resume) => resume());
+  }, [settle]);
+
+  const persist = useCallback((entry: HistoryEntry) => {
+    queued.current.set(entry.id, entry);
+    void pump();
+  }, [pump]);
+
+  /** Resolves when everything queued has been written or dropped (Quit waits on this). */
+  const flush = useCallback(() => new Promise<void>((resolve) => {
+    if (!running.current && queued.current.size === 0) { resolve(); return; }
+    waiters.current.push(resolve);
+    void pump();
+  }), [pump]);
+
+  // Loads the stored chats once: they come back as closed rows.
+  useEffect(() => {
+    let live = true;
+    void listHistory().then((result) => {
+      if (!live) return;
+      if (result === null || result === "unavailable") {
+        modeRef.current = result === null ? "memory" : "unavailable";
+        setMode(modeRef.current);
+        listed.current?.done();
+        return;
+      }
+      modeRef.current = "kept";
+      generation.current = result.generation;
+      setHostNotice(result.notice);
+      closedTasks.load(result.entries.map(rowOf));
+      setMode("kept");
+      listed.current?.done();
+    });
+    return () => { live = false; };
+  }, [closedTasks]);
+
+  /** Queues a row's chat for writing (where history is kept, or while that is still being found out). */
+  const save = useCallback((row: ClosedTask | undefined) => {
+    if (!row || (modeRef.current !== "kept" && modeRef.current !== "pending")) return;
+    persist(build(row));
+  }, [persist]);
+
+  const closeTask = useCallback((input: ClosedInput) => {
+    // One close per task: Quit and a close already under way both reach here, and the second finds the row.
+    if (closedTasks.getState().some((row) => row.id === input.id)) return;
+    const historyId = newHistoryId();
+    closedTasks.add({ ...input, historyId });
+    save(rowFor(historyId));
+  }, [closedTasks, rowFor, save]);
+
+  /** An imported row (its id came with it) or a refreshed one (same id): written again whole. */
+  const persistImported = useCallback((rowId: TaskId) => {
+    save(closedTasks.getState().find((row) => row.id === rowId));
+  }, [closedTasks, save]);
+
+  /** Remove from list. In memory it is at once; with a stored copy it waits for the host and a failure keeps the row. */
+  const remove = useCallback((row: ClosedTask): "ok" | Promise<"ok" | "failed"> => {
+    const historyId = row.historyId;
+    if (historyId === undefined || (modeRef.current !== "kept" && modeRef.current !== "pending")) { closedTasks.remove(row.id); return "ok"; }
+    // A write still waiting for this chat is dropped now; one already on its way is refused by the host once the Remove has reached it.
+    queued.current.delete(historyId);
+    return (async () => {
+      // After the list: a stored copy that is still on its way must not come back after the row is gone.
+      await listed.current?.promise;
+      if (modeRef.current !== "kept") { closedTasks.remove(row.id); return "ok"; }
+      if (await removeHistory(historyId) === "failed") return "failed";
+      closedTasks.remove(row.id);
+      setFailed((now) => { if (!now.has(historyId)) return now; const next = new Set(now); next.delete(historyId); return next; });
+      return "ok";
+    })();
+  }, [closedTasks]);
+
+  const clear = useCallback(async (): Promise<"cleared" | "failed"> => {
+    // Clear targets the rows there are now. A chat closed while the host clears (Quit does that) is not one of them: its write waits in the
+    // queue and goes out with the generation the Clear returns.
+    const targeted = closedTasks.getState();
+    clearing.current = true;
+    try {
+      const result = await clearHistory();
+      if (result.generation !== undefined) generation.current = result.generation;
+      if (!result.cleared) return "failed";
+      for (const row of targeted) {
+        if (row.historyId !== undefined) queued.current.delete(row.historyId);
+        closedTasks.remove(row.id);
+      }
+      setFailed((now) => {
+        const gone = new Set(targeted.flatMap((row) => row.historyId ?? []));
+        const next = new Set([...now].filter((id) => !gone.has(id)));
+        return next.size === now.size ? now : next;
+      });
+      setHostNotice("none");
+      return "cleared";
+    } finally {
+      clearing.current = false;
+      void pump();
+    }
+  }, [closedTasks, pump]);
+
+  const dismiss = useCallback(() => { setHostNotice("none"); void dismissHistoryNotice(); }, []);
+
+  /**
+   * Quit: every open task goes through the normal close path (a bot's notes are not asked for), then the writes are awaited, then the host
+   * is told. The host bounds the wait; a write that fails here only means that chat is not kept.
+   */
+  const quit = useCallback(async (open: readonly ClosedInput[]) => {
+    for (const input of open) closeTask(input);
+    await flush();
+    await quitReady();
+  }, [closeTask, flush]);
+
+  const notices = useMemo<HistoryNotices>(() => ({
+    setAside: hostNotice === "set_aside", notKept: hostNotice === "not_kept", unavailable: mode === "unavailable", saveFailed: failed.size > 0,
+  }), [hostNotice, mode, failed]);
+  const kept = mode === "kept";
+  const control = useMemo<ChatHistoryControl>(() => ({ kept, clear }), [kept, clear]);
+  return useMemo(() => ({ kept, notices, dismiss, remove, clear, closeTask, imported: persistImported, refreshed: persistImported, quit, control }), [kept, notices, dismiss, remove, clear, closeTask, persistImported, quit, control]);
+}
+
+const lines = (notices: HistoryNotices, t: (key: string) => string): { key: string; text: string; dismiss?: boolean }[] => [
+  ...(notices.unavailable ? [{ key: "unavailable", text: t("history.unavailable") }] : []),
+  ...(notices.saveFailed ? [{ key: "save_failed", text: t("history.save_failed") }] : []),
+  ...(notices.setAside ? [{ key: "set_aside", text: t("history.set_aside"), dismiss: true }] : []),
+  ...(notices.notKept ? [{ key: "not_kept", text: t("history.not_kept") }] : []),
+];
+
+/** The fixed lines above Earlier chats. Only the "set aside" one can be dismissed. The announcement is [`ChatHistoryStatus`]'s. */
+export function ChatHistoryNotices({ notices, onDismiss }: { notices: HistoryNotices; onDismiss: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {lines(notices, t).map((line) => (
+        <Notice key={line.key} data-history-notice={line.key} className="flex-wrap"
+          action={line.dismiss && <Button variant="secondary" size="sm" data-history-dismiss onClick={onDismiss}>{t("history.dismiss")}</Button>}>
+          {line.text}
+        </Notice>
+      ))}
+    </>
+  );
+}
+
+/**
+ * The announcement of those lines. Always mounted (a region that appears already filled is often not announced) and kept outside the
+ * scrolling page: a screen-reader-only element is absolutely positioned, and inside the scrolled content it would stretch the shell.
+ */
+export function ChatHistoryStatus({ notices }: { notices: HistoryNotices }) {
+  const { t } = useTranslation();
+  return <p role="status" data-history-status className="sr-only">{lines(notices, t).map((line) => line.text).join(" ")}</p>;
+}

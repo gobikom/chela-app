@@ -1,0 +1,183 @@
+//! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
+//! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
+use super::{Entry, HistoryError, Notice, State, Store, quit};
+use serde::{Deserialize, Serialize};
+
+/// The closed request. No `Debug` derive: `Put` holds chat content, so `Debug` is written by hand.
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Request {
+    List {},
+    Put {
+        entry: Entry,
+        generation: u64,
+    },
+    Remove {
+        id: String,
+    },
+    Clear {},
+    DismissNotice {},
+    /// The page has closed every open task and its chats are written (or it gave up): Quit may go on.
+    QuitReady {},
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::List { .. } => "Request::List",
+            Self::Put { .. } => "Request::Put(****)",
+            Self::Remove { .. } => "Request::Remove",
+            Self::Clear { .. } => "Request::Clear",
+            Self::DismissNotice { .. } => "Request::DismissNotice",
+            Self::QuitReady { .. } => "Request::QuitReady",
+        })
+    }
+}
+
+impl Request {
+    pub(crate) fn action(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "list",
+            Self::Put { .. } => "put",
+            Self::Remove { .. } => "remove",
+            Self::Clear { .. } => "clear",
+            Self::DismissNotice { .. } => "dismiss_notice",
+            Self::QuitReady { .. } => "quit_ready",
+        }
+    }
+}
+
+/// The page's answer. `Ok` carries the listing; every other variant is one fixed word.
+#[derive(Serialize, Debug)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(crate) enum Reply {
+    Ok {
+        entries: Vec<Entry>,
+        notice: &'static str,
+        generation: u64,
+    },
+    Saved,
+    /// The write was dropped on purpose (removed, cleared or from before a Clear): not a failure.
+    Stale,
+    Removed,
+    Cleared {
+        generation: u64,
+    },
+    /// A Clear that could not delete everything: the generation is still new, so older writes stay dropped.
+    NotCleared {
+        generation: u64,
+    },
+    Dismissed,
+    Ready,
+    NotOffered,
+    Unavailable,
+    NotSaved,
+    /// A Remove that could not delete the chat: nothing is recorded, the chat can still be written.
+    NotRemoved,
+    Invalid,
+}
+
+impl Reply {
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::Ok { .. } => "ok",
+            Self::Saved => "saved",
+            Self::Stale => "stale",
+            Self::Removed => "removed",
+            Self::Cleared { .. } => "cleared",
+            Self::NotCleared { .. } => "not_cleared",
+            Self::Dismissed => "dismissed",
+            Self::Ready => "ready",
+            Self::NotOffered => "not_offered",
+            Self::Unavailable => "unavailable",
+            Self::NotSaved => "not_saved",
+            Self::NotRemoved => "not_removed",
+            Self::Invalid => "invalid",
+        }
+    }
+
+    /// Only these are worth a log line: the ones that say something went wrong.
+    pub(crate) fn is_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::Unavailable
+                | Self::NotSaved
+                | Self::NotRemoved
+                | Self::NotCleared { .. }
+                | Self::Invalid
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn all_failures() -> Vec<Self> {
+        vec![
+            Self::Unavailable,
+            Self::NotSaved,
+            Self::NotRemoved,
+            Self::Invalid,
+            Self::NotOffered,
+            Self::Stale,
+        ]
+    }
+}
+
+fn failed(error: HistoryError) -> Reply {
+    match error {
+        HistoryError::Unavailable => Reply::Unavailable,
+        HistoryError::NotSaved => Reply::NotSaved,
+        HistoryError::NotRemoved => Reply::NotRemoved,
+        HistoryError::Invalid => Reply::Invalid,
+        HistoryError::Stale => Reply::Stale,
+    }
+}
+
+/// Reads the page's request. serde's text (field names, values) is dropped here and never reaches the
+/// reply or the log.
+pub(crate) fn decode(value: serde_json::Value) -> Result<Request, Reply> {
+    serde_json::from_value::<Request>(value).map_err(|_| Reply::Invalid)
+}
+
+/// One request against the store. The caller holds the process-wide lock.
+pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
+    match request {
+        Request::List { .. } => match store.list(st) {
+            Ok(listing) => Reply::Ok {
+                entries: listing.entries,
+                notice: Notice::word(st.notice()),
+                generation: st.generation(),
+            },
+            Err(e) => failed(e),
+        },
+        Request::Put { entry, generation } => {
+            // The host is the one authority: a write from before the last Clear is dropped here.
+            if generation != st.generation() {
+                return Reply::Stale;
+            }
+            store.put(st, &entry).map_or_else(failed, |()| Reply::Saved)
+        }
+        Request::Remove { id } => store
+            .remove(st, &id)
+            .map_or_else(failed, |()| Reply::Removed),
+        Request::Clear { .. } => {
+            let outcome = store.clear(st);
+            let generation = st.generation();
+            match outcome {
+                Ok(()) => Reply::Cleared { generation },
+                Err(_) => Reply::NotCleared { generation },
+            }
+        }
+        Request::QuitReady { .. } => {
+            quit::ready();
+            Reply::Ready
+        }
+        Request::DismissNotice { .. } => {
+            st.dismiss();
+            Reply::Dismissed
+        }
+    }
+}
+
+/// The one fixed log line. Both words come from closed sets.
+pub(super) fn log_line(action: &'static str, code: &'static str) -> String {
+    format!("chela-app: chat history {action} {code}\n")
+}

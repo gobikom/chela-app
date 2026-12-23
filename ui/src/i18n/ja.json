@@ -1204,5 +1204,22 @@
   "ai.models.problem.not_available": "モデルの選択がオフのため、モデルを追加できません。",
   "ai.key.problem.store_failed": "キーを保存できませんでした。もう一度お試しください。",
   "ai.key.problem.store_unreadable": "chela アプリは保存したキーを読み取れませんでした。キーをもう一度保存すると置き換えられます。",
-  "ai.key.notice.keychain_move_failed": "以前のバージョンが Mac のキーチェーンに保存したキーを移せませんでした。キーをもう一度貼り付けて保存してください。"
+  "ai.key.notice.keychain_move_failed": "以前のバージョンが Mac のキーチェーンに保存したキーを移せませんでした。キーをもう一度貼り付けて保存してください。",
+  "home.history.kept": "閉じたタスクとインポートしたチャット（最大 10 件）は、このパソコンに保存されます。設定 › このアプリについて から削除できます。",
+  "closed.unsaved": "このパソコンには未保存",
+  "closed.remove_failed": "このチャットを削除できませんでした。もう一度お試しください。",
+  "history.save_failed": "チャットをこのパソコンに保存できませんでした。アプリを終了するまではここに残ります。",
+  "history.unavailable": "いまはこのパソコンのチャット履歴を読み込めません。新しいチャットはアプリを終了するまで残ります。",
+  "history.set_aside": "保存されたチャットの一部を読み込めなかったため、バックアップのコピーとして別に保管しました。この一覧には表示されません。",
+  "history.not_kept": "保存されたチャットの一部を読み込めませんでした。",
+  "history.dismiss": "閉じる",
+  "settings.history": "チャット履歴",
+  "settings.history_hint": "以前のチャットはこのパソコンに保存されます。読み取れるのはあなたのユーザーアカウントだけです。",
+  "settings.history_clear": "チャット履歴を消去…",
+  "settings.history_clear_title": "チャット履歴を削除しますか？",
+  "settings.history_clear_confirm": "このパソコンに保存されているチャットをすべて削除します。元に戻すことはできません。開いているタスクはそのまま開いたままです。",
+  "settings.history_clear_yes": "チャット履歴を削除",
+  "settings.history_clear_no": "チャット履歴を残す",
+  "settings.history_cleared": "チャット履歴を削除しました。",
+  "settings.history_clear_failed": "チャット履歴をすべては削除できませんでした。もう一度お試しください。"
 }

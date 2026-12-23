@@ -1204,5 +1204,22 @@
   "ai.models.problem.not_available": "模型选择已关闭，无法添加模型。",
   "ai.key.problem.store_failed": "无法保存密钥。请重试。",
   "ai.key.problem.store_unreadable": "chela 应用无法读取已保存的密钥。请重新保存密钥以替换它们。",
-  "ai.key.notice.keychain_move_failed": "chela 应用无法把早期版本保存的密钥从 Mac 钥匙串中移出。请重新粘贴密钥并保存。"
+  "ai.key.notice.keychain_move_failed": "chela 应用无法把早期版本保存的密钥从 Mac 钥匙串中移出。请重新粘贴密钥并保存。",
+  "home.history.kept": "已关闭的任务和导入的聊天（最多 10 项）会保存在这台电脑上。可在 设置 › 关于 中清除。",
+  "closed.unsaved": "未保存到这台电脑",
+  "closed.remove_failed": "无法删除这段聊天。请重试。",
+  "history.save_failed": "无法将聊天保存到这台电脑。在您退出应用前，它会保留在这里。",
+  "history.unavailable": "目前无法读取这台电脑上的聊天记录。新的聊天会保留到您退出应用为止。",
+  "history.set_aside": "部分已保存的聊天无法读取，已作为备份副本单独存放，不会显示在这里。",
+  "history.not_kept": "部分已保存的聊天无法读取。",
+  "history.dismiss": "关闭",
+  "settings.history": "聊天记录",
+  "settings.history_hint": "之前的聊天保存在这台电脑上，只有您的用户账户可以读取。",
+  "settings.history_clear": "清除聊天记录…",
+  "settings.history_clear_title": "要删除聊天记录吗？",
+  "settings.history_clear_confirm": "这会删除这台电脑上保存的所有聊天，且无法撤销。已打开的任务不受影响，仍保持打开。",
+  "settings.history_clear_yes": "删除聊天记录",
+  "settings.history_clear_no": "保留聊天记录",
+  "settings.history_cleared": "聊天记录已删除。",
+  "settings.history_clear_failed": "无法删除全部聊天记录。请重试。"
 }

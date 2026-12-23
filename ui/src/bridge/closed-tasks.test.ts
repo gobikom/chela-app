@@ -4,7 +4,7 @@ import type { TaskId } from "./management";
 
 const id = (n: number) => n.toString(16).padStart(16, "0") as TaskId;
 const msgs = (text = "hi") => [{ id: "u", role: "user" as const, text }, { id: "a", role: "assistant" as const, text: "reply" }];
-const row = (n: number, messages = msgs(), extra = {}) => ({ id: id(n), number: n, name: null, folder: null, messages, ...extra });
+const row = (n: number, messages = msgs(), extra = {}) => ({ id: id(n), number: n, name: null, folder: null, messages, closedAt: 1000 + n, ...extra });
 
 it("snapshots only role, id, text and the incomplete / prompt status, and stamps the close time", () => {
   const store = createClosedTasks();
@@ -77,7 +77,7 @@ it("shares the ten-row cap with closed tasks", () => {
 
 it("replaces an imported row's messages in place and ignores closed rows and unknown ids", () => {
   const store = createClosedTasks();
-  store.add(row(1));
+  store.add(row(1, msgs(), { closedAt: 1 }));
   const a = store.addImported(imp("old", { importId: 3, importedAt: 9 }));
   const b = store.addImported(imp("other"));
   store.replaceImported(a, { messages: [{ id: "imp-0", role: "user", text: "new" }], truncated: true });
@@ -88,4 +88,44 @@ it("replaces an imported row's messages in place and ignores closed rows and unk
   store.replaceImported(id(1), { messages: [], truncated: false });
   store.replaceImported("nope" as TaskId, { messages: [], truncated: false });
   expect(store.getState()).toBe(before);
+});
+
+const stored = (n: number, closedAt: number, extra = {}) => ({
+  id: `history-${n}` as TaskId, source: "closed" as const, number: n, name: null, folder: null, closedAt, messages: msgs(), historyId: n.toString(16).padStart(32, "0"), ...extra,
+});
+
+it("loads stored rows newest first with ties by id, capped at ten like the host", () => {
+  const store = createClosedTasks();
+  store.load([stored(1, 5), stored(2, 9), stored(3, 5), stored(4, 7)]);
+  expect(store.getState().map((r) => r.number)).toEqual([2, 4, 1, 3]);
+  store.load(Array.from({ length: 12 }, (_, i) => stored(100 + i, 50)));
+  expect(store.getState()).toHaveLength(CLOSED_LIMIT);
+  expect(store.getState().at(-1)?.closedAt).toBeGreaterThanOrEqual(5);
+});
+
+it("keeps a row of this session over its stored copy and adds the others", () => {
+  const store = createClosedTasks();
+  store.add(row(1, msgs("mine"), { closedAt: 20 }));
+  store.setHistoryId(id(1), "a".repeat(32));
+  store.load([stored(9, 3, { historyId: "a".repeat(32) }), stored(2, 10)]);
+  expect(store.getState().map((r) => r.id)).toEqual([id(1), "history-2"]);
+  expect(store.getState()[0]!.messages![1]!.text).toBe("reply");
+});
+
+it("clears, marks unsaved and sets the history id without touching other rows", () => {
+  const store = createClosedTasks();
+  store.add(row(1));
+  store.add(row(2));
+  store.markUnsaved(id(1), true);
+  expect(store.getState().find((r) => r.id === id(1))?.unsaved).toBe(true);
+  expect(store.getState().find((r) => r.id === id(2))?.unsaved).toBeUndefined();
+  store.markUnsaved(id(1), false);
+  expect(store.getState().find((r) => r.id === id(1))).not.toHaveProperty("unsaved");
+  const listener = vi.fn();
+  store.subscribe(listener);
+  store.markUnsaved(id(1), false);
+  store.setHistoryId(id(2), "b".repeat(32));
+  store.setHistoryId(id(2), "b".repeat(32));
+  expect(listener).toHaveBeenCalledTimes(1);
+  expect(store.getState().find((r) => r.id === id(2))?.historyId).toBe("b".repeat(32));
 });

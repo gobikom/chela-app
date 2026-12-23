@@ -1325,7 +1325,7 @@ it("tab status after an approval: Deny then a clean end is 'Not done' ✕, Stop 
   expect(document.body.textContent).not.toMatch(/✓\s*Stopped|✓\s*Not done/);
 });
 
-const asked = (invoke: { mock: { calls: unknown[][] } }) => invoke.mock.calls.filter(([command]) => command !== "preferences_notice");
+const asked = (invoke: { mock: { calls: unknown[][] } }) => invoke.mock.calls.filter(([command]) => command !== "preferences_notice" && command !== "chat_history");
 
 it("#277: a turn that ends in the background asks for one notification, and its click opens that task", async () => {
   const w = window as unknown as { __TAURI_INTERNALS__?: unknown };

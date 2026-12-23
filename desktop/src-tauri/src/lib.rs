@@ -3,6 +3,7 @@
 //! (invariant (iii)).
 
 mod ai_services;
+mod chat_history;
 // Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
 mod connectors;
 #[cfg(test)]
@@ -39,6 +40,32 @@ fn stop_for_exit(handle: &tauri::AppHandle) {
 }
 #[cfg(not(target_os = "linux"))]
 use run::stop as stop_for_exit;
+
+/// Replaces the app menu's standard Quit item (it ends in `[NSApp terminate:]`, which cannot be held back) with one of the same
+/// label and Cmd+Q that goes through the Quit save (#483). The rest of the default menu is kept.
+#[cfg(target_os = "macos")]
+fn quit_menu(handle: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(handle)?;
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next()
+        && let Some(MenuItemKind::Predefined(quit)) = app_menu.items()?.pop()
+    {
+        let label = quit.text()?;
+        app_menu.remove(&quit)?;
+        app_menu.append(&MenuItem::with_id(
+            handle,
+            QUIT_ID,
+            label,
+            true,
+            Some("CmdOrCtrl+Q"),
+        )?)?;
+    }
+    handle.set_menu(menu)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+const QUIT_ID: &str = "chela-quit";
 
 /// `false`: another app holds this profile, so this launch must end (#408). The fixed line has no
 /// path or value. The lock lives in app state until the process ends.
@@ -97,6 +124,15 @@ pub fn run() {
         // App-level hooks exist before any window does, so none can be missed.
         // Setup's close is seen at CloseRequested: before the reveal it ends the attempt.
         .on_window_event(|window, event| match (window.label(), event) {
+            ("chat", WindowEvent::CloseRequested { api, .. }) => {
+                // Chats are kept at Quit (#483): the page saves its open tasks first, then the window closes.
+                let target = window.clone();
+                if chat_history::quit::intercept(window.app_handle(), move |_| {
+                    let _ = target.destroy();
+                }) {
+                    api.prevent_close();
+                }
+            }
             ("chat", WindowEvent::Destroyed) => {
                 if run::smoke_failed_reveal() {
                     run::smoke_status("failed reveal Chat destroyed");
@@ -110,6 +146,16 @@ pub fn run() {
                 run::setup_closed(window.app_handle())
             }
             _ => {}
+        })
+        .on_menu_event(|handle, event| {
+            #[cfg(target_os = "macos")]
+            if event.id().as_ref() == QUIT_ID
+                && !chat_history::quit::intercept(handle, |h| h.exit(0))
+            {
+                handle.exit(0);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (handle, event);
         })
         .on_page_load(|webview, payload| {
             if webview.label() == "setup" && payload.event() == PageLoadEvent::Finished {
@@ -128,8 +174,12 @@ pub fn run() {
             }
             // Where the API-key file lives (#476): the app's per-user data folder. No path is logged.
             if let Ok(dir) = app.path().app_data_dir() {
+                chat_history::init(dir.clone());
                 keys::init(dir);
             }
+            // Cmd+Q and the app menu's Quit go through the Quit save instead of `terminate:` (#483).
+            #[cfg(target_os = "macos")]
+            quit_menu(&handle)?;
             // The Setup window is built here, not from the config, so its first frame has the saved Theme (#387).
             run::build_setup_window(&handle)?;
             let init_err = handle.state::<run::Diag>().0.clone();
@@ -146,6 +196,7 @@ pub fn run() {
         connectors::connectors,
         connectors::connectors_exec,
         ai_services::ai_services,
+        chat_history::chat_history,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
@@ -168,6 +219,7 @@ pub fn run() {
         connectors::connectors,
         connectors::connectors_exec,
         ai_services::ai_services,
+        chat_history::chat_history,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
@@ -193,6 +245,15 @@ pub fn run() {
         }
     };
     let on_event = |handle: &tauri::AppHandle, event: RunEvent| {
+        if let RunEvent::ExitRequested { api, code, .. } = &event {
+            // Chats are kept at Quit (#483): the page saves its open tasks before anything is stopped. The exit goes on with the code it
+            // came with (0 for the implicit exit after the last window).
+            let code = code.unwrap_or(0);
+            if chat_history::quit::intercept(handle, move |handle| handle.exit(code)) {
+                api.prevent_exit();
+                return;
+            }
+        }
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             stop_for_exit(handle); // idempotent: the second event finds the attempt ended
         }

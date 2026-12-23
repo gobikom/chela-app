@@ -1204,5 +1204,22 @@
   "ai.models.problem.not_available": "Model choice is off, so a model can't be added.",
   "ai.key.problem.store_failed": "The key couldn't be saved. Try again.",
   "ai.key.problem.store_unreadable": "chela app couldn't read its saved keys. Save your key again to replace them.",
-  "ai.key.notice.keychain_move_failed": "chela app couldn't move a key saved by an earlier version out of your Mac's Keychain. Paste the key again to save it."
+  "ai.key.notice.keychain_move_failed": "chela app couldn't move a key saved by an earlier version out of your Mac's Keychain. Paste the key again to save it.",
+  "home.history.kept": "Closed tasks and imported chats (up to 10) are kept on this computer. You can clear them in Settings › About.",
+  "closed.unsaved": "Not saved on this computer",
+  "closed.remove_failed": "Couldn't delete this chat. Try again.",
+  "history.save_failed": "A chat couldn't be saved on this computer. It stays here until you quit.",
+  "history.unavailable": "Chat history can't be read on this computer right now. New chats stay until you quit.",
+  "history.set_aside": "Some saved chats couldn't be read. They were set aside as backup copies and aren't shown here.",
+  "history.not_kept": "Some saved chats couldn't be read.",
+  "history.dismiss": "Dismiss",
+  "settings.history": "Chat history",
+  "settings.history_hint": "Earlier chats are kept on this computer. Only your user account can read them.",
+  "settings.history_clear": "Clear chat history…",
+  "settings.history_clear_title": "Delete chat history?",
+  "settings.history_clear_confirm": "This removes all saved chats from this computer. It can't be undone. Open tasks stay open.",
+  "settings.history_clear_yes": "Delete chat history",
+  "settings.history_clear_no": "Keep chat history",
+  "settings.history_cleared": "Chat history deleted.",
+  "settings.history_clear_failed": "Couldn't delete all chat history. Try again."
 }
