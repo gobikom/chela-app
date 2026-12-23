@@ -1025,6 +1025,7 @@
   "closed.continue_title": "Continue in chela",
   "closed.continue_placeholder": "What should chela do next? e.g. \"Finish the report we were working on\"",
   "closed.continue_note": "chela will read the recent part of this chat as context. This is not an exact resume. The original stays in Earlier chats.",
+  "closed.continue_folder_fallback": "The folder this chat started in can't be used now, so chela is using the Home folder instead. Check the folder shown, then press Send again.",
   "chat.imported_note_claude_code": "Imported chat attached (Claude Code)",
   "chat.imported_note_codex": "Imported chat attached (Codex)",
   "chat.closed_note": "Earlier chat attached",

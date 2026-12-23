@@ -19,6 +19,9 @@ use tauri_plugin_dialog::DialogExt;
 pub const FAILED: &str = "import_chat_failed";
 /// The largest file read: 64 MiB.
 pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// The narrowest window the tail of a file over [`MAX_BYTES`] is read with: half the cap. With less room left
+/// in an import request the file does not fit, and is `TooLarge` (never an empty or token text).
+pub(crate) const MIN_TAIL: u64 = MAX_BYTES / 2;
 /// How many picked paths are remembered for Refresh; the oldest is dropped first.
 pub(crate) const MAX_KEPT: usize = 10;
 
@@ -206,7 +209,10 @@ pub(crate) fn read_open_or_tail(
             .map_err(|_| ReadError::Failed)?;
         return Ok((decode(bytes)?, false));
     }
-    if len <= MAX_BYTES || limit == 0 {
+    // A file over the cap is read from its tail only when the request still has a real window for it. A
+    // narrower window (the earlier chats of the request used the budget) would give an empty or token text
+    // that looks like a success, so the file does not fit: `TooLarge`, the same as a file with no room at all.
+    if len <= MAX_BYTES || limit < MIN_TAIL {
         return Err(ReadError::TooLarge);
     }
     // One byte before the cut tells whether the cut is on a record boundary.
@@ -711,6 +717,24 @@ mod tests {
                 .map(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
                 == Some(true)
         );
+    }
+
+    #[test]
+    fn a_tail_window_narrower_than_the_minimum_is_too_large_never_an_empty_text() {
+        // The last byte is a newline: with a 1-byte window the old code answered Ok(("", true)).
+        let newline_at_end = || big(100, &[(MAX_BYTES + 99, b"\n")]);
+        assert_eq!(
+            read_open_or_tail(newline_at_end(), 1),
+            Err(ReadError::TooLarge)
+        );
+        assert_eq!(
+            read_open_or_tail(newline_at_end(), MIN_TAIL - 1),
+            Err(ReadError::TooLarge)
+        );
+        // At the minimum the tail is still read.
+        let file = big(100, &[(MAX_BYTES + 91, b"x\n{\"a\":1}\n")]);
+        let (text, tail) = read_open_or_tail(file, MIN_TAIL).unwrap();
+        assert!(tail && text == "{\"a\":1}\n");
     }
 
     #[test]

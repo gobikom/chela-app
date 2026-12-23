@@ -289,6 +289,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // The chat whose own folder the pending Continue used: if the bridge refuses that folder, the page falls back to Home's.
   const continueTried = useRef<TaskId | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
+  // The chat whose own folder failed the re-check at Send: the chip went back to Home's folder, and a polite line says so (not an error).
+  const [fellBack, setFellBack] = useState<TaskId | null>(null);
   // Remove's own line, so its outcome and another line (an edit closed because its bot went) can show together.
   const [removeNotice, setRemoveNotice] = useState<string | null>(null);
   // The message Home sent with a create; once the new task appears it becomes that task's first prompt.
@@ -980,6 +982,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     // With no room left for the transcript, the request alone can still be too big: start nothing, keep the draft (#507).
     if (promptWireBytes(prompt) > MAX_MANAGED_PROMPT_BYTES) { setHomeError("error.prompt_too_long"); return; }
     if (continuing.current) return;
+    setFellBack(null);
     const folder = continueFolderOf(row);
     const own = chatFolderOf(row);
     // The folder chip still holds the prefill: the host checks it once more right before the task is created, so what was true when the chat was opened
@@ -991,7 +994,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       if (now !== own) {
         setChatFolders((all) => ({ ...all, [row.id]: null }));
         setContinueFolder({ row: row.id, folder: null });
-        setHomeError("folder.error.unavailable");
+        setHomeError(null);
+        setFellBack(row.id);
         return;
       }
     }
@@ -1242,7 +1246,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       {homeOn && viewedClosed && (
         <ClosedTaskView task={viewedClosed} onBack={backFromClosed} load={closedLoad} onRetry={() => setLoadAttempt((n) => n + 1)}
           onContinue={(typed) => sendContinue(viewedClosed, typed)}
-          start={{ folder: continueFolderOf(viewedClosed), recent: chatFolderOf(viewedClosed) !== null && !recent.includes(chatFolderOf(viewedClosed)!) ? [chatFolderOf(viewedClosed)!, ...recent] : recent, onFolder: (folder) => { setContinueFolder({ row: viewedClosed.id, folder }); setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, sending: homeSending, error: homeError,
+          start={{ folder: continueFolderOf(viewedClosed), recent: chatFolderOf(viewedClosed) !== null && !recent.includes(chatFolderOf(viewedClosed)!) ? [chatFolderOf(viewedClosed)!, ...recent] : recent, onFolder: (folder) => { setContinueFolder({ row: viewedClosed.id, folder }); setPickedFolder(folder); setHomeError(null); setFellBack(null); }, full: tasks.length >= 2, connected, busy, sending: homeSending, error: homeError, notice: fellBack === viewedClosed.id ? "closed.continue_folder_fallback" : null,
             modelOpen: homeModelOpen, onModelOpened: () => setHomeModelOpen(false) }}
           onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}
           onSave={(row) => {

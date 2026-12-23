@@ -1365,6 +1365,32 @@ fn the_text_of_one_request_is_bounded() {
 }
 
 #[test]
+fn a_big_chat_that_does_not_fit_what_is_left_of_the_request_is_too_large_not_an_empty_pick() {
+    use std::io::{Seek, SeekFrom, Write};
+    let tmp = home();
+    // A file over the cap whose last byte is a newline: with only a sliver of the budget left, the old tail
+    // read answered `picked` with an empty text and the page counted it as a failure.
+    let path = tmp.path().join("big.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.set_len(crate::import_chat::MAX_BYTES + 100).unwrap();
+    file.seek(SeekFrom::Start(crate::import_chat::MAX_BYTES + 99))
+        .unwrap();
+    file.write_all(b"\n").unwrap();
+    let meta = std::fs::symlink_metadata(&path).unwrap();
+    let big = found(Source::ClaudeCode, UUID_A.to_owned(), path, &meta);
+    for left in [1, 18 * 1024, crate::import_chat::MIN_TAIL - 1] {
+        let mut room = Room {
+            text: left,
+            wire: u64::MAX,
+        };
+        let fetched = import_one(1, &big, &mut room);
+        assert_eq!(fetched.item.outcome, ItemOutcome::TooLarge, "left {left}");
+        assert!(fetched.item.text.is_none() && fetched.keep.is_none());
+        assert_eq!(room.text, left);
+    }
+}
+
+#[test]
 fn an_import_while_a_scan_runs_is_busy() {
     let tmp = home();
     claude(tmp.path(), "proj", UUID_A, "one");

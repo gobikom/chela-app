@@ -161,10 +161,30 @@ it("the prefill stops being ordinary before Send: Home's folder is back, the dra
   await waitFor(() => expect(chip()).toHaveAttribute("title", "~/shop"));
   expect(creates(management)).toHaveLength(0);
   expect(box()).toHaveValue("Next");
-  expect(await screen.findByRole("alert")).toHaveTextContent(en["folder.error.unavailable"]);
+  // A polite notice (not an alert) says what changed, in words that match the cause; no Privacy-settings advice.
+  await waitFor(() => expect(document.getElementById("continue-error")).toHaveTextContent(en["closed.continue_folder_fallback"]));
+  expect(document.getElementById("continue-error")).toHaveAttribute("role", "status");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(document.getElementById("continue-error")!.textContent).not.toMatch(/Privacy/i);
   await user.click(screen.getByRole("button", { name: "Send" }));
   expect(creates(management)).toHaveLength(1);
   expect(creates(management)[0]!.folder).toBe("~/shop");
+  expect(document.getElementById("continue-error")).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
+});
+
+it("the header sub-line truncates the title, keeps the folder in view and offers both whole as a tooltip", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
+  const { user } = setup();
+  const long = "Fix the login page ".repeat(20).trim();
+  await pickFile(user, jl(turn("user", long, { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  const detail = document.querySelector("[data-closed-detail]")!;
+  const folder = detail.querySelector("[data-folder]")!;
+  expect(folder.textContent).toBe("shop");
+  expect(folder.className).toMatch(/shrink-0/);
+  expect(detail.querySelector("bdi")!.className).toMatch(/truncate/);
+  expect(detail.getAttribute("title")).toMatch(/ · shop$/);
+  expect(detail.getAttribute("title")!.length).toBeGreaterThan(80);
 });
 
 it("a prefill that is still ordinary at Send is checked again and then used", async () => {

@@ -69,6 +69,8 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
 export type ContinueStart = {
   folder: string | null; recent: string[]; onFolder: (folder: string) => void;
   full: boolean; connected: boolean; busy: boolean; sending: boolean; error: string | null;
+  /** A fixed i18n key said politely (not an alert): what changed without the person asking, such as the folder going back to Home's. */
+  notice?: string | null;
   modelOpen?: boolean; onModelOpened?: () => void;
 };
 
@@ -81,15 +83,16 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
   const [text, setText] = useState("");
   const reason = useSendReason({ connected: start.connected, full: start.full, busy: start.busy, sending: start.sending, folder: start.folder, text });
   const { error } = start;
+  const notice = error ? null : start.notice ?? null;
   return (
     <section aria-labelledby="continue-title" data-continue className="flex flex-col gap-2">
       <h2 id="continue-title" className="m-0 text-xs font-semibold tracking-[.04em] text-muted">{t("closed.continue_title")}</h2>
       <HomeComposer value={text} onChange={setText} onSend={() => onContinue(text)} reason={reason} folder={start.folder} recent={start.recent}
         onFolder={start.onFolder} busy={start.sending || start.busy} modelOpen={start.modelOpen} onModelOpened={start.onModelOpened}
         inputId={CONTINUE_ID} placeholder={t("closed.continue_placeholder")}
-        folderErrorId={error?.startsWith("folder.error.") ? CONTINUE_ERROR : undefined} />
-      <p id={CONTINUE_ERROR} role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : start.sending ? "text-sm text-muted" : "sr-only"}>
-        {error ? <BreakHints text={t(error)} /> : start.sending ? t("home.sending") : ""}
+        folderErrorId={error?.startsWith("folder.error.") || notice ? CONTINUE_ERROR : undefined} />
+      <p id={CONTINUE_ERROR} role={error ? "alert" : "status"} className={error || notice ? "text-sm text-warn" : start.sending ? "text-sm text-muted" : "sr-only"}>
+        {error ? <BreakHints text={t(error)} /> : notice ? <BreakHints text={t(notice)} /> : start.sending ? t("home.sending") : ""}
       </p>
       <p className="m-0 text-xs leading-[1.45] text-muted" data-continue-note>{t("closed.continue_note")}</p>
     </section>
@@ -160,10 +163,10 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         <div className="flex min-w-0 flex-col">
           <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none">{imported ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code") : t("closed.title", { number: task.number })}</h1>
           {imported && (parts.title ?? parts.folder) !== null && (
-            <span className="min-w-0 truncate text-13 text-muted" data-closed-detail>
-              {parts.title !== null && <bdi dir="auto">{parts.title}</bdi>}
-              {parts.title !== null && parts.folder !== null && " · "}
-              {parts.folder !== null && <bdi dir="ltr" data-folder>{parts.folder}</bdi>}
+            <span className="flex min-w-0 text-13 text-muted" data-closed-detail title={[parts.title, parts.folder].filter((part) => part !== null).join(" · ")}>
+              {parts.title !== null && <bdi dir="auto" className="block min-w-0 truncate">{parts.title}</bdi>}
+              {parts.title !== null && parts.folder !== null && <span className="shrink-0 whitespace-pre"> · </span>}
+              {parts.folder !== null && <bdi dir="ltr" className={`block min-w-0 truncate ${parts.title !== null ? "max-w-[40%] shrink-0" : ""}`} data-folder>{parts.folder}</bdi>}
             </span>
           )}
           {!imported && (name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={tabTitle(task.number, folder, name, true)}><bdi dir="auto">{name ?? folder}</bdi></span>}
