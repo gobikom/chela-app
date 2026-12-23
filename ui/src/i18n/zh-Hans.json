@@ -1201,6 +1201,7 @@
   "ai.models.problem.not_offered": "无法在此处添加该模型。",
   "ai.models.problem.full": "模型菜单已满（{{max}} 个模型）。请先关闭一个，再添加其他模型。",
   "ai.models.problem.not_saved": "无法保存更改。请重试。",
+  "ai.models.problem.not_available": "模型选择已关闭，无法添加模型。",
   "ai.key.problem.store_failed": "无法保存密钥。请重试。",
   "ai.key.problem.store_unreadable": "chela 应用无法读取已保存的密钥。请重新保存密钥以替换它们。",
   "ai.key.notice.keychain_move_failed": "chela 应用无法把早期版本保存的密钥从 Mac 钥匙串中移出。请重新粘贴密钥并保存。"

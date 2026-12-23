@@ -1,11 +1,21 @@
 //! Models turned on from an AI services card (#486): the runtime catalog, key gating, the fallback
 //! of a remembered model, the menu limit and the saved file. No test reads a key file or the
 //! environment: the key check is a closure. Tests wait on snapshot events, never on time.
-use super::model_tests::{config, life, manage, receive};
+use super::model_tests::{LIMIT, config, fixture, life, manage, receive};
 use super::*;
 use crate::preferences::FILE_NAME;
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        Barrier,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+use tokio::time::timeout;
 
 const DEFAULT: &str = "agent/claude-sonnet-5";
 const GLM: &str = "opencode/glm-5.2";
@@ -328,4 +338,119 @@ fn a_changed_config_that_no_longer_fits_the_added_ids_shows_the_config_models() 
     };
     let none = catalog(&legacy, &[], &[GLM.into()], &[Provider::Opencode], |_| {}).unwrap();
     assert!(none.is_empty());
+}
+
+/// A toggle that read "no key" must not commit over a key change that rebuilt meanwhile: the key
+/// rebuild waits for the toggle (one catalog lock), then sees the key (#486).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_toggle_and_a_key_change_serialize_so_a_keyed_model_is_not_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let (managed, _) = start(dir.path(), &[], None, &no_keys);
+    let (contended_tx, contended_rx) = mpsc::channel();
+    *managed.contended.lock().unwrap() = Some(contended_tx);
+    let key = AtomicBool::new(false);
+    let (read_tx, read_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let managed_ref = &managed;
+    std::thread::scope(|scope| {
+        let toggle = scope.spawn(move || {
+            managed_ref.set_added_model(Provider::Opencode, GLM, true, &|_| {
+                // The toggle has read key presence (none yet) and now waits.
+                read_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+                false
+            })
+        });
+        read_rx.recv().unwrap();
+        key.store(true, Ordering::SeqCst); // the key is saved meanwhile
+        let refresh = scope.spawn(|| managed_ref.refresh_catalog(&|_| key.load(Ordering::SeqCst)));
+        // The rebuild finds the catalog lock held. (Without one it would finish first and the toggle
+        // would then commit the stale read.)
+        contended_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the key rebuild waits for the toggle");
+        go_tx.send(()).unwrap();
+        assert!(matches!(toggle.join().unwrap(), ModelSave::Saved(_)));
+        refresh.join().unwrap();
+    });
+    assert!(
+        managed.catalog_has(GLM),
+        "the model the key now allows is offered"
+    );
+    managed.close_listener();
+}
+
+/// A start that was offered a model, then lost it before it was prepared, starts on the default
+/// (#486). The two barrier waits hold the removal exactly between the check and the prepare.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_whose_model_was_removed_before_prepare_uses_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, record) = fixture(dir.path());
+    let prefs = dir.path().join("config");
+    write(&prefs, json!({"version":1,"added_models":[GLM]}));
+    let managed = Managed::default();
+    managed
+        .start_with(
+            config(dir.path(), &exe, DEFAULT),
+            &[],
+            Some(PreferencesStore::in_dir(&prefs)),
+            &keys,
+        )
+        .unwrap();
+    let model = Catalog::with_added(DEFAULT, &[], &[GLM.to_owned()])
+        .unwrap()
+        .get(GLM)
+        .cloned()
+        .unwrap();
+    let start = TaskStart {
+        folder: None,
+        sandbox: None,
+        model: Some(model.clone()),
+    };
+    let barrier = Barrier::new(2);
+    std::thread::scope(|scope| {
+        let remover = scope.spawn(|| {
+            barrier.wait();
+            assert!(matches!(
+                managed.set_added_model(Provider::Opencode, GLM, false, &keys),
+                ModelSave::Saved(_)
+            ));
+            barrier.wait();
+        });
+        assert!(managed.offers(&model)); // the carrier's check passes
+        barrier.wait();
+        barrier.wait(); // the model is removed here
+        remover.join().unwrap();
+    });
+    assert!(!managed.offers(&model));
+    let life = life();
+    let pending = life
+        .prepare(|| managed.prepare(start.clone()))
+        .unwrap()
+        .unwrap();
+    let _ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
+    assert_eq!(fs::read_to_string(&record).unwrap(), format!("{DEFAULT}\n"));
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_legacy_default_refuses_a_toggle_with_a_fixed_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let managed = Managed::default();
+    managed
+        .start_with(
+            config(dir.path(), Path::new("/unused/chela"), "legacy model"),
+            &[],
+            Some(PreferencesStore::in_dir(&prefs)),
+            &keys,
+        )
+        .unwrap();
+    assert!(!managed.model_choice_on());
+    assert_eq!(
+        managed.set_added_model(Provider::Opencode, GLM, true, &keys),
+        ModelSave::Unavailable
+    );
+    assert!(!prefs.join(FILE_NAME).exists());
+    managed.close_listener();
 }

@@ -25,7 +25,7 @@ export const KEY_NOTICES = ["keychain_move_failed"] as const;
 export type KeyNotice = (typeof KEY_NOTICES)[number];
 
 /** Why a model could not be turned on or off (the host's closed list). */
-export const MODEL_PROBLEMS = ["not_offered", "full", "not_saved"] as const;
+export const MODEL_PROBLEMS = ["not_offered", "full", "not_saved", "not_available"] as const;
 export type ModelProblem = (typeof MODEL_PROBLEMS)[number];
 
 /** `busy`: another check is running. `unavailable`: no chela yet. `unsupported`: this chela is too old for it. `failed`: anything else. */
@@ -45,8 +45,8 @@ export type AiStatus = {
   problem: KeyProblem | null;
   /** A one-time fact about moving an earlier version's Keychain keys into the file. */
   notice: KeyNotice | null;
-  /** The models a card can turn on (#486): the ids the host lists for the service, and which are on. Only services with a list. */
-  models: Partial<Record<KeyProvider, { addable: string[]; added: string[] }>>;
+  /** The models a card can turn on (#486): the ids the host lists for the service, which are on, and whether the host says the service has a key (its own check: saved or in the environment, whatever chela's status says). Only services with a list. */
+  models: Partial<Record<KeyProvider, { addable: string[]; added: string[]; keyPresent: boolean }>>;
 };
 
 /** True inside the desktop shell, the only place keys can be kept. */
@@ -94,10 +94,10 @@ export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
   }
   const models: AiStatus["models"] = {};
   for (const item of Array.isArray(reply.models) ? reply.models : []) {
-    const row = item as { provider?: unknown; addable?: unknown; added?: unknown };
+    const row = item as { provider?: unknown; addable?: unknown; added?: unknown; key_present?: unknown };
     const provider = oneOf(KEY_PROVIDERS, row?.provider);
     const addable = modelIds(row?.addable);
-    if (provider !== null && addable.length > 0) models[provider] = { addable, added: modelIds(row.added) };
+    if (provider !== null && addable.length > 0) models[provider] = { addable, added: modelIds(row.added), keyPresent: row.key_present === true };
   }
   return {
     keys: reply.keys === true,

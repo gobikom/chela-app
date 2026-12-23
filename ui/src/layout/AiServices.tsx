@@ -176,8 +176,8 @@ function AddModels({ provider, live }: { provider: KeyProvider; live: Live }) {
   const row = live.status.models[provider];
   if (row === undefined || row.addable.length === 0) return null;
   const service = t(`ai.provider.${provider}`);
-  const state = live.state(provider);
-  if (state !== "key_saved" && state !== "set_outside") return <p className="m-0 text-muted">{t("ai.models.need_key", { service })}</p>;
+  // The host's own key check (saved or in its environment): not chela's status, which can be busy or fail.
+  if (!row.keyPresent) return <p className="m-0 text-muted">{t("ai.models.need_key", { service })}</p>;
   const full = choice.models.length >= MODEL_LIMIT;
   const problem = live.modelNotice;
   return (
@@ -195,9 +195,12 @@ function AddModels({ provider, live }: { provider: KeyProvider; live: Live }) {
             <div role="group" aria-label={t("ai.models.add")} aria-describedby={hint} className="flex flex-col gap-1">
               {row.addable.map((id) => {
                 const on = row.added.includes(id);
+                // A pending switch is aria-disabled, not disabled, so focus stays where it is; the guard stops a second activation.
+                const saving = live.savingModels.has(id);
                 return (
                   <Switch key={id} size="sm" label={modelLabel(id)} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
-                    disabled={live.savingModel === id || (!on && full)} onChange={(next) => { void live.setModel(provider, id, next); }} />
+                    className={saving ? "opacity-60" : ""} aria-disabled={saving || undefined} disabled={!on && full}
+                    onChange={(next) => { if (!saving) void live.setModel(provider, id, next); }} />
                 );
               })}
             </div>

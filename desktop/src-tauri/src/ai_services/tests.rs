@@ -27,6 +27,9 @@ struct Fixture {
     added: Vec<String>,
     /// What the host's `set_model` answers, and what it was asked.
     model_answer: fn() -> ModelSave,
+    /// A key in the host's environment only (#486), and whether model choice is on.
+    env_key: bool,
+    choice: bool,
     model_calls: RefCell<Vec<(Provider, String, bool)>>,
 }
 
@@ -44,6 +47,8 @@ impl Fixture {
             slot_wait: SLOT_WAIT,
             config_ids: Vec::new(),
             added: Vec::new(),
+            env_key: false,
+            choice: true,
             model_answer: || ModelSave::Saved(vec!["opencode/glm-5.2".into()]),
             model_calls: RefCell::new(Vec::new()),
         }
@@ -101,6 +106,11 @@ impl Fixture {
                 .push((provider, id.to_owned(), on));
             (self.model_answer)()
         };
+        let key_present = |provider: Provider| {
+            self.env_key
+                || KeyProvider::of_model_provider(provider).is_some_and(|k| self.store.holds(k))
+        };
+        let model_choice = || self.choice;
         let ctx = Ctx {
             keys_on: self.keys_on,
             notice: self.notice,
@@ -109,6 +119,8 @@ impl Fixture {
             chela: self.chela.as_deref(),
             in_catalog: &in_catalog,
             added: &added,
+            key_present: &key_present,
+            model_choice: &model_choice,
             config_ids: &config_ids,
             set_model: &set_model,
             slot_wait: self.slot_wait,
@@ -228,8 +240,13 @@ const OPENCODE_IDS: [&str; 3] = [
 
 /// The `models` rows a status carries when only OpenCode has a closed list.
 fn opencode_models(added: &[&str]) -> Vec<AddableModels> {
+    opencode_models_with(added, false)
+}
+
+fn opencode_models_with(added: &[&str], key_present: bool) -> Vec<AddableModels> {
     vec![AddableModels {
         provider: KeyProvider::Opencode,
+        key_present,
         addable: OPENCODE_IDS.to_vec(),
         added: added.iter().map(|id| (*id).to_owned()).collect(),
     }]
@@ -337,13 +354,14 @@ fn status_lists_the_addable_models_of_providers_with_a_list() {
         models,
         [AddableModels {
             provider: KeyProvider::Opencode,
+            key_present: false,
             addable: vec!["opencode/deepseek-v4.1-flash", "opencode/glm-5.2"],
             added: vec!["opencode/glm-5.2".into()],
         }]
     );
     assert_eq!(
         serde_json::to_value(&models).unwrap(),
-        serde_json::json!([{"provider":"opencode",
+        serde_json::json!([{"provider":"opencode","key_present":false,
             "addable":["opencode/deepseek-v4.1-flash","opencode/glm-5.2"],
             "added":["opencode/glm-5.2"]}])
     );
@@ -1223,4 +1241,76 @@ fn a_cancel_stops_a_running_self_test() {
     assert_eq!(result_of(f.test("claude-sonnet-5")), TestResult::Timeout);
     stopper.join().unwrap();
     wait_gone(pid_file(&f.path("chela.pid")));
+}
+
+/// #486: whether a service has a key is the host's own answer, not chela's report.
+#[test]
+fn key_present_is_the_hosts_answer_for_a_saved_key_and_an_env_only_key() {
+    let f = Fixture::new();
+    let present = |f: &Fixture| match f.handle(Request::Status { wait: false }) {
+        Reply::Status { models, .. } => models[0].key_present,
+        other => panic!("{other:?}"),
+    };
+    assert!(!present(&f));
+    f.save(KeyProvider::Opencode, KEY);
+    assert!(present(&f));
+    // Another service's key is not OpenCode's.
+    let f = Fixture::new();
+    f.save(KeyProvider::Openai, KEY);
+    assert!(!present(&f));
+    // A key set only in the environment: nothing saved, still present.
+    let mut f = Fixture::new();
+    f.env_key = true;
+    assert!(present(&f));
+    assert!(keys::snapshot(&f.store).saved.is_empty());
+}
+
+/// #486: the key answer does not wait for, or depend on, the status probe.
+#[cfg(unix)]
+#[test]
+fn key_present_survives_a_busy_or_failed_probe() {
+    let mut f = Fixture::new().chela("1.56.0", "exit 1", "exit 0");
+    f.env_key = true;
+    // Failed probe: chela answered nothing usable.
+    let Reply::Status {
+        models, services, ..
+    } = f.handle(Request::Status { wait: false })
+    else {
+        panic!("status")
+    };
+    assert!(services.iter().all(|s| s.state == ServiceState::Unknown));
+    assert_eq!(models, opencode_models_with(&[], true));
+    // Busy probe: a Test holds the slot, so the status is not live.
+    let held = Slot::take(&f.slot).unwrap();
+    let Reply::Status { live, models, .. } = f.handle(Request::Status { wait: false }) else {
+        panic!("status")
+    };
+    assert!(!live);
+    assert_eq!(models, opencode_models_with(&[], true));
+    drop(held);
+}
+
+/// #486: a legacy default turned model choice off: no rows, and a fixed refusal for a toggle.
+#[test]
+fn a_legacy_default_offers_no_rows_and_refuses_a_toggle() {
+    let mut f = Fixture::new();
+    f.choice = false;
+    let Reply::Status { models, .. } = f.handle(Request::Status { wait: false }) else {
+        panic!("status")
+    };
+    assert!(models.is_empty());
+    assert_eq!(
+        f.handle(model_request("opencode", "opencode/glm-5.2", true)),
+        Reply::ModelRefused {
+            reason: ModelProblem::NotAvailable
+        }
+    );
+    assert!(f.model_calls.borrow().is_empty());
+    assert_eq!(
+        serde_json::to_value(Reply::ModelRefused {
+            reason: ModelProblem::NotAvailable
+        })
+        .unwrap(),
+        serde_json::json!({"outcome":"model_refused","reason":"not_available"})
+    );
 }

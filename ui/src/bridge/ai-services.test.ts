@@ -107,14 +107,17 @@ describe("ai-services bridge", () => {
     desktop({
       outcome: "status", keys: true, checkable: true,
       models: [
-        { provider: "opencode", addable: ["opencode/glm-5.2", "bad id", 5, "-x y"], added: ["opencode/glm-5.2", "a b"] },
+        { provider: "opencode", key_present: true, addable: ["opencode/glm-5.2", "bad id", 5, "-x y"], added: ["opencode/glm-5.2", "a b"] },
         { provider: "anthropic", addable: [], added: [] },
         { provider: "mystery", addable: ["opencode/gpt-5.5"], added: [] },
         { provider: "openai", addable: "x" },
         null,
       ],
     });
-    expect(await aiStatus()).toMatchObject({ models: { opencode: { addable: ["opencode/glm-5.2"], added: ["opencode/glm-5.2"] } } });
+    expect(await aiStatus()).toMatchObject({ models: { opencode: { addable: ["opencode/glm-5.2"], added: ["opencode/glm-5.2"], keyPresent: true } } });
+    // Only a literal true counts as a key.
+    desktop({ outcome: "status", keys: true, models: [{ provider: "opencode", key_present: "yes", addable: ["opencode/glm-5.2"], added: [] }] });
+    expect(await aiStatus()).toMatchObject({ models: { opencode: { keyPresent: false } } });
     desktop({ outcome: "status", keys: true, models: "x" });
     expect(await aiStatus()).toMatchObject({ models: {} });
   });
@@ -123,7 +126,7 @@ describe("ai-services bridge", () => {
     const invoke = desktop({ outcome: "model_saved", provider: "opencode", added: ["opencode/glm-5.2", "bad id"] });
     expect(await setModel("opencode", "opencode/glm-5.2", true)).toEqual({ kind: "saved", added: ["opencode/glm-5.2"] });
     expect(invoke.mock.calls).toEqual([["ai_services", { request: { action: "model", provider: "opencode", model: "opencode/glm-5.2", on: true } }]]);
-    for (const reason of ["not_offered", "full", "not_saved"] as const) {
+    for (const reason of ["not_offered", "full", "not_saved", "not_available"] as const) {
       desktop({ outcome: "model_refused", reason });
       expect(await setModel("opencode", "opencode/glm-5.2", false)).toEqual({ kind: "refused", problem: reason });
     }

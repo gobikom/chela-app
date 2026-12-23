@@ -247,7 +247,7 @@ async function installKeyHost(page: Page, { checkable = true, addable = false }:
                 outcome: "status", keys: true, checkable: canCheck, problem: null,
                 services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
                 saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
-                models: withModels ? [{ provider: "opencode", addable: ids, added: ids.filter((id) => added.has(id)) }] : [],
+                models: withModels ? [{ provider: "opencode", key_present: saved.has("opencode"), addable: ids, added: ids.filter((id) => added.has(id)) }] : [],
               };
             case "save": saved.set(String(request.provider), String(request.key)); return { outcome: "saved", provider: request.provider, last4: String(request.key).slice(-4) };
             case "remove": saved.delete(String(request.provider)); return { outcome: "removed", provider: request.provider };

@@ -1201,6 +1201,7 @@
   "ai.models.problem.not_offered": "このモデルはここから追加できません。",
   "ai.models.problem.full": "モデルメニューがいっぱいです（{{max}} モデル）。1 つオフにすると別のモデルを追加できます。",
   "ai.models.problem.not_saved": "変更を保存できませんでした。もう一度お試しください。",
+  "ai.models.problem.not_available": "モデルの選択がオフのため、モデルを追加できません。",
   "ai.key.problem.store_failed": "キーを保存できませんでした。もう一度お試しください。",
   "ai.key.problem.store_unreadable": "chela アプリは保存したキーを読み取れませんでした。キーをもう一度保存すると置き換えられます。",
   "ai.key.notice.keychain_move_failed": "以前のバージョンが Mac のキーチェーンに保存したキーを移せませんでした。キーをもう一度貼り付けて保存してください。"

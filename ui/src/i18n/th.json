@@ -1201,6 +1201,7 @@
   "ai.models.problem.not_offered": "เพิ่มโมเดลนี้จากที่นี่ไม่ได้",
   "ai.models.problem.full": "เมนูโมเดลเต็มแล้ว ({{max}} โมเดล) ปิดโมเดลหนึ่งก่อนจึงจะเพิ่มโมเดลอื่นได้",
   "ai.models.problem.not_saved": "บันทึกการเปลี่ยนแปลงไม่ได้ ลองอีกครั้ง",
+  "ai.models.problem.not_available": "การเลือกโมเดลปิดอยู่ จึงเพิ่มโมเดลไม่ได้",
   "ai.key.problem.store_failed": "บันทึกคีย์ไม่ได้ ลองอีกครั้ง",
   "ai.key.problem.store_unreadable": "chela app อ่านคีย์ที่บันทึกไว้ไม่ได้ บันทึกคีย์อีกครั้งเพื่อแทนที่",
   "ai.key.notice.keychain_move_failed": "chela app ย้ายคีย์ที่เวอร์ชันก่อนหน้าบันทึกไว้ออกจากพวงกุญแจ (Keychain) ของ Mac ไม่ได้ วางคีย์อีกครั้งเพื่อบันทึก"

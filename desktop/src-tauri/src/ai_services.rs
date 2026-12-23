@@ -109,6 +109,9 @@ pub(crate) struct SavedKey {
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AddableModels {
     provider: KeyProvider,
+    /// The host's own answer: the service has a key now (saved by the app, or in its environment).
+    /// It does not depend on the status probe, so a busy or failed probe leaves it correct.
+    key_present: bool,
     addable: Vec<&'static str>,
     added: Vec<String>,
 }
@@ -120,6 +123,8 @@ pub(crate) enum ModelProblem {
     NotOffered,
     Full,
     NotSaved,
+    /// A legacy default turned model choice off.
+    NotAvailable,
 }
 
 /// What a Test found. Fixed words; chela's own text is never passed on.
@@ -285,6 +290,10 @@ pub(crate) struct Ctx<'a> {
     pub in_catalog: &'a dyn Fn(&str) -> bool,
     /// The models turned on from a card, and the config models (#486).
     pub added: &'a dyn Fn() -> Vec<String>,
+    /// The service has a key now, by the host's own check (#486).
+    pub key_present: &'a dyn Fn(Provider) -> bool,
+    /// Model choice is on (false when a legacy default turned it off).
+    pub model_choice: &'a dyn Fn() -> bool,
     pub config_ids: &'a dyn Fn() -> Vec<String>,
     /// Turns one model on or off in the menu (#486).
     pub set_model: &'a dyn Fn(Provider, &str, bool) -> ModelSave,
@@ -328,6 +337,12 @@ fn set_model(ctx: &Ctx<'_>, provider: KeyProvider, model: &str, on: bool) -> Rep
             reason: KeyError::Invalid,
         };
     }
+    // A legacy default turned model choice off: a fixed refusal, before anything else is looked at.
+    if !(ctx.model_choice)() {
+        return Reply::ModelRefused {
+            reason: ModelProblem::NotAvailable,
+        };
+    }
     let service = provider.service();
     // Defence in depth: the host checks the closed list again before it writes anything.
     if !models::addable(service).contains(&model) {
@@ -352,11 +367,18 @@ fn set_model(ctx: &Ctx<'_>, provider: KeyProvider, model: &str, on: bool) -> Rep
         ModelSave::NotSaved => Reply::ModelRefused {
             reason: ModelProblem::NotSaved,
         },
+        ModelSave::Unavailable => Reply::ModelRefused {
+            reason: ModelProblem::NotAvailable,
+        },
     }
 }
 
 /// The cards' switches: each key provider with a closed list, minus the ids the config offers.
 fn addable_models(ctx: &Ctx<'_>) -> Vec<AddableModels> {
+    // No menu to add to: no rows (the page shows nothing).
+    if !(ctx.model_choice)() {
+        return Vec::new();
+    }
     let added = (ctx.added)();
     let config = (ctx.config_ids)();
     KeyProvider::ALL
@@ -370,6 +392,7 @@ fn addable_models(ctx: &Ctx<'_>) -> Vec<AddableModels> {
                 .collect();
             (!addable.is_empty()).then(|| AddableModels {
                 provider,
+                key_present: (ctx.key_present)(service),
                 added: added
                     .iter()
                     .filter(|id| Provider::for_id(id) == service)
@@ -721,6 +744,8 @@ pub(crate) async fn ai_services(
         let store = keys::default_store();
         let in_catalog = |id: &str| managed.catalog_has(id);
         let added = || managed.added_models();
+        let key_present = |provider: Provider| keys::key_present(provider);
+        let model_choice = || managed.model_choice_on();
         let config_ids = || managed.config_models();
         let set_model = |provider: Provider, id: &str, on: bool| {
             managed.set_added_model(provider, id, on, &keys::key_present)
@@ -733,6 +758,8 @@ pub(crate) async fn ai_services(
             chela: chela.as_deref(),
             in_catalog: &in_catalog,
             added: &added,
+            key_present: &key_present,
+            model_choice: &model_choice,
             config_ids: &config_ids,
             set_model: &set_model,
             slot_wait: TEST_WAIT + STATUS_WAIT,

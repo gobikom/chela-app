@@ -55,7 +55,7 @@ pub(super) async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> boo
 }
 
 /// A fake chela that records its argv `$7` (the model) and then idles.
-fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let record = dir.join("model.rec");
     let exe = dir.join("fixture");
     fs::write(

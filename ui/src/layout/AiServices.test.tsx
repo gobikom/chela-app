@@ -351,7 +351,7 @@ const keyChoice = { ...choice, models: [CLAUDE, GPT, ANTHROPIC, OPENAI], default
 type Call = { action: string; [key: string]: unknown };
 /** A fake desktop host: it answers `ai_services` like the real one (the key goes in once and never comes back). */
 const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.2", "opencode/gpt-5.5"];
-function aiHost(over: { preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
+function aiHost(over: { keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
   const saved = new Map<string, string>();
   const calls: Call[] = [];
   const added = new Set<string>(over.preAdded ?? []);
@@ -365,10 +365,11 @@ function aiHost(over: { preAdded?: string[]; models?: boolean; modelAnswer?: Rec
           live: !(over.busyAtOpen && request.wait !== true),
           services: Object.entries(over.services ?? {}).map(([provider, state]) => ({ provider, state })),
           saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
-          models: over.models ? [{ provider: "opencode", addable: OC_IDS, added: OC_IDS.filter((id) => added.has(id)) }] : [],
+          models: over.models ? [{ provider: "opencode", key_present: over.keyPresent ?? saved.has("opencode"), addable: OC_IDS, added: OC_IDS.filter((id) => added.has(id)) }] : [],
         };
       case "model":
         if (over.modelAnswer) return over.modelAnswer;
+        await over.modelGate?.(String(request.model));
         if (request.on === true) added.add(String(request.model));
         else added.delete(String(request.model));
         return { outcome: "model_saved", provider: request.provider, added: OC_IDS.filter((id) => added.has(id)) };
@@ -428,7 +429,7 @@ describe("OpenCode key card (#482)", () => {
     await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: OC.id }]));
   });
   it("a key set outside shows Add a model; switches turn models on at once and send one closed request each (#486)", async () => {
-    const host = aiHost({ models: true, services: { opencode: "set_outside" } });
+    const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" } });
     const { u } = await openScreen(keyChoice);
     const oc = await row("Other services", "OpenCode");
     expect(oc.textContent).not.toContain("config.json");
@@ -467,7 +468,7 @@ describe("OpenCode key card (#482)", () => {
     expect(await within(await row("Other services", "OpenCode")).findByRole("button", { name: /^Add a model/ })).toBeVisible();
   });
   it("a refused change keeps the switch off and says why, in a live notice (#486)", async () => {
-    aiHost({ models: true, services: { opencode: "set_outside" }, modelAnswer: { outcome: "model_refused", reason: "not_saved" } });
+    aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" }, modelAnswer: { outcome: "model_refused", reason: "not_saved" } });
     const { u } = await openScreen(keyChoice);
     const oc = await row("Other services", "OpenCode");
     await u.click(within(oc).getByRole("button", { name: /^Add a model/ }));
@@ -477,7 +478,7 @@ describe("OpenCode key card (#482)", () => {
   });
   it("when the menu is full the switches that are off are disabled, and one that is on can still be turned off (#486)", async () => {
     const eight = [CLAUDE, GPT, ANTHROPIC, OPENAI, { id: "m5", provider: "zai" }, { id: "m6", provider: "zai" }, { id: "m7", provider: "zai" }, { id: "opencode/glm-5.2", provider: "opencode" }];
-    const host = aiHost({ models: true, preAdded: ["opencode/glm-5.2"], services: { opencode: "set_outside" } });
+    const host = aiHost({ models: true, keyPresent: true, preAdded: ["opencode/glm-5.2"], services: { opencode: "set_outside" } });
     const { u } = await openScreen({ ...keyChoice, models: eight });
     const oc = await row("Other services", "OpenCode");
     await u.click(within(oc).getByRole("button", { name: /^Add a model/ }));
@@ -488,6 +489,71 @@ describe("OpenCode key card (#482)", () => {
     expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
     await u.click(within(oc).getByRole("switch", { name: "glm-5.2" }));
     await waitFor(() => expect(host.calls.filter((c) => c.action === "model")).toEqual([{ action: "model", provider: "opencode", model: "opencode/glm-5.2", on: false }]));
+  });
+  it("the host's own key answer gates the switches: an env-only key shows them while chela's status is busy or failed (#486)", async () => {
+    // No saved key, chela reports nothing set up and not checkable, yet the host says the key is there.
+    aiHost({ models: true, keyPresent: true, checkable: false });
+    const { u } = await openScreen(keyChoice);
+    const oc = await row("Other services", "OpenCode");
+    expect(within(oc).queryByText(/to add its models/)).toBeNull();
+    await u.click(within(oc).getByRole("button", { name: /^Add a model/ }));
+    expect(within(oc).getAllByRole("switch")).toHaveLength(3);
+  });
+  it("a saved key that the host does not report as present shows no switches (#486)", async () => {
+    aiHost({ models: true, keyPresent: false, services: { opencode: "set_outside" } });
+    await openScreen(keyChoice);
+    const oc = await row("Other services", "OpenCode");
+    expect(within(oc).getByText("Save your OpenCode key to add its models.")).toBeVisible();
+    expect(within(oc).queryByRole("switch")).toBeNull();
+  });
+  it("a Test result belongs to the model it tested: when that model leaves the menu, 'Works' goes (#486)", async () => {
+    aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" } });
+    const { u, management } = await openScreen({ ...keyChoice, models: [...keyChoice.models, OC] });
+    const oc = await row("Other services", "OpenCode");
+    await u.click(testButton(oc));
+    expect(await within(oc).findByText(/Works/)).toBeVisible();
+    // The host removes the model: the next snapshot no longer lists it.
+    act(() => management().frame(snapshot(keyChoice)));
+    await waitFor(() => expect(within(oc).queryByText(/Works/)).toBeNull());
+    // The same id is the target again: its own result is the one shown.
+    act(() => management().frame(snapshot({ ...keyChoice, models: [...keyChoice.models, OC] })));
+    expect(await within(oc).findByText(/Works/)).toBeVisible();
+    // A different model becoming the target hides it.
+    act(() => management().frame(snapshot({ ...keyChoice, models: [...keyChoice.models, { id: "opencode/glm-5.2", provider: "opencode" }] })));
+    await waitFor(() => expect(within(oc).queryByText(/Works/)).toBeNull());
+  });
+  it("two overlapping saves: each pending switch is aria-disabled, focus stays put, and a second activation of it sends nothing (#486)", async () => {
+    const gates = new Map<string, () => void>();
+    const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" }, modelGate: (id) => new Promise<void>((resolve) => gates.set(id, resolve)) });
+    const { u } = await openScreen(keyChoice);
+    const oc = await row("Other services", "OpenCode");
+    await u.click(within(oc).getByRole("button", { name: /^Add a model/ }));
+    const glm = within(oc).getByRole("switch", { name: "glm-5.2" });
+    const gpt = within(oc).getByRole("switch", { name: "gpt-5.5" });
+    glm.focus();
+    await u.keyboard(" ");
+    await waitFor(() => expect(glm).toHaveAttribute("aria-disabled", "true"));
+    expect(glm).toHaveFocus();
+    expect(glm).not.toBeDisabled();
+    // The other switch is still usable and takes focus; its request overlaps the first.
+    await u.tab();
+    expect(within(oc).getByRole("switch", { name: "gpt-5.5" })).toHaveFocus();
+    await u.keyboard(" ");
+    await waitFor(() => expect(gpt).toHaveAttribute("aria-disabled", "true"));
+    expect(gpt).toHaveFocus();
+    // Activating the pending glm switch again sends nothing.
+    await u.click(glm);
+    expect(host.calls.filter((c) => c.action === "model")).toEqual([
+      { action: "model", provider: "opencode", model: "opencode/glm-5.2", on: true },
+      { action: "model", provider: "opencode", model: "opencode/gpt-5.5", on: true },
+    ]);
+    // The answers arrive in the other order; both switches end on, with no pending mark.
+    gates.get("opencode/gpt-5.5")!();
+    gates.get("opencode/glm-5.2")!();
+    await waitFor(() => expect(glm).toBeChecked());
+    await waitFor(() => expect(gpt).toBeChecked());
+    expect(glm).not.toHaveAttribute("aria-disabled");
+    expect(gpt).not.toHaveAttribute("aria-disabled");
   });
   it("without the desktop host (web page) it is not listed unless the catalog offers it", async () => {
     await openScreen(keyChoice);

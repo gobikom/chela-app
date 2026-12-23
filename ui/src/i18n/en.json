@@ -1201,6 +1201,7 @@
   "ai.models.problem.not_offered": "That model can't be added here.",
   "ai.models.problem.full": "The model menu is full ({{max}} models). Turn one off to add another.",
   "ai.models.problem.not_saved": "The change couldn't be saved. Try again.",
+  "ai.models.problem.not_available": "Model choice is off, so a model can't be added.",
   "ai.key.problem.store_failed": "The key couldn't be saved. Try again.",
   "ai.key.problem.store_unreadable": "chela app couldn't read its saved keys. Save your key again to replace them.",
   "ai.key.notice.keychain_move_failed": "chela app couldn't move a key saved by an earlier version out of your Mac's Keychain. Paste the key again to save it."

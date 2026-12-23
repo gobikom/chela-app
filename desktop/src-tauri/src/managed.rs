@@ -129,6 +129,10 @@ impl Session {
 const LEGACY_MODEL: &str =
     "chela-app: config.json model is not a catalog id; model choice is off\n";
 
+/// Logged when a task's model left the menu before it started. Fixed text: never the id (#21).
+const MODEL_GONE: &str =
+    "chela-app: a task's model is no longer offered; starting with the default\n";
+
 /// Logged when the added models would overfill the menu (only a changed config can do that).
 /// Fixed text: never an id (#21).
 const ADDED_NOT_FITTING: &str =
@@ -199,6 +203,8 @@ pub(crate) enum ModelSave {
     NotOffered,
     /// Adding it would put the menu over its limit. Nothing changed.
     Full,
+    /// A legacy default turned model choice off, so there is nothing to add to. Nothing changed.
+    Unavailable,
     /// No store, or the write failed. Nothing changed.
     NotSaved,
 }
@@ -285,6 +291,11 @@ pub(crate) enum Save {
 #[derive(Default)]
 pub(crate) struct Managed {
     session: Mutex<Option<Session>>,
+    /// The one authority for the model catalog (#486): serializes every toggle of an added model and
+    /// every rebuild after a key Save or Remove, and each reads key presence INSIDE it. Lock order:
+    /// catalog, then saving, then session; never the reverse, and no key file is read once saving or
+    /// session is held.
+    catalog_lock: Mutex<()>,
     /// Held from taking a record to its rename, so the file always ends with the latest memory.
     /// Taken before (never while holding) the session lock; disk I/O never holds the session lock.
     saving: Mutex<()>,
@@ -321,6 +332,21 @@ impl Managed {
     fn save(&self) -> bool {
         let _saving = self.lock_saving();
         self.save_locked()
+    }
+
+    /// Takes the catalog lock (see the field). Test builds signal a caller that has to wait.
+    fn lock_catalog(&self) -> MutexGuard<'_, ()> {
+        match self.catalog_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                self.signal_contended();
+                self.catalog_lock
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+            }
+        }
     }
 
     /// Takes the saving lock: every change of a revisioned value, its compare and its write happen
@@ -665,11 +691,27 @@ impl Managed {
     }
 
     /// `start` was validated by the management carrier; the launch `Config` is never changed.
-    pub(crate) fn prepare(&self, start: TaskStart) -> chela_bridge::Result<(Startup, TaskPending)> {
+    ///
+    /// The model is checked again here, under the session guard that prepares the child (#486): the
+    /// menu can change between the `offers` check and this call (a model turned off, a key removed).
+    /// A model that is gone starts the task on the default instead, the same fallback the remembered
+    /// model takes (`model_reset`, set when it was removed). Tasks already running keep theirs.
+    pub(crate) fn prepare(
+        &self,
+        mut start: TaskStart,
+    ) -> chela_bridge::Result<(Startup, TaskPending)> {
         let session = self.session();
         let session = session
             .as_ref()
             .ok_or_else(|| chela_bridge::error("desktop task listener closed"))?;
+        if start
+            .model
+            .as_ref()
+            .is_some_and(|model| session.catalog.get(model.as_str()).is_none())
+        {
+            crate::stop_log::warning(MODEL_GONE.into());
+            start.model = None;
+        }
         session.listener.prepare(&session.config, start)
     }
 
@@ -887,6 +929,13 @@ impl Managed {
     }
 
     /// The models turned on from a card, whether or not their provider has a key now (#486).
+    /// The model menu can be changed from a card: false when a legacy default turned model choice off.
+    pub(crate) fn model_choice_on(&self) -> bool {
+        self.session()
+            .as_ref()
+            .is_some_and(|session| !session.catalog.is_empty())
+    }
+
     pub(crate) fn added_models(&self) -> Vec<String> {
         self.session()
             .as_ref()
@@ -913,8 +962,10 @@ impl Managed {
     /// falls back to the default with `model_reset`, bumping the preferences revision so an older
     /// write is `Stale`. A repeated toggle is the same write. The caller publishes.
     ///
-    /// Lock order: the key file is read first, before any lock; then the saving lock, then the
-    /// session lock, which is never held across the write.
+    /// Lock order: the catalog lock first, and the key file is read inside it but before the saving
+    /// and session locks; then saving, then session, which is never held across the write. A key
+    /// Save or Remove rebuilds through [`Self::refresh_catalog`] under the same catalog lock, so a
+    /// toggle never commits a presence read from before a key change that already rebuilt.
     pub(crate) fn set_added_model(
         &self,
         provider: Provider,
@@ -925,6 +976,7 @@ impl Managed {
         if !models::addable(provider).contains(&id) {
             return ModelSave::NotOffered;
         }
+        let _catalog = self.lock_catalog();
         let present = present_providers(key_present);
         let _saving = self.lock_saving();
         let prepared = {
@@ -932,6 +984,10 @@ impl Managed {
             let Some(session) = session.as_ref().filter(|s| s.store.is_some()) else {
                 return ModelSave::NotSaved;
             };
+            // A legacy default turned model choice off: there is no menu to add to.
+            if session.catalog.is_empty() {
+                return ModelSave::Unavailable;
+            }
             let mut next = session.added.clone();
             next.retain(|known| known != id);
             if on {
@@ -984,6 +1040,7 @@ impl Managed {
     /// failed write is one fixed log line, and memory drops the id anyway, as `start` does).
     /// `true`: the menu or the remembered model changed, so the caller publishes.
     pub(crate) fn refresh_catalog(&self, key_present: &dyn Fn(Provider) -> bool) -> bool {
+        let _catalog = self.lock_catalog();
         let present = present_providers(key_present);
         let _saving = self.lock_saving();
         let (candidate, preferences, dropped, write) = {
