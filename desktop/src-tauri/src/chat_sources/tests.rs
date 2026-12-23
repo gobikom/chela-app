@@ -1865,14 +1865,13 @@ fn clean_folder_checks_the_original_text_and_refuses_what_it_would_have_to_chang
         clean_folder("/Users/a/we\\ird"),
         Some("/Users/a/we\\ird".into())
     );
-    assert_eq!(
-        clean_folder("/Users/a/shop "),
-        Some("/Users/a/shop ".into())
-    );
     for bad in [
         "",
         "/",
         " /Users/a/shop",
+        "/Users/a/shop ",
+        "/Users/a/shop\u{3000}",
+        "\u{FEFF}/Users/a/shop",
         "/Users/a/shop/",
         "/Users//a",
         "/Users/./a",

@@ -1,6 +1,8 @@
 // A folder name comes from the computer, not from chela, yet it can still be built to look like something else (invisible
 // characters, line separators, padding spaces). The same allowlist as the Changes screen: letters, marks (Thai tone marks
 // and vowels), numbers, punctuation, symbols and the plain space. Anything else is not drawn as itself.
+import { basename } from "./folder";
+
 const ALLOWED = /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]*$/u;
 // Letters and symbols that pass the allowlist yet draw nothing (Default_Ignorable, variation selectors).
 const INVISIBLE = /[\p{Default_Ignorable_Code_Point}︀-️\u{E0100}-\u{E01EF}]/u;
@@ -30,6 +32,6 @@ export function unsafeTitle(title: string): boolean {
  */
 export function importedParts(row: { name: string | null; folder: string | null }): { title: string | null; folder: string | null } {
   const title = row.name !== null && !unsafeTitle(row.name) ? row.name : null;
-  const last = row.folder === null ? null : row.folder.split(/[\\/]/).filter((part) => part !== "").pop() ?? null;
+  const last = row.folder === null ? null : basename(row.folder);
   return { title, folder: last !== null && !unsafeName(last) ? last : null };
 }

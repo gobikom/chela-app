@@ -93,8 +93,11 @@ function codexRecord(record: Obj): Piece[] | null {
   return [];
 }
 
-// Controls, bidi controls and zero-width marks a title never keeps. The joiner (U+200D) is not here: see `chatTitle`.
-const HIDDEN = /[\p{Cc}\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu;
+// Every control (Cc) and format character (Cf: soft hyphen, bidi controls, zero-width marks, ...) a title never keeps, except the emoji tag
+// characters (U+E0020-U+E007F) and a joiner between two other characters (see `chatTitle`). `hidden` in desktop/src-tauri/src/chat_sources.rs.
+const FORMAT = /[\p{Cc}\p{Cf}]/u;
+const isTag = (c: string) => { const n = c.codePointAt(0)!; return n >= 0xe0020 && n <= 0xe007f; };
+const hidden = (c: string) => c !== ZWJ && !isTag(c) && FORMAT.test(c);
 // Control and format characters (`folder::spoofable` in the bridge): never kept in a folder.
 const SPOOFABLE = /[\p{Cc}\p{Cf}]/u;
 const ZWJ = "\u200D";
@@ -121,7 +124,7 @@ function cutGraphemes(text: string, max: number): string {
  */
 export function chatTitle(text: string): string | null {
   const line = text.trim().split("\n")[0] ?? "";
-  const visible = Array.from(line.replace(/\s+/g, " ").replace(HIDDEN, ""));
+  const visible = Array.from(line.replace(/\s+/g, " ")).filter((c) => !hidden(c));
   const shown = visible.filter((c, i) => c !== ZWJ || (i > 0 && i < visible.length - 1 && ![" ", ZWJ].includes(visible[i - 1]!) && ![" ", ZWJ].includes(visible[i + 1]!))).join("");
   const title = cutGraphemes(shown.trim(), TITLE_CHARS).trimEnd();
   return title === "" ? null : title;
@@ -130,10 +133,11 @@ export function chatTitle(text: string): string | null {
 /**
  * The work folder rule, the same as the host's `clean_folder`: the original text is checked as written and refused when it fails, never trimmed or
  * stripped into another folder. An absolute path in this platform's spelling (`/a/b`; on Windows also `C:\a` or `C:/a`), at most `FOLDER_MAX` bytes,
- * no control or format character, no empty, `.` or `..` part (so no trailing separator), not a root. null when it is not usable.
+ * no control or format character, no empty, `.` or `..` part (so no trailing separator), no leading or trailing whitespace, not a root. null when it is not usable.
  */
 export function cleanFolder(raw: unknown): string | null {
-  if (typeof raw !== "string" || encoder.encode(raw).length > FOLDER_MAX || SPOOFABLE.test(raw)) return null;
+  // Surrounding whitespace is refused (such a path is never stored or prefilled), like every other change to the text.
+  if (typeof raw !== "string" || raw !== raw.trim() || encoder.encode(raw).length > FOLDER_MAX || SPOOFABLE.test(raw)) return null;
   const windows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform);
   const rest = windows ? (/^[A-Za-z]:[\\/]/.test(raw) ? raw.slice(3) : null) : raw.startsWith("/") && !raw.startsWith("//") ? raw.slice(1) : null;
   if (rest === null) return null;

@@ -971,15 +971,30 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const continueFolderOf = (row: ClosedTask): string | null =>
     (continueFolder?.row === row.id ? continueFolder.folder : chatFolderOf(row)) ?? homeFolder;
   // "Continue in chela" on an Earlier chat (imported #352, or a closed task #509): a new task like Home's, whose first prompt is the chat as context + the request.
-  function sendContinue(row: ClosedTask, typed: string) {
+  const continuing = useRef(false);
+  async function sendContinue(row: ClosedTask, typed: string) {
     const request = typed.trim();
     if (request === "" || row.messages === null || row.unloaded === true) return;
     const source = row.source === "imported-codex" ? "codex" : row.source === "closed" ? "closed" : "claude-code";
     const prompt = buildContinuePrompt({ source, messages: row.messages.filter((m) => m.text.trim() !== ""), text: request });
     // With no room left for the transcript, the request alone can still be too big: start nothing, keep the draft (#507).
     if (promptWireBytes(prompt) > MAX_MANAGED_PROMPT_BYTES) { setHomeError("error.prompt_too_long"); return; }
+    if (continuing.current) return;
     const folder = continueFolderOf(row);
     const own = chatFolderOf(row);
+    // The folder chip still holds the prefill: the host checks it once more right before the task is created, so what was true when the chat was opened
+    // is not taken on trust. If it is no longer the same ordinary folder, Home's folder is back, the draft stays and nothing is created.
+    if (own !== null && folder === own && row.folder !== null) {
+      continuing.current = true;
+      let now: string | null = null;
+      try { now = await askContinueFolder(row.folder); } finally { continuing.current = false; }
+      if (now !== own) {
+        setChatFolders((all) => ({ ...all, [row.id]: null }));
+        setContinueFolder({ row: row.id, folder: null });
+        setHomeError("folder.error.unavailable");
+        return;
+      }
+    }
     // The chat's own folder is only "tried" when nobody picked another; a refusal of it falls back (see the create outcome above).
     continueTried.current = own !== null && folder === own ? row.id : null;
     startFromHome(prompt, { text: request, note: source }, undefined, folder);

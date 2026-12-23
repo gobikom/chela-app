@@ -11,7 +11,7 @@ import { Field } from "../ui/Field";
 import { ScrollFade } from "../ui/ScrollFade";
 import { Segmented } from "../ui/Segmented";
 import { Notice } from "../ui/Notice";
-import { unsafeName } from "./drawable";
+import { unsafeTitle } from "./drawable";
 import { matches } from "./match";
 import type { ChatImportControl } from "./chat-history";
 
@@ -116,7 +116,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const showFind = inList.length > FIND_OVER;
   const view = both ? provider : "all";
   // Find matches the title the row shows (localized "Untitled chat" included), never a title the row refuses to draw.
-  const titleOf = useCallback((row: FoundChat) => (row.title !== null && row.title.trim() !== "" && !unsafeName(row.title) ? row.title : t(`${P}untitled`)), [t]);
+  const titleOf = useCallback((row: FoundChat) => (row.title !== null && row.title.trim() !== "" && !unsafeTitle(row.title) ? row.title : t(`${P}untitled`)), [t]);
   const narrow = useCallback((who: Provider, text: string) => inList.filter((row) => (who === "all" || row.source === who) && (!showFind || matches(text, titleOf(row)))), [inList, showFind, titleOf]);
   const shown = useMemo(() => narrow(view, query), [narrow, view, query]);
   const capped = ticked.length >= IMPORT_MAX;

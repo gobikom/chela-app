@@ -583,22 +583,14 @@ fn typed_in(record: &Map<String, Value>, source: Source) -> Option<String> {
     }
 }
 
-/// Characters a title never keeps: controls, bidi controls and zero-width marks (U+061C,
-/// U+200B, U+200C, U+200E, U+200F, U+202A-U+202E, U+2060, U+2066-U+2069, U+FEFF). The importer derives no title and strips
-/// none of these from message text; the shared cases in `testdata/chat-title-cases.json` define the rule and
-/// the page's parity test (PR 2) must apply the same strip when it computes the expected title.
+/// Characters a title never keeps: every control (Cc) and every format character (Cf: soft hyphen, bidi controls,
+/// zero-width marks, invisible operators ...), by the bridge's own list (`folder::spoofable`), except the emoji tag
+/// characters (U+E0020-U+E007F, flag subdivisions). A joiner (U+200D) is a format character too: [`clean`] keeps
+/// it only between two characters that are not spaces or joiners. Variation selectors VS15/VS16 are not format
+/// characters and stay. Mirrored by `titleChars` in `ui/src/chat/import-chat.ts`; the shared cases in
+/// `testdata/chat-title-cases.json` pin both.
 fn hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061C}'
-                | '\u{200B}'..='\u{200C}'
-                | '\u{200E}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{FEFF}'
-        )
+    !matches!(c, '\u{E0020}'..='\u{E007F}') && folder::spoofable(c.encode_utf8(&mut [0; 4]))
 }
 
 /// The title rule: trim, first line, whitespace runs to one space, hidden characters dropped, trim,
@@ -621,7 +613,10 @@ fn clean(text: &str) -> Option<String> {
     if space {
         collapsed.push(' ');
     }
-    let visible: Vec<char> = collapsed.chars().filter(|c| !hidden(*c)).collect();
+    let visible: Vec<char> = collapsed
+        .chars()
+        .filter(|c| *c == '\u{200D}' || !hidden(*c))
+        .collect();
     // A joiner (U+200D) stays only between two other characters that are not spaces or joiners (inside an emoji
     // sequence or a script that needs it); one at an edge or beside a space says nothing and goes.
     let shown: String = visible
@@ -670,13 +665,15 @@ fn cwd_in(record: &Map<String, Value>, source: Source) -> Option<&str> {
 }
 
 /// The folder rule: the original text is checked as written, never trimmed, stripped or otherwise changed (a
-/// changed path can be another folder), and refused when it does not pass. It must be an absolute local path in
+/// changed path can be another folder), and refused when it does not pass (a path with leading or trailing
+/// whitespace included). It must be an absolute local path in
 /// this platform's spelling (macOS and Linux: `/a/b`, only `/` separates, a backslash is an ordinary letter; Windows:
 /// `C:\a` or `C:/a`), of at most [`folder::MAX_FOLDER`] bytes, with no control or format character
 /// (`folder::spoofable`), no empty, `.` or `..` part (so no trailing separator) and not a root.
 /// Mirrored by `cleanFolder` in `ui/src/chat/import-chat.ts`.
 pub(crate) fn clean_folder(raw: &str) -> Option<String> {
-    if raw.len() > folder::MAX_FOLDER || folder::spoofable(raw) {
+    // Surrounding whitespace is part of a name that is hard to see: such a path is refused, never stored or prefilled.
+    if raw.len() > folder::MAX_FOLDER || folder::spoofable(raw) || raw != raw.trim_matches(js_ws) {
         return None;
     }
     let rest = if cfg!(windows) {

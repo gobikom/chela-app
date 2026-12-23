@@ -333,5 +333,37 @@
    "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"‍x‍ a‍\"}}"
   ],
   "title": "x a"
+ },
+ {
+  "name": "claude: a soft hyphen is stripped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Pay­men­t plan\"}}"
+  ],
+  "title": "Payment plan"
+ },
+ {
+  "name": "claude: other format characters are stripped (Arabic number sign, invisible separator, left-to-right isolate)",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"a؀b⁣c⁦d\"}}"
+  ],
+  "title": "abcd"
+ },
+ {
+  "name": "claude: a flag with tag characters stays whole",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Go 🏴󠁧󠁢󠁥󠁮󠁧󠁿 now\"}}"
+  ],
+  "title": "Go 🏴󠁧󠁢󠁥󠁮󠁧󠁿 now"
+ },
+ {
+  "name": "claude: VS15 and VS16 stay",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Text ✈︎ and emoji ✈️\"}}"
+  ],
+  "title": "Text ✈︎ and emoji ✈️"
  }
 ]

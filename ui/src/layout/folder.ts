@@ -14,9 +14,13 @@ export function tabStops(root: HTMLElement): HTMLElement[] {
   });
 }
 
-/** The last path segment ("~/Documents/shop" gives "shop"); the whole text when there is none. */
+/**
+ * The last path segment ("~/Documents/shop" gives "shop"); the whole text when there is none. Platform-aware: on macOS and Linux only `/`
+ * separates (a backslash is an ordinary letter in a folder name); a Windows path (a drive or `\\` start) splits on both.
+ */
 export function basename(path: string): string {
-  const parts = path.split(/[\\/]/).filter((part) => part !== "");
+  const windows = /^([A-Za-z]:[\\/]|\\\\)/.test(path);
+  const parts = path.split(windows ? /[\\/]/ : "/").filter((part) => part !== "");
   return parts[parts.length - 1] ?? path;
 }
 export const MODEL_ERROR = "ai.error.model_not_offered";

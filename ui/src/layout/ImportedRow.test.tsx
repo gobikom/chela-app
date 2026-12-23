@@ -150,6 +150,42 @@ it("a folder the host does not call ordinary (a link, a dot folder, outside home
   expect(creates(management)[0]!.folder).toBe("~/shop");
 });
 
+it("the prefill stops being ordinary before Send: Home's folder is back, the draft stays, nothing is created, and the next Send uses Home's folder", async () => {
+  vi.mocked(continueFolder).mockResolvedValueOnce("~/Work/shop").mockResolvedValue(null);
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.type(box(), "Next{Enter}");
+  // The host was asked again at Send, said no, and no create went out.
+  await waitFor(() => expect(continueFolder).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/shop"));
+  expect(creates(management)).toHaveLength(0);
+  expect(box()).toHaveValue("Next");
+  expect(await screen.findByRole("alert")).toHaveTextContent(en["folder.error.unavailable"]);
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(creates(management)).toHaveLength(1);
+  expect(creates(management)[0]!.folder).toBe("~/shop");
+});
+
+it("a prefill that is still ordinary at Send is checked again and then used", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.type(box(), "Next{Enter}");
+  await waitFor(() => expect(creates(management)).toHaveLength(1));
+  expect(continueFolder).toHaveBeenCalledTimes(2);
+  expect(creates(management)[0]!.folder).toBe("~/Work/shop");
+});
+
+it("a folder name with a backslash is shown whole on macOS (only / separates)", async () => {
+  const entry: StoredSummary = { version: 1 as const, id: hex(1), source: "imported-codex", number: 0, name: "Fine title", folder: "/Users/a/we\\ird", closedAt: Date.now(), truncated: false, tooLong: false, messageCount: 1 };
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [entry] });
+  setup();
+  await waitFor(() => expect(rows()).toHaveLength(1));
+  expect(rows()[0]!.querySelector("[data-folder]")!.textContent).toBe("we\\ird");
+});
+
 it("on the web (no host to check it) a stored folder is never prefilled", async () => {
   // The bridge function answers null without a desktop; the page asks once and keeps Home's folder.
   const { user, management } = setup();

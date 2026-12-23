@@ -233,6 +233,16 @@ describe("ChatImport picker", () => {
     expect(screen.getAllByText(en["settings.history.untitled"])).toHaveLength(2);
   });
 
+  it("a title with emoji, a joiner family, a flag or Thai marks is shown as it is, not as Untitled chat", async () => {
+    const family = "👨\u200D👩\u200D👧\u200D👦";
+    const titles = ["Review ✈\uFE0F bookings", `Plan ${family} day`, "Fly 🇹🇭 soon", "ก็ต่ำน้ำที่"];
+    host({ rows: titles.map((title, i) => row(i + 1, { title })) });
+    show();
+    await ready();
+    for (const title of titles) expect(screen.getAllByText(title).length).toBeGreaterThan(0);
+    expect(screen.queryByText(en["settings.history.untitled"])).toBeNull();
+  });
+
   it("a batch that finishes after leaving the tab is still kept, and lands in the list", async () => {
     const hold = gate();
     const h = host({ importGate: hold.wait });

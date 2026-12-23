@@ -182,9 +182,8 @@ describe("the title and the work folder", () => {
 
   it("keeps an absolute path exactly as written (it never trims or strips one into another folder) and counts the cap in bytes", () => {
     expect(cleanFolder("/Users/a/ร้านค้า")).toBe("/Users/a/ร้านค้า");
-    expect(cleanFolder("/Users/a/shop ")).toBe("/Users/a/shop ");
     expect(cleanFolder("/Users/a/we\\ird")).toBe("/Users/a/we\\ird");
-    for (const bad of ["/Users/a/ร้านค้า/", " /Users/a/shop", "/Users/a/shop\n", "/Users//a", "/Users/./a", "C:\\Work\\shop"]) expect(cleanFolder(bad), bad).toBeNull();
+    for (const bad of ["/Users/a/ร้านค้า/", " /Users/a/shop", "/Users/a/shop ", "/Users/a/shop\u3000", "\uFEFF/Users/a/shop", "\t/Users/a/shop", "/Users/a/shop\n", "/Users//a", "/Users/./a", "C:\\Work\\shop"]) expect(cleanFolder(bad), bad).toBeNull();
     // 400 Thai characters are 1,200 bytes: over the host's 1,024-byte cap although only 400 characters.
     expect(cleanFolder(`/${"ก".repeat(400)}`)).toBeNull();
     expect(cleanFolder(`/${"a".repeat(FOLDER_MAX - 1)}`)).not.toBeNull();
@@ -204,6 +203,14 @@ describe("the title of emoji and Thai text", () => {
     expect(titleOf(`${"a".repeat(79)}🇹🇭`)).toBe("a".repeat(79));
     expect(titleOf(`${"ก".repeat(79)}ก็ต่อ`)).toBe("ก".repeat(79));
     expect(Array.from(titleOf(`${"a".repeat(73)}${family}`)!)).toHaveLength(80);
+  });
+
+  it("drops the soft hyphen and every other format character, and keeps flag tag characters and VS15", () => {
+    expect(titleOf("Pay\u00ADmen\u00ADt")).toBe("Payment");
+    expect(titleOf("a\u0600b\u2063c\u2066d")).toBe("abcd");
+    const england = "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
+    expect(titleOf(`Go ${england}`)).toBe(`Go ${england}`);
+    expect(titleOf("Text \u2708\uFE0E")).toBe("Text \u2708\uFE0E");
   });
 
   it("still drops bidi and zero-width controls, and a joiner that joins nothing", () => {
