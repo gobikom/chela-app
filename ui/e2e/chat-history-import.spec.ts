@@ -115,7 +115,7 @@ async function expectControlBorderContrast(page: Page, step: string) {
       }
       return [12, 12, 12];
     };
-    return [...panel.querySelectorAll('input[type="checkbox"], button')].map((el) => {
+    return [...panel.querySelectorAll('input[type="checkbox"], input[type="text"], button')].map((el) => {
       const style = getComputedStyle(el);
       const border = parse(style.borderTopColor), back = surface(el);
       const a = border.length === 4 ? border[3]! : 1;
@@ -124,16 +124,22 @@ async function expectControlBorderContrast(page: Page, step: string) {
       const fill = parse(style.backgroundColor);
       // A ghost button has no fill: its label sits on the surface behind it.
       const [lh, ll] = [lum(parse(style.color)), lum(fill.length === 4 && fill[3]! < 0.5 ? back : fill.slice(0, 3))].sort((x, y) => y - x);
-      const checkbox = el.tagName === "INPUT";
+      const checkbox = el.tagName === "INPUT" && (el as HTMLInputElement).type === "checkbox";
+      const field = el.tagName === "INPUT" && !checkbox;
+      // A text field's border must stand out from its own fill as well as from the surface around it.
+      const fa = fill.length === 4 ? fill[3]! : 1;
+      const fillMixed = fill.slice(0, 3).map((v, i) => v * fa + back[i]! * (1 - fa));
+      const [fh, fl] = [lum(mixed), lum(fillMixed)].sort((x, y) => y - x);
+      const fieldFill = (fh! + 0.05) / (fl! + 0.05);
       const disabled = el.getAttribute("aria-disabled") === "true" || (el as HTMLInputElement).disabled;
-      return { name: (el.textContent ?? el.getAttribute("data-import-source") ?? "box").trim().slice(0, 30), checkbox, disabled, ratio: (hi! + 0.05) / (lo! + 0.05), label: (lh! + 0.05) / (ll! + 0.05) };
+      return { name: (el.textContent ?? el.getAttribute("data-import-source") ?? "box").trim().slice(0, 30), checkbox, field, fieldFill, disabled, ratio: (hi! + 0.05) / (lo! + 0.05), label: (lh! + 0.05) / (ll! + 0.05) };
     });
   });
   expect(rows.length, `controls found at: ${step}`).toBeGreaterThan(2);
   // A disabled control is exempt from contrast (WCAG 1.4.11), the same stance as every other spec here.
   for (const row of rows.filter((r) => !r.disabled)) {
-    const ok = row.checkbox ? row.ratio >= 3 : row.ratio >= 3 || row.label >= 4.5;
-    expect(ok, `${row.name} border ${row.ratio.toFixed(2)} label ${row.label.toFixed(2)} at: ${step}`).toBe(true);
+    const ok = row.checkbox ? row.ratio >= 3 : row.field ? row.ratio >= 3 && row.fieldFill >= 3 : row.ratio >= 3 || row.label >= 4.5;
+    expect(ok, `${row.name} border ${row.ratio.toFixed(2)} label ${row.label.toFixed(2)} fill ${row.fieldFill.toFixed(2)} at: ${step}`).toBe(true);
   }
 }
 
@@ -213,6 +219,25 @@ test("large list (300 rows): the list is a scroller of at most 300px, the last r
   await expect(page.locator("[data-import-row]")).toHaveCount(1);
   await expect(page.locator("[data-import-status-shown], [role=status]").filter({ hasText: "1 chat shown" })).toHaveCount(1);
   void w;
+});
+
+test("large list: Tabbing down the middle of the list keeps the focused checkbox and its ring clear of the fade", async ({ page }) => {
+  await start(page, "large");
+  const scroller = page.locator("[data-import-scroll]");
+  const boxes = page.locator("[data-import-row] input[type=checkbox]");
+  await boxes.nth(100).focus();
+  for (let step = 0; step < 12; step += 1) {
+    await page.keyboard.press("Tab");
+    await expect(boxes.nth(101 + step)).toBeFocused();
+    await expect.poll(async () => scroller.evaluate((el) => {
+      const box = document.activeElement!.getBoundingClientRect();
+      const area = el.getBoundingClientRect();
+      const fade = el.querySelector<HTMLElement>("[data-scroll-fade]");
+      const floor = fade && !fade.hidden ? fade.getBoundingClientRect().top : area.bottom;
+      // The ring sits 1px outside the box (shadow-focus-edge): allow 2px.
+      return box.bottom + 2 <= floor && box.top - 2 >= area.top && fade !== null && !fade.hidden;
+    })).toBe(true);
+  }
 });
 
 test("large list: the provider filter narrows without unticking and keeps the selection", async ({ page }) => {

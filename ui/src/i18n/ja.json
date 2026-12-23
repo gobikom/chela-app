@@ -1280,8 +1280,8 @@
   "settings.history.find_label": "チャットを検索",
   "settings.history.find_placeholder": "タイトルの一部を入力",
   "settings.history.find_none": "一致するチャットはありません。",
-  "settings.history.find_shown_one": "{{count}} 件を表示中",
-  "settings.history.find_shown_other": "{{count}} 件を表示中",
+  "settings.history.find_shown_one": "チャットを {{count}} 件表示",
+  "settings.history.find_shown_other": "チャットを {{count}} 件表示",
   "settings.history.provider_label": "表示するチャット",
   "settings.history.provider_all": "すべて",
   "settings.history.partial": "一覧に表示されていないチャットがある可能性があります。もう一度確認してください。"

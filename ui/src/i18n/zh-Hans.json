@@ -1284,5 +1284,5 @@
   "settings.history.find_shown_other": "显示 {{count}} 个聊天",
   "settings.history.provider_label": "显示来自以下来源的聊天",
   "settings.history.provider_all": "全部",
-  "settings.history.partial": "列表中可能没有显示所有聊天。请重新检查再查找一次。"
+  "settings.history.partial": "部分聊天可能未列出。请重新检查。"
 }

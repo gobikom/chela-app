@@ -1284,5 +1284,5 @@
   "settings.history.find_shown_other": "แสดง {{count}} แชท",
   "settings.history.provider_label": "แสดงแชทจาก",
   "settings.history.provider_all": "ทั้งหมด",
-  "settings.history.partial": "อาจมีบางแชทที่ไม่แสดงในรายการ ค้นหาอีกครั้งเพื่อดูอีกรอบ"
+  "settings.history.partial": "อาจมีบางแชทที่ไม่แสดงในรายการ ค้นหาอีกครั้ง"
 }

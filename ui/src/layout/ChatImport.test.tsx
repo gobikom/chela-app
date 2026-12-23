@@ -597,5 +597,83 @@ describe("ChatImport picker", () => {
       show();
       expect(await screen.findByText(en["settings.history.partial"])).toBeVisible();
     });
+
+    const announce = () => (document.querySelector("[data-import-announce]") as HTMLElement).textContent!.replace(/\u00a0/g, "");
+
+    it("the count is announced after typing settles (about half a second), not on every key; the list narrows at once", async () => {
+      host({ rows: many(30), src: sources(30) });
+      show();
+      await ready();
+      // Testing Library's async wrapper stalls under vitest fake timers unless it can see a `jest` that advances them.
+      const shim = globalThis as unknown as { jest?: unknown };
+      shim.jest = { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const user = userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
+        await user.type(find()!, "number 2");
+        // Narrowed at once; nothing announced yet.
+        expect(shownIds()).toHaveLength(12);
+        expect(announce()).toBe("");
+        await act(async () => { vi.advanceTimersByTime(499); });
+        expect(announce()).toBe("");
+        await act(async () => { vi.advanceTimersByTime(1); });
+        expect(announce()).toBe("12 chats shown");
+      } finally { vi.useRealTimers(); delete shim.jest; }
+    });
+
+    it("a provider change is announced at once, going back to All too, even when find was never used", async () => {
+      host({ rows: many(6, true), src: sources(3, 3) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      expect(announce()).toBe("");
+      await user.click(within(provider()!).getByText("Codex"));
+      expect(announce()).toBe("3 chats shown");
+      await user.click(within(provider()!).getByText(en["settings.history.provider_all"]));
+      expect(announce()).toBe("6 chats shown");
+    });
+
+    it("find matches the title the row shows: an untitled row matches 'Untitled chat', a refused title matches nothing", async () => {
+      host({ rows: [...many(21).slice(0, 19), row(20, { title: null }), row(21, { title: "secret\u202Ewords" })], src: sources(21) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.type(find()!, "untitled");
+      expect(shownIds()).toEqual(["20", "21"]);
+      await user.clear(find()!);
+      await user.type(find()!, "secret");
+      expect(shownIds()).toEqual([]);
+    });
+
+    it("Import sends exactly the ticked ids even while they are hidden by find", async () => {
+      const h = host({ rows: many(30, true), src: sources(15, 15) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.click(checks()[0]!);
+      await user.click(checks()[2]!);
+      await user.type(find()!, "number 29");
+      expect(shownIds()).toEqual(["29"]);
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent("Imported 2 chats."));
+      expect(h.requests.find((r) => r.action === "import_sources")!.ids).toEqual([1, 3]);
+    });
+
+    it("unticking the filtered provider's source while find is active drops its ticks and the filter, and keeps the other provider's", async () => {
+      host({ rows: many(30, true), src: sources(15, 15) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.click(checks()[0]!); // id 1, Claude Code
+      await user.click(checks()[1]!); // id 2, Codex
+      await user.type(find()!, "Chat");
+      await user.click(within(provider()!).getByText("Codex"));
+      expect(runButton()).toHaveTextContent("Import 2 chats");
+      await user.click(document.querySelector("[data-import-source=codex]")!);
+      expect(provider()).toBeNull();
+      expect(runButton()).toHaveTextContent("Import 1 chat");
+      expect(shownIds().every((id) => Number(id) % 2 === 1)).toBe(true);
+      expect(checks()[0]!.checked).toBe(true);
+    });
   });
 });
