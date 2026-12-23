@@ -130,20 +130,45 @@ describe("sign_in_required", () => {
     expect(c.queryByRole("link")).toBeNull();
     expect(c.getByText(/DeepSeek/)).toBeVisible();
   });
-  describe("on the desktop app, where keys are saved in Settings › AI services", () => {
-    const host = () => { (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: async () => null }; };
+  describe("the key step follows the host's own key flag (#482)", () => {
+    const invoke = vi.fn();
+    const host = (keys: boolean | "never") => {
+      invoke.mockReset();
+      (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+        invoke: invoke.mockImplementation(() => (keys === "never" ? new Promise(() => {}) : Promise.resolve({ outcome: "status", keys, checkable: true, problem: null, notice: null, live: true, services: [], saved: [] }))),
+      };
+    };
     afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
-    it("a service the app stores a key for says to add it there and start a new task", () => {
-      host();
+    const failDeep = () => {
       const { task } = managed({ ...choice, models: [CLAUDE, DEEP] });
       act(() => task.frame(info("deepseek", DEEP.id)));
       fail(task, "sign_in_required");
-      expect(within(card("sign_in_required")).getByText(en["err.sign_in_required.fix_app_key"])).toBeVisible();
+      return within(card("sign_in_required"));
+    };
+    it("flag true: add the key in Settings and start a new task", async () => {
+      host(true);
+      const c = failDeep();
+      expect(await c.findByText(en["err.sign_in_required.fix_app_key"])).toBeVisible();
       expect(en["err.sign_in_required.fix_app_key"]).toMatch(/Settings › AI services.*new task/);
       expect(th["err.sign_in_required.fix_app_key"]).toMatch(/การตั้งค่า › บริการ AI/);
+      expect(c.queryByText(en["err.sign_in_required.fix_key"])).toBeNull();
     });
-    it("a service the app has no key field for (Z.ai) keeps the setup wording", () => {
-      host();
+    it("flag false: the setup wording stays", async () => {
+      host(false);
+      const c = failDeep();
+      await waitFor(() => expect(invoke).toHaveBeenCalled());
+      await act(async () => { await Promise.resolve(); });
+      expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.fix_app_key"])).toBeNull();
+    });
+    it("flag unknown (the host has not answered): the setup wording stays", () => {
+      host("never");
+      const c = failDeep();
+      expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.fix_app_key"])).toBeNull();
+    });
+    it("a service the app has no key field for (Z.ai) keeps the setup wording even when keys are on", async () => {
+      host(true);
       const ZAI = { id: "glm-5.2", provider: "zai" };
       const { task } = managed({ ...choice, models: [CLAUDE, ZAI] });
       act(() => task.frame(info("zai", ZAI.id)));

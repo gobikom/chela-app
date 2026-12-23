@@ -13,5 +13,17 @@
 {"type":"turn_started"}
 {"type":"turn_failed","reason":"network"}
 {"type":"turn_ended","stop_reason":"error"}
+{"type":"turn_started"}
+{"type":"turn_failed","reason":"network"}
+{"type":"turn_ended","stop_reason":"error"}
+{"type":"turn_started"}
+{"type":"turn_failed","reason":"network"}
+{"type":"turn_ended","stop_reason":"error"}
+{"type":"turn_started"}
+{"type":"turn_failed","reason":"unknown"}
+{"type":"turn_ended","stop_reason":"error"}
+{"type":"turn_started"}
+{"type":"turn_failed","reason":"unknown"}
+{"type":"turn_ended","stop_reason":"error"}
 {"type":"activity","category":"upstream_warning"}
 {"type":"activity","category":"upstream_warning"}

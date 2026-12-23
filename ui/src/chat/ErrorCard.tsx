@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { canManageKeys, KEY_PROVIDERS as APP_KEY_PROVIDERS } from "../bridge/ai-services";
+import { KEY_PROVIDERS as APP_KEY_PROVIDERS } from "../bridge/ai-services";
+import { useAiLive } from "../layout/AiLive";
 import { LOGIN_COMMAND } from "../layout/login-command";
 import type { Provider, TurnFailureReason } from "../protocol";
 import { Button } from "../ui/Button";
@@ -37,11 +38,11 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
   // Only a service that is known to use an API key gets the key wording; an unknown one gets neutral words. Where the app
   // itself keeps the key (desktop, a service it stores a key for) the step is the app's own field; elsewhere it is chela's setup.
   const KEY_PROVIDERS: Provider[] = ["anthropic", "openai", "zai", "deepseek", "opencode"];
+  const appKey = signIn && command === undefined && provider !== null && (APP_KEY_PROVIDERS as readonly string[]).includes(provider);
   const fix = signIn
     ? t(command !== undefined ? "err.sign_in_required.fix_command"
       : provider === "claude_code" ? "err.sign_in_required.fix_app"
-        : provider !== null && (APP_KEY_PROVIDERS as readonly string[]).includes(provider) && canManageKeys() ? "err.sign_in_required.fix_app_key"
-          : provider !== null && KEY_PROVIDERS.includes(provider) ? "err.sign_in_required.fix_key" : "err.sign_in_required.fix_unknown", { service })
+        : provider !== null && KEY_PROVIDERS.includes(provider) ? "err.sign_in_required.fix_key" : "err.sign_in_required.fix_unknown", { service })
     : reason === "usage_limit" ? t(canSwitch ? "err.usage_limit.fix" : "err.usage_limit.fix_wait")
       : reason === "model_unavailable" ? t(canSwitch ? "err.model_unavailable.fix" : "err.model_unavailable.fix_none")
         : reason === "unknown" ? t(managed ? "err.unknown.fix" : "err.unknown.fix_single")
@@ -56,7 +57,7 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(`err.${reason}.why`)}</dd>
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.fix")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">
-          <span>{fix}</span>
+          {appKey ? <KeyFix fallback={fix} /> : <span>{fix}</span>}
           {signIn && command !== undefined && (
             <span className="mt-2 flex flex-col gap-1.5">
               <span className="text-muted">{t("ai.signin.terminal")}</span>
@@ -79,4 +80,14 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
       )}
     </Notice>
   );
+}
+
+/**
+ * The sign-in step for a service the app keeps a key for: "add your key in Settings" only when the host says it manages keys
+ * (the flag Settings › AI services uses to draw the key field); while that is unknown, or false, the setup wording stays.
+ */
+function KeyFix({ fallback }: { fallback: string }) {
+  const { t } = useTranslation();
+  const live = useAiLive();
+  return <span>{live !== null ? t("err.sign_in_required.fix_app_key") : fallback}</span>;
 }

@@ -14,5 +14,17 @@
 {"type":"turn_start","turn":5}
 {"type":"error","code":"turn_error","fatal":false,"message":"retries exhausted: http error: error sending request for url (https://example.invalid/v1/responses)"}
 {"type":"turn_end","stop_reason":"error"}
+{"type":"turn_start","turn":6}
+{"type":"error","code":"turn_error","fatal":false,"message":"codex failed after 4 attempts: http error: error sending request for url (https://example.invalid/v1/responses)"}
+{"type":"turn_end","stop_reason":"error"}
+{"type":"turn_start","turn":7}
+{"type":"error","code":"turn_error","fatal":false,"message":"retries exhausted: zai failed after 3 attempts: http error: error sending request for url (https://example.invalid)"}
+{"type":"turn_end","stop_reason":"error"}
+{"type":"turn_start","turn":8}
+{"type":"error","code":"turn_error","fatal":false,"message":"retries exhausted: http error: error decoding response body"}
+{"type":"turn_end","stop_reason":"error"}
+{"type":"turn_start","turn":9}
+{"type":"error","code":"turn_error","fatal":false,"message":"zai returned 500 Internal Server Error: {\"message\":\"http error: error sending request\"}"}
+{"type":"turn_end","stop_reason":"error"}
 {"type":"error","code":"turn_error","fatal":false,"message":"idle SYNTHETIC_TOKEN"}
 {"type":"error","code":"policy_waived","fatal":false,"message":"echo SYNTHETIC_COMMAND"}
