@@ -3,7 +3,7 @@
 //! 0. a `policy_block` for the bash capability seen in the same turn (`classify_turn`, #190)
 //! 1. the provider JSON body chela embeds after "returned <status>…: " -> `error.code`
 //! 2. the HTTP status chela prints after " returned "
-//! 3. a few fixed chela phrases (including the bash-capability denial wording, #190, the
+//! 3. a few fixed chela phrases (including a missing Claude Code #498, the bash-capability denial wording, #190, the
 //!    connection failure #480 and a missing provider credential #482).
 //!
 //! The message is never stored, logged or returned.
@@ -56,9 +56,23 @@ pub fn classify(message: &str) -> TurnFailureReason {
     } else if core.starts_with("http error: error sending request") {
         // A transport/send failure only: a decode failure ("error decoding response body") is not a lost connection.
         Network
+    } else if spawn_claude_missing(core) {
+        // chela could not start `claude` (not installed, or not on its PATH, #498).
+        ClaudeNotFound
     } else {
         Unknown
     }
+}
+
+/// `agent_sdk: spawn claude:` or `agent_sdk: spawn claude (bridge):`, then straight into the
+/// missing-file error. `core` is lowercase and unwrapped.
+fn spawn_claude_missing(core: &str) -> bool {
+    let Some(rest) = core.strip_prefix("agent_sdk: spawn claude") else {
+        return false;
+    };
+    let rest = rest.strip_prefix(" (bridge)").unwrap_or(rest);
+    rest.strip_prefix(": ")
+        .is_some_and(|r| r.starts_with("no such file or directory"))
 }
 
 /// The message with chela's own wrappers stripped from the start, repeatedly: the ONE place to extend when chela
@@ -210,6 +224,40 @@ mod tests {
         assert_eq!(
             classify("codex returned 401 Unauthorized: http error: error sending request"),
             SignInRequired
+        );
+    }
+
+    #[test]
+    fn classifies_claude_not_found() {
+        let spawn = "agent_sdk: spawn claude (bridge): No such file or directory (os error 2)";
+        all(
+            &[
+                spawn,
+                "agent_sdk: spawn claude: no such file or directory (os error 2)",
+                "retries exhausted: agent_sdk: spawn claude (bridge): No such file or directory (os error 2)",
+                "claude failed after 2 attempts: retries exhausted: agent_sdk: spawn claude (bridge): No such file or directory",
+            ],
+            ClaudeNotFound,
+        );
+        // Not it: another spawn failure, another program, or the phrase only quoted later.
+        all(
+            &[
+                "agent_sdk: spawn claude (bridge): Permission denied (os error 13)",
+                "agent_sdk: spawn node (bridge): No such file or directory (os error 2)",
+                "note: agent_sdk: spawn claude (bridge): No such file or directory",
+                "agent_sdk: spawn claude-helper (bridge): No such file or directory (os error 2)",
+                "agent_sdk: spawn claude (bridge): Permission denied: No such file or directory",
+                "agent_sdk: spawn claude (other): No such file or directory",
+            ],
+            Unknown,
+        );
+        let frame = serde_json::to_string(&UiEvent::TurnFailed {
+            reason: classify(spawn),
+        })
+        .unwrap();
+        assert_eq!(
+            frame,
+            r#"{"type":"turn_failed","reason":"claude_not_found"}"#
         );
     }
 

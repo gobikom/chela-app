@@ -86,6 +86,18 @@ describe("network (#480)", () => {
   });
 });
 
+describe("claude_not_found (#498)", () => {
+  it("says Claude Code is not installed or not found and how to fix it, with no action", () => {
+    const { task } = managed();
+    act(() => task.frame(info("grok", GROK.id)));
+    fail(task, "claude_not_found");
+    const c = within(card("claude_not_found"));
+    expect(c.getByText(en["err.claude_not_found.title"])).toBeVisible();
+    expect(c.getByText(en["err.claude_not_found.fix"])).toBeVisible();
+    expect(c.queryByRole("button")).toBeNull();
+  });
+});
+
 describe("sign_in_required", () => {
   it.each([["chatgpt", "chela login codex"], ["grok", "chela login grok"]])("%s: the command to copy, with what it prints", async (provider, command) => {
     const { task } = managed();
