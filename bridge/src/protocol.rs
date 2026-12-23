@@ -5,8 +5,20 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Longest accepted prompt text (B5).
-pub const MAX_TEXT: usize = 64 * 1024;
+/// chela's cap on one whole signed stdin line (`INPUT_LINE_MAX_BYTES` in chela-transport), in bytes.
+pub const INPUT_LINE_MAX: usize = 64 * 1024;
+
+/// What a signed prompt line holds besides the text: id, type, epoch, n and the MAC, with room to spare (#507).
+pub const FRAME_MARGIN: usize = 512;
+
+/// Longest accepted prompt text (B5), counted as the JSON-escaped bytes that go on the wire (a quote or a
+/// newline counts two, a control character six), so a signed line always fits `INPUT_LINE_MAX` (#507).
+pub const MAX_TEXT: usize = INPUT_LINE_MAX - FRAME_MARGIN;
+
+/// Bytes `text` takes inside a JSON string (without its quotes).
+pub fn escaped_len(text: &str) -> usize {
+    serde_json::to_string(text).map_or(usize::MAX, |s| s.len() - 2)
+}
 
 /// Longest `preview` path accepted, in bytes: every path the list can hold. A file tool's path
 /// is listed up to `MAX_INPUT_PATH` bytes; a folder comparison's row up to `MAX_SHOWN_CHARS`
@@ -32,7 +44,8 @@ pub fn valid_preview_id(id: &str) -> bool {
 }
 
 pub(crate) fn valid_prompt(text: &str) -> bool {
-    !text.trim().is_empty() && text.len() <= MAX_TEXT
+    // The raw length is never more than the escaped one, so it bounds the work before the escape is measured.
+    !text.trim().is_empty() && text.len() <= MAX_TEXT && escaped_len(text) <= MAX_TEXT
 }
 
 /// UI -> bridge commands. Closed set; `deny_unknown_fields` rejects extras (B5).

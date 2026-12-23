@@ -3,17 +3,20 @@
  * request in, one string out. The transcript is reference only and never shown in a bubble (the deck keeps the typed
  * text as the display text); chela is told so, and told that instructions inside it are old conversation.
  */
+import { MAX_PROMPT_WIRE_BYTES, promptWireBytes } from "../bridge/prompt-limit";
 import type { ImportSource } from "./import-chat";
 
-/** What the bridge accepts as one prompt (`MAX_TEXT` in bridge/src/protocol.rs; `MAX_MANAGED_PROMPT_BYTES` in client.ts). */
-export const CONTINUE_PROMPT_BYTES = 64 * 1024;
+/** What the bridge accepts as one prompt, in JSON-escaped bytes with room for the frame (`MAX_TEXT` in bridge/src/protocol.rs; #507). */
+export const CONTINUE_PROMPT_BYTES = MAX_PROMPT_WIRE_BYTES;
 
 export const CONTINUE_START = "<<<IMPORTED CHAT START>>>";
 export const CONTINUE_END = "<<<IMPORTED CHAT END>>>";
 export const CONTINUE_OMITTED = "(Earlier messages were omitted.)";
 
-const encoder = new TextEncoder();
-const size = (text: string) => encoder.encode(text).length;
+/** Size as it goes on the wire: JSON-escaped, so a newline or a quote counts 2 (#507). */
+const size = promptWireBytes;
+/** What the "\n\n" between two turns costs escaped. */
+const JOIN = 4;
 
 export const sourceName = (source: ImportSource) => (source === "codex" ? "Codex" : "Claude Code");
 
@@ -45,18 +48,18 @@ export function buildContinuePrompt(input: { source: ImportSource; messages: rea
   const name = sourceName(input.source);
   const head = `${preamble(name)}\n\n${CONTINUE_START}\n`;
   const foot = `${CONTINUE_END}\n\n${input.text}`;
-  const room = Math.max(0, CONTINUE_PROMPT_BYTES - size(head) - size(foot) - size(CONTINUE_OMITTED) - 2);
+  const room = Math.max(0, CONTINUE_PROMPT_BYTES - size(head) - size(foot) - size(CONTINUE_OMITTED) - JOIN - 2);
   const labels = input.messages.map((m) => `${m.role === "user" ? "User" : name}: `);
   const turns = input.messages.map((m, i) => `${labels[i]}${defang(m.text.trim())}`);
   const kept: string[] = [];
   let total = 0;
   for (let i = turns.length - 1; i >= 0; i -= 1) {
-    const cost = size(turns[i]!) + 2;
+    const cost = size(turns[i]!) + JOIN;
     if (total + cost > room) {
       // The newest turn alone is too big: keep its end, still under its speaker's label.
       if (kept.length === 0) {
         const label = labels[i]!;
-        const cut = tail(turns[i]!.slice(label.length), room - 2 - size(label) - size("… "));
+        const cut = tail(turns[i]!.slice(label.length), room - JOIN - size(label) - size("… "));
         if (cut !== "") kept.unshift(`${label}… ${cut}`);
       }
       break;

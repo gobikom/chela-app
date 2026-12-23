@@ -1,4 +1,5 @@
 import { classifyEvent, type Classified, type UiCommand } from "../protocol";
+import { MAX_PROMPT_WIRE_BYTES, promptWireBytes } from "./prompt-limit";
 import type { PromptDisplay, TaskStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
@@ -8,7 +9,7 @@ const TERMINAL_DRAIN_MS = 1_000;
 const PROMPT_RECEIPT_MS = 3_000;
 /** How long a `skill_info` request may wait for its reply (the bridge's own read gives up after 2 s). */
 export const SKILL_DEADLINE_MS = 5_000;
-export const MAX_MANAGED_PROMPT_BYTES = 64 * 1024; // mirrors Bridge MAX_TEXT
+export const MAX_MANAGED_PROMPT_BYTES = MAX_PROMPT_WIRE_BYTES; // mirrors Bridge MAX_TEXT: counted as JSON-escaped bytes (#507)
 
 /** Read the launch token from `#t=...` and remove it from the address bar and history. */
 export function takeToken(win: Window = window): string | null {
@@ -290,7 +291,7 @@ export function connect({
   dial();
 
   const sendPrompt = (text: string, display?: PromptDisplay): boolean | "too_long" => {
-    if (new TextEncoder().encode(text).length > MAX_MANAGED_PROMPT_BYTES) return "too_long";
+    if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {

@@ -175,7 +175,16 @@ impl Input {
                 "chela input is closed after an earlier write failed",
             ));
         }
-        let line = self.signer.line(kind, id, body);
+        // chela refuses a line over its cap; refuse it here, write nothing, and leave the stream usable (#507).
+        let Some(line) = self
+            .signer
+            .line_within(crate::protocol::INPUT_LINE_MAX, kind, id, body)
+        else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "signed line is over chela's input limit",
+            ));
+        };
         // A chela that stops reading stdin must not wedge the driver forever.
         let written =
             tokio::time::timeout(self.write_timeout, self.stdin.write_all(line.as_bytes()))

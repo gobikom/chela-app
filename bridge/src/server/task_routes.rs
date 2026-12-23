@@ -302,7 +302,7 @@ mod tests {
         let envelope = |id, text: &str| {
             serde_json::json!({"type":"managed_prompt","id":id,"text":text}).to_string()
         };
-        let at_limit = "ก".repeat(21_845) + "a";
+        let at_limit = "ก".repeat(21_674) + "aa"; // MAX_TEXT bytes
         let allowed = envelope(1, &at_limit);
         assert!(
             matches!(parse_controller_command(&allowed, &managed), Ok((_, Some(id))) if id.get() == 1)

@@ -58,7 +58,8 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
         )}
       {message.note && <p className="text-xs text-muted" data-prompt-note>{t(message.note === "codex" ? "chat.imported_note_codex" : "chat.imported_note_claude_code")}</p>}
       {message.incomplete === true && <p className="text-xs text-warn">{t(message.text === "" ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
-      {message.promptStatus && <p className="text-xs text-muted">{t(`chat.prompt_${message.promptStatus}`)}</p>}
+      {/* Status by exception, like the live chat (#467, #507): a stored "pending" is "unknown" (the chat closed before a receipt). */}
+      {(message.promptStatus === "unknown" || message.promptStatus === "pending") && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
     </Card>
   );
 }
@@ -110,8 +111,14 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
   const root = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const searching = useRef(false);
   useEffect(() => { heading.current?.focus(); }, [task.id]);
+  // Open at the newest message (#507), as the live chat does. Only when the chat changes, so Find and a refresh keep their place.
+  useEffect(() => {
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [task.id]);
   // Esc is Back from anywhere (focus may be on the body), unless a popover, dialog, menu or the palette owns the key,
   // or the find bar is open (its field closes the bar and stops the key first; with focus elsewhere Esc does nothing).
   const back = useRef(onBack);
@@ -139,8 +146,8 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
     <div ref={root} tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col outline-none" data-closed-view>
       {findBar}
       {findAnnouncement}
-      <div className="min-h-0 flex-1 overflow-auto">
-      <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4 px-8 pb-16 pt-8">
+      {/* Header and the Continue box stay put; only the messages scroll (#507), like the live chat. */}
+      <div className="mx-auto flex w-full max-w-[780px] shrink-0 flex-col gap-4 px-8 pb-4 pt-8" data-closed-header>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" size="sm" data-closed-back onClick={onBack}>
             {t("closed.back")}
@@ -168,12 +175,19 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         {/* Always mounted, so the line is announced when it appears. */}
         <p role="status" data-closed-remove-failed className={removeFailed ? "m-0 text-13 text-warn" : "sr-only"}>{removeFailed ? t("closed.remove_failed") : ""}</p>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
-        {task.messages === null
-          ? <Card as="p" pad="sm" size="13" tone="muted" data-closed-too-long>{t("closed.too_long")}</Card>
-          : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} source={task.source} />)}</ul>}
-        {imported && task.messages !== null && onContinue && start && <ContinueSection start={start} onContinue={onContinue} />}
       </div>
+      <div ref={scroller} className="min-h-0 flex-1 overflow-auto" data-closed-scroll>
+        <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4 px-8 pb-4">
+          {task.messages === null
+            ? <Card as="p" pad="sm" size="13" tone="muted" data-closed-too-long>{t("closed.too_long")}</Card>
+            : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} source={task.source} />)}</ul>}
+        </div>
       </div>
+      {imported && task.messages !== null && onContinue && start && (
+        <div className="mx-auto w-full max-w-[780px] shrink-0 px-8 pb-6 pt-3" data-closed-footer>
+          <ContinueSection start={start} onContinue={onContinue} />
+        </div>
+      )}
     </div>
         );
       }}

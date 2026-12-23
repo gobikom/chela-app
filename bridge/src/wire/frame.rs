@@ -44,6 +44,24 @@ impl Signer {
         )
     }
 
+    /// Like `line`, but `None` (and the counter untouched) when the signed line, without its newline, would be
+    /// longer than `max` bytes. chela refuses a longer one as `input_rejected`, so it is never written (#507).
+    pub fn line_within(
+        &mut self,
+        max: usize,
+        kind: &str,
+        id: Option<&str>,
+        frame: Value,
+    ) -> Option<String> {
+        let before = self.n;
+        let line = self.line(kind, id, frame);
+        if line.len() - 1 > max {
+            self.n = before;
+            return None;
+        }
+        Some(line)
+    }
+
     pub fn line(&mut self, kind: &str, id: Option<&str>, mut frame: Value) -> String {
         self.n += 1;
         frame["id"] = json!(id.map_or_else(|| format!("frame-{}", self.n), str::to_owned));
@@ -87,5 +105,41 @@ mod tests {
             (next["n"].clone(), next["id"].clone()),
             (json!(2), json!("frame-2"))
         );
+    }
+
+    #[test]
+    fn a_max_prompt_full_of_escapes_signs_within_chela_cap() {
+        use crate::protocol::{INPUT_LINE_MAX, MAX_TEXT, escaped_len, valid_prompt};
+        // Newlines, quotes, a backslash, a control character and Thai: every one escapes or is multibyte.
+        let unit = "\"a\n\\\u{1}ก\n";
+        let mut text = String::new();
+        while escaped_len(&text) + escaped_len(unit) <= MAX_TEXT {
+            text.push_str(unit);
+        }
+        assert!(valid_prompt(&text));
+        assert!(!valid_prompt(&format!("{text}{unit}")));
+        let mut signer = Signer::new([7; 32]);
+        let line = signer
+            .line_within(
+                INPUT_LINE_MAX,
+                "prompt",
+                Some("bridge-prompt-4294967295"),
+                json!({"text": text}),
+            )
+            .expect("fits");
+        assert!(line.len() - 1 <= INPUT_LINE_MAX, "{}", line.len());
+    }
+
+    #[test]
+    fn an_oversized_line_is_refused_and_the_counter_is_not_spent() {
+        let mut signer = Signer::new([7; 32]);
+        let big = json!({"text": "a".repeat(70_000)});
+        assert!(
+            signer
+                .line_within(64 * 1024, "prompt", Some("p"), big)
+                .is_none()
+        );
+        let next: Value = serde_json::from_str(&signer.line("interrupt", None, json!({}))).unwrap();
+        assert_eq!(next["n"], json!(1));
     }
 }

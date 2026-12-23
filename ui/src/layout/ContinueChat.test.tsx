@@ -120,3 +120,20 @@ it("if the prompt is never confirmed, the 'not sent' card shows and copies only 
   expect(card.querySelector("[data-held-text]")).toHaveTextContent(/^Book the hotel$/);
   expect(card).not.toHaveTextContent(SECRET);
 });
+
+// #507: the closed view says nothing for a sent message and one fixed line for "not sure"; never a raw key.
+it("shows the prompt status only for unknown, and never a raw key", () => {
+  const messages: ClosedTask["messages"] = (["queued", "pending", "unknown", "sent"] as const).map((promptStatus, i) => ({ id: `m${i}`, role: "user" as const, text: `msg ${i}`, promptStatus } as ClosedTask["messages"] extends (infer M)[] | null ? M : never));
+  render(<ClosedTaskView task={{ ...row("closed"), messages }} onBack={() => {}} onSave={() => {}} onRemove={() => {}} />);
+  expect(screen.getAllByText(en["chat.prompt_unknown"])).toHaveLength(2); // "unknown" and a stored "pending"
+  expect(document.body.textContent).not.toMatch(/chat\.prompt_/);
+});
+
+it("the continue box is a footer outside the scrolling message list", () => {
+  render(<ClosedTaskView task={row("imported-codex")} onBack={() => {}} onSave={() => {}} onRemove={() => {}} onContinue={() => {}} start={start} />);
+  const scroller = document.querySelector("[data-closed-scroll]")!;
+  expect(scroller.querySelector("[data-closed-message]")).not.toBeNull();
+  expect(scroller.querySelector("[data-continue]")).toBeNull();
+  expect(document.querySelector("[data-closed-footer] [data-continue]")).not.toBeNull();
+  expect(scroller.querySelector("[data-closed-back]")).toBeNull();
+});
