@@ -129,3 +129,14 @@ it("clears, marks unsaved and sets the history id without touching other rows", 
   expect(listener).toHaveBeenCalledTimes(1);
   expect(store.getState().find((r) => r.id === id(2))?.historyId).toBe("b".repeat(32));
 });
+
+it("keeps the origin of an imported chat found by the desktop, and no other row has one", () => {
+  const store = createClosedTasks();
+  const origin = "649b28cc-0000-4000-8000-000000000001";
+  store.addImported({ source: "codex", messages: msgs(), truncated: false, importId: 3, origin });
+  store.addImported({ source: "codex", messages: msgs(), truncated: false });
+  store.add(row(1));
+  const rows = store.getState();
+  expect(rows.filter((r) => r.origin === origin)).toHaveLength(1);
+  expect(rows.filter((r) => r.origin !== undefined)).toHaveLength(1);
+});

@@ -182,6 +182,17 @@ describe("importChat and rereadChat (#352)", () => {
     expect(canRereadChat()).toBe(true);
   });
 
+  it("carries tail (only the end of a very large file was read) and refuses one that is not a boolean", async () => {
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ outcome: "picked", id: 4, text: "{}", tail: true }) };
+    expect(await rereadChat(4)).toEqual({ outcome: "picked", id: 4, text: "{}", tail: true });
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ outcome: "picked", id: 4, text: "{}", tail: false }) };
+    expect(await rereadChat(4)).toEqual({ outcome: "picked", id: 4, text: "{}" });
+    for (const tail of ["yes", 1, null]) {
+      w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ outcome: "picked", id: 4, text: "{}", tail }) };
+      expect(await rereadChat(4)).toEqual({ outcome: "failed" });
+    }
+  });
+
   it("passes the closed outcomes through and treats anything odd as a failure", async () => {
     for (const outcome of ["cancelled", "too_large", "failed"] as const) {
       w.__TAURI_INTERNALS__ = { invoke: vi.fn().mockResolvedValue({ outcome }) };

@@ -55,6 +55,7 @@ function rowOf(chat: StoredChat): ClosedTask {
     id: `history-${chat.id}` as TaskId, source: chat.source, number: chat.number, name: chat.name, folder: chat.folder, closedAt: chat.closedAt,
     messages: chat.tooLong ? null : chat.messages.map(toMessage), historyId: chat.id,
     ...(chat.truncated && { truncated: true }),
+    ...(chat.origin !== undefined && { origin: chat.origin }),
   };
 }
 
@@ -68,6 +69,8 @@ function build(row: ClosedTask): HistoryEntry {
     name: imported || row.name === null ? null : row.name.slice(0, NAME_CHARS),
     folder: imported || row.folder === null || row.folder.length > 1000 || unsafeName(row.folder) ? null : row.folder,
     closedAt: row.closedAt, truncated: row.truncated === true, tooLong: !fits, messages: fits ? messages : [],
+    // Kept with an imported chat, so a Refresh re-put (and a re-scan) still knows where it came from.
+    ...(imported && row.origin !== undefined && { origin: row.origin }),
   };
 }
 

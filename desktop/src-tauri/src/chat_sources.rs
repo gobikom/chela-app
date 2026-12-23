@@ -12,6 +12,11 @@
 //! that is held is the final file: it is opened `O_NOFOLLOW | O_NONBLOCK` and the type and `(dev, ino)` are
 //! checked on the open descriptor, which must be the one the walk saw.
 //!
+//! Links in a parent folder are not a hole: a folder above a file may be a link (or be swapped by a same-user
+//! process), but the file is then opened on its final component with `O_NOFOLLOW` and its `(dev, ino)` must
+//! equal what the scan admitted, so what is read is exactly the file that was listed and its content cannot be
+//! another's; moving folders of the user's own home is outside the plan's threat model.
+//!
 //! Codex files are listed only when their first line is a `session_meta` record, read through the same
 //! bounded, identity-checked reader as the title. Titles come from the first [`HEAD_MAX`] bytes.
 //!
@@ -37,7 +42,6 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// The most chats one scan lists (the newest by modified time).
@@ -48,12 +52,33 @@ pub(crate) const VISIT_MAX: usize = 20_000;
 const TOTAL_BUDGET: Duration = Duration::from_secs(3);
 /// The part of [`TOTAL_BUDGET`] the walk may use; titles get the rest (at least one second).
 const WALK_BUDGET: Duration = Duration::from_secs(2);
+/// How long an import (or a Refresh read) may take before the command gives up on it. A request reads at most
+/// [`IMPORT_MAX`] files of at most 64 MiB each (a larger file is read from its tail), one at a time: at
+/// 10 x 64 MiB that is 640 MiB, which a disk giving even 64 MiB/s reads in 10 s. Reads have no clock inside
+/// them (the byte caps are their bound), so this wait, plus [`WAIT_MARGIN`], is the one authority.
+const IMPORT_BUDGET: Duration = Duration::from_secs(10);
+/// The wait of [`import_sources`] and of a Refresh read.
+pub(crate) const IMPORT_WAIT: Duration = IMPORT_BUDGET.saturating_add(WAIT_MARGIN);
 /// How long past [`TOTAL_BUDGET`] the command waits for the scan thread before it gives up on it.
 const WAIT_MARGIN: Duration = Duration::from_millis(500);
 /// The most bytes of a file read to find its title.
 const HEAD_MAX: u64 = 1024 * 1024;
 /// A line longer than this is skipped, not parsed.
 const LINE_MAX: usize = 256 * 1024;
+/// The most chats one import request takes (owner decision #492 Q1): more is `too_many` and nothing is read.
+/// Never above what Refresh remembers.
+pub(crate) const IMPORT_MAX: usize = 10;
+const _: () = assert!(IMPORT_MAX <= crate::import_chat::MAX_KEPT);
+/// The most chat text one import request returns, over all its chats.
+const IMPORT_TEXT_MAX: u64 = crate::import_chat::MAX_BYTES;
+/// The most bytes of one import reply as JSON. The text cap alone is not enough: JSON escapes control
+/// characters to six bytes (`\u0001`), so 64 MiB of text could be several hundred MiB on the wire, which the
+/// page's IPC and memory cannot take. An item that would pass this comes back `too_large`.
+pub(crate) const IMPORT_WIRE_MAX: u64 = 96 * 1024 * 1024;
+/// What the reply around its items takes (`{"outcome":"imported","items":[` and `]}`, with room to spare).
+const REPLY_ENVELOPE: u64 = 64;
+/// What the commit adds to an item (`import_id`) and the comma between items.
+const ITEM_COMMIT_SLACK: u64 = 32;
 /// The most characters of a title.
 const TITLE_CHARS: usize = 80;
 /// The latest time a JavaScript `Date` can hold (ms), as in the history store.
@@ -260,7 +285,7 @@ fn each(
     }
 }
 
-fn uuid_shaped(text: &str) -> bool {
+pub(crate) fn uuid_shaped(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.len() == 36
         && bytes.iter().enumerate().all(|(at, b)| match at {
@@ -780,7 +805,9 @@ struct Table {
 /// The latest scan's table and the "a scan is running" flag. A process has one ([`REGISTRY`]); tests make their own.
 pub(crate) struct Registry {
     table: Mutex<Table>,
-    scanning: AtomicBool,
+    /// Whether a scan, import or read holds the slot, and the signal that it let go.
+    scanning: Mutex<bool>,
+    idle: std::sync::Condvar,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -796,14 +823,31 @@ impl Registry {
                 scan: 0,
                 items: Vec::new(),
             }),
-            scanning: AtomicBool::new(false),
+            scanning: Mutex::new(false),
+            idle: std::sync::Condvar::new(),
         }
     }
 
     /// Claims the one running scan; `None` when another is running. The slot is held until the guard drops.
     fn claim(&self) -> Option<Running<'_>> {
-        // Lazy: `then_some` would build (and drop, clearing the flag) a guard that was never granted.
-        (!self.scanning.swap(true, Ordering::AcqRel)).then(|| Running(&self.scanning))
+        let mut busy = locked(&self.scanning);
+        if *busy {
+            return None;
+        }
+        *busy = true;
+        Some(Running(self))
+    }
+
+    /// Waits until the slot is free, at most `limit`: the worker-exit signal tests wait on (no polling, no
+    /// sleeping). True when it is free.
+    #[cfg(test)]
+    fn wait_idle(&self, limit: Duration) -> bool {
+        let busy = locked(&self.scanning);
+        let (busy, _) = self
+            .idle
+            .wait_timeout_while(busy, limit, |busy| *busy)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !*busy
     }
 
     /// Replaces the table whole; returns the new scan number.
@@ -818,15 +862,263 @@ impl Registry {
     }
 }
 
-struct Running<'a>(&'a AtomicBool);
+/// The slot of a running scan, import or read: it frees when the worker thread ends (it is moved into it).
+struct Running<'a>(&'a Registry);
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        *locked(&self.0.scanning) = false;
+        self.0.idle.notify_all();
     }
 }
 
 pub(crate) static REGISTRY: Registry = Registry::new();
+
+impl Registry {
+    /// The files of the latest scan for `ids`; `None` for an id that is unknown or from an older scan.
+    fn lookup(&self, scan: u32, ids: &[u32]) -> Vec<Option<Found>> {
+        let table = locked(&self.table);
+        ids.iter()
+            .map(|id| {
+                (table.scan == scan)
+                    .then(|| table.items.iter().find(|(known, _)| known == id))
+                    .flatten()
+                    .map(|(_, item)| item.clone())
+            })
+            .collect()
+    }
+}
+
+/// How one chat of an import request ended. These are the wire words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ItemOutcome {
+    Picked,
+    /// Unknown id, an id of an older scan, or a file that is no longer the one the scan saw.
+    Gone,
+    Failed,
+    TooLarge,
+}
+
+/// One chat of an import reply: fixed words and the chat's text. The `origin` is a session id (a uuid made
+/// by the tool), not a path; the page stores it with the chat so a later scan can mark it imported.
+#[derive(Serialize)]
+pub(crate) struct Item {
+    id: u32,
+    outcome: ItemOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    import_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
+    /// Only the end of a file over 64 MiB was read: "Older messages aren't shown".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tail: bool,
+}
+
+impl std::fmt::Debug for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Item({:?})", self.outcome)
+    }
+}
+
+impl Item {
+    fn only(id: u32, outcome: ItemOutcome) -> Self {
+        Self {
+            id,
+            outcome,
+            text: None,
+            import_id: None,
+            origin: None,
+            source: None,
+            tail: false,
+        }
+    }
+}
+
+/// A chat read for an import: its reply item, and what to remember for Refresh once the read counts.
+pub(crate) struct Fetched {
+    item: Item,
+    keep: Option<(PathBuf, Identity, bool)>,
+}
+
+/// Whether the file named by a found chat is gone: removed, not the same file any more, or (opened without
+/// following a link) now a link.
+fn is_gone(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+    )
+}
+
+/// Counts the bytes a value serializes to, without keeping them.
+struct Counter(u64);
+
+impl std::io::Write for Counter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len() as u64;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// How many bytes a value takes on the wire (JSON escapes make control-heavy text several times its size).
+pub(crate) fn encoded_len<T: Serialize>(value: &T) -> u64 {
+    let mut counter = Counter(0);
+    if serde_json::to_writer(&mut counter, value).is_err() {
+        return u64::MAX;
+    }
+    counter.0
+}
+
+/// What an import request still has room for: raw text (`text`), and bytes of the encoded reply (`wire`).
+struct Room {
+    text: u64,
+    wire: u64,
+}
+
+/// Reads one found chat: the file must still be the one the scan saw (opened `O_NOFOLLOW`, same type and
+/// `(dev, ino)`), else `gone`. It is read only as far as the request still has room for, so it never reads past
+/// what could be accepted; what does not fit, in text or on the wire, is `too_large`.
+fn import_one(id: u32, found: &Found, room: &mut Room) -> Fetched {
+    use crate::import_chat::{ReadError, read_open_or_tail};
+    let only = |outcome| Fetched {
+        item: Item::only(id, outcome),
+        keep: None,
+    };
+    let file = match open_found(found) {
+        Ok(file) => file,
+        Err(error) if is_gone(&error) => return only(ItemOutcome::Gone),
+        Err(_) => return only(ItemOutcome::Failed),
+    };
+    match read_open_or_tail(file, room.text) {
+        Ok((text, tail)) => {
+            // What the string really holds in memory, not just its length.
+            let size = text.capacity() as u64;
+            if size > room.text {
+                return only(ItemOutcome::TooLarge);
+            }
+            let item = Item {
+                id,
+                outcome: ItemOutcome::Picked,
+                text: Some(text),
+                import_id: None,
+                origin: Some(found.origin.clone()),
+                source: Some(found.source),
+                tail,
+            };
+            // The item as it stands, plus what the commit adds to it (`,"import_id":4294967295`).
+            let wire = encoded_len(&item) + ITEM_COMMIT_SLACK;
+            if wire > room.wire {
+                return only(ItemOutcome::TooLarge);
+            }
+            room.text -= size;
+            room.wire -= wire;
+            Fetched {
+                item,
+                keep: Some((found.path.clone(), found.identity, tail)),
+            }
+        }
+        Err(ReadError::TooLarge) => only(ItemOutcome::TooLarge),
+        Err(ReadError::Failed) => only(ItemOutcome::Failed),
+    }
+}
+
+/// The checks of an `import_sources` request that need no file: at most [`IMPORT_MAX`] distinct ids.
+fn import_check(ids: &[u32]) -> Option<Reply> {
+    // The length first: a long list is `too_many` whatever it holds, and is never deduplicated.
+    if ids.len() > IMPORT_MAX {
+        return Some(Reply::TooMany);
+    }
+    let distinct: BTreeSet<u32> = ids.iter().copied().collect();
+    (ids.is_empty() || distinct.len() != ids.len()).then_some(Reply::Invalid)
+}
+
+/// Reads the ids of the latest scan, one at a time, within [`IMPORT_TEXT_MAX`] of text in all.
+fn import_read(registry: &Registry, scan: u32, ids: &[u32]) -> Vec<Fetched> {
+    let mut room = Room {
+        text: IMPORT_TEXT_MAX,
+        wire: IMPORT_WIRE_MAX - REPLY_ENVELOPE,
+    };
+    ids.iter()
+        .zip(registry.lookup(scan, ids))
+        .map(|(id, found)| match found {
+            None => Fetched {
+                item: Item::only(*id, ItemOutcome::Gone),
+                keep: None,
+            },
+            Some(found) => import_one(*id, &found, &mut room),
+        })
+        .collect()
+}
+
+/// Makes a finished read count: the paths of the chats read are remembered (for Refresh) and their handles
+/// go into the reply. Only the waiting request calls this, with a result that arrived in time ([`bounded_with`]).
+fn import_commit(
+    reads: Vec<Fetched>,
+    mut remember: impl FnMut(PathBuf, Identity, bool) -> u32,
+) -> Reply {
+    let items = reads
+        .into_iter()
+        .map(|Fetched { mut item, keep }| {
+            item.import_id = keep.map(|(path, identity, tail)| remember(path, identity, tail));
+            item
+        })
+        .collect();
+    Reply::Imported { items }
+}
+
+/// An `import_sources` request: the real session table and wait.
+pub(crate) async fn import_sources(scan: u32, ids: Vec<u32>) -> Reply {
+    import_bounded(
+        &REGISTRY,
+        IMPORT_WAIT,
+        scan,
+        ids,
+        || {},
+        |path, identity, tail| crate::import_chat::kept().remember_found(path, identity, tail),
+    )
+    .await
+}
+
+/// An `import_sources` request on a registry and a wait of the caller's. `before` runs first on the worker
+/// thread (tests stall it); `remember` runs only if the run is still wanted when it ends.
+async fn import_bounded(
+    registry: &'static Registry,
+    wait: Duration,
+    scan: u32,
+    ids: Vec<u32>,
+    before: impl FnOnce() + Send + 'static,
+    remember: impl FnMut(PathBuf, Identity, bool) -> u32 + Send,
+) -> Reply {
+    if let Some(reply) = import_check(&ids) {
+        return reply;
+    }
+    let answer = bounded_with(
+        registry,
+        wait,
+        move || {
+            before();
+            import_read(registry, scan, &ids)
+        },
+        move |reads| import_commit(reads, remember),
+    )
+    .await;
+    match answer {
+        Bound::Done(reply) => reply,
+        Bound::Busy => Reply::Busy,
+        Bound::Unavailable => Reply::Unavailable,
+    }
+}
 
 /// A finished scan, before it has a scan number. Holds the found files (paths): no `Debug`.
 struct Prepared {
@@ -849,16 +1141,6 @@ impl Prepared {
     }
 }
 
-/// Where a scan stands, decided under one lock by the thread (commit) and the waiting command (give up).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Phase {
-    Running,
-    /// The scan replaced the table; its reply is on its way.
-    Committed,
-    /// The command stopped waiting: the scan must not replace the table.
-    Abandoned,
-}
-
 /// The scan the command runs: the real caps and clocks, on its own thread, waited for with a bound.
 pub(crate) async fn sources(home: std::path::PathBuf, wanted: Vec<Source>) -> Reply {
     bounded(&REGISTRY, TOTAL_BUDGET + WAIT_MARGIN, move || {
@@ -869,67 +1151,103 @@ pub(crate) async fn sources(home: std::path::PathBuf, wanted: Vec<Source>) -> Re
             Limits::DEFAULT,
             &|| start.elapsed() > WALK_BUDGET,
             &|| start.elapsed() > TOTAL_BUDGET,
-            // PR 1 never reads the history store: no chat is known to be imported yet.
-            BTreeSet::new,
+            // The in-memory index only (never the disk): see `chat_history::origins`.
+            crate::chat_history::origins,
         )
     })
     .await
 }
 
-/// Runs `work` on its own detached thread and waits at most `wait` for it: the one authority over how long
-/// a scan may take, whatever the work does. One scan at a time: a request while one is running (also one the
-/// command gave up on, which holds the slot until its thread really ends) is `busy`. When the wait is over the
-/// answer is `unavailable`, and the late result is discarded: only a scan that is not abandoned may replace
-/// the table.
+/// How a bounded run ended when it did not give an answer of its own.
+pub(crate) enum Bound<T> {
+    Done(T),
+    /// Another scan, import or read holds the slot.
+    Busy,
+    /// The wait was over, the thread could not start, or it died.
+    Unavailable,
+}
+
+/// Runs `work` on its own detached thread and waits at most `wait` for its result: the one authority over how
+/// long a scan, an import or a Refresh read may take, whatever the work does. One at a time: a request while
+/// one is running (also one the command gave up on) is `Busy`; the slot is held by the thread and freed only
+/// when it really ends.
+///
+/// The worker only computes: it sends its result back (with the slot) and does nothing else. `commit` (what makes a result
+/// count: replacing the scan table, remembering paths for Refresh) runs here, in the waiting request, a short
+/// step, and only for a result that arrived before the deadline. After the deadline, or when the request is
+/// dropped, the receiver is gone, nobody commits and the late result is simply dropped by the worker, which
+/// then frees the slot as its thread ends. A request that gets its result in time frees the slot itself right
+/// after its commit, so the next request never meets a slot that is only still being let go of. There is no
+/// state shared between the two to get wrong.
+pub(crate) async fn bounded_with<R: Send + 'static, T>(
+    registry: &'static Registry,
+    wait: Duration,
+    work: impl FnOnce() -> R + Send + 'static,
+    commit: impl FnOnce(R) -> T,
+) -> Bound<T> {
+    let Some(running) = registry.claim() else {
+        return Bound::Busy;
+    };
+    // The deadline is a point in time, checked again right before the commit: a result and the timer can both
+    // be ready at one poll (the timeout polls the result first), and a result is never committed after it.
+    let deadline = tokio::time::Instant::now() + wait;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name("chat-sources".into())
+        .spawn(move || {
+            // The slot travels with the result: a request that stopped waiting leaves it with the thread, which
+            // drops it when it ends (the failed send hands both back here).
+            let result = work();
+            let _ = tx.send((result, running));
+        });
+    if spawned.is_err() {
+        return Bound::Unavailable;
+    }
+    match tokio::time::timeout(wait, rx).await {
+        Ok(Ok((result, running))) => settle(
+            result,
+            running,
+            tokio::time::Instant::now(),
+            deadline,
+            commit,
+        ),
+        Ok(Err(_)) | Err(_) => Bound::Unavailable,
+    }
+}
+
+/// The last step of a request that got its result: commit it if `now` is before `deadline`, else drop it. The
+/// slot is freed right after, so the next request never meets a slot that is only still being let go of.
+fn settle<R, T>(
+    result: R,
+    running: Running<'static>,
+    now: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+    commit: impl FnOnce(R) -> T,
+) -> Bound<T> {
+    let answer = if now < deadline {
+        Bound::Done(commit(result))
+    } else {
+        Bound::Unavailable
+    };
+    drop(running);
+    answer
+}
+
+/// [`bounded_with`] for a scan: its commit replaces the table.
 async fn bounded(
     registry: &'static Registry,
     wait: Duration,
     work: impl FnOnce() -> Result<Prepared, Reply> + Send + 'static,
 ) -> Reply {
-    let Some(running) = registry.claim() else {
-        return Reply::Busy;
-    };
-    let phase = std::sync::Arc::new(Mutex::new(Phase::Running));
-    let (tx, mut rx) = tokio::sync::oneshot::channel();
-    let thread_phase = phase.clone();
-    let spawned = std::thread::Builder::new()
-        .name("chat-sources".into())
-        .spawn(move || {
-            let _running = running; // released when the thread ends, not when the command stops waiting
-            let reply = match work() {
-                Ok(prepared) => {
-                    let mut phase = locked(&thread_phase);
-                    if *phase == Phase::Abandoned {
-                        return;
-                    }
-                    *phase = Phase::Committed;
-                    prepared.commit(registry)
-                }
-                Err(reply) => reply,
-            };
-            let _ = tx.send(reply);
-        });
-    if spawned.is_err() {
-        return Reply::Unavailable;
-    }
-    match tokio::time::timeout(wait, &mut rx).await {
-        Ok(Ok(reply)) => reply,
-        Ok(Err(_)) => Reply::Unavailable,
-        Err(_) => {
-            let abandoned = {
-                let mut phase = locked(&phase);
-                let running = *phase == Phase::Running;
-                if running {
-                    *phase = Phase::Abandoned;
-                }
-                running
-            };
-            if abandoned {
-                return Reply::Unavailable;
-            }
-            // Committed in the same instant: its reply is already on its way.
-            rx.await.unwrap_or(Reply::Unavailable)
-        }
+    let answer = bounded_with(registry, wait, work, move |done| match done {
+        Ok(prepared) => prepared.commit(registry),
+        Err(reply) => reply,
+    })
+    .await;
+    match answer {
+        Bound::Done(reply) => reply,
+        Bound::Busy => Reply::Busy,
+        Bound::Unavailable => Reply::Unavailable,
     }
 }
 
