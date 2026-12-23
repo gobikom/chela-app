@@ -1,0 +1,206 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { desktopInvoke } from "../bridge/desktop";
+import { IMPORT_MAX, importSources, scanSources, type FoundChat, type Scan, type SourceId } from "../bridge/chat-sources";
+import { newHistoryId } from "../bridge/chat-history";
+import { parseChat } from "../chat/import-chat";
+import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
+import { Card } from "../ui/Card";
+import { Checkbox } from "../ui/Checkbox";
+import { unsafeName } from "./drawable";
+import type { ChatImportControl } from "./chat-history";
+
+const P = "settings.history.";
+const HEADING = "m-0 text-xs font-semibold uppercase tracking-[.04em] text-muted";
+const SOURCES: readonly SourceId[] = ["claude_code", "codex"];
+// Product names are not translated.
+const NAME: Record<SourceId, string> = { claude_code: "Claude Code", codex: "Codex" };
+const STORED: Record<SourceId, "claude-code" | "codex"> = { claude_code: "claude-code", codex: "codex" };
+
+type Phase = "looking" | "ready" | "unavailable" | "none";
+type Outcome = { ok: number; total: number } | null;
+
+/**
+ * The import picker (#492): the chats Claude Code and Codex keep on this Mac, found by the desktop. Nothing here ever shows or logs a path; a
+ * chat title is the person's own text (rule #21), so it is drawn but never logged. Off the desktop the scan answers `null` and only the intro
+ * and the children (the "Choose a file instead…" link) are shown.
+ */
+export function ChatImport({ importer, fallbackIntro, children }: { importer: ChatImportControl; fallbackIntro: string; children: ReactNode }) {
+  const { t, i18n } = useTranslation();
+  const importFound = importer.importFound;
+  const offered = importFound !== undefined && desktopInvoke() !== undefined;
+  const [phase, setPhase] = useState<Phase>(offered ? "looking" : "none");
+  const [scan, setScan] = useState<Scan | null>(null);
+  const [enabled, setEnabled] = useState<ReadonlySet<SourceId>>(new Set(SOURCES));
+  const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [done, setDone] = useState<ReadonlySet<number>>(new Set());
+  const [outcome, setOutcome] = useState<Outcome>(null);
+  const [working, setWorking] = useState(false);
+  const alive = useRef(true);
+  const latest = useRef(0);
+  const resultLine = useRef<HTMLParagraphElement>(null);
+  const capId = useId();
+
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+
+  const look = useCallback(async () => {
+    const mine = ++latest.current;
+    setPhase("looking");
+    setOutcome(null);
+    const found = await scanSources(SOURCES);
+    if (!alive.current || mine !== latest.current) return;
+    if (found === null) { setPhase("none"); return; }
+    if (found === "busy" || found === "unavailable") { setPhase("unavailable"); return; }
+    setScan(found);
+    setEnabled(new Set(found.sources.filter((s) => s.status === "found" && s.count > 0).map((s) => s.source)));
+    setSelected(new Set());
+    setDone(new Set());
+    setPhase("ready");
+  }, []);
+  useEffect(() => { if (offered) void look(); }, [offered, look]);
+
+  const shown = useMemo(() => (scan?.rows ?? []).filter((row) => enabled.has(row.source)), [scan, enabled]);
+  const importable = (row: FoundChat) => !row.imported && !done.has(row.id);
+  const ticked = shown.filter((row) => selected.has(row.id) && importable(row));
+  const capped = ticked.length >= IMPORT_MAX;
+  const foundSources = new Set((scan?.sources ?? []).filter((s) => s.status === "found" && s.count > 0).map((s) => s.source));
+  const empty = phase === "ready" && (foundSources.size === 0 || (scan?.rows.length ?? 0) === 0);
+
+  const date = useMemo(() => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" }), [i18n.language]);
+  const size = (bytes: number) => bytes < 1024 * 1024
+    ? new Intl.NumberFormat(i18n.language, { style: "unit", unit: "kilobyte", maximumFractionDigits: 0 }).format(Math.max(1, Math.round(bytes / 1024)))
+    : new Intl.NumberFormat(i18n.language, { style: "unit", unit: "megabyte", maximumFractionDigits: 1 }).format(bytes / (1024 * 1024));
+
+  const toggle = (id: number, on: boolean) => setSelected((now) => {
+    const next = new Set(now);
+    if (on) next.add(id); else next.delete(id);
+    return next;
+  });
+  const toggleSource = (source: SourceId, on: boolean) => {
+    setEnabled((now) => { const next = new Set(now); if (on) next.add(source); else next.delete(source); return next; });
+    if (!on) setSelected((now) => new Set([...now].filter((id) => scan?.rows.find((row) => row.id === id)?.source !== source)));
+  };
+  const selectNew = () => setSelected(new Set(shown.filter(importable).slice(0, IMPORT_MAX).map((row) => row.id)));
+
+  const run = async () => {
+    if (working || !scan || !importFound || ticked.length === 0) return;
+    const ids = ticked.map((row) => row.id);
+    setWorking(true);
+    setOutcome(null);
+    const answer = await importSources(scan.scan, ids);
+    if (!alive.current) return;
+    let ok = 0;
+    const added: number[] = [];
+    if (answer !== null && typeof answer === "object") {
+      for (const item of answer.items) {
+        if (item.outcome !== "picked") continue;
+        const parsed = parseChat(item.text);
+        if (!parsed.ok) continue;
+        const { chat } = parsed;
+        importFound({
+          historyId: newHistoryId(), source: STORED[item.source], messages: chat.messages,
+          // Only the end of a very large file was read: older messages are not shown, whatever the parser kept.
+          truncated: chat.truncated || item.tail, importId: item.importId, origin: item.origin,
+        });
+        added.push(item.id);
+        ok += 1;
+      }
+    }
+    setDone((now) => new Set([...now, ...added]));
+    setSelected(new Set());
+    setOutcome({ ok, total: ids.length });
+    setWorking(false);
+    // The Import button is disabled now (nothing is ticked): the result is where attention goes.
+    requestAnimationFrame(() => resultLine.current?.focus());
+  };
+
+  if (phase === "none") return <>{fallbackIntro && <p className="m-0 text-13 text-muted">{fallbackIntro}</p>}{children}</>;
+
+  return (
+    <>
+      <p className="m-0 text-13 text-muted">{t(`${P}find_intro`)}</p>
+      {phase === "looking" && <p role="status" data-import-looking className="m-0 text-13 text-muted">{t(`${P}looking`)}</p>}
+      {phase === "unavailable" && (
+        <>
+          <p role="status" data-import-unavailable className="m-0 text-13 text-warn">{t(`${P}unavailable`)}</p>
+          <div><Button variant="secondary" size="sm" data-import-again onClick={() => void look()}>{t(`${P}again`)}</Button></div>
+        </>
+      )}
+      {phase === "ready" && scan && (
+        <>
+          <h3 className={HEADING}>{t(`${P}sources`)}</h3>
+          <Card variant="list" role="group" aria-label={t(`${P}sources`)} data-import-sources>
+            {SOURCES.map((source) => {
+              const found = foundSources.has(source);
+              const count = scan.sources.find((s) => s.source === source)?.count ?? 0;
+              return (
+                <div key={source} className="px-3.5 py-2.5">
+                  <Checkbox checked={found && enabled.has(source)} disabled={!found} onChange={(on) => toggleSource(source, on)} data-import-source={source}
+                    label={found ? `${NAME[source]} — ${t(`${P}source_count`, { count })}` : NAME[source]}
+                    description={found ? undefined : t(`${P}not_found`)} />
+                </div>
+              );
+            })}
+          </Card>
+          {empty ? (
+            <Card variant="dashed" pad="lg" data-import-empty className="flex flex-col gap-2">
+              <strong className="text-sm font-semibold text-fg">{t(`${P}empty_title`)}</strong>
+              <span className="text-13">{t(`${P}empty_body`)}</span>
+              <span className="text-13">{t(`${P}empty_none`)}</span>
+              <div><Button variant="secondary" size="sm" data-import-again onClick={() => void look()}>{t(`${P}again`)}</Button></div>
+            </Card>
+          ) : (
+            <>
+              <h3 className={HEADING}>{t(`${P}list_heading`)}</h3>
+              <Card variant="plain" pad="sm" className="flex flex-col gap-2" data-import-list>
+                <div className="flex items-center gap-2">
+                  <span className="min-w-0 flex-1 text-sm font-semibold text-fg">{t(`${P}found`, { count: shown.length })}</span>
+                  <Button variant="secondary" size="sm" data-import-select-new onClick={selectNew}>{t(`${P}select_new`)}</Button>
+                  {ticked.length > 0 && <Button variant="ghost" size="sm" data-import-select-none onClick={() => setSelected(new Set())}>{t(`${P}select_none`)}</Button>}
+                </div>
+                <div role="group" aria-label={t(`${P}list_heading`)} className="flex flex-col divide-y divide-row-line">
+                  {shown.map((row) => {
+                    const already = !importable(row);
+                    const on = selected.has(row.id) && !already;
+                    const blocked = !on && capped;
+                    const title = row.title !== null && row.title.trim() !== "" && !unsafeName(row.title) ? row.title : t(`${P}untitled`);
+                    return (
+                      <div key={row.id} data-import-row={row.id} className="flex items-center gap-3 py-2">
+                        <Checkbox checked={on} className="min-w-0 flex-1" onChange={(next) => toggle(row.id, next)}
+                          aria-disabled={already || blocked || undefined} aria-describedby={blocked && !already ? capId : undefined}
+                          label={<span className="block truncate">{title}</span>} />
+                        <Badge>{NAME[row.source]}</Badge>
+                        <span className="shrink-0 text-13 text-muted">{date.format(new Date(row.modified))}</span>
+                        <span className="hidden shrink-0 text-13 text-muted sm:inline">{size(row.bytes)}</span>
+                        {already && <Badge tone="ok">{t(`${P}already`)}</Badge>}
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-3 pt-1">
+                  <div role="status" className="min-w-0 flex-1 text-13 text-muted">
+                    <span data-import-selected>{t(`${P}selected`, { count: ticked.length })}</span>
+                    {capped && <span id={capId} data-import-cap className="ms-2 text-warn">{t(`${P}cap`, { max: IMPORT_MAX })}</span>}
+                  </div>
+                  <Button variant="primary" size="sm" data-import-run aria-disabled={ticked.length === 0 || working || undefined}
+                    onClick={() => void run()}>
+                    {ticked.length === 0 ? t(`${P}import_none`) : t(`${P}import_button`, { count: ticked.length })}
+                  </Button>
+                </div>
+              </Card>
+            </>
+          )}
+        </>
+      )}
+      {/* Always mounted so the result is announced when it appears. */}
+      <p ref={resultLine} tabIndex={-1} role="status" data-import-result
+        className={outcome === null ? "sr-only" : outcome.ok < outcome.total ? "m-0 text-13 text-warn" : "m-0 text-13 text-muted"}>
+        {outcome === null ? "" : outcome.ok === outcome.total
+          ? t(`${P}imported`, { count: outcome.ok })
+          : t(`${P}imported_partial`, { count: outcome.total - outcome.ok, ok: outcome.ok, total: outcome.total })}
+      </p>
+      {children}
+    </>
+  );
+}

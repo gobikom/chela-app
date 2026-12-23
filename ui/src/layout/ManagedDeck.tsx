@@ -6,7 +6,7 @@ import { connect, type Client } from "../bridge/client";
 import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from "../bridge/manager-client";
 import { type Bot, BOT_LIMIT, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
-import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
+import { createClosedTasks, useClosedTasks, type ClosedTask, type ImportedInput } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
 import { newBotId } from "../bots/bot-id";
@@ -982,7 +982,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const onImported = useCallback((id: TaskId) => { importedHistory(id); setViewing(id); show("home"); }, [importedHistory, show]);
   const importChat = useImportChat(closedTasks, onImported, refreshedHistory);
   const { importFile: pickImportFile, busy: importBusy, notice: importNotice } = importChat;
-  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice }), [pickImportFile, importBusy, importNotice]);
+  const importFound = useCallback((chat: ImportedInput) => { importedHistory(closedTasks.addImported(chat)); }, [importedHistory, closedTasks]);
+  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice, importFound }), [pickImportFile, importBusy, importNotice, importFound]);
   const [removeFailed, setRemoveFailed] = useState<TaskId | null>(null);
   const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task) => {

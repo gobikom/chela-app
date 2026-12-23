@@ -21,6 +21,7 @@ import { NOTE, Page } from "./screen";
 import { Card } from "../ui/Card";
 import { Switch } from "../ui/Switch";
 import { SetupCheck, SetupCheckContext } from "./SetupCheck";
+import { ChatImport } from "./ChatImport";
 import { ImportChatInline } from "./import-chat";
 
 export type SettingsTab = "ai" | "instructions" | "safety" | "display" | "setup" | "history" | "about";
@@ -147,14 +148,15 @@ function ChatHistoryTab({ clear }: { clear: ReturnType<typeof useHistoryClear> }
       {importer && (
         <section aria-labelledby="history-import-title" className="flex flex-col gap-2">
           <h2 id="history-import-title" className={SECTION_HEADING}>{t("settings.history.import_heading")}</h2>
-          <p className="m-0 text-13 text-muted">{t("settings.history.import_intro")}</p>
-          <div>
-            <Button variant="ghost" size="sm" data-import-file aria-disabled={importer.busy || undefined} onClick={() => { if (!importer.busy) importer.importFile(); }}>
-              {t("settings.history.import_file")}
-            </Button>
-          </div>
-          {/* Only a file pick fails here; a Refresh failure stays in the deck, next to the chat it belongs to. */}
-          <ImportChatInline notice={importer.notice?.kind === "refresh_failed" ? null : importer.notice} />
+          <ChatImport importer={importer} fallbackIntro={t("settings.history.import_intro")}>
+            <div>
+              <Button variant="ghost" size="sm" data-import-file aria-disabled={importer.busy || undefined} onClick={() => { if (!importer.busy) importer.importFile(); }}>
+                {t("settings.history.import_file")}
+              </Button>
+            </div>
+            {/* Only a file pick fails here; a Refresh failure stays in the deck, next to the chat it belongs to. */}
+            <ImportChatInline notice={importer.notice?.kind === "refresh_failed" ? null : importer.notice} />
+          </ChatImport>
         </section>
       )}
       {clear.kept && (

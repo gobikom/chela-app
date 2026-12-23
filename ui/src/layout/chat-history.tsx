@@ -4,7 +4,7 @@ import {
   clearHistory, dismissHistoryNotice, listHistory, newHistoryId, putHistory, quitReady, removeHistory,
   type HistoryEntry, type HistoryNotice, type StoredChat, type StoredMessage,
 } from "../bridge/chat-history";
-import { fitsCap, type ClosedInput, type ClosedMessage, type ClosedTask, type ClosedTasks } from "../bridge/closed-tasks";
+import { fitsCap, type ClosedInput, type ImportedInput, type ClosedMessage, type ClosedTask, type ClosedTasks } from "../bridge/closed-tasks";
 import type { TaskId } from "../bridge/management";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
@@ -28,7 +28,11 @@ export function useChatHistoryControl(): ChatHistoryControl | null {
 }
 
 /** What Settings › Chat history needs to bring a chat in: start the file picker, whether one is running, and the last failure (a fixed kind, never a path). */
-export type ChatImportControl = { importFile: () => void; busy: boolean; notice: ImportNotice };
+export type ChatImportControl = {
+  importFile: () => void; busy: boolean; notice: ImportNotice;
+  /** Adds one chat the picker read to the closed tasks and the stored history, without opening it (bulk import stays on the tab). Absent: no picker. */
+  importFound?: (chat: ImportedInput) => void;
+};
 export const ChatImportContext = createContext<ChatImportControl | null>(null);
 export function useChatImportControl(): ChatImportControl | null {
   return useContext(ChatImportContext);
