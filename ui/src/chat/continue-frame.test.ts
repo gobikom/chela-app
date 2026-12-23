@@ -59,4 +59,23 @@ describe("Continue in chela: the signed prompt line fits chela's stdin limit (#5
     expect(text.endsWith("go\ufffd")).toBe(true);
     expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
   });
+
+  it("keeps the end of a huge newest turn made of control characters (6 escaped bytes each), never an empty transcript", () => {
+    const tailText = "IMPORTANT-TRAILING-TEXT";
+    const text = buildContinuePrompt({ source: "claude-code", messages: [{ role: "user", text: `${"\u0001".repeat(100_000)}${tailText}` }], text: "go" });
+    expect(text).toContain(`… `);
+    expect(text).toContain(tailText);
+    expect(text).toContain("\u0001"); // as much of the control run as the budget allows
+    expect(promptWireBytes(text)).toBeLessThanOrEqual(MAX_PROMPT_WIRE_BYTES);
+    expect(promptWireBytes(text)).toBeGreaterThan(MAX_PROMPT_WIRE_BYTES - 6 - 4); // the longest suffix that fits
+  });
+
+  it("fits the budget for a newest turn mixing emoji, surrogate pairs, quotes, backslashes and control characters", () => {
+    const unit = '😀𝄞"\\\u0007\n\tก\u001f';
+    const text = buildContinuePrompt({ source: "codex", messages: [{ role: "user", text: unit.repeat(20_000) }], text: "go" });
+    expect(promptWireBytes(text)).toBeLessThanOrEqual(MAX_PROMPT_WIRE_BYTES);
+    expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/); // no split pair
+    expect(bytes(signedLine(text))).toBeLessThanOrEqual(CHELA_LINE_MAX);
+    expect(text).toContain("😀𝄞");
+  });
 });

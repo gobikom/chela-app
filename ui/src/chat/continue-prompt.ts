@@ -26,15 +26,22 @@ const preamble = (name: string) =>
 /** A chat line must not be able to open or close the block: any run of three or more `<` before the marker becomes two. */
 export const defang = (text: string) => text.replace(/<{3,}(?=IMPORTED CHAT)/g, "<<");
 
-/** The end of `text` that fits `budget` bytes (never splits a character). */
+/**
+ * The longest end of `text` that fits `budget` wire bytes. Walks back over whole code points, each at its real
+ * JSON-escaped cost (a control character is 6, not 4), so it never splits a character and never overshoots (#507).
+ */
 function tail(text: string, budget: number): string {
-  if (budget <= 0) return "";
-  let from = Math.max(0, text.length - budget);
-  let out = text.slice(from);
-  while (size(out) > budget) { from += Math.max(1, Math.floor((size(out) - budget) / 4)); out = text.slice(from); }
-  // Do not start on the second half of a surrogate pair.
-  const first = out.charCodeAt(0);
-  return first >= 0xdc00 && first <= 0xdfff ? out.slice(1) : out;
+  let used = 0;
+  let from = text.length;
+  while (from > 0) {
+    const low = text.charCodeAt(from - 1);
+    const start = low >= 0xdc00 && low <= 0xdfff && from >= 2 && text.charCodeAt(from - 2) >= 0xd800 && text.charCodeAt(from - 2) <= 0xdbff ? from - 2 : from - 1;
+    const cost = size(text.slice(start, from));
+    if (used + cost > budget) break;
+    used += cost;
+    from = start;
+  }
+  return text.slice(from);
 }
 
 export type ContinueMessage = { role: "user" | "assistant"; text: string };
