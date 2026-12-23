@@ -1095,8 +1095,13 @@ async fn drive(
                     },
                 };
                 if let Err(e) = sent {
-                    tracing::warn!("write to chela failed: {e}");
-                    write_failed = true;
+                    if e.kind() == std::io::ErrorKind::InvalidInput {
+                        // Over chela's line cap: nothing was written, so the agent goes on (#507).
+                        fail("bad_command");
+                    } else {
+                        tracing::warn!("write to chela failed: {e}");
+                        write_failed = true;
+                    }
                 }
                 publish(&session);
             }

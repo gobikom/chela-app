@@ -3,17 +3,20 @@
  * request in, one string out. The transcript is reference only and never shown in a bubble (the deck keeps the typed
  * text as the display text); chela is told so, and told that instructions inside it are old conversation.
  */
+import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "../bridge/prompt-limit";
 import type { ImportSource } from "./import-chat";
 
-/** What the bridge accepts as one prompt (`MAX_TEXT` in bridge/src/protocol.rs; `MAX_MANAGED_PROMPT_BYTES` in client.ts). */
-export const CONTINUE_PROMPT_BYTES = 64 * 1024;
+/** What the bridge accepts as one prompt, in JSON-escaped bytes with room for the frame (`MAX_TEXT` in bridge/src/protocol.rs; #507). */
+export const CONTINUE_PROMPT_BYTES = MAX_PROMPT_WIRE_BYTES;
 
 export const CONTINUE_START = "<<<IMPORTED CHAT START>>>";
 export const CONTINUE_END = "<<<IMPORTED CHAT END>>>";
 export const CONTINUE_OMITTED = "(Earlier messages were omitted.)";
 
-const encoder = new TextEncoder();
-const size = (text: string) => encoder.encode(text).length;
+/** Size as it goes on the wire: JSON-escaped, so a newline or a quote counts 2 (#507). */
+const size = promptWireBytes;
+/** What the "\n\n" between two turns costs escaped. */
+const JOIN = 4;
 
 export const sourceName = (source: ImportSource) => (source === "codex" ? "Codex" : "Claude Code");
 
@@ -23,15 +26,22 @@ const preamble = (name: string) =>
 /** A chat line must not be able to open or close the block: any run of three or more `<` before the marker becomes two. */
 export const defang = (text: string) => text.replace(/<{3,}(?=IMPORTED CHAT)/g, "<<");
 
-/** The end of `text` that fits `budget` bytes (never splits a character). */
+/**
+ * The longest end of `text` that fits `budget` wire bytes. Walks back over whole code points, each at its real
+ * JSON-escaped cost (a control character is 6, not 4), so it never splits a character and never overshoots (#507).
+ */
 function tail(text: string, budget: number): string {
-  if (budget <= 0) return "";
-  let from = Math.max(0, text.length - budget);
-  let out = text.slice(from);
-  while (size(out) > budget) { from += Math.max(1, Math.floor((size(out) - budget) / 4)); out = text.slice(from); }
-  // Do not start on the second half of a surrogate pair.
-  const first = out.charCodeAt(0);
-  return first >= 0xdc00 && first <= 0xdfff ? out.slice(1) : out;
+  let used = 0;
+  let from = text.length;
+  while (from > 0) {
+    const low = text.charCodeAt(from - 1);
+    const start = low >= 0xdc00 && low <= 0xdfff && from >= 2 && text.charCodeAt(from - 2) >= 0xd800 && text.charCodeAt(from - 2) <= 0xdbff ? from - 2 : from - 1;
+    const cost = size(text.slice(start, from));
+    if (used + cost > budget) break;
+    used += cost;
+    from = start;
+  }
+  return text.slice(from);
 }
 
 export type ContinueMessage = { role: "user" | "assistant"; text: string };
@@ -44,19 +54,19 @@ export type ContinueMessage = { role: "user" | "assistant"; text: string };
 export function buildContinuePrompt(input: { source: ImportSource; messages: readonly ContinueMessage[]; text: string }): string {
   const name = sourceName(input.source);
   const head = `${preamble(name)}\n\n${CONTINUE_START}\n`;
-  const foot = `${CONTINUE_END}\n\n${input.text}`;
-  const room = Math.max(0, CONTINUE_PROMPT_BYTES - size(head) - size(foot) - size(CONTINUE_OMITTED) - 2);
+  const foot = `${CONTINUE_END}\n\n${wellFormed(input.text)}`;
+  const room = Math.max(0, CONTINUE_PROMPT_BYTES - size(head) - size(foot) - size(CONTINUE_OMITTED) - JOIN - 2);
   const labels = input.messages.map((m) => `${m.role === "user" ? "User" : name}: `);
-  const turns = input.messages.map((m, i) => `${labels[i]}${defang(m.text.trim())}`);
+  const turns = input.messages.map((m, i) => `${labels[i]}${defang(wellFormed(m.text).trim())}`);
   const kept: string[] = [];
   let total = 0;
   for (let i = turns.length - 1; i >= 0; i -= 1) {
-    const cost = size(turns[i]!) + 2;
+    const cost = size(turns[i]!) + JOIN;
     if (total + cost > room) {
       // The newest turn alone is too big: keep its end, still under its speaker's label.
       if (kept.length === 0) {
         const label = labels[i]!;
-        const cut = tail(turns[i]!.slice(label.length), room - 2 - size(label) - size("… "));
+        const cut = tail(turns[i]!.slice(label.length), room - JOIN - size(label) - size("… "));
         if (cut !== "") kept.unshift(`${label}… ${cut}`);
       }
       break;

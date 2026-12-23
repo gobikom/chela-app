@@ -1,6 +1,6 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 // "Continue in chela" on an imported chat (#352): the composer, the start path, and what is shown versus what is sent.
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { importChat } from "../bridge/desktop";
@@ -119,4 +119,31 @@ it("if the prompt is never confirmed, the 'not sent' card shows and copies only 
   const card = await waitFor(() => { const c = document.querySelector("[data-not-sent]") as HTMLElement; expect(c).not.toBeNull(); return c; });
   expect(card.querySelector("[data-held-text]")).toHaveTextContent(/^Book the hotel$/);
   expect(card).not.toHaveTextContent(SECRET);
+});
+
+// #507: the closed view says nothing for a sent message and one fixed line for "not sure"; never a raw key.
+it("shows the prompt status only for unknown, and never a raw key", () => {
+  const messages: ClosedTask["messages"] = (["queued", "pending", "unknown", "sent"] as const).map((promptStatus, i) => ({ id: `m${i}`, role: "user" as const, text: `msg ${i}`, promptStatus } as ClosedTask["messages"] extends (infer M)[] | null ? M : never));
+  render(<ClosedTaskView task={{ ...row("closed"), messages }} onBack={() => {}} onSave={() => {}} onRemove={() => {}} />);
+  expect(screen.getAllByText(en["chat.prompt_unknown"])).toHaveLength(2); // "unknown" and a stored "pending"
+  expect(document.body.textContent).not.toMatch(/chat\.prompt_/);
+});
+
+it("the continue box is a footer outside the scrolling message list", () => {
+  render(<ClosedTaskView task={row("imported-codex")} onBack={() => {}} onSave={() => {}} onRemove={() => {}} onContinue={() => {}} start={start} />);
+  const scroller = document.querySelector("[data-closed-scroll]")!;
+  expect(scroller.querySelector("[data-closed-message]")).not.toBeNull();
+  expect(scroller.querySelector("[data-continue]")).toBeNull();
+  expect(document.querySelector("[data-closed-footer] [data-continue]")).not.toBeNull();
+  expect(scroller.querySelector("[data-closed-back]")).toBeNull();
+});
+
+it("a request that leaves no room for the first prompt starts no task, says so, and keeps the draft (#507)", async () => {
+  const { management, user } = await openImported();
+  const request = "x".repeat(65_000); // the request alone fits, but with the preamble and delimiters the prompt is over the limit
+  fireEvent.change(box(), { target: { value: request } });
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(creates(management)).toHaveLength(0);
+  expect(screen.getByRole("alert")).toHaveTextContent(en["error.prompt_too_long"]);
+  expect(box()).toHaveValue(request);
 });

@@ -286,16 +286,18 @@ async fn a_controller_that_joins_after_the_stop_is_told() {
 
 #[tokio::test]
 async fn a_prompt_full_of_escapes_is_not_cut_off_by_the_frame_cap() {
-    use chela_bridge::protocol::MAX_TEXT;
+    use chela_bridge::protocol::{INPUT_LINE_MAX, MAX_TEXT};
     let rig = rig(support::RECORD).await;
     let mut ws = rig.connect().await;
-    // MAX_TEXT quotes escape to twice the bytes on the wire: valid, and must arrive.
-    let text = "\"".repeat(MAX_TEXT);
+    // The widest text whose escaped form still fits (a quote escapes to two bytes): valid, and must arrive,
+    // as a signed line chela's stdin limit accepts (#507).
+    let text = "\"".repeat(MAX_TEXT / 2);
     send(&mut ws, &json!({"type":"prompt","text":text}).to_string()).await;
     let frames = rig.recorded_count(1).await;
-    assert_eq!(frames[0]["text"].as_str().map(str::len), Some(MAX_TEXT));
-    // One byte over the limit gets `bad_command` over the wire, not a closed socket.
-    let over = json!({"type":"prompt","text":"\"".repeat(MAX_TEXT + 1)}).to_string();
+    assert_eq!(frames[0]["text"].as_str().map(str::len), Some(MAX_TEXT / 2));
+    assert!(frames[0].to_string().len() <= INPUT_LINE_MAX);
+    // One byte over the escaped limit gets `bad_command` over the wire, not a closed socket.
+    let over = json!({"type":"prompt","text":"\"".repeat(MAX_TEXT / 2 + 1)}).to_string();
     assert_eq!(ask(&mut ws, &over).await, err("bad_command"));
     send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
     let frames = rig.recorded_count(2).await;

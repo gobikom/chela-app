@@ -62,14 +62,27 @@ function managedChat() {
 }
 
 describe("Chat", () => {
-  it("keeps a managed draft exceeding the Bridge byte limit without sending it", async () => {
+  it("keeps an escape-heavy managed draft, short by raw bytes but over the limit once escaped, and sends no frame (#507)", async () => {
     const { managed, socket } = managedChat();
-    const draft = "ก".repeat(21_846);
+    const draft = '"'.repeat(32_600); // 32,600 raw bytes, 65,200 escaped
     const composer = screen.getByRole("textbox");
     fireEvent.change(composer, { target: { value: draft } });
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(socket.send.mock.calls.length).toBe(0);
-    expect(screen.getByText("This message is too long. The limit is 64 KiB.")).toHaveAttribute("role", "status");
+    expect(screen.getByText(en["error.prompt_too_long"])).toHaveAttribute("role", "status");
+    await waitFor(() => expect((composer as HTMLTextAreaElement).value).toBe(draft));
+    expect(useStore.getState().messages).toHaveLength(0);
+    managed.close();
+  });
+
+  it("keeps a managed draft exceeding the Bridge byte limit without sending it", async () => {
+    const { managed, socket } = managedChat();
+    const draft = "ก".repeat(21_675); // 65,025 bytes: one over the limit
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, { target: { value: draft } });
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(socket.send.mock.calls.length).toBe(0);
+    expect(screen.getByText(en["error.prompt_too_long"])).toHaveAttribute("role", "status");
     await waitFor(() => expect((composer as HTMLTextAreaElement).value.length).toBe(draft.length));
     expect(useStore.getState().messages).toHaveLength(0);
     managed.close();

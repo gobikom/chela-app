@@ -83,3 +83,42 @@ test("EN: Continue in chela starts a new task; the bubble shows only the typed t
   expect(sent).toContain("Where is the quarterly report?");
   expect(sent.endsWith("Now write the summary")).toBe(true);
 });
+
+test("EN: in a long imported chat the Continue box stays in view and the list opens at the newest message (#507)", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  const long = Array.from({ length: 60 }, (_, i) => ({
+    type: i % 2 ? "assistant" : "user",
+    message: { role: i % 2 ? "assistant" : "user", content: i % 2 ? [{ type: "text", text: `Reply number ${i}` }] : `Question number ${i}` },
+  })).map((record) => JSON.stringify(record)).join("\n");
+  await chooseFile(page, { name: "long.jsonl", buffer: Buffer.from(long) });
+  await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
+
+  // The box is in the window without any scrolling, and so is the heading; only the messages scroll.
+  await expect(page.getByRole("textbox", { name: "Message to chela" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText("Reply number 59")).toBeInViewport();
+  await expect(page.getByText("Question number 0", { exact: true })).not.toBeInViewport();
+  // The prompt-status line never shows a raw key.
+  await expect(page.locator("[data-closed-view]")).not.toContainText("chat.prompt_");
+});
+
+test("EN: the transcript scrolls from the keyboard in a plain-text chat, and the heading and the Continue box stay visible (#507)", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  // Only user messages: plain text, nothing tabbable inside the list.
+  const plain = Array.from({ length: 60 }, (_, i) => JSON.stringify({ type: "user", message: { role: "user", content: `Plain question ${i}` } })).join("\n");
+  await chooseFile(page, { name: "plain.jsonl", buffer: Buffer.from(plain) });
+  const heading = page.getByRole("heading", { name: "Imported from Claude Code" });
+  await expect(heading).toBeFocused();
+  const region = page.getByRole("region", { name: "Chat messages (scrollable)" });
+  for (let i = 0; i < 10 && !(await region.evaluate((el) => el === document.activeElement)); i += 1) await page.keyboard.press("Tab");
+  await expect(region).toBeFocused();
+  const top = () => region.evaluate((el) => el.scrollTop);
+  const before = await top();
+  expect(before).toBeGreaterThan(0); // opened at the newest message
+  await page.keyboard.press("PageUp");
+  await expect.poll(top).toBeLessThan(before);
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("textbox", { name: "Message to chela" })).toBeInViewport({ ratio: 1 });
+});

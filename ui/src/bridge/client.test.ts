@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_ATTEMPTS, SKILL_DEADLINE_MS, STABLE_OPEN_MS, backoff, connect, takeToken } from "./client";
+import { MAX_ATTEMPTS, MAX_MANAGED_PROMPT_BYTES, SKILL_DEADLINE_MS, STABLE_OPEN_MS, backoff, connect, takeToken } from "./client";
 import { createTaskStore } from "./store";
 
 const useStore = createTaskStore();
@@ -95,10 +95,11 @@ describe("connect", () => {
     client.close();
   });
 
-  it("accepts a managed prompt of exactly 64 KiB", () => {
+  it("accepts a managed prompt of exactly the limit, counted as JSON-escaped bytes, and refuses one byte more (#507)", () => {
     const { sockets, client } = harness(true);
     sockets[0]!.onopen!();
-    expect(client.sendPrompt?.("ก".repeat(21_845) + "a")).toBe(true);
+    expect(client.sendPrompt?.("ก".repeat(21_674) + "aa")).toBe(true);
+    expect(client.sendPrompt?.("\n".repeat(MAX_MANAGED_PROMPT_BYTES / 2 + 1))).toBe("too_long");
     expect(sockets[0]!.sent).toHaveLength(1);
     client.close();
   });
