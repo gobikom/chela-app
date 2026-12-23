@@ -400,24 +400,34 @@ fn home_dir() -> Option<PathBuf> {
         if from_env.is_some() {
             return from_env;
         }
-        let mut buf = vec![0u8; 4096];
-        // SAFETY: an all-zero `passwd` is a valid out-parameter; `getpwuid_r` fills it and `buf`
-        // only for the duration of this call, and we copy `pw_dir` out before either goes away.
-        unsafe {
-            let mut pwd: libc::passwd = std::mem::zeroed();
-            let mut out: *mut libc::passwd = std::ptr::null_mut();
-            let rc = libc::getpwuid_r(
-                libc::geteuid(),
-                &mut pwd,
-                buf.as_mut_ptr().cast(),
-                buf.len(),
-                &mut out,
-            );
-            if rc != 0 || out.is_null() || pwd.pw_dir.is_null() {
-                return None;
+        // The record can need more than 4 KiB: grow the buffer on ERANGE, up to 1 MiB.
+        let mut size = 4096usize;
+        loop {
+            let mut buf = vec![0u8; size];
+            // SAFETY: an all-zero `passwd` is a valid out-parameter; `getpwuid_r` fills it and
+            // `buf` only for the duration of this call, and we copy `pw_dir` out before either
+            // goes away.
+            unsafe {
+                let mut pwd: libc::passwd = std::mem::zeroed();
+                let mut out: *mut libc::passwd = std::ptr::null_mut();
+                let rc = libc::getpwuid_r(
+                    libc::geteuid(),
+                    &mut pwd,
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    &mut out,
+                );
+                if rc == libc::ERANGE && size < (1 << 20) {
+                    size *= 2;
+                    continue;
+                }
+                if rc != 0 || out.is_null() || pwd.pw_dir.is_null() {
+                    return None;
+                }
+                let dir = std::ffi::CStr::from_ptr(pwd.pw_dir).to_bytes().to_vec();
+                return Some(PathBuf::from(std::ffi::OsString::from_vec(dir)))
+                    .filter(|h| h.is_absolute());
             }
-            let dir = std::ffi::CStr::from_ptr(pwd.pw_dir).to_bytes().to_vec();
-            Some(PathBuf::from(std::ffi::OsString::from_vec(dir))).filter(|h| h.is_absolute())
         }
     }
     #[cfg(not(unix))]
