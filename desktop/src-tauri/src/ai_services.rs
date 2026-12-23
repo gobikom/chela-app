@@ -770,7 +770,16 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
         .into_iter()
         .collect();
     env.push(("CHELA_MODEL", model.to_owned()));
-    let ran = probe::run(chela, &["--self-test"], &env, ctx.test_wait, ctx.cancel);
+    // chela prints its provider auth failure token, then retries the same key after its own 25 s limit
+    // (gobikom/chela#383), so a wrong key can never turn into a pass: stop at the token instead of waiting.
+    let ran = probe::run_stopping_on(
+        chela,
+        &["--self-test"],
+        &env,
+        ctx.test_wait,
+        ctx.cancel,
+        AUTH_FAILED,
+    );
     // `env` and `key` held the key: gone before anything is classified or returned.
     drop(env);
     drop(key);
@@ -782,15 +791,34 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
     }
 }
 
+/// chela's fixed stderr line start for a provider auth rejection (`[chela] auth failed on <model> (...)`). Only this
+/// prefix is matched; the rest of the line is never read.
+const AUTH_FAILED: &[u8] = b"[chela] auth failed on ";
+
 /// Maps a self-test run to a fixed result. Only fixed tokens are matched; the text is then dropped.
 fn classify(ran: &probe::Ran, own_key: bool) -> TestResult {
+    let contains = |text: &[u8], needle: &[u8]| text.windows(needle.len()).any(|w| w == needle);
+    // The provider rejected the credential before the run ran out of time: that, not the time, is the answer.
+    let rejected = || {
+        if own_key {
+            TestResult::KeyRejected
+        } else {
+            TestResult::NotSignedIn
+        }
+    };
     let (code, stdout, stderr) = match ran {
         probe::Ran::Exited {
             code,
             stdout,
             stderr,
         } => (*code, stdout, stderr),
-        probe::Ran::TimedOut => return TestResult::Timeout,
+        probe::Ran::TimedOut { stdout, stderr } => {
+            return if contains(stderr, AUTH_FAILED) || contains(stdout, AUTH_FAILED) {
+                rejected()
+            } else {
+                TestResult::Timeout
+            };
+        }
         probe::Ran::NotRun => return TestResult::NotRun,
     };
     if code == Some(0) {
@@ -813,17 +841,19 @@ fn classify(ran: &probe::Ran, own_key: bool) -> TestResult {
     if seen(b"agent/ models are not supported") {
         TestResult::ModelNotTestable
     } else if seen(b"provider unavailable (provider_auth)") {
-        if own_key {
-            TestResult::KeyRejected
-        } else {
-            TestResult::NotSignedIn
-        }
+        rejected()
     } else if seen(b"provider unavailable (provider_unreachable)") {
         TestResult::Unreachable
     } else if seen(b"provider unavailable (credential_unreadable)") {
         TestResult::CredentialUnreadable
     } else if seen(b"FAIL self-test: timed out after") {
-        TestResult::Timeout
+        // chela retries a rejected credential past its own 25 s limit (gobikom/chela#383): the rejection
+        // it already printed is the answer, not the timeout.
+        if seen(AUTH_FAILED) {
+            rejected()
+        } else {
+            TestResult::Timeout
+        }
     } else if seen(b"FAIL echo task: echo task failed:") {
         TestResult::ServiceRejected
     } else {

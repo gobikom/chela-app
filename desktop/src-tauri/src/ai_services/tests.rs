@@ -1241,6 +1241,25 @@ fn exited(code: i32, err: &str) -> probe::Ran {
     }
 }
 
+fn timed_out(err: &str) -> probe::Ran {
+    probe::Ran::TimedOut {
+        stdout: Vec::new(),
+        stderr: err.as_bytes().to_vec(),
+    }
+}
+
+/// The auth line of the real chela 1.62.0 (OpenCode, wrong key), as recorded; it holds no key.
+const AUTH_LINE: &str = "[chela] auth failed on opencode/deepseek-v4.1-flash (opencode returned 401 Unauthorized: {\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid credential\"}}) \u{2014} retrying same model in 30s (1/3)\n";
+/// The whole stderr of that run: startup lines, the auth line, then chela's own limit.
+const AUTH_THEN_TIMEOUT: &str = concat!(
+    "[prompt] system prompt: 2426 chars (~606 tokens, 6 sections)\n",
+    "[chela] auth failed on opencode/deepseek-v4.1-flash (opencode returned 401 Unauthorized: {\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid credential\"}}) \u{2014} retrying same model in 30s (1/3)\n",
+    "self-test: PASS /model\n",
+    "self-test: PASS /status\n",
+    "self-test: FAIL self-test: timed out after 25s\n",
+    "self-test: FAILED\n",
+);
+
 /// P8: each fixed token maps to its result; any other text is `service_error`.
 #[test]
 fn stderr_classification_table() {
@@ -1323,7 +1342,28 @@ fn stderr_classification_table() {
             false,
             TestResult::ServiceError,
         ),
-        (probe::Ran::TimedOut, false, TestResult::Timeout),
+        (timed_out(""), false, TestResult::Timeout),
+        // Recorded from the real chela 1.62.0 with a wrong OpenCode key: the 401 is printed, then chela's own
+        // 25 s limit ends the run (it would retry the same key after 30 s, gobikom/chela#383).
+        (exited(1, AUTH_THEN_TIMEOUT), true, TestResult::KeyRejected),
+        (exited(1, AUTH_THEN_TIMEOUT), false, TestResult::NotSignedIn),
+        // The same, cut off by the host (its wait or an early stop) before chela printed its own limit line.
+        (timed_out(AUTH_LINE), true, TestResult::KeyRejected),
+        (timed_out(AUTH_LINE), false, TestResult::NotSignedIn),
+        // A timeout with no rejection on stderr stays a timeout, whoever ends the run.
+        (
+            exited(
+                1,
+                "[chela] retrying\nself-test: FAIL self-test: timed out after 25s\n",
+            ),
+            true,
+            TestResult::Timeout,
+        ),
+        (
+            timed_out("[prompt] system prompt: 2426 chars\n"),
+            true,
+            TestResult::Timeout,
+        ),
         (probe::Ran::NotRun, false, TestResult::NotRun),
     ];
     for (ran, own_key, want) in cases {
@@ -1380,8 +1420,8 @@ fn a_hanging_self_test_times_out_and_its_group_is_stopped() {
         gave_up.set(gave_up.get() || late);
         late
     };
-    let ran = probe::run_until(&chela, &["--self-test"], &[], &expired, &cancel);
-    assert!(matches!(ran, probe::Ran::TimedOut));
+    let ran = probe::run_until(&chela, &["--self-test"], &[], &expired, &cancel, &[]);
+    assert!(matches!(ran, probe::Ran::TimedOut { .. }));
     assert!(!gave_up.get(), "the child never became ready");
     let (pid, grandchild) = (
         pid_file(&f.path("chela.pid")),
@@ -1389,6 +1429,30 @@ fn a_hanging_self_test_times_out_and_its_group_is_stopped() {
     );
     wait_gone(pid);
     wait_gone(grandchild);
+}
+
+/// A wrong key: chela prints its auth rejection and then keeps waiting (it retries only after its own limit). The
+/// host stops at the token, with the long `test_wait` untouched, and the result is the rejection, not a timeout.
+#[cfg(unix)]
+#[test]
+fn a_printed_auth_rejection_ends_the_test_at_once() {
+    let f = Fixture::new().chela(
+        "1.56.0",
+        STATUS_JSON,
+        "echo $$ > \"$0.pid\"; echo '[chela] auth failed on opencode/deepseek-v4.1-flash (opencode returned 401 Unauthorized) - retrying same model in 30s (1/3)' >&2; exec sleep 1000",
+    );
+    f.save(KeyProvider::Opencode, KEY);
+    let reply = f.test("opencode/deepseek-v4.1-flash");
+    match reply {
+        Reply::Tested {
+            result, app_key, ..
+        } => {
+            assert_eq!(result, TestResult::KeyRejected);
+            assert!(app_key);
+        }
+        _ => panic!("expected a Test result"),
+    }
+    wait_gone(pid_file(&f.path("chela.pid")));
 }
 
 /// Review 3: stopping a child that was reaped elsewhere signals nothing and does not wait out the grace.
