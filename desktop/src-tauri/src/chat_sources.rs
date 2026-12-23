@@ -5,9 +5,10 @@
 //! depth and name shape under the two fixed roots are read, within the count, size and time caps. The page
 //! gets fixed metadata only: an opaque id (a small number from the table of the latest scan), a title, a
 //! date, a size, the source and whether the chat is already imported. One more value leaves, by owner decision
-//! (2026-12-24): the chat's own work folder (`cwd` in the session file), cleaned by [`clean_folder`] and only if
-//! it is still a folder, so Continue can start there. It is the work folder the person chose, never where the
-//! session file is kept, and like the title it is shown on a row and never logged.
+//! (2026-12-24), and only in the import reply of a chat the person ticked, never in the scan: the chat's own work
+//! folder (`cwd` in the session file), checked by [`clean_folder`] and only if it is still a folder. It is the work
+//! folder the person chose, never where the session file is kept, and like the title it is shown on a row and
+//! never logged. Continue re-checks it when it is used ([`continue_folder`]).
 //!
 //! Links: every ancestor is looked up by path with `symlink_metadata`, and a root, folder or file that is
 //! itself a link is skipped. That is a check of the path at one moment, not a hold on it: a same-user process
@@ -47,6 +48,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// The most chats one scan lists (the newest by modified time).
 pub(crate) const LIST_MAX: usize = 1_000;
@@ -120,8 +122,6 @@ pub(crate) struct SourceState {
 pub(crate) struct Row {
     id: u32,
     title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    folder: Option<String>,
     modified: i64,
     bytes: u64,
     source: Source,
@@ -583,8 +583,8 @@ fn typed_in(record: &Map<String, Value>, source: Source) -> Option<String> {
     }
 }
 
-/// Characters a title never keeps: controls, bidi controls, zero-width and joiner-like marks (U+061C,
-/// U+200B-U+200F, U+202A-U+202E, U+2060, U+2066-U+2069, U+FEFF). The importer derives no title and strips
+/// Characters a title never keeps: controls, bidi controls and zero-width marks (U+061C,
+/// U+200B, U+200C, U+200E, U+200F, U+202A-U+202E, U+2060, U+2066-U+2069, U+FEFF). The importer derives no title and strips
 /// none of these from message text; the shared cases in `testdata/chat-title-cases.json` define the rule and
 /// the page's parity test (PR 2) must apply the same strip when it computes the expected title.
 fn hidden(c: char) -> bool {
@@ -592,7 +592,8 @@ fn hidden(c: char) -> bool {
         || matches!(
             c,
             '\u{061C}'
-                | '\u{200B}'..='\u{200F}'
+                | '\u{200B}'..='\u{200C}'
+                | '\u{200E}'..='\u{200F}'
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'
                 | '\u{2066}'..='\u{2069}'
@@ -601,7 +602,7 @@ fn hidden(c: char) -> bool {
 }
 
 /// The title rule: trim, first line, whitespace runs to one space, hidden characters dropped, trim,
-/// the first [`TITLE_CHARS`] characters, trim the end. `None` when nothing is left.
+/// the whole graphemes that fit in [`TITLE_CHARS`] code points, trim the end. `None` when nothing is left.
 fn clean(text: &str) -> Option<String> {
     let line = text.trim_matches(js_ws).split('\n').next().unwrap_or("");
     let mut collapsed = String::with_capacity(line.len());
@@ -620,12 +621,33 @@ fn clean(text: &str) -> Option<String> {
     if space {
         collapsed.push(' ');
     }
-    let shown: String = collapsed.chars().filter(|c| !hidden(*c)).collect();
-    let title: String = shown
-        .trim_matches(js_ws)
-        .chars()
-        .take(TITLE_CHARS)
+    let visible: Vec<char> = collapsed.chars().filter(|c| !hidden(*c)).collect();
+    // A joiner (U+200D) stays only between two other characters that are not spaces or joiners (inside an emoji
+    // sequence or a script that needs it); one at an edge or beside a space says nothing and goes.
+    let shown: String = visible
+        .iter()
+        .enumerate()
+        .filter(|(i, c)| {
+            **c != '\u{200D}'
+                || (*i > 0
+                    && visible
+                        .get(i + 1)
+                        .is_some_and(|n| !matches!(n, ' ' | '\u{200D}'))
+                    && !matches!(visible[i - 1], ' ' | '\u{200D}'))
+        })
+        .map(|(_, c)| *c)
         .collect();
+    // The cut falls after the last whole grapheme that fits in TITLE_CHARS code points: never inside a combining
+    // mark, a joiner sequence (a family), a flag or a variation selector.
+    let mut title = String::new();
+    let mut used = 0;
+    for grapheme in shown.trim_matches(js_ws).graphemes(true) {
+        used += grapheme.chars().count();
+        if used > TITLE_CHARS {
+            break;
+        }
+        title.push_str(grapheme);
+    }
     let title = title.trim_end_matches(js_ws);
     (!title.is_empty()).then(|| title.to_owned())
 }
@@ -647,30 +669,35 @@ fn cwd_in(record: &Map<String, Value>, source: Source) -> Option<&str> {
     }
 }
 
-/// The folder rule (owner decision 2026-12-24): an absolute local path of at most [`folder::MAX_FOLDER`]
-/// bytes with no control or format character (the rule the bridge and the store apply, `folder::spoofable`),
-/// no `..` part, no trailing slash, and not the root. A longer path is dropped, never cut (half a path is
-/// another folder). `None` when nothing usable is left. Mirrored by `cleanFolder` in `ui/src/chat/import-chat.ts`.
+/// The folder rule: the original text is checked as written, never trimmed, stripped or otherwise changed (a
+/// changed path can be another folder), and refused when it does not pass. It must be an absolute local path in
+/// this platform's spelling (macOS and Linux: `/a/b`, only `/` separates, a backslash is an ordinary letter; Windows:
+/// `C:\a` or `C:/a`), of at most [`folder::MAX_FOLDER`] bytes, with no control or format character
+/// (`folder::spoofable`), no empty, `.` or `..` part (so no trailing separator) and not a root.
+/// Mirrored by `cleanFolder` in `ui/src/chat/import-chat.ts`.
 pub(crate) fn clean_folder(raw: &str) -> Option<String> {
-    let text = raw.trim_matches(js_ws);
-    let text = if text.len() > 1 {
-        text.trim_end_matches(['/', '\\'])
+    if raw.len() > folder::MAX_FOLDER || folder::spoofable(raw) {
+        return None;
+    }
+    let rest = if cfg!(windows) {
+        let bytes = raw.as_bytes();
+        let drive = bytes.len() > 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        drive.then(|| &raw[3..])?
     } else {
-        text
+        raw.strip_prefix('/')
+            .filter(|rest| !rest.starts_with('/'))?
     };
-    let local = text.starts_with('/') && !text.starts_with("//");
-    let drive = {
-        let mut chars = text.chars();
-        matches!((chars.next(), chars.next(), chars.next()), (Some(d), Some(':'), Some('\\' | '/')) if d.is_ascii_alphabetic())
-    };
-    let root = text.chars().all(|c| matches!(c, '/' | '\\')) || (drive && text.len() <= 3);
-    let dotdot = text.split(['/', '\\']).any(|part| part == "..");
-    let ok = (local || drive)
-        && !root
-        && !dotdot
-        && text.len() <= folder::MAX_FOLDER
-        && !folder::spoofable(text);
-    ok.then(|| text.to_owned())
+    let parts_ok = rest
+        .split(if cfg!(windows) {
+            &['/', '\\'][..]
+        } else {
+            &['/'][..]
+        })
+        .all(|part| !matches!(part, "" | "." | ".."));
+    parts_ok.then(|| raw.to_owned())
 }
 
 /// [`clean_folder`], and it must still be a folder that is not the home folder (a home folder is refused as a
@@ -748,7 +775,7 @@ fn read_line<R: BufRead>(
 /// What a title read gave. `expired`: the clock cut it short.
 struct Titled {
     title: Option<String>,
-    /// The `cwd` the file's head names, as written (not yet [`clean_folder`]ed).
+    /// The first `cwd` the file's head names that passes [`clean_folder`].
     cwd: Option<String>,
     expired: bool,
     /// A read error: the result is not complete.
@@ -761,39 +788,42 @@ struct Titled {
 fn title_from<R: BufRead>(mut reader: R, source: Source, over: &dyn Fn() -> bool) -> Titled {
     let mut line = Vec::new();
     let mut cwd: Option<String> = None;
-    let none = |cwd, expired, failed| Titled {
-        title: None,
+    // The title is the first typed text; the folder is the first `cwd` that passes the folder rule. Reading goes on
+    // after the title until both are known or the head ends (the page's parser takes the same two values).
+    let mut found: Option<Option<String>> = None;
+    let done = |found: Option<Option<String>>, cwd, expired, failed| Titled {
+        title: found.flatten(),
         cwd,
         expired,
         failed,
     };
     loop {
         match read_line(&mut reader, &mut line, LINE_MAX, over) {
-            Line::Eof => return none(cwd, false, false),
-            Line::Expired => return none(cwd, true, false),
-            Line::Failed => return none(cwd, false, true),
+            Line::Eof => return done(found, cwd, false, false),
+            Line::Expired => return done(found, cwd, true, false),
+            Line::Failed => return done(found, cwd, false, true),
             Line::Oversized => continue,
             Line::Whole => {}
         }
         if over() {
-            return none(cwd, true, false);
+            return done(found, cwd, true, false);
         }
         let Ok(text) = std::str::from_utf8(&line) else {
-            return none(cwd, false, false);
+            return done(found, cwd, false, false);
         };
         let Ok(Value::Object(record)) = serde_json::from_str::<Value>(text) else {
             continue;
         };
         if cwd.is_none() {
-            cwd = cwd_in(&record, source).map(str::to_owned);
+            cwd = cwd_in(&record, source).and_then(clean_folder);
         }
-        if let Some(typed) = typed_in(&record, source) {
-            return Titled {
-                title: clean(&typed),
-                cwd,
-                expired: false,
-                failed: false,
-            };
+        if found.is_none()
+            && let Some(typed) = typed_in(&record, source)
+        {
+            found = Some(clean(&typed));
+        }
+        if found.is_some() && cwd.is_some() {
+            return done(found, cwd, false, false);
         }
     }
 }
@@ -1374,7 +1404,6 @@ fn prepare(
         .map(|(item, id)| Row {
             id,
             title: item.title.clone(),
-            folder: item.folder.clone(),
             modified: item.modified,
             bytes: item.bytes,
             source: item.source,
@@ -1398,6 +1427,67 @@ fn prepare(
         rows,
         items,
     })
+}
+
+// ---- Continue: the folder to start in ---------------------------------------------------------------------
+
+/// How long a Continue folder check may take before the page gets no folder.
+const CONTINUE_WAIT: Duration = Duration::from_secs(2);
+/// One check at a time: a slow or hung filesystem can never pile checks up.
+static CONTINUE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The folder Continue may prefill for a stored work folder, in display form (`~/Work/shop`), or `None` (Home's
+/// folder is used then, exactly as for a chat with no folder). Only an ordinary folder passes, all of:
+/// (a) the stored path is already canonical (no link anywhere in it), (b) it is inside `home` and not `home`, (c) no
+/// part of it below `home` starts with a dot (`~/.ssh`, `~/.config`), (d) it still exists as a folder and (e) `policy`
+/// (the bridge's folder policy in production) accepts it. The stored path itself is kept as it is.
+pub(crate) fn continue_folder_in(
+    raw: &str,
+    home: &Path,
+    policy: &dyn Fn(&Path) -> bool,
+) -> Option<String> {
+    let text = clean_folder(raw)?;
+    let path = Path::new(&text);
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if canonical != path {
+        return None;
+    }
+    let home = std::fs::canonicalize(home).ok()?;
+    let rest = canonical.strip_prefix(&home).ok()?;
+    let below = rest.to_str().filter(|below| !below.is_empty())?;
+    if below.split('/').any(|part| part.starts_with('.')) {
+        return None;
+    }
+    if !std::fs::metadata(&canonical).ok()?.is_dir() || !policy(&canonical) {
+        return None;
+    }
+    Some(format!("~/{below}"))
+}
+
+/// [`continue_folder_in`] with the bridge's real folder policy (as for a workspace-write task, the strictest), off
+/// the async runtime and within [`CONTINUE_WAIT`].
+pub(crate) async fn continue_folder(home: PathBuf, raw: String) -> Option<String> {
+    use std::sync::atomic::Ordering::AcqRel;
+    if CONTINUE_BUSY.swap(true, AcqRel) {
+        return None;
+    }
+    let task = tokio::task::spawn_blocking(move || {
+        struct Free;
+        impl Drop for Free {
+            fn drop(&mut self) {
+                CONTINUE_BUSY.store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let _free = Free;
+        continue_folder_in(&raw, &home, &|folder| {
+            folder::permit(
+                folder,
+                Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
+            )
+            .is_ok()
+        })
+    });
+    tokio::time::timeout(CONTINUE_WAIT, task).await.ok()?.ok()?
 }
 
 #[cfg(test)]

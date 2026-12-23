@@ -153,9 +153,12 @@ describe("the title and the work folder", () => {
     expect(chat(parseChat(jl(ca([{ type: "text", text: "Hi" }])))).title).toBeNull();
   });
 
-  it("reads a Claude Code chat's folder from the cwd of its records", () => {
-    const out = chat(parseChat(jl({ type: "summary" }, cu("Hello", { cwd: "/Users/a/Downloads/" }), ca([{ type: "text", text: "Hi" }], { cwd: "/elsewhere" }))));
+  it("reads a Claude Code chat's folder from the first valid cwd of its records", () => {
+    const out = chat(parseChat(jl({ type: "summary" }, cu("Hello", { cwd: "/Users/a/Downloads" }), ca([{ type: "text", text: "Hi" }], { cwd: "/elsewhere" }))));
     expect(out.folder).toBe("/Users/a/Downloads");
+    // A cwd that fails the rule is skipped, not repaired: the first one that passes wins (the host takes the same one).
+    const skipped = chat(parseChat(jl(cu("Hello", { cwd: "/Users/a/Downloads/" }), ca([{ type: "text", text: "Hi" }], { cwd: " /Users/a/x" }), cu("More", { cwd: "/Users/a/shop" }))));
+    expect(skipped.folder).toBe("/Users/a/shop");
   });
 
   it("reads a Codex chat's folder from its session_meta, and from turn_context when that has none", () => {
@@ -177,11 +180,34 @@ describe("the title and the work folder", () => {
     expect(cleanFolder(value)).toBeNull();
   });
 
-  it("keeps an absolute path as written, minus its trailing slash, and counts the cap in bytes", () => {
-    expect(cleanFolder("/Users/a/ร้านค้า/")).toBe("/Users/a/ร้านค้า");
-    expect(cleanFolder("C:\\Work\\shop")).toBe("C:\\Work\\shop");
+  it("keeps an absolute path exactly as written (it never trims or strips one into another folder) and counts the cap in bytes", () => {
+    expect(cleanFolder("/Users/a/ร้านค้า")).toBe("/Users/a/ร้านค้า");
+    expect(cleanFolder("/Users/a/shop ")).toBe("/Users/a/shop ");
+    expect(cleanFolder("/Users/a/we\\ird")).toBe("/Users/a/we\\ird");
+    for (const bad of ["/Users/a/ร้านค้า/", " /Users/a/shop", "/Users/a/shop\n", "/Users//a", "/Users/./a", "C:\\Work\\shop"]) expect(cleanFolder(bad), bad).toBeNull();
     // 400 Thai characters are 1,200 bytes: over the host's 1,024-byte cap although only 400 characters.
     expect(cleanFolder(`/${"ก".repeat(400)}`)).toBeNull();
     expect(cleanFolder(`/${"a".repeat(FOLDER_MAX - 1)}`)).not.toBeNull();
+  });
+});
+
+describe("the title of emoji and Thai text", () => {
+  const titleOf = (text: string) => { const out = parseChat(jl(cu(text), ca([{ type: "text", text: "ok" }]))); return out.ok ? out.chat.title : "no chat"; };
+  const family = "👨\u200D👩\u200D👧\u200D👦";
+
+  it("keeps a variation selector, a family, a skin tone, a flag and Thai tone marks whole", () => {
+    for (const text of ["Review ✈\uFE0F bookings", `Plan ${family} day`, "Wave 👋🏽 from 🇹🇭", "ก็ต่ำน้ำที่ปู่ ผู้"]) expect(titleOf(text)).toBe(text);
+  });
+
+  it("never cuts inside a family, a flag or a Thai letter and its mark", () => {
+    expect(titleOf(`${"a".repeat(79)}${family}tail`)).toBe("a".repeat(79));
+    expect(titleOf(`${"a".repeat(79)}🇹🇭`)).toBe("a".repeat(79));
+    expect(titleOf(`${"ก".repeat(79)}ก็ต่อ`)).toBe("ก".repeat(79));
+    expect(Array.from(titleOf(`${"a".repeat(73)}${family}`)!)).toHaveLength(80);
+  });
+
+  it("still drops bidi and zero-width controls, and a joiner that joins nothing", () => {
+    expect(titleOf("a\u202Eb\u200Bc")).toBe("abc");
+    expect(titleOf("\u200Dx\u200D a\u200D")).toBe("x a");
   });
 });

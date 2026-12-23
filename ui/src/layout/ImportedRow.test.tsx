@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { importChat } from "../bridge/desktop";
-import { importSources } from "../bridge/chat-sources";
+import { continueFolder, importSources } from "../bridge/chat-sources";
 import { getHistory, listHistory, putHistory, type StoredSummary } from "../bridge/chat-history";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
@@ -20,7 +20,7 @@ vi.mock("../bridge/desktop", async (importOriginal) => ({
   canRereadChat: vi.fn(() => false),
   desktopInvoke: vi.fn(() => undefined),
 }));
-vi.mock("../bridge/chat-sources", async (importOriginal) => ({ ...(await importOriginal<typeof import("../bridge/chat-sources")>()), importSources: vi.fn() }));
+vi.mock("../bridge/chat-sources", async (importOriginal) => ({ ...(await importOriginal<typeof import("../bridge/chat-sources")>()), importSources: vi.fn(), continueFolder: vi.fn(async () => null) }));
 vi.mock("../bridge/chat-history", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../bridge/chat-history")>()),
   listHistory: vi.fn(), getHistory: vi.fn(), putHistory: vi.fn(),
@@ -33,6 +33,7 @@ const hex = (n: number) => n.toString(16).padStart(32, "0");
 beforeEach(async () => {
   await i18n.changeLanguage("en");
   vi.mocked(listHistory).mockResolvedValue(null);
+  vi.mocked(continueFolder).mockResolvedValue(null);
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
@@ -97,6 +98,18 @@ it("invisible characters are dropped from a title when it is derived", async () 
   expect(row).toHaveTextContent("abc · shop");
 });
 
+it("a title with emoji, a joiner family or Thai marks is drawn as it is, and a bidi control is not", async () => {
+  const family = "👨\u200D👩\u200D👧\u200D👦";
+  const entry = (n: number, name: string): StoredSummary => ({ version: 1 as const, id: hex(n), source: "imported-claude-code", number: 0, name, folder: null, closedAt: Date.now() - n, truncated: false, tooLong: false, messageCount: 1 });
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [entry(1, "Review ✈\uFE0F bookings"), entry(2, `Trip ${family} 🇹🇭`), entry(3, "ก็ต่ำน้ำที่"), entry(4, "bad\u202Etitle")] });
+  setup();
+  await waitFor(() => expect(rows()).toHaveLength(4));
+  expect(rows()[0]!.querySelector("[data-task-name]")!.textContent).toBe("Review ✈\uFE0F bookings");
+  expect(rows()[1]!.querySelector("[data-task-name]")!.textContent).toBe(`Trip ${family} 🇹🇭`);
+  expect(rows()[2]!.querySelector("[data-task-name]")!.textContent).toBe("ก็ต่ำน้ำที่");
+  expect(rows()[3]).toHaveTextContent(en["closed.imported_claude_code"]);
+});
+
 it("a stored title or folder that cannot be drawn safely falls back to the fixed label", async () => {
   const entry = (n: number, name: string | null, folder: string | null): StoredSummary => ({ version: 1 as const, id: hex(n), source: "imported-codex" as const, number: 0, name, folder, closedAt: Date.now() - n, truncated: false, tooLong: false, messageCount: 1 });
   vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [entry(1, "a\u202Eb", "/Users/a/shop\u202E"), entry(2, "Fine title", "/Users/a/ok")] });
@@ -108,42 +121,75 @@ it("a stored title or folder that cannot be drawn safely falls back to the fixed
   expect(rows()[1]).toHaveTextContent("Fine title · ok");
 });
 
-it("Continue starts in the folder the chat was started in, and shows it on the chip", async () => {
+/** The host's check of a stored folder: an ordinary one comes back in display form, anything else as null. */
+const hostPrefills = (answers: Record<string, string | null>) => vi.mocked(continueFolder).mockImplementation(async (folder) => answers[folder] ?? null);
+
+it("Continue starts in the folder the host says is ordinary, shows where it is, and offers it in the folder list", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
   const { user, management } = setup();
-  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Downloads" }), turn("assistant", "Done")));
-  expect(chip()).toHaveTextContent("Downloads");
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  // The host was asked about the stored path, and the chip's label and tooltip name the place, not just the last part.
+  expect(continueFolder).toHaveBeenCalledWith("/Users/a/Work/shop");
+  expect(chip()).toHaveAccessibleName(/~\/Work\/shop/);
+  await user.click(chip());
+  expect(await screen.findByRole("radio", { name: "~/Work/shop" })).toBeChecked();
+  await user.keyboard("{Escape}");
   await user.type(box(), "Next{Enter}");
   expect(creates(management)).toHaveLength(1);
-  expect(creates(management)[0]!.folder).toBe("/Users/a/Downloads");
+  expect(creates(management)[0]!.folder).toBe("~/Work/shop");
 });
 
-it("a chat with no folder continues in Home's folder, as before", async () => {
+it("a folder the host does not call ordinary (a link, a dot folder, outside home, home itself, gone) is not prefilled: Home's folder, as today", async () => {
+  hostPrefills({});
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/.ssh" }), turn("assistant", "Done")));
+  await waitFor(() => expect(continueFolder).toHaveBeenCalledWith("/Users/a/.ssh"));
+  expect(chip()).toHaveTextContent("shop");
+  await user.type(box(), "Next{Enter}");
+  expect(creates(management)[0]!.folder).toBe("~/shop");
+});
+
+it("on the web (no host to check it) a stored folder is never prefilled", async () => {
+  // The bridge function answers null without a desktop; the page asks once and keeps Home's folder.
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  expect(chip()).toHaveTextContent("shop");
+  await user.type(box(), "Next{Enter}");
+  expect(creates(management)[0]!.folder).toBe("~/shop");
+});
+
+it("a chat with no folder continues in Home's folder, as before, and the host is not asked", async () => {
   const { user, management } = setup();
   await pickFile(user, jl(turn("user", "Fix the login page"), turn("assistant", "Done")));
   expect(chip()).toHaveTextContent("shop");
   await user.type(box(), "Next{Enter}");
   expect(creates(management)[0]!.folder).toBe("~/shop");
+  expect(continueFolder).not.toHaveBeenCalled();
 });
 
 it("a folder the person picks on the chat's page wins over the chat's own", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
   const { user, management } = setup();
-  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Downloads" }), turn("assistant", "Done")));
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
   await user.click(chip());
   await user.click(await screen.findByRole("radio", { name: "~/shop" }));
-  expect(chip()).toHaveTextContent("shop");
+  expect(chip()).toHaveAttribute("title", "~/shop");
   await user.type(box(), "Next{Enter}");
   expect(creates(management)[0]!.folder).toBe("~/shop");
 });
 
-it("when the bridge refuses the chat's own folder, the page falls back to Home's folder and says why; the next Send uses it", async () => {
+it("when the bridge still refuses the prefilled folder, the page falls back to Home's folder and says why; the next Send uses it", async () => {
+  hostPrefills({ "/Users/a/Work/gone": "~/Work/gone" });
   const { user, management } = setup();
-  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/gone" }), turn("assistant", "Done")));
-  expect(chip()).toHaveTextContent("gone");
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/gone" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/gone"));
   await user.type(box(), "Next{Enter}");
-  expect(creates(management)[0]!.folder).toBe("/Users/a/gone");
+  expect(creates(management)[0]!.folder).toBe("~/Work/gone");
   act(() => management.frame({ type: "rejected", reason: "folder_missing" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(en["folder.error.missing"]);
-  expect(chip()).toHaveTextContent("shop");
+  expect(chip()).toHaveAttribute("title", "~/shop");
   expect(box()).toHaveValue("Next");
   await user.click(screen.getByRole("button", { name: "Send" }));
   expect(creates(management)).toHaveLength(2);

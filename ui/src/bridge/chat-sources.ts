@@ -110,3 +110,16 @@ export async function importSources(scan: number, ids: readonly number[]): Promi
   }
   return { items: ids.map((id) => got.get(id) ?? { id, outcome: "failed" as const }) };
 }
+
+/**
+ * The folder Continue may start in for a chat's stored work folder, in display form (`~/Work/shop`), or null: the host answers only for an ordinary folder
+ * (no link anywhere in it, inside the home folder and not home itself, no dot folder, still there, accepted by the folder policy). Plain web, a host that
+ * does not offer it, or any failure is null, and Continue then uses Home's folder.
+ */
+export async function continueFolder(folder: string): Promise<string | null> {
+  if (!desktopInvoke()) return null;
+  const answer = await ask({ action: "continue_folder", folder });
+  if (!isRecord(answer) || answer.outcome !== "continue_folder") return null;
+  const shown = answer.folder;
+  return typeof shown === "string" && shown.length <= FOLDER_MAX && !/[\p{Cc}\p{Cf}]/u.test(shown) ? shown : null;
+}

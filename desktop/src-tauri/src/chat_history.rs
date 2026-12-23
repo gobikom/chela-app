@@ -732,6 +732,23 @@ async fn sources_reply(
     reply
 }
 
+/// A `continue_folder` request: one stored work folder checked off the async runtime. The answer is a display
+/// form or nothing; the page never learns why. Nothing of it is logged.
+async fn continue_reply(window: &WebviewWindow, folder: String) -> command::Reply {
+    let home = window
+        .app_handle()
+        .path()
+        .home_dir()
+        .ok()
+        .filter(|h| h.is_absolute());
+    let (true, Some(home)) = (supported(), home) else {
+        return command::Reply::NotOffered;
+    };
+    command::Reply::ContinueFolder {
+        folder: crate::chat_sources::continue_folder(home, folder).await,
+    }
+}
+
 /// An `import_sources` request: the files are read off the async runtime and outside the history lock.
 async fn import_reply(offered: bool, scan: u32, ids: Vec<u32>) -> command::Reply {
     if !offered {
@@ -765,6 +782,9 @@ pub(crate) async fn chat_history(
         command::Request::Sources { sources } => return Ok(sources_reply(&window, &sources).await),
         command::Request::ImportSources { scan, ids } => {
             return Ok(import_reply(supported(), scan, ids).await);
+        }
+        command::Request::ContinueFolder { folder } => {
+            return Ok(continue_reply(&window, folder).await);
         }
         other => other,
     };

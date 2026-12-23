@@ -12,12 +12,24 @@ export function unsafeName(name: string): boolean {
   return name === "" || name !== name.trim() || !ALLOWED.test(name) || INVISIBLE.test(name) || BLANK.test(name);
 }
 
+const isTitleJoiner = (c: string) => { const n = c.codePointAt(0)!; return n === 0x200d || n === 0xfe0e || n === 0xfe0f || (n >= 0xe0020 && n <= 0xe007f); };
+
+/**
+ * Whether a chat title cannot be drawn so that it reads as exactly itself. Unlike a folder name it may hold what emoji and some scripts need: a
+ * joiner (U+200D), variation selectors and flag tag characters. Everything else `unsafeName` refuses is refused here too, bidi and format controls
+ * included.
+ */
+export function unsafeTitle(title: string): boolean {
+  const plain = Array.from(title).filter((c) => !isTitleJoiner(c)).join("");
+  return plain === "" || title !== title.trim() || !ALLOWED.test(plain) || /[\p{Cc}\p{Cf}]/u.test(plain) || INVISIBLE.test(plain) || BLANK.test(plain);
+}
+
 /**
  * What an imported row shows beside its source: the chat's title and the name of the folder it was started in (the last part of the stored
  * path, like a closed task's folder). Each is null when missing or not safe to draw, and then the row shows its fixed source label alone.
  */
 export function importedParts(row: { name: string | null; folder: string | null }): { title: string | null; folder: string | null } {
-  const title = row.name !== null && !unsafeName(row.name) ? row.name : null;
+  const title = row.name !== null && !unsafeTitle(row.name) ? row.name : null;
   const last = row.folder === null ? null : row.folder.split(/[\\/]/).filter((part) => part !== "").pop() ?? null;
   return { title, folder: last !== null && !unsafeName(last) ? last : null };
 }

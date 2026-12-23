@@ -93,34 +93,51 @@ function codexRecord(record: Obj): Piece[] | null {
   return [];
 }
 
-const HIDDEN = /[\p{Cc}\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu;
+// Controls, bidi controls and zero-width marks a title never keeps. The joiner (U+200D) is not here: see `chatTitle`.
+const HIDDEN = /[\p{Cc}\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu;
 // Control and format characters (`folder::spoofable` in the bridge): never kept in a folder.
 const SPOOFABLE = /[\p{Cc}\p{Cf}]/u;
+const ZWJ = "\u200D";
+
+/** Code points, cut after the last whole grapheme that fits (`Intl.Segmenter`; plain code points where it is missing). */
+function cutGraphemes(text: string, max: number): string {
+  const segments = typeof Intl !== "undefined" && "Segmenter" in Intl
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (part) => part.segment)
+    : Array.from(text);
+  let used = 0;
+  let out = "";
+  for (const grapheme of segments) {
+    used += Array.from(grapheme).length;
+    if (used > max) break;
+    out += grapheme;
+  }
+  return out;
+}
 
 /**
- * The title rule, the same as the host's `clean` (pinned by testdata/chat-title-cases.json): trim, first line, whitespace runs to one space, hidden
- * characters dropped, trim, the first `TITLE_CHARS` code points, trim the end. null when nothing is left.
+ * The title rule, the same as the host's `clean` (pinned by testdata/chat-title-cases.json): trim, first line, whitespace runs to one space,
+ * hidden characters dropped, a joiner kept only between two characters that are not spaces or joiners (inside an emoji sequence), trim, the whole
+ * graphemes that fit in `TITLE_CHARS` code points (never inside a combining mark, a family or a flag), trim the end. null when nothing is left.
  */
 export function chatTitle(text: string): string | null {
   const line = text.trim().split("\n")[0] ?? "";
-  const shown = line.replace(/\s+/g, " ").replace(HIDDEN, "").trim();
-  const title = Array.from(shown).slice(0, TITLE_CHARS).join("").trimEnd();
+  const visible = Array.from(line.replace(/\s+/g, " ").replace(HIDDEN, ""));
+  const shown = visible.filter((c, i) => c !== ZWJ || (i > 0 && i < visible.length - 1 && ![" ", ZWJ].includes(visible[i - 1]!) && ![" ", ZWJ].includes(visible[i + 1]!))).join("");
+  const title = cutGraphemes(shown.trim(), TITLE_CHARS).trimEnd();
   return title === "" ? null : title;
 }
 
 /**
- * The work folder rule, the same as the host's `clean_folder`: an absolute path (`/…` or a drive), no control or format character, no `..` part,
- * no trailing slash, not a root, at most `FOLDER_MAX`. A path over the cap is dropped, never cut. null when nothing usable is left.
+ * The work folder rule, the same as the host's `clean_folder`: the original text is checked as written and refused when it fails, never trimmed or
+ * stripped into another folder. An absolute path in this platform's spelling (`/a/b`; on Windows also `C:\a` or `C:/a`), at most `FOLDER_MAX` bytes,
+ * no control or format character, no empty, `.` or `..` part (so no trailing separator), not a root. null when it is not usable.
  */
 export function cleanFolder(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  const text = trimmed.length > 1 ? trimmed.replace(/[\\/]+$/, "") : trimmed;
-  const drive = /^[A-Za-z]:[\\/]/.test(text);
-  const local = text.startsWith("/") && !text.startsWith("//");
-  const root = /^[\\/]*$/.test(text) || (drive && text.length <= 3);
-  const ok = (local || drive) && !root && !text.split(/[\\/]/).includes("..") && encoder.encode(text).length <= FOLDER_MAX && !SPOOFABLE.test(text);
-  return ok ? text : null;
+  if (typeof raw !== "string" || encoder.encode(raw).length > FOLDER_MAX || SPOOFABLE.test(raw)) return null;
+  const windows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform);
+  const rest = windows ? (/^[A-Za-z]:[\\/]/.test(raw) ? raw.slice(3) : null) : raw.startsWith("/") && !raw.startsWith("//") ? raw.slice(1) : null;
+  if (rest === null) return null;
+  return rest.split(windows ? /[\\/]/ : "/").some((part) => part === "" || part === "." || part === "..") ? null : raw;
 }
 
 /** Keeps the most recent messages that fit `IMPORT_CHAT_BYTES`. */

@@ -19,7 +19,9 @@ vi.mock("../bridge/desktop", async (importOriginal) => ({
 
 const first = "0000000000000001";
 const SECRET = "SECRET-TRANSCRIPT-LINE";
-const file = [["user", "Plan my trip"], ["assistant", `Here is a plan ${SECRET}`]]
+// The first typed text is the chat's title (shown in Recent and on its page); a marker in a later user turn is attached but never shown.
+const USER_SECRET = "SECRET-LATER-USER-TURN";
+const file = [["user", "Plan my trip"], ["assistant", `Here is a plan ${SECRET}`], ["user", `Also keep this in mind ${USER_SECRET}`]]
   .map(([role, text]) => JSON.stringify({ type: role, message: { role, content: [{ type: "text", text }] } })).join("\n");
 
 beforeEach(async () => { await i18n.changeLanguage("en"); vi.mocked(importChat).mockResolvedValue({ outcome: "picked", text: file }); });
@@ -72,10 +74,12 @@ it("Send starts a new task whose prompt is the chat as context + the request, an
   expect(sent).toContain("imported into chela-app for context");
   expect(sent).toContain("User: Plan my trip");
   expect(sent).toContain(`Claude Code: Here is a plan ${SECRET}`);
+  expect(sent).toContain(`User: Also keep this in mind ${USER_SECRET}`);
   expect(sent.endsWith("Book the hotel")).toBe(true);
   expect(await screen.findByText("Book the hotel")).toBeVisible();
   expect(screen.getByText(en["chat.imported_note_claude_code"])).toBeVisible();
   expect(document.body).not.toHaveTextContent(SECRET);
+  expect(document.body).not.toHaveTextContent(USER_SECRET);
   // The imported row stays in Earlier chats.
   expect(document.querySelectorAll("[data-closed-task]")).toHaveLength(0);
 });

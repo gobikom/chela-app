@@ -40,6 +40,8 @@ async function installHost(page: Page, scenario: Scenario) {
           case "remove": save(load().filter((row) => row.id !== id)); return { outcome: "removed" };
           case "clear": save([]); return { outcome: "cleared" };
           case "quit_ready": return { outcome: "ready" };
+          // The host's check of a stored work folder: an ordinary one comes back in display form.
+          case "continue_folder": return { outcome: "continue_folder", folder: ({ "/Users/e2e/Work/shop": "~/Work/shop", "/Users/e2e/Work/receipts": "~/Work/receipts" } as Record<string, string>)[(args.request as { folder?: string }).folder ?? ""] ?? null };
           case "sources": {
             const have = new Set(load().map((row) => row.origin));
             const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)) }));
@@ -53,7 +55,7 @@ async function installHost(page: Page, scenario: Scenario) {
             return { outcome: "imported", items: ids!.map((n) => kind === "unreadable" && n === 2
               ? { id: n, outcome: "failed" }
               : { id: n, outcome: "picked", text: chat(titleOf(n - 1)), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false,
-                title: titleOf(n - 1), folder: n === 1 ? "/Users/e2e/shop" : n === 2 ? "/Users/e2e/Downloads" : null }) };
+                title: titleOf(n - 1), folder: n === 1 ? "/Users/e2e/Work/shop" : n === 2 ? "/Users/e2e/Work/receipts" : null }) };
           default: return { outcome: "invalid" };
         }
       },
@@ -188,16 +190,42 @@ test("two imported chats keep their own titles on their rows, and Continue start
   const rows = page.locator("[data-closed-task]");
   await expect(rows).toHaveCount(2);
   await expect(rows.filter({ hasText: "Fix the login page on the shop site" })).toContainText("shop");
-  await expect(rows.filter({ hasText: "Turn receipts into an expense table" })).toContainText("Downloads");
+  await expect(rows.filter({ hasText: "Turn receipts into an expense table" })).toContainText("receipts");
   await expect(rows.filter({ hasText: "Imported from Claude Code" })).toHaveCount(0);
   await expect(rows.first().locator("[data-closed-source]")).toHaveText("Claude Code");
-  // Each chat's Continue box has its own folder preselected on the chip (the last part of the path), not Home's folder.
+  // Each chat's Continue box has its own folder preselected on the chip (the host's display form, `~/Work/shop`), not Home's folder.
   await rows.filter({ hasText: "Fix the login page on the shop site" }).click();
-  await expect(page.locator('[data-continue] [data-chip="folder"]')).toContainText("shop");
+  await expect(page.locator('[data-continue] [data-chip="folder"]')).toHaveAttribute("title", "~/Work/shop");
   await page.getByRole("button", { name: "Back" }).click();
   await rows.filter({ hasText: "Turn receipts into an expense table" }).click();
-  await expect(page.locator('[data-continue] [data-chip="folder"]')).toContainText("Downloads");
+  await expect(page.locator('[data-continue] [data-chip="folder"]')).toHaveAttribute("title", "~/Work/receipts");
   await expectAxeClean(page, "an imported chat with its title and folder");
+});
+
+test("narrowest window, Thai, Large text, a long title: the imported row keeps its source in its name, nothing overflows or overlaps", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await installFakeBridge(page);
+  await installHost(page, "many");
+  await page.goto(`${MANAGED_ROUTE}&ts=l`);
+  await expect(page.locator("html")).toHaveAttribute("data-text-size", "l");
+  await openTab(page, "th");
+  await box(page, "Clean up the customer list").check();
+  await page.locator("[data-import-run]").click();
+  await expect(page.locator("[data-import-result]")).toBeFocused();
+  await page.locator('[data-rail="home"]').click();
+  const row = page.locator("[data-closed-task]").first();
+  await expect(row).toContainText("Clean up the customer list");
+  await page.evaluate(() => document.fonts.ready);
+  // The source is part of the row's accessible name (the chip is inside the button), not colour or position alone.
+  await expect(row).toHaveAccessibleName(/Claude Code/);
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(over, "page scrolls sideways").toBeLessThanOrEqual(0);
+  const inner = await row.evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(inner, "row content is wider than the row").toBeLessThanOrEqual(0);
+  // The words and the source never overlap: the chip is beside the title or, when the row is too narrow for both, wrapped below it.
+  const words = await row.locator("[data-task-name]").boundingBox();
+  const chip = await row.locator("[data-closed-source]").boundingBox();
+  expect(chip!.x >= words!.x + words!.width - 1 || chip!.y >= words!.y + words!.height - 1).toBe(true);
 });
 
 test("leaving the tab while a batch runs does not lose it: the chat still lands in Recent", async ({ page }) => {

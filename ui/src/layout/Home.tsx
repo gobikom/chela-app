@@ -267,8 +267,9 @@ function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { ta
           return (
             <li key={task.id} className="flex min-w-0 items-center">
               <button type="button" data-closed-task={task.id} onClick={() => onOpen(task.id)}
-                className={ROW}>
-                <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium">
+                className={`${ROW} flex-wrap gap-y-1`}>
+                {/* The words come first and keep at least 12rem; the source, time and Open wrap below them when the row is narrow (large Thai text). */}
+                <span className="flex min-w-[12rem] flex-1 whitespace-pre text-14 font-medium">
                   {task.source !== "closed" ? <ImportedLabel task={task} />
                     : name !== null ? <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>
                     : folder === null ? t("tabs.named", { number: task.number }) : <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>}

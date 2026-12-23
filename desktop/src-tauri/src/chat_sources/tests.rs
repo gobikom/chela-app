@@ -1852,20 +1852,30 @@ fn codex_in(home: &Path, uuid: &str, cwd: &str, text: &str) -> PathBuf {
     path
 }
 
+#[cfg(not(windows))]
 #[test]
-fn clean_folder_keeps_an_absolute_path_and_drops_anything_else() {
+fn clean_folder_checks_the_original_text_and_refuses_what_it_would_have_to_change() {
     assert_eq!(clean_folder("/Users/a/shop"), Some("/Users/a/shop".into()));
-    assert_eq!(
-        clean_folder("  /Users/a/shop/ \n"),
-        Some("/Users/a/shop".into())
-    );
     assert_eq!(
         clean_folder("/Users/a/ร้านค้า"),
         Some("/Users/a/ร้านค้า".into())
     );
+    // A backslash is an ordinary letter in a macOS folder name; a space at the end is part of the name.
+    assert_eq!(
+        clean_folder("/Users/a/we\\ird"),
+        Some("/Users/a/we\\ird".into())
+    );
+    assert_eq!(
+        clean_folder("/Users/a/shop "),
+        Some("/Users/a/shop ".into())
+    );
     for bad in [
         "",
         "/",
+        " /Users/a/shop",
+        "/Users/a/shop/",
+        "/Users//a",
+        "/Users/./a",
         "relative/dir",
         "~/shop",
         "//server/share",
@@ -1873,6 +1883,7 @@ fn clean_folder_keeps_an_absolute_path_and_drops_anything_else() {
         "/a/b\u{202E}c",
         "/a/b\nc",
         "/a/b\u{200B}c",
+        "C:\\Work\\shop",
     ] {
         assert_eq!(clean_folder(bad), None, "{bad:?}");
     }
@@ -1883,8 +1894,22 @@ fn clean_folder_keeps_an_absolute_path_and_drops_anything_else() {
     assert_eq!(clean_folder(&fits).as_deref(), Some(fits.as_str()));
 }
 
+/// The items of a full import of every row of a scan.
+fn import_all(registry: &Registry, home: &Path) -> (Vec<Row>, Vec<Item>) {
+    let (scan, rows) = scanned(registry, home);
+    let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
+    (rows, imported_items(import_ids(registry, scan, &ids)))
+}
+
+fn item_for<'a>(items: &'a [Item], title: &str) -> &'a Item {
+    items
+        .iter()
+        .find(|i| i.title.as_deref() == Some(title))
+        .unwrap()
+}
+
 #[test]
-fn the_scan_returns_the_work_folder_of_each_chat_with_its_title() {
+fn the_scan_has_no_work_folder_and_the_import_returns_it_with_the_title() {
     let tmp = home();
     let shop = tmp.path().join("work/shop");
     let docs = tmp.path().join("work/docs");
@@ -1904,30 +1929,29 @@ fn the_scan_returns_the_work_folder_of_each_chat_with_its_title() {
     );
     let registry = Registry::new();
     let (scan, rows) = scanned(&registry, tmp.path());
-    let by = |source| rows.iter().find(|r| r.source == source).unwrap();
-    let claude = by(Source::ClaudeCode);
-    assert_eq!(claude.title.as_deref(), Some("Fix the login page"));
-    assert_eq!(claude.folder.as_deref(), shop.to_str());
-    let codex = by(Source::Codex);
-    assert_eq!(codex.title.as_deref(), Some("Draft the report"));
-    assert_eq!(codex.folder.as_deref(), docs.to_str());
-    // The import carries the same two values with the chat's text.
+    // The scan reply never carries a work path, only the import of ticked chats does.
+    let wire = serde_json::to_string(&rows).unwrap();
+    assert!(!wire.contains("folder") && !wire.contains("work/"));
     let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
     let items = imported_items(import_ids(&registry, scan, &ids));
-    for item in items {
-        let row = rows.iter().find(|r| r.id == item.id).unwrap();
-        assert_eq!(item.title, row.title);
-        assert_eq!(item.folder, row.folder);
-        assert!(item.folder.is_some());
-    }
+    assert_eq!(
+        item_for(&items, "Fix the login page").folder.as_deref(),
+        shop.to_str()
+    );
+    assert_eq!(
+        item_for(&items, "Draft the report").folder.as_deref(),
+        docs.to_str()
+    );
 }
 
 #[test]
 fn a_work_folder_that_is_gone_a_file_or_home_is_not_offered() {
     let tmp = home();
+    let a_file = tmp.path().join("afile");
+    std::fs::write(&a_file, "x").unwrap();
     for (n, (uuid, cwd)) in [
         (UUID_A, tmp.path().join("gone")),
-        (UUID_B, a_file_in(tmp.path())),
+        (UUID_B, a_file),
         (UUID_C, tmp.path().to_path_buf()),
     ]
     .into_iter()
@@ -1939,29 +1963,45 @@ fn a_work_folder_that_is_gone_a_file_or_home_is_not_offered() {
         .to_string();
         write(&path, &[&line]);
     }
-    let registry = Registry::new();
-    let (_, rows) = scanned(&registry, tmp.path());
+    let (rows, items) = import_all(&Registry::new(), tmp.path());
     assert_eq!(rows.len(), 3);
-    for row in rows {
-        assert_eq!(row.title.as_deref(), Some("hello"));
-        assert_eq!(row.folder, None);
+    for item in items {
+        assert_eq!(item.title.as_deref(), Some("hello"));
+        assert_eq!(item.folder, None);
     }
 }
 
-fn a_file_in(dir: &Path) -> PathBuf {
-    let file = dir.join("afile");
-    std::fs::write(&file, "x").unwrap();
-    file
+#[test]
+fn the_first_valid_cwd_wins_and_an_invalid_one_before_it_is_skipped() {
+    let tmp = home();
+    let shop = tmp.path().join("shop");
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let path = claude_path(tmp.path(), "proj", UUID_A);
+    let rec = |cwd: &str, text: &str| {
+        serde_json::json!({"type": "user", "cwd": cwd, "message": {"role": "user", "content": text}})
+            .to_string()
+    };
+    write(
+        &path,
+        &[
+            &rec("relative/dir", "First prompt"),
+            &rec(shop.to_str().unwrap(), "Second"),
+            &rec(other.to_str().unwrap(), "Third"),
+        ],
+    );
+    let (_, items) = import_all(&Registry::new(), tmp.path());
+    assert_eq!(items[0].folder.as_deref(), shop.to_str());
 }
 
 #[test]
 fn a_chat_without_a_work_folder_still_has_its_title() {
     let tmp = home();
     claude(tmp.path(), "proj", UUID_A, "No cwd here");
-    let registry = Registry::new();
-    let (_, rows) = scanned(&registry, tmp.path());
-    assert_eq!(rows[0].title.as_deref(), Some("No cwd here"));
-    assert_eq!(rows[0].folder, None);
+    let (_, items) = import_all(&Registry::new(), tmp.path());
+    assert_eq!(items[0].title.as_deref(), Some("No cwd here"));
+    assert_eq!(items[0].folder, None);
 }
 
 #[test]
@@ -1970,9 +2010,140 @@ fn the_work_folder_is_never_in_debug_output() {
     let shop = tmp.path().join("FOLDERSENTINEL-zq");
     std::fs::create_dir_all(&shop).unwrap();
     claude_in(tmp.path(), UUID_A, shop.to_str().unwrap(), "Title sentinel");
-    let registry = Registry::new();
-    let (scan, rows) = scanned(&registry, tmp.path());
-    assert!(rows[0].folder.is_some());
-    let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
+    let (rows, items) = import_all(&Registry::new(), tmp.path());
+    assert!(items[0].folder.is_some());
     assert!(!format!("{:?}{:?}", rows[0], items[0]).contains("SENTINEL"));
+}
+
+#[test]
+fn a_title_is_cut_at_a_whole_grapheme() {
+    // 79 letters then a family (7 code points): the cut would fall inside it, so the whole family is dropped.
+    let family = "👨\u{200D}👩\u{200D}👧\u{200D}👦";
+    assert_eq!(
+        clean(&format!("{}{family}tail", "a".repeat(79))),
+        Some("a".repeat(79))
+    );
+    // It fits exactly: kept whole.
+    assert_eq!(
+        clean(&format!("{}{family}", "a".repeat(73)))
+            .unwrap()
+            .chars()
+            .count(),
+        80
+    );
+    // A Thai word with tone marks is never cut between a letter and its mark.
+    let thai = format!("{}ก็", "ก".repeat(78));
+    assert_eq!(clean(&thai).as_deref(), Some(thai.as_str()));
+    let cut = clean(&format!("{}ก็ต่อ", "ก".repeat(79))).unwrap();
+    assert_eq!(cut, "ก".repeat(79));
+    // A flag (two regional indicators) and a variation selector stay whole.
+    assert_eq!(
+        clean("Trip 🇹🇭 to ✈\u{FE0F} gate").as_deref(),
+        Some("Trip 🇹🇭 to ✈\u{FE0F} gate")
+    );
+    assert_eq!(
+        clean(&format!("{}🇹🇭", "a".repeat(79))),
+        Some("a".repeat(79))
+    );
+    // Bidi and format controls still go; the joiner inside an emoji sequence stays.
+    assert_eq!(clean("a\u{202E}b\u{200B}c").as_deref(), Some("abc"));
+}
+
+// ---- Continue: the folder that may be prefilled -------------------------------------------------------------
+
+fn allow(_: &Path) -> bool {
+    true
+}
+
+/// A home with the folders a Continue check meets, all canonical.
+fn continue_home() -> (tempfile::TempDir, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(tmp.path()).unwrap();
+    std::fs::create_dir_all(home.join("Work/shop")).unwrap();
+    std::fs::create_dir_all(home.join(".ssh/keys")).unwrap();
+    std::fs::create_dir_all(home.join("Work/.hidden")).unwrap();
+    (tmp, home)
+}
+
+#[test]
+fn continue_prefills_an_ordinary_folder_in_display_form() {
+    let (_tmp, home) = continue_home();
+    let shop = home.join("Work/shop");
+    assert_eq!(
+        continue_folder_in(shop.to_str().unwrap(), &home, &allow).as_deref(),
+        Some("~/Work/shop")
+    );
+}
+
+#[test]
+fn continue_does_not_prefill_a_link_a_dot_folder_a_folder_outside_home_home_itself_or_a_missing_one()
+ {
+    let (_tmp, home) = continue_home();
+    let outside = tempfile::tempdir().unwrap();
+    let outside_dir = std::fs::canonicalize(outside.path()).unwrap();
+    // A link to an ordinary folder, and a folder reached through a linked parent.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(home.join("Work/shop"), home.join("Work/link")).unwrap();
+        std::os::unix::fs::symlink(home.join("Work"), home.join("parent-link")).unwrap();
+        for linked in [home.join("Work/link"), home.join("parent-link/shop")] {
+            assert_eq!(
+                continue_folder_in(linked.to_str().unwrap(), &home, &allow),
+                None
+            );
+        }
+    }
+    let a_file = home.join("Work/file.txt");
+    std::fs::write(&a_file, "x").unwrap();
+    let refused: Vec<PathBuf> = vec![
+        home.join(".ssh"),
+        home.join(".ssh/keys"),
+        home.join("Work/.hidden"),
+        outside_dir,
+        home.clone(),
+        home.join("Work/gone"),
+        a_file,
+    ];
+    for path in refused {
+        assert_eq!(
+            continue_folder_in(path.to_str().unwrap(), &home, &allow),
+            None,
+            "{path:?}"
+        );
+    }
+    // A text the folder rule refuses never reaches the disk.
+    assert_eq!(continue_folder_in("Work/shop", &home, &allow), None);
+    assert_eq!(
+        continue_folder_in(
+            &format!("{}/", home.join("Work/shop").display()),
+            &home,
+            &allow
+        ),
+        None
+    );
+}
+
+#[test]
+fn continue_does_not_prefill_a_folder_the_bridge_policy_refuses() {
+    let (_tmp, home) = continue_home();
+    let shop = home.join("Work/shop");
+    assert_eq!(
+        continue_folder_in(shop.to_str().unwrap(), &home, &|_| false),
+        None
+    );
+}
+
+#[test]
+fn the_real_bridge_policy_accepts_an_ordinary_folder_and_refuses_the_system() {
+    let accept = |folder: &Path| {
+        folder::permit(
+            folder,
+            Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
+        )
+        .is_ok()
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = std::fs::canonicalize(tmp.path()).unwrap();
+    assert!(accept(&dir));
+    assert!(!accept(Path::new("/")));
 }

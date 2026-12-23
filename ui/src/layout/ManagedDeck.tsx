@@ -38,6 +38,7 @@ import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
+import { continueFolder as askContinueFolder } from "../bridge/chat-sources";
 import { importedParts, unsafeName } from "./drawable";
 import { useTaskNumbers } from "./taskNumbers";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
@@ -282,6 +283,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
   // Continue in chela on an imported chat starts in the folder that chat was started in. `folder` is what the person picked on that chat's page (or
   // null after the bridge refused the chat's own folder), which then wins over it; without an entry the chat's folder is the default.
+  const [chatFolders, setChatFolders] = useState<Record<TaskId, string | null>>({});
+  const asked = useRef(new Set<TaskId>());
   const [continueFolder, setContinueFolder] = useState<{ row: TaskId; folder: string | null } | null>(null);
   // The chat whose own folder the pending Continue used: if the bridge refuses that folder, the page falls back to Home's.
   const continueTried = useRef<TaskId | null>(null);
@@ -961,9 +964,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     return true;
   }
   const sendHome = () => { continueTried.current = null; startFromHome(draft.trim(), undefined, selectedBot ? targetOf(selectedBot) : undefined); };
-  // The folder an imported chat was started in, when it is a whole path that can be drawn (a closed task keeps a folder name only, so it has none).
-  const chatFolderOf = (row: ClosedTask): string | null =>
-    row.source !== "closed" && row.folder !== null && /^(\/|[A-Za-z]:[\\/])/.test(row.folder) && !unsafeName(row.folder) ? row.folder : null;
+  // The folder an imported chat may prefill: the host looks at the stored path when the chat is opened and answers (in display form, `~/Work/shop`) only
+  // for an ordinary folder (no link in it, inside home but not home, no dot folder, still there, accepted by the folder policy). Otherwise it is Home's.
+  const chatFolderOf = (row: ClosedTask): string | null => chatFolders[row.id] ?? null;
   // What Continue's folder picker shows for a chat: the person's pick on its page, else the chat's own folder, else Home's.
   const continueFolderOf = (row: ClosedTask): string | null =>
     (continueFolder?.row === row.id ? continueFolder.folder : chatFolderOf(row)) ?? homeFolder;
@@ -1033,6 +1036,12 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     };
   }));
   const viewedClosed: ClosedTask | null = closedList.find((row) => row.id === viewing) ?? null;
+  useEffect(() => {
+    const row = viewedClosed;
+    if (row === null || row.source === "closed" || row.folder === null || asked.current.has(row.id)) return;
+    asked.current.add(row.id);
+    void askContinueFolder(row.folder).then((shown) => setChatFolders((all) => ({ ...all, [row.id]: shown })));
+  }, [viewedClosed]);
   // A chat that came from the stored list has no text yet (#511): the host reads it when the chat is opened.
   const [loadFailed, setLoadFailed] = useState<{ id: TaskId; attempt: number } | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -1218,7 +1227,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       {homeOn && viewedClosed && (
         <ClosedTaskView task={viewedClosed} onBack={backFromClosed} load={closedLoad} onRetry={() => setLoadAttempt((n) => n + 1)}
           onContinue={(typed) => sendContinue(viewedClosed, typed)}
-          start={{ folder: continueFolderOf(viewedClosed), recent, onFolder: (folder) => { setContinueFolder({ row: viewedClosed.id, folder }); setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, sending: homeSending, error: homeError,
+          start={{ folder: continueFolderOf(viewedClosed), recent: chatFolderOf(viewedClosed) !== null && !recent.includes(chatFolderOf(viewedClosed)!) ? [chatFolderOf(viewedClosed)!, ...recent] : recent, onFolder: (folder) => { setContinueFolder({ row: viewedClosed.id, folder }); setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, sending: homeSending, error: homeError,
             modelOpen: homeModelOpen, onModelOpened: () => setHomeModelOpen(false) }}
           onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}
           onSave={(row) => {
