@@ -4,6 +4,7 @@
 
 mod ai_services;
 mod chat_history;
+mod chat_sources;
 // Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
 mod connectors;
 #[cfg(test)]

@@ -973,3 +973,22 @@ fn an_id_is_recorded_only_when_both_exact_paths_are_confirmed_absent() {
         "its .bad copy is still there, so it is not recorded"
     );
 }
+
+#[test]
+fn sources_are_not_offered_off_macos() {
+    assert!(!offered(false));
+    assert!(!cfg!(not(target_os = "macos")) || !offered(true));
+}
+
+#[test]
+fn no_chat_has_an_origin_yet() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    assert!(origins_in(&store, &mut st).is_empty());
+    store.put(&mut st, &closed(1, 100)).unwrap();
+    assert!(origins_in(&store, &mut st).is_empty());
+    // A fresh process reads the folder first.
+    let mut fresh = State::new();
+    assert!(origins_in(&store, &mut fresh).is_empty());
+    assert!(fresh.index.is_some());
+}

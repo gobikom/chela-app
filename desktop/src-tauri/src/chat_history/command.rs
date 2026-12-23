@@ -1,6 +1,7 @@
 //! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
 //! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
 use super::{Entry, HistoryError, Notice, State, Store, quit};
+use crate::chat_sources::{Row, Source, SourceState};
 use serde::{Deserialize, Serialize};
 
 /// The closed request. No `Debug` derive: `Put` holds chat content, so `Debug` is written by hand.
@@ -19,6 +20,10 @@ pub(crate) enum Request {
     DismissNotice {},
     /// The page has closed every open task and its chats are written (or it gave up): Quit may go on.
     QuitReady {},
+    /// Find the chats Claude Code and Codex keep on this Mac (#492). Answered before the store lock is taken.
+    Sources {
+        sources: Vec<Source>,
+    },
 }
 
 impl std::fmt::Debug for Request {
@@ -30,6 +35,7 @@ impl std::fmt::Debug for Request {
             Self::Clear { .. } => "Request::Clear",
             Self::DismissNotice { .. } => "Request::DismissNotice",
             Self::QuitReady { .. } => "Request::QuitReady",
+            Self::Sources { .. } => "Request::Sources",
         })
     }
 }
@@ -43,6 +49,7 @@ impl Request {
             Self::Clear { .. } => "clear",
             Self::DismissNotice { .. } => "dismiss_notice",
             Self::QuitReady { .. } => "quit_ready",
+            Self::Sources { .. } => "sources",
         }
     }
 }
@@ -75,6 +82,15 @@ pub(crate) enum Reply {
     /// A Remove that could not delete the chat: nothing is recorded, the chat can still be written.
     NotRemoved,
     Invalid,
+    /// The chats found: fixed metadata only (an opaque id, a title, a date, a size), never a path.
+    Sources {
+        scan: u32,
+        partial: bool,
+        sources: Vec<SourceState>,
+        rows: Vec<Row>,
+    },
+    /// A scan is already running.
+    Busy,
 }
 
 impl Reply {
@@ -93,6 +109,8 @@ impl Reply {
             Self::NotSaved => "not_saved",
             Self::NotRemoved => "not_removed",
             Self::Invalid => "invalid",
+            Self::Sources { .. } => "sources",
+            Self::Busy => "busy",
         }
     }
 
@@ -174,10 +192,12 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
             st.dismiss();
             Reply::Dismissed
         }
+        // Dispatched before the store lock is taken (see `chat_history()`); never reaches here.
+        Request::Sources { .. } => Reply::Invalid,
     }
 }
 
 /// The one fixed log line. Both words come from closed sets.
-pub(super) fn log_line(action: &'static str, code: &'static str) -> String {
+pub(crate) fn log_line(action: &'static str, code: &'static str) -> String {
     format!("chela-app: chat history {action} {code}\n")
 }

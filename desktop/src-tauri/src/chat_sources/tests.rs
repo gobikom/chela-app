@@ -1,0 +1,726 @@
+//! One test per boundary case of #492 (B1-B9, B11, B14-B17, INV-1). Fake folders in temp dirs only; never a
+//! real chat. No sleeps: order comes from explicit modified times, the clock is a closure.
+use super::*;
+use std::cell::Cell;
+
+const UUID_A: &str = "649b28cc-0000-4000-8000-000000000001";
+const UUID_B: &str = "649b28cc-0000-4000-8000-000000000002";
+const UUID_C: &str = "649b28cc-0000-4000-8000-000000000003";
+const UUID_D: &str = "649b28cc-0000-4000-8000-000000000004";
+const UUID_E: &str = "649b28cc-0000-4000-8000-000000000005";
+const UUID_F: &str = "649b28cc-0000-4000-8000-000000000006";
+/// Planted in folder and file names: it must never reach a reply, a `Debug` text or a log line.
+const NAMES: &str = "PATHSENTINEL-zq";
+
+fn home() -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".claude/projects")).unwrap();
+    std::fs::create_dir_all(tmp.path().join(".codex/sessions")).unwrap();
+    tmp
+}
+
+fn write(path: &Path, lines: &[&str]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+fn user(text: &str) -> String {
+    serde_json::json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
+}
+
+fn claude_path(home: &Path, dir: &str, uuid: &str) -> PathBuf {
+    home.join(".claude/projects")
+        .join(dir)
+        .join(format!("{uuid}.jsonl"))
+}
+
+fn claude(home: &Path, dir: &str, uuid: &str, text: &str) -> PathBuf {
+    let path = claude_path(home, dir, uuid);
+    write(&path, &[&user(text)]);
+    path
+}
+
+fn codex_path(home: &Path, ymd: &str, uuid: &str) -> PathBuf {
+    home.join(".codex/sessions")
+        .join(ymd)
+        .join(format!("rollout-2026-12-22T10-00-00-{uuid}.jsonl"))
+}
+
+fn codex(home: &Path, ymd: &str, uuid: &str, text: &str) -> PathBuf {
+    let path = codex_path(home, ymd, uuid);
+    let line =
+        serde_json::json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": text}]}})
+        .to_string();
+    write(&path, &[&line]);
+    path
+}
+
+fn at(path: &Path, seconds: u64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+        .unwrap();
+}
+
+const BOTH: [Source; 2] = [Source::ClaudeCode, Source::Codex];
+const NEVER: &dyn Fn() -> bool = &|| false;
+
+fn limits() -> Limits {
+    Limits::DEFAULT
+}
+
+fn found_scan(home: &Path, wanted: &[Source], limits: Limits, over: &dyn Fn() -> bool) -> Scan {
+    scan(home, wanted, limits, over)
+}
+
+fn origins_of(scan: &Scan) -> Vec<String> {
+    scan.items.iter().map(|i| i.origin.clone()).collect()
+}
+
+fn status(scan: &Scan, source: Source) -> Status {
+    scan.statuses.iter().find(|(s, _)| *s == source).unwrap().1
+}
+
+fn reply_with(
+    registry: &Registry,
+    home: &Path,
+    wanted: &[Source],
+    limits: Limits,
+    imported: BTreeSet<(Source, String)>,
+) -> Reply {
+    run(registry, home, wanted, limits, NEVER, NEVER, || imported)
+}
+
+/// The rows of a `Sources` reply, or a failed assertion.
+fn rows(reply: Reply) -> Vec<Row> {
+    match reply {
+        Reply::Sources { rows, .. } => rows,
+        _ => panic!("not a sources reply"),
+    }
+}
+
+// ---- B1, B2: roots ---------------------------------------------------------------------------------------
+
+#[test]
+fn a_missing_root_is_missing_and_the_other_source_still_lists() {
+    let tmp = tempfile::tempdir().unwrap();
+    codex(tmp.path(), "2026/12/22", UUID_A, "Hello from codex");
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    assert_eq!(status(&result, Source::ClaudeCode), Status::Missing);
+    assert_eq!(status(&result, Source::Codex), Status::Found);
+    assert_eq!(origins_of(&result), vec![UUID_A.to_owned()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_root_that_is_a_link_is_not_followed() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    claude(elsewhere.path(), "proj", UUID_A, "Outside prompt");
+    codex(elsewhere.path(), "2026/12/22", UUID_B, "Outside prompt");
+    // `.claude` itself a link; `.codex/sessions` a link.
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(elsewhere.path().join(".claude"), tmp.path().join(".claude"))
+        .unwrap();
+    std::fs::create_dir_all(tmp.path().join(".codex")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path().join(".codex/sessions"),
+        tmp.path().join(".codex/sessions"),
+    )
+    .unwrap();
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    assert_eq!(status(&result, Source::ClaudeCode), Status::Missing);
+    assert_eq!(status(&result, Source::Codex), Status::Missing);
+    assert!(result.items.is_empty());
+    // `projects` a link with a real `.claude`.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".claude")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path().join(".claude/projects"),
+        tmp.path().join(".claude/projects"),
+    )
+    .unwrap();
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    assert_eq!(status(&result, Source::ClaudeCode), Status::Missing);
+    assert!(result.items.is_empty());
+}
+
+// ---- B3, B4, B5: links and non-regular entries ---------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn a_project_or_day_folder_that_is_a_link_is_skipped() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    claude(elsewhere.path(), "real", UUID_A, "Outside prompt");
+    codex(elsewhere.path(), "2026/12/22", UUID_B, "Outside prompt");
+    let tmp = home();
+    std::os::unix::fs::symlink(
+        elsewhere.path().join(".claude/projects/real"),
+        tmp.path().join(".claude/projects/linked"),
+    )
+    .unwrap();
+    // A day folder, and a year folder, that are links.
+    std::fs::create_dir_all(tmp.path().join(".codex/sessions/2026/12")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path().join(".codex/sessions/2026/12/22"),
+        tmp.path().join(".codex/sessions/2026/12/22"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path().join(".codex/sessions/2026"),
+        tmp.path().join(".codex/sessions/2025"),
+    )
+    .unwrap();
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    assert!(result.items.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_file_that_is_a_link_is_skipped() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = claude(elsewhere.path(), "real", UUID_A, "Outside prompt");
+    let tmp = home();
+    std::fs::create_dir_all(tmp.path().join(".claude/projects/proj")).unwrap();
+    std::os::unix::fs::symlink(&target, claude_path(tmp.path(), "proj", UUID_B)).unwrap();
+    let codex_target = codex(elsewhere.path(), "2026/12/22", UUID_C, "Outside prompt");
+    std::fs::create_dir_all(tmp.path().join(".codex/sessions/2026/12/22")).unwrap();
+    std::os::unix::fs::symlink(&codex_target, codex_path(tmp.path(), "2026/12/22", UUID_D))
+        .unwrap();
+    assert!(
+        found_scan(tmp.path(), &BOTH, limits(), NEVER)
+            .items
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_swapped_in_after_the_scan_gets_no_title() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = claude(elsewhere.path(), "real", UUID_B, "Outside prompt");
+    let tmp = home();
+    let path = claude(tmp.path(), "proj", UUID_A, "Inside prompt");
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    assert_eq!(result.items.len(), 1);
+    assert_eq!(title_of(&result.items[0]).as_deref(), Some("Inside prompt"));
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    // O_NOFOLLOW refuses the link; the row would still be listed, only without a title.
+    assert_eq!(title_of(&result.items[0]), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_after_the_scan_gets_no_title() {
+    let tmp = home();
+    let path = claude(tmp.path(), "proj", UUID_A, "First prompt");
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    // Same name, a different file (another inode): a copy renamed over it.
+    let other = tmp.path().join("other.jsonl");
+    write(&other, &[&user("Second prompt")]);
+    std::fs::rename(&other, &path).unwrap();
+    assert_eq!(title_of(&result.items[0]), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_or_folder_with_a_session_name_is_skipped_without_blocking() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "Real prompt");
+    let fifo = claude_path(tmp.path(), "proj", UUID_B);
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    std::fs::create_dir_all(claude_path(tmp.path(), "proj", UUID_C)).unwrap();
+    let day = tmp.path().join(".codex/sessions/2026/12/22");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::create_dir_all(codex_path(tmp.path(), "2026/12/22", UUID_D)).unwrap();
+    let cfifo = codex_path(tmp.path(), "2026/12/22", UUID_E);
+    let name = std::ffi::CString::new(cfifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let rows = rows(reply_with(
+        &Registry::new(),
+        tmp.path(),
+        &BOTH,
+        limits(),
+        BTreeSet::new(),
+    ));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title.as_deref(), Some("Real prompt"));
+}
+
+// ---- B6, B7: name shape and depth ---------------------------------------------------------------------------
+
+#[test]
+fn only_the_exact_name_shape_and_depth_is_listed() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "good claude");
+    codex(tmp.path(), "2026/12/22", UUID_B, "good codex");
+    // Claude: a bad uuid, an upper-case uuid, a .json, a file at the wrong depth, a deeper file.
+    write(
+        &tmp.path().join(".claude/projects/proj/not-a-uuid.jsonl"),
+        &[&user("x")],
+    );
+    write(
+        &tmp.path()
+            .join(".claude/projects/proj")
+            .join(format!("{}.jsonl", UUID_C.to_uppercase())),
+        &[&user("x")],
+    );
+    write(
+        &tmp.path()
+            .join(".claude/projects/proj")
+            .join(format!("{UUID_C}.json")),
+        &[&user("x")],
+    );
+    write(
+        &tmp.path()
+            .join(".claude/projects")
+            .join(format!("{UUID_C}.jsonl")),
+        &[&user("x")],
+    );
+    write(
+        &tmp.path()
+            .join(".claude/projects/proj/deeper")
+            .join(format!("{UUID_C}.jsonl")),
+        &[&user("x")],
+    );
+    // Codex: no rollout prefix, no separator, a .json, non-digit folders, a wrong depth.
+    write(
+        &tmp.path()
+            .join(".codex/sessions/2026/12/22")
+            .join(format!("{UUID_C}.jsonl")),
+        &[&user("x")],
+    );
+    write(
+        &tmp.path()
+            .join(".codex/sessions/2026/12/22")
+            .join(format!("rollout-{UUID_C}.jsonl")),
+        &[&user("x")],
+    );
+    write(
+        &tmp.path()
+            .join(".codex/sessions/2026/12/22")
+            .join(format!("rollout-x-{UUID_C}.json")),
+        &[&user("x")],
+    );
+    write(&codex_path(tmp.path(), "abcd/12/22", UUID_C), &[&user("x")]);
+    write(&codex_path(tmp.path(), "2026/1/22", UUID_C), &[&user("x")]);
+    write(&codex_path(tmp.path(), "2026/12/2x", UUID_C), &[&user("x")]);
+    write(&codex_path(tmp.path(), "2026/12", UUID_C), &[&user("x")]);
+    write(
+        &codex_path(tmp.path(), "2026/12/22/extra", UUID_C),
+        &[&user("x")],
+    );
+    let mut got = origins_of(&found_scan(tmp.path(), &BOTH, limits(), NEVER));
+    got.sort();
+    assert_eq!(got, vec![UUID_A.to_owned(), UUID_B.to_owned()]);
+}
+
+#[test]
+fn claude_subagent_logs_are_never_listed() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "main chat");
+    let sub = tmp
+        .path()
+        .join(".claude/projects/proj")
+        .join(UUID_A)
+        .join("subagents")
+        .join("agent-1.jsonl");
+    write(&sub, &[&user("sub-agent prompt")]);
+    // A sub-agent log named like a session, one folder in.
+    write(
+        &tmp.path()
+            .join(".claude/projects/proj")
+            .join(UUID_A)
+            .join("subagents")
+            .join(format!("{UUID_B}.jsonl")),
+        &[&user("sub-agent prompt")],
+    );
+    assert_eq!(
+        origins_of(&found_scan(tmp.path(), &BOTH, limits(), NEVER)),
+        vec![UUID_A.to_owned()]
+    );
+}
+
+#[test]
+fn an_unticked_source_is_not_walked() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "claude");
+    codex(tmp.path(), "2026/12/22", UUID_B, "codex");
+    let result = found_scan(tmp.path(), &[Source::Codex], limits(), NEVER);
+    assert_eq!(origins_of(&result), vec![UUID_B.to_owned()]);
+    // Still reported with its own status.
+    assert_eq!(status(&result, Source::ClaudeCode), Status::Found);
+}
+
+// ---- B8, B9: caps ----------------------------------------------------------------------------------------------
+
+#[test]
+fn over_the_count_caps_the_newest_are_kept_and_partial_is_set() {
+    let tmp = home();
+    let uuids = [UUID_A, UUID_B, UUID_C, UUID_D, UUID_E, UUID_F];
+    for (n, uuid) in uuids.iter().enumerate() {
+        let path = claude(tmp.path(), "proj", uuid, "prompt");
+        at(&path, 1_000 + n as u64);
+    }
+    let few = Limits {
+        list_max: 3,
+        visit_max: 1_000,
+    };
+    let result = found_scan(tmp.path(), &BOTH, few, NEVER);
+    assert!(result.partial);
+    // Newest first: F, E, D.
+    assert_eq!(
+        origins_of(&result),
+        vec![UUID_F.to_owned(), UUID_E.to_owned(), UUID_D.to_owned()]
+    );
+    // Under the cap: whole, not partial.
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    assert!(!result.partial);
+    assert_eq!(result.items.len(), 6);
+    // The visit cap: 1 project folder + 6 files is 7 entries; 5 stops the walk.
+    let visits = Limits {
+        list_max: 1_000,
+        visit_max: 5,
+    };
+    let result = found_scan(tmp.path(), &BOTH, visits, NEVER);
+    assert!(result.partial);
+    assert!(result.items.len() < 6);
+}
+
+#[test]
+fn a_spent_time_budget_stops_the_walk_with_partial() {
+    let tmp = home();
+    for (n, uuid) in [UUID_A, UUID_B, UUID_C, UUID_D].iter().enumerate() {
+        claude(tmp.path(), "proj", uuid, &format!("prompt {n}"));
+    }
+    let calls = Cell::new(0);
+    let over = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 2
+    };
+    let result = found_scan(tmp.path(), &BOTH, limits(), &over);
+    assert!(result.partial);
+    // Two steps fit: the project folder and one file.
+    assert_eq!(result.items.len(), 1);
+}
+
+#[test]
+fn a_spent_title_budget_leaves_rows_without_titles() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "a title");
+    let reply = run(
+        &Registry::new(),
+        tmp.path(),
+        &BOTH,
+        limits(),
+        NEVER,
+        &|| true,
+        BTreeSet::new,
+    );
+    let rows = rows(reply);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, None);
+}
+
+// ---- B11, B14, B15 ---------------------------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_is_listed_without_a_title() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = home();
+    let path = claude(tmp.path(), "proj", UUID_A, "secret prompt");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let rows = rows(reply_with(
+        &Registry::new(),
+        tmp.path(),
+        &BOTH,
+        limits(),
+        BTreeSet::new(),
+    ));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(rows.len(), 1);
+    // As root the file reads anyway; the row is listed either way.
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(rows[0].title, None);
+    }
+}
+
+#[test]
+fn a_chat_whose_origin_is_stored_is_marked_imported() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "one");
+    codex(tmp.path(), "2026/12/22", UUID_A, "same id, other source");
+    claude(tmp.path(), "proj", UUID_B, "two");
+    let stored = BTreeSet::from([(Source::ClaudeCode, UUID_A.to_owned())]);
+    let rows = rows(reply_with(
+        &Registry::new(),
+        tmp.path(),
+        &BOTH,
+        limits(),
+        stored,
+    ));
+    let flags: Vec<(Source, bool)> = rows.iter().map(|r| (r.source, r.imported)).collect();
+    assert_eq!(rows.len(), 3);
+    assert!(flags.contains(&(Source::ClaudeCode, true)));
+    assert!(flags.contains(&(Source::Codex, false)));
+    assert_eq!(flags.iter().filter(|(_, imported)| *imported).count(), 1);
+    // Nothing stored (PR 1: the store keeps no origin yet): every row is new.
+    let rows = self::rows(reply_with(
+        &Registry::new(),
+        tmp.path(),
+        &BOTH,
+        limits(),
+        BTreeSet::new(),
+    ));
+    assert!(rows.iter().all(|r| !r.imported));
+}
+
+#[test]
+fn no_user_text_in_the_head_gives_no_title() {
+    let assistant =
+        serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": "hi"}})
+            .to_string();
+    let cursor = |text: &str| std::io::Cursor::new(text.as_bytes().to_vec());
+    assert_eq!(title_from(cursor(&assistant), Source::ClaudeCode), None);
+    assert_eq!(title_from(cursor(""), Source::ClaudeCode), None);
+    // Invalid UTF-8 ends the search, even before a good line.
+    let mut bytes = vec![0xff, 0xfe, b'\n'];
+    bytes.extend(user("after").as_bytes());
+    assert_eq!(
+        title_from(std::io::Cursor::new(bytes), Source::ClaudeCode),
+        None
+    );
+    // The user text is past the head: only what was read counts.
+    let mut padded = "x".repeat(HEAD_MAX as usize);
+    padded.push('\n');
+    padded.push_str(&user("too late"));
+    let head = std::io::Cursor::new(padded.into_bytes()).take(HEAD_MAX);
+    assert_eq!(title_from(BufReader::new(head), Source::ClaudeCode), None);
+}
+
+#[test]
+fn a_line_over_the_line_cap_is_skipped() {
+    let long = user(&"a".repeat(LINE_MAX + 10));
+    let text = format!("{long}\n{}\n", user("short one"));
+    assert_eq!(
+        title_from(std::io::Cursor::new(text.into_bytes()), Source::ClaudeCode).as_deref(),
+        Some("short one")
+    );
+}
+
+#[test]
+fn title_cases_from_the_shared_table() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../../../testdata/chat-title-cases.json")).unwrap();
+    assert!(cases.len() >= 14);
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let source = match case["source"].as_str().unwrap() {
+            "claude_code" => Source::ClaudeCode,
+            "codex" => Source::Codex,
+            other => panic!("unknown source {other}"),
+        };
+        let lines: Vec<&str> = case["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap())
+            .collect();
+        let text = lines.join("\n") + "\n";
+        let expected = case["title"].as_str().map(str::to_owned);
+        // Through the parser, and again through a real file in a fake folder.
+        assert_eq!(
+            title_from(std::io::Cursor::new(text.clone().into_bytes()), source),
+            expected,
+            "{name}"
+        );
+        let tmp = home();
+        match source {
+            Source::ClaudeCode => write(&claude_path(tmp.path(), "proj", UUID_A), &lines),
+            Source::Codex => write(&codex_path(tmp.path(), "2026/12/22", UUID_A), &lines),
+        }
+        let rows = rows(reply_with(
+            &Registry::new(),
+            tmp.path(),
+            &BOTH,
+            limits(),
+            BTreeSet::new(),
+        ));
+        assert_eq!(rows.len(), 1, "{name}");
+        assert_eq!(rows[0].title, expected, "{name}");
+    }
+}
+
+#[test]
+fn a_title_is_at_most_eighty_characters() {
+    let title = clean(&"é".repeat(300)).unwrap();
+    assert_eq!(title.chars().count(), TITLE_CHARS);
+    assert_eq!(clean("  \u{200b}  "), None);
+}
+
+// ---- B17, B18, request checks, INV-1 ---------------------------------------------------------------------
+
+#[test]
+fn a_second_scan_while_one_runs_is_busy() {
+    let tmp = home();
+    let registry = Registry::new();
+    let running = registry.claim().expect("the first claim succeeds");
+    assert!(registry.claim().is_none());
+    assert!(matches!(
+        reply_with(&registry, tmp.path(), &BOTH, limits(), BTreeSet::new()),
+        Reply::Busy
+    ));
+    drop(running);
+    assert!(matches!(
+        reply_with(&registry, tmp.path(), &BOTH, limits(), BTreeSet::new()),
+        Reply::Sources { .. }
+    ));
+    // A finished scan releases the flag.
+    assert!(registry.claim().is_some());
+}
+
+#[test]
+fn no_source_or_a_source_twice_is_invalid() {
+    let tmp = home();
+    let registry = Registry::new();
+    for wanted in [vec![], vec![Source::Codex, Source::Codex]] {
+        assert!(matches!(
+            reply_with(&registry, tmp.path(), &wanted, limits(), BTreeSet::new()),
+            Reply::Invalid
+        ));
+    }
+    // The wire words.
+    let request: crate::chat_history::command::Request = serde_json::from_value(
+        serde_json::json!({"action": "sources", "sources": ["claude_code", "codex"]}),
+    )
+    .unwrap();
+    assert_eq!(request.action(), "sources");
+    for bad in [
+        serde_json::json!({"action": "sources", "sources": ["cursor"]}),
+        serde_json::json!({"action": "sources", "sources": ["codex"], "path": "/x"}),
+        serde_json::json!({"action": "sources"}),
+    ] {
+        assert!(crate::chat_history::command::decode(bad).is_err());
+    }
+}
+
+#[test]
+fn a_scan_replaces_the_table_and_numbers_the_scans() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "one");
+    let registry = Registry::new();
+    let first = reply_with(&registry, tmp.path(), &BOTH, limits(), BTreeSet::new());
+    let second = reply_with(&registry, tmp.path(), &BOTH, limits(), BTreeSet::new());
+    let (
+        Reply::Sources {
+            scan: a, rows: r, ..
+        },
+        Reply::Sources { scan: b, .. },
+    ) = (first, second)
+    else {
+        panic!("not sources replies");
+    };
+    assert_eq!((a, b), (1, 2));
+    assert_eq!(r[0].id, 1);
+    let table = registry.table.lock().unwrap();
+    assert_eq!(table.scan, 2);
+    assert_eq!(table.items.len(), 1);
+    assert_eq!(table.items[0].0, 1);
+    drop(table);
+    // The number wraps past u32::MAX and never lands on 0.
+    registry.table.lock().unwrap().scan = u32::MAX;
+    assert_eq!(registry.replace(Vec::new()), 1);
+}
+
+#[test]
+fn the_scan_reply_has_no_path_or_file_name() {
+    let tmp = home();
+    let nested = format!("-Users-x-{NAMES}");
+    claude(tmp.path(), &nested, UUID_A, "a claude chat");
+    claude(tmp.path(), "second-project", UUID_B, "another one");
+    let codex_file = tmp.path().join(".codex/sessions/2026/12/22").join(format!(
+        "rollout-2026-12-22T10-00-00-{NAMES}-{UUID_C}.jsonl"
+    ));
+    let line =
+        serde_json::json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": "a codex chat"}]}})
+        .to_string();
+    write(&codex_file, &[&line]);
+    let registry = Registry::new();
+    let home_text = tmp.path().to_str().unwrap().to_owned();
+    let replies = [
+        reply_with(&registry, tmp.path(), &BOTH, limits(), BTreeSet::new()),
+        reply_with(
+            &registry,
+            tmp.path(),
+            &[Source::Codex],
+            limits(),
+            BTreeSet::new(),
+        ),
+        // A walk that stops early, and one with nothing found.
+        run(
+            &registry,
+            tmp.path(),
+            &BOTH,
+            limits(),
+            &|| true,
+            NEVER,
+            BTreeSet::new,
+        ),
+        reply_with(
+            &registry,
+            tempfile::tempdir().unwrap().path(),
+            &BOTH,
+            limits(),
+            BTreeSet::new(),
+        ),
+    ];
+    assert!(matches!(&replies[0], Reply::Sources { rows, .. } if rows.len() == 3));
+    let mut every = replies
+        .into_iter()
+        .chain([
+            Reply::Busy,
+            Reply::Invalid,
+            Reply::NotOffered,
+            Reply::Unavailable,
+        ])
+        .collect::<Vec<_>>();
+    every.extend(Reply::all_failures());
+    for reply in &every {
+        let json = serde_json::to_string(reply).unwrap();
+        let debug = format!("{reply:?}");
+        let log = crate::chat_history::command::log_line("sources", reply.code());
+        for text in [&json, &debug, &log] {
+            assert!(!text.contains(NAMES), "{}", reply.code());
+            assert!(!text.contains(&home_text), "{}", reply.code());
+            assert!(!text.contains("projects"), "{}", reply.code());
+            assert!(!text.contains(".jsonl"), "{}", reply.code());
+        }
+    }
+    // Only the fixed row fields are on the wire.
+    let json: serde_json::Value = serde_json::to_value(&every[0]).unwrap();
+    for row in json["rows"].as_array().unwrap() {
+        let mut keys: Vec<&str> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["bytes", "id", "imported", "modified", "source", "title"]
+        );
+    }
+    let mut top: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    top.sort_unstable();
+    assert_eq!(top, ["outcome", "partial", "rows", "scan", "sources"]);
+}
