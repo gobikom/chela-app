@@ -870,7 +870,7 @@ pub(crate) async fn ai_services(
         };
         let list = |provider: AddProvider| match provider {
             AddProvider::Opencode => live::base_url()
-                .and_then(|base| live::list_cached(&base, || live::key_for_retry(store.as_ref()))),
+                .and_then(|base| live::list_cached(&base, || live::key_usable(store.as_ref()))),
             AddProvider::ClaudeCode => Err(()),
         };
         let ctx = Ctx {

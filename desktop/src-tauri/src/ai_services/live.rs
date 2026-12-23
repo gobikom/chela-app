@@ -1,15 +1,15 @@
 //! The live OpenCode model list for Settings › AI services › Add a model (#491).
 //!
-//! `GET {base}/models` through the host's own HTTP client (macOS: the OS trust store and the system
-//! proxy; other targets are http-only, which is enough for the loopback tests). It is a public
-//! endpoint, so the first request carries no key. The key is sent once, to the same URL, and only
-//! when that URL answered 401. No redirect is followed, the answer is capped, and any failure is a
-//! bare `Err(())`: no URL, id, status text or client error text is kept, logged or returned (rule
-//! #21), because the client's own errors quote the URL. A failed fetch is not cached.
+//! One keyless `GET {base}/models` through the host's own HTTP client (macOS: the OS trust store
+//! and the system proxy; other targets are http-only, which is enough for the loopback tests). The
+//! endpoint is public and the host never sends a key to it. Any other answer than a 200 with a
+//! valid, capped body, a redirect, or a timeout is a bare `Err(())` and the bundled list is shown:
+//! no URL, id, status text or client error text is kept, logged or returned (rule #21), because
+//! the client's own errors quote the URL. A failed fetch is not cached.
 use crate::keys::{ApiKey, KeyProvider, SecretStore};
 use chela_bridge::models::{self, Provider};
 use std::io::Read;
-use std::net::ToSocketAddrs;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use url::{Host, Url};
@@ -18,7 +18,7 @@ use url::{Host, Url};
 const DEFAULT_BASE: &str = "https://opencode.ai/inference/openai/v1";
 /// The variable chela reads the base URL from.
 const BASE_ENV: &str = "OPENCODE_BASE_URL";
-/// The whole request, including the body, and any retry, must finish within this.
+/// The whole request, body included, must finish within this.
 const LIST_WAIT: Duration = Duration::from_secs(10);
 /// Connecting alone gets at most this much of it.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -48,14 +48,18 @@ fn resolve(raw: Option<std::ffi::OsString>) -> Result<Url, ()> {
         }
     };
     let url = Url::parse(&value).map_err(|_| ())?;
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(());
-    }
-    match url.scheme() {
-        "https" if url.host().is_some() => Ok(url),
-        "http" if url.host().is_some_and(is_loopback) => Ok(url),
-        _ => Err(()),
-    }
+    if allowed(&url) { Ok(url) } else { Err(()) }
+}
+
+/// https, or http on loopback, with a host and no user info: chela's own rule for this URL.
+fn allowed(url: &Url) -> bool {
+    url.username().is_empty()
+        && url.password().is_none()
+        && match url.scheme() {
+            "https" => url.host().is_some(),
+            "http" => url.host().is_some_and(is_loopback),
+            _ => false,
+        }
 }
 
 fn is_loopback(host: Host<&str>) -> bool {
@@ -78,87 +82,48 @@ fn models_url(base: &Url) -> Result<Url, ()> {
     Ok(url)
 }
 
-/// Fetches and filters the list. `key` is asked for only after a 401, and its value is used once.
-pub(crate) fn fetch(base: &Url, key: impl FnOnce() -> Option<ApiKey>) -> Result<Vec<String>, ()> {
-    fetch_within(base, LIST_WAIT, key)
+/// Fetches and filters the list: one keyless GET, no redirect. Any other answer than a 200 with
+/// a valid body is `Err`, and the caller shows the bundled list.
+pub(crate) fn fetch(base: &Url) -> Result<Vec<String>, ()> {
+    fetch_within(base, LIST_WAIT)
 }
 
 /// [`fetch`] with the time limit as a seam for tests.
-fn fetch_within(
-    base: &Url,
-    wait: Duration,
-    key: impl FnOnce() -> Option<ApiKey>,
-) -> Result<Vec<String>, ()> {
+fn fetch_within(base: &Url, wait: Duration) -> Result<Vec<String>, ()> {
     use reqwest::blocking::Client;
     use reqwest::redirect::Policy;
 
+    // The allowlist, checked here at the boundary and not only when the URL was resolved: https,
+    // or http on loopback, and no user info.
+    if !allowed(base) {
+        return Err(());
+    }
     let url = models_url(base)?;
     let mut builder = Client::builder()
         .redirect(Policy::none())
         .timeout(wait)
         .connect_timeout(CONNECT_WAIT.min(wait))
         .user_agent("chela-app");
-    // Loopback needs no proxy, and a system proxy must not see a local fake or a local endpoint.
     if url.host().is_some_and(is_loopback) {
+        // Loopback needs no proxy, and a proxy must not see a local endpoint.
         builder = builder.no_proxy();
-    }
-    // Plain http is allowed for loopback only, and a name like `localhost` is resolved here, to its
-    // loopback addresses only, so the key can never go in clear text to another machine.
-    if url.scheme() == "http" {
-        let Some(Host::Domain(name)) = url.host() else {
-            // An IP literal was checked as loopback by `resolve`; anything else is refused.
-            return if url.host().is_some_and(is_loopback) {
-                fetch_with(builder, &url, wait, key)
-            } else {
-                Err(())
-            };
-        };
-        let port = url.port_or_known_default().ok_or(())?;
-        let addrs: Vec<std::net::SocketAddr> = (name, port)
-            .to_socket_addrs()
-            .map_err(|_| ())?
-            .filter(|a| a.ip().is_loopback())
-            .collect();
-        if addrs.is_empty() {
-            return Err(());
+        // `localhost` is pinned to the loopback addresses with no lookup, so it can never resolve
+        // to another machine.
+        if let Some(Host::Domain(name)) = url.host() {
+            let port = url.port_or_known_default().ok_or(())?;
+            let pinned = [
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+            ];
+            builder = builder.resolve_to_addrs(name, &pinned);
         }
-        builder = builder.resolve_to_addrs(name, &addrs);
     }
-    fetch_with(builder, &url, wait, key)
-}
-
-fn fetch_with(
-    builder: reqwest::blocking::ClientBuilder,
-    url: &Url,
-    wait: Duration,
-    key: impl FnOnce() -> Option<ApiKey>,
-) -> Result<Vec<String>, ()> {
     let client = builder.build().map_err(|_| ())?;
-    let started = std::time::Instant::now();
-    let send = |bearer: Option<&ApiKey>| {
-        // One limit for both requests: the retry gets what is left, not a second full wait.
-        let left = wait.saturating_sub(started.elapsed());
-        if left.is_zero() {
-            return Err(());
-        }
-        let mut request = client
-            .get(url.clone())
-            .timeout(left)
-            .header("accept", "application/json");
-        if let Some(key) = bearer {
-            request = request.bearer_auth(key.expose());
-        }
-        request.send().map_err(|_| ())
-    };
-    let mut response = send(None)?;
-    // The key this answer was asked with, if any: no id may contain it (it stays in the host).
-    let mut used: Option<ApiKey> = None;
-    if response.status().as_u16() == 401 {
-        // The one retry: same URL, the key, then it is dropped (and zeroed by `ApiKey`).
-        let key = key().ok_or(())?;
-        response = send(Some(&key))?;
-        used = Some(key);
-    }
+    let response = client
+        .get(url)
+        .header("accept", "application/json")
+        .send()
+        .map_err(|_| ())?;
     if response.status().as_u16() != 200 {
         return Err(());
     }
@@ -173,16 +138,15 @@ fn fetch_with(
     if body.len() as u64 > MAX_BODY {
         return Err(());
     }
-    parse(&body, used.as_ref().map(ApiKey::expose)).ok_or(())
+    parse(&body).ok_or(())
 }
 
 /// The ids chela can run: `type` chat, a chat-completions API, tools supported. Each is
 /// prefixed and must pass the host's one id rule. Host order is kept; repeats and anything beyond
 /// [`MAX_LISTED`] are dropped. Names, prices and every other field are ignored. `None` when the
 /// body is not the expected shape or nothing is left. Tools must be stated as supported: a missing
-/// or non-true value is refused. An id that contains `key` (the key the answer was asked with) is
-/// dropped, so a hostile answer cannot reflect the key into the cache or the page.
-fn parse(body: &[u8], key: Option<&str>) -> Option<Vec<String>> {
+/// or non-true value is refused.
+fn parse(body: &[u8]) -> Option<Vec<String>> {
     let root: serde_json::Value = serde_json::from_slice(body).ok()?;
     let mut ids: Vec<String> = Vec::new();
     for entry in root.get("data")?.as_array()? {
@@ -201,9 +165,6 @@ fn parse(body: &[u8], key: Option<&str>) -> Option<Vec<String>> {
         let Some(id) = entry.get("id").and_then(|v| v.as_str()) else {
             continue;
         };
-        if key.is_some_and(|k| id.contains(k)) {
-            continue;
-        }
         let id = format!("opencode/{id}");
         if models::addable_id(Provider::Opencode, &id) && !ids.contains(&id) {
             ids.push(id);
@@ -215,17 +176,16 @@ fn parse(body: &[u8], key: Option<&str>) -> Option<Vec<String>> {
     (!ids.is_empty()).then_some(ids)
 }
 
-/// The OpenCode key chela would send: the saved one, else the host's environment.
-pub(crate) fn key_for_retry(store: &dyn SecretStore) -> Option<ApiKey> {
-    if let Ok(Some(key)) = store.get(KeyProvider::Opencode) {
-        return Some(key);
-    }
-    env_key(std::env::var(KeyProvider::Opencode.env()).ok().as_deref())
+/// A usable OpenCode key is set (saved by the app, or in the host's environment), by
+/// `ApiKey::parse`'s rule, so a blank value is none. Only its presence is used: the key is never
+/// read into a request, a log or a reply.
+pub(crate) fn key_usable(store: &dyn SecretStore) -> bool {
+    matches!(store.get(KeyProvider::Opencode), Ok(Some(_)))
+        || env_usable(std::env::var(KeyProvider::Opencode.env()).ok().as_deref())
 }
 
-/// A usable key from an environment value: `ApiKey::parse`'s rule, so blank is none.
-fn env_key(value: Option<&str>) -> Option<ApiKey> {
-    ApiKey::parse(value?).ok()
+fn env_usable(value: Option<&str>) -> bool {
+    value.is_some_and(|v| ApiKey::parse(v).is_ok())
 }
 
 /// One fetch in flight. Overlapping callers wait on it and share its result, a failure too, so
@@ -339,26 +299,15 @@ impl Cache {
     }
 }
 
-/// The session's list for `base`: kept, or fetched once. The fetch starts only if `key` gives a
-/// usable key (`ApiKey::parse`'s rule) at that moment, read when the miss actually starts, so a
-/// request queued before the key was removed, or a blank value, fetches nothing. The key is sent
-/// only after a 401, by [`fetch`].
-pub(crate) fn list_cached(
-    base: &Url,
-    key: impl FnOnce() -> Option<ApiKey>,
-) -> Result<Vec<String>, ()> {
-    list_in(&CACHE, base, key)
+/// The session's list for `base`: kept, or fetched once. The fetch starts only if `usable` says
+/// a usable key is set at the moment the miss starts (the product gate: no fetch while the card
+/// has no key). The fetch itself never carries the key.
+pub(crate) fn list_cached(base: &Url, usable: impl FnOnce() -> bool) -> Result<Vec<String>, ()> {
+    list_in(&CACHE, base, usable)
 }
 
-fn list_in(
-    cache: &Cache,
-    base: &Url,
-    key: impl FnOnce() -> Option<ApiKey>,
-) -> Result<Vec<String>, ()> {
-    cache.get(base, || {
-        let usable = key().ok_or(())?;
-        fetch(base, || Some(usable))
-    })
+fn list_in(cache: &Cache, base: &Url, usable: impl FnOnce() -> bool) -> Result<Vec<String>, ()> {
+    cache.get(base, || if usable() { fetch(base) } else { Err(()) })
 }
 
 #[cfg(test)]
