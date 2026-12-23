@@ -134,6 +134,8 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
   const hasKey = !isKeyProvider(provider) || state === "key_saved" || state === "set_outside";
   const testable = live != null && live.status.checkable && provider !== "claude_code";
   const keyed = live != null && isKeyProvider(provider);
+  // No model in the menu and no "Add a model" control (only OpenCode and Claude Code have one): Test could never run, so say why instead (#508).
+  const noWay = testable && model == null && !isModelProvider(provider);
   return (
     <li className="px-4 py-3 text-sm">
       <div className="flex min-h-[34px] flex-wrap items-center gap-x-3 gap-y-1">
@@ -151,13 +153,14 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
         ) : (
           <Badge><span aria-hidden="true" className="text-11">–</span>{t(setup)}</Badge>
         )}
-        {testable && <TestButton provider={provider} name={t(`ai.provider.${provider}`)} live={live} model={model ?? null} hasKey={hasKey} describedBy={resultId} />}
+        {testable && !noWay && <TestButton provider={provider} name={t(`ai.provider.${provider}`)} live={live} model={model ?? null} hasKey={hasKey} describedBy={resultId} />}
       </div>
       {(children !== undefined || keyed || testable) && (
         <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-13 text-text2">
           {children}
           {keyed && <KeyField provider={provider} name={t(`ai.provider.${provider}`)} saved={state === "key_saved"} last4={live.status.saved[provider] ?? null} live={live} />}
-          {testable && <TestResultLine id={resultId} provider={provider} live={live} model={model ?? null} hasKey={hasKey} />}
+          {noWay && <p className="m-0 text-13 text-muted">{t("ai.test.no_way", { service: t(`ai.provider.${provider}`) })}</p>}
+          {testable && !noWay && <TestResultLine id={resultId} provider={provider} live={live} model={model ?? null} hasKey={hasKey} />}
         </div>
       )}
     </li>

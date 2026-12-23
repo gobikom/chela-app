@@ -119,11 +119,7 @@ impl Provider {
 
 /// The OpenCode ids the card offers before any live list is known (#486, #491). Suggestions
 /// only: the rule for what may be added is [`addable_id`].
-const OPENCODE_SUGGESTED: &[&str] = &[
-    "opencode/deepseek-v4.1-flash",
-    "opencode/glm-5.2",
-    "opencode/gpt-5.5",
-];
+const OPENCODE_SUGGESTED: &[&str] = &["opencode/deepseek-v4.1-flash", "opencode/glm-5.3"];
 
 /// The Claude Code aliases the card offers (#491). They track the latest model of each family.
 const CLAUDE_CODE_SUGGESTED: &[&str] = &["agent/sonnet", "agent/opus", "agent/haiku"];
@@ -234,6 +230,33 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #508: chela's OpenCode provider speaks chat-completions only, so every bundled id must be
+    /// a chat model with a chat-completions API and tools on OpenCode's live list. The fixture is
+    /// a committed, trimmed snapshot of that list; refresh it when the ids are changed.
+    #[test]
+    fn bundled_opencode_ids_run_on_chat_completions() {
+        let body: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/opencode-models.json")).unwrap();
+        let data = body["data"].as_array().unwrap();
+        assert!(!data.is_empty());
+        let ids = suggested(Provider::Opencode);
+        assert!(!ids.is_empty());
+        for id in ids {
+            assert!(addable_id(Provider::Opencode, id), "{id}");
+            let bare = id.strip_prefix("opencode/").unwrap();
+            let entry = data
+                .iter()
+                .find(|e| e["id"].as_str() == Some(bare))
+                .unwrap_or_else(|| panic!("{id} is not on the live list"));
+            assert_eq!(entry["type"], "chat", "{id}");
+            assert!(entry["api"]["chat-completions"].is_object(), "{id}");
+            assert_eq!(entry["capabilities"]["tools"]["supported"], true, "{id}");
+        }
+        // The check has teeth: a responses-only id is refused by the same rule.
+        let gpt = data.iter().find(|e| e["id"] == "gpt-5.5").unwrap();
+        assert!(gpt["api"]["chat-completions"].is_null());
+    }
 
     #[test]
     fn syntax_accepts_route_ids_and_refuses_unsafe_ones() {

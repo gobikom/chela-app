@@ -896,6 +896,7 @@
   "ai.test.fail.not_run": "✗ 无法开始测试。",
   "ai.test.busy": "另一项测试仍在进行。",
   "ai.test.no_model": "请先为此服务添加模型，才能测试。",
+  "ai.test.no_way": "chela 中尚未设置 {{service}} 的模型，所以这里没有可测试的内容。",
   "ai.test.no_key": "请先保存密钥。",
   "ai.test.note": "测试会向服务发送一个很小的请求，可能会用掉您的套餐或额度的一小部分。",
   "err.what": "发生了什么",

@@ -242,7 +242,13 @@ export function TestResultLine({ id, ...props }: TestProps & { id: string }) {
   const reason = reasonOf(props);
   const text = line === undefined ? (reason === null ? "" : t(reason)) : line.kind === "running" ? t("ai.test.running") : t(FAIL[line.result]);
   const tone = line?.kind === "done" ? (line.result === "works" ? "text-ok" : "text-bad") : "text-muted";
-  return <p id={id} role="status" className={`m-0 text-13 empty:sr-only ${tone}`}>{text}</p>;
+  // The id the line is about, as text (React escapes it); it is shown for a result and while testing, never for a reason.
+  return (
+    <p id={id} role="status" className={`m-0 text-13 empty:sr-only ${tone}`}>
+      {text}
+      {line !== undefined && <>{" "}<code className="font-mono [overflow-wrap:anywhere]" dir="ltr" data-tested-model>{line.model}</code></>}
+    </p>
+  );
 }
 
 /**

@@ -896,6 +896,7 @@
   "ai.test.fail.not_run": "✗ The test couldn't start.",
   "ai.test.busy": "Another test is still running.",
   "ai.test.no_model": "Add a model for this service to test it.",
+  "ai.test.no_way": "No {{service}} model is set up in chela, so there is nothing to test here.",
   "ai.test.no_key": "Save a key first.",
   "ai.test.note": "Test sends one tiny request to the service. It may use a very small part of your plan or credit.",
   "err.what": "What happened",

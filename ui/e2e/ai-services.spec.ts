@@ -225,7 +225,7 @@ const KEY_MODELS = [...MODELS.slice(0, 3), { id: "claude-sonnet-5", provider: "a
 const KEY = "sk-test-SECRETVALUE-a1F4";
 
 /** The OpenCode models the host suggests for its card (#486); a copy of `models::suggested`. */
-const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.2", "opencode/gpt-5.5"];
+const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3", "opencode/glm-5.3-flash"];
 /** A live OpenCode list (#491): more than 8 ids, so the find field shows; `kimi-k3` is not in it, so it can be added by id. */
 const OC_LIVE = ["glm-5.3", "deepseek-v4.1-flash", "qwen3-coder-plus", "minimax-m2.5", "gemini-3-flash", "mistral-large-3", "llama-5-70b", "gpt-oss-240b", "command-a-2", "nova-pro-3", "phi-6", "yi-lightning-3"].map((id) => `opencode/${id}`);
 const CC_IDS = ["agent/sonnet", "agent/opus", "agent/haiku"];
@@ -333,9 +333,10 @@ for (const lang of ["en", "th"] as const) {
       // Test: the result line is a live region; ✓ for ChatGPT, a plain ✗ for the OpenAI key.
       const rows = panel.locator("li");
       await rows.nth(1).getByRole("button", { name: t.test }).click();
-      await expect(rows.nth(1).getByRole("status")).toHaveText(t.works);
+      await expect(rows.nth(1).getByRole("status")).toContainText(t.works);
+      await expect(rows.nth(1).getByRole("status").locator("code")).toHaveText("chatgpt-codex/gpt-6.2");
       await rows.nth(4).getByRole("button", { name: t.test }).click();
-      await expect(rows.nth(4).getByRole("status")).toHaveText(t.rejected);
+      await expect(rows.nth(4).getByRole("status")).toContainText(t.rejected);
       await expectAxeClean(page, `keys after ${lang} ${width}`);
       await noHorizontalScroll(page, `keys ${lang} ${width}`);
       await expectControlBorderContrast(page, `keys ${lang} ${width}`);
@@ -361,11 +362,26 @@ test("OpenCode key card (#482): save shows the last four, Test names the OpenCod
   expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "save"))).toEqual([{ action: "save", provider: "opencode", key: KEY }]);
   const saved = panel.locator("li").filter({ hasText: "Key saved" }).filter({ hasText: "OpenCode" });
   await saved.getByRole("button", { name: "Test OpenCode" }).click();
-  await expect(saved.getByRole("status")).toBeVisible();
+  await expect(saved.getByRole("status").locator("code")).toHaveText("opencode/deepseek-v4.1-flash");
   expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "test"))).toEqual([{ action: "test", model: "opencode/deepseek-v4.1-flash" }]);
   await expectAxeClean(page, "opencode after");
   await saved.getByRole("button", { name: "Remove OpenCode" }).click();
   await expect(page.getByLabel("API key for OpenCode")).toBeVisible();
+});
+
+test("a service with no model in the menu and no Add a model control shows a true line, not Test (#508)", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page);
+  // Grok has no model here; Claude Code, ChatGPT and the API-key services keep theirs.
+  await installFakeBridge(page, { models: KEY_MODELS.filter((m) => m.provider !== "grok") });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-rail="settings"]').click();
+  const panel = page.getByRole("tabpanel");
+  const grok = panel.locator("li").filter({ hasText: "Grok" }).first();
+  await expect(grok.getByText("No Grok model is set up in chela, so there is nothing to test here.")).toBeVisible();
+  await expect(grok.getByRole("button", { name: /^Test/ })).toHaveCount(0);
+  await expect(grok.getByText("Add a model for this service to test it.")).toHaveCount(0);
+  await expectAxeClean(page, "no way to test");
 });
 
 for (const lang of ["en", "th"] as const) {
@@ -384,8 +400,8 @@ for (const lang of ["en", "th"] as const) {
         await page.getByRole("tab", { name: "บริการ AI" }).click();
       }
       const t = lang === "en"
-        ? { key: "API key for OpenCode", save: "Save", add: "Add a model", needKey: "Save your OpenCode key to add its models.", menu: "Model for new tasks", option: "glm-5.2 · OpenCode", test: "Test OpenCode", works: "✓ Works · tested just now" }
-        : { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", needKey: "บันทึกคีย์ OpenCode เพื่อเพิ่มโมเดลของบริการนี้", menu: "โมเดลสำหรับงานใหม่", option: "glm-5.2 · OpenCode", test: "ทดสอบ OpenCode", works: "✓ ใช้ได้ · เพิ่งทดสอบ" };
+        ? { key: "API key for OpenCode", save: "Save", add: "Add a model", needKey: "Save your OpenCode key to add its models.", menu: "Model for new tasks", option: "glm-5.3 · OpenCode", test: "Test OpenCode", works: "✓ Works · tested just now" }
+        : { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", needKey: "บันทึกคีย์ OpenCode เพื่อเพิ่มโมเดลของบริการนี้", menu: "โมเดลสำหรับงานใหม่", option: "glm-5.3 · OpenCode", test: "ทดสอบ OpenCode", works: "✓ ใช้ได้ · เพิ่งทดสอบ" };
       const panel = page.getByRole("tabpanel");
       // The row by its name, so it is still this row after the field turns into the saved mask.
       const card = panel.locator("li").filter({ has: page.locator("span.font-semibold", { hasText: /^OpenCode$/ }) });
@@ -406,15 +422,18 @@ for (const lang of ["en", "th"] as const) {
       const select = panel.getByLabel(t.menu);
       const option = select.locator("option", { hasText: t.option });
       await expect(option).toHaveCount(0);
-      // Turn glm-5.2 on: the menu gets it (the host publishes before it answers), and Test uses it.
-      const glm = card.getByRole("switch", { name: /^glm-5\.2/ });
+      // Turn glm-5.3 on: the menu gets it (the host publishes before it answers), and Test uses it.
+      const glm = card.getByRole("switch", { name: /^glm-5\.3(?!-)/ });
       await glm.click();
       await expect(glm).toBeChecked();
       await expect(option).toHaveCount(1);
-      expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "model"))).toEqual([{ action: "model", provider: "opencode", model: "opencode/glm-5.2", on: true }]);
+      expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "model"))).toEqual([{ action: "model", provider: "opencode", model: "opencode/glm-5.3", on: true }]);
       await card.getByRole("button", { name: t.test, exact: true }).click();
-      await expect(card.getByText(t.works, { exact: true })).toBeVisible();
-      expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "test"))).toEqual([{ action: "test", model: "opencode/glm-5.2" }]);
+      // The result line names the model it tested (#508), as text.
+      const result = card.getByRole("status").filter({ hasText: t.works });
+      await expect(result).toBeVisible();
+      await expect(result.locator("code")).toHaveText("opencode/glm-5.3");
+      expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "test"))).toEqual([{ action: "test", model: "opencode/glm-5.3" }]);
       await expectAxeClean(page, `add model on ${lang} ${width}`);
       await noHorizontalScroll(page, `add model ${lang} ${width}`);
       await expectControlBorderContrast(page, `add model ${lang} ${width}`);
