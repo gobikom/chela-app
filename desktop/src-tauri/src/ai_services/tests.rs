@@ -51,10 +51,10 @@ impl Fixture {
         let d = self.dir.path().display();
         let body = format!(
             "#!/bin/sh\n\
-             rec() {{ for n in ANTHROPIC_API_KEY OPENAI_API_KEY DEEPSEEK_API_KEY; do\n\
+             rec() {{ for n in ANTHROPIC_API_KEY OPENAI_API_KEY DEEPSEEK_API_KEY OPENCODE_API_KEY; do\n\
              eval v=\"\\${{$n}}\"\n\
              case \"$v\" in '') echo \"$n=<unset>\";; sk-test-*) echo \"$n=$v\";; *) echo \"$n=<other>\";; esac\n\
-             done; case \"$CHELA_MODEL\" in '') echo 'CHELA_MODEL=<unset>';; claude-sonnet-5|chela/claude-sonnet-5|gpt-6|chela/gpt-6) echo \"CHELA_MODEL=$CHELA_MODEL\";; *) echo 'CHELA_MODEL=<other>';; esac; }}\n\
+             done; case \"$CHELA_MODEL\" in '') echo 'CHELA_MODEL=<unset>';; claude-sonnet-5|chela/claude-sonnet-5|gpt-6|chela/gpt-6|opencode/deepseek-v4.1-flash) echo \"CHELA_MODEL=$CHELA_MODEL\";; *) echo 'CHELA_MODEL=<other>';; esac; }}\n\
              case \"$1\" in\n\
              --version) echo 'chela {version}' ;;\n\
              auth) rec > '{d}/status_env'; printf '%s\\n' \"$@\" > '{d}/status_argv'\n{status}\n ;;\n\
@@ -77,6 +77,7 @@ impl Fixture {
                     | "gpt-6"
                     | "chela/gpt-6"
                     | "deepseek-v4"
+                    | "opencode/deepseek-v4.1-flash"
                     | "agent/claude-x"
                     | "chela/agent/claude-x"
             )
@@ -574,6 +575,44 @@ fn prefixed_models_use_chelas_routing() {
     let env = fs::read_to_string(f.path("test_env")).unwrap();
     assert!(env.contains("OPENAI_API_KEY=sk-test-openai-ZZ99"), "{env}");
     assert!(env.contains("ANTHROPIC_API_KEY=<unset>"), "{env}");
+}
+
+/// #482: an OpenCode model is tested with the OpenCode key only, never the DeepSeek one (the
+/// `opencode/` prefix is routed before `deepseek-`), and a saved OpenCode key shows as saved.
+#[cfg(unix)]
+#[test]
+fn an_opencode_model_is_tested_with_the_opencode_key_only() {
+    let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
+    f.save(KeyProvider::Deepseek, "sk-test-deepseek-DD11");
+    f.save(KeyProvider::Opencode, "sk-test-opencode-OC42");
+    let reply = f.test("opencode/deepseek-v4.1-flash");
+    assert!(matches!(
+        &reply,
+        Reply::Tested { provider: Some(KeyProvider::Opencode), app_key: true, last4: Some(l), .. } if l == "OC42"
+    ));
+    let env = fs::read_to_string(f.path("test_env")).unwrap();
+    assert!(
+        env.contains("OPENCODE_API_KEY=sk-test-opencode-OC42"),
+        "{env}"
+    );
+    assert!(env.contains("DEEPSEEK_API_KEY=<unset>"), "{env}");
+    assert!(
+        env.contains("CHELA_MODEL=opencode/deepseek-v4.1-flash"),
+        "{env}"
+    );
+    match f.handle(Request::Status { wait: true }) {
+        Reply::Status {
+            services, saved, ..
+        } => {
+            assert!(saved.iter().any(|k| k.provider == KeyProvider::Opencode));
+            assert!(
+                services
+                    .iter()
+                    .any(|s| s.provider == Provider::Opencode && s.state == ServiceState::KeySaved)
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A status response is built from one read of the Keychain after the probe: a key removed while

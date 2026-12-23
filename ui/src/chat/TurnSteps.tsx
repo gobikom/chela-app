@@ -5,7 +5,8 @@ import { Disclosure } from "../ui/Disclosure";
 import { Badge } from "../ui/Badge";
 import { Icon, type IconName } from "../ui/icons";
 import { kindOfStep, stepText } from "./tool-labels";
-import { Thinking, useSecondClock } from "./Thinking";
+import { TurnStatus, useSecondClock } from "./Thinking";
+import type { TurnStatusView } from "./turn-status";
 import type { ToolKind } from "../protocol";
 
 /** The glyph of each kind of tool: an icon, or `$` for a command. Decorative: the label says it in words. */
@@ -83,23 +84,23 @@ function StepList({ steps, label }: { steps: Step[]; label: string }) {
 }
 
 /**
- * What chela is doing in the running turn and what it did in the last one (#467): "Thinking… Ns" while it has nothing to show,
+ * What chela is doing in the running turn and what it did in the last one (#467): a text-only status line ("Running python3…", "Waiting for your OK") while no reply text is there,
  * one row per tool call (a command row opens to its command text), and at the end a single "Worked for Ns · N steps" row that opens the same rows again. A step that
  * failed stays in the list and is counted. Shown for the task chat only; the text comes from the bridge's bounded detail.
  */
-export function TurnSteps({ steps, summary, running, since, thinking, clean }: {
+export function TurnSteps({ steps, summary, running, since, status, clean }: {
   steps: Step[];
   summary: TurnSummary | null;
   running: boolean;
   since: number | null;
-  /** No reply text yet and nothing waiting on the person: the "Thinking…" header is shown. */
-  thinking: boolean;
+  /** The status line to show (no reply text yet), or null when there is none. */
+  status: TurnStatusView | null;
   /** The last turn ended cleanly (✓); otherwise the summary carries ■. */
   clean: boolean;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const now = useSecondClock(running && (thinking || steps.some((s) => s.status === "running")));
+  const now = useSecondClock(running && ((status !== null && status.kind !== "waiting") || steps.some((s) => s.status === "running")));
   // Keyboard focus inside the running rows (an expanded command row, say) would be lost when the turn ends and the
   // list is replaced by the collapsed summary: it moves to the summary's button instead.
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -120,7 +121,7 @@ export function TurnSteps({ steps, summary, running, since, thinking, clean }: {
   if (running) {
     return (
       <div data-turn-steps="running" ref={rowsRef}>
-        {thinking && since !== null && <Thinking since={since} now={now} />}
+        {status !== null && since !== null && <TurnStatus since={since} now={now} status={status} />}
         {steps.length > 0 && <StepList steps={steps} label={t("chat.steps_label")} />}
       </div>
     );

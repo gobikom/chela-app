@@ -103,6 +103,6 @@ it("the claw pinch runs only without reduced motion, pivoting at the finger base
     return out;
   };
   expect(frames("chela-pinch")).toContain("45%{transform: rotate(-22deg)}");
-  expect(frames("chela-breathe")).toContain("50%{opacity: 0.55}");
+  expect(frames("chela-breathe")).toContain("50%{opacity: 0.8}");
   expect(css).not.toContain("chela-pulse");
 });

@@ -382,6 +382,16 @@ impl Session {
             "message_delta" if self.active => out.push(UiEvent::TextDelta { text: s(v, "text") }),
             "message_delta_reset" if self.active => out.push(UiEvent::TextDeltaReset),
             "message_delta" | "message_delta_reset" => {}
+            // chela's validated phase report (`report_phase`, bare or `mcp__chela__`-prefixed, #481): only a
+            // closed value crosses, never chela's text. Outside a turn it is not shown.
+            "phase_change" if self.active => {
+                if let Some(to) = v["to"].as_str() {
+                    out.push(UiEvent::TurnPhase {
+                        phase: crate::tool_detail::phase(to),
+                    });
+                }
+            }
+            "phase_change" => {}
             "model_switch" => {
                 let model = crate::models::shown(v["to"].as_str().unwrap_or_default());
                 if !model.is_empty() {
@@ -1239,6 +1249,60 @@ mod tests {
             serde_json::to_string(&UiEvent::ReplyContinues).unwrap(),
             r#"{"type":"reply_continues"}"#
         );
+    }
+
+    /// B-P1: chela's real sequence (hidden call, then its validated `phase_change`) tells the page, as a
+    /// closed value, for the bare and the `mcp__chela__` name alike.
+    #[test]
+    fn report_phase_plan_tells_the_page_it_plans() {
+        for name in ["report_phase", "mcp__chela__report_phase"] {
+            let mut s = Session::default();
+            let out = feed(
+                &mut s,
+                &[
+                    json!({"type":"turn_start"}),
+                    json!({"type":"tool_call","id":"p","name":name,"input":"{\"phase\":\"planning\"}"}),
+                    json!({"type":"phase_change","to":"planning","step":1,"total":3,"label":"SYNTHETIC_TOKEN"}),
+                ],
+            );
+            assert_eq!(
+                out,
+                vec![
+                    UiEvent::TurnStarted,
+                    UiEvent::ReplyContinues,
+                    UiEvent::TurnPhase {
+                        phase: crate::protocol::TurnPhase::Plan
+                    },
+                ],
+                "{name}"
+            );
+            assert_eq!(
+                serde_json::to_string(&out[2]).unwrap(),
+                r#"{"type":"turn_phase","phase":"plan"}"#
+            );
+        }
+    }
+
+    /// B-P2: whatever chela names its phase, only the closed value reaches the frame (#21); a
+    /// `phase_change` outside a turn, or without a string `to`, shows nothing.
+    #[test]
+    fn report_phase_sends_only_a_fixed_phase() {
+        let mut s = Session::default();
+        let idle = feed(&mut s, &[json!({"type":"phase_change","to":"plan"})]);
+        assert!(idle.is_empty(), "{idle:?}");
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                json!({"type":"phase_change","to":"SYNTHETIC_TOKEN /Users/someone"}),
+                json!({"type":"phase_change","to":3}),
+                json!({"type":"phase_change"}),
+            ],
+        );
+        let frames = serde_json::to_string(&out).unwrap();
+        assert!(!frames.contains("SYNTHETIC_TOKEN") && !frames.contains("/Users/someone"));
+        assert!(frames.contains(r#"{"type":"turn_phase","phase":"other"}"#));
+        assert_eq!(frames.matches("turn_phase").count(), 1);
     }
 
     #[test]

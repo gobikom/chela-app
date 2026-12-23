@@ -427,6 +427,7 @@ fn key_provider(provider: Provider) -> Option<KeyProvider> {
         Provider::Anthropic => Some(KeyProvider::Anthropic),
         Provider::Openai => Some(KeyProvider::Openai),
         Provider::Deepseek => Some(KeyProvider::Deepseek),
+        Provider::Opencode => Some(KeyProvider::Opencode),
         _ => None,
     }
 }

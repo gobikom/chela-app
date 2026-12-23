@@ -3,7 +3,8 @@
 //! 0. a `policy_block` for the bash capability seen in the same turn (`classify_turn`, #190)
 //! 1. the provider JSON body chela embeds after "returned <status>…: " -> `error.code`
 //! 2. the HTTP status chela prints after " returned "
-//! 3. a few fixed chela phrases (including the bash-capability denial wording, #190).
+//! 3. a few fixed chela phrases (including the bash-capability denial wording, #190, the
+//!    connection failure #480 and a missing provider credential #482).
 //!
 //! The message is never stored, logged or returned.
 use crate::protocol::TurnFailureReason;
@@ -38,20 +39,64 @@ pub fn classify(message: &str) -> TurnFailureReason {
         _ => {}
     }
     let lower = message.to_ascii_lowercase();
+    let core = unwrapped(&lower);
     // chela-policy's fixed DenyTerminal wording (fallback when no policy_block was seen).
     if lower.contains("the `bash` capability is denied") || lower.contains("headless denies `bash`")
     {
         CommandsBlocked
-    } else if lower.starts_with("auth error:")
+    } else if core.starts_with("auth error:")
         || lower.contains("chela login")
         || lower.contains("codex login")
+        || core.starts_with("provider_auth: no credential available")
+        || core.starts_with("no credential available")
     {
         SignInRequired
     } else if lower.contains("usage limit") {
         UsageLimit
+    } else if core.starts_with("http error: error sending request") {
+        // A transport/send failure only: a decode failure ("error decoding response body") is not a lost connection.
+        Network
     } else {
         Unknown
     }
+}
+
+/// The message with chela's own wrappers stripped from the start, repeatedly: the ONE place to extend when chela
+/// wraps an error in a new anchored prefix. Recognized wrappers (chela-kernel `exhausted_retries`, chela-providers
+/// `ApiError` display):
+/// - `retries exhausted: `
+/// - `<provider> failed after <N> attempts: `
+///
+/// Every anchored phrase check below (`starts_with`) runs on this core, so a phrase that only appears later in the
+/// message (a provider's response body after ` returned NNN: `, say) never matches. Input is already lowercase.
+fn unwrapped(lower: &str) -> &str {
+    let mut rest = lower;
+    loop {
+        if let Some(inner) = rest.strip_prefix("retries exhausted: ") {
+            rest = inner;
+        } else if let Some(inner) = after_attempts(rest) {
+            rest = inner;
+        } else {
+            return rest;
+        }
+    }
+}
+
+/// `<label> failed after <N> attempts: ` at the start (label: one word of provider-name characters, N: digits).
+fn after_attempts(s: &str) -> Option<&str> {
+    let (label, rest) = s.split_once(" failed after ")?;
+    if label.is_empty()
+        || !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'))
+    {
+        return None;
+    }
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    rest[digits..].strip_prefix(" attempts: ")
 }
 
 /// `error.code` of the JSON body chela embeds (string, or number like chela's `parse_error_code`).
@@ -120,6 +165,9 @@ mod tests {
                 "auth error: refresh failed",
                 "no ChatGPT/Codex auth found — run `chela login codex` or `codex login` to authenticate",
                 r#"codex returned 400 Bad Request: {"error":{"code":"invalid_api_key"}}"#,
+                "provider_auth: no credential available",
+                "retries exhausted: provider_auth: no credential available — set OPENCODE_API_KEY",
+                "no credential available — set OPENCODE_API_KEY",
             ],
             SignInRequired,
         );
@@ -138,11 +186,83 @@ mod tests {
     }
 
     #[test]
+    fn classifies_network() {
+        all(
+            &[
+                "http error: error sending request for url (https://example.invalid/v1)",
+                "retries exhausted: http error: error sending request for url (https://example.invalid/v1)",
+                "HTTP ERROR: ERROR SENDING REQUEST",
+            ],
+            Network,
+        );
+        // Not a lost connection: a decode failure, or a response body that only quotes the phrase.
+        all(
+            &[
+                "retries exhausted: http error: error decoding response body",
+                "http error: error decoding response body",
+                "http error: connection closed before message completed",
+                r#"zai returned 500 Internal Server Error: {"message":"http error: error sending request"}"#,
+                "stream error: http error: error sending request",
+            ],
+            Unknown,
+        );
+        // A status still wins over the connection phrase.
+        assert_eq!(
+            classify("codex returned 401 Unauthorized: http error: error sending request"),
+            SignInRequired
+        );
+    }
+
+    /// The single unwrap: both wrappers, alone and nested, in front of every anchored phrase.
+    #[test]
+    fn wrappers_are_stripped_once_for_every_anchored_phrase() {
+        let send = "http error: error sending request for url (https://example.invalid/v1)";
+        let decode = "http error: error decoding response body";
+        let cred = "provider_auth: no credential available — set OPENCODE_API_KEY";
+        for wrap in [
+            "{}",
+            "retries exhausted: {}",
+            "codex failed after 4 attempts: {}",
+            "zai failed after 12 attempts: retries exhausted: {}",
+            "retries exhausted: opencode failed after 3 attempts: retries exhausted: {}",
+        ] {
+            let w = |m: &str| wrap.replace("{}", m);
+            assert_eq!(classify(&w(send)), Network, "{}", w(send));
+            assert_eq!(classify(&w(decode)), Unknown, "{}", w(decode));
+            assert_eq!(classify(&w(cred)), SignInRequired, "{}", w(cred));
+            assert_eq!(classify(&w("auth error: refresh failed")), SignInRequired);
+        }
+        // Not wrappers: another sentence, a missing count, text before the wrapper.
+        all(
+            &[
+                "note: retries exhausted: http error: error sending request",
+                "codex failed after many attempts: http error: error sending request",
+                "two words failed after 3 attempts: http error: error sending request",
+                " failed after 3 attempts: http error: error sending request",
+                "codex failed after 3 attempts http error: error sending request",
+            ],
+            Unknown,
+        );
+    }
+
+    #[test]
+    fn a_body_that_quotes_the_credential_phrase_is_not_sign_in() {
+        all(
+            &[
+                r#"zai returned 500 Internal Server Error: {"message":"provider_auth: no credential available"}"#,
+                "stream error (overloaded_error): no credential available",
+                "x said: provider_auth: no credential available",
+            ],
+            Unknown,
+        );
+    }
+
+    #[test]
     fn classifies_unknown() {
         all(
             &[
                 "",
-                "http error: error sending request",
+                "http error: something else",
                 r#"codex returned 400 Bad Request: {"error":{"code":"context_length_exceeded"}}"#,
                 "stream error (overloaded_error): x",
                 "paid call refused: budget",
@@ -235,6 +355,14 @@ mod tests {
                 "usage_limit",
             ),
             (format!("http error: {leak}"), "unknown"),
+            (
+                format!("retries exhausted: http error: error sending request {leak}"),
+                "network",
+            ),
+            (
+                format!("provider_auth: no credential available {leak}"),
+                "sign_in_required",
+            ),
             (format!("{BASH_DENIED} {leak}"), "commands_blocked"),
         ] {
             let frame = serde_json::to_string(&UiEvent::TurnFailed {

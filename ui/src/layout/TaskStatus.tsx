@@ -25,17 +25,17 @@ export type TaskReport = {
   lastReply: string | null; replyAt: number | null;
 };
 
-// Glyphs and tints follow v6 `stMeta` / `.tsi`. `ready` (no turn yet) is neutral and not in v6: nothing is "Done" before it starts.
-const META: Record<TabState, { glyph: string; tint: string }> = {
-  need: { glyph: "!", tint: "bg-warn/[.12] text-warn" },
-  run: { glyph: "", tint: "bg-accent/[.12] text-accent-t" },
-  starting: { glyph: "", tint: "bg-accent/[.12] text-accent-t" },
-  done: { glyph: "✓", tint: "bg-ok/[.12] text-ok" },
-  stopped: { glyph: "■", tint: "bg-ctl-h text-text2" },
-  denied: { glyph: "✕", tint: "bg-bad/[.14] text-bad" },
-  closing: { glyph: "", tint: "bg-ctl-h text-text2" },
-  blocked: { glyph: "", tint: "bg-bad/[.14] text-bad" },
-  ready: { glyph: "•", tint: "bg-ctl-h text-text2" },
+// Glyphs follow v6 `stMeta` / `.tsi`, in the state's text tone with no tile behind them (#481). `ready` (no turn yet) is neutral and not in v6: nothing is "Done" before it starts.
+const META: Record<TabState, { glyph: string; tone: string }> = {
+  need: { glyph: "!", tone: "text-warn" },
+  run: { glyph: "", tone: "text-accent-t" },
+  starting: { glyph: "", tone: "text-accent-t" },
+  done: { glyph: "✓", tone: "text-ok" },
+  stopped: { glyph: "■", tone: "text-text2" },
+  denied: { glyph: "✕", tone: "text-bad" },
+  closing: { glyph: "", tone: "text-text2" },
+  blocked: { glyph: "", tone: "text-bad" },
+  ready: { glyph: "•", tone: "text-text2" },
 };
 
 /** Tab state from the task's own store and its process phase. Approval outranks everything but a dead agent. */
@@ -130,15 +130,15 @@ export function TaskReporter({ id, visible, interactive, phase, client, onReport
   return null;
 }
 
-/** The tab's status icon (v6 `.tsi`, 18px); its words travel in the tab's accessible name and title. */
+/** The tab's status icon (v6 `.tsi`, 18px box; the glyph alone, no tile); its words travel in the tab's accessible name and title. */
 export function StatusIcon({ state }: { state: TabState }) {
-  const { glyph, tint } = META[state];
+  const { glyph, tone } = META[state];
   return (
     <span aria-hidden="true" data-state={state}
-      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-sm text-11 font-extrabold ${tint}`}>
+      className={`inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center text-11 font-extrabold ${tone}`}>
       {state === "run" || state === "starting" || state === "closing"
         ? <span className="inline-block h-2.5 w-2.5 animate-spin rounded-full border-2 border-current border-t-transparent" />
-        : state === "blocked" ? <Icon name="alert" size={12} /> : glyph}
+        : state === "blocked" ? <Icon name="alert" size={14} /> : glyph}
     </span>
   );
 }

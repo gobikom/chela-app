@@ -166,33 +166,100 @@ describe("Chat", () => {
     }
   });
 
-  it("shows thinking… with elapsed seconds while a turn runs with no text, then the text", () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(1_000_000);
-    render(<Chat client={client} />, { wrapper });
-    act(() => useStore.getState().apply({ type: "turn_started" }, Date.now()));
-    expect(screen.getByText("Thinking…").closest("p")).toHaveTextContent("Thinking… 0s");
-    act(() => {
-      vi.advanceTimersByTime(3000);
+  describe("one mark and a status line while a turn runs (#481)", () => {
+    const apply = (e: Parameters<ReturnType<typeof useStore.getState>["apply"]>[0]) => act(() => useStore.getState().apply(e, Date.now()));
+    const line = () => document.querySelector("[data-turn-status]");
+    const marks = () => [...document.querySelectorAll("svg[data-chela-mark]")];
+    const progress = () => document.querySelector("[data-turn-progress]")!;
+    const log = () => screen.getByRole("log");
+
+    it("shows 'Looking into it…' with elapsed seconds, in text only, then the reply replaces it", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      render(<Chat client={client} />, { wrapper });
+      apply({ type: "turn_started" });
+      expect(line()).toHaveTextContent("Looking into it… 0s");
+      act(() => { vi.advanceTimersByTime(3000); });
+      expect(line()).toHaveTextContent("Looking into it… 3s");
+      expect(line()!.querySelector("svg")).toBeNull();
+      expect(line()!.getAttribute("role")).toBeNull();
+      apply({ type: "text", text: "Hello there" });
+      expect(screen.getByText("Hello there")).toBeInTheDocument();
+      expect(line()).toBeNull();
     });
-    expect(screen.getByText("Thinking…").closest("p")).toHaveTextContent("Thinking… 3s");
-  });
 
-  it("replaces thinking… with the streamed text", async () => {
-    render(<Chat client={client} />, { wrapper });
-    act(() => useStore.getState().apply({ type: "turn_started" }));
-    expect(screen.getByText("Thinking…").closest('[role="status"]')).toBeInTheDocument();
-    act(() => useStore.getState().apply({ type: "text", text: "Hello there" }));
-    expect(await screen.findByText("Hello there")).toBeInTheDocument();
-    expect(screen.queryByText(/Thinking…/)).toBeNull();
-  });
+    it("the author line's mark is the only chela mark in the log, and it pinches while chela works", () => {
+      render(<Chat client={client} />, { wrapper });
+      apply({ type: "turn_started" });
+      const inLog = [...log().querySelectorAll("svg[data-chela-mark]")];
+      expect(inLog).toHaveLength(1);
+      expect(inLog[0]).toHaveClass("chela-pinch");
+      expect(inLog[0]!.getAttribute("width")).toBe("14");
+      expect(marks().filter((m) => m.classList.contains("chela-pinch"))).toHaveLength(1);
+    });
 
-  it("renders the thinking line in Thai too", async () => {
-    await i18n.changeLanguage("th");
-    render(<Chat client={client} />, { wrapper });
-    act(() => useStore.getState().apply({ type: "turn_started" }));
-    expect(screen.getByText("กำลังคิด…").closest('[role="status"]')).toBeInTheDocument();
-    expect(screen.getByText("กำลังคิด…").closest("p")).toHaveTextContent("กำลังคิด… 0 วินาที");
+    it("the line follows the work: a running step names it, finishing it reads 'Writing the reply…', chela's plan reads 'Planning…'", () => {
+      render(<Chat client={client} />, { wrapper });
+      apply({ type: "turn_started" });
+      apply({ type: "turn_phase", phase: "plan" });
+      expect(line()).toHaveTextContent("Planning…");
+      apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "python3" } });
+      expect(line()).toHaveTextContent("Running python3…");
+      apply({ type: "tool_finished", id: "a", ok: true, code: "ok" });
+      expect(line()).toHaveTextContent("Writing the reply…");
+    });
+
+    it("an open ask reads 'Waiting for your OK' with no seconds, and the mark stops pinching until it is answered", () => {
+      render(<Chat client={client} />, { wrapper });
+      apply({ type: "turn_started" });
+      apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "python3" } });
+      apply({ type: "approval_asked", id: "ask", nonce: "n1", tool: "bash", action: "x", action_masked: true, reason: "r" });
+      expect(line()).toHaveTextContent(/^Waiting for your OK$/);
+      expect(log().querySelectorAll(".chela-pinch")).toHaveLength(0);
+      expect(progress()).toHaveTextContent(/^$/);
+      act(() => useStore.getState().apply({ type: "approval_resolved", id: "ask", decision: "once", error: null }));
+      expect(line()).toHaveTextContent("Running python3…");
+      expect(log().querySelectorAll(".chela-pinch")).toHaveLength(1);
+    });
+
+    it("no mark pinches once the turn ends", () => {
+      render(<Chat client={client} />, { wrapper });
+      apply({ type: "turn_started" });
+      apply({ type: "text", text: "Done." });
+      apply({ type: "turn_ended", stop_reason: "end_turn" });
+      expect(document.querySelectorAll(".chela-pinch")).toHaveLength(0);
+      expect(line()).toBeNull();
+    });
+
+    it("a queued prompt (the last message is the person's): still exactly one pinching mark in the log", () => {
+      render(<Chat client={client} />, { wrapper });
+      apply({ type: "turn_started" });
+      apply({ type: "text", text: "First part." });
+      act(() => useStore.setState((s) => ({ messages: [...s.messages, { id: "u9", role: "user", text: "and then this" }] })));
+      apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "python3" } });
+      expect(log().querySelectorAll(".chela-pinch")).toHaveLength(1);
+      expect(document.querySelectorAll("[data-turn-status]")).toHaveLength(1);
+    });
+
+    it("the progress region speaks the category once and stays empty while chela waits", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000_000);
+      render(<Chat client={client} />, { wrapper });
+      expect(progress()).toHaveAttribute("role", "status");
+      apply({ type: "turn_started" });
+      expect(progress()).toHaveTextContent("Looking into it…");
+      apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "python3" } });
+      expect(progress()).toHaveTextContent("Looking into it…");
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(progress()).toHaveTextContent("Running python3…");
+    });
+
+    it("is localized in Thai", async () => {
+      await i18n.changeLanguage("th");
+      render(<Chat client={client} />, { wrapper });
+      apply({ type: "turn_started" });
+      expect(line()).toHaveTextContent("กำลังดูเรื่องนี้ให้… 0 วินาที");
+    });
   });
 
   it("sends a typed prompt as a prompt command and records it", async () => {
@@ -539,12 +606,12 @@ describe("Chat", () => {
       expect(progress).toHaveTextContent(/^$/);
     });
 
-    it("hides Thinking while a card shows and brings it back afterwards", () => {
+    it("reads 'Waiting for your OK' while a card shows and the work again afterwards (#481)", () => {
       render(<Chat client={client} />, { wrapper });
       startAndAsk();
-      expect(screen.queryByText(/thinking/i)).toBeNull();
+      expect(document.querySelector("[data-turn-status]")).toHaveTextContent(/^Waiting for your OK$/);
       act(() => useStore.getState().apply({ type: "approval_resolved", id: "secret-id", decision: "once", error: null }));
-      expect(screen.getByText(/thinking/i)).toBeInTheDocument();
+      expect(document.querySelector("[data-turn-status]")).toHaveTextContent(/Looking into it…/);
     });
 
     it.each([

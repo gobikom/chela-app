@@ -331,7 +331,7 @@ function Marks() {
   return (
     <Section primitive="ChelaMark">
       <Row label="sizes"><ChelaMark size={16} /><ChelaMark size={24} /><ChelaMark size={48} /><ChelaMark size={96} /></Row>
-      <Row label="pinch (Thinking only)"><ChelaMark size={20} pinch /><ChelaMark size={48} pinch /></Row>
+      <Row label="pinch (a working turn's author line only)"><ChelaMark size={20} pinch /><ChelaMark size={48} pinch /></Row>
     </Section>
   );
 }
@@ -357,10 +357,13 @@ function ChatSteps() {
   return (
     <Section primitive="TurnSteps">
       <Row label="running">
-        <div className="w-96"><TurnSteps steps={STEPS} summary={null} running since={Date.now() - 12_000} thinking clean={false} /></div>
+        <div className="w-96"><TurnSteps steps={STEPS} summary={null} running since={Date.now() - 12_000} status={{ kind: "step", label: "Running python3…", category: "step:command" }} clean={false} /></div>
       </Row>
       <Row label="done">
-        <div className="w-96"><TurnSteps steps={STEPS.slice(0, 4)} summary={{ seconds: 9, steps: 4, failed: 1 }} running={false} since={null} thinking={false} clean /></div>
+        <div className="w-96"><TurnSteps steps={STEPS.slice(0, 4)} summary={{ seconds: 9, steps: 4, failed: 1 }} running={false} since={null} status={null} clean /></div>
+      </Row>
+      <Row label="waiting">
+        <div className="w-96"><TurnSteps steps={STEPS.slice(0, 2)} summary={null} running since={Date.now() - 12_000} status={{ kind: "waiting", label: "Waiting for your OK", category: "waiting" }} clean={false} /></div>
       </Row>
     </Section>
   );

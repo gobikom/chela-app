@@ -51,18 +51,20 @@ async function startTask(page: Page, opts: { holdTurn?: boolean; quiet?: boolean
 
 test("a reply streams in as a preview, then the final text replaces it", async ({ page }) => {
   const { bridge } = await startTask(page);
-  await expect(page.getByText("Thinking…")).toBeVisible();
+  await expect(page.locator("[data-turn-status]")).toHaveText(/^Looking into it…/);
   // The claw pinches (finger only); every other mark stays still.
   await expect(page.locator("svg.chela-pinch .chela-pinch-finger")).toHaveCSS("animation-name", "chela-pinch");
   await expect(page.locator("svg.chela-pinch")).toHaveCSS("animation-name", "none");
   await expect(page.locator("[data-brand] [data-chela-mark]")).toHaveCSS("animation-name", "none");
   await expect(page.locator("[data-brand] [data-chela-mark] path").last()).toHaveCSS("animation-name", "none");
   bridge.push({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "notes.md" } });
-  await expect(page.getByText("Reading notes.md")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Steps" }).getByText("Reading notes.md")).toBeVisible();
   await shot(page, "02-thinking-steps-running");
   bridge.push({ type: "text_delta", text: "First line of the plan.\nSecond line is still being wri" });
   await expect(page.getByText("First line of the plan.")).toBeVisible();
-  await expect(page.locator("svg.chela-pinch")).toHaveCount(0);
+  // The status line is gone once the reply has text, but chela is still working: the author line's mark keeps pinching until the turn ends (#481).
+  await expect(page.locator("[data-turn-status]")).toHaveCount(0);
+  await expect(page.locator("svg.chela-pinch")).toHaveCount(1);
   await shot(page, "01-streaming-midway");
   // Not final: no Copy row while the reply is a preview.
   await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
@@ -96,7 +98,7 @@ test("Copy row is reachable by keyboard and shown on focus", async ({ page }) =>
 
 test("Stop sends an interrupt; its one interrupted ending drops the preview and says the reply is incomplete", async ({ page }) => {
   const { bridge } = await startTask(page);
-  await expect(page.getByText("Thinking…")).toBeVisible();
+  await expect(page.locator("[data-turn-status]")).toHaveText(/^Looking into it…/);
   bridge.push({ type: "text_delta", text: "Half a thought that never" });
   await expect(page.getByText("Half a thought that never")).toBeVisible();
   await page.getByRole("button", { name: "Stop" }).click();
@@ -138,7 +140,7 @@ test("the reconnecting line appears when the socket drops", async ({ page }) => 
 test("reduced motion: the reply shows whole and the page stays axe-clean", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   const { bridge } = await startTask(page);
-  await expect(page.getByText("Thinking…")).toBeVisible();
+  await expect(page.locator("[data-turn-status]")).toHaveText(/^Looking into it…/);
   await expect(page.locator("svg.chela-pinch .chela-pinch-finger")).toHaveCSS("animation-name", "none");
   await expect(page.locator("svg.chela-pinch")).toHaveCSS("animation-name", "chela-breathe");
   // It breathes twice, then rests: not an endless loop.

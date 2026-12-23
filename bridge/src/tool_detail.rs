@@ -17,6 +17,7 @@
 //! from a tool's output, ever crosses (the output is reduced to a fixed code). Rule #21: nothing
 //! here uses `tracing`, and no event carrying a detail is formatted into a log line (`UiEvent`'s
 //! `Debug` is for tests).
+use crate::protocol::TurnPhase;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -80,6 +81,8 @@ impl ToolDetail {
 /// did not ask for them and they carry no subject worth showing, so they are never shown or
 /// counted. A failure of one is handled by the model itself.
 pub fn quiet(name: &str) -> bool {
+    // In bridge mode chela's own tools arrive as `mcp__chela__<name>` (chela-kernel `strip_mcp_prefix`).
+    let name = name.strip_prefix("mcp__chela__").unwrap_or(name);
     matches!(
         name,
         "report_phase"
@@ -99,6 +102,16 @@ pub fn quiet(name: &str) -> bool {
             | "goal_status"
             | "done"
     )
+}
+
+/// chela's own phase name from a validated `phase_change` event (`to`, #481): `plan` or `planning` is
+/// `Plan`, any other string `Other`. The text itself is never kept.
+pub fn phase(to: &str) -> TurnPhase {
+    if matches!(to, "plan" | "planning") {
+        TurnPhase::Plan
+    } else {
+        TurnPhase::Other
+    }
 }
 
 /// The kind of chela tool `name`. The names are chela's own (gobikom/chela `crates/chela-tools`).
@@ -446,6 +459,24 @@ mod tests {
 
     fn d(name: &str, input: Value) -> ToolDetail {
         detail(name, &input.to_string())
+    }
+
+    #[test]
+    fn phase_is_a_closed_value() {
+        use crate::protocol::TurnPhase::{Other, Plan};
+        assert_eq!(super::phase("plan"), Plan);
+        assert_eq!(super::phase("planning"), Plan);
+        for other in ["implementing", "", "SYNTHETIC_TOKEN /Users/someone", "Plan"] {
+            assert_eq!(super::phase(other), Other, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_prefixed_bookkeeping_call_is_quiet_too() {
+        assert!(quiet("mcp__chela__report_phase"));
+        assert!(quiet("mcp__chela__content_store"));
+        assert!(!quiet("mcp__chela__bash"));
+        assert!(!quiet("mcp__other__report_phase"));
     }
 
     #[test]

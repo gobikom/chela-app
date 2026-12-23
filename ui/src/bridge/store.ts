@@ -136,6 +136,8 @@ export type State = {
   turnStartedAt: number | null;
   /** The tool calls of the running or last turn, oldest first (#467); reset by `turn_started`. */
   steps: Step[];
+  /** chela said it is planning (#481); cleared by the next tool call, reply text or the end of the turn. */
+  phase: "plan" | null;
   /** How many tool calls the running or last turn made and how many failed, counted apart from the capped `steps` rows. */
   stepTotal: number;
   stepFailed: number;
@@ -341,6 +343,7 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     running: false,
     turnStartedAt: null,
     steps,
+    phase: null,
     turnSummary: { seconds: Math.max(0, Math.round((now - (s.turnStartedAt ?? now)) / 1000)), steps: s.stepTotal, failed: s.stepFailed },
     replyFinal: false,
     resumed: false,
@@ -386,6 +389,7 @@ export function createTaskStore(): TaskStore {
     running: false,
     turnStartedAt: null,
     steps: [],
+    phase: null,
     stepTotal: 0,
     stepFailed: 0,
     replyFinal: false,
@@ -501,6 +505,7 @@ export function createTaskStore(): TaskStore {
               running: true,
               turnStartedAt: now,
               steps: [],
+              phase: null,
               stepTotal: 0,
               stepFailed: 0,
               replyFinal: false,
@@ -526,30 +531,34 @@ export function createTaskStore(): TaskStore {
           case "text": {
             const last = s.messages[s.messages.length - 1];
             if (!last || last.role !== "assistant") {
-              return { replyFinal: true, resumed: false, messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
+              return { replyFinal: true, resumed: false, phase: null, messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
             }
             // The authoritative text replaces the preview it was streamed as; a delta that follows is a late one.
             // After a reattach it is the first authoritative text since the outage: the reply is whole again (until the turn says otherwise).
-            return { replyFinal: true, resumed: false, messages: [...s.messages.slice(0, -1), { ...(s.resumed ? withoutMarks(withoutPreview(last)) : withoutPreview(last)), text: last.text + event.text }] };
+            return { replyFinal: true, resumed: false, phase: null, messages: [...s.messages.slice(0, -1), { ...(s.resumed ? withoutMarks(withoutPreview(last)) : withoutPreview(last)), text: last.text + event.text }] };
           }
           case "text_delta": {
             if (!s.running || s.replyFinal || s.resumed) return {};
             const last = s.messages[s.messages.length - 1];
             if (!last || last.role !== "assistant") {
-              return { messages: [...s.messages, { id: nextId(), role: "assistant", text: "", preview: event.text }] };
+              return { phase: null, messages: [...s.messages, { id: nextId(), role: "assistant", text: "", preview: event.text }] };
             }
-            return { messages: [...s.messages.slice(0, -1), { ...last, preview: (last.preview ?? "") + event.text }] };
+            return { phase: null, messages: [...s.messages.slice(0, -1), { ...last, preview: (last.preview ?? "") + event.text }] };
           }
+          case "turn_phase":
+            // Only `plan` is shown; any other phase (or none running) just clears it.
+            return s.running ? { phase: event.phase === "plan" ? "plan" : null } : {};
           case "reply_continues":
             // A call the bridge hides still opens the next segment of the reply: its deltas are live again.
-            return s.replyFinal ? { replyFinal: false } : {};
+            // It also ends a phase report: the next report (the bridge sends it right after this) sets it again.
+            return { ...(s.replyFinal && { replyFinal: false }), ...(s.phase !== null && { phase: null }) };
           case "text_delta_reset":
             return s.messages.some((m) => m.preview !== undefined) ? { messages: dropPreview(s.messages) } : {};
           case "tool_started": {
             if (!s.running || s.steps.some((st) => st.id === event.id)) return {};
             const step: Step = { id: event.id, name: event.name, ...(event.detail && { detail: event.detail }), ...(event.command !== undefined && { command: event.command }), status: "running", startedAt: now, endedAt: null };
             // A tool call opens the next segment of the reply: its deltas are live again.
-            return { steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false };
+            return { steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false, phase: null };
           }
           case "tool_finished": {
             if (!s.running) return {};

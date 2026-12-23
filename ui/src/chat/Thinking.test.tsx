@@ -1,7 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
-import { Thinking } from "./Thinking";
+import { TurnStatus } from "./Thinking";
+import type { TurnStatusView } from "./turn-status";
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -10,22 +11,32 @@ beforeEach(async () => {
 });
 afterEach(() => vi.useRealTimers());
 
-describe("Thinking", () => {
-  it("T1: the visible seconds tick but the live region's text never changes", () => {
-    render(<Thinking since={Date.now()} />);
-    const status = screen.getByRole("status");
-    const before = status.textContent;
-    expect(status.closest("p")).toHaveTextContent("Thinking… 0s");
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    expect(status.textContent).toBe(before);
-    expect(status.closest("p")).toHaveTextContent("Thinking… 3s");
+const working: TurnStatusView = { kind: "step", label: "Running python3…", category: "step:command" };
+const waiting: TurnStatusView = { kind: "waiting", label: "Waiting for your OK", category: "waiting" };
+
+describe("TurnStatus (#481)", () => {
+  it("shows the label and ticking seconds; the seconds are hidden from screen readers", () => {
+    const { container } = render(<TurnStatus since={Date.now()} status={working} />);
+    const line = container.querySelector("[data-turn-status]")!;
+    expect(line).toHaveTextContent("Running python3… 0s");
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(line).toHaveTextContent("Running python3… 3s");
+    expect(line.querySelector("[aria-hidden=true]")).toHaveTextContent("3s");
   });
-  it("T2: the mark pinches, sits outside the live region, and the old pulse wrapper is gone", () => {
-    const { container } = render(<Thinking since={Date.now()} />);
-    expect(container.querySelector("svg.chela-pinch .chela-pinch-finger")).not.toBeNull();
-    expect(container.querySelector(".chela-pulse")).toBeNull();
-    expect(screen.getByRole("status").contains(container.querySelector("svg"))).toBe(false);
+  it("is text only: no mark inside, and no live region of its own", () => {
+    const { container } = render(<TurnStatus since={Date.now()} status={working} />);
+    expect(container.querySelector("svg")).toBeNull();
+    expect(container.querySelector("[data-chela-mark]")).toBeNull();
+    expect(container.querySelector("[role]")).toBeNull();
+  });
+  it("shimmers while working", () => {
+    const { container } = render(<TurnStatus since={Date.now()} status={working} />);
+    expect(container.querySelector(".chela-shimmer")).toHaveTextContent("Running python3…");
+  });
+  it("waiting: accent text, no shimmer and no seconds", () => {
+    const { container } = render(<TurnStatus since={Date.now()} status={waiting} />);
+    expect(container.querySelector(".chela-shimmer")).toBeNull();
+    expect(container.querySelector("[data-turn-status=waiting] span")).toHaveClass("text-accent-t");
+    expect(container.querySelector("[data-turn-status]")).toHaveTextContent(/^Waiting for your OK$/);
   });
 });

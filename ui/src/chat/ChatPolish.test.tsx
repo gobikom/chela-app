@@ -101,12 +101,12 @@ describe("tool steps in the chat", () => {
     render(<Chat client={client} />, { wrapper });
     start();
     apply({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "sales.xlsx" } });
-    expect(screen.getByText("Thinking…").closest("p")).toHaveTextContent(/Thinking… \d+s/);
+    expect(document.querySelector("[data-turn-status]")).toHaveTextContent(/Reading sales.xlsx… \d+s/);
     expect(screen.getByRole("listitem")).toHaveTextContent("Reading sales.xlsx");
     apply({ type: "tool_finished", id: "a", ok: true, code: "ok" });
     apply({ type: "text", text: "Done reading." });
     expect(await screen.findByText("Done reading.")).toBeInTheDocument();
-    expect(screen.queryByText("Thinking…")).toBeNull();
+    expect(document.querySelector("[data-turn-status]")).toBeNull();
     const row = screen.getByRole("listitem");
     expect(row).toHaveTextContent("Read sales.xlsx");
     expect(row.compareDocumentPosition(screen.getByText("Done reading.")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
