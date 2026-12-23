@@ -26,7 +26,7 @@ export type HelperKind = (typeof HELPER_KINDS)[number];
 export const HELPER_STATUSES = ["ok", "error", "timeout", "interrupted", "other"] as const;
 export type HelperStatus = (typeof HELPER_STATUSES)[number];
 
-export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "network", "unknown"] as const;
+export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "network", "claude_not_found", "unknown"] as const;
 export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
 /** chela's own phase report (#481), closed; only `plan` is shown. Anything else a newer bridge sends reads as `other`. */
 export const TURN_PHASES = ["plan", "other"] as const;

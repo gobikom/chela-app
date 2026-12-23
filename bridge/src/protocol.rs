@@ -152,6 +152,8 @@ pub enum TurnFailureReason {
     CommandsBlocked,
     /// chela could not send the request to the AI service (connection failed, #480).
     Network,
+    /// chela could not start Claude Code: it is not installed or not where chela looks (#498).
+    ClaudeNotFound,
     Unknown,
 }
 

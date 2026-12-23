@@ -334,6 +334,11 @@ pub(crate) fn prepare(
         APPROVAL_CHANNEL,
     );
     apply_launch_env(&mut cmd, extra_env);
+    apply_claude_bin(
+        &mut cmd,
+        std::env::var_os("CLAUDE_BIN").as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+    );
     // The child lives on the owner's OS thread; only the stop-capable `Owner` comes back.
     let pending = child_process::start(cmd, Policy::default())?;
     let handshake = Handshake {
@@ -361,6 +366,59 @@ fn apply_launch_env(cmd: &mut Command, extra_env: &[(&'static str, String)]) {
         if LAUNCH_ENV_NAMES.contains(name) {
             cmd.env(name, value);
         }
+    }
+}
+
+/// The fixed places Claude Code is looked for, in order (#498). Like the app's chela lookup: no `PATH`
+/// search and no login shell (it would run the person's dotfiles).
+fn claude_candidates(home: Option<&Path>) -> Vec<PathBuf> {
+    if !cfg!(unix) {
+        return Vec::new();
+    }
+    let home = home.filter(|h| h.is_absolute());
+    let mut out = Vec::new();
+    if let Some(home) = home {
+        out.push(home.join(".local/bin/claude"));
+    }
+    out.push(PathBuf::from("/opt/homebrew/bin/claude"));
+    out.push(PathBuf::from("/usr/local/bin/claude"));
+    if let Some(home) = home {
+        out.push(home.join(".claude/local/claude"));
+    }
+    out
+}
+
+/// A regular file with an execute bit, as the app's chela lookup checks it.
+fn runnable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    meta.is_file()
+}
+
+/// The first of `places` that is a runnable file; it must be absolute and valid UTF-8.
+fn first_runnable(places: &[PathBuf]) -> Option<&PathBuf> {
+    places
+        .iter()
+        .find(|p| p.is_absolute() && p.to_str().is_some() && runnable_file(p))
+}
+
+/// An app opened from Finder has a minimal `PATH`, so chela cannot start `claude` by name. When the
+/// app's own environment does not already set `CLAUDE_BIN` (`current`), point it at the first fixed
+/// place that holds Claude Code. The path goes to the environment only: never to argv, a log or
+/// an error text (rule #21).
+fn apply_claude_bin(cmd: &mut Command, current: Option<&std::ffi::OsStr>, home: Option<&Path>) {
+    if current.is_some() {
+        return;
+    }
+    if let Some(found) = first_runnable(&claude_candidates(home)) {
+        cmd.env("CLAUDE_BIN", found);
     }
 }
 
@@ -1314,6 +1372,83 @@ pwd -P > ran
         assert_eq!(
             envs,
             [(OsStr::new("OPENAI_API_KEY"), Some(OsStr::new("inner")))]
+        );
+    }
+
+    fn write_exe(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn claude_env(cmd: &Command) -> Option<std::ffi::OsString> {
+        cmd.get_envs()
+            .find(|(k, _)| *k == OsStr::new("CLAUDE_BIN"))
+            .and_then(|(_, v)| v.map(ToOwned::to_owned))
+    }
+
+    /// The fixed places, in the documented order; a relative home adds none of its own.
+    #[cfg(unix)]
+    #[test]
+    fn claude_is_looked_for_at_fixed_places_in_order() {
+        let home = Path::new("/h");
+        assert_eq!(
+            claude_candidates(Some(home)),
+            [
+                "/h/.local/bin/claude",
+                "/opt/homebrew/bin/claude",
+                "/usr/local/bin/claude",
+                "/h/.claude/local/claude"
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(claude_candidates(Some(Path::new("rel"))).len(), 2);
+        assert_eq!(claude_candidates(None).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_first_runnable_place_wins_and_non_runnable_ones_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c, d) = (
+            dir.path().join("a/claude"),
+            dir.path().join("b/claude"),
+            dir.path().join("c/claude"),
+            dir.path().join("d/claude"),
+        );
+        write_exe(&a, 0o644); // not executable
+        std::fs::create_dir_all(&b).unwrap(); // a directory
+        write_exe(&c, 0o755);
+        write_exe(&d, 0o755);
+        let places = [dir.path().join("missing/claude"), a, b, c.clone(), d];
+        assert_eq!(first_runnable(&places), Some(&c));
+        assert_eq!(first_runnable(&places[..3]), None);
+        assert_eq!(first_runnable(&[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_bin_is_set_when_found_and_left_alone_when_the_env_has_it() {
+        let home = tempfile::tempdir().unwrap();
+        let found = home.path().join(".local/bin/claude");
+        write_exe(&found, 0o755);
+        let mut cmd = Command::new("chela");
+        apply_claude_bin(&mut cmd, None, Some(home.path()));
+        assert_eq!(claude_env(&cmd).as_deref(), Some(found.as_os_str()));
+        // Already set in the app's environment: nothing is added.
+        let mut cmd = Command::new("chela");
+        apply_claude_bin(
+            &mut cmd,
+            Some(OsStr::new("/mine/claude")),
+            Some(home.path()),
+        );
+        assert_eq!(claude_env(&cmd), None);
+        // Nothing at the home place: no match from it.
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            first_runnable(&[empty.path().join(".local/bin/claude")]),
+            None
         );
     }
 
