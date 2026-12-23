@@ -162,7 +162,7 @@ describe("new reasons: copy in all four locales", () => {
   const dicts = { en, th, ja, zh } as Record<string, Record<string, string>>;
   const reasons = ["service_busy", "context_too_long", "claude_code_failed"];
   it.each(Object.keys(dicts))("(%s) has title, what, why, fix and detail, with the same {{holes}} as EN", (lang) => {
-    const keys = [...reasons.flatMap((r) => ["title", "what", "why", "fix"].map((p) => `err.${r}.${p}`)), "err.detail"];
+    const keys = [...reasons.flatMap((r) => ["title", "what", "why", "fix"].map((p) => `err.${r}.${p}`)), "err.context_too_long.fix_single", "err.claude_code_failed.fix_single", "err.detail"];
     for (const k of keys) {
       expect(dicts[lang]![k], `${lang} ${k}`).toBeTruthy();
       expect((dicts[lang]![k]!.match(/{{\w+}}/g) ?? []).sort(), `${lang} ${k}`).toEqual((en[k as keyof typeof en].match(/{{\w+}}/g) ?? []).sort());
@@ -462,6 +462,35 @@ describe("the new-task action", () => {
     const c = within(card("unknown"));
     expect(c.getByText(en["err.unknown.fix_single"])).toBeVisible();
     expect(card("unknown").textContent).not.toMatch(/close this task|new one|new task/i);
+  });
+});
+
+describe.each(["en", "th", "ja", "zh-Hans"])("recovery copy follows the mode (%s)", (lang) => {
+  const dicts = { en, th, ja, "zh-Hans": zh } as Record<string, Record<string, string>>;
+  const dict = dicts[lang]!;
+  it.each(["context_too_long", "claude_code_failed"] as const)("%s: the single-task page says restart, never close or start a task", async (reason) => {
+    await i18n.changeLanguage(lang);
+    const sockets: FixtureSocket[] = [];
+    render(<App token="tok" open={() => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; }} />);
+    act(() => sockets[0]!.onopen?.());
+    act(() => { for (const f of [{ type: "turn_started" }, { type: "turn_failed", reason }, { type: "turn_ended", stop_reason: "error" }]) sockets[0]!.frame(f); });
+    const c = within(card(reason));
+    expect(c.getByText(dict[`err.${reason}.fix_single`]!)).toBeVisible();
+    expect(c.queryByText(dict[`err.${reason}.fix`]!)).toBeNull();
+  });
+  it.each(["context_too_long", "claude_code_failed"] as const)("%s: managed mode says close, new task and Earlier chats", async (reason) => {
+    await i18n.changeLanguage(lang);
+    const { task } = managed();
+    act(() => task.frame(info("claude_code", CLAUDE.id)));
+    fail(task, reason);
+    const c = within(card(reason));
+    expect(c.getByText(dict[`err.${reason}.fix`]!)).toBeVisible();
+    expect(c.queryByText(dict[`err.${reason}.fix_single`]!)).toBeNull();
+    expect(dict[`err.${reason}.fix`]).toContain(dict["home.closed.title"]!);
+  });
+  it("the single-task copy never names a task, a new task or Earlier chats (en)", () => {
+    expect(en["err.context_too_long.fix_single"]).not.toMatch(/task|Earlier/i);
+    expect(en["err.claude_code_failed.fix_single"]).not.toMatch(/task|Earlier/i);
   });
 });
 

@@ -48,6 +48,7 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
     : reason === "usage_limit" ? t(canSwitch ? "err.usage_limit.fix" : "err.usage_limit.fix_wait")
       : reason === "model_unavailable" ? t(canSwitch ? "err.model_unavailable.fix" : "err.model_unavailable.fix_none")
         : reason === "unknown" ? t(managed ? "err.unknown.fix" : "err.unknown.fix_single")
+          : reason === "context_too_long" || reason === "claude_code_failed" ? t(managed ? `err.${reason}.fix` : `err.${reason}.fix_single`)
           : t(`err.${reason}.fix`);
   return (
     <Notice as="section" tone="bad" data-error-card={reason} aria-labelledby={`${id}-t`} className="mt-2" icon={signIn ? "lock" : "alert"}

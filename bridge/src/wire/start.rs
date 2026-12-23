@@ -1653,18 +1653,22 @@ pwd -P > ran
     #[tokio::test]
     async fn stderr_scan_is_bounded_and_keeps_only_a_class() {
         use crate::{failure::HINT_LINE_MAX, failure::StderrHint, protocol::FailureClass};
-        let late = |pad: usize| format!("{}[claude] API Error: 500\n", "x".repeat(pad));
+        let late = |pad: usize| format!("[claude] mcp server {} failed\n", "x".repeat(pad));
         // A phrase past the cap on a huge line is not read.
         let hint = StderrHint::default();
+        hint.open(); // lines count only inside a turn
         let huge = late(HINT_LINE_MAX + 1_000_000);
         let n = scan_stderr(huge.as_bytes(), &hint).await.unwrap();
         assert_eq!(n, huge.len() as u64);
         assert_eq!(hint.take(), None);
-        // The same phrase within the cap is, and a closing line without a newline counts too.
-        let ok = "progress\n[claude] mcp server failed".to_string();
+        // The same line within the cap is seen, and a closing line without a newline counts too.
+        let near = late(10);
+        scan_stderr(near.as_bytes(), &hint).await.unwrap();
+        assert_eq!(hint.take(), Some(FailureClass::ToolError));
+        let ok = "progress\n[claude] api error: 500".to_string();
         let n = scan_stderr(ok.as_bytes(), &hint).await.unwrap();
         assert_eq!(n, ok.len() as u64);
-        assert_eq!(hint.take(), Some(FailureClass::ToolError));
+        assert_eq!(hint.take(), Some(FailureClass::ApiError));
         // Not UTF-8 and empty input neither fail nor hint.
         assert_eq!(
             scan_stderr(&[0xff, 0xfe, b'\n'][..], &hint).await.unwrap(),

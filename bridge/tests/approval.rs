@@ -794,3 +794,49 @@ fn approval_cancelled_for_an_unknown_or_settled_id_is_ignored() {
     assert!(s.on_event(&cancelled("approval-1", "timeout")).is_empty());
     assert!(s.waiting(), "the answer still awaits its ack");
 }
+
+/// chela's own `stop_reason` crosses only when it is one of its fixed words (rule #21); any other text becomes `unknown`.
+#[test]
+fn turn_ended_stop_reason_is_allowlisted() {
+    for known in [
+        "done",
+        "done_failure",
+        "assistant_stopped",
+        "context_exhausted",
+        "duplicate_skipped",
+        "interrupted",
+        "end_turn",
+        "error",
+    ] {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        let out = s.on_event(&json!({"type":"turn_end","stop_reason":known}));
+        assert_eq!(
+            out,
+            [UiEvent::TurnEnded {
+                stop_reason: known.into()
+            }],
+            "{known}"
+        );
+    }
+    for odd in [
+        json!("SYNTHETIC_TOKEN /Users/someone"),
+        json!(""),
+        json!(5),
+        json!(null),
+    ] {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        let out = s.on_event(&json!({"type":"turn_end","stop_reason":odd}));
+        assert_eq!(
+            out,
+            [UiEvent::TurnEnded {
+                stop_reason: "unknown".into()
+            }],
+            "{odd}"
+        );
+    }
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    s.on_event(&json!({"type":"turn_end"}));
+}

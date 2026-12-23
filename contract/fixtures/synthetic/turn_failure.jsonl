@@ -33,7 +33,7 @@
 {"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: claude subprocess exited with exit status: 1 before emitting result event"}
 {"type": "turn_end", "stop_reason": "error"}
 {"type": "turn_start", "turn": 12}
-{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: claude exited before initialize response", "class": {"kind": "provider_auth", "retryable": false}}
+{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: claude exited before initialize response", "kind": "provider_auth", "retryable": false}
 {"type": "turn_end", "stop_reason": "error"}
 {"type": "turn_start", "turn": 13}
 {"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}

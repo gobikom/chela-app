@@ -55,8 +55,17 @@ async fn failed_frame(ws: &mut support::Ws) -> Value {
 }
 
 fn body(stderr: &str, message: &str) -> String {
-    let error =
+    body_with(stderr, message, serde_json::json!({}))
+}
+
+/// `extra` is merged into the error event (chela puts its failure `kind` and `retryable` at the top level).
+fn body_with(stderr: &str, message: &str, extra: Value) -> String {
+    let mut error =
         serde_json::json!({"type":"error","code":"turn_error","fatal":false,"message":message});
+    error
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
     let error = error.to_string().replace('\'', "");
     let stderr = if stderr.is_empty() {
         String::new()
@@ -148,4 +157,62 @@ async fn a_named_reason_sends_no_detail() {
     assert!(logged().iter().any(|l| l.contains("turn failed")
         && l.contains("reason=ServiceBusy")
         && l.contains("class=\"api_error\"")));
+}
+
+/// chela 1.62.0 writes the failure class inline: `"kind":"provider_auth","retryable":false` next to `message`.
+#[tokio::test]
+async fn chelas_top_level_kind_names_a_generic_claude_stop() {
+    capture();
+    let rig = rig(&body_with(
+        "",
+        "agent_sdk: claude exited before initialize response",
+        serde_json::json!({"kind":"provider_auth","retryable":false}),
+    ))
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    let frame = failed_frame(&mut ws).await;
+    assert_eq!(
+        frame,
+        serde_json::json!({"type":"turn_failed","reason":"sign_in_required"})
+    );
+    assert!(
+        logged()
+            .iter()
+            .any(|l| l.contains("reason=SignInRequired") && l.contains("class=\"claude_exit\""))
+    );
+}
+
+/// A `class` object (not chela's wire shape) is not read.
+#[tokio::test]
+async fn a_nested_class_object_is_not_chelas_kind() {
+    capture();
+    let rig = rig(&body_with(
+        "",
+        "agent_sdk: claude exited before initialize response",
+        serde_json::json!({"class":{"kind":"provider_auth","retryable":false}}),
+    ))
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    let frame = failed_frame(&mut ws).await;
+    assert_eq!(frame["reason"], "claude_code_failed");
+}
+
+/// stderr evidence explains a generic Claude failure, and the generic class does not pre-empt it.
+#[tokio::test]
+async fn stderr_explains_a_generic_claude_failure() {
+    capture();
+    let rig = rig(&body(
+        "[claude] MCP server chela failed",
+        "agent_sdk: claude initialize failed: initialization failed",
+    ))
+    .await;
+    let mut ws = rig.connect().await;
+    send(&mut ws, PROMPT).await;
+    let frame = failed_frame(&mut ws).await;
+    assert_eq!(
+        frame,
+        serde_json::json!({"type":"turn_failed","reason":"claude_code_failed","detail":"tool_error"})
+    );
 }

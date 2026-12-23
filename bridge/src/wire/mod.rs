@@ -92,9 +92,19 @@ impl Events {
             return event;
         };
         match event["type"].as_str() {
-            Some("turn_end") => hint.clear(),
+            // The stderr lines of a turn count only while that turn is open (see `StderrHint`).
+            Some("turn_start") => hint.open(),
+            Some("turn_end") => hint.close(),
             Some("error") if event["code"] == "turn_error" => {
-                let class = hint.take_within(crate::failure::HINT_GRACE).await;
+                // chela's own top-level `kind` (chela#1299) and its message decide whether a hint could matter.
+                let kind = event["kind"].as_str();
+                let message = event["message"].as_str().unwrap_or_default();
+                let class = if crate::failure::hint_could_matter(kind, message) {
+                    hint.take_within(crate::failure::HINT_GRACE).await
+                } else {
+                    let _ = hint.take(); // a definitive class: no waiting, and the hint is not used
+                    None
+                };
                 if let Some(map) = event.as_object_mut() {
                     map.remove(STDERR_CLASS_KEY); // never trust a key chela sent itself
                     if let Some(class) = class {
