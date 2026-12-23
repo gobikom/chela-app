@@ -32,8 +32,8 @@ pub enum Outcome {
     TooLarge,
 }
 
-/// What the page gets back. Never a path or a file name.
-#[derive(Debug, Serialize, PartialEq, Eq)]
+/// What the page gets back. Never a path or a file name. `Debug` prints the outcome only.
+#[derive(Serialize, PartialEq, Eq)]
 pub struct Imported {
     outcome: Outcome,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,7 +45,28 @@ pub struct Imported {
     tail: bool,
 }
 
+impl std::fmt::Debug for Imported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Imported({:?})", self.outcome)
+    }
+}
+
 impl Imported {
+    /// A Refresh answer holding the chat's text. The whole reply, envelope included, must fit
+    /// [`crate::chat_sources::IMPORT_WIRE_MAX`] as JSON (control characters grow six-fold): else `TooLarge`.
+    pub(crate) fn picked_within_wire(id: u32, text: String, tail: bool) -> Result<Self, ReadError> {
+        let picked = Imported {
+            outcome: Outcome::Picked,
+            id: Some(id),
+            text: Some(text),
+            tail,
+        };
+        if crate::chat_sources::encoded_len(&picked) > crate::chat_sources::IMPORT_WIRE_MAX {
+            return Err(ReadError::TooLarge);
+        }
+        Ok(picked)
+    }
+
     fn only(outcome: Outcome) -> Self {
         Imported {
             outcome,
@@ -207,6 +228,9 @@ pub(crate) fn read_open_or_tail(
             + 2
     };
     bytes.drain(..start);
+    // The buffer was sized for the whole window; what survives may be far less. Give the rest back, so the
+    // memory held (and charged to the request) is what the text really needs.
+    bytes.shrink_to_fit();
     Ok((decode(bytes)?, true))
 }
 
@@ -396,22 +420,19 @@ pub async fn reread_chat(window: WebviewWindow, id: u32) -> Result<Imported, &'s
         &crate::chat_sources::REGISTRY,
         crate::chat_sources::IMPORT_WAIT,
         move || {
-            if found {
+            let read = if found {
                 reread_found(&path, identity)
             } else {
                 read_file(&path, identity).map(|(text, _)| (text, false))
-            }
+            };
+            // Measured here, off the request: a reply too big for the page's IPC is dropped, not sent.
+            read.and_then(|(text, tail)| Imported::picked_within_wire(id, text, tail))
         },
         |read| read,
     )
     .await;
     match read {
-        crate::chat_sources::Bound::Done(Ok((text, tail))) => Ok(Imported {
-            outcome: Outcome::Picked,
-            id: Some(id),
-            text: Some(text),
-            tail,
-        }),
+        crate::chat_sources::Bound::Done(Ok(picked)) => Ok(picked),
         crate::chat_sources::Bound::Done(Err(error)) => {
             crate::stop_log::warning("chela-app: the chat file could not be read again\n".into());
             Ok(Imported::only(error.into()))
@@ -746,5 +767,35 @@ mod tests {
                 .ends_with(r#","tail":true}"#)
         );
         assert!(FAILED.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+    }
+    #[test]
+    fn a_tail_keeps_no_more_memory_than_it_holds() {
+        // 64 MiB of zeros with one short record at the very end: the dropped part must not stay allocated.
+        let file = big(100, &[(MAX_BYTES + 91, b"x\n{\"a\":1}\n")]);
+        let (text, tail) = read_open_or_tail(file, MAX_BYTES).unwrap();
+        assert!(tail);
+        assert_eq!(text, "{\"a\":1}\n");
+        assert!(text.capacity() <= text.len() + 8);
+    }
+
+    #[test]
+    fn a_refresh_reply_over_the_encoded_cap_is_too_large() {
+        // 17 MiB of a control character is under the text cap but over 100 MiB as JSON.
+        let heavy = "\u{1}".repeat(17 << 20);
+        assert_eq!(
+            Imported::picked_within_wire(1, heavy, false).map(|_| ()),
+            Err(ReadError::TooLarge)
+        );
+        let small = Imported::picked_within_wire(1, "hello".to_owned(), true).unwrap();
+        assert_eq!(small.text.as_deref(), Some("hello"));
+        assert!(small.tail);
+    }
+
+    #[test]
+    fn imported_debug_is_the_outcome_only() {
+        let picked = Imported::picked_within_wire(3, "secret words".to_owned(), false).unwrap();
+        let shown = format!("{picked:?}");
+        assert!(!shown.contains("secret") && !shown.contains('3'));
+        assert!(shown.contains("Picked"));
     }
 }

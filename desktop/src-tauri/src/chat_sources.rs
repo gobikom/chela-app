@@ -74,7 +74,11 @@ const IMPORT_TEXT_MAX: u64 = crate::import_chat::MAX_BYTES;
 /// The most bytes of one import reply as JSON. The text cap alone is not enough: JSON escapes control
 /// characters to six bytes (`\u0001`), so 64 MiB of text could be several hundred MiB on the wire, which the
 /// page's IPC and memory cannot take. An item that would pass this comes back `too_large`.
-const IMPORT_WIRE_MAX: u64 = 96 * 1024 * 1024;
+pub(crate) const IMPORT_WIRE_MAX: u64 = 96 * 1024 * 1024;
+/// What the reply around its items takes (`{"outcome":"imported","items":[` and `]}`, with room to spare).
+const REPLY_ENVELOPE: u64 = 64;
+/// What the commit adds to an item (`import_id`) and the comma between items.
+const ITEM_COMMIT_SLACK: u64 = 32;
 /// The most characters of a title.
 const TITLE_CHARS: usize = 80;
 /// The latest time a JavaScript `Date` can hold (ms), as in the history store.
@@ -967,10 +971,10 @@ impl std::io::Write for Counter {
     }
 }
 
-/// How many bytes an item takes on the wire (JSON escapes make control-heavy text several times its size).
-fn encoded_len(item: &Item) -> u64 {
+/// How many bytes a value takes on the wire (JSON escapes make control-heavy text several times its size).
+pub(crate) fn encoded_len<T: Serialize>(value: &T) -> u64 {
     let mut counter = Counter(0);
-    if serde_json::to_writer(&mut counter, item).is_err() {
+    if serde_json::to_writer(&mut counter, value).is_err() {
         return u64::MAX;
     }
     counter.0
@@ -998,7 +1002,11 @@ fn import_one(id: u32, found: &Found, room: &mut Room) -> Fetched {
     };
     match read_open_or_tail(file, room.text) {
         Ok((text, tail)) => {
-            let size = text.len() as u64;
+            // What the string really holds in memory, not just its length.
+            let size = text.capacity() as u64;
+            if size > room.text {
+                return only(ItemOutcome::TooLarge);
+            }
             let item = Item {
                 id,
                 outcome: ItemOutcome::Picked,
@@ -1008,7 +1016,8 @@ fn import_one(id: u32, found: &Found, room: &mut Room) -> Fetched {
                 source: Some(found.source),
                 tail,
             };
-            let wire = encoded_len(&item);
+            // The item as it stands, plus what the commit adds to it (`,"import_id":4294967295`).
+            let wire = encoded_len(&item) + ITEM_COMMIT_SLACK;
             if wire > room.wire {
                 return only(ItemOutcome::TooLarge);
             }
@@ -1038,7 +1047,7 @@ fn import_check(ids: &[u32]) -> Option<Reply> {
 fn import_read(registry: &Registry, scan: u32, ids: &[u32]) -> Vec<Fetched> {
     let mut room = Room {
         text: IMPORT_TEXT_MAX,
-        wire: IMPORT_WIRE_MAX,
+        wire: IMPORT_WIRE_MAX - REPLY_ENVELOPE,
     };
     ids.iter()
         .zip(registry.lookup(scan, ids))
@@ -1179,6 +1188,9 @@ pub(crate) async fn bounded_with<R: Send + 'static, T>(
     let Some(running) = registry.claim() else {
         return Bound::Busy;
     };
+    // The deadline is a point in time, checked again right before the commit: a result and the timer can both
+    // be ready at one poll (the timeout polls the result first), and a result is never committed after it.
+    let deadline = tokio::time::Instant::now() + wait;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let spawned = std::thread::Builder::new()
         .name("chat-sources".into())
@@ -1192,13 +1204,33 @@ pub(crate) async fn bounded_with<R: Send + 'static, T>(
         return Bound::Unavailable;
     }
     match tokio::time::timeout(wait, rx).await {
-        Ok(Ok((result, running))) => {
-            let answer = commit(result);
-            drop(running);
-            Bound::Done(answer)
-        }
+        Ok(Ok((result, running))) => settle(
+            result,
+            running,
+            tokio::time::Instant::now(),
+            deadline,
+            commit,
+        ),
         Ok(Err(_)) | Err(_) => Bound::Unavailable,
     }
+}
+
+/// The last step of a request that got its result: commit it if `now` is before `deadline`, else drop it. The
+/// slot is freed right after, so the next request never meets a slot that is only still being let go of.
+fn settle<R, T>(
+    result: R,
+    running: Running<'static>,
+    now: tokio::time::Instant,
+    deadline: tokio::time::Instant,
+    commit: impl FnOnce(R) -> T,
+) -> Bound<T> {
+    let answer = if now < deadline {
+        Bound::Done(commit(result))
+    } else {
+        Bound::Unavailable
+    };
+    drop(running);
+    answer
 }
 
 /// [`bounded_with`] for a scan: its commit replaces the table.

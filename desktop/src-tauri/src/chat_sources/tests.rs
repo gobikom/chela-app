@@ -1704,3 +1704,117 @@ fn control_heavy_text_is_cut_by_the_encoded_size_not_the_raw_size() {
         serde_json::to_vec(&items[1]).unwrap().len() as u64
     );
 }
+
+#[test]
+fn a_result_ready_together_with_the_timer_is_not_committed_after_the_deadline() {
+    // `tokio::time::timeout` polls the inner future first, so a result and an expired timer can be ready at one
+    // poll. That cannot be forced from outside deterministically, so the last step is tested on its own: the
+    // same function `bounded_with` calls with the clock at the moment the result is received.
+    let registry = leaked();
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_secs(5);
+    let mut commits = 0;
+    let running = registry.claim().unwrap();
+    let late = settle(1, running, deadline, deadline, |n| {
+        commits += 1;
+        n
+    });
+    assert!(matches!(late, Bound::Unavailable));
+    assert_eq!(commits, 0);
+    // The slot is free again right after, either way.
+    let running = registry.claim().unwrap();
+    let after = settle(
+        1,
+        running,
+        deadline + Duration::from_millis(1),
+        deadline,
+        |n| {
+            commits += 1;
+            n
+        },
+    );
+    assert!(matches!(after, Bound::Unavailable));
+    assert_eq!(commits, 0);
+    let running = registry.claim().unwrap();
+    let early = settle(
+        1,
+        running,
+        deadline - Duration::from_millis(1),
+        deadline,
+        |n| {
+            commits += 1;
+            n + 1
+        },
+    );
+    assert!(matches!(early, Bound::Done(2)));
+    assert_eq!(commits, 1);
+    assert!(registry.claim().is_some());
+}
+
+#[test]
+fn several_oversized_tails_keep_only_what_survives() {
+    let tmp = home();
+    // Three files just over the cap, each with one short record at the end: the tail read cuts away
+    // nearly everything, and the text held must be the short record, not the buffer it was cut from.
+    let ids = [UUID_A, UUID_B, UUID_C];
+    for (n, id) in ids.iter().enumerate() {
+        let path = claude_path(tmp.path(), &format!("p{n}"), id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(crate::import_chat::MAX_BYTES + 100).unwrap();
+        use std::io::{Seek, SeekFrom, Write};
+        file.seek(SeekFrom::Start(crate::import_chat::MAX_BYTES + 91))
+            .unwrap();
+        file.write_all(b"x\n{\"a\":1}\n").unwrap();
+    }
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    assert_eq!(rows.len(), 3);
+    let wanted: Vec<u32> = rows.iter().map(|r| r.id).collect();
+    let items = imported_items(import_ids(&registry, scan, &wanted));
+    assert!(
+        items
+            .iter()
+            .all(|i| i.outcome == ItemOutcome::Picked && i.tail)
+    );
+    let held: usize = items
+        .iter()
+        .map(|i| i.text.as_ref().unwrap().capacity())
+        .sum();
+    assert!(held < 1024, "held {held} bytes");
+}
+
+#[test]
+fn the_whole_batch_reply_fits_the_encoded_cap_envelope_included() {
+    let tmp = home();
+    // Two 8 MiB files of a control character: about 48 MiB each as JSON. The first fits, the second would
+    // take the reply over the cap, so it is `too_large` and the whole reply stays within it.
+    for (dir, id) in [("a", UUID_A), ("b", UUID_B)] {
+        let path = claude_path(tmp.path(), dir, id);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, vec![1u8; 8 << 20]).unwrap();
+    }
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let wanted: Vec<u32> = rows.iter().map(|r| r.id).collect();
+    let reply = import_ids(&registry, scan, &wanted);
+    let outcomes: Vec<ItemOutcome> = match &reply {
+        Reply::Imported { items } => items.iter().map(|i| i.outcome).collect(),
+        _ => panic!("not an import reply"),
+    };
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|o| **o == ItemOutcome::Picked)
+            .count(),
+        1
+    );
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|o| **o == ItemOutcome::TooLarge)
+            .count(),
+        1
+    );
+    assert!(encoded_len(&reply) <= IMPORT_WIRE_MAX);
+}
