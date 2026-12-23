@@ -351,14 +351,17 @@ const keyChoice = { ...choice, models: [CLAUDE, GPT, ANTHROPIC, OPENAI], default
 type Call = { action: string; [key: string]: unknown };
 /** A fake desktop host: it answers `ai_services` like the real one (the key goes in once and never comes back). */
 const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.2", "opencode/gpt-5.5"];
-function aiHost(over: { keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
+function aiHost(over: { keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; modelReplyGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
   const saved = new Map<string, string>();
   const calls: Call[] = [];
   const added = new Set<string>(over.preAdded ?? []);
+  /** While set, every status answer waits for it (the post-toggle refresh is held). */
+  const hold: { status: Promise<void> | null } = { status: null };
   const reply = async (request: Call): Promise<unknown> => {
     calls.push(request);
     switch (request.action) {
       case "status":
+        if (hold.status) await hold.status;
         return {
           outcome: "status", keys: over.keys ?? true, checkable: over.checkable ?? true, problem: over.problem ?? null, notice: over.notice ?? null,
           // A Test holds the live check: the first answer is not live, the one that waits for it is.
@@ -372,7 +375,12 @@ function aiHost(over: { keyPresent?: boolean; modelGate?: (id: string) => Promis
         await over.modelGate?.(String(request.model));
         if (request.on === true) added.add(String(request.model));
         else added.delete(String(request.model));
-        return { outcome: "model_saved", provider: request.provider, added: OC_IDS.filter((id) => added.has(id)) };
+        {
+          // Committed in request order; only the delivery of the answer can be held (and so reordered).
+          const answer = { outcome: "model_saved", provider: request.provider, added: OC_IDS.filter((id) => added.has(id)) };
+          await over.modelReplyGate?.(String(request.model));
+          return answer;
+        }
       case "save":
         if (over.save) return { outcome: "refused", reason: over.save };
         saved.set(String(request.provider), String(request.key));
@@ -393,7 +401,7 @@ function aiHost(over: { keyPresent?: boolean; modelGate?: (id: string) => Promis
   };
   const invoke = vi.fn(async (command: string, args?: object) => (command === "ai_services" ? reply((args as { request: Call }).request) : null));
   (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
-  return { calls, saved };
+  return { calls, saved, hold };
 }
 afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
 const row = async (group: string, name: string) => {
@@ -554,6 +562,48 @@ describe("OpenCode key card (#482)", () => {
     await waitFor(() => expect(gpt).toBeChecked());
     expect(glm).not.toHaveAttribute("aria-disabled");
     expect(gpt).not.toHaveAttribute("aria-disabled");
+  });
+  it("a toggle keeps the card: with the follow-up status held, the switches stay visible and focused (#486)", async () => {
+    const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" } });
+    const { u } = await openScreen(keyChoice);
+    const oc = await row("Other services", "OpenCode");
+    await u.click(within(oc).getByRole("button", { name: /^Add a model/ }));
+    const glm = within(oc).getByRole("switch", { name: "glm-5.2" });
+    let release!: () => void;
+    host.hold.status = new Promise<void>((resolve) => { release = resolve; });
+    glm.focus();
+    await u.keyboard(" ");
+    await waitFor(() => expect(glm).toBeChecked());
+    // The status that follows is still held: the group is still there with its three switches, and focus did not move.
+    expect(within(oc).getAllByRole("switch")).toHaveLength(3);
+    expect(within(oc).getByRole("switch", { name: "glm-5.2" })).toBe(glm);
+    expect(glm).toHaveFocus();
+    release();
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "status").length).toBeGreaterThan(1));
+    expect(within(oc).getAllByRole("switch")).toHaveLength(3);
+    expect(glm).toBeChecked();
+    expect(glm).toHaveFocus();
+  });
+  it("two toggles whose answers arrive in the other order end in the right state (#486)", async () => {
+    const gates = new Map<string, () => void>();
+    const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" }, modelReplyGate: (id) => new Promise<void>((resolve) => gates.set(id, resolve)) });
+    const { u } = await openScreen(keyChoice);
+    const oc = await row("Other services", "OpenCode");
+    await u.click(within(oc).getByRole("button", { name: /^Add a model/ }));
+    const glm = within(oc).getByRole("switch", { name: "glm-5.2" });
+    const gpt = within(oc).getByRole("switch", { name: "gpt-5.5" });
+    // Hold the follow-up status too, so only the answers decide what the switches show.
+    host.hold.status = new Promise<void>(() => {});
+    await u.click(glm);
+    await u.click(gpt);
+    // The host committed glm, then gpt (so its answer for gpt lists both); delivery is reversed.
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "model")).toHaveLength(2));
+    gates.get("opencode/gpt-5.5")!();
+    await waitFor(() => expect(gpt).toBeChecked());
+    gates.get("opencode/glm-5.2")!(); // the older answer lists only glm
+    await waitFor(() => expect(glm).toBeChecked());
+    expect(gpt).toBeChecked();
+    expect(within(oc).getByRole("button", { name: /^Add a model/ })).toBeVisible();
   });
   it("without the desktop host (web page) it is not listed unless the catalog offers it", async () => {
     await openScreen(keyChoice);

@@ -119,8 +119,15 @@ export function useAiLive(): Live | null {
       setModelNotice(result.kind === "refused" ? result.problem : "not_saved");
       return false;
     }
-    // Shown at once from the host's own answer; the model menu follows from the host's snapshot.
-    setStatus((s) => (s === null ? s : { ...s, models: { ...s.models, [provider]: { addable: s.models[provider]?.addable ?? [], added: result.added } } }));
+    // Keep the provider's row (the key answer, the list) and change only this model's membership, from the
+    // host's answer about this id. Merged by id, so a late answer for one switch cannot roll back another.
+    const isOn = result.added.includes(id);
+    setStatus((s) => {
+      const row = s?.models[provider];
+      if (s === null || row === undefined) return s;
+      const added = isOn ? (row.added.includes(id) ? row.added : [...row.added, id]) : row.added.filter((known) => known !== id);
+      return { ...s, models: { ...s.models, [provider]: { ...row, added } } };
+    });
     void refresh();
     return true;
   }, [refresh]);

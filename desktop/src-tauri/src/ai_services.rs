@@ -290,8 +290,9 @@ pub(crate) struct Ctx<'a> {
     pub in_catalog: &'a dyn Fn(&str) -> bool,
     /// The models turned on from a card, and the config models (#486).
     pub added: &'a dyn Fn() -> Vec<String>,
-    /// The service has a key now, by the host's own check (#486).
-    pub key_present: &'a dyn Fn(Provider) -> bool,
+    /// The key is set in the host's environment (#486). Saved keys come from the one key-file read
+    /// of the status, so the page's `saved` and `key_present` always agree.
+    pub env_key: &'a dyn Fn(KeyProvider) -> bool,
     /// Model choice is on (false when a legacy default turned it off).
     pub model_choice: &'a dyn Fn() -> bool,
     pub config_ids: &'a dyn Fn() -> Vec<String>,
@@ -374,7 +375,7 @@ fn set_model(ctx: &Ctx<'_>, provider: KeyProvider, model: &str, on: bool) -> Rep
 }
 
 /// The cards' switches: each key provider with a closed list, minus the ids the config offers.
-fn addable_models(ctx: &Ctx<'_>) -> Vec<AddableModels> {
+fn addable_models(ctx: &Ctx<'_>, snapshot: &keys::Snapshot) -> Vec<AddableModels> {
     // No menu to add to: no rows (the page shows nothing).
     if !(ctx.model_choice)() {
         return Vec::new();
@@ -392,7 +393,7 @@ fn addable_models(ctx: &Ctx<'_>) -> Vec<AddableModels> {
                 .collect();
             (!addable.is_empty()).then(|| AddableModels {
                 provider,
-                key_present: (ctx.key_present)(service),
+                key_present: snapshot.has(provider) || (ctx.env_key)(provider),
                 added: added
                     .iter()
                     .filter(|id| Provider::for_id(id) == service)
@@ -462,6 +463,12 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
         } else {
             Vec::new()
         };
+        // From the same key-file read as `saved`, so the two always agree (one read per status).
+        let models = if keys_on {
+            addable_models(ctx, &snapshot)
+        } else {
+            Vec::new()
+        };
         Reply::Status {
             keys: keys_on,
             checkable,
@@ -474,11 +481,7 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
                 .collect(),
             problem: snapshot.problem,
             notice: ctx.notice,
-            models: if keys_on {
-                addable_models(ctx)
-            } else {
-                Vec::new()
-            },
+            models,
         }
     };
     // Off macOS nothing is offered, so nothing is run.
@@ -744,7 +747,7 @@ pub(crate) async fn ai_services(
         let store = keys::default_store();
         let in_catalog = |id: &str| managed.catalog_has(id);
         let added = || managed.added_models();
-        let key_present = |provider: Provider| keys::key_present(provider);
+        let env_key = keys::env_present;
         let model_choice = || managed.model_choice_on();
         let config_ids = || managed.config_models();
         let set_model = |provider: Provider, id: &str, on: bool| {
@@ -758,7 +761,7 @@ pub(crate) async fn ai_services(
             chela: chela.as_deref(),
             in_catalog: &in_catalog,
             added: &added,
-            key_present: &key_present,
+            env_key: &env_key,
             model_choice: &model_choice,
             config_ids: &config_ids,
             set_model: &set_model,

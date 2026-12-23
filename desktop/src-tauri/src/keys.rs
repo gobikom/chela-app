@@ -743,6 +743,11 @@ pub(crate) fn snapshot(store: &dyn SecretStore) -> Snapshot {
     Snapshot { saved, problem }
 }
 
+/// A non-empty value in the app's own environment for this key. Presence only.
+pub(crate) fn env_present(provider: KeyProvider) -> bool {
+    std::env::var_os(provider.env()).is_some_and(|value| !value.is_empty())
+}
+
 /// Whether `provider` has a key now (#486): saved by the app (macOS, where keys are offered), or a
 /// non-empty value in the app's own environment. Presence only: no key text is read into the result
 /// or logged. Reads the key file, so call it before taking any lock.
@@ -750,8 +755,7 @@ pub(crate) fn key_present(provider: chela_bridge::models::Provider) -> bool {
     let Some(kp) = KeyProvider::of_model_provider(provider) else {
         return false;
     };
-    let in_env = std::env::var_os(kp.env()).is_some_and(|value| !value.is_empty());
-    in_env || (supported() && matches!(default_store().get(kp), Ok(Some(_))))
+    env_present(kp) || (supported() && matches!(default_store().get(kp), Ok(Some(_))))
 }
 
 /// The key a task start will use, read on a worker thread before admission and handed to the

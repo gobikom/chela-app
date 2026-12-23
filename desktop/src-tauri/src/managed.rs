@@ -692,14 +692,12 @@ impl Managed {
 
     /// `start` was validated by the management carrier; the launch `Config` is never changed.
     ///
-    /// The model is checked again here, under the session guard that prepares the child (#486): the
-    /// menu can change between the `offers` check and this call (a model turned off, a key removed).
-    /// A model that is gone starts the task on the default instead, the same fallback the remembered
-    /// model takes (`model_reset`, set when it was removed). Tasks already running keep theirs.
-    pub(crate) fn prepare(
-        &self,
-        mut start: TaskStart,
-    ) -> chela_bridge::Result<(Startup, TaskPending)> {
+    /// The model is checked again here, under the session guard that prepares the child (#486):
+    /// the menu can change between the `offers` check and this call (a model turned off, a key
+    /// removed). A model that is gone REFUSES the start with a fixed reason. It never falls back to
+    /// the default: that could start a different service whose key was not staged. The caller
+    /// answers `Denied`, as it does when `offers` fails. Tasks already running keep their model.
+    pub(crate) fn prepare(&self, start: TaskStart) -> chela_bridge::Result<(Startup, TaskPending)> {
         let session = self.session();
         let session = session
             .as_ref()
@@ -710,7 +708,7 @@ impl Managed {
             .is_some_and(|model| session.catalog.get(model.as_str()).is_none())
         {
             crate::stop_log::warning(MODEL_GONE.into());
-            start.model = None;
+            return Err(chela_bridge::error("the chosen model is no longer offered").into());
         }
         session.listener.prepare(&session.config, start)
     }
@@ -1039,6 +1037,11 @@ impl Managed {
     /// longer offered falls back like [`Self::set_added_model`]; that one change is written (a
     /// failed write is one fixed log line, and memory drops the id anyway, as `start` does).
     /// `true`: the menu or the remembered model changed, so the caller publishes.
+    ///
+    /// Scope (decided, not an oversight): only the catalog rebuild is serialized here. The key-file
+    /// write and the child spawn are NOT under the catalog lock. A key removed at the same instant a
+    /// queued task is admitted may let that one task start without the key; chela then fails with
+    /// the existing sign-in / add-key card. That is honest and corrupts nothing.
     pub(crate) fn refresh_catalog(&self, key_present: &dyn Fn(Provider) -> bool) -> bool {
         let _catalog = self.lock_catalog();
         let present = present_providers(key_present);

@@ -1,7 +1,7 @@
 //! Models turned on from an AI services card (#486): the runtime catalog, key gating, the fallback
 //! of a remembered model, the menu limit and the saved file. No test reads a key file or the
 //! environment: the key check is a closure. Tests wait on snapshot events, never on time.
-use super::model_tests::{LIMIT, config, fixture, life, manage, receive};
+use super::model_tests::{config, fixture, life, manage, receive};
 use super::*;
 use crate::preferences::FILE_NAME;
 use serde_json::{Value, json};
@@ -9,13 +9,11 @@ use std::{
     fs,
     path::Path,
     sync::{
-        Barrier,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     time::Duration,
 };
-use tokio::time::timeout;
 
 const DEFAULT: &str = "agent/claude-sonnet-5";
 const GLM: &str = "opencode/glm-5.2";
@@ -341,7 +339,8 @@ fn a_changed_config_that_no_longer_fits_the_added_ids_shows_the_config_models() 
 }
 
 /// A toggle that read "no key" must not commit over a key change that rebuilt meanwhile: the key
-/// rebuild waits for the toggle (one catalog lock), then sees the key (#486).
+/// rebuild waits for the toggle (one catalog lock), then sees the key (#486). Every wait is bounded
+/// and the toggle is always released before anything is asserted, so a failure cannot hang.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_toggle_and_a_key_change_serialize_so_a_keyed_model_is_not_hidden() {
     let dir = tempfile::tempdir().unwrap();
@@ -352,27 +351,28 @@ async fn a_toggle_and_a_key_change_serialize_so_a_keyed_model_is_not_hidden() {
     let (read_tx, read_rx) = mpsc::channel();
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let managed_ref = &managed;
-    std::thread::scope(|scope| {
+    let (read, waited, saved) = std::thread::scope(|scope| {
         let toggle = scope.spawn(move || {
             managed_ref.set_added_model(Provider::Opencode, GLM, true, &|_| {
-                // The toggle has read key presence (none yet) and now waits.
-                read_tx.send(()).unwrap();
-                go_rx.recv().unwrap();
+                // The toggle has read key presence (none yet) and now waits; a dropped sender frees it.
+                let _ = read_tx.send(());
+                let _ = go_rx.recv();
                 false
             })
         });
-        read_rx.recv().unwrap();
+        let read = read_rx.recv_timeout(Duration::from_secs(5)).is_ok();
         key.store(true, Ordering::SeqCst); // the key is saved meanwhile
         let refresh = scope.spawn(|| managed_ref.refresh_catalog(&|_| key.load(Ordering::SeqCst)));
         // The rebuild finds the catalog lock held. (Without one it would finish first and the toggle
         // would then commit the stale read.)
-        contended_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the key rebuild waits for the toggle");
-        go_tx.send(()).unwrap();
-        assert!(matches!(toggle.join().unwrap(), ModelSave::Saved(_)));
+        let waited = contended_rx.recv_timeout(Duration::from_secs(5)).is_ok();
+        drop(go_tx); // release the toggle whatever happened above
+        let saved = matches!(toggle.join().unwrap(), ModelSave::Saved(_));
         refresh.join().unwrap();
+        (read, waited, saved)
     });
+    assert!(read && saved, "the toggle ran");
+    assert!(waited, "the key rebuild waits for the toggle");
     assert!(
         managed.catalog_has(GLM),
         "the model the key now allows is offered"
@@ -380,10 +380,11 @@ async fn a_toggle_and_a_key_change_serialize_so_a_keyed_model_is_not_hidden() {
     managed.close_listener();
 }
 
-/// A start that was offered a model, then lost it before it was prepared, starts on the default
-/// (#486). The two barrier waits hold the removal exactly between the check and the prepare.
+/// A start that was offered a model, then lost it before it was prepared, is REFUSED: no fallback
+/// to the default (a different service might not have its key staged), and no child is spawned
+/// (#486). The removal runs between the `offers` check and `prepare`, ordered by channels.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_start_whose_model_was_removed_before_prepare_uses_the_default() {
+async fn a_start_whose_model_was_removed_before_prepare_is_refused_and_spawns_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (exe, record) = fixture(dir.path());
     let prefs = dir.path().join("config");
@@ -407,29 +408,36 @@ async fn a_start_whose_model_was_removed_before_prepare_uses_the_default() {
         sandbox: None,
         model: Some(model.clone()),
     };
-    let barrier = Barrier::new(2);
-    std::thread::scope(|scope| {
-        let remover = scope.spawn(|| {
-            barrier.wait();
-            assert!(matches!(
-                managed.set_added_model(Provider::Opencode, GLM, false, &keys),
-                ModelSave::Saved(_)
-            ));
-            barrier.wait();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel();
+    let managed_ref = &managed;
+    let (offered_before, removed) = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            // Waits for the go; a dropped sender ends it without removing anything.
+            if go_rx.recv().is_ok() {
+                let _ = done_tx.send(managed_ref.set_added_model(
+                    Provider::Opencode,
+                    GLM,
+                    false,
+                    &keys,
+                ));
+            }
         });
-        assert!(managed.offers(&model)); // the carrier's check passes
-        barrier.wait();
-        barrier.wait(); // the model is removed here
-        remover.join().unwrap();
+        let offered_before = managed_ref.offers(&model); // the carrier's check passes
+        let _ = go_tx.send(());
+        let removed = done_rx.recv_timeout(Duration::from_secs(5));
+        (offered_before, removed)
     });
+    assert!(offered_before);
+    assert!(
+        matches!(removed, Ok(ModelSave::Saved(_))),
+        "the removal completed"
+    );
     assert!(!managed.offers(&model));
     let life = life();
-    let pending = life
-        .prepare(|| managed.prepare(start.clone()))
-        .unwrap()
-        .unwrap();
-    let _ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
-    assert_eq!(fs::read_to_string(&record).unwrap(), format!("{DEFAULT}\n"));
+    let result = life.prepare(|| managed.prepare(start.clone()));
+    assert!(result.is_err(), "the start is refused");
+    assert!(!record.exists(), "no child was spawned");
     managed.close_listener();
 }
 

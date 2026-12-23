@@ -106,10 +106,7 @@ impl Fixture {
                 .push((provider, id.to_owned(), on));
             (self.model_answer)()
         };
-        let key_present = |provider: Provider| {
-            self.env_key
-                || KeyProvider::of_model_provider(provider).is_some_and(|k| self.store.holds(k))
-        };
+        let env_key = |_: KeyProvider| self.env_key;
         let model_choice = || self.choice;
         let ctx = Ctx {
             keys_on: self.keys_on,
@@ -119,7 +116,7 @@ impl Fixture {
             chela: self.chela.as_deref(),
             in_catalog: &in_catalog,
             added: &added,
-            key_present: &key_present,
+            env_key: &env_key,
             model_choice: &model_choice,
             config_ids: &config_ids,
             set_model: &set_model,
