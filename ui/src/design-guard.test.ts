@@ -180,7 +180,6 @@ export function toneTints(text: string): string[] {
 const TONE_BASELINE: string[] = [
   "chat/find-text.ts::bg-warn/30",
   "layout/Changes.tsx::bg-warn/[.12]",
-  "layout/TaskStatus.tsx::bg-warn/[.12]", "layout/TaskStatus.tsx::bg-ok/[.12]", "layout/TaskStatus.tsx::bg-bad/[.14]", "layout/TaskStatus.tsx::bg-bad/[.14]",
 ];
 /** The primitives (everything under ui/) are where the recipe lives, so they are not scanned. */
 const toneFound = files.filter((f) => !f.startsWith("ui/")).flatMap((f) => toneTints(readFileSync(resolve(src, f), "utf8")).map((tok) => `${f}::${tok}`));

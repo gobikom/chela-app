@@ -89,7 +89,7 @@ and the `bg-accent` fill for the caret; nothing new. Under reduced motion the Th
 - `ui/src/design-guard.test.ts`: outside `ui/src/ui/`, no arbitrary radius (`rounded-[..]`), arbitrary padding (`p*-[..]`), or bracketed hex / `rgb()` colour;
   no cyan used as text, border, outline or ring; no raw field outside `Field` / `Select`. **No Tailwind `!` modifier anywhere, primitives included.**
   Inputs that are not text fields (checkbox, radio, range, file, ...) are not counted as raw fields (`NON_TEXT`, line 122).
-  A hand-rolled status tint outside the primitives (`bg-warn/10`, `border-bad/30`, `bg-[hsl(var(--warn)/.12)]`) fails too (`TONE_BASELINE`, line 184): use `Notice` or `Badge`; text in a tone (`text-warn`) and solid tone borders stay allowed.
+  A hand-rolled status tint outside the primitives (`bg-warn/10`, `border-bad/30`, `bg-[hsl(var(--warn)/.12)]`) fails too (`TONE_BASELINE`, line 184): use `Notice` or `Badge`; text in a tone (`text-warn`) and solid tone borders stay allowed. The task state icon (`StatusIcon`: tabs, Recent, Home, Changes) is the glyph in its tone with no tile behind it (#481).
   The baselines (`DESIGN_GUARD_BASELINE`, `FIELD_BASELINE`, `TONE_BASELINE`) only shrink: a new violation fails, and so does an entry that is already fixed. Never add to them.
 - `ui/src/contrast.test.ts`: every colour pair above, in both themes. `theme.test.ts` and `brand.test.ts` pin the token blocks.
 - Other arbitrary values (a `max-w-[560px]`) are not banned, but prefer a token or a scale step.

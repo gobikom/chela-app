@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { tabState } from "./TaskStatus";
+import { render } from "@testing-library/react";
+import { StatusIcon, tabState, type TabState } from "./TaskStatus";
 
 const base = { phase: "ready" as const, stopped: false, attention: null, running: false, lastEnd: null };
 
@@ -31,5 +32,19 @@ describe("tabState after an approval (B3)", () => {
   it("a dead agent or a non-ready phase outranks everything", () => {
     expect(tabState({ ...base, stopped: true, lastEnd: "interrupted", stoppedByYou: true })).toBe("blocked");
     expect(tabState({ ...base, phase: "closing", denied: true, lastEnd: "clean" })).toBe("closing");
+  });
+});
+
+describe("StatusIcon: the glyph alone, no tile (#481)", () => {
+  const STATES: TabState[] = ["need", "run", "done", "stopped", "denied", "blocked", "ready", "starting", "closing"];
+  it.each(STATES)("%s has a text tone and no background or radius", (state) => {
+    const { container } = render(<StatusIcon state={state} />);
+    const icon = container.querySelector("[data-state]")!;
+    expect(icon.className).toMatch(/\btext-(warn|accent-t|ok|text2|bad)\b/);
+    expect(icon.className).not.toMatch(/(^|\s)(bg-|rounded)/);
+  });
+  it("blocked draws the 14px alert glyph", () => {
+    const { container } = render(<StatusIcon state="blocked" />);
+    expect(container.querySelector("svg")).toHaveAttribute("width", "14");
   });
 });
