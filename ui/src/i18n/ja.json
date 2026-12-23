@@ -1247,7 +1247,7 @@
   "rail.recent_none": "チャットはまだありません。",
   "rail.recent_import": "他のアプリからチャットをインポート",
   "settings.history.find_intro": "この Mac の他のアプリで行ったチャットを取り込みます。chela は読み取るだけで、それらのアプリには何も変更を加えません。",
-  "settings.history.sources": "検索する場所",
+  "settings.history.sources": "検索対象",
   "settings.history.source_count_one": "{{count}} 件のチャット",
   "settings.history.source_count_other": "{{count}} 件のチャット",
   "settings.history.not_found": "この Mac には見つかりません",

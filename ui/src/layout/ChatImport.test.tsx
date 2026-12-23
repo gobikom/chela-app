@@ -27,8 +27,11 @@ function host(h: Partial<Host> = {}) {
     const request = (args as { request: { action: string; ids?: number[] } }).request;
     state.requests.push(request);
     if (request.action === "sources") {
+      // What the scan saw is fixed when it starts, like a real folder walk; the answer may come later.
+      const { rows, src } = state;
+      const token = state.requests.filter((r) => r.action === "sources").length;
       await state.scanGate;
-      return { outcome: "sources", scan: state.requests.filter((r) => r.action === "sources").length, partial: false, sources: state.src, rows: state.rows };
+      return { outcome: "sources", scan: token, partial: false, sources: src, rows };
     }
     await state.importGate;
     if (state.importAnswer) return state.importAnswer;
@@ -47,7 +50,7 @@ const kept = () => store.getState();
 function Harness({ rescanKey = 0, preload = 0 }: { rescanKey?: number; preload?: number }) {
   const [tasks] = useState(() => {
     const made = createClosedTasks();
-    for (let i = 0; i < preload; i += 1) made.addImported({ source: "claude-code", messages: [], truncated: false, origin: ORIGIN(100 + i) });
+    for (let i = 0; i < preload; i += 1) made.addImported({ source: "claude-code", messages: [], truncated: false, origin: ORIGIN(100 + i), importedAt: 1000 + i });
     return made;
   });
   store = tasks;
@@ -402,5 +405,86 @@ describe("ChatImport picker", () => {
     await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
     await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     expect(document.activeElement).toBe(checks()[1]);
+  });
+
+  it("with a full list, a chat whose origin was the oldest saved one is not re-added and does not evict a second chat", async () => {
+    // 10 saved (101 is the second oldest). The batch is [a new chat, the oldest saved chat]: adding the first evicts the oldest, so the live list
+    // no longer shows it, but the snapshot taken before the batch does.
+    host({ rows: [row(1), row(2)], items: (ids) => ids.map((id) => ({ id, outcome: "picked", text: CHAT, import_id: id, origin: id === 2 ? ORIGIN(100) : ORIGIN(id), source: "claude_code", tail: false })) });
+    const user = userEvent.setup();
+    show({ preload: 10 });
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+    const origins = kept().map((task) => task.origin);
+    expect(origins).toHaveLength(10);
+    expect(origins).toContain(ORIGIN(1));
+    expect(origins).not.toContain(ORIGIN(100));
+    expect(origins).toContain(ORIGIN(101));
+  });
+
+  it("a Clear that finishes while a scan runs queues one fresh scan, and the old answer is not shown", async () => {
+    const hold = gate();
+    const h = host({ rows: [row(1)], src: sources(1), scanGate: hold.wait });
+    const view = show({ rescanKey: 0 });
+    await waitFor(() => expect(count(h, "sources")).toBe(1));
+    h.rows = [row(9)];
+    view.again({ rescanKey: 1 });
+    // Not sent while the first is still out.
+    expect(count(h, "sources")).toBe(1);
+    await act(async () => { hold.open(); });
+    expect(await screen.findByText("Chat number 9")).toBeVisible();
+    expect(screen.queryByText("Chat number 1")).toBeNull();
+    expect(count(h, "sources")).toBe(2);
+  });
+
+  it("while a batch runs the rows and sources cannot be changed, and an all-kept batch says so", async () => {
+    const hold = gate();
+    host({ importGate: hold.wait, rows: [row(1), row(2)], src: sources(2, 0) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    // Make chat 1 already kept, so the batch finds nothing new.
+    store.addImported({ source: "claude-code", messages: [], truncated: false, origin: ORIGIN(1) });
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    expect(checks()[1]).toHaveAttribute("aria-disabled", "true");
+    expect(document.querySelector("[data-import-source=claude_code]")).toHaveAttribute("aria-disabled", "true");
+    await user.click(checks()[1]!);
+    await act(async () => { hold.open(); });
+    await waitFor(() => expect(result()).toHaveTextContent(en["settings.history.already"]));
+    expect(kept()).toHaveLength(1);
+    expect(checks()[1]).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("after a re-scan a reused row id is a different chat: the next import sends the new token and only the newly ticked ids", async () => {
+    const h = host({ rows: [row(1), row(2)] });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    h.rows = [row(1, { title: "A different chat" }), row(3)];
+    await user.click(document.querySelector("[data-import-refresh]")!);
+    expect(await screen.findByText("A different chat")).toBeVisible();
+    await user.click(checks()[1]!);
+    expect(runButton()).toHaveTextContent("Import 1 chat");
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+    expect(h.requests.filter((r) => r.action === "import_sources")).toEqual([{ action: "import_sources", scan: 2, ids: [3] }]);
+  });
+
+  it("an unavailable import (an answer of the wrong shape) keeps the selection and can be retried", async () => {
+    const h = host({ importAnswer: { outcome: "nonsense" } });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent(en["settings.history.import_retry"]));
+    expect(runButton()).toHaveTextContent("Import 1 chat");
+    delete h.importAnswer;
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
   });
 });

@@ -10,7 +10,7 @@ const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 type Scenario = "none" | "one" | "unreadable" | "many";
 const WORDS = {
   en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can import up to 10 chats at a time.", ok2: "Imported 2 chats. They're in Recent." },
-  th: { tab: "ประวัติแชท", selectNew: "เลือกแชทใหม่ทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 10 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
+  th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 10 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
 } as const;
 
 /** The stub host. `scenario` decides what a scan finds; `origins` of stored chats make a row "imported" on the next scan. */
@@ -23,6 +23,7 @@ async function installHost(page: Page, scenario: Scenario) {
     const chat = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n" +
       JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Answer to: ${text}` }] } });
     const TITLES = ["Fix the login page on the shop site", "Turn receipts into an expense table", "Rename photos from the Chiang Mai trip", "Draft the monthly sales summary", "Clean up the customer list and remove duplicate names from last year", "Write a thank-you email to a supplier", "Compare two quotations and list the differences", "Notes for Monday's meeting", "Plan the stock count", "Summarise supplier emails", "Translate the price list", "Tidy the invoices folder"];
+    let scans = 0;
     const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : 12;
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: { action: string; id?: string; ids?: number[]; entry?: Record<string, unknown> } }) => {
@@ -38,7 +39,7 @@ async function installHost(page: Page, scenario: Scenario) {
             const have = new Set(load().map((row) => row.origin));
             const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: TITLES[i], modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)) }));
             const cx = rows.filter((r) => r.source === "codex").length;
-            return { outcome: "sources", scan: 1, partial: false, rows, sources: [
+            return { outcome: "sources", scan: ++scans, partial: false, rows, sources: [
               { source: "claude_code", status: rows.length - cx > 0 ? "found" : "missing", count: rows.length - cx },
               { source: "codex", status: cx > 0 ? "found" : "missing", count: cx }] };
           }

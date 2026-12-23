@@ -108,11 +108,15 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
       const answer = await importSources(scan, ids);
       if (answer === null || typeof answer === "string") return answer === "busy" ? "busy" : "unavailable";
       const out = { added: [] as number[], already: [] as number[], failed: 0, gone: 0 };
+      // The pairs kept before the first commit. Adding a chat can evict the oldest one, so the live list is no longer the question: this set is, and
+      // it grows with the batch.
+      const key = (row: string, origin: string | undefined) => `${row}|${origin ?? ""}`;
+      const seen = new Set(closedTasks.getState().filter((kept) => kept.origin !== undefined).map((kept) => key(kept.source, kept.origin)));
       for (const item of answer.items) {
         if (item.outcome === "gone") { out.gone += 1; continue; }
         if (item.outcome !== "picked") { out.failed += 1; continue; }
         const row = item.source === "codex" ? "imported-codex" : "imported-claude-code";
-        if (closedTasks.getState().some((kept) => kept.source === row && kept.origin === item.origin)) { out.already.push(item.id); continue; }
+        if (seen.has(key(row, item.origin))) { out.already.push(item.id); continue; }
         const parsed = parseChat(item.text);
         if (!parsed.ok) { out.failed += 1; continue; }
         const { chat } = parsed;
@@ -121,6 +125,7 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
           // Only the end of a very large file was read: older messages are not shown, whatever the parser kept.
           truncated: chat.truncated || item.tail, importId: item.importId, origin: item.origin,
         }));
+        seen.add(key(row, item.origin));
         out.added.push(item.id);
       }
       return out;

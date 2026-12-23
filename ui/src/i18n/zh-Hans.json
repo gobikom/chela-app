@@ -1247,7 +1247,7 @@
   "rail.recent_none": "还没有聊天。",
   "rail.recent_import": "从其他应用导入聊天",
   "settings.history.find_intro": "导入您在这台 Mac 上其他应用中的聊天。chela 只会读取，不会更改这些应用中的任何内容。",
-  "settings.history.sources": "查找位置",
+  "settings.history.sources": "查找来源",
   "settings.history.source_count_one": "{{count}} 个聊天",
   "settings.history.source_count_other": "{{count}} 个聊天",
   "settings.history.not_found": "在这台 Mac 上未找到",

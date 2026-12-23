@@ -53,19 +53,23 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
 
   // One scan at a time: a second look while one is running (Strict Mode mounts twice, a fast second click) shares its answer instead of asking the
   // desktop again, which would answer busy.
-  const request = useCallback((): Promise<Answer> => {
-    if (!inflight.current) {
+  const request = useCallback((fresh = false): Promise<Answer> => {
+    if (fresh && inflight.current) {
+      // The chats were cleared while a scan ran: its answer may still list them. One new scan goes out after it settles.
+      const call: Promise<Answer> = inflight.current.then(() => scanSources(SOURCES), () => scanSources(SOURCES)).finally(() => { if (inflight.current === call) inflight.current = null; });
+      inflight.current = call;
+    } else if (!inflight.current) {
       const call: Promise<Answer> = scanSources(SOURCES).finally(() => { if (inflight.current === call) inflight.current = null; });
       inflight.current = call;
     }
     return inflight.current;
   }, []);
 
-  const look = useCallback(async () => {
+  const look = useCallback(async (fresh = false) => {
     const mine = ++latest.current;
     // With a list on screen it stays (and the last result line with it) until the new one replaces rows and scan token together.
     if (listed.current) setRefreshing(true); else setPhase("looking");
-    const found = await request();
+    const found = await request(fresh);
     if (!alive.current || mine !== latest.current) return;
     setRefreshing(false);
     if (found === null) { listed.current = false; setPhase("none"); return; }
@@ -80,7 +84,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   }, [request]);
   useEffect(() => { if (offered) void look(); }, [offered, look]);
   useEffect(() => {
-    if (rescanKey !== seenKey.current) { seenKey.current = rescanKey; if (offered) void look(); }
+    if (rescanKey !== seenKey.current) { seenKey.current = rescanKey; if (offered) void look(true); }
   }, [rescanKey, offered, look]);
   // A batch that was running when the tab opened made the first scan answer busy: look again once it is over.
   useEffect(() => {
@@ -96,7 +100,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const evicts = ticked.length > 0 && ticked.length + (importer.saved ?? 0) > CLOSED_LIMIT;
   const foundSources = new Set((scan?.sources ?? []).filter((s) => s.status === "found" && s.count > 0).map((s) => s.source));
   const empty = phase === "ready" && (foundSources.size === 0 || (scan?.rows.length ?? 0) === 0);
-  const idle = !working && !refreshing && importer.batching !== true;
+  const importing = working || importer.batching === true;
+  const idle = !importing && !refreshing;
 
   const date = useMemo(() => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" }), [i18n.language]);
   const size = (bytes: number) => bytes < 1024 * 1024
@@ -112,7 +117,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     setEnabled((now) => { const next = new Set(now); if (on) next.add(source); else next.delete(source); return next; });
     if (!on) setSelected((now) => new Set([...now].filter((id) => scan?.rows.find((row) => row.id === id)?.source !== source)));
   };
-  const selectNew = () => setSelected(new Set(shown.filter(importable).slice(0, IMPORT_MAX).map((row) => row.id)));
+  const selectNew = () => { if (!importing) setSelected(new Set(shown.filter(importable).slice(0, IMPORT_MAX).map((row) => row.id))); };
 
   const run = async () => {
     if (!idle || !scan || !importFoundBatch || ticked.length === 0) return;
@@ -127,7 +132,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     setDone((now) => new Set([...now, ...answer.added, ...answer.already]));
     setSelected(new Set());
     const total = ids.length - answer.already.length;
-    setOutcome(total === 0 ? null : { kind: "done", ok: answer.added.length, total, gone: answer.gone });
+    // Every ticked chat was already kept: say so (a fixed line), the rows now read Already imported.
+    setOutcome({ kind: "done", ok: answer.added.length, total, gone: answer.gone });
     // The Import button is disabled now (nothing is ticked): the result is where attention goes, but only if the person did not move on.
     requestAnimationFrame(() => { if (document.activeElement === runButton.current) resultLine.current?.focus(); });
   };
@@ -156,7 +162,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
               const count = scan.sources.find((s) => s.source === source)?.count ?? 0;
               return (
                 <div key={source} className="px-3.5 py-2.5">
-                  <Checkbox checked={found && enabled.has(source)} disabled={!found} onChange={(on) => toggleSource(source, on)} data-import-source={source}
+                  <Checkbox checked={found && enabled.has(source)} disabled={!found} aria-disabled={importing || undefined} onChange={(on) => toggleSource(source, on)} data-import-source={source}
                     label={found ? `${NAME[source]} — ${t(`${P}source_count`, { count })}` : NAME[source]}
                     description={found ? undefined : t(`${P}not_found`)} />
                 </div>
@@ -176,8 +182,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
               <Card variant="plain" pad="sm" className="flex flex-col gap-2" data-import-list>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="min-w-0 flex-1 text-sm font-semibold text-fg">{t(`${P}found`, { count: shown.length })}</span>
-                  <Button variant="secondary" size="sm" data-import-select-new onClick={selectNew}>{t(`${P}select_new`)}</Button>
-                  {ticked.length > 0 && <Button variant="ghost" size="sm" data-import-select-none onClick={() => setSelected(new Set())}>{t(`${P}select_none`)}</Button>}
+                  <Button variant="secondary" size="sm" data-import-select-new aria-disabled={importing || undefined} onClick={selectNew}>{t(`${P}select_new`)}</Button>
+                  {ticked.length > 0 && <Button variant="ghost" size="sm" data-import-select-none aria-disabled={importing || undefined} onClick={() => { if (!importing) setSelected(new Set()); }}>{t(`${P}select_none`)}</Button>}
                   {again}
                 </div>
                 <div role="group" aria-label={t(`${P}list_heading`)} className="flex flex-col divide-y divide-row-line">
@@ -190,7 +196,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     return (
                       <div key={row.id} data-import-row={row.id} className="flex items-center gap-3 py-2">
                         <Checkbox checked={on} className="min-w-0 flex-1" onChange={(next) => toggle(row.id, next)}
-                          aria-disabled={already || blocked || undefined} aria-describedby={already ? badge : blocked ? capId : undefined}
+                          aria-disabled={already || blocked || importing || undefined} aria-describedby={already ? badge : blocked ? capId : undefined}
                           label={<span className="block truncate">{title}</span>} />
                         <Badge>{NAME[row.source]}</Badge>
                         <span className="shrink-0 text-13 text-muted">{date.format(new Date(row.modified))}</span>
@@ -220,6 +226,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
       <p ref={resultLine} tabIndex={-1} role="status" data-import-result
         className={outcome === null ? "sr-only" : outcome.kind === "retry" || outcome.ok < outcome.total ? "m-0 text-13 text-warn" : "m-0 text-13 text-muted"}>
         {outcome === null ? "" : outcome.kind === "retry" ? t(`${P}import_retry`)
+          : outcome.total === 0 ? t(`${P}already`)
           : (outcome.ok === outcome.total ? t(`${P}imported`, { count: outcome.ok }) : t(`${P}imported_partial`, { count: outcome.total - outcome.ok, ok: outcome.ok, total: outcome.total }))
             + (outcome.gone > 0 ? ` ${t(`${P}stale`)}` : "")}
       </p>
