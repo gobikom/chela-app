@@ -33,6 +33,8 @@ async function home() {
   await screen.findByRole("heading", { name: en["home.closed.title"] });
   return userEvent.setup();
 }
+/** The chat's own message with this text: an imported chat's title repeats its first message in the header, so the text alone is not unique. */
+const chatText = async (text: string) => (await screen.findAllByText(text)).find((el) => el.closest("[data-closed-message]") !== null)!;
 const importButton = () => screen.getByRole("button", { name: en["settings.history.import_file"] });
 // The deck's one live region announces every failure (a refresh or a file pick); Settings › Chat history also draws it inline.
 const notice = () => document.querySelector("[data-import-notice]") as HTMLElement;
@@ -59,7 +61,7 @@ it("a picked file becomes a row 'Imported from Claude Code' and its read-only vi
   await pickFile(user);
   const view = await waitFor(() => { const v = document.querySelector("[data-closed-view]") as HTMLElement; expect(v).not.toBeNull(); return v; });
   expect(within(view).getByRole("heading", { name: en["closed.imported_claude_code"] })).toBeInTheDocument();
-  expect(within(view).getByText("Plan my trip")).toBeVisible();
+  expect(await chatText("Plan my trip")).toBeVisible();
   expect(within(view).getByText("a plan").tagName).toBe("STRONG");
   expect(view.querySelector("[data-closed-truncated]")).toBeNull();
   // The only message box is "Continue in chela" (#352); the chat itself is read-only.
@@ -68,7 +70,9 @@ it("a picked file becomes a row 'Imported from Claude Code' and its read-only vi
   expect(within(view).getByRole("button", { name: en["closed.refresh"] })).toBeVisible();
   await user.click(within(view).getByRole("button", { name: en["closed.back"] }));
   const row = document.querySelector("[data-closed-task]") as HTMLElement;
-  expect(row).toHaveTextContent(en["closed.imported_claude_code"]);
+  // The row names the chat by its title (the first thing typed), with the source in a chip; the fixed "Imported from" label is for a chat with no title.
+  expect(row).toHaveTextContent("Plan my trip");
+  expect(row).toHaveTextContent(en["chat.claude_code"]);
   expect(row).not.toHaveTextContent(/Task/);
 });
 
@@ -121,7 +125,7 @@ it("Refresh of a chat read from the tail of a very large file keeps saying older
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "short chat"]), 6));
   const user = await home();
   await pickFile(user);
-  await screen.findByText("short chat");
+  await chatText("short chat");
   expect(screen.queryByText(en["closed.imported_truncated"])).toBeNull();
   vi.mocked(rereadChat).mockResolvedValueOnce({ ...picked(claude(["user", "short chat"], ["assistant", "newer"]), 6), tail: true });
   await user.click(screen.getByRole("button", { name: en["closed.refresh"] }));
@@ -133,12 +137,12 @@ it("Refresh re-reads and replaces the messages in place; a failure keeps the old
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "first version"]), 5));
   const user = await home();
   await pickFile(user);
-  await screen.findByText("first version");
+  await chatText("first version");
   vi.mocked(rereadChat).mockResolvedValueOnce(picked(claude(["user", "first version"], ["assistant", "second version"]), 5));
   await user.click(screen.getByRole("button", { name: en["closed.refresh"] }));
   expect(await screen.findByText("second version")).toBeVisible();
   expect(rereadChat).toHaveBeenCalledWith(5);
-  expect(screen.getByText("first version")).toBeVisible();
+  expect(await chatText("first version")).toBeVisible();
 
   vi.mocked(rereadChat).mockResolvedValueOnce({ outcome: "failed" });
   await user.click(screen.getByRole("button", { name: en["closed.refresh"] }));
@@ -158,7 +162,7 @@ it("on the web (no desktop) there is no Refresh even for a row with an import id
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "hi there"]), 2));
   const user = await home();
   await pickFile(user);
-  await screen.findByText("hi there");
+  await chatText("hi there");
   expect(screen.queryByRole("button", { name: en["closed.refresh"] })).toBeNull();
 });
 
@@ -166,7 +170,7 @@ it("Find, Save chat and Remove work on an imported chat", async () => {
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "needle in a haystack"], ["assistant", "reply text"])));
   const user = await home();
   await pickFile(user);
-  await screen.findByText("needle in a haystack");
+  await chatText("needle in a haystack");
   await user.keyboard("{Control>}f{/Control}");
   await user.type(await screen.findByRole("searchbox", { name: "Find text" }), "needle");
   expect(within(await screen.findByRole("search")).getByText("1 of 1")).toBeVisible();
@@ -189,7 +193,7 @@ it("removing an imported row makes the desktop forget its id, once no other row 
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "first import"]), 7));
   const user = await home();
   await pickFile(user);
-  await screen.findByText("first import");
+  await chatText("first import");
   await user.click(screen.getByRole("button", { name: en["closed.remove"] }));
   await waitFor(() => expect(forgetChat).toHaveBeenCalledWith(7));
   expect(forgetChat).toHaveBeenCalledTimes(1);
@@ -221,11 +225,11 @@ it("on the web a new Import click supersedes a pick that is still pending", asyn
   await pickFile(user);
   expect(importButton()).not.toHaveAttribute("aria-disabled", "true");
   await pickFile(user);
-  await screen.findByText("second pick");
+  await chatText("second pick");
   expect(importChat).toHaveBeenCalledTimes(2);
   // The older pick finally ends as cancelled: nothing more happens.
   await act(async () => { first({ outcome: "cancelled" }); });
-  expect(screen.getByText("second pick")).toBeVisible();
+  expect(await chatText("second pick")).toBeVisible();
   expect(notice()).toHaveTextContent("");
 });
 
@@ -277,7 +281,7 @@ it("a Refresh failure that arrives while Chat history is open stays in the deck,
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "first version"]), 5));
   const user = await home();
   await pickFile(user);
-  await screen.findByText("first version");
+  await chatText("first version");
   let finish!: (value: { outcome: "failed" }) => void;
   vi.mocked(rereadChat).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
   await user.click(screen.getByRole("button", { name: en["closed.refresh"] }));

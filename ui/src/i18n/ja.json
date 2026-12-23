@@ -1010,6 +1010,8 @@
   "approval.announce_many": "リクエスト {{first}} から {{last}}：chela は {{count}} 件の操作の許可を待っています。最初に表示するリクエスト：{{title}}。",
   "closed.refresh": "更新",
   "closed.imported_claude_code": "Claude Code からインポート",
+  "closed.imported_folder": "{{title}} · {{folder}}",
+  "closed.imported_row": "{{name}} · {{source}}",
   "closed.imported_codex": "Codex からインポート",
   "closed.imported_truncated": "古いメッセージは表示されません。",
   "closed.log_imported": "インポートしたチャット",

@@ -74,7 +74,7 @@ export type ClosedTasks = {
   markUnsaved: (id: TaskId, on: boolean) => void;
 };
 
-export type ImportedInput = { historyId?: string; source: "claude-code" | "codex"; messages: readonly ClosedMessage[]; truncated: boolean; importId?: number; origin?: string; importedAt?: number };
+export type ImportedInput = { historyId?: string; /** The chat's title and its own work folder (null: none), kept as the row's `name` and `folder`. */ name?: string | null; folder?: string | null; source: "claude-code" | "codex"; messages: readonly ClosedMessage[]; truncated: boolean; importId?: number; origin?: string; importedAt?: number };
 
 /** The host's order: newest first, ties by id (so the page and the store always agree on which chat is the oldest). */
 function newestFirst(a: ClosedTask, b: ClosedTask): number {
@@ -100,11 +100,11 @@ export function createClosedTasks(): ClosedTasks {
       const entry: ClosedTask = { ...row, source: "closed", closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
       set([entry, ...list.filter((old) => old.id !== row.id)].sort(newestFirst).slice(0, CLOSED_LIMIT));
     },
-    addImported: ({ historyId, source, messages, truncated, importId, origin, importedAt }) => {
+    addImported: ({ historyId, source, messages, truncated, importId, origin, importedAt, name, folder }) => {
       imports += 1;
       const id = `import-${imports}` as TaskId;
       const entry: ClosedTask = {
-        id, source: source === "codex" ? "imported-codex" : "imported-claude-code", number: 0, name: null, folder: null,
+        id, source: source === "codex" ? "imported-codex" : "imported-claude-code", number: 0, name: name ?? null, folder: folder ?? null,
         closedAt: importedAt ?? Date.now(), messages: messages.map(({ id: mid, role, text }): ClosedMessage => ({ id: mid, role, text })),
         truncated, ...(importId !== undefined && { importId }), ...(origin !== undefined && { origin }), ...(historyId !== undefined && { historyId }),
       };

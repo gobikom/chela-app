@@ -255,12 +255,12 @@
   "title": "Fix the page"
  },
  {
-  "name": "claude: every bidi and zero-width mark is stripped (U+FEFF counts as whitespace, as in JavaScript)",
+  "name": "claude: bidi and zero-width marks are stripped, a joiner between letters stays (U+FEFF counts as whitespace, as in JavaScript)",
   "source": "claude_code",
   "lines": [
    "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"​A‌B‍C‎D‏E‪F‫G‬H‭I‮J⁦K⁧L⁨M⁩N﻿O⁠P؜Q\"}}"
   ],
-  "title": "ABCDEFGHIJKLMN OPQ"
+  "title": "AB‍CDEFGHIJKLMN OPQ"
  },
  {
   "name": "claude: only an Arabic letter mark and a word joiner leave no title",
@@ -269,5 +269,101 @@
    "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"؜⁠\"}}"
   ],
   "title": null
+ },
+ {
+  "name": "claude: an emoji with a variation selector keeps it",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Review ✈️ bookings\"}}"
+  ],
+  "title": "Review ✈️ bookings"
+ },
+ {
+  "name": "claude: a family (ZWJ sequence) stays whole",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Plan 👨‍👩‍👧‍👦 day\"}}"
+  ],
+  "title": "Plan 👨‍👩‍👧‍👦 day"
+ },
+ {
+  "name": "claude: a skin tone and a flag stay whole",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Wave 👋🏽 from 🇹🇭\"}}"
+  ],
+  "title": "Wave 👋🏽 from 🇹🇭"
+ },
+ {
+  "name": "claude: Thai tone marks and vowels stay with their letter",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"ก็ต่ำน้ำที่ปู่ ผู้\"}}"
+  ],
+  "title": "ก็ต่ำน้ำที่ปู่ ผู้"
+ },
+ {
+  "name": "claude: the cut never splits a family",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa👨‍👩‍👧‍👦tail\"}}"
+  ],
+  "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ {
+  "name": "claude: the cut never splits a Thai letter from its mark",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"กกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกก็ต่อ\"}}"
+  ],
+  "title": "กกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกกก"
+ },
+ {
+  "name": "claude: the cut never splits a flag",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa🇹🇭\"}}"
+  ],
+  "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ {
+  "name": "claude: a joiner beside a space or at an edge is dropped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"‍x‍ a‍\"}}"
+  ],
+  "title": "x a"
+ },
+ {
+  "name": "claude: a soft hyphen is stripped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Pay­men­t plan\"}}"
+  ],
+  "title": "Payment plan"
+ },
+ {
+  "name": "claude: other format characters are stripped (Arabic number sign, invisible separator, left-to-right isolate)",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"a؀b⁣c⁦d\"}}"
+  ],
+  "title": "abcd"
+ },
+ {
+  "name": "claude: a flag with tag characters stays whole",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Go 🏴󠁧󠁢󠁥󠁮󠁧󠁿 now\"}}"
+  ],
+  "title": "Go 🏴󠁧󠁢󠁥󠁮󠁧󠁿 now"
+ },
+ {
+  "name": "claude: VS15 and VS16 stay",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Text ✈︎ and emoji ✈️\"}}"
+  ],
+  "title": "Text ✈︎ and emoji ✈️"
  }
 ]

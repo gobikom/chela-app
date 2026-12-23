@@ -5,7 +5,11 @@
  */
 export type ImportSource = "claude-code" | "codex";
 export type ImportedMessage = { id: string; role: "user" | "assistant"; text: string };
-export type ImportedChat = { source: ImportSource; messages: ImportedMessage[]; truncated: boolean };
+/**
+ * `title`: the first typed user text, cleaned (`chatTitle`); `folder`: the work folder the chat was started in (`cleanFolder`). Both are null when
+ * the file has none. Never the file's own path (the page never has it).
+ */
+export type ImportedChat = { source: ImportSource; messages: ImportedMessage[]; truncated: boolean; title: string | null; folder: string | null };
 export type ImportError = "unrecognised" | "empty";
 export type ImportParse = { ok: true; chat: ImportedChat } | { ok: false; error: ImportError };
 
@@ -13,6 +17,11 @@ export type ImportParse = { ok: true; chat: ImportedChat } | { ok: false; error:
 export const IMPORT_MAX_BYTES = 64 * 1024 * 1024;
 /** The most UTF-8 text one imported chat keeps (the most recent messages), as for a closed task. */
 export const IMPORT_CHAT_BYTES = 2 * 1024 * 1024;
+
+/** The most characters (code points) of a title; `TITLE_CHARS` in desktop/src-tauri/src/chat_sources.rs. */
+export const TITLE_CHARS = 80;
+/** The most characters of a work folder; `folder::MAX_FOLDER` in bridge/src/folder.rs. */
+export const FOLDER_MAX = 1024;
 
 type Role = "user" | "assistant";
 type Piece = { role: Role; text: string };
@@ -84,6 +93,57 @@ function codexRecord(record: Obj): Piece[] | null {
   return [];
 }
 
+// Every control (Cc) and format character (Cf: soft hyphen, bidi controls, zero-width marks, ...) a title never keeps, except the emoji tag
+// characters (U+E0020-U+E007F) and a joiner between two other characters (see `chatTitle`). `hidden` in desktop/src-tauri/src/chat_sources.rs.
+const FORMAT = /[\p{Cc}\p{Cf}]/u;
+const isTag = (c: string) => { const n = c.codePointAt(0)!; return n >= 0xe0020 && n <= 0xe007f; };
+const hidden = (c: string) => c !== ZWJ && !isTag(c) && FORMAT.test(c);
+// Control and format characters (`folder::spoofable` in the bridge): never kept in a folder.
+const SPOOFABLE = /[\p{Cc}\p{Cf}]/u;
+const ZWJ = "\u200D";
+
+/** Code points, cut after the last whole grapheme that fits (`Intl.Segmenter`; plain code points where it is missing). */
+function cutGraphemes(text: string, max: number): string {
+  const segments = typeof Intl !== "undefined" && "Segmenter" in Intl
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), (part) => part.segment)
+    : Array.from(text);
+  let used = 0;
+  let out = "";
+  for (const grapheme of segments) {
+    used += Array.from(grapheme).length;
+    if (used > max) break;
+    out += grapheme;
+  }
+  return out;
+}
+
+/**
+ * The title rule, the same as the host's `clean` (pinned by testdata/chat-title-cases.json): trim, first line, whitespace runs to one space,
+ * hidden characters dropped, a joiner kept only between two characters that are not spaces or joiners (inside an emoji sequence), trim, the whole
+ * graphemes that fit in `TITLE_CHARS` code points (never inside a combining mark, a family or a flag), trim the end. null when nothing is left.
+ */
+export function chatTitle(text: string): string | null {
+  const line = text.trim().split("\n")[0] ?? "";
+  const visible = Array.from(line.replace(/\s+/g, " ")).filter((c) => !hidden(c));
+  const shown = visible.filter((c, i) => c !== ZWJ || (i > 0 && i < visible.length - 1 && ![" ", ZWJ].includes(visible[i - 1]!) && ![" ", ZWJ].includes(visible[i + 1]!))).join("");
+  const title = cutGraphemes(shown.trim(), TITLE_CHARS).trimEnd();
+  return title === "" ? null : title;
+}
+
+/**
+ * The work folder rule, the same as the host's `clean_folder`: the original text is checked as written and refused when it fails, never trimmed or
+ * stripped into another folder. An absolute path in this platform's spelling (`/a/b`; on Windows also `C:\a` or `C:/a`), at most `FOLDER_MAX` bytes,
+ * no control or format character, no empty, `.` or `..` part (so no trailing separator), no leading or trailing whitespace, not a root. null when it is not usable.
+ */
+export function cleanFolder(raw: unknown): string | null {
+  // Surrounding whitespace is refused (such a path is never stored or prefilled), like every other change to the text.
+  if (typeof raw !== "string" || raw !== raw.trim() || encoder.encode(raw).length > FOLDER_MAX || SPOOFABLE.test(raw)) return null;
+  const windows = typeof navigator !== "undefined" && /^Win/i.test(navigator.platform);
+  const rest = windows ? (/^[A-Za-z]:[\\/]/.test(raw) ? raw.slice(3) : null) : raw.startsWith("/") && !raw.startsWith("//") ? raw.slice(1) : null;
+  if (rest === null) return null;
+  return rest.split(windows ? /[\\/]/ : "/").some((part) => part === "" || part === "." || part === "..") ? null : raw;
+}
+
 /** Keeps the most recent messages that fit `IMPORT_CHAT_BYTES`. */
 function newest(messages: ImportedMessage[]): { messages: ImportedMessage[]; truncated: boolean } {
   let total = 0;
@@ -103,16 +163,26 @@ function newest(messages: ImportedMessage[]): { messages: ImportedMessage[]; tru
   return { messages: messages.slice(from), truncated: true };
 }
 
+/** The `cwd` a record names: a Claude Code record's own, or a Codex `session_meta` / `turn_context` payload's. */
+function cwdOf(record: Obj, source: ImportSource): string | null {
+  if (source === "claude-code") return cleanFolder(record.cwd);
+  return (record.type === "session_meta" || record.type === "turn_context") && isObj(record.payload) ? cleanFolder(record.payload.cwd) : null;
+}
+
 export function parseChat(text: string): ImportParse {
   const claude: Piece[] = [];
   const codex: Piece[] = [];
   let claudeSeen = 0;
   let codexSeen = 0;
+  let claudeFolder: string | null = null;
+  let codexFolder: string | null = null;
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
     let record: unknown;
     try { record = JSON.parse(line); } catch { continue; }
     if (!isObj(record)) continue;
+    claudeFolder ??= cwdOf(record, "claude-code");
+    codexFolder ??= cwdOf(record, "codex");
     const c = claudeRecord(record);
     if (c) { claudeSeen += 1; claude.push(...c); continue; }
     const x = codexRecord(record);
@@ -129,6 +199,14 @@ export function parseChat(text: string): ImportParse {
     else merged.push({ id: "", role: piece.role, text: body });
   }
   if (merged.length === 0) return { ok: false, error: "empty" };
+  // The title comes from the whole chat, before the cap drops its start.
+  const first = merged.find((m) => m.role === "user");
   const kept = newest(merged);
-  return { ok: true, chat: { source, truncated: kept.truncated, messages: kept.messages.map((m, i) => ({ ...m, id: `imp-${i}` })) } };
+  return {
+    ok: true,
+    chat: {
+      source, truncated: kept.truncated, messages: kept.messages.map((m, i) => ({ ...m, id: `imp-${i}` })),
+      title: first ? chatTitle(first.text) : null, folder: source === "claude-code" ? claudeFolder : codexFolder,
+    },
+  };
 }

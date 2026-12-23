@@ -1010,6 +1010,8 @@
   "approval.announce_many": "请求 {{first}} 至 {{last}}：chela 有 {{count}} 项操作需要您确认。首先显示：{{title}}。",
   "closed.refresh": "刷新",
   "closed.imported_claude_code": "从 Claude Code 导入",
+  "closed.imported_folder": "{{title}} · {{folder}}",
+  "closed.imported_row": "{{name}} · {{source}}",
   "closed.imported_codex": "从 Codex 导入",
   "closed.imported_truncated": "不显示较早的消息。",
   "closed.log_imported": "导入的聊天",

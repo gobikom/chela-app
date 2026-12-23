@@ -18,6 +18,7 @@ export type Scan = { scan: number; partial: boolean; sources: SourceState[]; row
 export const IMPORT_MAX = 10;
 const TIME_MAX = 8.64e15;
 const TITLE_MAX = 200;
+const FOLDER_MAX = 1024;
 const ORIGIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -72,18 +73,23 @@ export async function scanSources(sources: readonly SourceId[]): Promise<Scan | 
 
 /** What became of one ticked chat. `gone`: not in the latest scan, or no longer the file the scan saw. */
 export type ImportedItem =
-  | { id: number; outcome: "picked"; text: string; importId: number; origin: string; source: SourceId; tail: boolean }
+  | { id: number; outcome: "picked"; text: string; importId: number; origin: string; source: SourceId; tail: boolean; title: string | null; folder: string | null }
   | { id: number; outcome: "gone" | "failed" | "too_large" };
 export type ImportResult = { items: ImportedItem[] } | "too_many" | "busy" | "unavailable" | null;
 
 function item(value: unknown): ImportedItem | null {
   if (!isRecord(value) || !whole(value.id, 1)) return null;
-  const { id, outcome, text, import_id: importId, origin, source, tail } = value;
+  const { id, outcome, text, import_id: importId, origin, source, tail, title, folder } = value;
   if (outcome === "gone" || outcome === "failed" || outcome === "too_large") return { id, outcome };
   if (outcome !== "picked" || typeof text !== "string" || !whole(importId, 1) || typeof origin !== "string" || !ORIGIN.test(origin) || !isSource(source)) return null;
   // `tail` is optional (absent: false), but a value that is not a boolean is a malformed item, not a `false`.
   if (tail !== undefined && typeof tail !== "boolean") return null;
-  return { id, outcome, text, importId, origin, source, tail: tail === true };
+  // The title and the work folder are optional and only text: anything else (or text over its cap) is no title and no folder, never a refusal.
+  return {
+    id, outcome, text, importId, origin, source, tail: tail === true,
+    title: typeof title === "string" && title.length <= TITLE_MAX ? title : null,
+    folder: typeof folder === "string" && folder.length <= FOLDER_MAX ? folder : null,
+  };
 }
 
 /**
@@ -103,4 +109,17 @@ export async function importSources(scan: number, ids: readonly number[]): Promi
     if (parsed && ids.includes(parsed.id) && !got.has(parsed.id)) got.set(parsed.id, parsed);
   }
   return { items: ids.map((id) => got.get(id) ?? { id, outcome: "failed" as const }) };
+}
+
+/**
+ * The folder Continue may start in for a chat's stored work folder, in display form (`~/Work/shop`), or null: the host answers only for an ordinary folder
+ * (no link anywhere in it, inside the home folder and not home itself, no dot folder, still there, accepted by the folder policy). Plain web, a host that
+ * does not offer it, or any failure is null, and Continue then uses Home's folder.
+ */
+export async function continueFolder(folder: string): Promise<string | null> {
+  if (!desktopInvoke()) return null;
+  const answer = await ask({ action: "continue_folder", folder });
+  if (!isRecord(answer) || answer.outcome !== "continue_folder") return null;
+  const shown = answer.folder;
+  return typeof shown === "string" && shown.length <= FOLDER_MAX && !/[\p{Cc}\p{Cf}]/u.test(shown) ? shown : null;
 }

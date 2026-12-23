@@ -30,7 +30,10 @@ test("EN: imports a Claude Code file, opens it read-only and finds text in it", 
   await chooseFile(page, { name: "session.jsonl", buffer: Buffer.from(FILE) });
 
   await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
-  await expect(page.getByText("Where is the quarterly report?")).toBeVisible();
+  // The title (the first thing typed) also sits under the heading, so the message is looked for in the chat itself.
+  const messages = page.locator("[data-closed-message]");
+  await expect(page.locator("[data-closed-detail]")).toHaveText("Where is the quarterly report?");
+  await expect(messages.getByText("Where is the quarterly report?")).toBeVisible();
   await expect(page.getByText("It is in the finance folder.")).toBeVisible();
   await expect(page.getByText("TOOL OUTPUT")).toHaveCount(0);
   await expect(page.getByText("private")).toHaveCount(0);
@@ -45,7 +48,10 @@ test("EN: imports a Claude Code file, opens it read-only and finds text in it", 
   await expect(page.getByRole("search")).toHaveCount(0);
 
   await page.getByRole("button", { name: "Back to Home" }).click();
-  await expect(closed.getByRole("button", { name: /Imported from Claude Code/ })).toBeVisible();
+  // The row is named by the chat's title, with its source in a chip.
+  const row = closed.getByRole("button", { name: /Where is the quarterly report\?/ });
+  await expect(row).toBeVisible();
+  await expect(row.locator("[data-closed-source]")).toHaveText("Claude Code");
 });
 
 test("EN: a file that is not a chat shows one fixed notice", async ({ page }) => {
@@ -75,7 +81,8 @@ test("EN: Continue in chela starts a new task; the bubble shows only the typed t
   const bubble = page.getByText("Now write the summary");
   await expect(bubble).toBeVisible();
   await expect(page.getByText("Imported chat attached (Claude Code)")).toBeVisible();
-  await expect(page.getByText("Where is the quarterly report?")).toHaveCount(0);
+  // The new task's chat does not show the attached chat (its title still names the Earlier chat in Recent, outside the chat).
+  await expect(page.getByRole("log").getByText("Where is the quarterly report?")).toHaveCount(0);
   await expect(page.getByText("It is in the finance folder.")).toHaveCount(0);
   // What was sent carries the chat as context; what is shown does not.
   await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(1);
@@ -98,7 +105,7 @@ test("EN: in a long imported chat the Continue box stays in view and the list op
   await expect(page.getByRole("textbox", { name: "Message to chela" })).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeInViewport({ ratio: 1 });
   await expect(page.getByText("Reply number 59")).toBeInViewport();
-  await expect(page.getByText("Question number 0", { exact: true })).not.toBeInViewport();
+  await expect(page.locator("[data-closed-message]").getByText("Question number 0", { exact: true })).not.toBeInViewport();
   // The prompt-status line never shows a raw key.
   await expect(page.locator("[data-closed-view]")).not.toContainText("chat.prompt_");
 });

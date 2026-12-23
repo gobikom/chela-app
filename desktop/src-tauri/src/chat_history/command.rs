@@ -28,6 +28,10 @@ pub(crate) enum Request {
     Sources {
         sources: Vec<Source>,
     },
+    /// The folder Continue may start in for a chat's stored work folder, or none (answered before the store lock).
+    ContinueFolder {
+        folder: String,
+    },
     /// Read ticked chats of the latest scan, by their ids (#492). At most `chat_sources::IMPORT_MAX`.
     ImportSources {
         scan: u32,
@@ -47,6 +51,7 @@ impl std::fmt::Debug for Request {
             Self::QuitReady { .. } => "Request::QuitReady",
             Self::Sources { .. } => "Request::Sources",
             Self::ImportSources { .. } => "Request::ImportSources",
+            Self::ContinueFolder { .. } => "Request::ContinueFolder",
         })
     }
 }
@@ -63,6 +68,7 @@ impl Request {
             Self::QuitReady { .. } => "quit_ready",
             Self::Sources { .. } => "sources",
             Self::ImportSources { .. } => "import_sources",
+            Self::ContinueFolder { .. } => "continue_folder",
         }
     }
 }
@@ -111,6 +117,10 @@ pub(crate) enum Reply {
     Imported {
         items: Vec<Item>,
     },
+    /// The answer to `continue_folder`: the display form of a folder that is safe to prefill (`~/Work/shop`), or none.
+    ContinueFolder {
+        folder: Option<String>,
+    },
     /// More chats than one import request takes: none was read.
     TooMany,
     /// A scan or an import is already running.
@@ -158,6 +168,7 @@ impl Reply {
             Self::Sources { .. } => "sources",
             Self::Busy => "busy",
             Self::Imported { .. } => "imported",
+            Self::ContinueFolder { .. } => "continue_folder",
             Self::TooMany => "too_many",
         }
     }
@@ -245,7 +256,9 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
             Reply::Dismissed
         }
         // Dispatched before the store lock is taken (see `chat_history()`); never reaches here.
-        Request::Sources { .. } | Request::ImportSources { .. } => Reply::Invalid,
+        Request::Sources { .. }
+        | Request::ImportSources { .. }
+        | Request::ContinueFolder { .. } => Reply::Invalid,
     }
 }
 

@@ -1010,6 +1010,8 @@
   "approval.announce_many": "Requests {{first}} to {{last}}: chela needs your OK for {{count}} things. Shown first: {{title}}.",
   "closed.refresh": "Refresh",
   "closed.imported_claude_code": "Imported from Claude Code",
+  "closed.imported_folder": "{{title}} · {{folder}}",
+  "closed.imported_row": "{{name}} · {{source}}",
   "closed.imported_codex": "Imported from Codex",
   "closed.imported_truncated": "Older messages aren't shown.",
   "closed.log_imported": "Imported chat",

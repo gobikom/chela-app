@@ -9,19 +9,9 @@ import { parseChat } from "./import-chat";
  * line; whitespace runs to one space; hidden characters dropped (controls, U+061C, U+200B-U+200F, U+202A-U+202E, U+2060,
  * U+2066-U+2069, U+FEFF); trimmed; the first 80 code points; trimmed at the end; none when nothing is left.
  */
-const HIDDEN = /[\p{Cc}\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/gu;
-const TITLE_CHARS = 80;
-
 function titleOf(text: string): string | null {
   const parsed = parseChat(text);
-  if (!parsed.ok) return null;
-  const first = parsed.chat.messages.find((m) => m.role === "user");
-  if (!first) return null;
-  const line = first.text.trim().split("\n")[0] ?? "";
-  const shown = line.replace(/\s+/g, " ").replace(HIDDEN, "").trim();
-  // Code points, not UTF-16 units.
-  const title = Array.from(shown).slice(0, TITLE_CHARS).join("").trimEnd();
-  return title === "" ? null : title;
+  return parsed.ok ? parsed.chat.title : null;
 }
 
 type Case = { name: string; source: "claude_code" | "codex"; lines: string[]; title: string | null };
