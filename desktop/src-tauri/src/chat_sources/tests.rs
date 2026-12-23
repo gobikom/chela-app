@@ -1038,6 +1038,9 @@ fn a_read_error_is_not_the_end_of_the_file() {
 
 // ---- the command's own bound ---------------------------------------------------------------------------------
 
+/// The most a test waits for a worker's exit signal (an upper bound only: it returns the moment the worker ends).
+const WORKER_EXIT: Duration = Duration::from_secs(30);
+
 fn leaked() -> &'static Registry {
     Box::leak(Box::new(Registry::new()))
 }
@@ -1073,9 +1076,7 @@ fn a_stalled_scan_is_given_up_on_and_its_late_result_is_discarded() {
     assert!(matches!(second, Reply::Busy));
     // Let it finish; the slot frees only when its thread ends.
     release.send(()).unwrap();
-    while registry.claim().is_none() {
-        std::thread::yield_now();
-    }
+    assert!(registry.wait_idle(WORKER_EXIT));
     // Its late result never replaced the table.
     assert_eq!(locked(&registry.table).scan, 0);
     // The next scan runs normally and is number 1.
@@ -1100,9 +1101,7 @@ fn a_scan_that_finishes_in_time_commits_and_frees_the_slot() {
         Err(Reply::Invalid)
     }));
     assert!(matches!(invalid, Reply::Invalid));
-    while registry.claim().is_none() {
-        std::thread::yield_now();
-    }
+    assert!(registry.wait_idle(WORKER_EXIT));
     assert_eq!(locked(&registry.table).scan, 1);
 }
 
@@ -1140,7 +1139,7 @@ fn import(
     registry: &Registry,
     scan: u32,
     ids: &[u32],
-    remember: impl FnMut(PathBuf, Identity) -> u32,
+    remember: impl FnMut(PathBuf, Identity, bool) -> u32,
 ) -> Reply {
     if let Some(reply) = import_check(ids) {
         return reply;
@@ -1154,7 +1153,7 @@ fn import(
 /// An import with a session table of its own (ids start at 100).
 fn import_ids(registry: &Registry, scan: u32, ids: &[u32]) -> Reply {
     let mut next = 100;
-    import(registry, scan, ids, |_, _| {
+    import(registry, scan, ids, |_, _, _| {
         next += 1;
         next
     })
@@ -1170,7 +1169,7 @@ fn an_import_reads_the_ticked_chats_and_remembers_them() {
     assert_eq!(rows.len(), 2);
     let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
     let mut remembered = Vec::new();
-    let reply = import(&registry, scan, &ids, |path, identity| {
+    let reply = import(&registry, scan, &ids, |path, identity, _| {
         remembered.push((path, identity));
         remembered.len() as u32
     });
@@ -1200,7 +1199,7 @@ fn more_than_the_import_limit_reads_nothing() {
     let (scan, _) = scanned(&registry, tmp.path());
     let many: Vec<u32> = (1..=IMPORT_MAX as u32 + 1).collect();
     let mut asked = 0;
-    let reply = import(&registry, scan, &many, |_, _| {
+    let reply = import(&registry, scan, &many, |_, _, _| {
         asked += 1;
         asked
     });
@@ -1268,7 +1267,8 @@ fn a_link_swapped_in_after_the_scan_is_gone() {
     std::fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
     let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
-    assert_ne!(items[0].outcome, ItemOutcome::Picked);
+    // Opened without following a link: a link that took the file's place is gone, exactly.
+    assert_eq!(items[0].outcome, ItemOutcome::Gone);
     assert!(items[0].text.is_none());
     // A removed file is gone too.
     std::fs::remove_file(&path).unwrap();
@@ -1307,22 +1307,26 @@ fn a_file_that_is_not_utf8_fails() {
 
 #[test]
 fn a_file_over_the_cap_is_read_from_its_tail() {
-    use std::io::{Seek, SeekFrom, Write};
+    use std::io::Write;
     let tmp = home();
     let path = claude_path(tmp.path(), "proj", UUID_A);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let len = crate::import_chat::MAX_BYTES + 1024;
+    // 64 MiB of 1 MiB lines of `a` (the first one starts with a marker), then a short last record: over the cap
+    // by a little, so the cut falls inside the first line. Plain text, so it also fits the encoded-size cap.
     let mut file = std::fs::File::create(&path).unwrap();
-    file.set_len(len).unwrap();
-    // A line that crosses the cut (the cut is 1 KiB in), then the last line near the end.
-    file.seek(SeekFrom::Start(1000)).unwrap();
-    file.write_all(format!("{}\n", "a".repeat(100)).as_bytes())
-        .unwrap();
+    let mut line = vec![b'a'; (1 << 20) - 1];
+    line.push(b'\n');
+    line[..7].copy_from_slice(b"OLDMARK");
+    for n in 0..64 {
+        file.write_all(&line).unwrap();
+        line[..7].copy_from_slice(b"aaaaaaa");
+        let _ = n;
+    }
     let last = user("the newest message");
-    file.seek(SeekFrom::Start(len - last.len() as u64 - 2))
-        .unwrap();
-    file.write_all(format!("\n{last}\n").as_bytes()).unwrap();
+    file.write_all(format!("{last}\n").as_bytes()).unwrap();
     drop(file);
+    let len = std::fs::metadata(&path).unwrap().len();
+    assert!(len > crate::import_chat::MAX_BYTES);
     let registry = Registry::new();
     let (scan, rows) = scanned(&registry, tmp.path());
     assert_eq!(rows.len(), 1);
@@ -1331,9 +1335,9 @@ fn a_file_over_the_cap_is_read_from_its_tail() {
     assert_eq!(items[0].outcome, ItemOutcome::Picked);
     assert!(items[0].tail);
     let text = items[0].text.as_deref().unwrap();
-    // The partial first line is dropped; the last line is kept.
+    // The partial first line is dropped; the last record is kept.
     assert!(text.ends_with(&format!("{last}\n")));
-    assert!(!text.contains("aaaa"));
+    assert!(!text.contains("OLDMARK"));
     assert!(text.len() as u64 <= crate::import_chat::MAX_BYTES);
 }
 
@@ -1346,15 +1350,18 @@ fn the_text_of_one_request_is_bounded() {
         let meta = std::fs::symlink_metadata(&path).unwrap();
         found(Source::ClaudeCode, UUID_A.to_owned(), path, &meta)
     };
-    let mut left = 10;
+    let mut left = Room {
+        text: 10,
+        wire: u64::MAX,
+    };
     let ok = import_one(1, &found(6), &mut left);
     assert_eq!(ok.item.outcome, ItemOutcome::Picked);
     assert!(ok.keep.is_some());
-    assert_eq!(left, 4);
+    assert_eq!(left.text, 4);
     let over = import_one(2, &found(6), &mut left);
     assert_eq!(over.item.outcome, ItemOutcome::TooLarge);
     assert!(over.keep.is_none());
-    assert_eq!(left, 4);
+    assert_eq!(left.text, 4);
 }
 
 #[test]
@@ -1443,7 +1450,7 @@ fn a_stalled_import_is_given_up_on_and_its_late_result_is_never_remembered() {
         move || {
             let _ = wait_for_it.recv();
         },
-        move |_, _| {
+        move |_, _, _| {
             count.fetch_add(1, Ordering::SeqCst);
             1
         },
@@ -1456,7 +1463,7 @@ fn a_stalled_import_is_given_up_on_and_its_late_result_is_never_remembered() {
         scan,
         ids.clone(),
         || {},
-        |_, _| 2,
+        |_, _, _| 2,
     ));
     assert!(matches!(second, Reply::Busy));
     let scan_again = runtime.block_on(bounded(registry, wait, || Ok(nothing())));
@@ -1464,9 +1471,7 @@ fn a_stalled_import_is_given_up_on_and_its_late_result_is_never_remembered() {
     let refresh = runtime.block_on(bounded_with(registry, wait, || 1, |n| n));
     assert!(matches!(refresh, Bound::Busy));
     release.send(()).unwrap();
-    while registry.claim().is_none() {
-        std::thread::yield_now();
-    }
+    assert!(registry.wait_idle(WORKER_EXIT));
     // Its late result never reached the session table.
     assert_eq!(remembered.load(Ordering::SeqCst), 0);
     // The same request now works and remembers.
@@ -1477,7 +1482,7 @@ fn a_stalled_import_is_given_up_on_and_its_late_result_is_never_remembered() {
         scan,
         ids,
         || {},
-        move |_, _| {
+        move |_, _, _| {
             count.fetch_add(1, Ordering::SeqCst);
             9
         },
@@ -1511,9 +1516,7 @@ fn a_stalled_refresh_read_answers_unavailable_and_frees_its_slot_when_it_ends() 
     ));
     assert!(matches!(stalled, Bound::Unavailable));
     release.send(()).unwrap();
-    while registry.claim().is_none() {
-        std::thread::yield_now();
-    }
+    assert!(registry.wait_idle(WORKER_EXIT));
     let ok = runtime_real().block_on(bounded_with(
         registry,
         Duration::from_secs(60),
@@ -1531,4 +1534,173 @@ fn the_import_wait_is_sized_from_the_byte_caps() {
             <= IMPORT_BUDGET.as_secs()
     );
     assert_eq!(IMPORT_WAIT, IMPORT_BUDGET + WAIT_MARGIN);
+}
+
+// ---- the request commits, never the worker -------------------------------------------------------------------
+
+#[test]
+fn a_result_that_arrives_after_the_deadline_is_never_committed() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let registry = leaked();
+    let committed = Arc::new(AtomicUsize::new(0));
+    let (release, wait_for_it) = std::sync::mpsc::channel::<()>();
+    let count = committed.clone();
+    let answer = paused_runtime().block_on(bounded_with(
+        registry,
+        Duration::from_secs(4),
+        move || {
+            let _ = wait_for_it.recv();
+            7
+        },
+        move |n| {
+            count.fetch_add(1, Ordering::SeqCst);
+            n
+        },
+    ));
+    assert!(matches!(answer, Bound::Unavailable));
+    // Still running: the slot is held.
+    assert!(registry.claim().is_none());
+    release.send(()).unwrap();
+    assert!(registry.wait_idle(WORKER_EXIT));
+    assert_eq!(committed.load(Ordering::SeqCst), 0);
+    // In time, it is committed exactly once, by the request.
+    let count = committed.clone();
+    let answer = runtime_real().block_on(bounded_with(
+        registry,
+        Duration::from_secs(60),
+        || 7,
+        move |n| {
+            count.fetch_add(1, Ordering::SeqCst);
+            n + 1
+        },
+    ));
+    assert!(matches!(answer, Bound::Done(8)));
+    assert_eq!(committed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_request_that_is_dropped_never_commits_and_the_slot_frees_only_when_the_worker_exits() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let registry = leaked();
+    let committed = Arc::new(AtomicUsize::new(0));
+    let (release, wait_for_it) = std::sync::mpsc::channel::<()>();
+    let count = committed.clone();
+    // The outer timeout fires first (paused clock) and drops the request future while its worker stalls.
+    let outcome = paused_runtime().block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            bounded_with(
+                registry,
+                Duration::from_secs(60),
+                move || {
+                    let _ = wait_for_it.recv();
+                },
+                move |()| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                },
+            ),
+        )
+        .await
+    });
+    assert!(outcome.is_err());
+    // The request is gone, the worker is not: the slot is still held.
+    assert!(registry.claim().is_none());
+    assert!(!registry.wait_idle(Duration::from_millis(1)));
+    release.send(()).unwrap();
+    assert!(registry.wait_idle(WORKER_EXIT));
+    assert_eq!(committed.load(Ordering::SeqCst), 0);
+    assert!(registry.claim().is_some());
+}
+
+// ---- the handle of Refresh is bound to path, identity and mode --------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_at_the_same_path_gets_a_new_handle_and_the_old_one_refuses_it() {
+    use crate::import_chat::{Kept, reread_found};
+    let tmp = home();
+    let path = claude(tmp.path(), "proj", UUID_A, "file A");
+    let registry = Registry::new();
+    let mut kept = Kept::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let first = imported_items(import(&registry, scan, &[rows[0].id], |p, i, t| {
+        kept.remember_found(p, i, t)
+    }));
+    let old_handle = first[0].import_id.unwrap();
+    // The same file again: the same handle.
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let again = imported_items(import(&registry, scan, &[rows[0].id], |p, i, t| {
+        kept.remember_found(p, i, t)
+    }));
+    assert_eq!(again[0].import_id, Some(old_handle));
+    // File B replaces it at the same path; a new scan and import give a different handle.
+    let other = tmp.path().join("b.jsonl");
+    write(&other, &[&user("file B")]);
+    std::fs::rename(&other, &path).unwrap();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let second = imported_items(import(&registry, scan, &[rows[0].id], |p, i, t| {
+        kept.remember_found(p, i, t)
+    }));
+    let new_handle = second[0].import_id.unwrap();
+    assert_ne!(new_handle, old_handle);
+    assert!(second[0].text.as_deref().unwrap().contains("file B"));
+    // The old row's Refresh refuses B; the new row's reads it.
+    let (old_path, old_identity) = kept.get(old_handle).unwrap();
+    assert_eq!(
+        reread_found(&old_path, old_identity),
+        Err(crate::import_chat::ReadError::Failed)
+    );
+    let (new_path, new_identity) = kept.get(new_handle).unwrap();
+    assert!(
+        reread_found(&new_path, new_identity)
+            .unwrap()
+            .0
+            .contains("file B")
+    );
+}
+
+// ---- bounds of an import ------------------------------------------------------------------------------------------
+
+#[test]
+fn a_long_list_is_too_many_before_it_is_deduplicated() {
+    let tmp = home();
+    let registry = Registry::new();
+    let (scan, _) = scanned(&registry, tmp.path());
+    let repeated = vec![1; IMPORT_MAX + 1];
+    assert!(matches!(
+        import_ids(&registry, scan, &repeated),
+        Reply::TooMany
+    ));
+    assert!(matches!(
+        import_ids(&registry, scan, &[1, 1]),
+        Reply::Invalid
+    ));
+}
+
+#[test]
+fn control_heavy_text_is_cut_by_the_encoded_size_not_the_raw_size() {
+    let tmp = home();
+    // 17 MiB of a control character is 17 MiB raw but over 100 MiB as JSON (`\u0001` each).
+    let path = claude_path(tmp.path(), "proj", UUID_A);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, vec![1u8; 17 << 20]).unwrap();
+    claude(tmp.path(), "other", UUID_B, "an ordinary chat");
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let heavy = rows.iter().find(|r| r.bytes == 17 << 20).unwrap().id;
+    let plain = rows.iter().find(|r| r.bytes != 17 << 20).unwrap().id;
+    let items = imported_items(import_ids(&registry, scan, &[heavy, plain]));
+    assert_eq!(items[0].outcome, ItemOutcome::TooLarge);
+    assert!(items[0].text.is_none() && items[0].import_id.is_none());
+    // Room is not spent on what did not fit.
+    assert_eq!(items[1].outcome, ItemOutcome::Picked);
+    let wire: u64 = items.iter().map(encoded_len).sum();
+    assert!(wire < IMPORT_WIRE_MAX);
+    // The measure agrees with the serializer.
+    assert_eq!(
+        encoded_len(&items[1]),
+        serde_json::to_vec(&items[1]).unwrap().len() as u64
+    );
 }

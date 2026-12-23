@@ -150,16 +150,17 @@ export async function saveChat(markdown: string, number: number): Promise<SaveCh
  * What picking a chat file did (#352). `picked`: the file's text, and on the desktop an `id` that `rereadChat` takes (the
  * path itself stays in the desktop). `cancelled`: nothing to show. `too_large` / `failed` get fixed text only (rule #21).
  */
-export type ImportFileResult = { outcome: "picked"; text: string; id?: number } | { outcome: "cancelled" | "failed" | "too_large" };
+export type ImportFileResult = { outcome: "picked"; text: string; id?: number; tail?: true } | { outcome: "cancelled" | "failed" | "too_large" };
 
 const IMPORT_MAX_BYTES = 64 * 1024 * 1024;
 
 function importOutcome(value: unknown): ImportFileResult {
   if (typeof value !== "object" || value === null) return { outcome: "failed" };
-  const { outcome, text, id } = value as { outcome?: unknown; text?: unknown; id?: unknown };
+  const { outcome, text, id, tail } = value as { outcome?: unknown; text?: unknown; id?: unknown; tail?: unknown };
   if (outcome === "cancelled" || outcome === "too_large") return { outcome };
-  if (outcome === "picked" && typeof text === "string") {
-    return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? { outcome, text, id } : { outcome, text };
+  // `tail` (#492): only the end of a file over 64 MiB was read. Optional, but a value that is not a boolean is a malformed answer.
+  if (outcome === "picked" && typeof text === "string" && (tail === undefined || typeof tail === "boolean")) {
+    return { outcome, text, ...(typeof id === "number" && Number.isSafeInteger(id) && id > 0 && { id }), ...(tail === true && { tail }) };
   }
   return { outcome: "failed" };
 }

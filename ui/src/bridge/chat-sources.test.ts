@@ -59,6 +59,10 @@ describe("scanSources", () => {
     expect(await scanSources(["codex"])).toBe("unavailable");
     desktop(scan({ scan: 0 }));
     expect(await scanSources(["codex"])).toBe("unavailable");
+    for (const partial of [undefined, "no", 0, null]) {
+      desktop(scan({ partial }));
+      expect(await scanSources(["codex"])).toBe("unavailable");
+    }
     desktop("nope");
     expect(await scanSources(["codex"])).toBe("unavailable");
   });
@@ -90,6 +94,13 @@ describe("importSources", () => {
   it("refuses an origin that is not a uuid and an item for an id it did not ask for", async () => {
     desktop({ outcome: "imported", items: [picked(1, { origin: "/Users/x/a.jsonl" }), picked(5)] });
     expect(await importSources(1, [1])).toEqual({ items: [{ id: 1, outcome: "failed" }] });
+  });
+
+  it("treats a tail that is not a boolean as a malformed item, and a missing one as false", async () => {
+    desktop({ outcome: "imported", items: [picked(1, { tail: "yes" }), picked(2), picked(3, { tail: false })] });
+    const got = await importSources(1, [1, 2, 3]);
+    if (got === null || typeof got === "string") throw new Error("no result");
+    expect(got.items.map((i) => (i.outcome === "picked" ? i.tail : i.outcome))).toEqual(["failed", false, false]);
   });
 
   it("passes on too_many and busy, and is unavailable otherwise", async () => {

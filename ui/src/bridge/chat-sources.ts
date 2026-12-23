@@ -61,10 +61,10 @@ export async function scanSources(sources: readonly SourceId[]): Promise<Scan | 
   if (!isRecord(answer)) return "unavailable";
   if (answer.outcome === "not_offered") return null;
   if (answer.outcome === "busy") return "busy";
-  if (answer.outcome !== "sources" || !whole(answer.scan, 1) || !Array.isArray(answer.rows) || !Array.isArray(answer.sources)) return "unavailable";
+  if (answer.outcome !== "sources" || !whole(answer.scan, 1) || typeof answer.partial !== "boolean" || !Array.isArray(answer.rows) || !Array.isArray(answer.sources)) return "unavailable";
   return {
     scan: answer.scan,
-    partial: answer.partial === true,
+    partial: answer.partial,
     sources: answer.sources.map(state).filter((s): s is SourceState => s !== null),
     rows: answer.rows.map(row).filter((r): r is FoundChat => r !== null),
   };
@@ -81,6 +81,8 @@ function item(value: unknown): ImportedItem | null {
   const { id, outcome, text, import_id: importId, origin, source, tail } = value;
   if (outcome === "gone" || outcome === "failed" || outcome === "too_large") return { id, outcome };
   if (outcome !== "picked" || typeof text !== "string" || !whole(importId, 1) || typeof origin !== "string" || !ORIGIN.test(origin) || !isSource(source)) return null;
+  // `tail` is optional (absent: false), but a value that is not a boolean is a malformed item, not a `false`.
+  if (tail !== undefined && typeof tail !== "boolean") return null;
   return { id, outcome, text, importId, origin, source, tail: tail === true };
 }
 

@@ -9,11 +9,11 @@ import { parseChat, type ImportedChat } from "../chat/import-chat";
 type Kind = "failed" | "too_large" | "unrecognised" | "empty" | "refresh_failed";
 type Notice = { kind: Kind; n: number } | null;
 
-function read(file: ImportFileResult): { chat: ImportedChat; id?: number } | { kind: Kind } | null {
+function read(file: ImportFileResult): { chat: ImportedChat; id?: number; tail: boolean } | { kind: Kind } | null {
   if (file.outcome === "cancelled") return null;
   if (file.outcome !== "picked") return { kind: file.outcome };
   const parsed = parseChat(file.text);
-  return parsed.ok ? { chat: parsed.chat, ...(file.id !== undefined && { id: file.id }) } : { kind: parsed.error };
+  return parsed.ok ? { chat: parsed.chat, tail: file.tail === true, ...(file.id !== undefined && { id: file.id }) } : { kind: parsed.error };
 }
 
 /** Imports a chat file (#352) and refreshes an imported row; each failure is one fixed line, a cancel shows nothing. */
@@ -41,9 +41,9 @@ export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId)
       const result = read(await importChat());
       if (result === null || mine !== latest.current) return;
       if ("kind" in result) { fail(result.kind); return; }
-      const { chat, id } = result;
+      const { chat, id, tail } = result;
       // The chat id is assigned with the row, so the list order and the stored order agree from the start.
-      onImported(closedTasks.addImported({ historyId: newHistoryId(), source: chat.source, messages: chat.messages, truncated: chat.truncated, ...(id !== undefined && { importId: id }) }));
+      onImported(closedTasks.addImported({ historyId: newHistoryId(), source: chat.source, messages: chat.messages, truncated: chat.truncated || tail, ...(id !== undefined && { importId: id }) }));
     } finally {
       if (desktop) { working.current = false; setBusy(false); }
     }
@@ -52,7 +52,8 @@ export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId)
     if (task.importId === undefined) return;
     const result = read(await rereadChat(task.importId));
     if (result === null || "kind" in result) { fail("refresh_failed"); return; }
-    closedTasks.replaceImported(task.id, { messages: result.chat.messages, truncated: result.chat.truncated });
+    // Only the end of a very large file was read: older messages are not shown, whatever the parser kept.
+    closedTasks.replaceImported(task.id, { messages: result.chat.messages, truncated: result.chat.truncated || result.tail });
     onRefreshed?.(task.id);
   }), [start, fail, closedTasks, onRefreshed]);
   return { notice, busy, importFile, refresh };

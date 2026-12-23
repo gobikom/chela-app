@@ -99,6 +99,18 @@ it("says when older messages are not shown", async () => {
   expect(await screen.findByText(en["closed.imported_truncated"])).toBeVisible();
 });
 
+it("Refresh of a chat read from the tail of a very large file keeps saying older messages are not shown", async () => {
+  vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "short chat"]), 6));
+  const user = await home();
+  await user.click(importButton());
+  await screen.findByText("short chat");
+  expect(screen.queryByText(en["closed.imported_truncated"])).toBeNull();
+  vi.mocked(rereadChat).mockResolvedValueOnce({ ...picked(claude(["user", "short chat"], ["assistant", "newer"]), 6), tail: true });
+  await user.click(screen.getByRole("button", { name: en["closed.refresh"] }));
+  expect(await screen.findByText("newer")).toBeVisible();
+  expect(screen.getByText(en["closed.imported_truncated"])).toBeVisible();
+});
+
 it("Refresh re-reads and replaces the messages in place; a failure keeps the old ones", async () => {
   vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "first version"]), 5));
   const user = await home();

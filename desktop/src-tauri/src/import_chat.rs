@@ -159,45 +159,87 @@ pub(crate) fn read_file(path: &Path, recorded: Identity) -> Result<(String, Iden
 }
 
 /// Reads an opened chat file of the host scan (#492): a regular file whose text is read whole when it is within
-/// [`MAX_BYTES`]; a larger one is read from its tail only (the last [`MAX_BYTES`], from the first whole line),
-/// and the answer says so. The text must be valid UTF-8 as a whole.
-pub(crate) fn read_open_or_tail(mut file: std::fs::File) -> Result<(String, bool), ReadError> {
+/// `limit` (at most [`MAX_BYTES`]); a larger one is read from its tail only, and the answer says so. Never more
+/// than `limit` bytes are read: a file that fits [`MAX_BYTES`] but not `limit` is `TooLarge` without a read
+/// (the request has no room for it), and the size is the one sampled now, so a file that grows while it is read
+/// cannot push the answer over the cap. The text must be valid UTF-8 as a whole.
+///
+/// The tail is the last `limit` bytes. When the cut falls inside a line (the byte before it is not a newline)
+/// the partial line, and with it any half character, is dropped; a cut exactly between two records keeps the
+/// record after it. The buffer is trimmed in place and becomes the string without a copy.
+pub(crate) fn read_open_or_tail(
+    mut file: std::fs::File,
+    limit: u64,
+) -> Result<(String, bool), ReadError> {
     use std::io::{Seek, SeekFrom};
+    let limit = limit.min(MAX_BYTES);
     let meta = file.metadata().map_err(|_| ReadError::Failed)?;
     if !meta.is_file() {
         return Err(ReadError::Failed);
     }
-    if meta.len() <= MAX_BYTES {
-        return Ok((decode(read_capped(file, MAX_BYTES)?)?, false));
+    let len = meta.len();
+    if len <= limit {
+        let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        file.take(len)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ReadError::Failed)?;
+        return Ok((decode(bytes)?, false));
     }
-    file.seek(SeekFrom::Start(meta.len() - MAX_BYTES))
+    if len <= MAX_BYTES || limit == 0 {
+        return Err(ReadError::TooLarge);
+    }
+    // One byte before the cut tells whether the cut is on a record boundary.
+    let cut = len - limit;
+    file.seek(SeekFrom::Start(cut - 1))
         .map_err(|_| ReadError::Failed)?;
-    let bytes = read_capped(file, MAX_BYTES)?;
-    // The cut is in the middle of a line (and maybe of a character): the text starts after the first newline.
-    let start = bytes
-        .iter()
-        .position(|b| *b == b'\n')
-        .ok_or(ReadError::Failed)?
-        + 1;
-    Ok((decode(bytes[start..].to_vec())?, true))
+    let mut bytes = Vec::with_capacity(usize::try_from(limit + 1).unwrap_or(0));
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ReadError::Failed)?;
+    let start = if bytes.first() == Some(&b'\n') {
+        1
+    } else {
+        bytes
+            .iter()
+            .skip(1)
+            .position(|b| *b == b'\n')
+            .ok_or(ReadError::Failed)?
+            + 2
+    };
+    bytes.drain(..start);
+    Ok((decode(bytes)?, true))
 }
 
 /// A found chat read again for Refresh: opened without following a link, and it must be the file that was read.
-fn reread_found(path: &Path, recorded: Identity) -> Result<(String, bool), ReadError> {
+pub(crate) fn reread_found(path: &Path, recorded: Identity) -> Result<(String, bool), ReadError> {
     let file = open(path, false).map_err(|_| ReadError::Failed)?;
     let opened = file.metadata().map_err(|_| ReadError::Failed)?;
     if !same_file(recorded, identity_of(&opened)) {
         return Err(ReadError::Failed);
     }
-    read_open_or_tail(file)
+    read_open_or_tail(file, MAX_BYTES)
+}
+
+/// How a remembered file was read. A handle is reused only for the same path, identity AND mode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Picked in the dialog: read whole.
+    Picked,
+    /// Found by the host scan (#492); `tail`: only its end was read.
+    Found { tail: bool },
+}
+
+struct Slot {
+    id: u32,
+    path: PathBuf,
+    identity: Identity,
+    mode: Mode,
 }
 
 /// The session-only table of picked paths: id → path, newest last, at most [`MAX_KEPT`].
 pub(crate) struct Kept {
     next: u32,
-    items: Vec<(u32, PathBuf, Identity)>,
-    /// Ids of chats found by the host scan: Refresh reads them with [`read_open_or_tail`].
-    found: Vec<u32>,
+    items: Vec<Slot>,
 }
 
 impl Kept {
@@ -205,31 +247,31 @@ impl Kept {
         Kept {
             next: 0,
             items: Vec::new(),
-            found: Vec::new(),
         }
+    }
+
+    /// Remembers a picked `path` and returns its id (always above 0).
+    pub(crate) fn remember(&mut self, path: PathBuf, identity: Identity) -> u32 {
+        self.remember_as(path, identity, Mode::Picked)
     }
 
     /// [`Self::remember`] for a chat the host scan found (read with the tail rule on Refresh).
-    pub(crate) fn remember_found(&mut self, path: PathBuf, identity: Identity) -> u32 {
-        let id = self.remember(path, identity);
-        if !self.found.contains(&id) {
-            self.found.push(id);
-        }
-        id
+    pub(crate) fn remember_found(&mut self, path: PathBuf, identity: Identity, tail: bool) -> u32 {
+        self.remember_as(path, identity, Mode::Found { tail })
     }
 
-    fn is_found(&self, id: u32) -> bool {
-        self.found.contains(&id)
-    }
-
-    /// Remembers `path` and returns its id (always above 0). The same path again keeps its id, so an
-    /// older row's Refresh still works; once over the cap the oldest entry is dropped.
-    pub(crate) fn remember(&mut self, path: PathBuf, identity: Identity) -> u32 {
-        if let Some(at) = self.items.iter().position(|(_, kept, _)| *kept == path) {
-            let mut entry = self.items.remove(at);
-            let id = entry.0;
-            entry.2 = identity;
-            self.items.push(entry);
+    /// The same path, identity and mode again keeps its id, so an older row's Refresh still works. A file
+    /// replaced at the same path (another identity), or read another way, gets a handle of its own: the old
+    /// row's Refresh still refuses it. Once over the cap the oldest entry is dropped.
+    fn remember_as(&mut self, path: PathBuf, identity: Identity, mode: Mode) -> u32 {
+        if let Some(at) = self
+            .items
+            .iter()
+            .position(|s| s.path == path && s.identity == identity && s.mode == mode)
+        {
+            let slot = self.items.remove(at);
+            let id = slot.id;
+            self.items.push(slot);
             return id;
         }
         self.next = self.next.wrapping_add(1);
@@ -237,28 +279,35 @@ impl Kept {
             self.next = 1;
         }
         let id = self.next;
-        self.items.retain(|(old, _, _)| *old != id);
-        self.items.push((id, path, identity));
+        self.items.retain(|s| s.id != id);
+        self.items.push(Slot {
+            id,
+            path,
+            identity,
+            mode,
+        });
         while self.items.len() > MAX_KEPT {
             self.items.remove(0);
         }
-        // A dropped id, or one the counter reused, is no longer a found chat.
-        self.found
-            .retain(|f| *f != id && self.items.iter().any(|(kept, _, _)| kept == f));
         id
     }
 
     pub(crate) fn get(&self, id: u32) -> Option<(PathBuf, Identity)> {
         self.items
             .iter()
-            .find(|(kept, _, _)| *kept == id)
-            .map(|(_, path, identity)| (path.clone(), *identity))
+            .find(|s| s.id == id)
+            .map(|s| (s.path.clone(), s.identity))
+    }
+
+    fn is_found(&self, id: u32) -> bool {
+        self.items
+            .iter()
+            .any(|s| s.id == id && matches!(s.mode, Mode::Found { .. }))
     }
 
     /// Drops `id` (an unknown id is nothing to do).
     pub(crate) fn forget(&mut self, id: u32) {
-        self.items.retain(|(kept, _, _)| *kept != id);
-        self.found.retain(|f| *f != id);
+        self.items.retain(|s| s.id != id);
     }
 }
 
@@ -555,7 +604,7 @@ mod tests {
         assert_ne!(a, b);
         assert_eq!(kept.remember(PathBuf::from("/x/a"), None), a);
         assert_eq!(kept.items.len(), 2);
-        assert_eq!(kept.items.last().map(|(id, _, _)| *id), Some(a));
+        assert_eq!(kept.items.last().map(|s| s.id), Some(a));
     }
 
     #[test]
@@ -591,18 +640,84 @@ mod tests {
     fn only_found_chats_are_marked_found_and_the_mark_goes_with_the_row() {
         let mut kept = Kept::new();
         let plain = kept.remember(PathBuf::from("/x/a"), None);
-        let found = kept.remember_found(PathBuf::from("/x/b"), None);
+        let found = kept.remember_found(PathBuf::from("/x/b"), None, false);
         assert!(!kept.is_found(plain) && kept.is_found(found));
         kept.forget(found);
         assert!(!kept.is_found(found));
         let again = kept.remember(PathBuf::from("/x/c"), None);
         assert!(!kept.is_found(again));
         // Dropped past the cap: the mark is dropped with it.
-        let first = kept.remember_found(PathBuf::from("/x/first"), None);
+        let first = kept.remember_found(PathBuf::from("/x/first"), None, false);
         for n in 0..MAX_KEPT {
             kept.remember(PathBuf::from(format!("/y/{n}")), None);
         }
         assert!(kept.get(first).is_none() && !kept.is_found(first));
+    }
+
+    /// A sparse file of `MAX_BYTES + extra` bytes (zeros are valid UTF-8) with `writes` at their offsets.
+    fn big(extra: u64, writes: &[(u64, &[u8])]) -> std::fs::File {
+        use std::io::{Seek, SeekFrom};
+        let mut file = tempfile::tempfile().unwrap();
+        file.set_len(MAX_BYTES + extra).unwrap();
+        for (at, bytes) in writes {
+            file.seek(SeekFrom::Start(*at)).unwrap();
+            file.write_all(bytes).unwrap();
+        }
+        file
+    }
+
+    #[test]
+    fn a_tail_cut_exactly_on_a_record_boundary_keeps_that_record() {
+        // The cut is at 100 (the file is 100 bytes over the cap): the byte before it is a newline.
+        let file = big(100, &[(91, b"old line\n"), (100, b"{\"keep\":1}\n")]);
+        let (text, tail) = read_open_or_tail(file, MAX_BYTES).unwrap();
+        assert!(tail);
+        assert!(text.starts_with("{\"keep\":1}\n"));
+        assert!(text.len() as u64 <= MAX_BYTES);
+    }
+
+    #[test]
+    fn a_tail_cut_inside_a_line_drops_the_partial_line_and_a_split_character() {
+        // 'é' is C3 A9 and the cut falls between them.
+        let file = big(100, &[(99, "é".as_bytes()), (101, b"\n{\"keep\":2}\n")]);
+        let (text, tail) = read_open_or_tail(file, MAX_BYTES).unwrap();
+        assert!(tail);
+        assert!(text.starts_with("{\"keep\":2}\n"));
+        // Valid text that the importer's parser reads.
+        assert!(
+            text.lines()
+                .next()
+                .map(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
+                == Some(true)
+        );
+    }
+
+    #[test]
+    fn a_tail_with_no_newline_in_its_window_fails() {
+        let file = big(100, &[]);
+        assert_eq!(read_open_or_tail(file, MAX_BYTES), Err(ReadError::Failed));
+    }
+
+    #[test]
+    fn a_read_never_goes_past_its_limit() {
+        let file = |bytes: &[u8]| {
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(bytes).unwrap();
+            std::io::Seek::rewind(&mut file).unwrap();
+            file
+        };
+        assert_eq!(
+            read_open_or_tail(file(b"12345678"), 8),
+            Ok(("12345678".to_owned(), false))
+        );
+        // Fits the cap but not the room left: not read at all.
+        assert_eq!(
+            read_open_or_tail(file(b"123456789"), 8),
+            Err(ReadError::TooLarge)
+        );
+        assert_eq!(read_open_or_tail(file(b""), 0), Ok((String::new(), false)));
+        // A large file with no room left is too large, not an empty tail.
+        assert_eq!(read_open_or_tail(big(10, &[]), 0), Err(ReadError::TooLarge));
     }
 
     #[test]
