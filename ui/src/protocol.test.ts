@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { approvalReply, createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, FAILURE_CODES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, TURN_PHASES, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, FAILURE_CLASSES, FAILURE_CODES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, TURN_PHASES, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -39,7 +39,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?" } as const;
+  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -53,6 +53,9 @@ describe("protocol mirror", () => {
     // The optional `command` of `tool_started` and `exit` of `tool_finished` (#476): sent only for a shell command / an exit failure.
     body = body.replace(/^ {4}(?:ToolStarted|ToolFinished) \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<CommandText>|Option<u8>),/g, "$1: $2,"));
+    // The optional `detail` of `turn_failed`: the generic cards' fixed class, sent only for them.
+    body = body.replace(/^ {4}TurnFailed \{[^}]*\},/gm, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<FailureClass>),/g, "$1: $2,"));
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
     const out: Record<string, Record<string, string>> = {};
     for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
@@ -66,7 +69,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2 } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error" } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -91,6 +94,18 @@ describe("protocol mirror", () => {
     // B10: a missing, mistyped or newer reason still labels the turn failed, never the malformed-frame path.
     for (const reason of [undefined, null, 4, "__proto__", "future_reason", { detail: "SYNTHETIC_TOKEN" }]) {
       expect(classifyEvent(JSON.stringify({ type: "turn_failed", reason })))
+        .toEqual({ kind: "known", event: { type: "turn_failed", reason: "unknown" } });
+    }
+  });
+
+  it("mirrors the Rust failure classes and keeps only a fixed one", () => {
+    expect([...FAILURE_CLASSES].sort()).toEqual(variants("FailureClass").sort());
+    for (const detail of FAILURE_CLASSES) {
+      expect(classifyEvent(JSON.stringify({ type: "turn_failed", reason: "unknown", detail })))
+        .toEqual({ kind: "known", event: { type: "turn_failed", reason: "unknown", detail } });
+    }
+    for (const detail of [undefined, null, 4, "__proto__", "Claude_Exit", "SYNTHETIC_TOKEN /Users/someone", { a: 1 }]) {
+      expect(classifyEvent(JSON.stringify({ type: "turn_failed", reason: "unknown", detail })))
         .toEqual({ kind: "known", event: { type: "turn_failed", reason: "unknown" } });
     }
   });

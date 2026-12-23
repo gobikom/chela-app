@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { KEY_PROVIDERS as APP_KEY_PROVIDERS } from "../bridge/ai-services";
 import { useHostKeys } from "./host-keys";
 import { LOGIN_COMMAND } from "../layout/login-command";
-import type { Provider, TurnFailureReason } from "../protocol";
+import type { FailureClass, Provider, TurnFailureReason } from "../protocol";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { CopyCommand } from "../ui/CopyCommand";
@@ -14,8 +14,10 @@ import { CopyCommand } from "../ui/CopyCommand";
  * claim about the folder or about when a limit resets (the app cannot know), signs nobody in, and replays nothing:
  * "send your message again" means the person sends it.
  */
-export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReason = null, managed = true }: {
+export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTask, startingReason = null, managed = true }: {
   reason: TurnFailureReason;
+  /** The fixed class the bridge gave a generic failure (`unknown`, `claude_code_failed`): shown as "Details: <class>" so it can be reported. Never text from chela. */
+  detail?: FailureClass | null;
   /** The task's AI service, when known. */
   provider: Provider | null;
   /** The catalog has a model from a service other than this task's, so a new task can really use another service. */
@@ -46,6 +48,7 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
     : reason === "usage_limit" ? t(canSwitch ? "err.usage_limit.fix" : "err.usage_limit.fix_wait")
       : reason === "model_unavailable" ? t(canSwitch ? "err.model_unavailable.fix" : "err.model_unavailable.fix_none")
         : reason === "unknown" ? t(managed ? "err.unknown.fix" : "err.unknown.fix_single")
+          : reason === "context_too_long" || reason === "claude_code_failed" ? t(managed ? `err.${reason}.fix` : `err.${reason}.fix_single`)
           : t(`err.${reason}.fix`);
   return (
     <Notice as="section" tone="bad" data-error-card={reason} aria-labelledby={`${id}-t`} className="mt-2" icon={signIn ? "lock" : "alert"}
@@ -68,6 +71,9 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
           {switchable && !showAction && <MoreServices />}
         </dd>
       </dl>
+      {detail !== null && (
+        <p className="m-0 text-xs text-muted [overflow-wrap:anywhere]" data-error-detail={detail}>{t("err.detail", { code: detail })}</p>
+      )}
       {showAction && (
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" size="sm" data-error-action="new-task" aria-disabled={startingReason !== null || undefined}

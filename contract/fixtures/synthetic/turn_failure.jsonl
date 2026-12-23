@@ -26,5 +26,26 @@
 {"type":"turn_start","turn":9}
 {"type":"error","code":"turn_error","fatal":false,"message":"zai returned 500 Internal Server Error: {\"message\":\"http error: error sending request\"}"}
 {"type":"turn_end","stop_reason":"error"}
+{"type": "turn_start", "turn": 10}
+{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: timed out waiting for initialize response"}
+{"type": "turn_end", "stop_reason": "error"}
+{"type": "turn_start", "turn": 11}
+{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: claude subprocess exited with exit status: 1 before emitting result event"}
+{"type": "turn_end", "stop_reason": "error"}
+{"type": "turn_start", "turn": 12}
+{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: claude exited before initialize response", "kind": "provider_auth", "retryable": false}
+{"type": "turn_end", "stop_reason": "error"}
+{"type": "turn_start", "turn": 13}
+{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: API Error: 529 {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"}
+{"type": "turn_end", "stop_reason": "error"}
+{"type": "turn_start", "turn": 14}
+{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: You've hit your limit · resets 3pm SYNTHETIC_TOKEN"}
+{"type": "turn_end", "stop_reason": "error"}
+{"type": "turn_start", "turn": 15}
+{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: Prompt is too long"}
+{"type": "turn_end", "stop_reason": "error"}
+{"type": "turn_start", "turn": 16}
+{"type": "error", "code": "turn_error", "fatal": false, "message": "agent_sdk: API Error: 400 {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"SYNTHETIC_TOKEN\"}}"}
+{"type": "turn_end", "stop_reason": "error"}
 {"type":"error","code":"turn_error","fatal":false,"message":"idle SYNTHETIC_TOKEN"}
 {"type":"error","code":"policy_waived","fatal":false,"message":"echo SYNTHETIC_COMMAND"}

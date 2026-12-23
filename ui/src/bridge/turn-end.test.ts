@@ -207,6 +207,20 @@ describe("one turn-end path", () => {
       expect(now.messages.at(-1)).toMatchObject({ incomplete: true, failure: reason });
     });
 
+    it("F1b the failure's fixed class rides with it onto the reply, and the next turn forgets it", () => {
+      const s = useStore.getState();
+      s.apply({ type: "turn_started" });
+      s.apply({ type: "turn_failed", reason: "claude_code_failed", detail: "claude_exit" });
+      s.apply({ type: "turn_ended", stop_reason: "error" });
+      expect(useStore.getState().failureDetail).toBe("claude_exit");
+      expect(useStore.getState().messages.at(-1)).toMatchObject({ incomplete: true, failure: "claude_code_failed", failureDetail: "claude_exit" });
+      s.apply({ type: "turn_started" });
+      expect(useStore.getState().failureDetail).toBeNull();
+      s.apply({ type: "turn_failed", reason: "unknown" });
+      s.apply({ type: "turn_ended", stop_reason: "error" });
+      expect(useStore.getState().messages.at(-1)).not.toHaveProperty("failureDetail");
+    });
+
     it("F2 turn_failed while not running leaves the turn state alone but shows an upstream_warning Activity entry", () => {
       useStore.getState().addUser("hi");
       const before = useStore.getState();

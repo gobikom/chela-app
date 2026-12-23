@@ -45,8 +45,8 @@ const host = (keys: boolean | "never") => {
 };
 afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; resetHostCapability(); });
 
-const fail = (task: FixtureSocket, reason: string) => act(() => {
-  for (const frame of [{ type: "turn_started" }, { type: "turn_failed", reason }, { type: "turn_ended", stop_reason: "error" }]) task.frame(frame);
+const fail = (task: FixtureSocket, reason: string, detail?: string) => act(() => {
+  for (const frame of [{ type: "turn_started" }, { type: "turn_failed", reason, ...(detail !== undefined && { detail }) }, { type: "turn_ended", stop_reason: "error" }]) task.frame(frame);
 });
 const card = (reason: string) => screen.getByRole("region", { name: i18n.t(`err.${reason}.title`) });
 
@@ -111,6 +111,66 @@ describe("claude_not_found (#498)", () => {
     expect(c.getByText(en["err.claude_not_found.title"])).toBeVisible();
     expect(c.getByText(en["err.claude_not_found.fix"])).toBeVisible();
     expect(c.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("service_busy, context_too_long, claude_code_failed", () => {
+  it.each([
+    ["service_busy", "err.service_busy.fix"],
+    ["context_too_long", "err.context_too_long.fix"],
+    ["claude_code_failed", "err.claude_code_failed.fix"],
+  ])("%s: its own title and fix, no action, no sign-in command", (reason, fix) => {
+    const { task } = managed();
+    act(() => task.frame(info("claude_code", CLAUDE.id)));
+    fail(task, reason);
+    const c = within(card(reason));
+    expect(c.getByText(en[`err.${reason}.title` as keyof typeof en])).toBeVisible();
+    expect(c.getByText(en[fix as keyof typeof en])).toBeVisible();
+    expect(c.queryByRole("button")).toBeNull();
+    expect(document.querySelector("[data-error-detail]")).toBeNull();
+  });
+  it("service_busy names the service in What happened", () => {
+    const { task } = managed();
+    act(() => task.frame(info("grok", GROK.id)));
+    fail(task, "service_busy");
+    expect(within(card("service_busy")).getByText(i18n.t("err.service_busy.what", { service: i18n.t("ai.provider.grok") }))).toBeVisible();
+  });
+});
+
+describe.each(["en", "th", "ja", "zh-Hans"])("Details line (%s)", (lang) => {
+  it.each(["unknown", "claude_code_failed"] as const)("%s: shows the fixed class, in that language's label, never text", async (reason) => {
+    await i18n.changeLanguage(lang);
+    const { task } = managed();
+    act(() => task.frame(info("claude_code", CLAUDE.id)));
+    fail(task, reason, "init_timeout");
+    const line = within(card(reason)).getByText(i18n.t("err.detail", { code: "init_timeout" }));
+    expect(line).toBeVisible();
+    expect(line).toHaveAttribute("data-error-detail", "init_timeout");
+    expect(line.textContent).toContain("init_timeout");
+  });
+  it("a class that is not one of the fixed words is dropped, so no line shows", async () => {
+    await i18n.changeLanguage(lang);
+    const { task } = managed();
+    act(() => task.frame(info("claude_code", CLAUDE.id)));
+    fail(task, "unknown", "SYNTHETIC_TOKEN /Users/someone");
+    expect(within(card("unknown")).queryByText(/SYNTHETIC_TOKEN|Users/)).toBeNull();
+    expect(document.querySelector("[data-error-detail]")).toBeNull();
+  });
+});
+
+describe("new reasons: copy in all four locales", () => {
+  const dicts = { en, th, ja, zh } as Record<string, Record<string, string>>;
+  const reasons = ["service_busy", "context_too_long", "claude_code_failed"];
+  it.each(Object.keys(dicts))("(%s) has title, what, why, fix and detail, with the same {{holes}} as EN", (lang) => {
+    const keys = [...reasons.flatMap((r) => ["title", "what", "why", "fix"].map((p) => `err.${r}.${p}`)), "err.context_too_long.fix_single", "err.claude_code_failed.fix_single", "err.detail"];
+    for (const k of keys) {
+      expect(dicts[lang]![k], `${lang} ${k}`).toBeTruthy();
+      expect((dicts[lang]![k]!.match(/{{\w+}}/g) ?? []).sort(), `${lang} ${k}`).toEqual((en[k as keyof typeof en].match(/{{\w+}}/g) ?? []).sort());
+    }
+  });
+  it("the copy promises nothing the app cannot do (no reset time, auto retry, in-app sign-in, settings or logs)", () => {
+    const all = reasons.flatMap((r) => ["title", "what", "why", "fix"].map((p) => en[`err.${r}.${p}` as keyof typeof en])).join("\n");
+    for (const pattern of [/\bat \d/i, /after \d/i, /automatic/i, /Sign in again/i, /log file/i, /Settings/]) expect(all, String(pattern)).not.toMatch(pattern);
   });
 });
 
@@ -402,6 +462,40 @@ describe("the new-task action", () => {
     const c = within(card("unknown"));
     expect(c.getByText(en["err.unknown.fix_single"])).toBeVisible();
     expect(card("unknown").textContent).not.toMatch(/close this task|new one|new task/i);
+  });
+});
+
+describe.each(["en", "th", "ja", "zh-Hans"])("recovery copy follows the mode (%s)", (lang) => {
+  const dicts = { en, th, ja, "zh-Hans": zh } as Record<string, Record<string, string>>;
+  const dict = dicts[lang]!;
+  it.each(["context_too_long", "claude_code_failed"] as const)("%s: the single-task page says restart, never close or start a task", async (reason) => {
+    await i18n.changeLanguage(lang);
+    const sockets: FixtureSocket[] = [];
+    render(<App token="tok" open={() => { const s = new FixtureSocket(); sockets.push(s); return s as unknown as WebSocket; }} />);
+    act(() => sockets[0]!.onopen?.());
+    act(() => { for (const f of [{ type: "turn_started" }, { type: "turn_failed", reason }, { type: "turn_ended", stop_reason: "error" }]) sockets[0]!.frame(f); });
+    const c = within(card(reason));
+    expect(c.getByText(dict[`err.${reason}.fix_single`]!)).toBeVisible();
+    expect(c.queryByText(dict[`err.${reason}.fix`]!)).toBeNull();
+  });
+  it.each(["context_too_long", "claude_code_failed"] as const)("%s: managed mode says close, new task and Earlier chats", async (reason) => {
+    await i18n.changeLanguage(lang);
+    const { task } = managed();
+    act(() => task.frame(info("claude_code", CLAUDE.id)));
+    fail(task, reason);
+    const c = within(card(reason));
+    expect(c.getByText(dict[`err.${reason}.fix`]!)).toBeVisible();
+    expect(c.queryByText(dict[`err.${reason}.fix_single`]!)).toBeNull();
+    expect(dict[`err.${reason}.fix`]).toContain(dict["home.closed.title"]!);
+  });
+  it.each(["err.context_too_long.fix_single", "err.claude_code_failed.fix_single", "err.unknown.fix_single"])("%s tells the single-task page to restart the command that started it and open its address, never the desktop app", (key) => {
+    // The word "bridge" is never shown to a user (i18n.test), so the copy names the command by what it did.
+    expect(dict[key]).not.toMatch(/chela app|chela アプリ|chela 应用/i);
+    if (lang === "en") expect(dict[key]).toMatch(/restart the command that started this page.*address it prints|address it prints/);
+  });
+  it("the single-task copy never names a task, a new task or Earlier chats (en)", () => {
+    expect(en["err.context_too_long.fix_single"]).not.toMatch(/task|Earlier/i);
+    expect(en["err.claude_code_failed.fix_single"]).not.toMatch(/task|Earlier/i);
   });
 });
 

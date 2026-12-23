@@ -102,6 +102,26 @@ const MAX_CALL_ID: usize = 256;
 /// `provider_warning` is a transient provider diagnostic (a retry, a dropped delta).
 const QUIET_NOTES: &[&str] = &["goal_nudge", "unplanned_edit_warning", "provider_warning"];
 
+/// The `turn_end` stop reasons chela sends (`stop_reason_for` in chela's main.rs), plus `end_turn`: anything
+/// else crosses as `unknown` (rule #21: chela's own text never rides on this field). The UI reads an
+/// unlisted reason as not clean.
+const STOP_REASONS: &[&str] = &[
+    "done",
+    "done_failure",
+    "assistant_stopped",
+    "context_exhausted",
+    "duplicate_skipped",
+    "interrupted",
+    "end_turn",
+    "error",
+];
+
+fn stop_reason(raw: Option<&str>) -> String {
+    raw.filter(|r| STOP_REASONS.contains(r))
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
 fn is_quiet_note(code: Option<&str>) -> bool {
     code.is_some_and(|c| QUIET_NOTES.contains(&c))
 }
@@ -541,7 +561,7 @@ impl Session {
                 self.active = false;
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnEnded {
-                    stop_reason: s(v, "stop_reason"),
+                    stop_reason: stop_reason(v["stop_reason"].as_str()),
                 });
             }
             "input_rejected" => out.push(UiEvent::Error {
@@ -552,12 +572,21 @@ impl Session {
             "error" if v["fatal"] == false && v["code"] == "turn_error" && self.active => {
                 let blocked = std::mem::take(&mut self.commands_blocked)
                     .then_some(crate::failure::BASH_CAPABILITY_POLICY);
-                let reason = crate::failure::classify_turn(
-                    blocked,
-                    v["message"].as_str().unwrap_or_default(),
-                );
-                tracing::info!(reason = ?reason, "turn failed"); // the enum only, never the message
-                out.push(UiEvent::TurnFailed { reason });
+                let message = v["message"].as_str().unwrap_or_default();
+                // chela's own fixed failure word (chela#1299: top-level `kind` on the error event): only ever
+                // compared against fixed lists, never kept or logged. Nothing else is read for the class.
+                let class_kind = v["kind"].as_str();
+                let reason = crate::failure::classify_turn(blocked, class_kind, message);
+                let class = crate::failure::detail_class(class_kind, message);
+                crate::failure::log_failure(reason, class); // fixed words only, never the message
+                // The generic cards say nothing specific: they carry the class so the person can tell us.
+                let detail = matches!(
+                    reason,
+                    crate::protocol::TurnFailureReason::Unknown
+                        | crate::protocol::TurnFailureReason::ClaudeCodeFailed
+                )
+                .then_some(class);
+                out.push(UiEvent::TurnFailed { reason, detail });
             }
             // The fixed code only; chela's message names a secret path and never leaves the bridge (#21).
             "error" if v["fatal"] == false && v["code"] == "sandbox_confinement_downgraded" => {

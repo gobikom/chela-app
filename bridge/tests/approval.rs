@@ -284,7 +284,8 @@ fn turn_error_mid_turn_emits_turn_failed_then_turn_end_closes() {
     assert_eq!(
         failed,
         [UiEvent::TurnFailed {
-            reason: TurnFailureReason::SignInRequired
+            reason: TurnFailureReason::SignInRequired,
+            detail: None
         }]
     );
     all.extend(failed);
@@ -353,7 +354,18 @@ fn failed_with(s: &mut Session, message: &str) -> Vec<UiEvent> {
 }
 
 fn reason(reason: TurnFailureReason) -> [UiEvent; 1] {
-    [UiEvent::TurnFailed { reason }]
+    [UiEvent::TurnFailed {
+        reason,
+        detail: None,
+    }]
+}
+
+/// An unknown failure also carries its fixed class.
+fn unknown_unclassified() -> [UiEvent; 1] {
+    [UiEvent::TurnFailed {
+        reason: TurnFailureReason::Unknown,
+        detail: Some(chela_bridge::protocol::FailureClass::Unclassified),
+    }]
 }
 
 #[test]
@@ -392,10 +404,7 @@ fn commands_blocked_flag_never_outlives_its_turn() {
     let mut s = Session::default();
     s.on_event(&json!({"type":"policy_block","policy_id":BASH_POLICY,"reason":"x"}));
     s.on_event(&json!({"type":"turn_start"}));
-    assert_eq!(
-        failed_with(&mut s, "http error"),
-        reason(TurnFailureReason::Unknown)
-    );
+    assert_eq!(failed_with(&mut s, "http error"), unknown_unclassified());
 }
 
 #[test]
@@ -408,10 +417,7 @@ fn policy_block_with_missing_or_non_string_id_is_ignored() {
         let mut s = Session::default();
         s.on_event(&json!({"type":"turn_start"}));
         s.on_event(&block);
-        assert_eq!(
-            failed_with(&mut s, "http error"),
-            reason(TurnFailureReason::Unknown)
-        );
+        assert_eq!(failed_with(&mut s, "http error"), unknown_unclassified());
     }
 }
 
@@ -787,4 +793,50 @@ fn approval_cancelled_for_an_unknown_or_settled_id_is_ignored() {
     s.correlate("bridge-answer-1", "approval-1", "once");
     assert!(s.on_event(&cancelled("approval-1", "timeout")).is_empty());
     assert!(s.waiting(), "the answer still awaits its ack");
+}
+
+/// chela's own `stop_reason` crosses only when it is one of its fixed words (rule #21); any other text becomes `unknown`.
+#[test]
+fn turn_ended_stop_reason_is_allowlisted() {
+    for known in [
+        "done",
+        "done_failure",
+        "assistant_stopped",
+        "context_exhausted",
+        "duplicate_skipped",
+        "interrupted",
+        "end_turn",
+        "error",
+    ] {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        let out = s.on_event(&json!({"type":"turn_end","stop_reason":known}));
+        assert_eq!(
+            out,
+            [UiEvent::TurnEnded {
+                stop_reason: known.into()
+            }],
+            "{known}"
+        );
+    }
+    for odd in [
+        json!("SYNTHETIC_TOKEN /Users/someone"),
+        json!(""),
+        json!(5),
+        json!(null),
+    ] {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        let out = s.on_event(&json!({"type":"turn_end","stop_reason":odd}));
+        assert_eq!(
+            out,
+            [UiEvent::TurnEnded {
+                stop_reason: "unknown".into()
+            }],
+            "{odd}"
+        );
+    }
+    let mut s = Session::default();
+    s.on_event(&json!({"type":"turn_start"}));
+    s.on_event(&json!({"type":"turn_end"}));
 }

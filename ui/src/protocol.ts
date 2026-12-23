@@ -26,8 +26,11 @@ export type HelperKind = (typeof HELPER_KINDS)[number];
 export const HELPER_STATUSES = ["ok", "error", "timeout", "interrupted", "other"] as const;
 export type HelperStatus = (typeof HELPER_STATUSES)[number];
 
-export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "network", "claude_not_found", "unknown"] as const;
+export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "network", "claude_not_found", "service_busy", "context_too_long", "claude_code_failed", "unknown"] as const;
 export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
+/** A coarse fixed class of a failed turn (bridge/src/protocol.rs `FailureClass`), shown on the generic cards as "Details: <class>". */
+export const FAILURE_CLASSES = ["unclassified", "budget", "interrupted", "spawn_failed", "claude_error", "refused", "tool_error", "api_error", "turn_rejected", "init_timeout", "stream_timeout", "claude_exit"] as const;
+export type FailureClass = (typeof FAILURE_CLASSES)[number];
 /** chela's own phase report (#481), closed; only `plan` is shown. Anything else a newer bridge sends reads as `other`. */
 export const TURN_PHASES = ["plan", "other"] as const;
 export type TurnPhase = (typeof TURN_PHASES)[number];
@@ -129,7 +132,7 @@ export type UiEvent =
   | { type: "turn_ended"; stop_reason: string }
   | { type: "agent_stopped"; reason: StopReason }
   | { type: "activity"; category: ActivityCategory }
-  | { type: "turn_failed"; reason: TurnFailureReason }
+  | { type: "turn_failed"; reason: TurnFailureReason; detail?: FailureClass }
   | { type: "diagnostic"; message: string }
   | { type: "approval_status"; waiting: boolean }
   | {
@@ -218,7 +221,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -239,7 +242,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   turn_ended: { stop_reason: "string" },
   agent_stopped: { reason: "stop-reason" },
   activity: { category: "activity-category" },
-  turn_failed: { reason: "turn-failure-reason" },
+  turn_failed: { reason: "turn-failure-reason", detail: "failure-class?" },
   diagnostic: { message: "string" },
   approval_status: { waiting: "boolean" },
   task_info: {
@@ -328,7 +331,7 @@ const fieldOk = (value: unknown, field: Field) => {
   // Read by `readSkillList` / `readInstructions` in `classifyInner`, never through this check.
   // `tool-detail` is read by `readToolDetail`: a bad or missing one fails closed to a name-only step.
   // `provider-id` of a `model_switched` is read in `classifyInner` (an odd one reads as "other").
-  if (field === "skill-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?") return true;
+  if (field === "skill-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?") return true;
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
@@ -391,7 +394,9 @@ function classifyInner(raw: string): Classified {
   // A failed turn must still be labelled failed: a missing, odd or newer reason reads as "unknown" (#184).
   if (type === "turn_failed") {
     const reason = TURN_FAILURE_REASONS.find((allowed) => allowed === record.reason) ?? "unknown";
-    return { kind: "known", event: { type, reason } };
+    // The class is kept only if it is one of the fixed words; anything else (a newer bridge's, a stray text) is dropped.
+    const detail = FAILURE_CLASSES.find((allowed) => allowed === record.detail);
+    return { kind: "known", event: { type, reason, ...(detail && { detail }) } };
   }
   // A phase this UI does not know (a newer bridge) reads as "other": it only ever clears "Planning…" (#481).
   if (type === "turn_phase") {
