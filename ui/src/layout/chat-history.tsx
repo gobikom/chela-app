@@ -213,14 +213,17 @@ export function useChatHistory({ closedTasks, tasks, snapshotSeq, getMeta }: {
     const messages: Message[] = before ? [...before.map((message, i) => toMessage(message, i)), ...input.messages] : [...input.messages];
     closedTasks.add({ ...input, messages });
     const row = closedTasks.getState().find((entry) => entry.id === input.id);
-    const historyId = ids.current.get(input.id) ?? (row ? newHistoryId() : undefined);
+    const saved = ids.current.get(input.id);
+    const historyId = saved ?? (row ? newHistoryId() : undefined);
     prefix.current.delete(input.id);
     ids.current.delete(input.id);
+    // Nothing worth keeping is left, but an open-state copy was saved earlier: it must not come back later as an ended chat.
+    if (!row && saved !== undefined && modeRef.current === "kept") { finished.current.add(saved); void idle(saved).then(() => removeHistory(saved)); return; }
     if (!row || historyId === undefined || modeRef.current === "memory") return;
     closedTasks.setHistoryId(row.id, historyId);
     finished.current.add(historyId);
     persist(build({ id: historyId, source: "closed", state: "closed", task: null, number: row.number, name: row.name, folder: row.folder, closedAt: row.closedAt, truncated: false, messages: row.messages?.map(toStored) ?? null }));
-  }, [closedTasks, persist]);
+  }, [closedTasks, persist, idle]);
 
   const imported = useCallback((rowId: TaskId) => {
     const row = closedTasks.getState().find((entry) => entry.id === rowId);
