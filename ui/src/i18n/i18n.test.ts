@@ -4,6 +4,8 @@ import { PREFERENCE_LANGUAGES, SETUP_CODES } from "../bridge/management";
 import i18n, { OFFERED, resources } from "./index";
 import en from "./en.json";
 import th from "./th.json";
+import ja from "./ja.json";
+import zhHans from "./zh-Hans.json";
 
 describe("i18n", () => {
   it("has every English string in Thai and none extra (AC7)", () => {
@@ -190,6 +192,46 @@ describe("i18n", () => {
       await i18n.changeLanguage(lang);
       expect(i18n.language).toBe(lang);
       expect(document.documentElement.lang).toBe(lang);
+    }
+  });
+});
+
+// Chat history (#483): every string exists in all four locales, written in that language (not an English placeholder), with the same
+// placeholders. The key list is spelled out so a key dropped from one catalogue, or added to English only, fails here by name.
+const HISTORY_KEYS = [
+  "home.history.kept", "closed.ended_at_quit", "closed.unsaved", "closed.remove_failed",
+  "history.save_failed", "history.unavailable", "history.set_aside", "history.not_kept", "history.dismiss",
+  "settings.history", "settings.history_hint", "settings.history_clear", "settings.history_clear_title", "settings.history_clear_confirm",
+  "settings.history_clear_yes", "settings.history_clear_no", "settings.history_cleared", "settings.history_clear_failed",
+] as const;
+
+describe("chat history strings (#483)", () => {
+  const catalogues: Record<string, Record<string, string>> = { en, th, ja, "zh-Hans": zhHans };
+  const holes = (s: string) => (s.match(/{{\w+}}/g) ?? []).sort();
+  it("offers exactly the four catalogues this check covers", () => {
+    expect([...OFFERED].sort()).toEqual(Object.keys(catalogues).sort());
+  });
+  it.each(Object.keys(catalogues))("has all %s keys: present, non-empty, same placeholders as English", (lang) => {
+    for (const key of HISTORY_KEYS) {
+      const value = catalogues[lang]![key];
+      expect(value, `${lang} ${key}`).toBeTruthy();
+      expect(holes(value!), `${lang} ${key}`).toEqual(holes(en[key]));
+    }
+  });
+  it.each(["th", "ja", "zh-Hans"])("has %s text in its own script for every history string", (lang) => {
+    const own = { th: /[\u0E00-\u0E7F]/, ja: /[\u3040-\u30FF\u4E00-\u9FFF]/, "zh-Hans": /[\u4E00-\u9FFF]/ }[lang]!;
+    for (const key of HISTORY_KEYS) {
+      expect(catalogues[lang]![key], `${lang} ${key}`).toMatch(own);
+      expect(catalogues[lang]![key], `${lang} ${key}`).not.toBe(en[key]);
+    }
+  });
+  it("lists every English key under settings.history* / history.* in HISTORY_KEYS (a new one must be added here)", () => {
+    const inEnglish = Object.keys(en).filter((key) => /^(history\.|settings\.history|home\.history\.kept|closed\.(ended_at_quit|unsaved|remove_failed))/.test(key));
+    expect(inEnglish.sort()).toEqual([...HISTORY_KEYS].sort());
+  });
+  it("fails the whole-catalogue check if any locale misses any English key or adds one", () => {
+    for (const [lang, strings] of Object.entries(catalogues)) {
+      expect(Object.keys(strings).sort(), lang).toEqual(Object.keys(en).sort());
     }
   });
 });

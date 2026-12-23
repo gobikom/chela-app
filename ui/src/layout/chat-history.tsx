@@ -268,27 +268,33 @@ export function useChatHistory({ closedTasks, tasks, snapshotSeq, getMeta }: {
   return useMemo(() => ({ kept, notices, dismiss, remove, clear, closeTask, imported, watch, control }), [kept, notices, dismiss, remove, clear, closeTask, imported, watch, control]);
 }
 
-/**
- * The fixed lines above Earlier chats. The live region is always mounted (a region that appears already filled is often not announced);
- * the visible strips are plain. Only the "set aside" one can be dismissed.
- */
+const lines = (notices: HistoryNotices, t: (key: string) => string): { key: string; text: string; dismiss?: boolean }[] => [
+  ...(notices.unavailable ? [{ key: "unavailable", text: t("history.unavailable") }] : []),
+  ...(notices.saveFailed ? [{ key: "save_failed", text: t("history.save_failed") }] : []),
+  ...(notices.setAside ? [{ key: "set_aside", text: t("history.set_aside"), dismiss: true }] : []),
+  ...(notices.notKept ? [{ key: "not_kept", text: t("history.not_kept") }] : []),
+];
+
+/** The fixed lines above Earlier chats. Only the "set aside" one can be dismissed. The announcement is [`ChatHistoryStatus`]'s. */
 export function ChatHistoryNotices({ notices, onDismiss }: { notices: HistoryNotices; onDismiss: () => void }) {
   const { t } = useTranslation();
-  const lines: { key: string; text: string; dismiss?: boolean }[] = [
-    ...(notices.unavailable ? [{ key: "unavailable", text: t("history.unavailable") }] : []),
-    ...(notices.saveFailed ? [{ key: "save_failed", text: t("history.save_failed") }] : []),
-    ...(notices.setAside ? [{ key: "set_aside", text: t("history.set_aside"), dismiss: true }] : []),
-    ...(notices.notKept ? [{ key: "not_kept", text: t("history.not_kept") }] : []),
-  ];
   return (
-    <div data-history-notices className="flex flex-col gap-2">
-      <p role="status" className="sr-only">{lines.map((line) => line.text).join(" ")}</p>
-      {lines.map((line) => (
+    <>
+      {lines(notices, t).map((line) => (
         <Notice key={line.key} data-history-notice={line.key} className="flex-wrap"
           action={line.dismiss && <Button variant="secondary" size="sm" data-history-dismiss onClick={onDismiss}>{t("history.dismiss")}</Button>}>
           {line.text}
         </Notice>
       ))}
-    </div>
+    </>
   );
+}
+
+/**
+ * The announcement of those lines. Always mounted (a region that appears already filled is often not announced) and kept outside the
+ * scrolling page: a screen-reader-only element is absolutely positioned, and inside the scrolled content it would stretch the shell.
+ */
+export function ChatHistoryStatus({ notices }: { notices: HistoryNotices }) {
+  const { t } = useTranslation();
+  return <p role="status" data-history-status className="sr-only">{lines(notices, t).map((line) => line.text).join(" ")}</p>;
 }

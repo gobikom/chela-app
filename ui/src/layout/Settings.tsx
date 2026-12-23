@@ -7,7 +7,9 @@ import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
 import { Notice } from "../ui/Notice";
 import { PageTabs, tabId, type PageTab } from "../ui/PageTabs";
+import { Popover } from "../ui/Popover";
 import { AiServices } from "./AiServices";
+import { useChatHistoryControl } from "./chat-history";
 import { useHeadingFocus, useSection } from "./AppShell";
 import { TextSizeSwitch, ThemeSwitch } from "./AppearanceSwitch";
 import { Instructions } from "./Instructions";
@@ -95,6 +97,66 @@ function controlTarget(control: Control): HTMLElement | null {
   return root.querySelector<HTMLElement>("input:checked, [role=switch], select");
 }
 
+
+/**
+ * Settings › About › Chat history (#483): shown only where the desktop keeps Earlier chats on this computer. Clear asks first, in a
+ * small dialog that starts on Keep; Escape, an outside press and tabbing out all mean Keep. The result is one fixed line.
+ */
+function ChatHistoryRow({ result }: { result: ReturnType<typeof useHistoryClear> }) {
+  const { t } = useTranslation();
+  const { open, busy, setOpen, opener, keep, yes, start, close, confirm } = result;
+  const titleId = useId();
+  const bodyId = useId();
+  return (
+    <Row label={t("settings.history")} hint={t("settings.history_hint")}>
+      <Button ref={opener} variant="secondary" aria-haspopup="dialog" aria-expanded={open} onClick={start}>{t("settings.history_clear")}</Button>
+      {open && (
+        <Popover anchor={opener.current} label={t("settings.history_clear_title")} labelledBy={titleId} describedBy={bodyId} width={360} onClose={() => setOpen(false)}>
+          <div className="flex flex-col gap-1 p-1.5"
+            onKeyDown={(event) => {
+              // A non-modal dialog: tabbing out of it is "Keep", and the focus goes back to the button that opened it.
+              if (event.key !== "Tab") return;
+              if ((!event.shiftKey && event.target === yes.current) || (event.shiftKey && event.target === keep.current)) { event.preventDefault(); close(); }
+            }}>
+            <p id={titleId} className="m-0 text-sm font-semibold text-fg">{t("settings.history_clear_title")}</p>
+            <p id={bodyId} className="m-0 mb-2.5 text-13 text-text2">{t("settings.history_clear_confirm")}</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button ref={keep} variant="secondary" onClick={close}>{t("settings.history_clear_no")}</Button>
+              <Button ref={yes} variant="danger" aria-disabled={busy || undefined} onClick={() => { if (!busy) void confirm(); }}>{t("settings.history_clear_yes")}</Button>
+            </div>
+          </div>
+        </Popover>
+      )}
+    </Row>
+  );
+}
+
+/** The state of Clear chat history. Kept in Settings, not in the row, so the result line can sit under the card. */
+function useHistoryClear() {
+  const control = useChatHistoryControl();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<"cleared" | "failed" | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  const yes = useRef<HTMLButtonElement>(null);
+  // The dialog starts on the safe choice.
+  useEffect(() => { if (open) keep.current?.focus(); }, [open]);
+  const close = () => { setOpen(false); opener.current?.focus(); };
+  return {
+    kept: control?.kept === true, open, busy, done, setOpen, opener, keep, yes, close,
+    start: () => { setDone(null); setOpen(true); },
+    confirm: async () => {
+      if (!control) return;
+      setBusy(true);
+      const outcome = await control.clear();
+      setBusy(false);
+      setDone(outcome);
+      close();
+    },
+  };
+}
+
 /** Only settings that work today; rows without a backend are left out (issue #185). */
 export function Settings() {
   const { t } = useTranslation();
@@ -105,6 +167,7 @@ export function Settings() {
   const textSizeLabel = useId();
   const textSizeHint = useId();
   const replayButton = useRef<HTMLButtonElement>(null);
+  const historyClear = useHistoryClear();
   const againButton = useRef<HTMLButtonElement>(null);
   const staleBody = useId();
   const { settingsTab, setSettingsTab } = useSection();
@@ -201,7 +264,12 @@ export function Settings() {
                   <Button ref={replayButton} variant="secondary" onClick={() => preferences.replay(replayButton.current)}>{t("settings.replay_button")}</Button>
                 </Row>
               )}
+              {historyClear.kept && <ChatHistoryRow result={historyClear} />}
             </Card>
+            {/* Always mounted so the result is announced when it appears. */}
+            <p role="status" data-history-clear-result className={historyClear.done === "failed" ? "text-sm text-warn" : historyClear.done === "cleared" ? "text-sm text-muted" : "sr-only"}>
+              {historyClear.done === "cleared" ? t("settings.history_cleared") : historyClear.done === "failed" ? t("settings.history_clear_failed") : ""}
+            </p>
             <p className="text-sm text-muted">{t("settings.more_soon")}</p>
           </>
         )}

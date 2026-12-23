@@ -39,7 +39,7 @@ import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { unsafeName } from "./drawable";
 import { useTaskNumbers } from "./taskNumbers";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
-import { ChatHistoryContext, useChatHistory } from "./chat-history";
+import { ChatHistoryContext, ChatHistoryStatus, useChatHistory } from "./chat-history";
 import { ImportChatNotice, useImportChat } from "./import-chat";
 import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
 import { Welcome } from "./Welcome";
@@ -1070,6 +1070,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       <p role="status" className="sr-only" data-bot-applied>{botApplied ? t("settings.applied") : ""}</p>
       <SaveChatNotice notice={saveChat.notice} />
       <ImportChatNotice notice={importChat.notice} />
+      <ChatHistoryStatus notices={history.notices} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task) => (
           <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>

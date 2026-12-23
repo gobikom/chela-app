@@ -7,7 +7,7 @@ import type { ManagedTask, TaskId } from "../bridge/management";
 import { createTaskStore } from "../bridge/store";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
-import { ChatHistoryNotices, useChatHistory } from "./chat-history";
+import { ChatHistoryNotices, ChatHistoryStatus, useChatHistory } from "./chat-history";
 
 vi.mock("../bridge/chat-history", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../bridge/chat-history")>()),
@@ -260,9 +260,11 @@ describe("ChatHistoryNotices", () => {
   const all = { setAside: true, notKept: true, unavailable: true, saveFailed: true };
   it("shows each fixed line, announces them in one always-mounted status, and only set aside can be dismissed", async () => {
     const onDismiss = vi.fn();
-    const { rerender } = render(<ChatHistoryNotices notices={{ setAside: false, notKept: false, unavailable: false, saveFailed: false }} onDismiss={onDismiss} />);
+    const none = { setAside: false, notKept: false, unavailable: false, saveFailed: false };
+    const view = (notices: typeof all) => <><ChatHistoryStatus notices={notices} /><ChatHistoryNotices notices={notices} onDismiss={onDismiss} /></>;
+    const { rerender } = render(view(none));
     expect(screen.getByRole("status")).toHaveTextContent("");
-    rerender(<ChatHistoryNotices notices={all} onDismiss={onDismiss} />);
+    rerender(view(all));
     for (const key of ["history.unavailable", "history.save_failed", "history.set_aside", "history.not_kept"] as const) {
       expect(screen.getAllByText(en[key]).length).toBeGreaterThan(0);
     }

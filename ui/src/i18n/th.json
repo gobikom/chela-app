@@ -1206,5 +1206,14 @@
   "history.unavailable": "ตอนนี้อ่านประวัติแชทในเครื่องนี้ไม่ได้ แชทใหม่จะอยู่จนกว่าจะปิดแอป",
   "history.set_aside": "อ่านแชทที่บันทึกไว้บางรายการไม่ได้ จึงแยกเก็บเป็นไฟล์สำรองและไม่แสดงในรายการนี้",
   "history.not_kept": "อ่านแชทที่บันทึกไว้บางรายการไม่ได้",
-  "history.dismiss": "ปิด"
+  "history.dismiss": "ปิด",
+  "settings.history": "ประวัติแชท",
+  "settings.history_hint": "แชทก่อนหน้าเก็บไว้ในคอมพิวเตอร์เครื่องนี้ เฉพาะบัญชีผู้ใช้ของคุณเท่านั้นที่อ่านได้",
+  "settings.history_clear": "ล้างประวัติแชท…",
+  "settings.history_clear_title": "ลบประวัติแชทไหม",
+  "settings.history_clear_confirm": "ระบบจะลบแชทที่บันทึกไว้ทั้งหมดออกจากคอมพิวเตอร์เครื่องนี้ และกู้คืนไม่ได้ งานที่เปิดอยู่ยังคงเปิดอยู่",
+  "settings.history_clear_yes": "ลบประวัติแชท",
+  "settings.history_clear_no": "เก็บประวัติแชทไว้",
+  "settings.history_cleared": "ลบประวัติแชทแล้ว",
+  "settings.history_clear_failed": "ลบประวัติแชทไม่ครบ ลองอีกครั้ง"
 }

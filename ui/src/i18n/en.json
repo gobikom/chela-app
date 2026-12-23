@@ -1206,5 +1206,14 @@
   "history.unavailable": "Chat history can't be read on this computer right now. New chats stay until you quit.",
   "history.set_aside": "Some saved chats couldn't be read. They were set aside as backup copies and aren't shown here.",
   "history.not_kept": "Some saved chats couldn't be read.",
-  "history.dismiss": "Dismiss"
+  "history.dismiss": "Dismiss",
+  "settings.history": "Chat history",
+  "settings.history_hint": "Earlier chats are kept on this computer. Only your user account can read them.",
+  "settings.history_clear": "Clear chat history…",
+  "settings.history_clear_title": "Delete chat history?",
+  "settings.history_clear_confirm": "This removes all saved chats from this computer. It can't be undone. Open tasks stay open.",
+  "settings.history_clear_yes": "Delete chat history",
+  "settings.history_clear_no": "Keep chat history",
+  "settings.history_cleared": "Chat history deleted.",
+  "settings.history_clear_failed": "Couldn't delete all chat history. Try again."
 }
