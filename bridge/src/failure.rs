@@ -56,14 +56,23 @@ pub fn classify(message: &str) -> TurnFailureReason {
     } else if core.starts_with("http error: error sending request") {
         // A transport/send failure only: a decode failure ("error decoding response body") is not a lost connection.
         Network
-    } else if core.starts_with("agent_sdk: spawn claude")
-        && core.contains("no such file or directory")
-    {
+    } else if spawn_claude_missing(core) {
         // chela could not start `claude` (not installed, or not on its PATH, #498).
         ClaudeNotFound
     } else {
         Unknown
     }
+}
+
+/// `agent_sdk: spawn claude:` or `agent_sdk: spawn claude (bridge):`, then straight into the
+/// missing-file error. `core` is lowercase and unwrapped.
+fn spawn_claude_missing(core: &str) -> bool {
+    let Some(rest) = core.strip_prefix("agent_sdk: spawn claude") else {
+        return false;
+    };
+    let rest = rest.strip_prefix(" (bridge)").unwrap_or(rest);
+    rest.strip_prefix(": ")
+        .is_some_and(|r| r.starts_with("no such file or directory"))
 }
 
 /// The message with chela's own wrappers stripped from the start, repeatedly: the ONE place to extend when chela
@@ -224,6 +233,7 @@ mod tests {
         all(
             &[
                 spawn,
+                "agent_sdk: spawn claude: no such file or directory (os error 2)",
                 "retries exhausted: agent_sdk: spawn claude (bridge): No such file or directory (os error 2)",
                 "claude failed after 2 attempts: retries exhausted: agent_sdk: spawn claude (bridge): No such file or directory",
             ],
@@ -235,6 +245,9 @@ mod tests {
                 "agent_sdk: spawn claude (bridge): Permission denied (os error 13)",
                 "agent_sdk: spawn node (bridge): No such file or directory (os error 2)",
                 "note: agent_sdk: spawn claude (bridge): No such file or directory",
+                "agent_sdk: spawn claude-helper (bridge): No such file or directory (os error 2)",
+                "agent_sdk: spawn claude (bridge): Permission denied: No such file or directory",
+                "agent_sdk: spawn claude (other): No such file or directory",
             ],
             Unknown,
         );
