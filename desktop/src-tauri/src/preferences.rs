@@ -187,6 +187,12 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
                 added_models.push(id);
             }
         }
+        // The closed list's order, so a hand-edited file cannot change the menu order (#486).
+        added_models.sort_by_key(|id| {
+            models::addable(models::Provider::for_id(id))
+                .iter()
+                .position(|listed| listed == id)
+        });
     }
     Ok(Record {
         language,

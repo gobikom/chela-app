@@ -612,10 +612,10 @@ fn a_failed_keep_bad_leaves_an_older_copy_intact_and_no_stage_behind() {
 }
 
 #[test]
-fn added_models_round_trip_in_file_order() {
+fn added_models_round_trip() {
     let (_dir, store) = store();
     let record = Record {
-        added_models: vec!["opencode/gpt-5.5".into(), "opencode/glm-5.2".into()],
+        added_models: vec!["opencode/glm-5.2".into(), "opencode/gpt-5.5".into()],
         ..Record::default()
     };
     store.save(&record).unwrap();
@@ -630,6 +630,16 @@ fn added_models_decode_drops_unknown_ids() {
     assert_eq!(record.added_models, ["opencode/glm-5.2"]);
     assert_eq!(record.language, Some(Language::Th));
     assert_eq!(record.model.as_deref(), Some("glm-5.2"));
+    // File order does not decide the menu order: the closed list's does.
+    let value = json!({"added_models":["opencode/gpt-5.5","opencode/deepseek-v4.1-flash","opencode/glm-5.2"]});
+    assert_eq!(
+        decode(value.to_string().as_bytes()).unwrap().added_models,
+        [
+            "opencode/deepseek-v4.1-flash",
+            "opencode/glm-5.2",
+            "opencode/gpt-5.5"
+        ]
+    );
     // A value that is not a list reads as empty.
     for bad in [
         json!("opencode/glm-5.2"),
