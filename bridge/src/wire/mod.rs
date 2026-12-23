@@ -44,14 +44,7 @@ pub struct Events {
     pub(crate) lines: BufReader<ChildStdout>,
     pub(crate) buffered: VecDeque<Value>,
     pub(crate) ended: bool,
-    /// What chela's stderr hinted about a failure (see [`crate::failure::StderrHint`]); `None` in tests that
-    /// have no stderr drain.
-    pub(crate) hint: Option<crate::failure::StderrHint>,
 }
-
-/// The key the reader adds to a `turn_error` event: a fixed [`crate::protocol::FailureClass`] token from chela's
-/// stderr, if the drain saw one. Whatever chela sends under this key is only ever parsed against that closed set.
-pub const STDERR_CLASS_KEY: &str = "bridge_stderr_class";
 
 /// `Ok(None)` = EOF, `Ok(Some(Err(())))` = line over `cap` (stream no longer trustworthy).
 pub(crate) async fn read_line<R: AsyncBufRead + Unpin>(
@@ -84,39 +77,6 @@ pub(crate) fn end(reason: StopReason) -> Value {
 }
 
 impl Events {
-    /// A failed turn carries the stderr hint (the token only) for the session to read; a finished turn
-    /// forgets it. chela writes its stderr line before the failing event, but the drain task may be a moment
-    /// behind, so a failed turn waits a short, bounded grace for it (it ends the moment a hint arrives).
-    async fn with_stderr_class(&self, mut event: Value) -> Value {
-        let Some(hint) = &self.hint else {
-            return event;
-        };
-        match event["type"].as_str() {
-            // The stderr lines of a turn count only while that turn is open (see `StderrHint`).
-            Some("turn_start") => hint.open(),
-            Some("turn_end") => hint.close(),
-            Some("error") if event["code"] == "turn_error" => {
-                // chela's own top-level `kind` (chela#1299) and its message decide whether a hint could matter.
-                let kind = event["kind"].as_str();
-                let message = event["message"].as_str().unwrap_or_default();
-                let class = if crate::failure::hint_could_matter(kind, message) {
-                    hint.take_within(crate::failure::HINT_GRACE).await
-                } else {
-                    let _ = hint.take(); // a definitive class: no waiting, and the hint is not used
-                    None
-                };
-                if let Some(map) = event.as_object_mut() {
-                    map.remove(STDERR_CLASS_KEY); // never trust a key chela sent itself
-                    if let Some(class) = class {
-                        map.insert(STDERR_CLASS_KEY.into(), class.as_str().into());
-                    }
-                }
-            }
-            _ => {}
-        }
-        event
-    }
-
     pub async fn next_event(&mut self) -> Option<Value> {
         self.next_event_with_origin().await.map(|(event, _)| event)
     }
@@ -151,7 +111,7 @@ impl Events {
             }
         };
         self.ended = event["type"] == "process_end";
-        Some((self.with_stderr_class(event).await, reader_ended))
+        Some((event, reader_ended))
     }
 }
 

@@ -1,33 +1,27 @@
-//! chela `turn_error` message -> fixed `TurnFailureReason` (#184). chela 1.49.x puts no class on the
-//! wire (session_mode.rs `finish_turn`), so this reads the message, structure first:
+//! chela `turn_error` message (and its top-level `kind`) -> fixed `TurnFailureReason` (#184). The only input is
+//! the stdout `error` event of the failed turn; chela's stderr is never read for classification. Structure first:
 //! 0. a `policy_block` for the bash capability seen in the same turn (`classify_turn`, #190)
-//! 1. the provider JSON body chela embeds after "returned <status>…: " -> `error.code`
-//! 2. the HTTP status chela prints after " returned "
-//! 3. a few fixed chela phrases (including a missing Claude Code #498, the bash-capability denial wording, #190, the
-//!    connection failure #480 and a missing provider credential #482).
-//! 4. the Claude Code (`agent_sdk:`) family: chela's own fixed phrases (init timeout, process exit, stream timeout,
-//!    rejected turn) and Claude Code's API-error / limit wording, read only behind that anchor.
+//! 1. the Claude Code (`agent_sdk:`) family, on its own: chela's fixed phrases, the `API Error: <status> <json>`
+//!    header (status, exact `error.type` parsed with serde) and a short allowlist of Claude Code's own notices,
+//!    each only at the start of the text
+//! 2. the provider JSON body chela embeds after "returned <status>…: " -> `error.code`
+//! 3. the HTTP status chela prints after " returned "
+//! 4. a few fixed chela phrases (a missing Claude Code #498, the bash-capability denial wording #190, the
+//!    connection failure #480 and a missing provider credential #482)
+//! 5. only when none of the above was definitive: chela's own top-level `kind` (chela#1299).
 //!
 //! [`detail_class`] adds a coarse fixed class of the same failure (for the log and the generic cards).
 //! The message is never stored, logged or returned.
 use crate::protocol::{FailureClass, TurnFailureReason};
 use serde_json::Value;
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU8, Ordering},
-    },
-    time::Duration,
-};
-use tokio::{sync::Notify, time::Instant};
 
 /// chela's `policy_id` for the run-wide `bash` denial (chela-policy `HeadlessPolicy`, chela#24).
 pub const BASH_CAPABILITY_POLICY: &str = "headless.bash-capability";
 
-/// Structured first: a `policy_block` for the bash capability seen in this turn decides (#190). Then a reason
-/// the message names specifically. Only when the message is generic (`unknown`, `claude_code_failed`) does
-/// chela's own structured `class.kind` (a fixed word: chela#1299) get a say: Claude Code's "exited before
-/// initialize" carries no sign-in wording, but chela's stderr watch can still class it `provider_auth`.
+/// Structured first: a `policy_block` for the bash capability seen in this turn decides (#190). Then what the
+/// message names definitively (a recognised SDK header or notice, a provider body code or status, a fixed
+/// phrase). Only when the message gave no definitive evidence does chela's own top-level `kind` (a fixed word:
+/// chela#1299) get a say; an unlisted `kind` is ignored. So a recognised header always beats `kind`.
 pub fn classify_turn(
     blocked_policy: Option<&str>,
     class_kind: Option<&str>,
@@ -37,8 +31,8 @@ pub fn classify_turn(
     if blocked_policy == Some(BASH_CAPABILITY_POLICY) {
         return CommandsBlocked;
     }
-    let by_message = classify(message);
-    if !matches!(by_message, Unknown | ClaudeCodeFailed) {
+    let (by_message, definitive) = classify_message(message);
+    if definitive {
         return by_message;
     }
     match class_kind {
@@ -50,32 +44,17 @@ pub fn classify_turn(
     }
 }
 
-/// The fixed class of a failed turn, for the log and the generic cards' "Details" line. Order: the most
-/// specific evidence first (chela's own anchored phrase, the structured SDK header, a status chela printed,
-/// chela's own `kind`), then what chela's stderr hinted ([`StderrHint`]), and only then the generic
-/// `claude_error` / `unclassified`. Never the text itself.
-pub fn detail_class(
-    class_kind: Option<&str>,
-    message: &str,
-    stderr: Option<FailureClass>,
-) -> FailureClass {
-    if let Some(class) = specific_class(class_kind, message) {
-        return class;
-    }
-    if let Some(class) = stderr {
-        return class;
-    }
-    let lower = message.to_ascii_lowercase();
-    if unwrapped(&lower).starts_with("agent_sdk:") {
-        FailureClass::ClaudeError
-    } else {
-        FailureClass::Unclassified
-    }
-}
-
-/// Whether a stderr hint could still change [`detail_class`]: nothing more specific is known.
-pub fn hint_could_matter(class_kind: Option<&str>, message: &str) -> bool {
-    specific_class(class_kind, message).is_none()
+/// The fixed class of a failed turn, for the log and the generic cards' "Details" line: the most specific
+/// evidence in the message (or chela's budget `kind`), else `claude_error` for an `agent_sdk:` failure, else
+/// `unclassified`. Never the text itself.
+pub fn detail_class(class_kind: Option<&str>, message: &str) -> FailureClass {
+    specific_class(class_kind, message).unwrap_or_else(|| {
+        if sdk_text(message).is_some() {
+            FailureClass::ClaudeError
+        } else {
+            FailureClass::Unclassified
+        }
+    })
 }
 
 fn is_budget_kind(kind: Option<&str>) -> bool {
@@ -91,177 +70,49 @@ fn is_budget_kind(kind: Option<&str>) -> bool {
     )
 }
 
-/// The class the message or chela's `kind` names outright; `None` when it is generic.
-fn specific_class(class_kind: Option<&str>, message: &str) -> Option<FailureClass> {
-    use FailureClass::*;
-    let lower = message.to_ascii_lowercase();
-    let core = unwrapped(&lower);
-    let by_message = if let Some(sdk) = core.strip_prefix("agent_sdk:") {
-        let sdk = sdk.trim_start();
-        // chela's own fixed phrases are read at the start only; so is everything below.
-        if sdk.starts_with("timed out waiting for initialize response") {
-            Some(InitTimeout)
-        } else if sdk.starts_with("claude exited before initialize response")
-            || sdk.starts_with("claude subprocess exited with")
-            || sdk.starts_with("wait after eof")
-        {
-            Some(ClaudeExit)
-        } else if sdk.starts_with("stream timeout") {
-            Some(StreamTimeout)
-        } else if sdk.starts_with("spawn claude") {
-            Some(SpawnFailed)
-        } else if sdk.starts_with("interrupted by the user") {
-            Some(Interrupted)
-        } else {
-            let inner = sdk_inner(sdk);
-            if let Some(header) = api_header(inner) {
-                Some(if header.refusal { Refused } else { ApiError })
-            } else if inner.starts_with("mcp server") {
-                Some(ToolError)
-            } else if phrase_reason(inner).is_some() {
-                Some(ApiError)
-            } else if sdk.starts_with("claude rejected the turn") {
-                Some(TurnRejected)
-            } else {
-                None
-            }
-        }
-    } else if status(message).is_some() {
-        Some(ApiError)
-    } else {
-        None
-    };
-    by_message.or_else(|| is_budget_kind(class_kind).then_some(Budget))
-}
-
 /// The one log line of a failed turn: fixed tokens only, never the message (rule #21).
 pub fn log_failure(reason: TurnFailureReason, class: FailureClass) {
     tracing::info!(reason = ?reason, class = class.as_str(), "turn failed");
 }
 
-/// A fixed class that chela's stderr hinted during the running turn (rule #21: a rank, never a byte of text).
-/// The stderr drain notes lines into it; the event reader takes it when a turn fails. Cheap to clone.
-///
-/// Turn correlation: a line counts only while the reader has a turn open (between chela's `turn_start` and
-/// `turn_end`). A line noted outside a turn (late, from the turn that just ended) is dropped, never blamed on
-/// the next one. A line the drain reads after the reader saw the next `turn_start` cannot be told apart from
-/// that turn's own; the window is the one stdout event it takes the drain to catch up.
-#[derive(Clone, Default)]
-pub struct StderrHint(Arc<HintState>);
-
-#[derive(Default)]
-struct HintState {
-    rank: AtomicU8,
-    /// A turn is running (as the event reader saw it): only then is a line kept.
-    open: AtomicBool,
-    /// A line was noted: wakes a reader that is waiting for the drain to catch up.
-    noted: Notify,
+/// `s` without the ASCII prefix `p`, compared without case.
+fn strip_ci<'a>(s: &'a str, p: &str) -> Option<&'a str> {
+    let head = s.get(..p.len())?;
+    head.eq_ignore_ascii_case(p).then(|| &s[p.len()..])
 }
 
-/// How long a failed turn's reader waits for chela's stderr line, which chela wrote first but the drain task
-/// may not have read yet. Only when a hint could change the class; it ends the moment a hint arrives.
-pub const HINT_GRACE: Duration = Duration::from_millis(150);
-
-/// The longest part of one stderr line the drain looks at; the rest of a longer line is skipped unread.
-pub const HINT_LINE_MAX: usize = 4096;
-
-/// The classes a stderr line can hint, weakest first: an API error line explains a failure better than the
-/// exit that followed it.
-const HINT_ORDER: [FailureClass; 4] = [
-    FailureClass::ClaudeExit,
-    FailureClass::Refused,
-    FailureClass::ToolError,
-    FailureClass::ApiError,
-];
-
-impl StderrHint {
-    /// A turn starts: earlier hints are forgotten and lines count again.
-    pub fn open(&self) {
-        self.0.rank.store(0, Ordering::Release);
-        self.0.open.store(true, Ordering::Release);
-    }
-
-    /// The turn ended: its hints are forgotten and later lines are dropped until the next turn starts.
-    pub fn close(&self) {
-        self.0.open.store(false, Ordering::Release);
-        self.0.rank.store(0, Ordering::Release);
-    }
-
-    /// Looks at one stderr line (lossy text, at most [`HINT_LINE_MAX`] bytes of it) and, inside a turn,
-    /// remembers the most specific class it shows, if any.
-    pub fn note(&self, line: &str) {
-        if !self.0.open.load(Ordering::Acquire) {
-            return;
-        }
-        if let Some(class) = hint_for_line(&line.to_ascii_lowercase())
-            && let Some(at) = HINT_ORDER.iter().position(|c| *c == class)
-        {
-            self.0.rank.fetch_max(1 + at as u8, Ordering::AcqRel);
-            self.0.noted.notify_one();
-        }
-    }
-
-    /// The class noted since the turn started, and forget it.
-    pub fn take(&self) -> Option<FailureClass> {
-        let rank = self.0.rank.swap(0, Ordering::AcqRel);
-        usize::from(rank)
-            .checked_sub(1)
-            .and_then(|i| HINT_ORDER.get(i).copied())
-    }
-
-    /// Like [`Self::take`], but when nothing was noted yet, waits up to `grace` for the drain to note a line.
-    /// Outside a turn there is nothing to wait for.
-    pub async fn take_within(&self, grace: Duration) -> Option<FailureClass> {
-        let deadline = Instant::now() + grace;
-        while self.0.open.load(Ordering::Acquire) && self.0.rank.load(Ordering::Acquire) == 0 {
-            // A stale permit from an earlier line only wakes this once; the loop waits again.
-            if tokio::time::timeout_at(deadline, self.0.noted.notified())
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
-        self.take()
-    }
+fn starts_ci(s: &str, p: &str) -> bool {
+    strip_ci(s, p).is_some()
 }
 
-/// What a chela stderr line shows. chela echoes the `claude` process's stderr as `[claude] …` and prints its
-/// own `[agent_sdk] …`; only those two tags count, and only at the start of the text after the tag (the same
-/// anchoring as the message: a quoted phrase later in a line never matches). Input is lowercase.
-fn hint_for_line(lower: &str) -> Option<FailureClass> {
-    use FailureClass::*;
-    let text = lower
-        .strip_prefix("[claude] ")
-        .or_else(|| lower.strip_prefix("[agent_sdk] "))?
-        .trim_start();
-    if let Some(header) = api_header(text) {
-        Some(if header.refusal { Refused } else { ApiError })
-    } else if text.starts_with("mcp server")
-        && (text.contains("fail") || text.contains("error") || text.contains("timed out"))
-    {
-        Some(ToolError)
-    } else if text.starts_with("claude exited") || text.starts_with("claude subprocess exited") {
-        Some(ClaudeExit)
-    } else {
-        None
-    }
+/// The text after chela's `agent_sdk:` anchor (original case, trimmed at the start), behind chela's own
+/// wrappers (`retries exhausted: `, `<provider> failed after <N> attempts: `).
+fn sdk_text(message: &str) -> Option<&str> {
+    let lower = message.to_ascii_lowercase();
+    let core = unwrapped(&lower);
+    // ASCII lowercasing keeps byte lengths: the core is the same-length tail of the original.
+    let original = &message[message.len() - core.len()..];
+    strip_ci(original, "agent_sdk:").map(str::trim_start)
 }
 
-/// The text of an `agent_sdk:` failure without chela's `claude rejected the turn (…) and exited without a
-/// result event` wrapper: what Claude Code itself said. `sdk` is lowercase and trimmed.
+/// What chela's `agent_sdk:` wrapper `claude rejected the turn (…) and exited without a result event` holds:
+/// what Claude Code itself said.
 fn sdk_inner(sdk: &str) -> &str {
-    match sdk.strip_prefix("claude rejected the turn (") {
-        Some(rest) => rest
-            .strip_suffix(") and exited without a result event")
-            .unwrap_or(rest)
-            .trim(),
-        None => sdk,
+    const OPEN: &str = "claude rejected the turn (";
+    const CLOSE: &str = ") and exited without a result event";
+    let Some(rest) = strip_ci(sdk, OPEN) else {
+        return sdk;
+    };
+    let cut = rest.len().checked_sub(CLOSE.len());
+    match cut.and_then(|i| rest.get(i..).map(|t| (i, t))) {
+        Some((i, tail)) if tail.eq_ignore_ascii_case(CLOSE) => rest[..i].trim(),
+        _ => rest.trim(),
     }
 }
 
-/// Claude Code's `API Error: <status> <json body>` line, read structurally: the status, the exact
-/// `error.type` field and (for one case) the start of `error.message`. Nothing inside a message is searched.
+/// Claude Code's `API Error: <status> <json body>` line, read structurally from the ORIGINAL text: the status,
+/// the exact `error.type` and (for one case) the start of `error.message`, parsed with serde. Nothing inside a
+/// message is searched.
 struct ApiHeader {
     status: Option<u16>,
     kind: Option<String>,
@@ -274,11 +125,11 @@ struct ApiHeader {
 /// The header at the very start of `text` (after an optional `Please run /login ·` lead-in), or `None`.
 fn api_header(text: &str) -> Option<ApiHeader> {
     let mut text = text.trim_start();
-    if let Some(rest) = text.strip_prefix("please run /login") {
+    if let Some(rest) = strip_ci(text, "please run /login") {
         text = rest.trim_start_matches([' ', '\u{b7}', '\u{2219}']);
     }
-    let rest = text.strip_prefix("api error: ")?;
-    if rest.starts_with("claude code is unable to respond") {
+    let rest = strip_ci(text, "api error: ")?;
+    if starts_ci(rest, "claude code is unable to respond") {
         return Some(ApiHeader {
             status: None,
             kind: None,
@@ -297,7 +148,7 @@ fn api_header(text: &str) -> Option<ApiHeader> {
     let kind = error.and_then(|e| e["type"].as_str()).map(str::to_owned);
     let too_long = error
         .and_then(|e| e["message"].as_str())
-        .is_some_and(|m| m.trim_start().starts_with("prompt is too long"));
+        .is_some_and(|m| starts_ci(m.trim_start(), "prompt is too long"));
     Some(ApiHeader {
         status,
         kind,
@@ -306,52 +157,70 @@ fn api_header(text: &str) -> Option<ApiHeader> {
     })
 }
 
-/// A reason from a parsed header: the exact error type decides; only a header without a known type falls back
-/// to its status.
-fn header_reason(h: &ApiHeader) -> TurnFailureReason {
+/// A reason from a parsed header, and whether it is definitive. The exact error type decides when it is one
+/// we know; a header without a known type falls back to its status, and a status we have no card for is
+/// generic and NOT definitive (chela's `kind` may still name it).
+fn header_reason(h: &ApiHeader) -> (TurnFailureReason, bool) {
     use TurnFailureReason::*;
     match h.kind.as_deref() {
-        Some("overloaded_error" | "api_error") => ServiceBusy,
-        Some("rate_limit_error") => UsageLimit,
-        Some("authentication_error" | "permission_error") => SignInRequired,
-        Some("not_found_error") => ModelUnavailable,
-        Some("request_too_large") => ContextTooLong,
-        Some("invalid_request_error") if h.too_long => ContextTooLong,
-        Some("invalid_request_error") => ClaudeCodeFailed,
+        Some("overloaded_error" | "api_error") => (ServiceBusy, true),
+        Some("rate_limit_error") => (UsageLimit, true),
+        Some("authentication_error" | "permission_error") => (SignInRequired, true),
+        Some("not_found_error") => (ModelUnavailable, true),
+        Some("request_too_large") => (ContextTooLong, true),
+        Some("invalid_request_error") if h.too_long => (ContextTooLong, true),
+        Some("invalid_request_error") => (ClaudeCodeFailed, true),
         _ => match h.status {
-            Some(401 | 403) => SignInRequired,
-            Some(404) => ModelUnavailable,
-            Some(413) => ContextTooLong,
-            Some(429) => UsageLimit,
-            Some(s) if (500..600).contains(&s) => ServiceBusy,
-            _ => ClaudeCodeFailed,
+            Some(401 | 403) => (SignInRequired, true),
+            Some(404) => (ModelUnavailable, true),
+            Some(413) => (ContextTooLong, true),
+            Some(429) => (UsageLimit, true),
+            Some(s) if (500..600).contains(&s) => (ServiceBusy, true),
+            _ => (ClaudeCodeFailed, false),
         },
     }
+}
+
+/// Claude Code's limit notices as they head its text (lowercase), each followed by the end of the text or a
+/// separator. An explicit allowlist of observed Claude Code wording (not in chela's source), not a suffix match.
+const LIMIT_NOTICES: &[&str] = &[
+    "you've hit your limit",
+    "you\u{2019}ve hit your limit",
+    "claude ai usage limit reached",
+    "claude usage limit reached",
+    "5-hour limit reached",
+    "weekly limit reached",
+    "opus weekly limit reached",
+    "sonnet weekly limit reached",
+];
+
+fn is_limit_notice(inner: &str) -> bool {
+    let lower = inner.trim_start().to_ascii_lowercase();
+    LIMIT_NOTICES.iter().any(|notice| {
+        lower.strip_prefix(notice).is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_none_or(|c| matches!(c, ' ' | '\u{b7}' | '\u{2219}' | '|' | ',' | '.'))
+        })
+    })
 }
 
 /// Claude Code's own plain-text notices (no `API Error:` header), each read only at the start of the text.
 fn phrase_reason(inner: &str) -> Option<TurnFailureReason> {
     use TurnFailureReason::*;
-    let head = inner
-        .split(['\u{b7}', '\u{2219}', '|'])
-        .next()
-        .unwrap_or(inner)
-        .trim();
-    if inner.starts_with("not logged in")
-        || inner.starts_with("invalid api key")
-        || inner.starts_with("please run /login")
-        || inner.starts_with("oauth token has expired")
+    let inner = inner.trim_start();
+    if starts_ci(inner, "not logged in")
+        || starts_ci(inner, "invalid api key")
+        || starts_ci(inner, "please run /login")
+        || starts_ci(inner, "oauth token has expired")
     {
         Some(SignInRequired)
-    } else if inner.starts_with("you've hit your limit")
-        || inner.starts_with("you\u{2019}ve hit your limit")
-        || head.ends_with("limit reached")
-    {
+    } else if is_limit_notice(inner) {
         Some(UsageLimit)
-    } else if inner.starts_with("prompt is too long") {
+    } else if starts_ci(inner, "prompt is too long") {
         Some(ContextTooLong)
-    } else if inner.starts_with("there's an issue with the selected model")
-        || inner.starts_with("there\u{2019}s an issue with the selected model")
+    } else if starts_ci(inner, "there's an issue with the selected model")
+        || starts_ci(inner, "there\u{2019}s an issue with the selected model")
     {
         Some(ModelUnavailable)
     } else {
@@ -359,19 +228,91 @@ fn phrase_reason(inner: &str) -> Option<TurnFailureReason> {
     }
 }
 
+/// A failure of the Claude Code (`agent/…`) path, from the text after `agent_sdk:`: the reason, and whether
+/// the message itself was definitive. chela's `claude exited before initialize` and its other fixed phrases are
+/// generic here (not definitive): chela's own `kind` may still say why.
+fn claude_code(sdk: &str) -> (TurnFailureReason, bool) {
+    use TurnFailureReason::*;
+    if starts_ci(sdk, "interrupted by the user") {
+        // The person's own stop, not a failure to explain.
+        return (Unknown, true);
+    }
+    let inner = sdk_inner(sdk);
+    if let Some(header) = api_header(inner) {
+        return if header.refusal {
+            (ClaudeCodeFailed, true)
+        } else {
+            header_reason(&header)
+        };
+    }
+    match phrase_reason(inner) {
+        Some(reason) => (reason, true),
+        None => (ClaudeCodeFailed, false),
+    }
+}
+
+/// The class the message or chela's `kind` names outright; `None` when it is generic.
+fn specific_class(class_kind: Option<&str>, message: &str) -> Option<FailureClass> {
+    use FailureClass::*;
+    let by_message = if let Some(sdk) = sdk_text(message) {
+        if starts_ci(sdk, "timed out waiting for initialize response") {
+            Some(InitTimeout)
+        } else if starts_ci(sdk, "claude exited before initialize response")
+            || starts_ci(sdk, "claude subprocess exited with")
+            || starts_ci(sdk, "wait after eof")
+        {
+            Some(ClaudeExit)
+        } else if starts_ci(sdk, "stream timeout") {
+            Some(StreamTimeout)
+        } else if starts_ci(sdk, "spawn claude") {
+            Some(SpawnFailed)
+        } else if starts_ci(sdk, "interrupted by the user") {
+            Some(Interrupted)
+        } else {
+            let inner = sdk_inner(sdk);
+            if let Some(header) = api_header(inner) {
+                Some(if header.refusal { Refused } else { ApiError })
+            } else if starts_ci(inner, "mcp server") {
+                Some(ToolError)
+            } else if phrase_reason(inner).is_some() {
+                Some(ApiError)
+            } else if starts_ci(sdk, "claude rejected the turn") {
+                Some(TurnRejected)
+            } else {
+                None
+            }
+        }
+    } else if status(message).is_some() {
+        Some(ApiError)
+    } else {
+        None
+    };
+    by_message.or_else(|| is_budget_kind(class_kind).then_some(Budget))
+}
+
 pub fn classify(message: &str) -> TurnFailureReason {
+    classify_message(message).0
+}
+
+/// The reason the message names, and whether that is definitive (see [`classify_turn`]).
+fn classify_message(message: &str) -> (TurnFailureReason, bool) {
     use TurnFailureReason::*;
     // The Claude Code family is read on its own and first: what Claude Code printed may quote any phrase the
     // generic checks below look for (a status, a body code, "usage limit"), and none of it may decide.
-    let lower_all = message.to_ascii_lowercase();
-    let core_all = unwrapped(&lower_all);
-    if let Some(sdk) = core_all.strip_prefix("agent_sdk:") {
-        return if spawn_claude_missing(core_all) {
-            ClaudeNotFound
+    if let Some(sdk) = sdk_text(message) {
+        let lower = message.to_ascii_lowercase();
+        return if spawn_claude_missing(unwrapped(&lower)) {
+            (ClaudeNotFound, true)
         } else {
             claude_code(sdk)
         };
     }
+    let reason = classify_generic(message);
+    (reason, reason != Unknown)
+}
+
+fn classify_generic(message: &str) -> TurnFailureReason {
+    use TurnFailureReason::*;
     // A body code beats the status: a 400/404 carrying `model_not_found` must not fall through.
     match body_code(message).as_deref() {
         Some("model_not_found") => return ModelUnavailable,
@@ -410,30 +351,6 @@ pub fn classify(message: &str) -> TurnFailureReason {
     }
 }
 
-/// A failure of the Claude Code (`agent/…`) path, from the text after `agent_sdk:` (lowercase). Read
-/// structurally, most specific first: chela's own fixed phrase, then Claude Code's `API Error: <status> <json>`
-/// header (status, exact `error.type`), then its plain-text notices, each only at the start. Nothing inside a
-/// body or message is searched, so a quoted phrase cannot override the real failure. Every other `agent_sdk:`
-/// failure is `ClaudeCodeFailed`.
-fn claude_code(sdk: &str) -> TurnFailureReason {
-    let sdk = sdk.trim_start();
-    if sdk.starts_with("interrupted by the user") {
-        // The person's own stop, not a failure to explain.
-        return TurnFailureReason::Unknown;
-    }
-    let inner = sdk_inner(sdk);
-    if let Some(header) = api_header(inner) {
-        return if header.refusal {
-            TurnFailureReason::ClaudeCodeFailed
-        } else {
-            header_reason(&header)
-        };
-    }
-    phrase_reason(inner).unwrap_or(TurnFailureReason::ClaudeCodeFailed)
-}
-
-/// `agent_sdk: spawn claude:` or `agent_sdk: spawn claude (bridge):`, then straight into the
-/// missing-file error. `core` is lowercase and unwrapped.
 fn spawn_claude_missing(core: &str) -> bool {
     let Some(rest) = core.strip_prefix("agent_sdk: spawn claude") else {
         return false;
@@ -922,45 +839,9 @@ mod tests {
     }
 
     #[test]
-    fn chela_class_decides_only_a_generic_message() {
-        // Exit before initialize with auth on stderr: no sign-in wording in the message, chela's class names it.
-        assert_eq!(
-            classify_turn(None, Some("provider_auth"), EXIT_BEFORE_INIT),
-            SignInRequired
-        );
-        assert_eq!(
-            classify_turn(None, Some("provider_auth"), "http error: something else"),
-            SignInRequired
-        );
-        assert_eq!(
-            classify_turn(None, Some("model_unavailable"), "x"),
-            ModelUnavailable
-        );
-        assert_eq!(
-            classify_turn(None, Some("context_exhausted"), "x"),
-            ContextTooLong
-        );
-        assert_eq!(
-            classify_turn(None, Some("policy_capability_denied"), "x"),
-            CommandsBlocked
-        );
-        // A specific message beats the class; a class word chela may add later is ignored.
-        assert_eq!(
-            classify_turn(None, Some("provider_auth"), API_529),
-            ServiceBusy
-        );
-        assert_eq!(classify_turn(None, Some("turn_failed"), "x"), Unknown);
-        assert_eq!(
-            classify_turn(None, Some("turn_failed"), EXIT_BEFORE_INIT),
-            ClaudeCodeFailed
-        );
-        assert_eq!(classify_turn(None, Some("SYNTHETIC_TOKEN"), "x"), Unknown);
-    }
-
-    #[test]
     fn detail_class_names_the_family() {
         use FailureClass::*;
-        let d = |m: &str| detail_class(None, m, None);
+        let d = |m: &str| detail_class(None, m);
         assert_eq!(d(INIT_TIMEOUT), InitTimeout);
         assert_eq!(d(EXIT_BEFORE_INIT), ClaudeExit);
         assert_eq!(d(EXIT_BEFORE_RESULT), ClaudeExit);
@@ -987,17 +868,9 @@ mod tests {
         );
         assert_eq!(d("http error: something else"), Unclassified);
         assert_eq!(d(""), Unclassified);
-        // chela's class, then the stderr hint, only when the message says nothing.
-        assert_eq!(detail_class(Some("credits_exhausted"), "x", None), Budget);
-        assert_eq!(
-            detail_class(Some("turn_failed"), "x", Some(ToolError)),
-            ToolError
-        );
-        assert_eq!(detail_class(None, "x", Some(ClaudeExit)), ClaudeExit);
-        assert_eq!(
-            detail_class(None, INIT_TIMEOUT, Some(ToolError)),
-            InitTimeout
-        );
+        // chela's budget kind, only when the message says nothing.
+        assert_eq!(detail_class(Some("credits_exhausted"), "x"), Budget);
+        assert_eq!(detail_class(Some("turn_failed"), "x"), Unclassified);
     }
 
     /// Every token is a fixed lowercase word, equal to its serde form, and parses back; nothing else parses.
@@ -1024,116 +897,6 @@ mod tests {
         ] {
             assert_eq!(FailureClass::from_token(bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn stderr_hint_keeps_the_strongest_class_and_forgets_on_take() {
-        use FailureClass::*;
-        let hint = StderrHint::default();
-        hint.open();
-        assert_eq!(hint.take(), None);
-        hint.note("[claude] ordinary progress line");
-        assert_eq!(hint.take(), None);
-        hint.note("[claude] API Error: 500 SYNTHETIC_TOKEN");
-        assert_eq!(hint.take(), Some(ApiError));
-        hint.note("[claude] MCP server chela failed");
-        hint.note("[claude] API Error: Claude Code is unable to respond to this request");
-        assert_eq!(hint.take(), Some(ToolError));
-        assert_eq!(hint.take(), None);
-        hint.note("[agent_sdk] claude subprocess exited with exit status: 1");
-        assert_eq!(hint.take(), Some(ClaudeExit));
-        hint.note("[agent_sdk] claude exited before initialize response");
-        hint.note("[claude] API Error: 500");
-        assert_eq!(hint.take(), Some(ApiError));
-        hint.note("[claude] API Error: 500");
-        hint.close();
-        assert_eq!(hint.take(), None);
-    }
-
-    /// Only the two tags chela puts on its stderr count, and only a phrase at the start of the text after
-    /// the tag: a quoted phrase later in a line, or an untagged line, never hints.
-    #[test]
-    fn stderr_hint_ignores_quoted_and_untagged_text() {
-        let hint = StderrHint::default();
-        hint.open();
-        for line in [
-            "API Error: 500",
-            "[claude] note: API Error: 500",
-            "[claude] the user wrote API Error: 500",
-            "[claude] hello MCP server chela failed",
-            "[other] API Error: 500",
-            "[claude]API Error: 500",
-            "[agent_sdk] warning: claude exited before initialize response",
-        ] {
-            hint.note(line);
-            assert_eq!(hint.take(), None, "{line}");
-        }
-    }
-
-    /// Turn correlation, by explicit events: a late line after `turn_end` is dropped, so it can never be
-    /// blamed on the next turn; the next turn's own line still counts.
-    #[test]
-    fn a_late_stderr_line_is_not_blamed_on_the_next_turn() {
-        let hint = StderrHint::default();
-        hint.open(); // turn 1
-        hint.note("[claude] API Error: 500");
-        hint.close(); // turn 1 ended; the hint went with it
-        hint.note("[claude] MCP server chela failed"); // a line of turn 1, read late
-        hint.open(); // turn 2
-        assert_eq!(hint.take(), None);
-        hint.note("[claude] API Error: 529");
-        assert_eq!(hint.take(), Some(FailureClass::ApiError));
-        // A line before any turn is dropped too.
-        let fresh = StderrHint::default();
-        fresh.note("[claude] API Error: 500");
-        fresh.open();
-        assert_eq!(fresh.take(), None);
-    }
-
-    /// The grace ends the moment a line arrives, and otherwise at its deadline: both on Tokio's paused clock,
-    /// so nothing here waits in real time.
-    #[tokio::test(start_paused = true)]
-    async fn the_hint_wait_ends_on_a_line_or_at_the_deadline() {
-        let hint = StderrHint::default();
-        hint.open();
-        // Nothing arrives: the wait ends at the grace (virtual time), with no hint.
-        let started = Instant::now();
-        assert_eq!(hint.take_within(HINT_GRACE).await, None);
-        assert!(started.elapsed() >= HINT_GRACE);
-        // A line arrives mid-wait: the wait returns it before the deadline.
-        let writer = hint.clone();
-        let late = tokio::spawn(async move {
-            tokio::time::sleep(HINT_GRACE / 3).await;
-            writer.note("[claude] MCP server chela failed");
-        });
-        let started = Instant::now();
-        assert_eq!(
-            hint.take_within(HINT_GRACE).await,
-            Some(FailureClass::ToolError)
-        );
-        assert!(started.elapsed() < HINT_GRACE);
-        late.await.unwrap();
-        // Outside a turn there is nothing to wait for: it returns at once.
-        hint.close();
-        let started = Instant::now();
-        assert_eq!(hint.take_within(HINT_GRACE).await, None);
-        assert_eq!(started.elapsed(), Duration::ZERO);
-    }
-
-    #[test]
-    fn only_a_generic_failure_can_use_a_hint() {
-        assert!(hint_could_matter(None, "http error: something else"));
-        assert!(hint_could_matter(
-            None,
-            "agent_sdk: claude initialize failed: x"
-        ));
-        assert!(!hint_could_matter(None, INIT_TIMEOUT));
-        assert!(!hint_could_matter(None, API_529));
-        assert!(!hint_could_matter(Some("credits_exhausted"), "x"));
-        assert!(!hint_could_matter(
-            None,
-            r#"zai returned 400 Bad Request: {}"#
-        ));
     }
 
     /// Quoted text inside an anchored SDK failure never overrides its real header: the status, then the exact
@@ -1186,46 +949,160 @@ mod tests {
             ],
             ClaudeCodeFailed,
         );
-        // The same quoted text does not move the detail class or the hint either.
+        // The same quoted text does not move the detail class either.
         assert_eq!(
             detail_class(
                 None,
-                r#"agent_sdk: API Error: 529 {"message":"MCP server failed"}"#,
-                None
+                r#"agent_sdk: API Error: 529 {"message":"MCP server failed"}"#
             ),
             FailureClass::ApiError
         );
         assert_eq!(
             detail_class(
                 None,
-                "agent_sdk: the log says stream timeout and spawn claude",
-                None
+                "agent_sdk: the log says stream timeout and spawn claude"
             ),
             FailureClass::ClaudeError
         );
     }
 
-    /// The generic Claude failure class comes last: structured evidence and stderr both beat it.
+    /// The generic Claude failure class is the fallback: a specific phrase or chela's budget `kind` beats it.
     #[test]
-    fn generic_claude_error_is_assigned_after_stderr() {
+    fn generic_claude_error_is_the_fallback() {
         let generic = "agent_sdk: claude initialize failed: initialization failed";
-        assert_eq!(detail_class(None, generic, None), FailureClass::ClaudeError);
+        assert_eq!(detail_class(None, generic), FailureClass::ClaudeError);
         assert_eq!(
-            detail_class(None, generic, Some(FailureClass::ToolError)),
-            FailureClass::ToolError
-        );
-        assert_eq!(
-            detail_class(
-                Some("credits_exhausted"),
-                generic,
-                Some(FailureClass::ToolError)
-            ),
+            detail_class(Some("credits_exhausted"), generic),
             FailureClass::Budget
         );
-        // A specific chela phrase still beats the hint.
+        assert_eq!(detail_class(None, INIT_TIMEOUT), FailureClass::InitTimeout);
+    }
+
+    const BAD_REQUEST_API_KEY: &str = r#"agent_sdk: API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"x-api-key header is invalid; check your api_key"}}"#;
+
+    /// A recognised SDK header always beats chela's `kind`, even one that looks like a match for the text.
+    #[test]
+    fn a_recognised_header_beats_kind() {
+        // A 400 invalid_request_error that mentions api_key is a generic Claude Code failure, never sign-in.
         assert_eq!(
-            detail_class(None, INIT_TIMEOUT, Some(FailureClass::ToolError)),
-            FailureClass::InitTimeout
+            classify_turn(None, Some("provider_auth"), BAD_REQUEST_API_KEY),
+            ClaudeCodeFailed
+        );
+        for (message, want) in [
+            (API_529, ServiceBusy),
+            (API_429, UsageLimit),
+            (API_404, ModelUnavailable),
+            (TOO_LARGE, ContextTooLong),
+            (TOO_LONG_API, ContextTooLong),
+            (API_401, SignInRequired),
+            (LIMIT, UsageLimit),
+            (BAD_MODEL, ModelUnavailable),
+            (REFUSAL, ClaudeCodeFailed),
+        ] {
+            for kind in [
+                "provider_auth",
+                "model_unavailable",
+                "context_exhausted",
+                "policy_capability_denied",
+            ] {
+                assert_eq!(
+                    classify_turn(None, Some(kind), message),
+                    want,
+                    "{kind} {message}"
+                );
+            }
+        }
+    }
+
+    /// `kind` decides only when the message gave no definitive evidence: no header, an unrecognised type with an
+    /// unmapped status, or no anchored notice.
+    #[test]
+    fn kind_is_used_when_the_message_is_not_definitive() {
+        // No header, no notice: chela's own generic phrases.
+        for message in [
+            EXIT_BEFORE_INIT,
+            INIT_TIMEOUT,
+            STREAM_TIMEOUT,
+            REJECTED_PLAIN,
+            MAX_TURNS,
+            "http error: something else",
+            "",
+        ] {
+            assert_eq!(
+                classify_turn(None, Some("provider_auth"), message),
+                SignInRequired,
+                "{message}"
+            );
+            assert_eq!(
+                classify_turn(None, Some("model_unavailable"), message),
+                ModelUnavailable,
+                "{message}"
+            );
+            assert_eq!(
+                classify_turn(None, Some("context_exhausted"), message),
+                ContextTooLong,
+                "{message}"
+            );
+        }
+        // A header whose type is unknown and whose status has no card.
+        let odd = r#"agent_sdk: API Error: 400 {"type":"error","error":{"type":"some_new_error","message":"x"}}"#;
+        assert_eq!(
+            classify_turn(None, Some("provider_auth"), odd),
+            SignInRequired
+        );
+        assert_eq!(
+            classify_turn(None, Some("provider_auth"), "agent_sdk: API Error: 400"),
+            SignInRequired
+        );
+        // A quoted limit phrase later in the text is no notice.
+        assert_eq!(
+            classify_turn(
+                None,
+                Some("provider_auth"),
+                "agent_sdk: the model said you've hit your limit"
+            ),
+            SignInRequired
+        );
+        // An unlisted kind is ignored.
+        assert_eq!(
+            classify_turn(None, Some("turn_failed"), EXIT_BEFORE_INIT),
+            ClaudeCodeFailed
+        );
+        assert_eq!(classify_turn(None, Some("SYNTHETIC_TOKEN"), "x"), Unknown);
+        assert_eq!(
+            classify_turn(None, None, EXIT_BEFORE_INIT),
+            ClaudeCodeFailed
+        );
+        // The person's own stop is definitive: no kind turns it into a failure card.
+        assert_eq!(
+            classify_turn(None, Some("provider_auth"), INTERRUPTED),
+            Unknown
+        );
+    }
+
+    /// Limit notices are an explicit allowlist, each at the start and ended by the text's end or a separator.
+    #[test]
+    fn limit_notices_are_an_allowlist() {
+        all(
+            &[
+                "agent_sdk: You've hit your limit",
+                "agent_sdk: You\u{2019}ve hit your limit \u{b7} resets 3pm",
+                "agent_sdk: 5-hour limit reached \u{2219} resets 3pm",
+                "agent_sdk: Weekly limit reached | resets Mon",
+                "agent_sdk: Claude AI usage limit reached|1760000000",
+                r#"agent_sdk: claude rejected the turn (5-hour limit reached \u{b7} resets 3pm) and exited without a result event"#,
+            ],
+            UsageLimit,
+        );
+        all(
+            &[
+                "agent_sdk: Request limit reached",
+                "agent_sdk: Rate limit reached for tool x",
+                "agent_sdk: 5-hour limit reachedXYZ",
+                "agent_sdk: Your retry limit reached",
+                "agent_sdk: You've hit your limiter",
+            ],
+            ClaudeCodeFailed,
         );
     }
 
@@ -1242,7 +1119,7 @@ mod tests {
             format!("agent_sdk: {leak}"),
         ] {
             let reason = classify_turn(None, None, &message);
-            let detail = detail_class(None, &message, None);
+            let detail = detail_class(None, &message);
             let frame = serde_json::to_string(&UiEvent::TurnFailed {
                 reason,
                 detail: Some(detail),

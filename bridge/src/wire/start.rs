@@ -730,48 +730,15 @@ fn chela_command(
 /// pipe and never sees EPIPE. Only the byte count is logged, never a byte of the text. The
 /// task ends at EOF, or when the returned guard drops: [`Input`] holds it, so the drain ends
 /// with the driver (or a failed start) even if a grandchild still holds the pipe's write end.
-fn drain_stderr(stderr: ChildStderr, hint: crate::failure::StderrHint) -> super::Drain {
+fn drain_stderr(stderr: ChildStderr) -> super::Drain {
     super::Drain(tokio::spawn(async move {
-        match scan_stderr(stderr, &hint).await {
+        let mut stderr = stderr;
+        match tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await {
             Ok(0) => {}
             Ok(bytes) => tracing::debug!(bytes, "chela stderr discarded"),
             Err(e) => tracing::debug!(kind = ?e.kind(), "chela stderr drain ended"),
         }
     }))
-}
-
-/// Reads `stderr` to its end in constant memory and returns the byte count. Each line's first
-/// [`crate::failure::HINT_LINE_MAX`] bytes are shown to [`crate::failure::StderrHint::note`], which keeps a fixed
-/// class word at most (never text); the rest of a longer line is skipped unread. Nothing is stored or logged.
-async fn scan_stderr(
-    stderr: impl tokio::io::AsyncRead + Unpin,
-    hint: &crate::failure::StderrHint,
-) -> io::Result<u64> {
-    use crate::failure::HINT_LINE_MAX;
-    use tokio::io::AsyncBufReadExt;
-    let mut reader = tokio::io::BufReader::with_capacity(8 * 1024, stderr);
-    let mut line: Vec<u8> = Vec::with_capacity(256);
-    let mut total = 0u64;
-    loop {
-        let chunk = reader.fill_buf().await?;
-        if chunk.is_empty() {
-            if !line.is_empty() {
-                hint.note(&String::from_utf8_lossy(&line));
-            }
-            return Ok(total);
-        }
-        let len = chunk.len();
-        let end = chunk.iter().position(|b| *b == b'\n');
-        let take = end.map_or(len, |i| i + 1);
-        let room = HINT_LINE_MAX.saturating_sub(line.len());
-        line.extend_from_slice(&chunk[..take.min(room)]);
-        if end.is_some() {
-            hint.note(&String::from_utf8_lossy(&line));
-            line.clear();
-        }
-        reader.consume(take);
-        total += take as u64;
-    }
 }
 
 fn note_approval_channel(enabled: bool) {
@@ -836,12 +803,7 @@ impl Handshake {
 async fn handoff(
     rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
     executable: &Path,
-) -> Result<(
-    ChildStdin,
-    ChildStdout,
-    super::Drain,
-    crate::failure::StderrHint,
-)> {
+) -> Result<(ChildStdin, ChildStdout, super::Drain)> {
     let handoff = loop {
         match rx.try_recv() {
             Ok(handoff) => break handoff,
@@ -863,13 +825,11 @@ async fn handoff(
     else {
         return Err(error("chela stdin, stdout or stderr is not piped").into());
     };
-    let hint = crate::failure::StderrHint::default();
-    let drain = drain_stderr(ChildStderr::from_std(stderr)?, hint.clone());
+    let drain = drain_stderr(ChildStderr::from_std(stderr)?);
     Ok((
         ChildStdin::from_std(stdin)?,
         ChildStdout::from_std(stdout)?,
         drain,
-        hint,
     ))
 }
 
@@ -880,7 +840,7 @@ async fn ready(
     write_timeout: Duration,
     cause: &mut Option<&'static str>,
 ) -> Result<(Events, Value, Input)> {
-    let (stdin, stdout, drain, hint) = handoff(rx, executable).await?;
+    let (stdin, stdout, drain) = handoff(rx, executable).await?;
     let mut input = Input::new(stdin, signer, write_timeout);
     input.drain = Some(drain); // dropped with the driver, or here if the start fails
     let mut lines = BufReader::new(stdout);
@@ -962,7 +922,6 @@ async fn ready(
         lines,
         buffered,
         ended: false,
-        hint: Some(hint),
     };
     Ok((events, start?, input))
 }
@@ -1646,36 +1605,6 @@ pwd -P > ran
             assert!(alive, "positive control: the grandchild held the pipe");
         }
         assert!(finished, "the drain outlived its Input");
-    }
-
-    /// The drain reads to the end in constant memory: a line far over the cap is skipped past the cap (a phrase
-    /// beyond it is never seen), a short line and an unterminated last line are seen, and every byte is counted.
-    #[tokio::test]
-    async fn stderr_scan_is_bounded_and_keeps_only_a_class() {
-        use crate::{failure::HINT_LINE_MAX, failure::StderrHint, protocol::FailureClass};
-        let late = |pad: usize| format!("[claude] mcp server {} failed\n", "x".repeat(pad));
-        // A phrase past the cap on a huge line is not read.
-        let hint = StderrHint::default();
-        hint.open(); // lines count only inside a turn
-        let huge = late(HINT_LINE_MAX + 1_000_000);
-        let n = scan_stderr(huge.as_bytes(), &hint).await.unwrap();
-        assert_eq!(n, huge.len() as u64);
-        assert_eq!(hint.take(), None);
-        // The same line within the cap is seen, and a closing line without a newline counts too.
-        let near = late(10);
-        scan_stderr(near.as_bytes(), &hint).await.unwrap();
-        assert_eq!(hint.take(), Some(FailureClass::ToolError));
-        let ok = "progress\n[claude] api error: 500".to_string();
-        let n = scan_stderr(ok.as_bytes(), &hint).await.unwrap();
-        assert_eq!(n, ok.len() as u64);
-        assert_eq!(hint.take(), Some(FailureClass::ApiError));
-        // Not UTF-8 and empty input neither fail nor hint.
-        assert_eq!(
-            scan_stderr(&[0xff, 0xfe, b'\n'][..], &hint).await.unwrap(),
-            3
-        );
-        assert_eq!(scan_stderr(&b""[..], &hint).await.unwrap(), 0);
-        assert_eq!(hint.take(), None);
     }
 
     #[test]

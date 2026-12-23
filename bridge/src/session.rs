@@ -573,14 +573,11 @@ impl Session {
                 let blocked = std::mem::take(&mut self.commands_blocked)
                     .then_some(crate::failure::BASH_CAPABILITY_POLICY);
                 let message = v["message"].as_str().unwrap_or_default();
-                // chela's own fixed failure word (chela#1299: top-level `kind` on the error event) and the
-                // bridge's stderr hint: both only ever compared against fixed lists, never kept or logged.
+                // chela's own fixed failure word (chela#1299: top-level `kind` on the error event): only ever
+                // compared against fixed lists, never kept or logged. Nothing else is read for the class.
                 let class_kind = v["kind"].as_str();
-                let stderr = v[crate::wire::STDERR_CLASS_KEY]
-                    .as_str()
-                    .and_then(crate::protocol::FailureClass::from_token);
                 let reason = crate::failure::classify_turn(blocked, class_kind, message);
-                let class = crate::failure::detail_class(class_kind, message, stderr);
+                let class = crate::failure::detail_class(class_kind, message);
                 crate::failure::log_failure(reason, class); // fixed words only, never the message
                 // The generic cards say nothing specific: they carry the class so the person can tell us.
                 let detail = matches!(

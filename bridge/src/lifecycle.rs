@@ -1242,7 +1242,6 @@ mod tests {
             lines: BufReader::new(pipe.stdout.take().unwrap()),
             buffered,
             ended: false,
-            hint: None,
         };
         (pipe, chela, input)
     }

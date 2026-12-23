@@ -1,6 +1,6 @@
 //! A failed turn that no card names carries only a fixed class word: chela's `turn_error` message and its
-//! stderr never reach the frame or any log line (rule #21). The class is read from chela's own phrases and
-//! from what its stderr hinted. Read until the frame arrives, never by time.
+//! stderr never reach the frame or any log line (rule #21). The class is read from the `turn_error` event
+//! alone (its message and top-level `kind`), never from stderr. Read until the frame arrives, never by time.
 #![cfg(unix)]
 mod support;
 use serde_json::Value;
@@ -77,8 +77,10 @@ fn body_with(stderr: &str, message: &str, extra: Value) -> String {
     )
 }
 
+/// chela's stderr is never read for classification: a line that names a tool failure changes nothing, and
+/// neither its text nor the message reaches the frame or any log line.
 #[tokio::test]
-async fn a_stderr_hint_names_an_unknown_failure_without_any_text() {
+async fn stderr_is_not_used_for_classification() {
     capture();
     let rig = rig(&body(
         &format!("[claude] MCP server chela failed {MARKER} /Users/someone"),
@@ -90,14 +92,13 @@ async fn a_stderr_hint_names_an_unknown_failure_without_any_text() {
     let frame = failed_frame(&mut ws).await;
     assert_eq!(
         frame,
-        serde_json::json!({"type":"turn_failed","reason":"unknown","detail":"tool_error"})
+        serde_json::json!({"type":"turn_failed","reason":"unknown","detail":"unclassified"})
     );
     let lines = logged();
-    // Positive control: the failure was logged, with its two fixed words.
     assert!(
         lines.iter().any(|l| l.contains("turn failed")
             && l.contains("reason=Unknown")
-            && l.contains("class=\"tool_error\"")),
+            && l.contains("class=\"unclassified\"")),
         "{lines:?}"
     );
     assert!(
@@ -109,7 +110,7 @@ async fn a_stderr_hint_names_an_unknown_failure_without_any_text() {
 }
 
 #[tokio::test]
-async fn an_unhinted_unknown_failure_is_unclassified() {
+async fn an_unknown_failure_is_unclassified() {
     capture();
     let rig = rig(&body("", &format!("http error: {MARKER}"))).await;
     let mut ws = rig.connect().await;
@@ -197,22 +198,4 @@ async fn a_nested_class_object_is_not_chelas_kind() {
     send(&mut ws, PROMPT).await;
     let frame = failed_frame(&mut ws).await;
     assert_eq!(frame["reason"], "claude_code_failed");
-}
-
-/// stderr evidence explains a generic Claude failure, and the generic class does not pre-empt it.
-#[tokio::test]
-async fn stderr_explains_a_generic_claude_failure() {
-    capture();
-    let rig = rig(&body(
-        "[claude] MCP server chela failed",
-        "agent_sdk: claude initialize failed: initialization failed",
-    ))
-    .await;
-    let mut ws = rig.connect().await;
-    send(&mut ws, PROMPT).await;
-    let frame = failed_frame(&mut ws).await;
-    assert_eq!(
-        frame,
-        serde_json::json!({"type":"turn_failed","reason":"claude_code_failed","detail":"tool_error"})
-    );
 }

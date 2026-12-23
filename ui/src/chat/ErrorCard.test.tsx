@@ -488,6 +488,11 @@ describe.each(["en", "th", "ja", "zh-Hans"])("recovery copy follows the mode (%s
     expect(c.queryByText(dict[`err.${reason}.fix_single`]!)).toBeNull();
     expect(dict[`err.${reason}.fix`]).toContain(dict["home.closed.title"]!);
   });
+  it.each(["err.context_too_long.fix_single", "err.claude_code_failed.fix_single", "err.unknown.fix_single"])("%s tells the single-task page to restart the command that started it and open its address, never the desktop app", (key) => {
+    // The word "bridge" is never shown to a user (i18n.test), so the copy names the command by what it did.
+    expect(dict[key]).not.toMatch(/chela app|chela アプリ|chela 应用/i);
+    if (lang === "en") expect(dict[key]).toMatch(/restart the command that started this page.*address it prints|address it prints/);
+  });
   it("the single-task copy never names a task, a new task or Earlier chats (en)", () => {
     expect(en["err.context_too_long.fix_single"]).not.toMatch(/task|Earlier/i);
     expect(en["err.claude_code_failed.fix_single"]).not.toMatch(/task|Earlier/i);
