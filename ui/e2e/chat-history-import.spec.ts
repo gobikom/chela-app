@@ -7,7 +7,7 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 // chat texts are small inline Claude Code lines; no real chat folder is read. Every wait is on what the page shows, never on time.
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
-type Scenario = "none" | "one" | "unreadable" | "many";
+type Scenario = "none" | "one" | "unreadable" | "many" | "large";
 const WORDS = {
   en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can import up to 10 chats at a time.", ok2: "Imported 2 chats. They're in Recent." },
   th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 10 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
@@ -24,7 +24,8 @@ async function installHost(page: Page, scenario: Scenario) {
       JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Answer to: ${text}` }] } });
     const TITLES = ["Fix the login page on the shop site", "Turn receipts into an expense table", "Rename photos from the Chiang Mai trip", "Draft the monthly sales summary", "Clean up the customer list and remove duplicate names from last year", "Write a thank-you email to a supplier", "Compare two quotations and list the differences", "Notes for Monday's meeting", "Plan the stock count", "Summarise supplier emails", "Translate the price list", "Tidy the invoices folder"];
     let scans = 0;
-    const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : 12;
+    const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : kind === "many" ? 12 : 300;
+    const titleOf = (i: number) => TITLES[i] ?? `Large chat ${i + 1}`;
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: { action: string; id?: string; ids?: number[]; entry?: Record<string, unknown> } }) => {
         if (command !== "chat_history" || !args?.request) throw "unavailable";
@@ -37,7 +38,7 @@ async function installHost(page: Page, scenario: Scenario) {
           case "quit_ready": return { outcome: "ready" };
           case "sources": {
             const have = new Set(load().map((row) => row.origin));
-            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: TITLES[i], modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)) }));
+            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)) }));
             const cx = rows.filter((r) => r.source === "codex").length;
             return { outcome: "sources", scan: ++scans, partial: false, rows, sources: [
               { source: "claude_code", status: rows.length - cx > 0 ? "found" : "missing", count: rows.length - cx },
@@ -47,7 +48,7 @@ async function installHost(page: Page, scenario: Scenario) {
             await (window as unknown as { __gate?: Promise<void> }).__gate;
             return { outcome: "imported", items: ids!.map((n) => kind === "unreadable" && n === 2
               ? { id: n, outcome: "failed" }
-              : { id: n, outcome: "picked", text: chat(TITLES[n - 1]!), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false }) };
+              : { id: n, outcome: "picked", text: chat(titleOf(n - 1)), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false }) };
           default: return { outcome: "invalid" };
         }
       },
@@ -182,6 +183,48 @@ test("leaving the tab while a batch runs does not lose it: the chat still lands 
   await expect(row(page, "Fix the login page").getByText(w.already)).toBeVisible();
 });
 
+test("large list (300 rows): the list is a scroller of at most 300px, the last row is reachable by Tab above the fade, find narrows to one row", async ({ page }) => {
+  const w = await start(page, "large");
+  const scroller = page.locator("[data-import-scroll]");
+  await expect(scroller).toBeVisible();
+  const box_ = await scroller.boundingBox();
+  expect(box_!.height).toBeLessThanOrEqual(300.5);
+  expect(await scroller.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(100);
+  // The footer (Import) is outside the scroller and stays on screen.
+  expect(await scroller.evaluate((el, sel) => el.contains(document.querySelector(sel)), "[data-import-run]")).toBe(false);
+  await expect(page.locator("[data-import-run]")).toBeVisible();
+  // Keyboard: from the second to last row, Tab reaches the last one, which must scroll into view clear of the fade.
+  const boxes = page.locator("[data-import-row] input[type=checkbox]");
+  await boxes.nth(298).focus();
+  await page.keyboard.press("Tab");
+  const last = boxes.nth(299);
+  await expect(last).toBeFocused();
+  await expect.poll(async () => scroller.evaluate((el) => {
+    const focus = document.activeElement!.closest("[data-import-row]")!.getBoundingClientRect();
+    const area = el.getBoundingClientRect();
+    // The fade is gone at the very end; wherever it shows, the focused row is above it.
+    const fade = el.querySelector<HTMLElement>("[data-scroll-fade]");
+    const floor = fade && !fade.hidden ? fade.getBoundingClientRect().top : area.bottom;
+    return focus.bottom <= floor + 1 && focus.top >= area.top - 1;
+  })).toBe(true);
+  await page.screenshot({ path: "e2e/out/picker-find-scroll-en-dark.png" });
+  // Find.
+  await page.getByRole("textbox", { name: "Find a chat" }).fill("Large chat 237");
+  await expect(page.locator("[data-import-row]")).toHaveCount(1);
+  await expect(page.locator("[data-import-status-shown], [role=status]").filter({ hasText: "1 chat shown" })).toHaveCount(1);
+  void w;
+});
+
+test("large list: the provider filter narrows without unticking and keeps the selection", async ({ page }) => {
+  await start(page, "large", { scheme: "light" });
+  await page.locator("[data-import-row] input[type=checkbox]").first().check();
+  await page.locator("[data-import-provider]").getByText("Codex").click();
+  await expect(page.locator("[data-import-row]").first().getByText("Codex", { exact: true })).toBeVisible();
+  await expect(page.locator("[data-import-source=claude_code]")).toBeChecked();
+  await expect(page.locator("[data-import-run]")).toHaveText("Import 1 chat");
+  await page.screenshot({ path: "e2e/out/picker-find-provider-en-light.png" });
+});
+
 test("unreadable: one chat fails, the partial line says Imported 1 of 2", async ({ page }) => {
   const w = await start(page, "unreadable");
   await page.getByRole("button", { name: w.selectNew }).click();
@@ -225,6 +268,23 @@ for (const lang of ["en", "th"] as const) {
         await expectControlBorderContrast(page, `picker ${lang} ${scheme} ${width}`);
         await noHorizontalScroll(page, `picker ${lang} ${scheme} ${width}`);
         if (width === 1280) await page.screenshot({ path: `e2e/out/picker-${lang}-${scheme}.png`, fullPage: true });
+      });
+    }
+  }
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const scheme of ["dark", "light"] as const) {
+    for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+      test(`large picker (${lang} ${scheme} ${width}x${height}): find + filter + scroller are axe-clean, 3:1, no sideways scroll`, async ({ page }) => {
+        await start(page, "large", { lang, scheme, size: [width, height] });
+        await page.locator("[data-import-find]").fill("Large chat 2");
+        await page.locator("[data-import-row]").first().waitFor();
+        await page.locator("[data-import-find]").scrollIntoViewIfNeeded();
+        await expectAxeClean(page, `large ${lang} ${scheme} ${width}`);
+        await expectControlBorderContrast(page, `large ${lang} ${scheme} ${width}`);
+        await noHorizontalScroll(page, `large ${lang} ${scheme} ${width}`);
+        if (width === 1280) await page.screenshot({ path: `e2e/out/picker-find-${lang}-${scheme}.png` });
       });
     }
   }

@@ -487,4 +487,115 @@ describe("ChatImport picker", () => {
     await user.click(runButton());
     await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
   });
+
+  describe("find, provider filter and large lists", () => {
+    const many = (n: number, mixed = false) => Array.from({ length: n }, (_, i) => row(i + 1, mixed && i % 2 === 1 ? { source: "codex" } : {}));
+    const find = () => document.querySelector("[data-import-find]") as HTMLInputElement | null;
+    const provider = () => document.querySelector("[data-import-provider]") as HTMLElement | null;
+    const shownIds = () => [...document.querySelectorAll("[data-import-row]")].map((el) => el.getAttribute("data-import-row"));
+
+    it("shows the find field over 20 rows and not at 20; the list sits in a 300px scroller and the footer outside it", async () => {
+      host({ rows: many(21), src: sources(21) });
+      show();
+      await ready();
+      expect(find()).not.toBeNull();
+      expect(screen.getByText(en["settings.history.find_label"])).toBeVisible();
+      const scroller = document.querySelector("[data-import-scroll]") as HTMLElement;
+      expect(scroller.className).toContain("max-h-[300px]");
+      expect(scroller.contains(runButton())).toBe(false);
+      cleanup();
+      host({ rows: many(20), src: sources(20) });
+      show();
+      await ready();
+      expect(find()).toBeNull();
+    });
+
+    it("the provider filter shows only when both sources have rows, narrows the list and does not untick a source", async () => {
+      host({ rows: many(4), src: sources(4) });
+      show();
+      await ready();
+      expect(provider()).toBeNull();
+      cleanup();
+      host({ rows: many(4, true), src: sources(2, 2) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      expect(provider()).not.toBeNull();
+      await user.click(within(provider()!).getByText("Codex"));
+      expect(shownIds()).toEqual(["2", "4"]);
+      expect(document.querySelector("[data-import-source=claude_code]")).toBeChecked();
+      await user.click(within(provider()!).getByText(en["settings.history.provider_all"]));
+      expect(shownIds()).toHaveLength(4);
+    });
+
+    it("find and the provider filter combine; the selection survives both", async () => {
+      host({ rows: many(30, true), src: sources(15, 15) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.click(checks()[0]!);
+      await user.type(find()!, "number 2");
+      // "number 2" matches 2, 12 and 20..29; the even ids are Codex chats.
+      expect(shownIds()).toEqual(["2", "12", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29"]);
+      await user.click(within(provider()!).getByText("Codex"));
+      expect(shownIds()).toEqual(["2", "12", "20", "22", "24", "26", "28"]);
+      expect(runButton()).toHaveTextContent("Import 1 chat");
+      await user.clear(find()!);
+      await user.click(within(provider()!).getByText(en["settings.history.provider_all"]));
+      expect(shownIds()).toHaveLength(30);
+      expect(runButton()).toHaveTextContent("Import 1 chat");
+      expect(checks()[0]!.checked).toBe(true);
+    });
+
+    it("Select all new acts on what is shown, adds to what is ticked and respects the cap", async () => {
+      host({ rows: many(40), src: sources(40) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.type(find()!, "number 3");
+      // ids 3, 13, 23 and 30..39
+      expect(shownIds()).toHaveLength(13);
+      await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+      expect(runButton()).toHaveTextContent("Import 10 chats");
+      expect(document.querySelector("[data-import-cap]")).toBeVisible();
+      await user.clear(find()!);
+      await user.type(find()!, "number 1");
+      await user.click(checks()[0]!);
+      expect(runButton()).toHaveTextContent("Import 10 chats");
+    });
+
+    it("none matching says so and the list comes back when the find is cleared", async () => {
+      host({ rows: many(25), src: sources(25) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.type(find()!, "zzzz");
+      expect(await screen.findByText(en["settings.history.find_none"])).toBeVisible();
+      await user.clear(find()!);
+      expect(shownIds()).toHaveLength(25);
+    });
+
+    it("typing in find while a batch runs does not change the selection", async () => {
+      const hold = gate();
+      host({ rows: many(25), src: sources(25), importGate: hold.wait });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.click(checks()[0]!);
+      await user.click(runButton());
+      await user.type(find()!, "number 2");
+      await act(async () => { hold.open(); });
+      await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+      expect(kept()).toHaveLength(1);
+    });
+
+    it("a partial scan says some chats may not be listed", async () => {
+      const h = host({ rows: many(3), src: sources(3) });
+      const base = (w.__TAURI_INTERNALS__ as { invoke: (c: string, a?: object) => Promise<unknown> }).invoke;
+      w.__TAURI_INTERNALS__ = { invoke: async (c: string, a?: object) => { const r = await base(c, a) as Record<string, unknown>; return r.outcome === "sources" ? { ...r, partial: true } : r; } };
+      void h;
+      show();
+      expect(await screen.findByText(en["settings.history.partial"])).toBeVisible();
+    });
+  });
 });

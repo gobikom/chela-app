@@ -1276,5 +1276,13 @@
   "settings.history.cap": "一度にインポートできるのは最大 {{max}} 件です。",
   "settings.history.stale": "一部のチャットは、一覧の作成後に移動または変更されました。もう一度確認すると一覧が更新されます。",
   "settings.history.import_retry": "今はインポートできません。選択はそのままです。もう一度お試しください。",
-  "settings.history.evict": "「最近」には新しいチャットが {{max}} 件まで保存されます。インポートすると、古い保存済みチャットは削除されます。"
+  "settings.history.evict": "「最近」には新しいチャットが {{max}} 件まで保存されます。インポートすると、古い保存済みチャットは削除されます。",
+  "settings.history.find_label": "チャットを検索",
+  "settings.history.find_placeholder": "タイトルの一部を入力",
+  "settings.history.find_none": "一致するチャットはありません。",
+  "settings.history.find_shown_one": "{{count}} 件を表示中",
+  "settings.history.find_shown_other": "{{count}} 件を表示中",
+  "settings.history.provider_label": "表示するチャット",
+  "settings.history.provider_all": "すべて",
+  "settings.history.partial": "一覧に表示されていないチャットがある可能性があります。もう一度確認してください。"
 }
