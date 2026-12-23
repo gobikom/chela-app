@@ -167,7 +167,84 @@ pub enum TurnFailureReason {
     Network,
     /// chela could not start Claude Code: it is not installed or not where chela looks (#498).
     ClaudeNotFound,
+    /// The AI service is overloaded or temporarily unavailable (Claude Code's 529 / 5xx).
+    ServiceBusy,
+    /// The conversation (with what was attached) is longer than the model can read at once.
+    ContextTooLong,
+    /// Claude Code started but ended the reply with an error, or stopped before it answered (init
+    /// timeout, process exit, stream timeout, a rejected turn, an error result).
+    ClaudeCodeFailed,
     Unknown,
+}
+
+/// A coarse, fixed class of a failed turn, for the log and the "Details" line of the generic cards.
+/// Chosen by fixed-substring match and never carries upstream text, codes or identifiers (#21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureClass {
+    Unclassified,
+    /// A fixed budget or credit stop chela itself reported.
+    Budget,
+    /// The turn was interrupted by the person.
+    Interrupted,
+    /// chela could not start the `claude` process (other than not installed).
+    SpawnFailed,
+    /// Claude Code reported an error result or its initialize failed.
+    ClaudeError,
+    /// Claude Code declined the request.
+    Refused,
+    /// An MCP server or tool failed.
+    ToolError,
+    /// The AI service answered with an API error (a status chela has no card for).
+    ApiError,
+    /// Claude Code rejected the turn without a result.
+    TurnRejected,
+    /// Claude Code did not answer its initialize request in time.
+    InitTimeout,
+    /// Claude Code went silent mid-turn.
+    StreamTimeout,
+    /// The `claude` process exited without a result.
+    ClaudeExit,
+}
+
+impl FailureClass {
+    pub const ALL: [FailureClass; 12] = [
+        Self::Unclassified,
+        Self::Budget,
+        Self::Interrupted,
+        Self::SpawnFailed,
+        Self::ClaudeError,
+        Self::Refused,
+        Self::ToolError,
+        Self::ApiError,
+        Self::TurnRejected,
+        Self::InitTimeout,
+        Self::StreamTimeout,
+        Self::ClaudeExit,
+    ];
+
+    /// The fixed token logged and sent: the same text serde writes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unclassified => "unclassified",
+            Self::Budget => "budget",
+            Self::Interrupted => "interrupted",
+            Self::SpawnFailed => "spawn_failed",
+            Self::ClaudeError => "claude_error",
+            Self::Refused => "refused",
+            Self::ToolError => "tool_error",
+            Self::ApiError => "api_error",
+            Self::TurnRejected => "turn_rejected",
+            Self::InitTimeout => "init_timeout",
+            Self::StreamTimeout => "stream_timeout",
+            Self::ClaudeExit => "claude_exit",
+        }
+    }
+
+    /// Only a token of the closed set parses; anything else is `None`.
+    pub fn from_token(token: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == token)
+    }
 }
 
 /// chela's own phase report (its hidden `report_phase` call), from a closed set: only `plan` is shown
@@ -379,6 +456,9 @@ pub enum UiEvent {
     /// The running turn failed; sent before its `turn_ended`. Only the fixed reason crosses (#184).
     TurnFailed {
         reason: TurnFailureReason,
+        /// Only for the cards that say nothing specific (`unknown`, `claude_code_failed`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<FailureClass>,
     },
     Diagnostic {
         message: String,

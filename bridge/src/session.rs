@@ -552,12 +552,24 @@ impl Session {
             "error" if v["fatal"] == false && v["code"] == "turn_error" && self.active => {
                 let blocked = std::mem::take(&mut self.commands_blocked)
                     .then_some(crate::failure::BASH_CAPABILITY_POLICY);
-                let reason = crate::failure::classify_turn(
-                    blocked,
-                    v["message"].as_str().unwrap_or_default(),
-                );
-                tracing::info!(reason = ?reason, "turn failed"); // the enum only, never the message
-                out.push(UiEvent::TurnFailed { reason });
+                let message = v["message"].as_str().unwrap_or_default();
+                // chela's own fixed class word (chela#1299) and the bridge's stderr hint: both only ever
+                // compared against fixed lists, never kept or logged.
+                let class_kind = v["class"]["kind"].as_str();
+                let stderr = v[crate::wire::STDERR_CLASS_KEY]
+                    .as_str()
+                    .and_then(crate::protocol::FailureClass::from_token);
+                let reason = crate::failure::classify_turn(blocked, class_kind, message);
+                let class = crate::failure::detail_class(class_kind, message, stderr);
+                crate::failure::log_failure(reason, class); // fixed words only, never the message
+                // The generic cards say nothing specific: they carry the class so the person can tell us.
+                let detail = matches!(
+                    reason,
+                    crate::protocol::TurnFailureReason::Unknown
+                        | crate::protocol::TurnFailureReason::ClaudeCodeFailed
+                )
+                .then_some(class);
+                out.push(UiEvent::TurnFailed { reason, detail });
             }
             // The fixed code only; chela's message names a secret path and never leaves the bridge (#21).
             "error" if v["fatal"] == false && v["code"] == "sandbox_confinement_downgraded" => {

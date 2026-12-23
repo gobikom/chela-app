@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type StopReason, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -7,6 +7,8 @@ export type PromptStatus = "pending" | "queued" | "unknown";
 export type Message = {
   id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
+  /** The fixed class the bridge gave a generic failure (shown as "Details"); only with `failure`. */
+  failureDetail?: FailureClass;
   /**
    * The reply being written (#467): chela's `message_delta` text so far, a preview only. It is never promoted to `text`:
    * the authoritative `message` replaces it, `message_delta_reset` or the end of the turn voids it.
@@ -158,6 +160,8 @@ export type State = {
   lastEnd: "clean" | "interrupted" | "failed" | null;
   /** Reason the bridge gave for the running or last turn's failure; set only by `turn_failed` while running, reset by `turn_started`. */
   failure: TurnFailureReason | null;
+  /** The fixed class that came with `failure` (generic cards only); null when none. Reset with it. */
+  failureDetail: FailureClass | null;
   /** Approval ids the bridge asked about and has not resolved in the running turn; read-only, never shown. A reconnect forgets them; an older bridge sends no status, so they are its only source. */
   pendingApprovals: string[];
   /**
@@ -278,12 +282,13 @@ function withoutMarks(m: Message): Message {
   const rest = { ...m };
   delete rest.incomplete;
   delete rest.failure;
+  delete rest.failureDetail;
   return rest;
 }
 
 /** Mark the running turn's reply: the latest assistant message, even when a prompt queued mid-turn follows it. */
-function markLastAssistant(messages: Message[], failure?: TurnFailureReason): Message[] {
-  const marker = { incomplete: true, ...(failure && { failure }) };
+function markLastAssistant(messages: Message[], failure?: TurnFailureReason, failureDetail?: FailureClass): Message[] {
+  const marker = { incomplete: true, ...(failure && { failure, ...(failureDetail && { failureDetail }) }) };
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i]?.role === "assistant") return messages.map((m, j) => (j === i ? { ...m, ...marker } : m));
   }
@@ -358,7 +363,7 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     // A preview still standing is dropped, never promoted to the reply, and its reply reads as incomplete.
     messages: clean && !failed && !s.resumed && !s.messages.some((m) => m.preview !== undefined)
       ? s.messages
-      : markLastAssistant(dropPreview(s.messages), s.failure ?? undefined),
+      : markLastAssistant(dropPreview(s.messages), s.failure ?? undefined, s.failureDetail ?? undefined),
   };
 }
 
@@ -398,6 +403,7 @@ export function createTaskStore(): TaskStore {
     turnSummary: null,
     lastEnd: null,
     failure: null,
+    failureDetail: null,
     pendingApprovals: [],
     approvalNonces: new Map(),
     asks: [],
@@ -514,6 +520,7 @@ export function createTaskStore(): TaskStore {
               turnSummary: null,
               lastEnd: null,
               failure: null,
+              failureDetail: null,
               pendingApprovals: [],
               approvalNonces: new Map(),
               asks: [],
@@ -582,7 +589,7 @@ export function createTaskStore(): TaskStore {
           case "turn_failed":
             // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
             return s.running
-              ? { failure: event.reason }
+              ? { failure: event.reason, failureDetail: event.detail ?? null }
               : { activity: [...s.activity, { id: ++activityId, category: "upstream_warning" as const }].slice(-ACTIVITY_LIMIT) };
           case "agent_stopped":
             return {

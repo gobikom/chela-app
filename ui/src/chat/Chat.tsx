@@ -62,7 +62,7 @@ const convert = (m: Message): ThreadMessageLike => ({
   id: m.id,
   role: m.role,
   content: [{ type: "text", text: m.text }],
-  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, note: m.note } },
+  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, failureDetail: m.failureDetail, note: m.note } },
 });
 
 const textOf = (message: Pick<AppendMessage, "content">) =>
@@ -156,6 +156,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
+  const failureDetail = useAuiState((s) => s.message.metadata.custom?.failureDetail as Message["failureDetail"]);
   const note = useAuiState((s) => s.message.metadata.custom?.note as Message["note"]);
   const { newTask } = useSection();
   const { canChoose, models } = useModelChoice();
@@ -183,7 +184,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         </CopyResultContext.Provider>
       </div>
       {failure ? (
-        <ErrorCard reason={failure} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
+        <ErrorCard reason={failure} detail={failureDetail ?? null} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(note))}</p>}

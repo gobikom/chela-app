@@ -284,7 +284,8 @@ fn turn_error_mid_turn_emits_turn_failed_then_turn_end_closes() {
     assert_eq!(
         failed,
         [UiEvent::TurnFailed {
-            reason: TurnFailureReason::SignInRequired
+            reason: TurnFailureReason::SignInRequired,
+            detail: None
         }]
     );
     all.extend(failed);
@@ -353,7 +354,18 @@ fn failed_with(s: &mut Session, message: &str) -> Vec<UiEvent> {
 }
 
 fn reason(reason: TurnFailureReason) -> [UiEvent; 1] {
-    [UiEvent::TurnFailed { reason }]
+    [UiEvent::TurnFailed {
+        reason,
+        detail: None,
+    }]
+}
+
+/// An unknown failure also carries its fixed class.
+fn unknown_unclassified() -> [UiEvent; 1] {
+    [UiEvent::TurnFailed {
+        reason: TurnFailureReason::Unknown,
+        detail: Some(chela_bridge::protocol::FailureClass::Unclassified),
+    }]
 }
 
 #[test]
@@ -392,10 +404,7 @@ fn commands_blocked_flag_never_outlives_its_turn() {
     let mut s = Session::default();
     s.on_event(&json!({"type":"policy_block","policy_id":BASH_POLICY,"reason":"x"}));
     s.on_event(&json!({"type":"turn_start"}));
-    assert_eq!(
-        failed_with(&mut s, "http error"),
-        reason(TurnFailureReason::Unknown)
-    );
+    assert_eq!(failed_with(&mut s, "http error"), unknown_unclassified());
 }
 
 #[test]
@@ -408,10 +417,7 @@ fn policy_block_with_missing_or_non_string_id_is_ignored() {
         let mut s = Session::default();
         s.on_event(&json!({"type":"turn_start"}));
         s.on_event(&block);
-        assert_eq!(
-            failed_with(&mut s, "http error"),
-            reason(TurnFailureReason::Unknown)
-        );
+        assert_eq!(failed_with(&mut s, "http error"), unknown_unclassified());
     }
 }
 
