@@ -125,11 +125,12 @@ export function rawFields(source: string): string[] {
       const tag = node.tagName.getText(file);
       if (tag === "textarea" || tag === "select") out.push(tag);
       if (tag === "input") {
-        // A spread can override `type`, so an input with any spread is never exempted by its literal type.
-        const spread = node.attributes.properties.some((p) => ts.isJsxSpreadAttribute(p));
-        const type = node.attributes.properties.find((p) => ts.isJsxAttribute(p) && p.name.getText(file) === "type");
+        // A spread can override `type`, so a literal type only counts when it comes after the last spread (the later attribute wins).
+        const props = node.attributes.properties;
+        const lastSpread = props.reduce((at, p, i) => (ts.isJsxSpreadAttribute(p) ? i : at), -1);
+        const type = props.find((p, i) => i > lastSpread && ts.isJsxAttribute(p) && p.name.getText(file) === "type");
         const init = type && ts.isJsxAttribute(type) ? type.initializer : undefined;
-        if (spread || !init || !ts.isStringLiteral(init) || !NON_TEXT.has(init.text)) out.push("input");
+        if (!init || !ts.isStringLiteral(init) || !NON_TEXT.has(init.text)) out.push("input");
       }
     }
     ts.forEachChild(node, visit);
@@ -140,7 +141,7 @@ export function rawFields(source: string): string[] {
 /** Leftovers that are not fields in a frame (a borderless command palette header, the composer textarea inside its box). Burn-down only. */
 const FIELD_BASELINE: string[] = ["layout/Composer.tsx::textarea", "layout/Palette.tsx::input"];
 /** The only files allowed to render a raw field: the primitives themselves. */
-const FIELD_PRIMITIVES = ["ui/Field.tsx", "ui/Select.tsx", "ui/Checkbox.tsx"];
+const FIELD_PRIMITIVES = ["ui/Field.tsx", "ui/Select.tsx"];
 const rawFound = files.filter((f) => !FIELD_PRIMITIVES.includes(f)).flatMap((f) => rawFields(readFileSync(resolve(src, f), "utf8")).map((tag) => `${f}::${tag}`));
 
 describe("design guard: text fields use the Field / Select primitives", () => {
@@ -285,10 +286,22 @@ describe("design guard matcher", () => {
     ['const s = "<input type=\\"text\\">"; // <textarea>', []], ["const a = <p>use an &lt;input&gt;</p>;", []], // G-F8
     ['<input onChange={(e) => f(e)} type="checkbox" />', []],
     ['<input type="checkbox" {...{ type: "text" }} />', ["input"]], // a spread can override the type
-    ['<input {...rest} type="checkbox" />', ["input"]],
+    ['<input {...rest} type="checkbox" />', []], // the literal type comes after the last spread, so it wins
+    ['<input type="checkbox" {...rest} />', ["input"]], ['<input {...rest} type="checkbox" {...more} />', ["input"]],
+    ['<input {...rest} type="text" />', ["input"]], ['<input {...rest} type={kind} />', ["input"]],
+    ['<input {...rest} id={a} type="checkbox" checked={c} />', []],
+    ["<select {...rest}>{o}</select>", ["select"]], ["<textarea {...rest} />", ["textarea"]],
     ["<Field />", []], ["<Select />", []], ["<ComposerPrimitive.Input />", []], // G-F9
   ] as const)("reads raw fields: %s (G-F3..G-F9)", (code, expected) => {
     expect(rawFields(code)).toEqual(expected);
+  });
+  it("Checkbox.tsx has no blanket exemption: it is scanned, its checkbox passes by its literal type, and a text input or select there would fail (G-F11)", () => {
+    expect(files).toContain("ui/Checkbox.tsx");
+    expect(rawFound.filter((e) => e.startsWith("ui/Checkbox.tsx::"))).toEqual([]);
+    const own = readFileSync(resolve(src, "ui/Checkbox.tsx"), "utf8");
+    expect(rawFields(own)).toEqual([]);
+    expect(rawFields(own.replace('type="checkbox"', 'type="text"'))).toEqual(["input"]);
+    expect(rawFields(`${own}\nconst x = <select>{o}</select>;`)).toEqual(["select"]);
   });
   it("exempts exactly the two primitive files, and scans every other file under ui/ (G-F10)", () => {
     expect(rawFound.some((e) => FIELD_PRIMITIVES.some((f) => e.startsWith(`${f}::`)))).toBe(false);

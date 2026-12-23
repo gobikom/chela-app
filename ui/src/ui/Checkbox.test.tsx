@@ -60,22 +60,40 @@ describe("Checkbox", () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(box).not.toBeChecked();
   });
-  it("aria-disabled stays focusable and announced but blocks click, label click and Space", async () => {
-    const onChange = vi.fn();
-    const onClick = vi.fn();
+  it("aria-disabled stays focusable and announced but blocks click, label click and Space: no onChange, onInput or onClick, and no ancestor ever sees a flipped `checked`", async () => {
+    for (const initial of [false, true]) {
+      const onChange = vi.fn();
+      const onClick = vi.fn();
+      const onInput = vi.fn();
+      const seen: boolean[] = [];
+      const user = userEvent.setup();
+      const { unmount } = render(
+        <div onInput={onInput} onClick={(event) => { if (event.target instanceof HTMLInputElement) seen.push(event.target.checked); }}>
+          <Host initial={initial} label="Missing" aria-label={undefined} aria-disabled="true" onChange={onChange} onClick={onClick} />
+        </div>,
+      );
+      const box = screen.getByRole<HTMLInputElement>("checkbox", { name: "Missing" });
+      expect(box).toBeEnabled();
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      await user.click(box);
+      await user.click(screen.getByText("Missing"));
+      box.focus();
+      expect(box).toHaveFocus();
+      await user.keyboard(" ");
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onInput).not.toHaveBeenCalled();
+      expect(onClick).not.toHaveBeenCalled();
+      expect(seen.every((value) => value === initial), `an ancestor saw ${seen.join(",")}`).toBe(true);
+      expect(box.checked).toBe(initial);
+      unmount();
+    }
+  });
+  it("Tab still reaches an aria-disabled box", async () => {
     const user = userEvent.setup();
-    render(<Host label="Missing" aria-label={undefined} aria-disabled="true" onChange={onChange} onClick={onClick} />);
-    const box = screen.getByRole("checkbox", { name: "Missing" });
-    expect(box).toBeEnabled();
-    expect(box).toHaveAttribute("aria-disabled", "true");
-    await user.click(box);
-    await user.click(screen.getByText("Missing"));
-    box.focus();
-    expect(box).toHaveFocus();
-    await user.keyboard(" ");
-    expect(onChange).not.toHaveBeenCalled();
-    expect(onClick).not.toHaveBeenCalled();
-    expect(box).not.toBeChecked();
+    render(<><button>before</button><Host aria-disabled="true" /></>);
+    await user.click(screen.getByText("before"));
+    await user.tab();
+    expect(screen.getByRole("checkbox")).toHaveFocus();
   });
   it("aria-disabled also blocks a checked box from being cleared", async () => {
     const onChange = vi.fn();
@@ -83,6 +101,25 @@ describe("Checkbox", () => {
     await userEvent.setup().click(screen.getByRole("checkbox"));
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByRole("checkbox")).toBeChecked();
+  });
+  it("a description without a visible label is still rendered and linked, for an aria-label-named box", () => {
+    render(<Host label={undefined} aria-label="Quiet" description="Why it is off." />);
+    const box = screen.getByRole("checkbox", { name: "Quiet" });
+    const id = box.getAttribute("aria-describedby")!;
+    expect(document.getElementById(id)).toHaveTextContent("Why it is off.");
+    expect(box).toHaveAccessibleDescription("Why it is off.");
+  });
+  it("every aria-describedby id this renders exists in the document", () => {
+    const { container } = render(<><Host aria-label="A" description="d1" /><Host aria-label={undefined} label="B" description="d2" /><Host aria-label="C" /></>);
+    for (const el of container.querySelectorAll("[aria-describedby]")) for (const id of el.getAttribute("aria-describedby")!.split(" ")) expect(document.getElementById(id), id).not.toBeNull();
+  });
+  it("dims a disabled box on its colours, never with opacity on the input, so the focus edge keeps full strength", () => {
+    render(<><Checkbox aria-label="N" checked={false} onChange={() => {}} disabled /><Checkbox aria-label="A" checked onChange={() => {}} aria-disabled="true" /></>);
+    for (const box of screen.getAllByRole("checkbox")) {
+      expect(box.className).not.toMatch(/(?:^|[\s:])opacity-/);
+      expect(box).toHaveClass("aria-disabled:border-control/50", "aria-disabled:bg-ctl/50", "aria-disabled:checked:bg-switch-on/50", "aria-disabled:focus-visible:border-ring", "aria-disabled:checked:focus-visible:border-ring");
+    }
+    expect(screen.getByRole("checkbox", { name: "A" }).nextElementSibling).toHaveClass("peer-aria-disabled:opacity-50");
   });
   it("passes the caller's onClick through when active", async () => {
     const onClick = vi.fn();
