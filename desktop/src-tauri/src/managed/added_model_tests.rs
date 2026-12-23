@@ -108,11 +108,12 @@ async fn an_added_model_joins_the_menu_after_the_config_models_and_is_saved() {
     );
     menu(&managed, &mut socket, &[DEFAULT, "glm-5.2", GPT, GLM]).await;
     assert_eq!(saved(&prefs)["added_models"], json!([GPT, GLM]));
-    // A repeat is the same write.
+    // A repeat of the first id changes nothing, not even the order.
     assert_eq!(
-        managed.set_added_model(Provider::Opencode, GLM, true, &keys),
+        managed.set_added_model(Provider::Opencode, GPT, true, &keys),
         ModelSave::Saved(vec![GPT.into(), GLM.into()])
     );
+    assert_eq!(saved(&prefs)["added_models"], json!([GPT, GLM]));
     // Remove one: gone from the menu and the file.
     assert_eq!(
         managed.set_added_model(Provider::Opencode, GLM, false, &keys),
@@ -475,11 +476,16 @@ async fn a_model_added_by_id_survives_a_restart_and_reaches_the_launch_task() {
         ModelSave::Saved(vec![BY_ID.into()])
     );
     assert_eq!(saved(&prefs)["added_models"], json!([BY_ID]));
+    // Pick it through the normal preferences path, then reopen the same store.
+    let offered = Catalog::with_added(DEFAULT, &[], &[BY_ID.to_owned()]).unwrap();
+    let base = managed.revisions().0;
+    assert_eq!(
+        managed.set_preferences(base, None, None, offered.get(BY_ID), None, None, None, None),
+        Save::Written
+    );
+    assert_eq!(saved(&prefs)["model"], BY_ID);
     managed.close_listener();
-    // A new start reads the same file: the id is still there and a remembered pick is honoured.
-    let file = json!({"version":1,"model":BY_ID,"added_models":[BY_ID]});
-    let dir = tempfile::tempdir().unwrap();
-    let (managed, _) = start(dir.path(), &[], Some(file), &keys);
+    let (managed, _) = start(dir.path(), &[], None, &keys);
     assert!(managed.catalog_has(BY_ID));
     let launched = managed.launch_start().model.expect("the remembered model");
     assert_eq!(launched.as_str(), BY_ID);

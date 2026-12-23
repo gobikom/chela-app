@@ -408,7 +408,7 @@ fn addable_models(ctx: &Ctx<'_>, snapshot: &keys::Snapshot) -> Vec<AddableModels
     let config = (ctx.config_ids)();
     AddProvider::ALL
         .into_iter()
-        .filter_map(|provider| {
+        .map(|provider| {
             let service = provider.service();
             let addable: Vec<&'static str> = models::suggested(service)
                 .iter()
@@ -422,7 +422,8 @@ fn addable_models(ctx: &Ctx<'_>, snapshot: &keys::Snapshot) -> Vec<AddableModels
                 // No key and no sign-in signal exist for Claude Code: the card is always usable.
                 AddProvider::ClaudeCode => true,
             };
-            (!addable.is_empty()).then(|| AddableModels {
+            // Always a row, even with nothing left to suggest: `added` and the key state still show.
+            AddableModels {
                 provider,
                 key_present,
                 added: added
@@ -431,7 +432,7 @@ fn addable_models(ctx: &Ctx<'_>, snapshot: &keys::Snapshot) -> Vec<AddableModels
                     .cloned()
                     .collect(),
                 addable,
-            })
+            }
         })
         .collect()
 }

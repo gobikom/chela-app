@@ -992,9 +992,14 @@ impl Managed {
                 return ModelSave::Unavailable;
             }
             let mut next = session.added.clone();
-            next.retain(|known| known != id);
+            // An id that is already on keeps its place: a repeat Add is a no-op, so it never
+            // moves it to the end of the menu.
             if on {
-                next.push(id.to_owned());
+                if !next.iter().any(|known| known == id) {
+                    next.push(id.to_owned());
+                }
+            } else {
+                next.retain(|known| known != id);
             }
             // Add order: the menu shows the models in the order they were turned on (#491).
             if on && !fits(&session.config, &session.extras, &next) {

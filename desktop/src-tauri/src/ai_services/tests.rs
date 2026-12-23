@@ -375,6 +375,27 @@ fn status_lists_a_claude_code_row_ready_without_a_key() {
     assert_eq!(models[1].addable, ["agent/opus", "agent/haiku"]);
 }
 
+/// #491: a provider row stays even when every suggestion is already a config model, so a custom
+/// id the person added still shows. (The current page skips a row with no `addable`, as before.)
+#[test]
+fn a_provider_row_stays_when_no_suggestion_is_left() {
+    let mut f = Fixture::new();
+    f.config_ids = vec![
+        "agent/sonnet".into(),
+        "agent/opus".into(),
+        "agent/haiku".into(),
+    ];
+    f.added = vec!["agent/claude-opus-5".into()];
+    let Reply::Status { models, .. } = f.handle(Request::Status { wait: false }) else {
+        panic!("status")
+    };
+    assert_eq!(
+        serde_json::to_value(&models[1]).unwrap(),
+        serde_json::json!({"provider":"claude_code","key_present":true,
+            "addable":[],"added":["agent/claude-opus-5"]})
+    );
+}
+
 /// #486 T-A2: a listed id goes to the host once, and the reply has an exact shape.
 #[test]
 fn model_action_saves_a_listed_id_and_the_reply_shape_is_exact() {
