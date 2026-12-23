@@ -65,7 +65,7 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
               <span className="text-muted">{t("err.login_note")}</span>
             </span>
           )}
-          {switchable && !showAction && <span className="mt-1.5 block text-muted">{t("err.more_services")}</span>}
+          {switchable && !showAction && <MoreServices />}
         </dd>
       </dl>
       {showAction && (
@@ -90,4 +90,11 @@ function KeyFix({ fallback }: { fallback: string }) {
   const { t } = useTranslation();
   const live = useAiLive();
   return <span>{live !== null ? t("err.sign_in_required.fix_app_key") : fallback}</span>;
+}
+
+/** Where another service is set up: the app's own Settings › AI services when the host manages keys, chela's setup otherwise. */
+function MoreServices() {
+  const { t } = useTranslation();
+  const live = useAiLive();
+  return <span className="mt-1.5 block text-muted">{t(live !== null ? "err.more_services_app" : "err.more_services")}</span>;
 }

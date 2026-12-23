@@ -905,6 +905,7 @@
   "err.service_generic": "AI 服务",
   "err.login_note": "终端会显示一个网址和一个代码。请在浏览器中打开网址并输入代码。",
   "err.more_services": "如需使用其他 AI 服务，请在 chela 本身的设置中配置，不在此应用中设置。",
+  "err.more_services_app": "如需使用其他 AI 服务，请在 设置 › AI 服务 中添加其密钥。",
   "err.new_task": "用其他 AI 服务启动新任务",
   "err.sign_in_required.title": "需要重新登录",
   "err.sign_in_required.what": "chela 无法将您的消息发送给 {{service}}。",

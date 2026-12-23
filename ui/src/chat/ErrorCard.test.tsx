@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -319,6 +319,35 @@ describe("the new-task action", () => {
     const c = within(card("usage_limit"));
     expect(c.queryByRole("button", { name: en["err.new_task"] })).toBeNull();
     expect(c.getByText(en["err.more_services"])).toBeVisible();
+  });
+  it("the 'another service' note points to Settings › AI services only where the host manages keys", async () => {
+    const invoke = vi.fn();
+    const host = (keys: boolean) => {
+      (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+        invoke: invoke.mockImplementation(() => Promise.resolve({ outcome: "status", keys, checkable: true, problem: null, notice: null, live: true, services: [], saved: [] })),
+      };
+    };
+    try {
+      for (const keys of [true, false]) {
+        invoke.mockReset();
+        host(keys);
+        const { task } = managed({ ...choice, models: [GPT], default_model: GPT.id });
+        act(() => task.frame(info("chatgpt")));
+        fail(task, "usage_limit");
+        const c = within(card("usage_limit"));
+        if (keys) {
+          expect(await c.findByText(en["err.more_services_app"])).toBeVisible();
+          expect(c.queryByText(en["err.more_services"])).toBeNull();
+          expect(en["err.more_services_app"]).toMatch(/Settings › AI services/);
+        } else {
+          await waitFor(() => expect(invoke).toHaveBeenCalled());
+          await act(async () => { await Promise.resolve(); });
+          expect(c.getByText(en["err.more_services"])).toBeVisible();
+          expect(c.queryByText(en["err.more_services_app"])).toBeNull();
+        }
+        cleanup();
+      }
+    } finally { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; }
   });
   it("two models from ONE service: no action (a new task could not use another service), no generic switch hint, the honest note", () => {
     const { task } = managed({ ...choice, models: [GPT, { id: "chatgpt-codex/gpt-6.3", provider: "chatgpt" }], default_model: GPT.id });

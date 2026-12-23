@@ -905,6 +905,7 @@
   "err.service_generic": "AI サービス",
   "err.login_note": "コマンドを実行すると、Web アドレスとコードが表示されます。ブラウザでそのアドレスを開き、コードを入力してください。",
   "err.more_services": "別の AI サービスを使うには、このアプリの外で chela 自体に設定してください。",
+  "err.more_services_app": "別の AI サービスを使うには、設定 › AI サービスでそのキーを追加してください。",
   "err.new_task": "別の AI サービスで新しいタスクを始める",
   "err.sign_in_required.title": "もう一度サインインしてください",
   "err.sign_in_required.what": "chela は {{service}} にメッセージを送信できませんでした。",

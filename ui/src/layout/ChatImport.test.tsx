@@ -325,6 +325,8 @@ describe("ChatImport picker", () => {
     await user.click(checks()[1]!);
     expect(document.querySelector("[data-import-counting]")).toHaveTextContent(en["settings.history.counting"]);
     expect(runButton()).toHaveAttribute("aria-disabled", "true");
+    // Really disabled (dimmed, not focusable), not just the muted look of an empty selection.
+    expect(runButton()).toBeDisabled();
     expect(document.querySelector("[data-import-evict]")).toBeNull();
     await user.click(runButton());
     expect(count(h, "import_sources")).toBe(0);
@@ -333,6 +335,7 @@ describe("ChatImport picker", () => {
     expect(document.querySelector("[data-import-counting]")).toBeNull();
     expect(document.querySelector("[data-import-evict]")).toHaveTextContent(`Earlier chats keep the ${CLOSED_LIMIT} newest chats`);
     expect(runButton()).not.toHaveAttribute("aria-disabled");
+    expect(runButton()).toBeEnabled();
     await user.click(runButton());
     await waitFor(() => expect(count(h, "import_sources")).toBe(1));
   });

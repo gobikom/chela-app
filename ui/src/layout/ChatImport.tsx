@@ -275,7 +275,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     {!counted && <span data-import-counting>{t(`${P}counting`)}</span>}
                     {evicts && <span data-import-evict>{t(`${P}evict`, { max: CLOSED_LIMIT })}</span>}
                   </div>
-                  <Button ref={runButton} variant="primary" size="sm" data-import-run aria-disabled={ticked.length === 0 || !idle || !counted || undefined}
+                  <Button ref={runButton} variant="primary" size="sm" data-import-run disabled={!counted || undefined} aria-disabled={ticked.length === 0 || !idle || !counted || undefined}
                     onClick={() => void run()}>
                     {ticked.length === 0 ? t(`${P}import_none`) : t(`${P}import_button`, { count: ticked.length })}
                   </Button>

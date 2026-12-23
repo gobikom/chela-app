@@ -905,6 +905,7 @@
   "err.service_generic": "the AI service",
   "err.login_note": "It shows a web address and a code. Open the address in your browser and enter the code.",
   "err.more_services": "To use another AI service, set it up in chela itself, outside this app.",
+  "err.more_services_app": "To use another AI service, add its key in Settings › AI services.",
   "err.new_task": "Start a new task with another AI service",
   "err.sign_in_required.title": "You need to sign in again",
   "err.sign_in_required.what": "chela couldn't send your message to {{service}}.",
