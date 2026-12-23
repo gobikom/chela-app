@@ -45,7 +45,7 @@ async function expectControlBorderContrast(page: Page, step: string) {
       return [12, 12, 12];
     };
     // A Switch is not a bare bordered control: its button is a transparent hit box and its track carries the paint (the Switch's own contrast checks cover it).
-    return [...panel.querySelectorAll('select, button:not([role="switch"])')].map((el) => {
+    return [...panel.querySelectorAll('select, input, button:not([role="switch"])')].map((el) => {
       const style = getComputedStyle(el);
       const border = parse(style.borderTopColor);
       const back = surface(el);
@@ -224,12 +224,26 @@ type AiWindow = typeof window & { __TAURI_INTERNALS__?: unknown; __aiCalls: Reco
 const KEY_MODELS = [...MODELS.slice(0, 3), { id: "claude-sonnet-5", provider: "anthropic" }, { id: "gpt-6", provider: "openai" }];
 const KEY = "sk-test-SECRETVALUE-a1F4";
 
-/** The OpenCode models the host lists for its card (#486); a copy of `models::addable`. */
+/** The OpenCode models the host suggests for its card (#486); a copy of `models::suggested`. */
 const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.2", "opencode/gpt-5.5"];
+/** A live OpenCode list (#491): more than 8 ids, so the find field shows; `kimi-k3` is not in it, so it can be added by id. */
+const OC_LIVE = ["glm-5.3", "deepseek-v4.1-flash", "qwen3-coder-plus", "minimax-m2.5", "gemini-3-flash", "mistral-large-3", "llama-5-70b", "gpt-oss-240b", "command-a-2", "nova-pro-3", "phi-6", "yi-lightning-3"].map((id) => `opencode/${id}`);
+const CC_IDS = ["agent/sonnet", "agent/opus", "agent/haiku"];
+
+type HostOptions = {
+  checkable?: boolean;
+  /** The host also sends the OpenCode row. */
+  addable?: boolean;
+  /** The host also sends the Claude Code row (it needs no key). */
+  claude?: boolean;
+  /** What a `list` action answers: the live ids (default: the three suggestions), or the built-in list. */
+  list?: "live" | "bundled";
+  liveIds?: string[];
+};
 
 /** `addable`: the host also lists OpenCode's models, and a `model` action changes the menu by calling `window.__setMenu` (exposed by the test) before it answers, like the real host publishes first. */
-async function installKeyHost(page: Page, { checkable = true, addable = false }: { checkable?: boolean; addable?: boolean } = {}) {
-  await page.addInitScript(({ canCheck, withModels, ids, menu }) => {
+async function installKeyHost(page: Page, { checkable = true, addable = false, claude = false, list = "live", liveIds = OC_IDS }: HostOptions = {}) {
+  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, ids, cc, menu }) => {
     const w = window as unknown as AiWindow & { __setMenu?: (models: { id: string; provider: string }[]) => Promise<void> };
     const saved = new Map<string, string>();
     const added = new Set<string>();
@@ -247,32 +261,41 @@ async function installKeyHost(page: Page, { checkable = true, addable = false }:
                 outcome: "status", keys: true, checkable: canCheck, problem: null,
                 services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
                 saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
-                models: withModels ? [{ provider: "opencode", key_present: saved.has("opencode"), addable: ids, added: ids.filter((id) => added.has(id)) }] : [],
+                models: [
+                  ...(withModels ? [{ provider: "opencode", key_present: saved.has("opencode"), addable: ids, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
+                  ...(withClaude ? [{ provider: "claude_code", key_present: true, addable: cc, added: [...added].filter((id) => id.startsWith("agent/")) }] : []),
+                ],
               };
+            case "list":
+              return { outcome: "model_list", provider: request.provider, source, models: source === "live" ? live : ids };
             case "save": saved.set(String(request.provider), String(request.key)); return { outcome: "saved", provider: request.provider, last4: String(request.key).slice(-4) };
             case "remove": saved.delete(String(request.provider)); return { outcome: "removed", provider: request.provider };
             case "model": {
+              const prefix = request.provider === "claude_code" ? "agent/" : "opencode/";
+              // The host's one id rule: the service's prefix, then a letter or digit.
+              if (!new RegExp(`^${prefix}[A-Za-z0-9]`).test(String(request.model))) return { outcome: "model_refused", reason: "invalid_id" };
               if (request.on === true) added.add(String(request.model)); else added.delete(String(request.model));
-              return { outcome: "model_saved", provider: request.provider, added: ids.filter((id) => added.has(id)) };
+              return { outcome: "model_saved", provider: request.provider, added: [...added].filter((id) => id.startsWith(prefix)) };
             }
             case "test": {
               // The real host says which key the Test used: the last four of the app's key, or none.
               const owner = request.model === "chatgpt-codex/gpt-6.2" ? undefined : String(request.model).startsWith("opencode/") ? "opencode" : "openai";
               const key = owner === undefined ? undefined : saved.get(owner);
-              return { outcome: "tested", result: owner === undefined ? "works" : "key_rejected", provider: owner ?? null, app_key: key !== undefined, last4: key?.slice(-4) ?? null };
+              return { outcome: "tested", result: owner === undefined || owner === "opencode" ? "works" : "key_rejected", provider: owner ?? null, app_key: key !== undefined, last4: key?.slice(-4) ?? null };
             }
             default: return { outcome: "failed" };
           }
         })();
         // The menu a key-less OpenCode has no added model in (the host hides them without a key).
         if (request.action === "model" || request.action === "remove") {
-          await w.__setMenu?.(saved.has("opencode") ? [...menu, ...ids.filter((id) => added.has(id)).map((id) => ({ id, provider: "opencode" }))] : menu);
+          const on = [...added].filter((id) => id.startsWith("agent/") || saved.has("opencode"));
+          await w.__setMenu?.([...menu, ...on.map((id) => ({ id, provider: id.startsWith("agent/") ? "claude_code" : "opencode" }))]);
         }
         w.__aiReplies.push(JSON.stringify(answer));
         return answer;
       },
     };
-  }, { canCheck: checkable, withModels: addable, ids: OC_IDS, menu: KEY_MODELS });
+  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, ids: OC_IDS, cc: CC_IDS, menu: KEY_MODELS });
 }
 
 for (const lang of ["en", "th"] as const) {
@@ -361,8 +384,8 @@ for (const lang of ["en", "th"] as const) {
         await page.getByRole("tab", { name: "บริการ AI" }).click();
       }
       const t = lang === "en"
-        ? { key: "API key for OpenCode", save: "Save", add: "Add a model", needKey: "Save your OpenCode key to add its models.", menu: "Model for new tasks", option: "glm-5.2 · OpenCode", test: "Test OpenCode" }
-        : { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", needKey: "บันทึกคีย์ OpenCode เพื่อเพิ่มโมเดลของบริการนี้", menu: "โมเดลสำหรับงานใหม่", option: "glm-5.2 · OpenCode", test: "ทดสอบ OpenCode" };
+        ? { key: "API key for OpenCode", save: "Save", add: "Add a model", needKey: "Save your OpenCode key to add its models.", menu: "Model for new tasks", option: "glm-5.2 · OpenCode", test: "Test OpenCode", works: "✓ Works · tested just now" }
+        : { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", needKey: "บันทึกคีย์ OpenCode เพื่อเพิ่มโมเดลของบริการนี้", menu: "โมเดลสำหรับงานใหม่", option: "glm-5.2 · OpenCode", test: "ทดสอบ OpenCode", works: "✓ ใช้ได้ · เพิ่งทดสอบ" };
       const panel = page.getByRole("tabpanel");
       // The row by its name, so it is still this row after the field turns into the saved mask.
       const card = panel.locator("li").filter({ has: page.locator("span.font-semibold", { hasText: /^OpenCode$/ }) });
@@ -389,8 +412,8 @@ for (const lang of ["en", "th"] as const) {
       await expect(glm).toBeChecked();
       await expect(option).toHaveCount(1);
       expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "model"))).toEqual([{ action: "model", provider: "opencode", model: "opencode/glm-5.2", on: true }]);
-      await card.getByRole("button", { name: t.test }).click();
-      await expect(card.getByRole("status")).toBeVisible();
+      await card.getByRole("button", { name: t.test, exact: true }).click();
+      await expect(card.getByText(t.works, { exact: true })).toBeVisible();
       expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "test"))).toEqual([{ action: "test", model: "opencode/glm-5.2" }]);
       await expectAxeClean(page, `add model on ${lang} ${width}`);
       await noHorizontalScroll(page, `add model ${lang} ${width}`);
@@ -401,6 +424,161 @@ for (const lang of ["en", "th"] as const) {
       await expect(option).toHaveCount(0);
     });
   }
+}
+
+// ---- #491: the live list, Add by id and the Claude Code card. Same faked host; the page never holds a key, and no request carries one.
+async function openLanguage(page: Page, lang: "en" | "th") {
+  await page.locator('[data-rail="settings"]').click();
+  if (lang === "th") {
+    await page.getByRole("tab", { name: "Language & display" }).click();
+    await page.getByText("ภาษาไทย", { exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("lang", "th");
+    await page.getByRole("tab", { name: "บริการ AI" }).click();
+  }
+}
+const WORDS = {
+  en: { key: "API key for OpenCode", save: "Save", add: "Add a model", byId: "Add by id", addId: "Add", find: "Find a model", test: "Test", works: "✓ Works · tested just now", menu: "Model for new tasks", fallback: "Couldn't get the current list from OpenCode. Showing the built-in list.", invalid: "That id can't be used. Check how it starts and its characters.", noTest: "Claude Code models can't be tested here. If a model doesn't work, the task says so." },
+  th: { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", byId: "เพิ่มด้วยรหัสโมเดล", addId: "เพิ่ม", find: "ค้นหาโมเดล", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", menu: "โมเดลสำหรับงานใหม่", fallback: "ดึงรายชื่อล่าสุดจาก OpenCode ไม่ได้ จึงแสดงรายชื่อที่มากับแอปแทน", invalid: "ใช้รหัสนี้ไม่ได้ ตรวจดูตัวอักษรที่ขึ้นต้นและอักขระที่ใช้", noTest: "ทดสอบโมเดลของ Claude Code ที่นี่ไม่ได้ ถ้าโมเดลใช้ไม่ได้ งานจะแจ้งให้ทราบ" },
+} as const;
+const opencodeCard = (page: Page) => page.getByRole("tabpanel").locator("li").filter({ has: page.locator("span.font-semibold", { hasText: /^OpenCode$/ }) });
+const claudeCard = (page: Page) => page.getByRole("tabpanel").locator("li").filter({ has: page.locator("span.font-semibold", { hasText: /^Claude \(Claude Code\)$/ }) });
+const callsOf = (page: Page, action: string) => page.evaluate((name) => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === name), action);
+
+for (const lang of ["en", "th"] as const) {
+  for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+    for (const scheme of ["light", "dark"] as const) {
+      test(`OpenCode live list and Add by id (#491, ${lang} ${scheme} ${width}x${height}): find, add kimi-k3 by id, Test it, it joins the menu, axe, 3:1 borders, no sideways scroll`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.setViewportSize({ width, height });
+        await installKeyHost(page, { addable: true, liveIds: OC_LIVE });
+        const bridge = await installFakeBridge(page, { models: KEY_MODELS });
+        await page.exposeFunction("__setMenu", (models: { id: string; provider: string }[]) => bridge.setModels(models));
+        await page.goto(MANAGED_ROUTE);
+        await openLanguage(page, lang);
+        const t = WORDS[lang];
+        const panel = page.getByRole("tabpanel");
+        const card = opencodeCard(page);
+        await page.getByLabel(t.key).fill(KEY);
+        await card.getByRole("button", { name: t.save }).click();
+        await card.getByRole("button", { name: t.add }).click();
+        // The live list: all twelve, the first ones on the card, and a find field because there are more than eight.
+        await expect(card.getByRole("switch")).toHaveCount(OC_LIVE.length);
+        await expect(card.getByText(t.fallback)).toHaveCount(0);
+        const find = card.getByLabel(t.find);
+        await expect(find).toBeVisible();
+        await expectAxeClean(page, `live list ${lang} ${scheme} ${width}`);
+        await find.fill("QWEN");
+        await expect(card.getByRole("switch")).toHaveCount(1);
+        await find.fill("");
+        await expect(card.getByRole("switch")).toHaveCount(OC_LIVE.length);
+        // Add by id: Test first (nothing is added yet), then Add.
+        const field = card.getByLabel(t.byId);
+        await field.fill("opencode/kimi-k3");
+        await card.getByRole("button", { name: `${t.test} opencode/kimi-k3` }).click();
+        await expect(card.getByText(t.works, { exact: true })).toBeVisible();
+        expect(await callsOf(page, "test")).toEqual([{ action: "test", model: "opencode/kimi-k3" }]);
+        expect(await callsOf(page, "model")).toEqual([]);
+        await expectAxeClean(page, `by id tested ${lang} ${scheme} ${width}`);
+        await card.getByRole("button", { name: t.addId, exact: true }).click();
+        const kimi = card.getByRole("switch", { name: /^kimi-k3/ });
+        await expect(kimi).toBeChecked();
+        await expect(field).toHaveValue("");
+        await expect(field).toBeFocused();
+        // On, so first.
+        await expect(card.getByRole("switch").first()).toHaveAccessibleName(/^kimi-k3/);
+        await expect(panel.getByLabel(t.menu).locator("option", { hasText: "kimi-k3 · OpenCode" })).toHaveCount(1);
+        expect(await callsOf(page, "model")).toEqual([{ action: "model", provider: "opencode", model: "opencode/kimi-k3", on: true }]);
+        expect(await callsOf(page, "list")).toEqual([{ action: "list", provider: "opencode" }]);
+        // Nothing the page sent or got carries the key.
+        expect(await page.evaluate(() => JSON.stringify((window as unknown as AiWindow).__aiCalls.filter((c) => c.action !== "save")) + (window as unknown as AiWindow).__aiReplies.join(""))).not.toContain("SECRETVALUE");
+        expect(await page.locator("body").innerHTML()).not.toContain("SECRETVALUE");
+        await expectAxeClean(page, `by id added ${lang} ${scheme} ${width}`);
+        await noHorizontalScroll(page, `by id ${lang} ${scheme} ${width}`);
+        await expectControlBorderContrast(page, `by id ${lang} ${scheme} ${width}`);
+        // A typo is caught on the page: the field is marked and nothing more is sent.
+        await field.fill("kimi-k3");
+        await field.press("Enter");
+        await expect(field).toHaveAttribute("aria-invalid", "true");
+        await expect(card.getByRole("alert")).toHaveText(t.invalid);
+        expect(await callsOf(page, "model")).toHaveLength(1);
+        await expectAxeClean(page, `by id invalid ${lang} ${scheme} ${width}`);
+        await expectControlBorderContrast(page, `by id invalid ${lang} ${scheme} ${width}`);
+      });
+    }
+  }
+}
+
+test("OpenCode list fallback (#491): a built-in answer says so in one line and still offers the three built-in models", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page, { addable: true, list: "bundled" });
+  await installFakeBridge(page, { models: KEY_MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await openLanguage(page, "en");
+  const card = opencodeCard(page);
+  await page.getByLabel(WORDS.en.key).fill(KEY);
+  await card.getByRole("button", { name: "Save" }).click();
+  await card.getByRole("button", { name: "Add a model" }).click();
+  await expect(card.getByText(WORDS.en.fallback)).toBeVisible();
+  await expect(card.getByRole("switch")).toHaveCount(3);
+  await expect(card.getByLabel(WORDS.en.find)).toHaveCount(0);
+  await expectAxeClean(page, "fallback");
+  await expectControlBorderContrast(page, "fallback");
+});
+
+for (const lang of ["en", "th"] as const) {
+  test(`Add by id with a long unbroken id (#491, ${lang} 960x640): the confirmation and the switch wrap, nothing scrolls sideways`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await installKeyHost(page, { addable: true, liveIds: OC_LIVE });
+    const bridge = await installFakeBridge(page, { models: KEY_MODELS });
+    await page.exposeFunction("__setMenu", (models: { id: string; provider: string }[]) => bridge.setModels(models));
+    await page.goto(MANAGED_ROUTE);
+    await openLanguage(page, lang);
+    const t = WORDS[lang];
+    const card = opencodeCard(page);
+    await page.getByLabel(t.key).fill(KEY);
+    await card.getByRole("button", { name: t.save }).click();
+    await card.getByRole("button", { name: t.add }).click();
+    const id = `opencode/${"a1b2c3d4e5".repeat(11)}`;
+    await card.getByLabel(t.byId).fill(id);
+    await card.getByRole("button", { name: t.addId, exact: true }).click();
+    await expect(card.getByRole("switch", { name: /^a1b2c3d4e5/ })).toBeChecked();
+    await expect(card.getByRole("status").filter({ hasText: "a1b2c3d4e5" })).toBeVisible();
+    await noHorizontalScroll(page, `long id ${lang}`);
+    await expectAxeClean(page, `long id ${lang}`);
+  });
+}
+
+for (const lang of ["en", "th"] as const) {
+  test(`Claude Code Add a model (#491, ${lang}): no key, three aliases, opus joins the menu, a bad id is refused, no Test, axe, 3:1 borders`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await installKeyHost(page, { claude: true });
+    const bridge = await installFakeBridge(page, { models: KEY_MODELS });
+    await page.exposeFunction("__setMenu", (models: { id: string; provider: string }[]) => bridge.setModels(models));
+    await page.goto(MANAGED_ROUTE);
+    await openLanguage(page, lang);
+    const t = WORDS[lang];
+    const card = claudeCard(page);
+    await card.getByRole("button", { name: t.add }).click();
+    await expect(card.getByRole("switch")).toHaveCount(3);
+    await expect(card.getByText(t.noTest)).toBeVisible();
+    await expect(card.getByRole("button", { name: new RegExp(`^${t.test}`) })).toHaveCount(0);
+    await expectAxeClean(page, `claude open ${lang}`);
+    const opus = card.getByRole("switch", { name: /^opus/ });
+    await opus.click();
+    await expect(opus).toBeChecked();
+    await expect(page.getByRole("tabpanel").getByLabel(t.menu).locator("option", { hasText: /^opus/ })).toHaveCount(1);
+    const field = card.getByLabel(t.byId);
+    await field.fill("agent/-x");
+    await field.press("Enter");
+    await expect(field).toHaveAttribute("aria-invalid", "true");
+    await expect(card.getByRole("alert")).toHaveText(t.invalid);
+    // The OpenCode card is not touched by it.
+    expect(await callsOf(page, "list")).toEqual([]);
+    expect(await callsOf(page, "model")).toEqual([{ action: "model", provider: "claude_code", model: "agent/opus", on: true }]);
+    await expectAxeClean(page, `claude invalid ${lang}`);
+    await noHorizontalScroll(page, `claude ${lang}`);
+    await expectControlBorderContrast(page, `claude ${lang}`);
+  });
 }
 
 test("keys by keyboard only: Tab to the field, type, Enter saves, focus lands on Replace; an older chela hides Test", async ({ page }) => {

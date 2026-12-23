@@ -300,16 +300,27 @@ async fn a_remembered_added_model_survives_a_restart_and_reaches_the_launch_task
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn an_added_id_that_is_also_a_config_model_appears_once() {
+async fn adding_an_id_the_config_already_offers_is_a_no_op_that_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let (managed, _) = start(dir.path(), &[GLM], None, &keys);
+    let (managed, prefs) = start(dir.path(), &[GLM], None, &keys);
     let mut socket = manage(&managed).await;
+    let before = fs::read(prefs.join(FILE_NAME)).ok();
+    // An `extras` model and the default model are both the config's own.
+    for (provider, id) in [(Provider::Opencode, GLM), (Provider::ClaudeCode, DEFAULT)] {
+        assert_eq!(
+            managed.set_added_model(provider, id, true, &keys),
+            ModelSave::Configured(vec![]),
+            "{id}"
+        );
+    }
+    assert_eq!(fs::read(prefs.join(FILE_NAME)).ok(), before);
+    // Turning it off is still the plain remove, and nothing was ever added.
     assert_eq!(
-        managed.set_added_model(Provider::Opencode, GLM, true, &keys),
-        ModelSave::Saved(vec![GLM.into()])
+        managed.set_added_model(Provider::Opencode, GLM, false, &keys),
+        ModelSave::Saved(vec![])
     );
-    menu(&managed, &mut socket, &[DEFAULT, GLM]).await;
     assert_eq!(managed.config_models(), [DEFAULT, GLM]);
+    let _ = &mut socket;
     managed.close_listener();
 }
 

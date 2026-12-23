@@ -351,7 +351,8 @@ const keyChoice = { ...choice, models: [CLAUDE, GPT, ANTHROPIC, OPENAI], default
 type Call = { action: string; [key: string]: unknown };
 /** A fake desktop host: it answers `ai_services` like the real one (the key goes in once and never comes back). */
 const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.2", "opencode/gpt-5.5"];
-function aiHost(over: { keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; modelReplyGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
+const CC_IDS = ["agent/sonnet", "agent/opus", "agent/haiku"];
+function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; listIds?: string[]; listGate?: Promise<void>; keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; modelReplyGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
   const saved = new Map<string, string>();
   const calls: Call[] = [];
   const added = new Set<string>(over.preAdded ?? []);
@@ -368,16 +369,24 @@ function aiHost(over: { keyPresent?: boolean; modelGate?: (id: string) => Promis
           live: !(over.busyAtOpen && request.wait !== true),
           services: Object.entries(over.services ?? {}).map(([provider, state]) => ({ provider, state })),
           saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
-          models: over.models ? [{ provider: "opencode", key_present: over.keyPresent ?? saved.has("opencode"), addable: OC_IDS, added: OC_IDS.filter((id) => added.has(id)) }] : [],
+          models: [
+            ...(over.models ? [{ provider: "opencode", key_present: over.keyPresent ?? saved.has("opencode"), addable: OC_IDS, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
+            ...(over.claude ? [{ provider: "claude_code", key_present: true, addable: CC_IDS, added: [...added].filter((id) => id.startsWith("agent/")) }] : []),
+          ],
         };
+      case "list":
+        await over.listGate;
+        if (over.list === "refuse") return { outcome: "model_refused", reason: "not_available" };
+        return { outcome: "model_list", provider: request.provider, source: over.list ?? "live", models: over.listIds ?? OC_IDS };
       case "model":
-        if (over.modelAnswer) return over.modelAnswer;
+        if (over.modelAnswer) { await over.modelReplyGate?.(String(request.model)); return over.modelAnswer; }
+        if (!String(request.model).startsWith(request.provider === "claude_code" ? "agent/" : "opencode/")) return { outcome: "model_refused", reason: "invalid_id" };
         await over.modelGate?.(String(request.model));
         if (request.on === true) added.add(String(request.model));
         else added.delete(String(request.model));
         {
           // Committed in request order; only the delivery of the answer can be held (and so reordered).
-          const answer = { outcome: "model_saved", provider: request.provider, added: OC_IDS.filter((id) => added.has(id)) };
+          const answer = { outcome: "model_saved", provider: request.provider, added: [...added].filter((id) => id.startsWith(request.provider === "claude_code" ? "agent/" : "opencode/")) };
           await over.modelReplyGate?.(String(request.model));
           return answer;
         }
@@ -866,4 +875,292 @@ it("the new text exists in all four languages with the same placeholders", () =>
   const keys = Object.keys(i18n.getResourceBundle("en", "translation")).filter((k) => /^ai\.(status\.(signed_in|needs_sign_in|key_saved|not_set_up|unknown|not_checkable|update_chela)|key\.|test\.|intro_live)/.test(k));
   expect(keys.length).toBeGreaterThan(35);
   for (const lang of ["th", "ja", "zh-Hans"]) for (const key of keys) expect(i18n.getResource(lang, "translation", key), `${lang} ${key}`).toBeTruthy();
+});
+
+describe("Add a model: live list, Add by id and the Claude Code card (#491)", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `opencode/model-${String(i + 1).padStart(2, "0")}`);
+  const open = async (over: Parameters<typeof aiHost>[0] = {}, name = "OpenCode") => {
+    const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" }, ...over });
+    const { u } = await openScreen(keyChoice);
+    const card = await row("Other services", name);
+    await u.click(await within(card).findByRole("button", { name: /^Add a model/ }));
+    return { host, u, card };
+  };
+  const lists = (host: { calls: Call[] }) => host.calls.filter((c) => c.action === "list");
+
+  it("asks the host for the list once, says so while it waits, then shows the live ids and an empty status", async () => {
+    let release = () => {};
+    const { host, u, card } = await open({ listGate: new Promise<void>((resolve) => { release = resolve; }), listIds: ["opencode/kimi-k3", "opencode/glm-5.3"] });
+    expect(within(card).getByText("Getting OpenCode's current models…")).toBeVisible();
+    expect(within(card).queryByRole("switch")).toBeNull();
+    release();
+    expect(await within(card).findByRole("switch", { name: "kimi-k3" })).toBeVisible();
+    expect(within(card).getAllByRole("switch").map((s) => s.closest("div")!.textContent)).toEqual(["kimi-k3opencode/kimi-k3", "glm-5.3opencode/glm-5.3"]);
+    expect(within(card).queryByText("Getting OpenCode's current models…")).toBeNull();
+    expect(within(card).queryByText(/Showing the built-in list/)).toBeNull();
+    // Closing and opening again does not ask again.
+    const button = within(card).getByRole("button", { name: /^Add a model/ });
+    await u.click(button);
+    await u.click(button);
+    expect(lists(host)).toEqual([{ action: "list", provider: "opencode" }]);
+  });
+
+  it("a built-in answer says so in one fixed line and shows the three built-in switches; a refusal does the same", async () => {
+    const first = await open({ list: "bundled", listIds: OC_IDS });
+    expect(await within(first.card).findByText("Couldn't get the current list from OpenCode. Showing the built-in list.")).toBeVisible();
+    expect(within(first.card).getAllByRole("switch")).toHaveLength(3);
+    cleanup();
+    const second = await open({ list: "refuse" });
+    expect(await within(second.card).findByText("Couldn't get the current list from OpenCode. Showing the built-in list.")).toBeVisible();
+    expect(within(second.card).getAllByRole("switch")).toHaveLength(3);
+  });
+
+  it("puts the models that are on first, keeps one that is not listed, and shows a find field only above 8 models", async () => {
+    const { card, u } = await open({ preAdded: ["opencode/mine-x", "opencode/model-03"], listIds: ids(9) });
+    await within(card).findByRole("switch", { name: "mine-x" });
+    const names = within(card).getAllByRole("switch").map((s) => s.closest("div")!.querySelector("label")!.textContent);
+    expect(names.slice(0, 2)).toEqual(["mine-x", "model-03"]);
+    expect(names).toHaveLength(10);
+    const find = within(card).getByLabelText("Find a model");
+    expect(find).toHaveAttribute("type", "search");
+    await u.type(find, "MODEL-0");
+    expect(within(card).getAllByRole("switch")).toHaveLength(9);
+    await u.clear(find);
+    await u.type(find, "nothing-like-this");
+    expect(within(card).queryByRole("switch")).toBeNull();
+    expect(within(card).getByText("No model matches.")).toBeVisible();
+  });
+
+  it("shows no find field for 8 models or fewer", async () => {
+    const { card } = await open({ listIds: ids(8) });
+    await within(card).findByRole("switch", { name: "model-01" });
+    expect(within(card).queryByLabelText("Find a model")).toBeNull();
+  });
+
+  it("shows at most 30 switches and says how many there are", async () => {
+    const { card, u } = await open({ listIds: ids(40) });
+    await within(card).findByRole("switch", { name: "model-01" });
+    expect(within(card).getAllByRole("switch")).toHaveLength(30);
+    expect(within(card).getByText("Showing 30 of 40. Type to narrow the list.")).toBeVisible();
+    await u.type(within(card).getByLabelText("Find a model"), "model-4");
+    expect(within(card).getAllByRole("switch")).toHaveLength(1);
+    expect(within(card).queryByText(/Showing 30/)).toBeNull();
+  });
+
+  it("Add by id: an id without the prefix is refused on the page and nothing is sent", async () => {
+    const { host, u, card } = await open();
+    const field = await within(card).findByLabelText("Add by id");
+    expect(field).toHaveAttribute("placeholder", "opencode/model-id");
+    expect(field).not.toHaveAttribute("aria-invalid");
+    await u.type(field, "kimi-k3{Enter}");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(within(card).getByRole("alert")).toHaveTextContent("That id can't be used. Check how it starts and its characters.");
+    expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
+    // Typing again clears the mark.
+    await u.type(field, "x");
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(within(card).queryByRole("alert")).toBeNull();
+  });
+
+  it("Add by id: a good id is sent once, the field clears and keeps focus, the switch is on first, and a line says it is in the menu", async () => {
+    const { host, u, card } = await open({ listIds: ["opencode/glm-5.3"] });
+    const field = await within(card).findByLabelText("Add by id");
+    await u.type(field, "  opencode/kimi-k3  ");
+    await u.click(within(card).getByRole("button", { name: "Add" }));
+    expect(await within(card).findByText("kimi-k3 is in the model menu.")).toBeVisible();
+    expect(host.calls.filter((c) => c.action === "model")).toEqual([{ action: "model", provider: "opencode", model: "opencode/kimi-k3", on: true }]);
+    expect(field).toHaveValue("");
+    expect(field).toHaveFocus();
+    const switches = within(card).getAllByRole("switch");
+    expect(switches[0]).toHaveAccessibleName("kimi-k3");
+    expect(switches[0]).toBeChecked();
+    // Enter submits too, and an empty field sends nothing.
+    await u.type(field, "{Enter}");
+    expect(host.calls.filter((c) => c.action === "model")).toHaveLength(1);
+    expect(within(card).getByRole("button", { name: "Add" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("a host refusal as invalid_id marks the field and shows the same line", async () => {
+    const { u, card } = await open({ modelAnswer: { outcome: "model_refused", reason: "invalid_id" } });
+    const field = await within(card).findByLabelText("Add by id");
+    await u.type(field, "opencode/kimi-k3{Enter}");
+    expect(await within(card).findByRole("alert")).toHaveTextContent("That id can't be used.");
+    expect(field).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("Test on a typed id sends the test for that id and shows the result by the field, not in the card's own line", async () => {
+    const { host, u, card } = await open();
+    const field = await within(card).findByLabelText("Add by id");
+    const test = within(card).getByRole("button", { name: "Test" });
+    expect(test).toHaveAttribute("aria-disabled", "true");
+    await u.type(field, "opencode/kimi-k3");
+    await u.click(within(card).getByRole("button", { name: "Test opencode/kimi-k3" }));
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: "opencode/kimi-k3" }]));
+    const result = await within(card).findByText("✓ Works · tested just now");
+    expect(result.id).not.toBe("");
+    expect(field.getAttribute("aria-describedby")).toContain(result.id);
+    // The result describes that id only: another id does not show it.
+    await u.clear(field);
+    await u.type(field, "opencode/other");
+    expect(within(card).queryByText("✓ Works · tested just now")).toBeNull();
+  });
+
+  it("the Add button is not available while the menu is full", async () => {
+    const eight = [CLAUDE, GPT, ANTHROPIC, OPENAI, { id: "m5", provider: "zai" }, { id: "m6", provider: "zai" }, { id: "m7", provider: "zai" }, { id: "m8", provider: "zai" }];
+    aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" } });
+    const { u } = await openScreen({ ...keyChoice, models: eight });
+    const card = await row("Other services", "OpenCode");
+    await u.click(await within(card).findByRole("button", { name: /^Add a model/ }));
+    await u.type(await within(card).findByLabelText("Add by id"), "opencode/kimi-k3");
+    expect(within(card).getByRole("button", { name: "Add" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("Claude Code: Add a model needs no key and asks for no list; three aliases, Add by id, no Test, and a fixed line says why", async () => {
+    const host = aiHost({ claude: true });
+    const { u } = await openScreen(keyChoice);
+    const card = await row("Your AI accounts", "Claude (Claude Code)");
+    expect(within(card).queryByText(/to add its models/)).toBeNull();
+    await u.click(await within(card).findByRole("button", { name: /^Add a model/ }));
+    expect(within(card).getByText("Turn on the Claude models you want in the model menu. They use your Claude Code sign-in. A change applies at once.")).toBeVisible();
+    expect(within(card).getAllByRole("switch").map((s) => s.closest("div")!.textContent)).toEqual(["sonnetagent/sonnet", "opusagent/opus", "haikuagent/haiku"]);
+    const field = within(card).getByLabelText("Add by id");
+    expect(field).toHaveAttribute("placeholder", "agent/model-id");
+    expect(within(card).queryByRole("button", { name: /^Test/ })).toBeNull();
+    const line = within(card).getByText("Claude Code models can't be tested here. If a model doesn't work, the task says so.");
+    expect(field.getAttribute("aria-describedby")).toContain(line.id);
+    expect(within(card).queryByText(/Getting|built-in list/)).toBeNull();
+    await u.type(field, "agent/claude-opus-5{Enter}");
+    expect(await within(card).findByText("claude-opus-5 is in the model menu.")).toBeVisible();
+    await u.click(within(card).getByRole("switch", { name: "opus" }));
+    await waitFor(() => expect(within(card).getByRole("switch", { name: "opus" })).toBeChecked());
+    const calls = host.calls;
+    expect(calls.filter((c) => c.action === "list")).toEqual([]);
+    expect(calls.filter((c) => c.action === "model")).toEqual([
+      { action: "model", provider: "claude_code", model: "agent/claude-opus-5", on: true },
+      { action: "model", provider: "claude_code", model: "agent/opus", on: true },
+    ]);
+  });
+
+  it("a problem on one card is not shown on the other", async () => {
+    const { u, card } = await open({ claude: true, modelAnswer: { outcome: "model_refused", reason: "not_saved" } });
+    await u.click(await within(card).findByRole("switch", { name: "glm-5.2" }));
+    expect(await within(card).findByRole("alert")).toBeVisible();
+    const claude = await row("Your AI accounts", "Claude (Claude Code)");
+    expect(within(claude).queryByRole("alert")).toBeNull();
+  });
+
+  it("an Add answer is about the id that was sent: a newer draft stays, focus is not pulled back, and the old id is turned on", async () => {
+    const gates = new Map<string, () => void>();
+    const { u, card } = await open({ modelReplyGate: (id) => new Promise<void>((resolve) => gates.set(id, resolve)) });
+    const field = await within(card).findByLabelText("Add by id");
+    await u.type(field, "opencode/kimi-k3{Enter}");
+    await waitFor(() => expect(gates.has("opencode/kimi-k3")).toBe(true));
+    await u.clear(field);
+    await u.type(field, "opencode/next-draft");
+    // Focus moved out of the form while the host was answering.
+    const elsewhere = within(card).getByRole("button", { name: /^Add a model/ });
+    elsewhere.focus();
+    gates.get("opencode/kimi-k3")!();
+    await waitFor(() => expect(within(card).getByRole("switch", { name: /kimi-k3/ })).toBeChecked());
+    // The confirmation belongs to a field that no longer holds that id, so it is not shown over the newer draft.
+    expect(within(card).queryByText("kimi-k3 is in the model menu.")).toBeNull();
+    expect(field).toHaveValue("opencode/next-draft");
+    expect(elsewhere).toHaveFocus();
+  });
+
+  it("an Add answer does not pull focus back from another control inside the form", async () => {
+    const gates = new Map<string, () => void>();
+    const { u, card } = await open({ modelReplyGate: (id) => new Promise<void>((resolve) => gates.set(id, resolve)) });
+    const field = await within(card).findByLabelText("Add by id");
+    await u.type(field, "opencode/kimi-k3{Enter}");
+    await waitFor(() => expect(gates.has("opencode/kimi-k3")).toBe(true));
+    const test = within(card).getAllByRole("button", { name: /^Test/ }).at(-1)!;
+    test.focus();
+    gates.get("opencode/kimi-k3")!();
+    await waitFor(() => expect(within(card).getByRole("switch", { name: /kimi-k3/ })).toBeChecked());
+    expect(test).toHaveFocus();
+  });
+
+  it("a refusal of the sent id is not shown against a newer draft", async () => {
+    const gates = new Map<string, () => void>();
+    const { u, card } = await open({ modelAnswer: { outcome: "model_refused", reason: "invalid_id" }, modelReplyGate: (id) => new Promise<void>((resolve) => gates.set(id, resolve)) });
+    const field = await within(card).findByLabelText("Add by id");
+    await u.type(field, "opencode/kimi-k3{Enter}");
+    await waitFor(() => expect(gates.has("opencode/kimi-k3")).toBe(true));
+    await u.type(field, "x");
+    gates.get("opencode/kimi-k3")!();
+    await waitFor(() => expect(field).not.toBeDisabled());
+    await act(async () => { await Promise.resolve(); });
+    expect(within(card).queryByRole("alert")).toBeNull();
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(field).toHaveValue("opencode/kimi-k3x");
+  });
+
+  it("the field names the alert in aria-describedby while it is invalid", async () => {
+    const { u, card } = await open();
+    const field = await within(card).findByLabelText("Add by id");
+    await u.type(field, "kimi{Enter}");
+    const alert = within(card).getByRole("alert");
+    expect(field.getAttribute("aria-describedby")).toContain(alert.id);
+  });
+
+  it("removing the OpenCode key stops Add and Test at once, before the next status answers", async () => {
+    const host = aiHost({ models: true });
+    const { u } = await openScreen(keyChoice);
+    let card = await row("Other services", "OpenCode");
+    await u.type(within(card).getByLabelText("API key for OpenCode"), "sk-oc-SECRETVALUE-a1F4");
+    await u.click(within(card).getByRole("button", { name: "Save" }));
+    card = await row("Other services", "OpenCode");
+    await u.click(await within(card).findByRole("button", { name: /^Add a model/ }));
+    expect(await within(card).findByLabelText("Add by id")).toBeVisible();
+    // Every later status is held, so only the page's own reaction to the Remove can change the card.
+    host.hold.status = new Promise<void>(() => {});
+    await u.click(within(card).getByRole("button", { name: "Remove OpenCode" }));
+    expect(await within(card).findByText("Save your OpenCode key to add its models.")).toBeVisible();
+    expect(within(card).queryByLabelText("Add by id")).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Add" })).toBeNull();
+  });
+
+  it("a model the config already offers is shown as already in the menu, not as a switch", async () => {
+    const { u, card } = await open({ modelAnswer: { outcome: "model_saved", provider: "opencode", added: [], configured: true } });
+    const field = await within(card).findByLabelText("Add by id");
+    const before = within(card).getAllByRole("switch").length;
+    await u.type(field, "opencode/deepseek-v4.1-flash{Enter}");
+    expect(await within(card).findByText("deepseek-v4.1-flash is already in the model menu.")).toBeVisible();
+    expect(within(card).getAllByRole("switch")).toHaveLength(before);
+    for (const sw of within(card).getAllByRole("switch")) expect(sw).not.toBeChecked();
+    expect(field).toHaveValue("");
+  });
+
+  it("refusals are kept per card: both show, and typing in one field clears only that card's", async () => {
+    aiHost({ models: true, claude: true, keyPresent: true, services: { opencode: "set_outside" }, modelAnswer: { outcome: "model_refused", reason: "invalid_id" } });
+    const { u } = await openScreen(keyChoice);
+    const oc = await row("Other services", "OpenCode");
+    const cc = await row("Your AI accounts", "Claude (Claude Code)");
+    await u.click(await within(oc).findByRole("button", { name: /^Add a model/ }));
+    await u.click(await within(cc).findByRole("button", { name: /^Add a model/ }));
+    await u.type(within(oc).getByLabelText("Add by id"), "opencode/kimi-k3{Enter}");
+    await u.type(within(cc).getByLabelText("Add by id"), "agent/opus-9{Enter}");
+    expect(await within(oc).findByRole("alert")).toBeVisible();
+    expect(await within(cc).findByRole("alert")).toBeVisible();
+    await u.type(within(cc).getByLabelText("Add by id"), "z");
+    expect(within(cc).queryByRole("alert")).toBeNull();
+    expect(within(oc).getByRole("alert")).toBeVisible();
+  });
+
+  it("a Test started from the form announces in the form only, even when the id is the card's own model", async () => {
+    const OC = { id: "opencode/deepseek-v4.1-flash", provider: "opencode" };
+    const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" } });
+    const { u } = await openScreen({ ...keyChoice, models: [...keyChoice.models, OC] });
+    const card = await row("Other services", "OpenCode");
+    await u.click(await within(card).findByRole("button", { name: /^Add a model/ }));
+    const field = await within(card).findByLabelText("Add by id");
+    await u.type(field, OC.id);
+    const test = within(card).getByRole("button", { name: `Test ${OC.id}` });
+    await u.click(test);
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: OC.id }]));
+    const result = await within(card).findByText("✓ Works · tested just now");
+    expect(within(card).getAllByText("✓ Works · tested just now")).toHaveLength(1);
+    expect(test.getAttribute("aria-describedby")).toBe(result.id);
+  });
 });

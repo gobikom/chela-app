@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, setModel as sendModel, testService, type AiStatus, type KeyProblem, type KeyProvider, type ModelProblem, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
+import { aiStatus, canManageKeys, keyMark, listModels, removeKey, saveKey, setModel as sendModel, testService, type AiStatus, type KeyProblem, type KeyProvider, type ModelProblem, type ModelProvider, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
 import type { Provider } from "../protocol";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -20,7 +20,17 @@ const STATE_TEXT: Record<ServiceState, string> = {
 };
 
 /** `model`: the model id that was tested; a line is shown only while that is still the card's Test target (#486). `mark`: which key the result is about (see `KeyMark`); `null` for a refusal, which describes no key. */
-export type TestLine = { kind: "running"; model: string } | { kind: "done"; model: string; result: TestResult | Refusal; mark: string | null };
+export type TestLine = { kind: "running"; model: string; from: TestFrom } | { kind: "done"; model: string; from: TestFrom; result: TestResult | Refusal; mark: string | null };
+/** Which control started a Test: only that control's result region announces it. */
+export type TestFrom = "card" | "form";
+/** How a model change ended: it is in the menu now, it already was (the config offers it), or why not. */
+export type ModelOutcome = "saved" | "configured" | ModelProblem;
+
+/**
+ * What a card's Add a model list is: waiting for the host, or the host's answer. `models` is `null` when the host did not answer at all
+ * (the card then shows the built-in suggestions from the status).
+ */
+export type ListState = { kind: "loading" } | { kind: "live" | "bundled"; models: string[] | null };
 
 export type Live = {
   status: AiStatus;
@@ -33,11 +43,15 @@ export type Live = {
   state: (provider: Provider) => ServiceState | "not_checkable";
   save: (provider: KeyProvider, key: string) => Promise<boolean>;
   remove: (provider: KeyProvider) => Promise<boolean>;
-  test: (provider: Provider, model: string) => Promise<void>;
+  test: (provider: Provider, model: string, from?: TestFrom) => Promise<void>;
   /** Turns one model of a service's list on or off in the model menu (#486). `true`: the host saved it. */
-  setModel: (provider: KeyProvider, id: string, on: boolean) => Promise<boolean>;
-  /** Why the last change was refused, until the next try. */
-  modelNotice: ModelProblem | null;
+  setModel: (provider: ModelProvider, id: string, on: boolean) => Promise<ModelOutcome>;
+  /** Why the last change was refused, per card, until that card's next try or edit. */
+  modelNotice: Partial<Record<ModelProvider, ModelProblem>>;
+  clearModelNotice: (provider: ModelProvider) => void;
+  /** The list each card offers (#491). A card asks once per page visit; the host keeps the answer for the app session. */
+  lists: Partial<Record<ModelProvider, ListState>>;
+  loadList: (provider: ModelProvider) => Promise<void>;
   /** The models being saved right now: one request per id, others stay usable. */
   savingModels: ReadonlySet<string>;
 };
@@ -47,7 +61,9 @@ export function useAiLive(): Live | null {
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [notice, setNotice] = useState<KeyProblem | null>(null);
   const [testing, setTesting] = useState<Provider | null>(null);
-  const [modelNotice, setModelNotice] = useState<ModelProblem | null>(null);
+  const [modelNotice, setModelNotice] = useState<Partial<Record<ModelProvider, ModelProblem>>>({});
+  const [lists, setLists] = useState<Partial<Record<ModelProvider, ListState>>>({});
+  const asked = useRef(new Set<ModelProvider>());
   const [savingModels, setSavingModels] = useState<ReadonlySet<string>>(new Set());
   const pending = useRef(new Set<string>());
   const [lines, setLines] = useState<Partial<Record<Provider, TestLine>>>({});
@@ -100,25 +116,45 @@ export function useAiLive(): Live | null {
       if (s === null) return s;
       const saved = { ...s.saved };
       delete saved[provider];
-      return { ...s, saved };
+      // OpenCode's Add and Test stop at once; the status that follows says whether a key in the environment still allows them.
+      const row = provider === "opencode" ? s.models.opencode : undefined;
+      return { ...s, saved, models: row === undefined ? s.models : { ...s.models, opencode: { ...row, keyPresent: false } } };
     });
     void refresh();
     return true;
   }, [refresh]);
-  const setModel = useCallback(async (provider: KeyProvider, id: string, on: boolean) => {
+  const loadList = useCallback(async (provider: ModelProvider) => {
+    // At most once per provider while this tab is open. The host keeps a good answer for the app session and asks again after a failed one.
+    if (asked.current.has(provider)) return;
+    asked.current.add(provider);
+    setLists((all) => ({ ...all, [provider]: { kind: "loading" } }));
+    const out = await listModels(provider);
+    if (!alive.current) return;
+    setLists((all) => ({ ...all, [provider]: out.kind === "list" ? { kind: out.source, models: out.models } : { kind: "bundled", models: null } }));
+  }, []);
+  const clearModelNotice = useCallback((provider: ModelProvider) => setModelNotice((all) => {
+    if (all[provider] === undefined) return all;
+    const next = { ...all };
+    delete next[provider];
+    return next;
+  }), []);
+  const setModel = useCallback(async (provider: ModelProvider, id: string, on: boolean) => {
     // One request per model at a time: a second activation of the same switch is ignored until the host answers.
-    if (pending.current.has(id)) return false;
+    if (pending.current.has(id)) return "not_saved";
     pending.current.add(id);
     setSavingModels(new Set(pending.current));
-    setModelNotice(null);
+    clearModelNotice(provider);
     const result = await sendModel(provider, id, on);
     pending.current.delete(id);
-    if (!alive.current) return false;
+    if (!alive.current) return "not_saved";
     setSavingModels(new Set(pending.current));
     if (result.kind !== "saved") {
-      setModelNotice(result.kind === "refused" ? result.problem : "not_saved");
-      return false;
+      const problem = result.kind === "refused" ? result.problem : "not_saved";
+      setModelNotice((all) => ({ ...all, [provider]: problem }));
+      return problem;
     }
+    // Already the config's own model: the host wrote nothing, so the card's switches do not change.
+    if (result.configured === true) return "configured";
     // Keep the provider's row (the key answer, the list) and change only this model's membership, from the
     // host's answer about this id. Merged by id, so a late answer for one switch cannot roll back another.
     const isOn = result.added.includes(id);
@@ -129,15 +165,15 @@ export function useAiLive(): Live | null {
       return { ...s, models: { ...s.models, [provider]: { ...row, added } } };
     });
     void refresh();
-    return true;
-  }, [refresh]);
-  const test = useCallback(async (provider: Provider, model: string) => {
+    return "saved";
+  }, [refresh, clearModelNotice]);
+  const test = useCallback(async (provider: Provider, model: string, from: TestFrom = "card") => {
     setTesting(provider);
-    setLines((all) => ({ ...all, [provider]: { kind: "running", model } }));
+    setLines((all) => ({ ...all, [provider]: { kind: "running", model, from } }));
     const out = await testService(model);
     if (!alive.current) return;
     setTesting(null);
-    setLines((all) => ({ ...all, [provider]: { kind: "done", model, result: out.kind === "tested" ? out.result : out.kind, mark: out.kind === "tested" ? out.mark : null } }));
+    setLines((all) => ({ ...all, [provider]: { kind: "done", model, from, result: out.kind === "tested" ? out.result : out.kind, mark: out.kind === "tested" ? out.mark : null } }));
     await refresh();
   }, [refresh]);
 
@@ -151,7 +187,7 @@ export function useAiLive(): Live | null {
     if (provider in status.saved) return "key_saved";
     return status.checkable ? (status.services[provider] ?? "unknown") : "not_checkable";
   };
-  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, savingModels };
+  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, clearModelNotice, lists, loadList, savingModels };
 }
 
 /** A status pill: a Badge, not a button. */
@@ -161,7 +197,7 @@ export function StatusPill({ state }: { state: ServiceState | "not_checkable" })
   return <Badge tone={STATE_TONE[state]}>{t(STATE_TEXT[state])}</Badge>;
 }
 
-const FAIL: Record<TestResult | Refusal, string> = {
+export const FAIL: Record<TestResult | Refusal, string> = {
   works: "ai.test.works",
   key_rejected: "ai.test.fail.key_rejected",
   not_signed_in: "ai.test.fail.not_signed_in",
@@ -202,7 +238,7 @@ export function TestResultLine({ id, ...props }: TestProps & { id: string }) {
   const { t } = useTranslation();
   // A result belongs to the model it tested: once that model is gone, or the target changed, it is not shown.
   const recorded = props.live.lines[props.provider];
-  const line = recorded !== undefined && recorded.model === props.model ? recorded : undefined;
+  const line = recorded !== undefined && recorded.model === props.model && recorded.from === "card" ? recorded : undefined;
   const reason = reasonOf(props);
   const text = line === undefined ? (reason === null ? "" : t(reason)) : line.kind === "running" ? t("ai.test.running") : t(FAIL[line.result]);
   const tone = line?.kind === "done" ? (line.result === "works" ? "text-ok" : "text-bad") : "text-muted";

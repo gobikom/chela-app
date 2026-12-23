@@ -415,7 +415,8 @@ fn model_action_saves_a_listed_id_and_the_reply_shape_is_exact() {
         reply,
         Reply::ModelSaved {
             provider: AddProvider::Opencode,
-            added: vec!["opencode/glm-5.2".into()]
+            added: vec!["opencode/glm-5.2".into()],
+            configured: false
         }
     );
     assert_eq!(
@@ -485,6 +486,25 @@ fn status_lists_the_addable_models_of_providers_with_a_list() {
     );
 }
 
+/// #491: an Add of an id the config already offers is a success that says so, and the reply carries the flag only then.
+#[test]
+fn a_model_the_config_already_offers_is_reported_as_configured() {
+    let mut f = Fixture::new();
+    f.model_answer = || ModelSave::Configured(vec![]);
+    let reply = f.handle(model_request("claude_code", "agent/claude-x", true));
+    assert_eq!(
+        serde_json::to_value(&reply).unwrap(),
+        serde_json::json!({"outcome":"model_saved","provider":"claude_code","added":[],"configured":true})
+    );
+    assert!(matches!(
+        reply,
+        Reply::ModelSaved {
+            configured: true,
+            ..
+        }
+    ));
+}
+
 /// #486 T-A4/T-A5: the log line for a model change is two fixed words, and an extra field is
 /// refused whole.
 #[test]
@@ -494,7 +514,8 @@ fn model_log_line_has_no_id_and_unknown_fields_are_refused() {
             "model",
             Reply::ModelSaved {
                 provider: AddProvider::Opencode,
-                added: vec![]
+                added: vec![],
+                configured: false
             }
             .code()
         ),
