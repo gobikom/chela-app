@@ -931,7 +931,7 @@
   "err.claude_not_found.title": "ไม่พบ Claude Code",
   "err.claude_not_found.what": "chela เริ่ม Claude Code ไม่ได้ จึงหยุดคำตอบนี้",
   "err.claude_not_found.why": "ยังไม่ได้ติดตั้ง Claude Code ในคอมพิวเตอร์เครื่องนี้ หรือแอปหาไม่พบ",
-  "err.claude_not_found.fix": "ติดตั้ง Claude Code และลงชื่อเข้าใช้ แล้วส่งข้อความอีกครั้ง",
+  "err.claude_not_found.fix": "ติดตั้ง Claude Code และเข้าสู่ระบบ แล้วส่งข้อความอีกครั้ง",
   "err.unknown.title": "เกิดข้อผิดพลาดบางอย่าง",
   "err.unknown.what": "chela หยุดคำตอบนี้",
   "err.unknown.why": "chela ไม่ได้แจ้งว่าปัญหาคืออะไร",
