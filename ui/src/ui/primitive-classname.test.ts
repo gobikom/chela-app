@@ -4,9 +4,9 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // `className` on a primitive is layout only (AGENTS.md). Text size, colour and weight come from the primitive's props (Card `size` / `tone`),
-// or from an inner element. This fails on any <Card> or <Switch> whose className carries a text-* or font-* utility.
+// or from an inner element. This fails on any <Card>, <Switch> or <Checkbox> whose className carries a text-* or font-* utility.
 const TEXT = /(?:^|:)(?:text-(?!center$|start$|end$|left$|right$|wrap$|nowrap$|balance$|ellipsis$|clip$)|font-|leading-|tracking-|italic$|uppercase$|truncate$)/;
-const PRIMITIVES = new Set(["Card", "Switch"]);
+const PRIMITIVES = new Set(["Card", "Switch", "Checkbox"]);
 
 export function textClassNames(source: string): string[] {
   const file = ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

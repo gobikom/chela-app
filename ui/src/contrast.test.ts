@@ -289,6 +289,15 @@ const CHIPS = [
   "t|accent-fg|accent|nav item count badge",
   "t|muted|panel|nav item key hint",
   "t|text2|panel>ctl|nav item idle on hover",
+  // #492 Checkbox: the unchecked edge on its own fill and on the surfaces it sits on; the checked fill on the card, and the tick on that fill
+  // (the same pair as the switch thumb, repeated so the checkbox is covered on its own); the focus edge (ring) on the card and on its checked fill.
+  "u|control|card>ctl|checkbox edge/its fill",
+  "u|control|card|checkbox edge/card",
+  "u|control|bg|checkbox edge/page",
+  "u|control|panel|checkbox edge/panel",
+  "u|switch-on|card|checkbox checked/card",
+  "u|switch-on-thumb|switch-on|checkbox tick/fill",
+  "u|ring|card|checkbox focus edge/card",
 ];
 const NEED: Record<string, number> = { t: 4.5, u: 3 };
 
