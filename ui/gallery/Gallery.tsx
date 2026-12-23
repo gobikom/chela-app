@@ -331,6 +331,7 @@ function Marks() {
   return (
     <Section primitive="ChelaMark">
       <Row label="sizes"><ChelaMark size={16} /><ChelaMark size={24} /><ChelaMark size={48} /><ChelaMark size={96} /></Row>
+      <Row label="pinch (Thinking only)"><ChelaMark size={20} pinch /><ChelaMark size={48} pinch /></Row>
     </Section>
   );
 }
