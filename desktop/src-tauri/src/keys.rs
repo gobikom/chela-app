@@ -78,17 +78,6 @@ impl KeyProvider {
         }
     }
 
-    /// The service this key is for.
-    pub(crate) fn service(self) -> chela_bridge::models::Provider {
-        use chela_bridge::models::Provider;
-        match self {
-            Self::Anthropic => Provider::Anthropic,
-            Self::Openai => Provider::Openai,
-            Self::Deepseek => Provider::Deepseek,
-            Self::Opencode => Provider::Opencode,
-        }
-    }
-
     /// The provider whose key a model id would use, if the app stores one for it.
     pub(crate) fn of_model(model: &str) -> Option<Self> {
         Self::of_model_provider(chela_bridge::models::Provider::for_id(model))

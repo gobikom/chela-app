@@ -80,8 +80,8 @@ pub(crate) struct Record {
     pub recent_folders: Vec<String>,
     /// Valid bots only: at most [`MAX_BOTS`], unique ids (#356).
     pub bots: Vec<Bot>,
-    /// Ids of [`models::addable`] the person turned on from an AI services card (#486): unique,
-    /// in file order. Whether the model is offered also depends on its provider having a key.
+    /// Ids that pass [`models::addable_id`] the person turned on from an AI services card (#486,
+    /// #491): unique, in add order. Whether the model is offered also depends on its provider having a key.
     pub added_models: Vec<String>,
 }
 
@@ -174,25 +174,22 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         }
     }
     bot_list.truncate(MAX_BOTS);
-    // An id outside its provider's closed list (hand-edited, or from a newer app), a bad entry
-    // and a repeat are each dropped on their own; the rest are kept (#486).
+    // An id that fails the one id rule (hand-edited, or from a newer app), a bad entry and a
+    // repeat are each dropped on their own; the rest are kept, up to the menu limit. File order
+    // is the add order; the person's own edit may reorder their own menu (#491).
     let mut added_models: Vec<String> = Vec::new();
     if let Value::Array(items) = take("added_models") {
         for item in items {
+            if added_models.len() >= models::MAX_MODELS {
+                break;
+            }
             if let Value::String(id) = item
-                && models::check(&id).is_ok()
-                && models::addable(models::Provider::for_id(&id)).contains(&id.as_str())
+                && models::addable_id(models::Provider::for_id(&id), &id)
                 && !added_models.contains(&id)
             {
                 added_models.push(id);
             }
         }
-        // The closed list's order, so a hand-edited file cannot change the menu order (#486).
-        added_models.sort_by_key(|id| {
-            models::addable(models::Provider::for_id(id))
-                .iter()
-                .position(|listed| listed == id)
-        });
     }
     Ok(Record {
         language,

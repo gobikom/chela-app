@@ -70,7 +70,7 @@ impl Fixture {
              rec() {{ for n in ANTHROPIC_API_KEY OPENAI_API_KEY DEEPSEEK_API_KEY OPENCODE_API_KEY; do\n\
              eval v=\"\\${{$n}}\"\n\
              case \"$v\" in '') echo \"$n=<unset>\";; sk-test-*) echo \"$n=$v\";; *) echo \"$n=<other>\";; esac\n\
-             done; case \"$CHELA_MODEL\" in '') echo 'CHELA_MODEL=<unset>';; claude-sonnet-5|chela/claude-sonnet-5|gpt-6|chela/gpt-6|opencode/deepseek-v4.1-flash) echo \"CHELA_MODEL=$CHELA_MODEL\";; *) echo 'CHELA_MODEL=<other>';; esac; }}\n\
+             done; case \"$CHELA_MODEL\" in '') echo 'CHELA_MODEL=<unset>';; claude-sonnet-5|chela/claude-sonnet-5|gpt-6|chela/gpt-6|opencode/deepseek-v4.1-flash|opencode/kimi-k3) echo \"CHELA_MODEL=$CHELA_MODEL\";; *) echo 'CHELA_MODEL=<other>';; esac; }}\n\
              case \"$1\" in\n\
              --version) echo 'chela {version}' ;;\n\
              auth) rec > '{d}/status_env'; printf '%s\\n' \"$@\" > '{d}/status_argv'\n{status}\n ;;\n\
@@ -235,18 +235,27 @@ const OPENCODE_IDS: [&str; 3] = [
     "opencode/gpt-5.5",
 ];
 
-/// The `models` rows a status carries when only OpenCode has a closed list.
+/// The `models` rows a status carries: OpenCode with its three suggestions, and Claude Code,
+/// which is always ready (#491).
 fn opencode_models(added: &[&str]) -> Vec<AddableModels> {
     opencode_models_with(added, false)
 }
 
 fn opencode_models_with(added: &[&str], key_present: bool) -> Vec<AddableModels> {
-    vec![AddableModels {
-        provider: KeyProvider::Opencode,
-        key_present,
-        addable: OPENCODE_IDS.to_vec(),
-        added: added.iter().map(|id| (*id).to_owned()).collect(),
-    }]
+    vec![
+        AddableModels {
+            provider: AddProvider::Opencode,
+            key_present,
+            addable: OPENCODE_IDS.to_vec(),
+            added: added.iter().map(|id| (*id).to_owned()).collect(),
+        },
+        AddableModels {
+            provider: AddProvider::ClaudeCode,
+            key_present: true,
+            addable: vec!["agent/sonnet", "agent/opus", "agent/haiku"],
+            added: Vec::new(),
+        },
+    ]
 }
 
 fn model_request(provider: &str, model: &str, on: bool) -> Request {
@@ -259,18 +268,35 @@ fn model_request(provider: &str, model: &str, on: bool) -> Request {
 fn model_action_refuses_ids_outside_the_closed_list() {
     let f = Fixture::new();
     for (provider, id) in [
-        ("opencode", "opencode/not-listed"),
+        ("opencode", "opencode/"),
         ("opencode", "glm-5.2"),
+        ("opencode", "kimi-k3"),
         ("opencode", "-x"),
-        ("anthropic", "opencode/glm-5.2"),
-        ("anthropic", "claude-sonnet-5"),
+        ("opencode", "opencode/-x"),
+        ("opencode", "opencode/a b"),
+        ("opencode", "opencode/a//b"),
+        ("opencode", "opencode/../x"),
+        ("opencode", "agent/sonnet"),
+        ("opencode", "chela/opencode/x"),
+        ("claude_code", "agent/"),
+        ("claude_code", "agent/-x"),
+        ("claude_code", "opencode/kimi-k3"),
+        ("claude_code", "sonnet"),
     ] {
         assert_eq!(
             f.handle(model_request(provider, id, true)),
             Reply::ModelRefused {
-                reason: ModelProblem::NotOffered
+                reason: ModelProblem::InvalidId
             },
             "{id}"
+        );
+    }
+    // A provider the card does not have is refused whole, as any unknown request.
+    for provider in ["anthropic", "openai", "deepseek", "zai"] {
+        assert!(
+            decode(serde_json::json!({"action":"model","provider":provider,"model":"x","on":true}))
+                .is_err(),
+            "{provider}"
         );
     }
     assert!(f.model_calls.borrow().is_empty());
@@ -285,6 +311,70 @@ fn model_action_refuses_ids_outside_the_closed_list() {
     assert!(f.model_calls.borrow().is_empty());
 }
 
+/// #491: an id typed by hand that passes the id rule reaches the host, for either card, and the
+/// reply names the card's provider.
+#[test]
+fn model_action_saves_an_id_typed_by_hand_for_each_card() {
+    let f = Fixture::new();
+    for (provider, id, wire) in [
+        (AddProvider::Opencode, "opencode/kimi-k3", "opencode"),
+        (
+            AddProvider::ClaudeCode,
+            "agent/claude-opus-5",
+            "claude_code",
+        ),
+    ] {
+        let reply = f.handle(model_request(wire, id, true));
+        assert!(matches!(reply, Reply::ModelSaved { provider: got, .. } if got == provider));
+        assert_eq!(f.model_calls.borrow().last().unwrap().1, id);
+    }
+    assert_eq!(f.model_calls.borrow().len(), 2);
+}
+
+/// #491: Claude Code needs no key, so a model is saved with none and the reply says so.
+#[test]
+fn a_claude_code_model_is_saved_without_a_key() {
+    let mut f = Fixture::new();
+    f.model_answer = || ModelSave::Saved(vec!["agent/opus".into(), "opencode/glm-5.2".into()]);
+    let reply = f.handle(model_request("claude_code", "agent/opus", true));
+    // The reply lists only the ids that route to the card's own provider.
+    assert_eq!(
+        serde_json::to_value(&reply).unwrap(),
+        serde_json::json!({"outcome":"model_saved","provider":"claude_code","added":["agent/opus"]})
+    );
+    assert_eq!(
+        f.model_calls.take(),
+        [(Provider::ClaudeCode, "agent/opus".to_owned(), true)]
+    );
+}
+
+/// #491: status has a Claude Code row, ready without a key, and OpenCode keeps its own gate.
+#[test]
+fn status_lists_a_claude_code_row_ready_without_a_key() {
+    let mut f = Fixture::new();
+    f.added = vec!["agent/opus".into(), "opencode/kimi-k3".into()];
+    let Reply::Status { models, .. } = f.handle(Request::Status { wait: false }) else {
+        panic!("status")
+    };
+    assert_eq!(
+        serde_json::to_value(&models).unwrap(),
+        serde_json::json!([
+            {"provider":"opencode","key_present":false,
+             "addable":["opencode/deepseek-v4.1-flash","opencode/glm-5.2","opencode/gpt-5.5"],
+             "added":["opencode/kimi-k3"]},
+            {"provider":"claude_code","key_present":true,
+             "addable":["agent/sonnet","agent/opus","agent/haiku"],
+             "added":["agent/opus"]}
+        ])
+    );
+    // A config model is left out of the suggestions.
+    f.config_ids = vec!["agent/sonnet".into()];
+    let Reply::Status { models, .. } = f.handle(Request::Status { wait: false }) else {
+        panic!("status")
+    };
+    assert_eq!(models[1].addable, ["agent/opus", "agent/haiku"]);
+}
+
 /// #486 T-A2: a listed id goes to the host once, and the reply has an exact shape.
 #[test]
 fn model_action_saves_a_listed_id_and_the_reply_shape_is_exact() {
@@ -293,7 +383,7 @@ fn model_action_saves_a_listed_id_and_the_reply_shape_is_exact() {
     assert_eq!(
         reply,
         Reply::ModelSaved {
-            provider: KeyProvider::Opencode,
+            provider: AddProvider::Opencode,
             added: vec!["opencode/glm-5.2".into()]
         }
     );
@@ -348,19 +438,19 @@ fn status_lists_the_addable_models_of_providers_with_a_list() {
         panic!("status")
     };
     assert_eq!(
-        models,
-        [AddableModels {
-            provider: KeyProvider::Opencode,
+        models[0],
+        AddableModels {
+            provider: AddProvider::Opencode,
             key_present: false,
             addable: vec!["opencode/deepseek-v4.1-flash", "opencode/glm-5.2"],
             added: vec!["opencode/glm-5.2".into()],
-        }]
+        }
     );
     assert_eq!(
-        serde_json::to_value(&models).unwrap(),
-        serde_json::json!([{"provider":"opencode","key_present":false,
+        serde_json::to_value(&models[0]).unwrap(),
+        serde_json::json!({"provider":"opencode","key_present":false,
             "addable":["opencode/deepseek-v4.1-flash","opencode/glm-5.2"],
-            "added":["opencode/glm-5.2"]}])
+            "added":["opencode/glm-5.2"]})
     );
 }
 
@@ -372,7 +462,7 @@ fn model_log_line_has_no_id_and_unknown_fields_are_refused() {
         log_line(
             "model",
             Reply::ModelSaved {
-                provider: KeyProvider::Opencode,
+                provider: AddProvider::Opencode,
                 added: vec![]
             }
             .code()
@@ -972,6 +1062,59 @@ fn test_refuses_claude_code_and_unknown_models() {
     assert!(!f.path("test_argv").exists());
     let none = Fixture::new();
     assert_eq!(none.test("claude-sonnet-5"), Reply::Unavailable);
+}
+
+/// #491 B7: ids that fail the id rule, and Claude Code ids, are refused and chela is not run.
+#[cfg(unix)]
+#[test]
+fn test_refuses_a_typed_id_that_fails_the_id_rule() {
+    let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
+    for model in [
+        "opencode/-x",
+        "opencode/",
+        "opencode/a b",
+        "opencode/a//b",
+        "chela/opencode/x",
+        "agent/sonnet",
+        "agent/opus",
+        "kimi-k3",
+    ] {
+        assert_eq!(
+            f.test(model),
+            Reply::Refused {
+                reason: KeyError::Invalid
+            },
+            "{model}"
+        );
+    }
+    assert!(!f.path("test_argv").exists());
+}
+
+/// #491 B6: an OpenCode id that is not in the menu may be tested before it is added, with the
+/// OpenCode key only.
+#[cfg(unix)]
+#[test]
+fn an_opencode_id_not_in_the_menu_is_tested_with_the_opencode_key() {
+    let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
+    f.save(KeyProvider::Deepseek, "sk-test-deepseek-DD11");
+    f.save(KeyProvider::Opencode, "sk-test-opencode-OC42");
+    let reply = f.test("opencode/kimi-k3");
+    assert!(matches!(
+        &reply,
+        Reply::Tested {
+            result: TestResult::Works,
+            provider: Some(KeyProvider::Opencode),
+            app_key: true,
+            ..
+        }
+    ));
+    let env = fs::read_to_string(f.path("test_env")).unwrap();
+    assert!(env.contains("CHELA_MODEL=opencode/kimi-k3"), "{env}");
+    assert!(
+        env.contains("OPENCODE_API_KEY=sk-test-opencode-OC42"),
+        "{env}"
+    );
+    assert!(env.contains("DEEPSEEK_API_KEY=<unset>"), "{env}");
 }
 
 /// P4 / BC11: one probe at a time. Test is refused as busy; a status request does not need the

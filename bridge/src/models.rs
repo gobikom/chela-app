@@ -117,20 +117,49 @@ impl Provider {
     }
 }
 
-/// The OpenCode ids a person may turn on from the OpenCode card (#486).
-const OPENCODE_ADDABLE: &[&str] = &[
+/// The OpenCode ids the card offers before any live list is known (#486, #491). Suggestions
+/// only: the rule for what may be added is [`addable_id`].
+const OPENCODE_SUGGESTED: &[&str] = &[
     "opencode/deepseek-v4.1-flash",
     "opencode/glm-5.2",
     "opencode/gpt-5.5",
 ];
 
-/// The ids the app may add to the model menu from a provider card (#486). Closed: the person
-/// never types one, and no other id reaches `added_models`. Only OpenCode has a list for now.
-pub fn addable(provider: Provider) -> &'static [&'static str] {
+/// The Claude Code aliases the card offers (#491). They track the latest model of each family.
+const CLAUDE_CODE_SUGGESTED: &[&str] = &["agent/sonnet", "agent/opus", "agent/haiku"];
+
+/// The ids a provider card suggests in the model menu (#486, #491). Suggestions only: any id
+/// that passes [`addable_id`] may be added.
+pub fn suggested(provider: Provider) -> &'static [&'static str] {
     match provider {
-        Provider::Opencode => OPENCODE_ADDABLE,
+        Provider::Opencode => OPENCODE_SUGGESTED,
+        Provider::ClaudeCode => CLAUDE_CODE_SUGGESTED,
         _ => &[],
     }
+}
+
+/// The id prefix of a provider whose models the app lets a person add; `None` for the others.
+pub fn prefix(provider: Provider) -> Option<&'static str> {
+    match provider {
+        Provider::Opencode => Some("opencode/"),
+        Provider::ClaudeCode => Some("agent/"),
+        _ => None,
+    }
+}
+
+/// The one rule for an id that may reach `added_models`, the catalog, `CHELA_MODEL` or
+/// `claude --model` (#491): the provider's exact prefix, then an alphanumeric first character
+/// (so no flag-shaped remainder), the syntax rule [`check`], and routing back to the same
+/// provider (which refuses a second spelling such as `chela/opencode/x`).
+pub fn addable_id(provider: Provider, id: &str) -> bool {
+    let Some(prefix) = prefix(provider) else {
+        return false;
+    };
+    id.strip_prefix(prefix)
+        .and_then(|rest| rest.bytes().next())
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && check(id).is_ok()
+        && Provider::for_id(id) == provider
 }
 
 /// The offered models: the default first, then the extras in config order, deduplicated, at
@@ -299,17 +328,72 @@ mod tests {
     }
 
     #[test]
-    fn addable_ids_route_to_their_provider_and_pass_check() {
+    fn suggested_ids_route_to_their_provider_and_pass_the_id_rule() {
         use Provider::*;
         for provider in Provider::ALL {
-            let ids = addable(provider);
+            let ids = suggested(provider);
             for (i, id) in ids.iter().enumerate() {
                 assert_eq!(check(id), Ok(()), "{id}");
                 assert_eq!(Provider::for_id(id), provider, "{id}");
+                assert!(addable_id(provider, id), "{id}");
                 assert!(!ids[..i].contains(id), "duplicate {id}");
             }
-            assert_eq!(ids.is_empty(), provider != Opencode, "{provider:?}");
+            assert_eq!(
+                ids.is_empty(),
+                !matches!(provider, Opencode | ClaudeCode),
+                "{provider:?}"
+            );
         }
+    }
+
+    #[test]
+    fn addable_id_accepts_prefixed_ids_of_its_provider() {
+        use Provider::*;
+        assert!(addable_id(Opencode, "opencode/kimi-k3"));
+        assert!(addable_id(ClaudeCode, "agent/claude-opus-5"));
+        assert!(addable_id(ClaudeCode, "agent/sonnet"));
+        assert!(addable_id(Opencode, "opencode/a"));
+    }
+
+    #[test]
+    fn addable_id_refuses_a_wrong_or_missing_prefix() {
+        use Provider::*;
+        assert!(!addable_id(Opencode, "kimi-k3"));
+        assert!(!addable_id(Opencode, "agent/sonnet"));
+        assert!(!addable_id(ClaudeCode, "opencode/x"));
+        assert!(!addable_id(Opencode, "agent/opencode/x"));
+        assert!(!addable_id(Opencode, "chela/opencode/x"));
+        assert!(!addable_id(ClaudeCode, "chela/agent/x"));
+        assert!(!addable_id(Anthropic, "claude-opus-5"));
+        assert!(!addable_id(Anthropic, "opencode/x"));
+        assert!(!addable_id(Opencode, ""));
+    }
+
+    #[test]
+    fn addable_id_refuses_an_empty_or_flag_shaped_remainder() {
+        use Provider::*;
+        assert!(!addable_id(ClaudeCode, "agent/"));
+        assert!(!addable_id(Opencode, "opencode/"));
+        assert!(!addable_id(ClaudeCode, "agent/-x"));
+        assert!(!addable_id(Opencode, "opencode/-x"));
+        assert!(!addable_id(Opencode, "opencode/.x"));
+        assert!(!addable_id(Opencode, "opencode//x"));
+        assert!(!addable_id(Opencode, "opencode/@x"));
+    }
+
+    #[test]
+    fn addable_id_refuses_what_check_refuses_and_over_128_bytes() {
+        use Provider::*;
+        assert!(!addable_id(Opencode, "opencode/a b"));
+        assert!(!addable_id(Opencode, "opencode/a//b"));
+        assert!(!addable_id(Opencode, "opencode/../x"));
+        assert!(!addable_id(Opencode, "opencode/a/../x"));
+        assert!(!addable_id(Opencode, "opencode/mod\u{e8}le"));
+        assert!(!addable_id(Opencode, "opencode/a\u{202e}b"));
+        let at_limit = format!("opencode/{}", "a".repeat(MAX_MODEL_BYTES - 9));
+        assert_eq!(at_limit.len(), MAX_MODEL_BYTES);
+        assert!(addable_id(Opencode, &at_limit));
+        assert!(!addable_id(Opencode, &format!("{at_limit}a")));
     }
 
     #[test]

@@ -46,10 +46,10 @@ pub(crate) enum Request {
     Test {
         model: String,
     },
-    /// Turn one model of the provider's closed list on or off in the model menu (#486). One id
-    /// per request, so a repeat is harmless.
+    /// Turn one model on or off in the model menu (#486, #491). The host accepts only an id that
+    /// passes `models::addable_id` for the provider. One id per request, so a repeat is harmless.
     Model {
-        provider: KeyProvider,
+        provider: AddProvider,
         model: String,
         on: bool,
     },
@@ -79,6 +79,26 @@ impl Request {
     }
 }
 
+/// The providers whose card has Add a model (#491). A closed set: the page cannot name another.
+/// The wire names match `models::Provider`'s (`opencode`, `claude_code`).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AddProvider {
+    Opencode,
+    ClaudeCode,
+}
+
+impl AddProvider {
+    const ALL: [Self; 2] = [Self::Opencode, Self::ClaudeCode];
+
+    fn service(self) -> Provider {
+        match self {
+            Self::Opencode => Provider::Opencode,
+            Self::ClaudeCode => Provider::ClaudeCode,
+        }
+    }
+}
+
 /// How one service is set up, from chela's `auth status --json` and the saved keys.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -104,13 +124,14 @@ pub(crate) struct SavedKey {
     last4: Option<String>,
 }
 
-/// The models a card can turn on (#486): the provider's closed list without the ids the config
-/// already offers, and which of them are on. Only providers with a list appear.
+/// The models a card can turn on (#486, #491): the provider's suggested list without the ids the
+/// config already offers, and which ids are on. Only providers with an Add a model control appear.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AddableModels {
-    provider: KeyProvider,
-    /// The host's own answer: the service has a key now (saved by the app, or in its environment).
-    /// It does not depend on the status probe, so a busy or failed probe leaves it correct.
+    provider: AddProvider,
+    /// The host's own answer: the service is ready now. OpenCode: a key is saved by the app or in
+    /// its environment. Claude Code: always, it needs no key. It does not depend on the status
+    /// probe, so a busy or failed probe leaves it correct.
     key_present: bool,
     addable: Vec<&'static str>,
     added: Vec<String>,
@@ -121,6 +142,8 @@ pub(crate) struct AddableModels {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ModelProblem {
     NotOffered,
+    /// The id fails `models::addable_id` (#491).
+    InvalidId,
     Full,
     NotSaved,
     /// A legacy default turned model choice off.
@@ -203,7 +226,7 @@ pub(crate) enum Reply {
     },
     /// A model was turned on or off; `added` is every model turned on for the provider now.
     ModelSaved {
-        provider: KeyProvider,
+        provider: AddProvider,
         added: Vec<String>,
     },
     ModelRefused {
@@ -329,7 +352,7 @@ pub(crate) fn handle(ctx: &Ctx<'_>, request: Request) -> Reply {
     }
 }
 
-fn set_model(ctx: &Ctx<'_>, provider: KeyProvider, model: &str, on: bool) -> Reply {
+fn set_model(ctx: &Ctx<'_>, provider: AddProvider, model: &str, on: bool) -> Reply {
     if !ctx.keys_on {
         return Reply::Unsupported;
     }
@@ -345,10 +368,10 @@ fn set_model(ctx: &Ctx<'_>, provider: KeyProvider, model: &str, on: bool) -> Rep
         };
     }
     let service = provider.service();
-    // Defence in depth: the host checks the closed list again before it writes anything.
-    if !models::addable(service).contains(&model) {
+    // The one id rule, in the host: nothing is written for an id that fails it (#491).
+    if !models::addable_id(service, model) {
         return Reply::ModelRefused {
-            reason: ModelProblem::NotOffered,
+            reason: ModelProblem::InvalidId,
         };
     }
     match (ctx.set_model)(service, model, on) {
@@ -374,7 +397,8 @@ fn set_model(ctx: &Ctx<'_>, provider: KeyProvider, model: &str, on: bool) -> Rep
     }
 }
 
-/// The cards' switches: each key provider with a closed list, minus the ids the config offers.
+/// The cards' switches: each provider with an Add a model control, minus the ids the config
+/// offers.
 fn addable_models(ctx: &Ctx<'_>, snapshot: &keys::Snapshot) -> Vec<AddableModels> {
     // No menu to add to: no rows (the page shows nothing).
     if !(ctx.model_choice)() {
@@ -382,18 +406,25 @@ fn addable_models(ctx: &Ctx<'_>, snapshot: &keys::Snapshot) -> Vec<AddableModels
     }
     let added = (ctx.added)();
     let config = (ctx.config_ids)();
-    KeyProvider::ALL
+    AddProvider::ALL
         .into_iter()
         .filter_map(|provider| {
             let service = provider.service();
-            let addable: Vec<&'static str> = models::addable(service)
+            let addable: Vec<&'static str> = models::suggested(service)
                 .iter()
                 .copied()
                 .filter(|id| !config.iter().any(|known| known == id))
                 .collect();
+            let key_present = match provider {
+                AddProvider::Opencode => {
+                    snapshot.has(KeyProvider::Opencode) || (ctx.env_key)(KeyProvider::Opencode)
+                }
+                // No key and no sign-in signal exist for Claude Code: the card is always usable.
+                AddProvider::ClaudeCode => true,
+            };
             (!addable.is_empty()).then(|| AddableModels {
                 provider,
-                key_present: snapshot.has(provider) || (ctx.env_key)(provider),
+                key_present,
                 added: added
                     .iter()
                     .filter(|id| Provider::for_id(id) == service)
@@ -610,9 +641,14 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
     let refused = Reply::Refused {
         reason: KeyError::Invalid,
     };
+    // Claude Code ids are refused first (chela's self-test cannot run them). An OpenCode id that
+    // is not in the menu may be tested before it is added, if it passes the one id rule (#491).
+    let testable = (ctx.in_catalog)(model)
+        || (Provider::for_id(model) == Provider::Opencode
+            && models::addable_id(Provider::Opencode, model));
     if model.len() > keys::REQUEST_MAX
-        || !(ctx.in_catalog)(model)
         || Provider::for_id(model) == Provider::ClaudeCode
+        || !testable
     {
         return refused;
     }
