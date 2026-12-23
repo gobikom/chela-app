@@ -93,7 +93,7 @@ it("the claw pinch runs only without reduced motion, pivoting at the finger base
   expect(rules.filter((r) => r.media === null)).toEqual([]);
   const breathe = rules.find((r) => r.rule.selector === ".chela-pinch")!;
   expect(breathe.media).toBe("(prefers-reduced-motion: reduce)");
-  expect(decl(breathe.rule, "animation")!.value).toBe("chela-breathe 2.4s ease-in-out infinite");
+  expect(decl(breathe.rule, "animation")!.value).toBe("chela-breathe 2.4s ease-in-out 2");
   expect(decl(breathe.rule, "animation")!.important).toBe(true);
   const frames = (name: string) => {
     const out: string[] = [];

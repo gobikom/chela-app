@@ -25,7 +25,8 @@
    person has not asked for reduced motion; without them every state still reads from its glyph and text. Colours are the
    existing text tokens. */
 @media (prefers-reduced-motion: no-preference) {
-  /* Thinking: the claw's inner finger pinches closed and springs open, pivoting at its base (58,72 in the 128 viewBox). */
+  /* Thinking: the claw's inner finger pinches closed and springs open, pivoting at its base (58,72 in the 128 viewBox).
+     It loops for as long as chela works: it is the live-activity cue, and people who want less motion get the capped breathe below. */
   .chela-pinch .chela-pinch-finger {
     transform-box: view-box;
     transform-origin: 58px 72px;
@@ -72,11 +73,12 @@
     -webkit-text-fill-color: currentColor;
   }
 }
-/* Reduced motion: the finger stays still and the Thinking mark only breathes (2.4s, under 1 Hz, no flash). The one animation
-   the global reduce rule lets through: the class beats the universal selector, both !important. */
+/* Reduced motion: the finger stays still and the Thinking mark breathes twice (2.4s each, under 1 Hz, no flash), then rests at
+   full opacity. The one animation the global reduce rule lets through: the class beats the universal selector, both !important.
+   The 0.55 floor is intentional: the mark is decorative (aria-hidden); the "Thinking…" text carries the meaning. */
 @media (prefers-reduced-motion: reduce) {
   .chela-pinch {
-    animation: chela-breathe 2.4s ease-in-out infinite !important;
+    animation: chela-breathe 2.4s ease-in-out 2 !important;
   }
 }
 
