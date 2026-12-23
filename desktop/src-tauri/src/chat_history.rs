@@ -215,12 +215,9 @@ impl Notice {
 }
 
 /// What the store knows of one file without keeping its text.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Meta {
     closed_at: i64,
-    /// The source chat an imported chat came from (its session id), for "already imported". Nothing writes
-    /// it yet: every chat reads as `None` until the store keeps an `origin`.
-    origin: Option<(crate::chat_sources::Source, String)>,
 }
 
 /// The one authority over the history in this process.
@@ -395,7 +392,6 @@ impl Store {
                         e.id.clone(),
                         Meta {
                             closed_at: e.closed_at,
-                            origin: None,
                         },
                     )
                 })
@@ -507,7 +503,6 @@ impl Store {
                 entry.id.clone(),
                 Meta {
                     closed_at: entry.closed_at,
-                    origin: None,
                 },
             );
         }
@@ -612,26 +607,6 @@ impl Store {
     }
 }
 
-/// The source chats the kept chats were imported from, for "already imported". Builds the index first when
-/// the store has not been read in this process; an unreadable store gives none.
-fn origins_in(store: &Store, st: &mut State) -> BTreeSet<(crate::chat_sources::Source, String)> {
-    if st.index.is_none() && store.list(st).is_err() {
-        return BTreeSet::new();
-    }
-    st.index
-        .iter()
-        .flat_map(BTreeMap::values)
-        .filter_map(|meta| meta.origin.clone())
-        .collect()
-}
-
-/// [`origins_in`] under the process-wide lock, which is held only for this short read.
-fn origins(store: &Store) -> BTreeSet<(crate::chat_sources::Source, String)> {
-    HISTORY
-        .lock()
-        .map_or_else(|_| BTreeSet::new(), |mut st| origins_in(store, &mut st))
-}
-
 /// Fixed refusal text for a window or origin that may not call this command.
 const FAILED: &str = "chat_history failed";
 
@@ -657,13 +632,13 @@ async fn sources_reply(
         .home_dir()
         .ok()
         .filter(|h| h.is_absolute());
-    let (Some(root), Some(home)) = (root().filter(|_| supported()), home) else {
+    let (true, Some(home)) = (supported(), home) else {
         return command::Reply::NotOffered;
     };
-    let store = Store::new(root.to_path_buf());
     let wanted = wanted.to_vec();
+    // No store, no lock: PR 1 only looks at the two tools' folders (the page's "already imported" flags come later).
     let done = tauri::async_runtime::spawn_blocking(move || {
-        crate::chat_sources::sources(&home, &wanted, || origins(&store))
+        crate::chat_sources::sources(&home, &wanted, BTreeSet::new)
     })
     .await;
     let reply = done.unwrap_or(command::Reply::Unavailable);

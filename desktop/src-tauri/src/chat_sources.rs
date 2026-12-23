@@ -6,10 +6,22 @@
 //! gets fixed metadata only: an opaque id (a small number from the table of the latest scan), a title, a
 //! date, a size, the source and whether the chat is already imported.
 //!
-//! Every step of the walk uses `symlink_metadata`, so a link (a root, a folder or a file) is never followed.
-//! A title is read from the first [`HEAD_MAX`] bytes of a file opened `O_NOFOLLOW | O_NONBLOCK` whose
-//! `(dev, ino)` must be the one the walk saw. The scan runs without the history store's lock; only the
-//! short read of the already-imported keys takes it.
+//! Links: every ancestor is looked up by path with `symlink_metadata`, and a root, folder or file that is
+//! itself a link is skipped. That is a check of the path at one moment, not a hold on it: a same-user process
+//! swapping a folder between the check and the `read_dir` is out of scope (as for `keys.rs`). The one thing
+//! that is held is the final file: it is opened `O_NOFOLLOW | O_NONBLOCK` and the type and `(dev, ino)` are
+//! checked on the open descriptor, which must be the one the walk saw.
+//!
+//! Codex files are listed only when their first line is a `session_meta` record, read through the same
+//! bounded, identity-checked reader as the title. Titles come from the first [`HEAD_MAX`] bytes.
+//!
+//! Time: one total budget ([`TOTAL_BUDGET`]). The walk (and the Codex header reads) may use the first
+//! [`WALK_BUDGET`] of it; the title reads get what is left. The clock is checked before every directory is
+//! opened, before every entry, and between every chunk read of a line; when it runs out the work stops at
+//! once and the reply is `partial`. An I/O error other than "not found" also makes the reply `partial`.
+//!
+//! The scan never touches the history store in this part: the keys of already-imported chats arrive from the
+//! caller (none in PR 1), and the scan holds no lock but its own table's.
 use crate::chat_history::command::Reply;
 use crate::import_chat::{Identity, identity_of, open, same_file};
 use serde::{Deserialize, Serialize};
@@ -26,10 +38,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 pub(crate) const LIST_MAX: usize = 1_000;
 /// The most directory entries one scan reads.
 pub(crate) const VISIT_MAX: usize = 20_000;
-/// The time the walk may take.
-const SCAN_BUDGET: Duration = Duration::from_secs(2);
-/// The time the title reads may take, after the walk.
-const TITLE_BUDGET: Duration = Duration::from_secs(2);
+/// The whole scan (walk, headers and titles) must end within this.
+const TOTAL_BUDGET: Duration = Duration::from_secs(3);
+/// The part of [`TOTAL_BUDGET`] the walk may use; titles get the rest (at least one second).
+const WALK_BUDGET: Duration = Duration::from_secs(2);
 /// The most bytes of a file read to find its title.
 const HEAD_MAX: u64 = 1024 * 1024;
 /// A line longer than this is skipped, not parsed.
@@ -134,37 +146,86 @@ struct Budget<'a> {
     visited: usize,
     visit_max: usize,
     over: &'a dyn Fn() -> bool,
-    partial: bool,
+    /// A cap or the clock ran out: the whole walk stops.
+    stopped: bool,
+    /// Something could not be read (an error other than "not found"): the result is not complete.
+    incomplete: bool,
+    /// Directories opened (tests check that none is opened after the budget ran out).
+    #[cfg(test)]
+    opens: usize,
 }
 
 impl Budget<'_> {
-    /// Counts one directory entry; false once a cap is hit (and from then on).
-    fn step(&mut self) -> bool {
-        if self.partial {
+    /// Whether work may go on; asked before every directory or file is opened. Once false, always false.
+    fn check(&mut self) -> bool {
+        if self.stopped {
             return false;
         }
-        self.visited += 1;
-        if self.visited > self.visit_max || (self.over)() {
-            self.partial = true;
+        if (self.over)() {
+            self.stopped = true;
             return false;
         }
         true
     }
+
+    /// Counts one directory entry (an error entry too); false once a cap is hit (and from then on).
+    fn step(&mut self) -> bool {
+        if !self.check() {
+            return false;
+        }
+        self.visited += 1;
+        if self.visited > self.visit_max {
+            self.stopped = true;
+            return false;
+        }
+        true
+    }
+
+    /// An I/O error: silent when the thing just went away, otherwise the result is not complete.
+    fn failed(&mut self, error: &std::io::Error) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            self.incomplete = true;
+        }
+    }
+
+    fn partial(&self) -> bool {
+        self.stopped || self.incomplete
+    }
 }
 
-/// The entries of `dir` (at most what the budget allows), each with its own `lstat`.
+/// The entries of `dir` (at most what the budget allows), each with its own `lstat`. Nothing is opened once
+/// the budget is spent; every entry, an error one too, is counted.
 fn entries(dir: &Path, budget: &mut Budget) -> Vec<(OsString, PathBuf, std::fs::Metadata)> {
-    let Ok(read) = std::fs::read_dir(dir) else {
+    if !budget.check() {
         return Vec::new();
+    }
+    #[cfg(test)]
+    {
+        budget.opens += 1;
+    }
+    let read = match std::fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(error) => {
+            budget.failed(&error);
+            return Vec::new();
+        }
     };
     let mut out = Vec::new();
-    for entry in read.flatten() {
+    for entry in read {
         if !budget.step() {
             break;
         }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                budget.failed(&error);
+                continue;
+            }
+        };
         let path = entry.path();
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            out.push((entry.file_name(), path, meta));
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => out.push((entry.file_name(), path, meta)),
+            Err(error) => budget.failed(&error),
         }
     }
     out
@@ -251,8 +312,22 @@ fn walk_codex(root: &Path, budget: &mut Budget) -> Vec<Found> {
                     continue;
                 }
                 for (name, path, meta) in entries(&day_path, budget) {
-                    if let (true, Some(origin)) = (meta.is_file(), codex_origin(&name)) {
-                        out.push(found(Source::Codex, origin, path, &meta));
+                    let (true, Some(origin)) = (meta.is_file(), codex_origin(&name)) else {
+                        continue;
+                    };
+                    let item = found(Source::Codex, origin, path, &meta);
+                    // A Codex session starts with a `session_meta` record; a file that does not is not one.
+                    if !budget.check() {
+                        return out;
+                    }
+                    match check_header(&item, budget.over) {
+                        Header::Yes => out.push(item),
+                        Header::No => {}
+                        Header::Unreadable => budget.incomplete = true,
+                        Header::Expired => {
+                            budget.stopped = true;
+                            return out;
+                        }
                     }
                 }
             }
@@ -274,7 +349,10 @@ fn scan(home: &Path, wanted: &[Source], limits: Limits, walk_over: &dyn Fn() -> 
         visited: 0,
         visit_max: limits.visit_max,
         over: walk_over,
-        partial: false,
+        stopped: false,
+        incomplete: false,
+        #[cfg(test)]
+        opens: 0,
     };
     let mut statuses = Vec::new();
     let mut items = Vec::new();
@@ -291,7 +369,7 @@ fn scan(home: &Path, wanted: &[Source], limits: Limits, walk_over: &dyn Fn() -> 
     }
     // `read_dir` order is arbitrary: newest first, ties by origin then source, so the cut is stable.
     items.sort_by(|a, b| (b.modified, &a.origin, a.source).cmp(&(a.modified, &b.origin, b.source)));
-    let mut partial = budget.partial;
+    let mut partial = budget.partial();
     if items.len() > limits.list_max {
         items.truncate(limits.list_max);
         partial = true;
@@ -433,11 +511,21 @@ fn typed_in(record: &Map<String, Value>, source: Source) -> Option<String> {
     }
 }
 
-/// Characters a title never keeps: controls, bidi controls and zero-width ones.
+/// Characters a title never keeps: controls, bidi controls, zero-width and joiner-like marks (U+061C,
+/// U+200B-U+200F, U+202A-U+202E, U+2060, U+2066-U+2069, U+FEFF). The importer derives no title and strips
+/// none of these from message text; the shared cases in `testdata/chat-title-cases.json` define the rule and
+/// the page's parity test (PR 2) must apply the same strip when it computes the expected title.
 fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-        || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}')
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
 }
 
 /// The title rule: trim, first line, whitespace runs to one space, hidden characters dropped, trim,
@@ -470,40 +558,168 @@ fn clean(text: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
-/// The title of a chat given its first bytes: the first typed user text, cleaned. A line over
-/// [`LINE_MAX`] or that is not JSON is skipped; text that is not UTF-8 ends the search.
-fn title_from<R: BufRead>(mut reader: R, source: Source) -> Option<String> {
-    let mut line = Vec::new();
+/// How a bounded line read ended.
+enum Line {
+    /// Nothing more to read.
+    Eof,
+    /// A whole line (with its newline, unless it is the last one) of at most `max` bytes is in the buffer.
+    Whole,
+    /// The line was longer than `max`: it was drained in chunks and not kept (the buffer is empty).
+    Oversized,
+    /// The clock ran out before the line ended.
+    Expired,
+}
+
+/// Reads one line into `line`, never holding more than `max` bytes. The clock is checked before every chunk
+/// (the reader's buffer size), so even one huge line cannot run past the budget.
+fn read_line<R: BufRead>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    max: usize,
+    over: &dyn Fn() -> bool,
+) -> Line {
+    line.clear();
+    let (mut any, mut oversized) = (false, false);
     loop {
-        line.clear();
-        match reader.read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => return None,
-            Ok(_) => {}
+        if over() {
+            return Line::Expired;
         }
-        if line.len() > LINE_MAX {
-            continue;
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(_) => return Line::Eof,
+        };
+        if chunk.is_empty() {
+            return match (any, oversized) {
+                (false, _) => Line::Eof,
+                (true, true) => Line::Oversized,
+                (true, false) => Line::Whole,
+            };
+        }
+        any = true;
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !oversized {
+            if line.len() + take > max {
+                oversized = true;
+                line.clear();
+            } else {
+                line.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take);
+        if done {
+            return if oversized {
+                Line::Oversized
+            } else {
+                Line::Whole
+            };
+        }
+    }
+}
+
+/// What a title read gave. `expired`: the clock cut it short.
+struct Titled {
+    title: Option<String>,
+    expired: bool,
+}
+
+/// The title of a chat given its first bytes: the first typed user text, cleaned. A line over
+/// [`LINE_MAX`] or that is not JSON is skipped; text that is not UTF-8 ends the search. The clock is checked
+/// between chunk reads and between parses.
+fn title_from<R: BufRead>(mut reader: R, source: Source, over: &dyn Fn() -> bool) -> Titled {
+    let mut line = Vec::new();
+    let none = |expired| Titled {
+        title: None,
+        expired,
+    };
+    loop {
+        match read_line(&mut reader, &mut line, LINE_MAX, over) {
+            Line::Eof => return none(false),
+            Line::Expired => return none(true),
+            Line::Oversized => continue,
+            Line::Whole => {}
+        }
+        if over() {
+            return none(true);
         }
         let Ok(text) = std::str::from_utf8(&line) else {
-            return None;
+            return none(false);
         };
         let Ok(Value::Object(record)) = serde_json::from_str::<Value>(text) else {
             continue;
         };
         if let Some(typed) = typed_in(&record, source) {
-            return clean(&typed);
+            return Titled {
+                title: clean(&typed),
+                expired: false,
+            };
         }
     }
 }
 
-/// A chat's title from its file: opened without following a link, and it must be the file the walk saw.
-/// Any failure is `None` (the row is still listed).
-fn title_of(item: &Found) -> Option<String> {
-    let file = open(&item.path, false).ok()?;
-    let meta = file.metadata().ok()?;
+/// Opens a found file for reading: without following a link, and it must be a regular file with the
+/// identity the walk saw (an `InvalidData` error otherwise).
+fn open_found(item: &Found) -> std::io::Result<std::fs::File> {
+    let file = open(&item.path, false)?;
+    let meta = file.metadata()?;
     if !meta.is_file() || !same_file(item.identity, identity_of(&meta)) {
-        return None;
+        return Err(std::io::ErrorKind::InvalidData.into());
     }
-    title_from(BufReader::new(file.take(HEAD_MAX)), item.source)
+    Ok(file)
+}
+
+/// A chat's title from its file. Any failure is no title (the row is still listed).
+fn title_of(item: &Found, over: &dyn Fn() -> bool) -> Titled {
+    match open_found(item) {
+        Ok(file) => title_from(BufReader::new(file.take(HEAD_MAX)), item.source, over),
+        Err(_) => Titled {
+            title: None,
+            expired: false,
+        },
+    }
+}
+
+/// What the first line of a Codex file said.
+#[derive(Debug, PartialEq, Eq)]
+enum Header {
+    Yes,
+    No,
+    /// The file could not be opened or checked (not just gone).
+    Unreadable,
+    Expired,
+}
+
+/// Whether the first physical line is a `session_meta` record.
+fn header_from<R: BufRead>(mut reader: R, over: &dyn Fn() -> bool) -> Header {
+    let mut line = Vec::new();
+    match read_line(&mut reader, &mut line, LINE_MAX, over) {
+        Line::Expired => Header::Expired,
+        Line::Eof | Line::Oversized => Header::No,
+        Line::Whole => {
+            let record = std::str::from_utf8(&line)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            match record {
+                Some(Value::Object(record))
+                    if record.get("type").and_then(Value::as_str) == Some("session_meta") =>
+                {
+                    Header::Yes
+                }
+                _ => Header::No,
+            }
+        }
+    }
+}
+
+fn check_header(item: &Found, over: &dyn Fn() -> bool) -> Header {
+    match open_found(item) {
+        Ok(file) => header_from(BufReader::new(file.take(HEAD_MAX)), over),
+        // Gone since the listing: nothing to report.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Header::No,
+        Err(_) => Header::Unreadable,
+    }
 }
 
 // ---- the table of the latest scan and the reply ---------------------------------------------------------
@@ -575,14 +791,15 @@ pub(crate) fn sources(
         home,
         wanted,
         Limits::DEFAULT,
-        &|| start.elapsed() > SCAN_BUDGET,
-        &|| start.elapsed() > SCAN_BUDGET + TITLE_BUDGET,
+        &|| start.elapsed() > WALK_BUDGET,
+        &|| start.elapsed() > TOTAL_BUDGET,
         imported,
     )
 }
 
 /// One `sources` request. A source may be asked for once; none at all is invalid. `walk_over` and
-/// `title_over` say when the walk and the title reads are out of time; past `title_over` a row has no title.
+/// `title_over` say when the walk and the title reads are out of time; past `title_over` a row has no title
+/// and the reply is `partial`.
 fn run(
     registry: &Registry,
     home: &Path,
@@ -600,14 +817,25 @@ fn run(
         return Reply::Busy;
     };
     let Scan {
-        partial,
+        mut partial,
         statuses,
         items,
     } = scan(home, wanted, limits, walk_over);
-    let titles: Vec<Option<String>> = items
-        .iter()
-        .map(|item| if title_over() { None } else { title_of(item) })
-        .collect();
+    let mut titles: Vec<Option<String>> = Vec::with_capacity(items.len());
+    let mut cut = false;
+    for item in &items {
+        if !cut && title_over() {
+            cut = true;
+        }
+        if cut {
+            titles.push(None);
+            continue;
+        }
+        let titled = title_of(item, title_over);
+        cut = titled.expired;
+        titles.push(titled.title);
+    }
+    partial |= cut;
     let imported = imported();
     let rows: Vec<Row> = items
         .iter()

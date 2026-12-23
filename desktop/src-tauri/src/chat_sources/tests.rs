@@ -2,6 +2,7 @@
 //! real chat. No sleeps: order comes from explicit modified times, the clock is a closure.
 use super::*;
 use std::cell::Cell;
+use std::io::BufRead;
 
 const UUID_A: &str = "649b28cc-0000-4000-8000-000000000001";
 const UUID_B: &str = "649b28cc-0000-4000-8000-000000000002";
@@ -52,8 +53,17 @@ fn codex(home: &Path, ymd: &str, uuid: &str, text: &str) -> PathBuf {
         serde_json::json!({"type": "response_item", "payload": {"type": "message", "role": "user",
         "content": [{"type": "input_text", "text": text}]}})
         .to_string();
-    write(&path, &[&line]);
+    write(&path, &[HEADER, &line]);
     path
+}
+
+/// A real Codex first line.
+const HEADER: &str = r#"{"type":"session_meta","payload":{"id":"x","cwd":"/work"}}"#;
+
+fn title_in<R: BufRead>(reader: R, source: Source) -> Option<String> {
+    let titled = title_from(reader, source, NEVER);
+    assert!(!titled.expired);
+    titled.title
 }
 
 fn at(path: &Path, seconds: u64) {
@@ -202,11 +212,14 @@ fn a_link_swapped_in_after_the_scan_gets_no_title() {
     let path = claude(tmp.path(), "proj", UUID_A, "Inside prompt");
     let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
     assert_eq!(result.items.len(), 1);
-    assert_eq!(title_of(&result.items[0]).as_deref(), Some("Inside prompt"));
+    assert_eq!(
+        title_of(&result.items[0], NEVER).title.as_deref(),
+        Some("Inside prompt")
+    );
     std::fs::remove_file(&path).unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
     // O_NOFOLLOW refuses the link; the row would still be listed, only without a title.
-    assert_eq!(title_of(&result.items[0]), None);
+    assert_eq!(title_of(&result.items[0], NEVER).title, None);
 }
 
 #[cfg(unix)]
@@ -219,7 +232,7 @@ fn a_file_replaced_after_the_scan_gets_no_title() {
     let other = tmp.path().join("other.jsonl");
     write(&other, &[&user("Second prompt")]);
     std::fs::rename(&other, &path).unwrap();
-    assert_eq!(title_of(&result.items[0]), None);
+    assert_eq!(title_of(&result.items[0], NEVER).title, None);
 }
 
 #[cfg(unix)]
@@ -393,17 +406,189 @@ fn over_the_count_caps_the_newest_are_kept_and_partial_is_set() {
 fn a_spent_time_budget_stops_the_walk_with_partial() {
     let tmp = home();
     for (n, uuid) in [UUID_A, UUID_B, UUID_C, UUID_D].iter().enumerate() {
-        claude(tmp.path(), "proj", uuid, &format!("prompt {n}"));
+        claude(tmp.path(), &format!("proj{n}"), uuid, "prompt");
     }
+    // The clock answers "not over" twice (open the root, count its first entry) and "over" from then on.
     let calls = Cell::new(0);
     let over = || {
         calls.set(calls.get() + 1);
         calls.get() > 2
     };
-    let result = found_scan(tmp.path(), &BOTH, limits(), &over);
-    assert!(result.partial);
-    // Two steps fit: the project folder and one file.
-    assert_eq!(result.items.len(), 1);
+    let mut budget = Budget {
+        visited: 0,
+        visit_max: 1_000,
+        over: &over,
+        stopped: false,
+        incomplete: false,
+        opens: 0,
+    };
+    let items = walk_claude(&tmp.path().join(".claude/projects"), &mut budget);
+    assert!(budget.partial());
+    assert!(items.is_empty());
+    // Only the root was opened: no project folder after the budget ran out.
+    assert_eq!(budget.opens, 1);
+    // The same through `scan`.
+    let calls = Cell::new(0);
+    let over = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 2
+    };
+    assert!(found_scan(tmp.path(), &BOTH, limits(), &over).partial);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_makes_the_scan_partial() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = home();
+    claude(tmp.path(), "open", UUID_A, "prompt");
+    claude(tmp.path(), "closed", UUID_B, "prompt");
+    let closed = tmp.path().join(".claude/projects/closed");
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(result.partial);
+        assert_eq!(origins_of(&result), vec![UUID_A.to_owned()]);
+    }
+    // A clean scan is not partial.
+    assert!(!found_scan(tmp.path(), &BOTH, limits(), NEVER).partial);
+}
+
+#[test]
+fn a_codex_file_needs_a_session_meta_first_line() {
+    let tmp = home();
+    let prompt =
+        serde_json::json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": "hello"}]}})
+        .to_string();
+    let day = "2026/12/22";
+    write(&codex_path(tmp.path(), day, UUID_A), &[HEADER, &prompt]);
+    // No header at all.
+    write(&codex_path(tmp.path(), day, UUID_B), &[&prompt]);
+    // A malformed header.
+    write(
+        &codex_path(tmp.path(), day, UUID_C),
+        &["{\"type\":\"session_meta\"", &prompt],
+    );
+    // A header on a later line only.
+    write(&codex_path(tmp.path(), day, UUID_D), &[&prompt, HEADER]);
+    // A header that is not an object, one of another type, and a blank first line.
+    write(
+        &codex_path(tmp.path(), day, UUID_E),
+        &["\"session_meta\"", &prompt],
+    );
+    write(&codex_path(tmp.path(), day, UUID_F), &["", HEADER]);
+    let other = "649b28cc-0000-4000-8000-000000000007";
+    write(
+        &codex_path(tmp.path(), day, other),
+        &[r#"{"type":"turn_context"}"#, HEADER],
+    );
+    assert_eq!(
+        origins_of(&found_scan(tmp.path(), &BOTH, limits(), NEVER)),
+        vec![UUID_A.to_owned()]
+    );
+    // An oversized first line is not a header.
+    let huge = format!(
+        r#"{{"type":"session_meta","pad":"{}"}}"#,
+        "x".repeat(LINE_MAX)
+    );
+    assert_eq!(
+        header_from(std::io::Cursor::new(huge.into_bytes()), NEVER),
+        Header::No
+    );
+    assert_eq!(
+        header_from(std::io::Cursor::new(Vec::new()), NEVER),
+        Header::No
+    );
+    // A Claude file never needs one.
+    claude(tmp.path(), "proj", UUID_B, "no header here");
+    assert_eq!(
+        found_scan(tmp.path(), &BOTH, limits(), NEVER).items.len(),
+        2
+    );
+}
+
+#[test]
+fn the_clock_is_checked_between_chunks_of_one_line() {
+    // One line of 4 KiB, read 16 bytes at a time; the clock runs out after 3 checks.
+    let line = user(&"a".repeat(4096));
+    let calls = Cell::new(0);
+    let over = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 3
+    };
+    let reader = BufReader::with_capacity(16, std::io::Cursor::new(line.into_bytes()));
+    let titled = title_from(reader, Source::ClaudeCode, &over);
+    assert!(titled.expired);
+    assert_eq!(titled.title, None);
+    // It stopped at once: three chunks were read, not 256.
+    assert_eq!(calls.get(), 4);
+    // The same for a header read.
+    let calls = Cell::new(0);
+    let over = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    };
+    let reader = BufReader::with_capacity(16, std::io::Cursor::new(HEADER.as_bytes().to_vec()));
+    assert_eq!(header_from(reader, &over), Header::Expired);
+}
+
+#[test]
+fn an_oversized_line_is_drained_in_chunks_and_never_kept() {
+    let mut text = "y".repeat(LINE_MAX * 3);
+    text.push('\n');
+    text.push_str(&user("after the long one"));
+    let mut reader = BufReader::with_capacity(64, std::io::Cursor::new(text.into_bytes()));
+    let mut line = Vec::new();
+    assert!(matches!(
+        read_line(&mut reader, &mut line, LINE_MAX, NEVER),
+        Line::Oversized
+    ));
+    assert!(line.is_empty());
+    assert!(matches!(
+        read_line(&mut reader, &mut line, LINE_MAX, NEVER),
+        Line::Whole
+    ));
+    assert!(line.len() < LINE_MAX);
+}
+
+#[test]
+fn a_title_read_cut_by_the_clock_makes_the_reply_partial() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "a title");
+    // Not over at the row's first check, over at the first chunk read.
+    let calls = Cell::new(0);
+    let over = || {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    };
+    let reply = run(
+        &Registry::new(),
+        tmp.path(),
+        &BOTH,
+        limits(),
+        NEVER,
+        &over,
+        BTreeSet::new,
+    );
+    let Reply::Sources { partial, rows, .. } = reply else {
+        panic!("not a sources reply");
+    };
+    assert!(partial);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].title, None);
+    // Not cut: not partial.
+    let reply = run(
+        &Registry::new(),
+        tmp.path(),
+        &BOTH,
+        limits(),
+        NEVER,
+        NEVER,
+        BTreeSet::new,
+    );
+    assert!(matches!(reply, Reply::Sources { partial: false, .. }));
 }
 
 #[test]
@@ -419,6 +604,7 @@ fn a_spent_title_budget_leaves_rows_without_titles() {
         &|| true,
         BTreeSet::new,
     );
+    assert!(matches!(&reply, Reply::Sources { partial: true, .. }));
     let rows = rows(reply);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title, None);
@@ -484,13 +670,13 @@ fn no_user_text_in_the_head_gives_no_title() {
         serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": "hi"}})
             .to_string();
     let cursor = |text: &str| std::io::Cursor::new(text.as_bytes().to_vec());
-    assert_eq!(title_from(cursor(&assistant), Source::ClaudeCode), None);
-    assert_eq!(title_from(cursor(""), Source::ClaudeCode), None);
+    assert_eq!(title_in(cursor(&assistant), Source::ClaudeCode), None);
+    assert_eq!(title_in(cursor(""), Source::ClaudeCode), None);
     // Invalid UTF-8 ends the search, even before a good line.
     let mut bytes = vec![0xff, 0xfe, b'\n'];
     bytes.extend(user("after").as_bytes());
     assert_eq!(
-        title_from(std::io::Cursor::new(bytes), Source::ClaudeCode),
+        title_in(std::io::Cursor::new(bytes), Source::ClaudeCode),
         None
     );
     // The user text is past the head: only what was read counts.
@@ -498,7 +684,7 @@ fn no_user_text_in_the_head_gives_no_title() {
     padded.push('\n');
     padded.push_str(&user("too late"));
     let head = std::io::Cursor::new(padded.into_bytes()).take(HEAD_MAX);
-    assert_eq!(title_from(BufReader::new(head), Source::ClaudeCode), None);
+    assert_eq!(title_in(BufReader::new(head), Source::ClaudeCode), None);
 }
 
 #[test]
@@ -506,7 +692,7 @@ fn a_line_over_the_line_cap_is_skipped() {
     let long = user(&"a".repeat(LINE_MAX + 10));
     let text = format!("{long}\n{}\n", user("short one"));
     assert_eq!(
-        title_from(std::io::Cursor::new(text.into_bytes()), Source::ClaudeCode).as_deref(),
+        title_in(std::io::Cursor::new(text.into_bytes()), Source::ClaudeCode).as_deref(),
         Some("short one")
     );
 }
@@ -533,14 +719,18 @@ fn title_cases_from_the_shared_table() {
         let expected = case["title"].as_str().map(str::to_owned);
         // Through the parser, and again through a real file in a fake folder.
         assert_eq!(
-            title_from(std::io::Cursor::new(text.clone().into_bytes()), source),
+            title_in(std::io::Cursor::new(text.clone().into_bytes()), source),
             expected,
             "{name}"
         );
         let tmp = home();
         match source {
             Source::ClaudeCode => write(&claude_path(tmp.path(), "proj", UUID_A), &lines),
-            Source::Codex => write(&codex_path(tmp.path(), "2026/12/22", UUID_A), &lines),
+            Source::Codex => {
+                let mut with_header = vec![HEADER];
+                with_header.extend(&lines);
+                write(&codex_path(tmp.path(), "2026/12/22", UUID_A), &with_header);
+            }
         }
         let rows = rows(reply_with(
             &Registry::new(),
@@ -648,7 +838,7 @@ fn the_scan_reply_has_no_path_or_file_name() {
         serde_json::json!({"type": "response_item", "payload": {"type": "message", "role": "user",
         "content": [{"type": "input_text", "text": "a codex chat"}]}})
         .to_string();
-    write(&codex_file, &[&line]);
+    write(&codex_file, &[HEADER, &line]);
     let registry = Registry::new();
     let home_text = tmp.path().to_str().unwrap().to_owned();
     let replies = [

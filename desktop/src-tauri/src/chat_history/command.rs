@@ -55,7 +55,8 @@ impl Request {
 }
 
 /// The page's answer. `Ok` carries the listing; every other variant is one fixed word.
-#[derive(Serialize, Debug)]
+/// `Debug` is written by hand: it prints the fixed word and counts, never a row, title or entry.
+#[derive(Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum Reply {
     Ok {
@@ -91,6 +92,26 @@ pub(crate) enum Reply {
     },
     /// A scan is already running.
     Busy,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ok { entries, .. } => write!(f, "Reply::Ok {{ entries: {} }}", entries.len()),
+            Self::Sources {
+                scan,
+                partial,
+                sources,
+                rows,
+            } => write!(
+                f,
+                "Reply::Sources {{ scan: {scan}, partial: {partial}, sources: {}, rows: {} }}",
+                sources.len(),
+                rows.len()
+            ),
+            other => write!(f, "Reply::{}", other.code()),
+        }
+    }
 }
 
 impl Reply {

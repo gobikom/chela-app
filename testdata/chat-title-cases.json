@@ -237,5 +237,37 @@
    "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Line one\\nLine two\"}]}}"
   ],
   "title": "Line one"
+ },
+ {
+  "name": "claude: an Arabic letter mark (U+061C) is stripped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Pay؜ the bill\"}}"
+  ],
+  "title": "Pay the bill"
+ },
+ {
+  "name": "claude: a word joiner (U+2060) is stripped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Fix⁠ the⁠ page\"}}"
+  ],
+  "title": "Fix the page"
+ },
+ {
+  "name": "claude: every bidi and zero-width mark is stripped (U+FEFF counts as whitespace, as in JavaScript)",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"​A‌B‍C‎D‏E‪F‫G‬H‭I‮J⁦K⁧L⁨M⁩N﻿O⁠P؜Q\"}}"
+  ],
+  "title": "ABCDEFGHIJKLMN OPQ"
+ },
+ {
+  "name": "claude: only an Arabic letter mark and a word joiner leave no title",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"؜⁠\"}}"
+  ],
+  "title": null
  }
 ]
