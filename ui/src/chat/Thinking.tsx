@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChelaMark } from "../ui/ChelaMark";
+import type { TurnStatusView } from "./turn-status";
 
 /** A one-second clock for the visible seconds of a running turn. Passing `now` instead (a parent that already ticks) adds no second timer. */
 export function useSecondClock(active = true): number {
@@ -15,22 +15,20 @@ export function useSecondClock(active = true): number {
 }
 
 /**
- * K1: a running turn with no text yet shows `Thinking… Ns` (a pinching claw and a shimmering label), so silence never looks like a hang.
- * Only the label is a live region: the ticking seconds are visual, so a screen reader hears it once, not every second.
- * The pinch (the finger only) and the shimmer exist only without reduced motion; under it the claw is still and only breathes, the label is plain (index.css). The words carry the state either way.
- * 20px so the pinch is visible; `-my-0.5` keeps the mark from making the row taller than its text at any text size.
+ * The status line of a running turn (#481): text only. The author line's mark is the one chela mark (it pinches while chela works);
+ * this line says what chela is doing, in words ("Running python3…", "Waiting for your OK"), shimmering while it works and plain while it waits.
+ * It is not a live region: Chat's one polite progress region speaks category changes, throttled, so a screen reader is not read to every second.
+ * The ticking seconds are visual only. Under reduced motion the shimmer is plain text (index.css); the words carry the state either way.
  */
-export function Thinking({ since, now: given }: { since: number; now?: number }) {
+export function TurnStatus({ since, now: given, status }: { since: number; now?: number; status: TurnStatusView }) {
   const { t } = useTranslation();
   const own = useSecondClock(given === undefined);
   const seconds = Math.max(0, Math.floor(((given ?? own) - since) / 1000));
+  const waiting = status.kind === "waiting";
   return (
-    <p className="flex items-center gap-2 text-sm text-text2">
-      <ChelaMark size={20} pinch className="-my-0.5" />
-      <span>
-        <span role="status" className="chela-shimmer">{t("chat.thinking_label")}</span>{" "}
-        <span aria-hidden="true" className="text-muted">{t("chat.thinking_seconds", { seconds })}</span>
-      </span>
+    <p data-turn-status={status.kind} className="flex items-baseline gap-1.5 text-sm text-text2">
+      <span className={waiting ? "font-medium text-accent-t" : "chela-shimmer"}>{status.label}</span>
+      {!waiting && <span aria-hidden="true" className="text-muted">{" "}{t("chat.thinking_seconds", { seconds })}</span>}
     </p>
   );
 }

@@ -36,13 +36,14 @@ import { lexReply, MD_MAX_CHARS } from "./markdown-reply";
 import { ReplyActions } from "./ReplyActions";
 import { ComposerInput, SkillsPickerProvider } from "./SkillsPicker";
 import { TurnSteps } from "./TurnSteps";
+import { turnStatus, useProgressAnnouncer, type TurnStatusView } from "./turn-status";
 import { usePacedText } from "./usePacedText";
 import type { Step, TurnSummary } from "../bridge/store";
 
 const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
 
-/** The running or last turn, for the last reply (#467): its tool steps and whether "Thinking…" shows. */
-type Turn = { steps: Step[]; summary: TurnSummary | null; running: boolean; since: number | null; thinking: boolean; clean: boolean };
+/** The running or last turn, for the last reply (#467): its tool steps, the status line to show (#481) and whether chela waits on the person. */
+type Turn = { steps: Step[]; summary: TurnSummary | null; running: boolean; since: number | null; status: TurnStatusView | null; waiting: boolean; clean: boolean };
 const TurnContext = createContext<Turn | null>(null);
 /** The reply being written: the message it belongs to and what chela has sent of it so far (a preview, never the reply itself). */
 const PreviewContext = createContext<{ id: string; text: string } | null>(null);
@@ -142,6 +143,12 @@ function MessageText({ text }: { text: string }) {
   );
 }
 
+/** chela's author line. Its 14px mark is the one chela mark during a turn: it pinches while chela works, and is still while it waits on the person or is done (#481). */
+function AuthorLine({ pinch }: { pinch: boolean }) {
+  const { t } = useTranslation();
+  return <p className="mb-1 flex items-center gap-1.5 text-xs text-muted"><ChelaMark size={14} pinch={pinch} />{t("chat.chela")}</p>;
+}
+
 function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"; taskScoped: boolean; beginCopy: () => (result: CopyResult) => void }) {
   const { t } = useTranslation();
   const aui = useAui();
@@ -165,9 +172,9 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   return (
     <MessagePrimitive.Root className={`${user ? "mb-4 flex flex-col items-end" : "group mb-4"}`}>
       {user ? <p className="sr-only">{t(who)}</p> : (
-        <p className="mb-1 flex items-center gap-1.5 text-xs text-muted"><ChelaMark size={14} />{t(who)}</p>
+        <AuthorLine pinch={lastReply && turn.running && !turn.waiting} />
       )}
-      {lastReply && <TurnSteps steps={turn.steps} summary={turn.summary} running={turn.running} since={turn.since} thinking={turn.thinking} clean={turn.clean} />}
+      {lastReply && <TurnSteps steps={turn.steps} summary={turn.summary} running={turn.running} since={turn.since} status={turn.status} clean={turn.clean} />}
       <div className={user ? "max-w-[80%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-line bg-raised px-4 py-3 text-sm"
         : "min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere]"}>
         <CopyResultContext.Provider value={beginCopy}>
@@ -260,7 +267,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent, steps, turnSummary } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent, steps, phase, turnSummary } = useOwner((s) => s);
   const last = messages[messages.length - 1];
   // Only the newest managed prompt is active: a late receipt for an older one just updates its bubble.
   let promptProgress: Message["promptStatus"];
@@ -271,12 +278,19 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // A card means chela waits on the user, not that it is thinking; it needs a live, open, interactive task.
   const live = interactive && stopped === null && connection === "open";
   const cards = useMemo(() => (live ? asks : []), [live, asks]);
-  const silent = cards.length === 0 && running && turnStartedAt !== null && (!last || last.role !== "assistant" || (last.text === "" && last.preview === undefined));
+  // The predicate is shared with the tab marker (bridge/attention.ts) so the two cannot drift.
+  const waiting = approvalWaiting({ stopped, connection, approvalStatus, running, pendingApprovals }, interactive);
+  // The status line shows until the reply has text (an open ask shows it too, as "Waiting for your OK").
+  const silent = running && turnStartedAt !== null && (!last || last.role !== "assistant" || (last.text === "" && last.preview === undefined));
+  const turnLine = useMemo(() => (silent ? turnStatus({ steps, phase, waiting: waiting || cards.length > 0 }, t) : null), [silent, steps, phase, waiting, cards.length, t]);
   // An empty assistant placeholder would render an empty bubble: hide it unless the turn runs, has tool steps to show, or ended
   // without text (then it is marked incomplete and stays visible, so the end is never invisible).
   const shown = last && last.role === "assistant" && last.text === "" && last.preview === undefined && !last.incomplete && !running && steps.length === 0 ? messages.slice(0, -1) : messages;
-  const turn = useMemo<Turn>(() => ({ steps, summary: turnSummary, running, since: turnStartedAt, thinking: silent, clean: lastEnd === "clean" }),
-    [steps, turnSummary, running, turnStartedAt, silent, lastEnd]);
+  const waitingOnYou = waiting || cards.length > 0;
+  const turn = useMemo<Turn>(() => ({ steps, summary: turnSummary, running, since: turnStartedAt, status: turnLine, waiting: waitingOnYou, clean: lastEnd === "clean" }),
+    [steps, turnSummary, running, turnStartedAt, turnLine, waitingOnYou, lastEnd]);
+  // One polite region for progress: the category of the work, throttled; approvals and the turn's end have their own regions.
+  const progress = useProgressAnnouncer(turnLine);
   const preview = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]!;
@@ -312,8 +326,6 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const online = useOnline();
   const onlineNow = useRef(online);
   onlineNow.current = online;
-  // The predicate is shared with the tab marker (bridge/attention.ts) so the two cannot drift.
-  const waiting = approvalWaiting({ stopped, connection, approvalStatus, running, pendingApprovals }, interactive);
   // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
   // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
   const busy = running || waiting;
@@ -496,7 +508,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             <ApprovalCard key={card.id} ask={card} index={1} total={cards.length} client={client}
               onFocusLost={() => document.getElementById(composerId)?.focus()} />
           )}
-          {standalone && <TurnSteps steps={steps} summary={turnSummary} running={running} since={turnStartedAt} thinking={silent} clean={lastEnd === "clean"} />}
+          {standalone && <TurnSteps steps={steps} summary={turnSummary} running={running} since={turnStartedAt} status={null} clean={lastEnd === "clean"} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
         </ThreadPrimitive.Viewport>
         {/* Following the reply stops when the person scrolls up (assistant-ui follows only from the bottom); this brings them back. */}
@@ -508,6 +520,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <p role="status" className={lostAsk ? statusLine : "sr-only"}>
           {lostAsk}
         </p>
+        <p role="status" className="sr-only" data-turn-progress>{progress}</p>
         {/* While the turn runs: how the last ask ended. The store clears it when the turn ends; a Deny then stays as
             the turn's result ("Not done" ✕), never ✓, unless the user's own Stop ended the turn. */}
         <p role="status" className={outcome ? statusLine : "sr-only"}>

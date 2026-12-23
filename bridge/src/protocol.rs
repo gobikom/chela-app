@@ -155,6 +155,15 @@ pub enum TurnFailureReason {
     Unknown,
 }
 
+/// chela's own phase report (its hidden `report_phase` call), from a closed set: only `plan` is shown
+/// (#481); any other string chela sends is `Other`. Never carries chela's text (#21).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnPhase {
+    Plan,
+    Other,
+}
+
 /// Why the agent stopped, from a closed set. Never carries chela's own `process_end` text (#21, #200);
 /// how the exit was observed (status, or a stop requested after the exit deadline) is logged only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -272,6 +281,11 @@ pub enum UiEvent {
     /// A tool call the bridge does not show (chela bookkeeping, #476) began: the reply's next
     /// segment starts, so its deltas stream again (what `tool_started` does for a shown call).
     ReplyContinues,
+    /// chela reported its phase (hidden `report_phase`, #481): a closed value, never its text.
+    /// Sent just before the `reply_continues` of the same call.
+    TurnPhase {
+        phase: TurnPhase,
+    },
     /// The tool's name and a bounded display `detail` derived from its input (#467, reopening
     /// #200 for this one field): the raw `input` never crosses, and the detail is never logged.
     ToolStarted {

@@ -45,7 +45,7 @@ it("without pinch nothing animates", () => {
   }
 });
 
-it("only the Thinking indicator pinches", () => {
+it("only the author line of a working turn pinches (#481)", () => {
   const found: string[] = [];
   const walk = (dir: string) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -55,5 +55,5 @@ it("only the Thinking indicator pinches", () => {
     }
   };
   walk("src");
-  expect(found).toEqual([join("src", "chat", "Thinking.tsx")]);
+  expect(found).toEqual([join("src", "chat", "Chat.tsx")]);
 });

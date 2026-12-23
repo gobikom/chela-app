@@ -834,6 +834,38 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(reply()).toEqual({ id: reply().id, role: "assistant", text: "Final wording" });
   });
 
+  describe("turn_phase (#481)", () => {
+    const phase = () => useStore.getState().phase;
+    it("plan is kept while the turn runs and is cleared by the next tool call", () => {
+      apply({ type: "turn_started" });
+      apply({ type: "turn_phase", phase: "plan" });
+      expect(phase()).toBe("plan");
+      apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command" } });
+      expect(phase()).toBeNull();
+    });
+    it("is ignored when no turn runs", () => {
+      apply({ type: "turn_phase", phase: "plan" });
+      expect(phase()).toBeNull();
+    });
+    it.each([
+      ["authoritative reply text", { type: "text", text: "Hi" } as const],
+      ["a reply preview", { type: "text_delta", text: "Hi" } as const],
+      ["another phase", { type: "turn_phase", phase: "other" } as const],
+      ["the end of the turn", { type: "turn_ended", stop_reason: "end_turn" } as const],
+    ])("is cleared by %s", (_name, event) => {
+      apply({ type: "turn_started" });
+      apply({ type: "turn_phase", phase: "plan" });
+      apply(event);
+      expect(phase()).toBeNull();
+    });
+    it("a new turn starts with none", () => {
+      apply({ type: "turn_started" });
+      apply({ type: "turn_phase", phase: "plan" });
+      apply({ type: "turn_started" });
+      expect(phase()).toBeNull();
+    });
+  });
+
   it("a hidden bookkeeping call does not cut the reply's streaming (#476)", () => {
     // The bridge sends the frame below in place of a tool_started for a call it does not show.
     const frame = parseEvent('{"type":"reply_continues"}');

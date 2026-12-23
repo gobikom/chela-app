@@ -28,6 +28,9 @@ export type HelperStatus = (typeof HELPER_STATUSES)[number];
 
 export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "network", "unknown"] as const;
 export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
+/** chela's own phase report (#481), closed; only `plan` is shown. Anything else a newer bridge sends reads as `other`. */
+export const TURN_PHASES = ["plan", "other"] as const;
+export type TurnPhase = (typeof TURN_PHASES)[number];
 
 /** Why the agent stopped (bridge/src/protocol.rs `StopReason`): fixed codes, never chela's text (#200). */
 export const STOP_REASONS = ["chela_ended", "stdout_closed", "line_too_long", "read_failed", "reader_stopped", "write_failed", "driver_failed"] as const;
@@ -105,6 +108,8 @@ export type UiEvent =
   | { type: "text_delta_reset" }
   /** A tool call the bridge does not show began (#476): the reply's next segment starts, so its deltas stream again. */
   | { type: "reply_continues" }
+  /** chela reported its phase (#481); sent just before the `reply_continues` of the same hidden call. */
+  | { type: "turn_phase"; phase: TurnPhase }
   | { type: "model_switched"; model: string; provider: Provider }
   | { type: "thinking"; text: string }
   /** `command`: the full text of a shell command (#476), for the person to open on demand; untrusted text, drawn as a text node, never logged. */
@@ -187,6 +192,7 @@ export const EVENT_TYPES = [
   "text_delta",
   "text_delta_reset",
   "reply_continues",
+  "turn_phase",
   "model_switched",
   "thinking",
   "tool_started",
@@ -212,7 +218,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -221,6 +227,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   text_delta: { text: "string" },
   text_delta_reset: {},
   reply_continues: {},
+  turn_phase: { phase: "turn-phase" },
   model_switched: { model: "string", provider: "provider-id" },
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string", detail: "tool-detail", command: "command?" },
@@ -385,6 +392,11 @@ function classifyInner(raw: string): Classified {
   if (type === "turn_failed") {
     const reason = TURN_FAILURE_REASONS.find((allowed) => allowed === record.reason) ?? "unknown";
     return { kind: "known", event: { type, reason } };
+  }
+  // A phase this UI does not know (a newer bridge) reads as "other": it only ever clears "Planning…" (#481).
+  if (type === "turn_phase") {
+    const phase = TURN_PHASES.find((allowed) => allowed === record.phase) ?? "other";
+    return { kind: "known", event: { type, phase } };
   }
   // The agent must still read as stopped: a missing, odd or newer reason reads as "unknown", and only the fixed
   // code is kept (#200).

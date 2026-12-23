@@ -79,10 +79,10 @@ Pass `className` for **layout only** (margin, width, shrink); colour, size, radi
 
 ## Motion (chat)
 
-The claw pinch (the Thinking mark's inner finger only; `ChelaMark pinch`, Thinking only, 20px), the shimmering "Thinking…" and working labels, the streaming caret and the fade-in live in `ui/src/index.css` and exist only under
+The claw pinch (the inner finger only; `ChelaMark pinch`, only on the 14px mark in chela's author line while a turn works: it is the one chela mark during a turn, and it is still while chela waits for an OK or is done), the shimmering status line (text only: "Looking into it…", "Running python3…", "Planning…", "Writing the reply…", "Waiting for your OK", which does not shimmer) and working labels, the streaming caret and the fade-in live in `ui/src/index.css` and exist only under
 `prefers-reduced-motion: no-preference` (the global reduce rule is the backstop). Without them every state still reads from its glyph and words
 (spinner → still ring, ✓ / ✗ / ■, "Worked for Ns · N steps"), and the reply appears a line at a time instead of word by word. Colours are `text2` / `fg`
-and the `bg-accent` fill for the caret; nothing new. Under reduced motion the Thinking mark breathes twice (2.4s each, down to opacity .55) and then rests at full opacity, the one animation the reduce rule lets through.
+and the `bg-accent` fill for the caret; nothing new. Under reduced motion the author line's mark breathes twice (2.4s each, down to opacity .8, which keeps it at 3:1 or more in the light theme) and then rests at full opacity, the one animation the reduce rule lets through.
 
 ## Guardrails (CI fails on these)
 

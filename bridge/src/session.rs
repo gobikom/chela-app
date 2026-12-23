@@ -399,6 +399,12 @@ impl Session {
                     if self.quiet_ids.len() < 4 * crate::turn_view::MAX_STEPS {
                         self.quiet_ids.insert(id);
                     }
+                    // chela's own phase (#481): only a closed value crosses, never the input.
+                    if name == "report_phase"
+                        && let Some(phase) = crate::tool_detail::phase(input)
+                    {
+                        out.push(UiEvent::TurnPhase { phase });
+                    }
                     // The page drops reply deltas after the authoritative text until the next tool
                     // call; a hidden call still opens the next segment of the reply.
                     out.push(UiEvent::ReplyContinues);
@@ -1239,6 +1245,49 @@ mod tests {
             serde_json::to_string(&UiEvent::ReplyContinues).unwrap(),
             r#"{"type":"reply_continues"}"#
         );
+    }
+
+    /// B-P1: chela's `report_phase` plan tells the page, as a closed value, before `reply_continues`.
+    #[test]
+    fn report_phase_plan_tells_the_page_it_plans() {
+        let mut s = Session::default();
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                json!({"type":"tool_call","id":"p","name":"report_phase","input":"{\"phase\":\"plan\"}"}),
+            ],
+        );
+        assert_eq!(
+            out,
+            vec![
+                UiEvent::TurnStarted,
+                UiEvent::TurnPhase {
+                    phase: crate::protocol::TurnPhase::Plan
+                },
+                UiEvent::ReplyContinues
+            ]
+        );
+        assert_eq!(
+            serde_json::to_string(&out[1]).unwrap(),
+            r#"{"type":"turn_phase","phase":"plan"}"#
+        );
+    }
+
+    /// B-P2: whatever chela sends as its phase, only the closed value reaches the frame (#21).
+    #[test]
+    fn report_phase_sends_only_a_fixed_phase() {
+        let mut s = Session::default();
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                json!({"type":"tool_call","id":"p","name":"report_phase","input":"{\"phase\":\"SYNTHETIC_TOKEN /Users/someone\"}"}),
+            ],
+        );
+        let frames = serde_json::to_string(&out).unwrap();
+        assert!(!frames.contains("SYNTHETIC_TOKEN") && !frames.contains("/Users/someone"));
+        assert!(frames.contains(r#"{"type":"turn_phase","phase":"other"}"#));
     }
 
     #[test]

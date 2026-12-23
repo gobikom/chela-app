@@ -17,6 +17,7 @@
 //! from a tool's output, ever crosses (the output is reduced to a fixed code). Rule #21: nothing
 //! here uses `tracing`, and no event carrying a detail is formatted into a log line (`UiEvent`'s
 //! `Debug` is for tests).
+use crate::protocol::TurnPhase;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -99,6 +100,25 @@ pub fn quiet(name: &str) -> bool {
             | "goal_status"
             | "done"
     )
+}
+
+/// The longest `report_phase` input read; a longer one is not parsed (nothing is shown for it).
+const PHASE_INPUT_MAX: usize = 64 * 1024;
+
+/// chela's own phase from a `report_phase` input `{"phase": "<string>"}` (#481): `plan` is `Plan`,
+/// any other string `Other`. Anything else (not JSON, no string, too long) is `None`. The text
+/// itself is never kept.
+pub fn phase(input: &str) -> Option<TurnPhase> {
+    if input.len() > PHASE_INPUT_MAX {
+        return None;
+    }
+    let value: Value = serde_json::from_str(input).ok()?;
+    let phase = value.get("phase")?.as_str()?;
+    Some(if phase == "plan" {
+        TurnPhase::Plan
+    } else {
+        TurnPhase::Other
+    })
 }
 
 /// The kind of chela tool `name`. The names are chela's own (gobikom/chela `crates/chela-tools`).
@@ -441,6 +461,30 @@ pub fn detail(name: &str, input: &str) -> ToolDetail {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phase_is_a_closed_value() {
+        use crate::protocol::TurnPhase::{Other, Plan};
+        assert_eq!(super::phase(r#"{"phase":"plan"}"#), Some(Plan));
+        assert_eq!(super::phase(r#"{"phase":"implement"}"#), Some(Other));
+        assert_eq!(
+            super::phase(r#"{"phase":"SYNTHETIC_TOKEN /Users/someone"}"#),
+            Some(Other)
+        );
+        for none in [
+            "",
+            "{}",
+            "not json",
+            r#"{"phase":3}"#,
+            r#"{"phase":null}"#,
+            "[]",
+            r#""plan""#,
+        ] {
+            assert_eq!(super::phase(none), None, "{none}");
+        }
+        let huge = format!(r#"{{"phase":"plan","x":"{}"}}"#, "a".repeat(70 * 1024));
+        assert_eq!(super::phase(&huge), None);
+    }
+
     use super::*;
     use serde_json::json;
 
