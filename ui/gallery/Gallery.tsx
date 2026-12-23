@@ -186,6 +186,12 @@ function Switches() {
   );
 }
 
+/** Test fixture (e2e/checkbox.spec.ts): a parent that sets the prop to true from its own capture listener while an aria-disabled click is cancelled. */
+function FlipOnClick() {
+  const [on, setOn] = useState(false);
+  return <div data-fixture="flip-on-click" onClickCapture={() => setOn(true)}><Checkbox aria-label="Parent flips" checked={on} onChange={setOn} aria-disabled="true" /></div>;
+}
+
 function Checkboxes() {
   const [a, setA] = useState(false);
   const [b, setB] = useState(true);
@@ -195,6 +201,7 @@ function Checkboxes() {
       <Row label="off / on"><Checkbox aria-label="Off" checked={a} onChange={setA} /><Checkbox aria-label="On" checked={b} onChange={setB} /></Row>
       <Row label="disabled"><Checkbox aria-label="Disabled off" checked={false} onChange={() => {}} disabled /><Checkbox aria-label="Disabled on" checked onChange={() => {}} disabled /></Row>
       <Row label="aria-disabled"><Checkbox aria-label="Not available off" checked={false} onChange={() => {}} aria-disabled="true" /><Checkbox aria-label="Not available on" checked onChange={() => {}} aria-disabled="true" /></Row>
+      <Row label="parent flips"><FlipOnClick /></Row>
       <Row label="focus (Tab)"><span className="text-13 text-muted">Tab to a box: the border turns to the ring colour with a 1px edge outside it (no gap).</span></Row>
       <Row label="label"><Checkbox label="Claude Code, 42 chats" checked={c} onChange={setC} /></Row>
       <Row label="label (TH)"><Checkbox label="แสดงงานที่ซ่อนไว้ (2)" description="ไม่พบบนเครื่องนี้" checked={false} onChange={() => {}} /></Row>

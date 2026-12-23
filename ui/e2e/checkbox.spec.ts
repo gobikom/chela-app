@@ -126,14 +126,18 @@ for (const theme of ["light", "dark"] as const) {
   });
 }
 
-test("Checkbox gallery: disabled and aria-disabled boxes do not change by click, label click or Space, and no ancestor sees a flipped value", async ({ page }) => {
+test("Checkbox gallery: disabled and aria-disabled boxes do not change by click, label click or Space, and a bubbling ancestor never sees a flipped value", async ({ page }) => {
   const section = await open(page, "light");
   // Ancestor listeners (click bubbling, input) on the section, recording the checked value any click on a box shows and every input event.
   await section.evaluate((el) => {
     const w = window as unknown as { __seen: string[]; __inputs: number };
     w.__seen = []; w.__inputs = 0;
-    el.addEventListener("click", (event) => { const t = event.target; if (t instanceof HTMLInputElement) w.__seen.push(`${t.getAttribute("aria-label") ?? "Codex"}:${t.checked}`); });
+    // On every click that bubbles to the section, record each aria-disabled box's value (a pointer click targets the label, not the box).
+    el.addEventListener("click", () => {
+      for (const box of el.querySelectorAll<HTMLInputElement>("input[aria-disabled=true]")) w.__seen.push(`${box.getAttribute("aria-label") ?? "Codex"}:${box.checked}`);
+    });
     el.addEventListener("input", () => { w.__inputs += 1; });
+    el.addEventListener("change", () => { w.__inputs += 1; });
   });
   const state = () => page.evaluate(() => { const w = window as unknown as { __seen: string[]; __inputs: number }; return { seen: [...w.__seen], inputs: w.__inputs }; });
   const missing = section.getByRole("checkbox", { name: "Codex" });
@@ -152,10 +156,10 @@ test("Checkbox gallery: disabled and aria-disabled boxes do not change by click,
   await section.getByText("Not found on this Mac.").click({ force: true });
   await expect(missing).not.toBeChecked();
   const after = await state();
-  expect(after.inputs, "no input event").toBe(0);
+  expect(after.inputs, "no input or change event").toBe(0);
   // Every click that reached the section saw the box unchanged: only "Not available on" is checked.
   expect(after.seen.length, "the clicks did reach the section").toBeGreaterThan(0);
-  expect(after.seen.filter((v) => v !== "Not available on:true" && v !== "Not available off:false" && v !== "Codex:false"), "a flipped value was seen").toEqual([]);
+  expect(after.seen.filter((v) => v !== "Not available on:true" && v !== "Not available off:false" && v !== "Codex:false" && !v.startsWith("Parent flips:")), "a flipped value was seen").toEqual([]);
   const disabled = section.getByRole("checkbox", { name: "Already imported" });
   await expect(disabled).toBeDisabled();
   await section.getByText("Already imported").click({ force: true });
@@ -185,4 +189,14 @@ test("Checkbox gallery: forced colors keep the unchecked edge, the checked fill 
     expect(p.outlineOffset, "the outline hugs the box").toBe("0px");
     expect(p.outlineColor.slice(0, 3)).toEqual(highlight.slice(0, 3));
   }
+});
+
+test("Checkbox gallery: a parent that flips the prop during a cancelled aria-disabled click ends with the DOM equal to the committed prop", async ({ page }) => {
+  const section = await open(page, "light");
+  const box = section.locator('[data-fixture="flip-on-click"]').getByRole("checkbox", { name: "Parent flips" });
+  await expect(box).not.toBeChecked();
+  await box.click({ force: true });
+  // The parent's capture listener set the prop to true; the DOM follows the committed prop, not the pre-click state.
+  await expect(box).toBeChecked();
+  expect(await box.evaluate((el: HTMLInputElement) => el.checked)).toBe(true);
 });

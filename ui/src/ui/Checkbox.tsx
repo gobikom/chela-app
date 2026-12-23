@@ -37,22 +37,15 @@ export function Checkbox({ checked, onChange, label, description, className = ""
   const nameId = `${own}-label`;
   const describedBy = [rest["aria-describedby"], description ? descId : undefined].filter(Boolean).join(" ") || undefined;
   const inert = disabled || rest["aria-disabled"] === true || rest["aria-disabled"] === "true";
-  // aria-disabled is not native, so the browser would still toggle: flip `checked`, run the ancestors' click handlers, fire input and change.
-  // The click is cancelled in the capture phase on the label (it sees a click on the box, on the label text, and the label's own forwarded click),
-  // and the box is put back first so no ancestor handler ever sees a flipped `checked`. Space is cancelled on key down and up. Tab still lands on it.
+  // aria-disabled is not native, so the browser would still toggle: flip `checked`, fire input and change. The click is cancelled in the capture phase on
+  // the label (it sees a click on the box, on the label text, and the label's own forwarded click); a cancelled click is restored by the browser
+  // (legacy-canceled-activation), so nothing is written to the DOM here. A pointer click lands on the label, not the box (`pointer-events-none`), so a
+  // bubbling ancestor listener never sees a flipped box; an ancestor's own capture listener runs before this one and may. Space is cancelled on key
+  // down and up. Tab still lands on it.
   const block = (event: { key: string; preventDefault: () => void }) => { if (inert && event.key === " ") event.preventDefault(); };
   return (
     <label className={`flex items-start gap-3 ${inert ? "cursor-not-allowed" : "cursor-pointer"} ${className}`}
-      onClickCapture={(event) => {
-        if (!inert) return;
-        const box = event.target;
-        if (box instanceof HTMLInputElement) {
-          box.checked = checked;
-          // Some engines (jsdom) undo a cancelled click by toggling again rather than by restoring the saved value; put the prop back after it.
-          queueMicrotask(() => { box.checked = checked; });
-        }
-        event.preventDefault();
-      }}>
+      onClickCapture={(event) => { if (inert) event.preventDefault(); }}>
       <span className="relative grid h-5 w-5 shrink-0 place-items-center">
         <input {...rest} id={own} type="checkbox" checked={checked} disabled={disabled} aria-describedby={describedBy}
           aria-labelledby={rest["aria-labelledby"] ?? (label !== undefined && !rest["aria-label"] ? nameId : undefined)}
@@ -60,7 +53,7 @@ export function Checkbox({ checked, onChange, label, description, className = ""
           onKeyDown={(event) => { block(event); if (!inert) onKeyDown?.(event); }}
           onKeyUp={(event) => { block(event); if (!inert) onKeyUp?.(event); }}
           onChange={(event) => { if (!inert) onChange(event.target.checked); }}
-          className={`checkbox-input ${box}`} />
+          className={`checkbox-input ${box} ${inert ? "pointer-events-none" : ""}`} />
         <span aria-hidden="true" className={tick}><Icon name="check" size={14} strokeWidth={3} /></span>
       </span>
       {(label !== undefined || description) && (
