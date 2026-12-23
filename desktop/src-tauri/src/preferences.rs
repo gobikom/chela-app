@@ -80,6 +80,9 @@ pub(crate) struct Record {
     pub recent_folders: Vec<String>,
     /// Valid bots only: at most [`MAX_BOTS`], unique ids (#356).
     pub bots: Vec<Bot>,
+    /// Ids of [`models::addable`] the person turned on from an AI services card (#486): unique,
+    /// in file order. Whether the model is offered also depends on its provider having a key.
+    pub added_models: Vec<String>,
 }
 
 /// The on-disk shape: exactly these keys (AC10). Nothing secret has a place here.
@@ -95,6 +98,7 @@ struct OnDisk<'a> {
     sidebar_collapsed: Option<bool>,
     recent_folders: &'a [String],
     bots: &'a [Bot],
+    added_models: &'a [String],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +174,26 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         }
     }
     bot_list.truncate(MAX_BOTS);
+    // An id outside its provider's closed list (hand-edited, or from a newer app), a bad entry
+    // and a repeat are each dropped on their own; the rest are kept (#486).
+    let mut added_models: Vec<String> = Vec::new();
+    if let Value::Array(items) = take("added_models") {
+        for item in items {
+            if let Value::String(id) = item
+                && models::check(&id).is_ok()
+                && models::addable(models::Provider::for_id(&id)).contains(&id.as_str())
+                && !added_models.contains(&id)
+            {
+                added_models.push(id);
+            }
+        }
+        // The closed list's order, so a hand-edited file cannot change the menu order (#486).
+        added_models.sort_by_key(|id| {
+            models::addable(models::Provider::for_id(id))
+                .iter()
+                .position(|listed| listed == id)
+        });
+    }
     Ok(Record {
         language,
         sandbox,
@@ -180,6 +204,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         sidebar_collapsed,
         recent_folders,
         bots: bot_list,
+        added_models,
     })
 }
 
@@ -195,6 +220,7 @@ fn encode(record: &Record) -> Result<Vec<u8>, SaveError> {
         sidebar_collapsed: record.sidebar_collapsed,
         recent_folders: &record.recent_folders,
         bots: &record.bots,
+        added_models: &record.added_models,
     })
     .map_err(|_| SaveError::Encode)?;
     bytes.push(b'\n');

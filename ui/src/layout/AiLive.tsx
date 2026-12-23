@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, testService, type AiStatus, type KeyProblem, type KeyProvider, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
+import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, setModel as sendModel, testService, type AiStatus, type KeyProblem, type KeyProvider, type ModelProblem, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
 import type { Provider } from "../protocol";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -19,8 +19,8 @@ const STATE_TEXT: Record<ServiceState, string> = {
   unknown: "ai.status.unknown",
 };
 
-/** `mark`: which key the result is about (see `KeyMark`); `null` for a refusal, which describes no key. */
-export type TestLine = { kind: "running" } | { kind: "done"; result: TestResult | Refusal; mark: string | null };
+/** `model`: the model id that was tested; a line is shown only while that is still the card's Test target (#486). `mark`: which key the result is about (see `KeyMark`); `null` for a refusal, which describes no key. */
+export type TestLine = { kind: "running"; model: string } | { kind: "done"; model: string; result: TestResult | Refusal; mark: string | null };
 
 export type Live = {
   status: AiStatus;
@@ -34,6 +34,12 @@ export type Live = {
   save: (provider: KeyProvider, key: string) => Promise<boolean>;
   remove: (provider: KeyProvider) => Promise<boolean>;
   test: (provider: Provider, model: string) => Promise<void>;
+  /** Turns one model of a service's list on or off in the model menu (#486). `true`: the host saved it. */
+  setModel: (provider: KeyProvider, id: string, on: boolean) => Promise<boolean>;
+  /** Why the last change was refused, until the next try. */
+  modelNotice: ModelProblem | null;
+  /** The models being saved right now: one request per id, others stay usable. */
+  savingModels: ReadonlySet<string>;
 };
 
 /** The host's status, refreshed when the tab opens and after Save, Remove and Test. `null` until it answers, and on every page without keys (web, CLI, Linux, Windows): those render today's screen. */
@@ -41,6 +47,9 @@ export function useAiLive(): Live | null {
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [notice, setNotice] = useState<KeyProblem | null>(null);
   const [testing, setTesting] = useState<Provider | null>(null);
+  const [modelNotice, setModelNotice] = useState<ModelProblem | null>(null);
+  const [savingModels, setSavingModels] = useState<ReadonlySet<string>>(new Set());
+  const pending = useRef(new Set<string>());
   const [lines, setLines] = useState<Partial<Record<Provider, TestLine>>>({});
   const latest = useRef(0);
   const alive = useRef(true);
@@ -96,13 +105,39 @@ export function useAiLive(): Live | null {
     void refresh();
     return true;
   }, [refresh]);
+  const setModel = useCallback(async (provider: KeyProvider, id: string, on: boolean) => {
+    // One request per model at a time: a second activation of the same switch is ignored until the host answers.
+    if (pending.current.has(id)) return false;
+    pending.current.add(id);
+    setSavingModels(new Set(pending.current));
+    setModelNotice(null);
+    const result = await sendModel(provider, id, on);
+    pending.current.delete(id);
+    if (!alive.current) return false;
+    setSavingModels(new Set(pending.current));
+    if (result.kind !== "saved") {
+      setModelNotice(result.kind === "refused" ? result.problem : "not_saved");
+      return false;
+    }
+    // Keep the provider's row (the key answer, the list) and change only this model's membership, from the
+    // host's answer about this id. Merged by id, so a late answer for one switch cannot roll back another.
+    const isOn = result.added.includes(id);
+    setStatus((s) => {
+      const row = s?.models[provider];
+      if (s === null || row === undefined) return s;
+      const added = isOn ? (row.added.includes(id) ? row.added : [...row.added, id]) : row.added.filter((known) => known !== id);
+      return { ...s, models: { ...s.models, [provider]: { ...row, added } } };
+    });
+    void refresh();
+    return true;
+  }, [refresh]);
   const test = useCallback(async (provider: Provider, model: string) => {
     setTesting(provider);
-    setLines((all) => ({ ...all, [provider]: { kind: "running" } }));
+    setLines((all) => ({ ...all, [provider]: { kind: "running", model } }));
     const out = await testService(model);
     if (!alive.current) return;
     setTesting(null);
-    setLines((all) => ({ ...all, [provider]: { kind: "done", result: out.kind === "tested" ? out.result : out.kind, mark: out.kind === "tested" ? out.mark : null } }));
+    setLines((all) => ({ ...all, [provider]: { kind: "done", model, result: out.kind === "tested" ? out.result : out.kind, mark: out.kind === "tested" ? out.mark : null } }));
     await refresh();
   }, [refresh]);
 
@@ -116,7 +151,7 @@ export function useAiLive(): Live | null {
     if (provider in status.saved) return "key_saved";
     return status.checkable ? (status.services[provider] ?? "unknown") : "not_checkable";
   };
-  return { status, notice, testing, lines: current, state, save, remove, test };
+  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, savingModels };
 }
 
 /** A status pill: a Badge, not a button. */
@@ -165,7 +200,9 @@ export function TestButton({ describedBy, name, ...props }: TestProps & { descri
 /** The result line. Always mounted, so a screen reader hears the result (or the reason) when it is filled in. */
 export function TestResultLine({ id, ...props }: TestProps & { id: string }) {
   const { t } = useTranslation();
-  const line = props.live.lines[props.provider];
+  // A result belongs to the model it tested: once that model is gone, or the target changed, it is not shown.
+  const recorded = props.live.lines[props.provider];
+  const line = recorded !== undefined && recorded.model === props.model ? recorded : undefined;
   const reason = reasonOf(props);
   const text = line === undefined ? (reason === null ? "" : t(reason)) : line.kind === "running" ? t("ai.test.running") : t(FAIL[line.result]);
   const tone = line?.kind === "done" ? (line.result === "works" ? "text-ok" : "text-bad") : "text-muted";

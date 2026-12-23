@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, testService } from "./ai-services";
+import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, setModel, testService } from "./ai-services";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -39,9 +39,10 @@ describe("ai-services bridge", () => {
       keys: true, checkable: true, live: true, problem: "store_unreadable", notice: "keychain_move_failed",
       services: { chatgpt: "signed_in" },
       saved: { anthropic: "a1F4", openai: null },
+      models: {},
     });
     desktop({ outcome: "status", keys: "yes", problem: "other", services: "x", saved: 3 });
-    expect(await aiStatus()).toEqual({ keys: false, checkable: false, live: true, problem: null, notice: null, services: {}, saved: {} });
+    expect(await aiStatus()).toEqual({ keys: false, checkable: false, live: true, problem: null, notice: null, services: {}, saved: {}, models: {} });
   });
 
   it("an unknown outcome, a throw or a non-object is failed; busy, unavailable and unsupported pass through", async () => {
@@ -100,5 +101,44 @@ describe("ai-services bridge", () => {
     expect(await testService("m")).toEqual({ kind: "tested", result: "works", mark: "none" });
     desktop({ outcome: "tested", result: "SECRET raw chela text" });
     expect(await testService("m")).toEqual({ kind: "tested", result: "service_error", mark: "none" });
+  });
+
+  it("reads the models a card can turn on: closed provider list, valid ids only, an empty list is no row", async () => {
+    desktop({
+      outcome: "status", keys: true, checkable: true,
+      models: [
+        { provider: "opencode", key_present: true, addable: ["opencode/glm-5.2", "bad id", 5, "-x y"], added: ["opencode/glm-5.2", "a b"] },
+        { provider: "anthropic", addable: [], added: [] },
+        { provider: "mystery", addable: ["opencode/gpt-5.5"], added: [] },
+        { provider: "openai", addable: "x" },
+        null,
+      ],
+    });
+    expect(await aiStatus()).toMatchObject({ models: { opencode: { addable: ["opencode/glm-5.2"], added: ["opencode/glm-5.2"], keyPresent: true } } });
+    // Only a literal true counts as a key.
+    desktop({ outcome: "status", keys: true, models: [{ provider: "opencode", key_present: "yes", addable: ["opencode/glm-5.2"], added: [] }] });
+    expect(await aiStatus()).toMatchObject({ models: { opencode: { keyPresent: false } } });
+    desktop({ outcome: "status", keys: true, models: "x" });
+    expect(await aiStatus()).toMatchObject({ models: {} });
+  });
+
+  it("turns a model on or off with one closed request and reads a closed reply", async () => {
+    const invoke = desktop({ outcome: "model_saved", provider: "opencode", added: ["opencode/glm-5.2", "bad id"] });
+    expect(await setModel("opencode", "opencode/glm-5.2", true)).toEqual({ kind: "saved", added: ["opencode/glm-5.2"] });
+    expect(invoke.mock.calls).toEqual([["ai_services", { request: { action: "model", provider: "opencode", model: "opencode/glm-5.2", on: true } }]]);
+    for (const reason of ["not_offered", "full", "not_saved", "not_available"] as const) {
+      desktop({ outcome: "model_refused", reason });
+      expect(await setModel("opencode", "opencode/glm-5.2", false)).toEqual({ kind: "refused", problem: reason });
+    }
+    desktop({ outcome: "model_refused", reason: "SECRET raw text" });
+    expect(await setModel("opencode", "opencode/glm-5.2", false)).toEqual({ kind: "refused", problem: "not_saved" });
+    for (const outcome of ["busy", "unavailable", "unsupported"] as const) {
+      desktop({ outcome });
+      expect(await setModel("opencode", "opencode/glm-5.2", true)).toEqual({ kind: outcome });
+    }
+    desktop({ outcome: "weird" });
+    expect(await setModel("opencode", "opencode/glm-5.2", true)).toEqual({ kind: "failed" });
+    w.__TAURI_INTERNALS__ = { invoke: async () => { throw new Error("SECRET"); } };
+    expect(await setModel("opencode", "opencode/glm-5.2", true)).toEqual({ kind: "failed" });
   });
 });
