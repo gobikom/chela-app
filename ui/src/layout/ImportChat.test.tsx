@@ -87,8 +87,10 @@ it("a cancel changes nothing and shows nothing", async () => {
   const user = await home();
   await pickFile(user);
   await waitFor(() => expect(importChat).toHaveBeenCalledTimes(1));
-  expect(document.querySelector("[data-closed-task]")).toBeNull();
   expect(notice()).toHaveTextContent("");
+  expect(inline()).toBeNull();
+  await user.click(document.querySelector('[data-rail="home"]') as HTMLElement);
+  expect(document.querySelector("[data-closed-task]")).toBeNull();
 });
 
 it.each([
@@ -269,4 +271,21 @@ it("a failure from a slow pick is announced wherever the person is, shows inline
     delete (globalThis as { jest?: unknown }).jest;
     vi.useRealTimers();
   }
+});
+
+it("a Refresh failure that arrives while Chat history is open stays in the deck, visible, and is never drawn inline", async () => {
+  vi.mocked(importChat).mockResolvedValue(picked(claude(["user", "first version"]), 5));
+  const user = await home();
+  await pickFile(user);
+  await screen.findByText("first version");
+  let finish!: (value: { outcome: "failed" }) => void;
+  vi.mocked(rereadChat).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  await user.click(screen.getByRole("button", { name: en["closed.refresh"] }));
+  // Mid-read the person opens Settings › Chat history; the read ends there.
+  await user.click(document.querySelector('[data-rail="settings"]') as HTMLElement);
+  await user.click(screen.getByRole("tab", { name: en["settings.tab.history"] }));
+  await act(async () => { finish({ outcome: "failed" }); });
+  expect(notice()).toHaveTextContent(en["import.refresh_failed"]);
+  expect(notice()).not.toHaveClass("sr-only");
+  expect(inline()).toBeNull();
 });

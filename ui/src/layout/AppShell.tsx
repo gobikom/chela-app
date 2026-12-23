@@ -47,6 +47,8 @@ type ShellValue = {
   settingsTab: SettingsTab;
   setSettingsTab: (tab: SettingsTab) => void;
   focusHeading: boolean;
+  /** Counts every explicit request to focus the screen heading (a repeat is a new number), so asking twice in a row still moves focus. */
+  focusRequest: number;
   show: (target: Target, options?: ShowOptions) => void;
   /** The header's slot: the deck draws the task tabs there (null until the header mounts, and with no shell). */
   headerSlot: HTMLElement | null;
@@ -74,7 +76,7 @@ type ShellValue = {
 };
 const noop = () => {};
 const SectionContext = createContext<ShellValue>({
-  section: "tasks", settingsTab: "ai", setSettingsTab: noop, focusHeading: false,
+  section: "tasks", settingsTab: "ai", setSettingsTab: noop, focusHeading: false, focusRequest: 0,
   show: noop, headerSlot: null, changeGroups: [], setChangeGroups: noop, changesCount: 0, newTask: null, setNewTask: noop,
   collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, historyTab: false, setHistoryTab: noop, setSidebarMemory: noop,
 });
@@ -163,13 +165,15 @@ export function useSidebarMemory(memory: SidebarMemory | null) {
 
 /** Ref for a screen's h1: focuses it on mount when the screen was opened by an in-page button. */
 export function useHeadingFocus() {
-  const { focusHeading } = useSection();
+  const { focusHeading, focusRequest } = useSection();
   const heading = useRef<HTMLHeadingElement>(null);
-  // On mount, and when an in-page link asks for it while the screen is already up (Recent › Import chats from another Settings tab);
-  // a re-render with the same request must not pull focus back.
+  // On mount, and on every new request while the screen is already up (Recent › Import chats, asked twice in a row, from any Settings tab);
+  // a re-render with the same request number must not pull focus back.
   useEffect(() => {
     if (focusHeading) heading.current?.focus();
-  }, [focusHeading]);
+    // `focusHeading` is read when the request number changes (or on mount), never on its own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRequest]);
   return heading;
 }
 
@@ -261,8 +265,8 @@ const SECTION_TARGET: Record<Target, { section: Section; settings?: SettingsTab 
  * itself. Navigation is in-memory only: a reload starts on Tasks.
  */
 export function AppShell({ children, palette = <Palette /> }: { children: ReactNode; palette?: ReactNode }) {
-  const [shown, setShown] = useState<{ section: Section; focusHeading: boolean; settingsTab: SettingsTab }>(
-    { section: "tasks", focusHeading: false, settingsTab: "ai" });
+  const [shown, setShown] = useState<{ section: Section; focusHeading: boolean; focusRequest: number; settingsTab: SettingsTab }>(
+    { section: "tasks", focusHeading: false, focusRequest: 0, settingsTab: "ai" });
   const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const [changeGroups, setChangeGroups] = useState<readonly ChangesGroup[]>([]);
   const changesCount = useMemo(() => totalOf(changeGroups), [changeGroups]);
@@ -272,6 +276,7 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
     setShown((now) => ({
       section: goal.section,
       focusHeading: options?.focusHeading === true,
+      focusRequest: options?.focusHeading === true ? now.focusRequest + 1 : now.focusRequest,
       settingsTab: goal.settings ?? now.settingsTab,
     }));
   }, []);

@@ -1092,8 +1092,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       {/* Always mounted, so the text is announced when it appears (a region that appears already filled often is not). */}
       <p role="status" className="sr-only" data-bot-applied>{botApplied ? t("settings.applied") : ""}</p>
       <SaveChatNotice notice={saveChat.notice} />
-      {/* The one live region for an import failure; the same text shows inline while Settings › Chat history is open. */}
-      <ImportChatNotice notice={importChat.notice} quiet={section === "settings" && settingsTab === "history"} />
+      {/* The one live region for an import failure; a file pick's failure shows inline too while Settings › Chat history is open (a Refresh failure stays here). */}
+      <ImportChatNotice notice={importChat.notice} quiet={section === "settings" && settingsTab === "history" && importChat.notice?.kind !== "refresh_failed"} />
       <ChatHistoryStatus notices={history.notices} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task) => (

@@ -153,7 +153,8 @@ function ChatHistoryTab({ clear }: { clear: ReturnType<typeof useHistoryClear> }
               {t("settings.history.import_file")}
             </Button>
           </div>
-          <ImportChatInline notice={importer.notice} />
+          {/* Only a file pick fails here; a Refresh failure stays in the deck, next to the chat it belongs to. */}
+          <ImportChatInline notice={importer.notice?.kind === "refresh_failed" ? null : importer.notice} />
         </section>
       )}
       {clear.kept && (

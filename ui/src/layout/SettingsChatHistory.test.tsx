@@ -159,6 +159,11 @@ describe("Settings › Chat history", () => {
     expect(again).not.toHaveBeenCalled();
   });
 
+  it("shows no inline line for a Refresh failure (the deck keeps it)", async () => {
+    await about(kept(), { importFile: () => {}, busy: false, notice: { kind: "refresh_failed", n: 1 } });
+    expect(document.querySelector("[data-import-inline]")).toBeNull();
+  });
+
   it("shows a failure inline, next to the button, as plain text (the deck's one live region announces it)", async () => {
     await about(kept(), { importFile: () => {}, busy: false, notice: { kind: "unrecognised", n: 1 } });
     const line = document.querySelector("[data-import-inline]") as HTMLElement;
@@ -179,6 +184,23 @@ describe("Settings › Chat history", () => {
     await about(kept(), noImport, "about");
     expect(screen.getByRole("tab", { name: en["settings.tab.about"] })).toHaveAttribute("aria-selected", "true");
     await userEvent.setup().click(screen.getByRole("button", { name: en["rail.recent_import"] }));
+    expect(screen.getByRole("tab", { name: en["settings.tab.history"] })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+  });
+
+  it("asking twice in a row still moves focus: About opened from the palette, then the Recent link by keyboard", async () => {
+    const user = userEvent.setup();
+    await about(kept(), noImport, "ai");
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    await user.keyboard("Settings › About");
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: en["settings.tab.about"] })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
+    // Focus is in the sidebar link now; the request flag is still on from the palette, so only a request number can tell this is a new ask.
+    const link = screen.getByRole("button", { name: en["rail.recent_import"] });
+    link.focus();
+    expect(link).toHaveFocus();
+    await user.keyboard("{Enter}");
     expect(screen.getByRole("tab", { name: en["settings.tab.history"] })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
   });
