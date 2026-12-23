@@ -24,6 +24,8 @@ export type HistoryEntry = {
   truncated: boolean;
   tooLong: boolean;
   messages: StoredMessage[];
+  /** Imported chats found by the desktop (#492): the session id from the source chat's file name (a uuid), so a later scan can mark it imported. Never a path. */
+  origin?: string;
 };
 /** What the desktop lists: the same chats it was given. */
 export type StoredChat = HistoryEntry;
@@ -32,6 +34,7 @@ export type HistoryNotice = "none" | "set_aside" | "not_kept";
 export type HistoryListing = { entries: StoredChat[]; notice: HistoryNotice; generation: number };
 
 const ID = /^[0-9a-f]{32}$/;
+const ORIGIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SOURCES: readonly string[] = ["closed", "imported-claude-code", "imported-codex"];
 /** The latest time a JavaScript `Date` holds (ms); a record beyond it could not be shown. */
 const TIME_MAX = 8.64e15;
@@ -59,7 +62,7 @@ function message(value: unknown): StoredMessage | null {
 
 function chat(value: unknown): StoredChat | null {
   if (!isRecord(value)) return null;
-  const { id, source, number, name, folder, closedAt, truncated, tooLong, messages } = value;
+  const { id, source, number, name, folder, closedAt, truncated, tooLong, messages, origin } = value;
   if (typeof id !== "string" || !ID.test(id) || typeof source !== "string" || !SOURCES.includes(source)) return null;
   if (!Array.isArray(messages)) return null;
   if (typeof number !== "number" || typeof closedAt !== "number" || !Number.isFinite(closedAt) || closedAt < 0 || closedAt > TIME_MAX) return null;
@@ -70,6 +73,8 @@ function chat(value: unknown): StoredChat | null {
     version: 1, id, source: source as StoredSource, number,
     name: typeof name === "string" ? name : null, folder: typeof folder === "string" ? folder : null, closedAt,
     truncated: truncated === true, tooLong: tooLong === true, messages: parsed as StoredMessage[],
+    // Only an imported chat has one, and only in the uuid shape.
+    ...(source !== "closed" && typeof origin === "string" && ORIGIN.test(origin) && { origin }),
   };
 }
 

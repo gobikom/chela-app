@@ -1,0 +1,105 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { IMPORT_MAX, importSources, scanSources } from "./chat-sources";
+
+const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+afterEach(() => { delete w.__TAURI_INTERNALS__; });
+const desktop = (answer: unknown) => {
+  const invoke = vi.fn(async (...call: [string, object?]) => {
+    void call;
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  w.__TAURI_INTERNALS__ = { invoke };
+  return invoke;
+};
+const ORIGIN = "649b28cc-0000-4000-8000-000000000001";
+const row = (id: number, extra: object = {}) => ({ id, title: "Fix the login page", modified: 1766400000000, bytes: 84000, source: "claude_code", imported: false, ...extra });
+const scan = (extra: object = {}) => ({
+  outcome: "sources", scan: 7, partial: false,
+  sources: [{ source: "claude_code", status: "found", count: 1 }, { source: "codex", status: "missing", count: 0 }],
+  rows: [row(1)], ...extra,
+});
+
+describe("scanSources", () => {
+  it("is nothing on plain web and when the host does not offer it", async () => {
+    expect(await scanSources(["claude_code"])).toBeNull();
+    desktop({ outcome: "not_offered" });
+    expect(await scanSources(["claude_code"])).toBeNull();
+  });
+
+  it("sends one closed request and parses a good answer", async () => {
+    const invoke = desktop(scan());
+    expect(await scanSources(["claude_code", "codex"])).toEqual({
+      scan: 7, partial: false,
+      sources: [{ source: "claude_code", status: "found", count: 1 }, { source: "codex", status: "missing", count: 0 }],
+      rows: [row(1)],
+    });
+    expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "sources", sources: ["claude_code", "codex"] } });
+  });
+
+  it("drops a row of the wrong type and any field it does not know", async () => {
+    desktop(scan({ rows: [
+      row(1, { path: "/Users/x/.claude/projects/p/a.jsonl", file: "a.jsonl" }),
+      row(2, { bytes: "big" }), row(3, { id: 0 }), row(4, { source: "cursor" }), row(5, { title: 7 }), row(6, { modified: -1 }),
+      row(7, { imported: "yes" }), row(8, { title: "x".repeat(201) }), row(9, { title: null }), "text", null,
+    ] }));
+    const got = await scanSources(["claude_code"]);
+    if (got === null || typeof got === "string") throw new Error("no scan");
+    expect(got.rows.map((r) => r.id)).toEqual([1, 9]);
+    expect(JSON.stringify(got)).not.toMatch(/jsonl|\/Users/);
+    expect(Object.keys(got.rows[0]!).sort()).toEqual(["bytes", "id", "imported", "modified", "source", "title"]);
+  });
+
+  it("says busy, and unavailable for an error, a timeout answer or a wrong shape", async () => {
+    desktop({ outcome: "busy" });
+    expect(await scanSources(["codex"])).toBe("busy");
+    desktop(new Error("/Users/x/secret failed"));
+    expect(await scanSources(["codex"])).toBe("unavailable");
+    desktop({ outcome: "unavailable" });
+    expect(await scanSources(["codex"])).toBe("unavailable");
+    desktop(scan({ scan: 0 }));
+    expect(await scanSources(["codex"])).toBe("unavailable");
+    desktop("nope");
+    expect(await scanSources(["codex"])).toBe("unavailable");
+  });
+});
+
+describe("importSources", () => {
+  const picked = (id: number, extra: object = {}) => ({ id, outcome: "picked", text: "{}", import_id: 4, origin: ORIGIN, source: "codex", ...extra });
+
+  it("is nothing on plain web and when not offered", async () => {
+    expect(await importSources(1, [1])).toBeNull();
+    desktop({ outcome: "not_offered" });
+    expect(await importSources(1, [1])).toBeNull();
+  });
+
+  it("returns one item per asked id, in order, with the host's fixed outcomes", async () => {
+    const invoke = desktop({ outcome: "imported", items: [
+      { id: 2, outcome: "gone", text: "leak" }, picked(1, { tail: true }), { id: 9, outcome: "picked" }, { id: 4, outcome: "too_large" },
+    ] });
+    const got = await importSources(7, [1, 2, 3, 4]);
+    expect(got).toEqual({ items: [
+      { id: 1, outcome: "picked", text: "{}", importId: 4, origin: ORIGIN, source: "codex", tail: true },
+      { id: 2, outcome: "gone" },
+      { id: 3, outcome: "failed" },
+      { id: 4, outcome: "too_large" },
+    ] });
+    expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "import_sources", scan: 7, ids: [1, 2, 3, 4] } });
+  });
+
+  it("refuses an origin that is not a uuid and an item for an id it did not ask for", async () => {
+    desktop({ outcome: "imported", items: [picked(1, { origin: "/Users/x/a.jsonl" }), picked(5)] });
+    expect(await importSources(1, [1])).toEqual({ items: [{ id: 1, outcome: "failed" }] });
+  });
+
+  it("passes on too_many and busy, and is unavailable otherwise", async () => {
+    desktop({ outcome: "too_many" });
+    expect(await importSources(1, Array.from({ length: IMPORT_MAX + 1 }, (_, n) => n + 1))).toBe("too_many");
+    desktop({ outcome: "busy" });
+    expect(await importSources(1, [1])).toBe("busy");
+    desktop({ outcome: "invalid" });
+    expect(await importSources(1, [1])).toBe("unavailable");
+    desktop(new Error("boom"));
+    expect(await importSources(1, [1])).toBe("unavailable");
+  });
+});

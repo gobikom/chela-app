@@ -1117,3 +1117,418 @@ fn the_sources_debug_text_is_counts_only() {
     let text = format!("{reply:?}");
     assert!(text.contains("rows: 0") && !text.contains('7'));
 }
+
+// ---- import (PR 2) ---------------------------------------------------------------------------------------------
+
+/// Scans `home` into `registry` and returns the scan number and each row's (id, origin-order) ids.
+fn scanned(registry: &Registry, home: &Path) -> (u32, Vec<Row>) {
+    match reply_with(registry, home, &BOTH, limits(), BTreeSet::new()) {
+        Reply::Sources { scan, rows, .. } => (scan, rows),
+        _ => panic!("not a sources reply"),
+    }
+}
+
+fn imported_items(reply: Reply) -> Vec<Item> {
+    match reply {
+        Reply::Imported { items } => items,
+        _ => panic!("not an import reply"),
+    }
+}
+
+/// One import against a registry of its own, without the thread and the wait (see `import_bounded`).
+fn import(
+    registry: &Registry,
+    scan: u32,
+    ids: &[u32],
+    remember: impl FnMut(PathBuf, Identity) -> u32,
+) -> Reply {
+    if let Some(reply) = import_check(ids) {
+        return reply;
+    }
+    let Some(_running) = registry.claim() else {
+        return Reply::Busy;
+    };
+    import_commit(import_read(registry, scan, ids), remember)
+}
+
+/// An import with a session table of its own (ids start at 100).
+fn import_ids(registry: &Registry, scan: u32, ids: &[u32]) -> Reply {
+    let mut next = 100;
+    import(registry, scan, ids, |_, _| {
+        next += 1;
+        next
+    })
+}
+
+#[test]
+fn an_import_reads_the_ticked_chats_and_remembers_them() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "hello claude");
+    codex(tmp.path(), "2026/12/22", UUID_B, "hello codex");
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    assert_eq!(rows.len(), 2);
+    let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
+    let mut remembered = Vec::new();
+    let reply = import(&registry, scan, &ids, |path, identity| {
+        remembered.push((path, identity));
+        remembered.len() as u32
+    });
+    let items = imported_items(reply);
+    assert_eq!(items.len(), 2);
+    for item in &items {
+        assert_eq!(item.outcome, ItemOutcome::Picked);
+        assert!(item.text.as_deref().unwrap().contains("hello"));
+        assert!(!item.tail);
+    }
+    let origins: BTreeSet<_> = items.iter().map(|i| i.origin.clone().unwrap()).collect();
+    assert_eq!(
+        origins,
+        BTreeSet::from([UUID_A.to_owned(), UUID_B.to_owned()])
+    );
+    let sources: BTreeSet<_> = items.iter().map(|i| i.source.unwrap()).collect();
+    assert_eq!(sources, BTreeSet::from(BOTH));
+    assert_eq!(remembered.len(), 2);
+    // The slot is free again.
+    assert!(registry.claim().is_some());
+}
+
+#[test]
+fn more_than_the_import_limit_reads_nothing() {
+    let tmp = home();
+    let registry = Registry::new();
+    let (scan, _) = scanned(&registry, tmp.path());
+    let many: Vec<u32> = (1..=IMPORT_MAX as u32 + 1).collect();
+    let mut asked = 0;
+    let reply = import(&registry, scan, &many, |_, _| {
+        asked += 1;
+        asked
+    });
+    assert!(matches!(reply, Reply::TooMany));
+    assert_eq!(asked, 0);
+    assert_eq!(reply.code(), "too_many");
+    // Exactly the limit is accepted; empty and repeated ids are invalid.
+    let at_limit: Vec<u32> = (1..=IMPORT_MAX as u32).collect();
+    assert!(matches!(
+        import_ids(&registry, scan, &at_limit),
+        Reply::Imported { .. }
+    ));
+    assert!(matches!(import_ids(&registry, scan, &[]), Reply::Invalid));
+    assert!(matches!(
+        import_ids(&registry, scan, &[1, 1]),
+        Reply::Invalid
+    ));
+}
+
+#[test]
+fn an_unknown_id_or_an_older_scan_is_gone() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "one");
+    let registry = Registry::new();
+    let (first, rows) = scanned(&registry, tmp.path());
+    let id = rows[0].id;
+    let items = imported_items(import_ids(&registry, first, &[id, 99]));
+    assert_eq!(items[0].outcome, ItemOutcome::Picked);
+    assert_eq!(items[1].outcome, ItemOutcome::Gone);
+    // A newer scan replaces the table: the old scan number answers gone.
+    let (second, _) = scanned(&registry, tmp.path());
+    assert_ne!(first, second);
+    let items = imported_items(import_ids(&registry, first, &[id]));
+    assert_eq!(items[0].outcome, ItemOutcome::Gone);
+    assert!(items[0].text.is_none() && items[0].origin.is_none());
+    let items = imported_items(import_ids(&registry, second, &[id]));
+    assert_eq!(items[0].outcome, ItemOutcome::Picked);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_import_refuses_a_swapped_file() {
+    let tmp = home();
+    let path = claude(tmp.path(), "proj", UUID_A, "the original");
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    // Same name, another file (another inode), renamed over the first.
+    let other = tmp.path().join("other.jsonl");
+    write(&other, &[&user("a replacement")]);
+    std::fs::rename(&other, &path).unwrap();
+    let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
+    assert_eq!(items[0].outcome, ItemOutcome::Gone);
+    assert!(items[0].text.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_swapped_in_after_the_scan_is_gone() {
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = claude(elsewhere.path(), "real", UUID_B, "outside");
+    let tmp = home();
+    let path = claude(tmp.path(), "proj", UUID_A, "inside");
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
+    assert_ne!(items[0].outcome, ItemOutcome::Picked);
+    assert!(items[0].text.is_none());
+    // A removed file is gone too.
+    std::fs::remove_file(&path).unwrap();
+    let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
+    assert_eq!(items[0].outcome, ItemOutcome::Gone);
+}
+
+#[cfg(unix)]
+#[test]
+fn importing_an_unreadable_file_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = home();
+    let path = claude(tmp.path(), "proj", UUID_A, "secret");
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        assert_eq!(items[0].outcome, ItemOutcome::Failed);
+        assert!(items[0].text.is_none());
+    }
+}
+
+#[test]
+fn a_file_that_is_not_utf8_fails() {
+    let tmp = home();
+    let path = claude_path(tmp.path(), "proj", UUID_A);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, [b'{', 0xff, 0xfe, b'\n']).unwrap();
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
+    assert_eq!(items[0].outcome, ItemOutcome::Failed);
+}
+
+#[test]
+fn a_file_over_the_cap_is_read_from_its_tail() {
+    use std::io::{Seek, SeekFrom, Write};
+    let tmp = home();
+    let path = claude_path(tmp.path(), "proj", UUID_A);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let len = crate::import_chat::MAX_BYTES + 1024;
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.set_len(len).unwrap();
+    // A line that crosses the cut (the cut is 1 KiB in), then the last line near the end.
+    file.seek(SeekFrom::Start(1000)).unwrap();
+    file.write_all(format!("{}\n", "a".repeat(100)).as_bytes())
+        .unwrap();
+    let last = user("the newest message");
+    file.seek(SeekFrom::Start(len - last.len() as u64 - 2))
+        .unwrap();
+    file.write_all(format!("\n{last}\n").as_bytes()).unwrap();
+    drop(file);
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].bytes, len);
+    let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
+    assert_eq!(items[0].outcome, ItemOutcome::Picked);
+    assert!(items[0].tail);
+    let text = items[0].text.as_deref().unwrap();
+    // The partial first line is dropped; the last line is kept.
+    assert!(text.ends_with(&format!("{last}\n")));
+    assert!(!text.contains("aaaa"));
+    assert!(text.len() as u64 <= crate::import_chat::MAX_BYTES);
+}
+
+#[test]
+fn the_text_of_one_request_is_bounded() {
+    let tmp = home();
+    let found = |bytes: usize| {
+        let path = tmp.path().join(format!("x{bytes}.jsonl"));
+        std::fs::write(&path, vec![b'a'; bytes]).unwrap();
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        found(Source::ClaudeCode, UUID_A.to_owned(), path, &meta)
+    };
+    let mut left = 10;
+    let ok = import_one(1, &found(6), &mut left);
+    assert_eq!(ok.item.outcome, ItemOutcome::Picked);
+    assert!(ok.keep.is_some());
+    assert_eq!(left, 4);
+    let over = import_one(2, &found(6), &mut left);
+    assert_eq!(over.item.outcome, ItemOutcome::TooLarge);
+    assert!(over.keep.is_none());
+    assert_eq!(left, 4);
+}
+
+#[test]
+fn an_import_while_a_scan_runs_is_busy() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "one");
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let running = registry.claim().unwrap();
+    assert!(matches!(
+        import_ids(&registry, scan, &[rows[0].id]),
+        Reply::Busy
+    ));
+    drop(running);
+    assert!(matches!(
+        import_ids(&registry, scan, &[rows[0].id]),
+        Reply::Imported { .. }
+    ));
+}
+
+#[test]
+fn the_import_reply_has_no_path_or_file_name() {
+    let tmp = home();
+    claude(tmp.path(), &format!("-Users-x-{NAMES}"), UUID_A, "a chat");
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let home_text = tmp.path().to_str().unwrap().to_owned();
+    let replies = [
+        import_ids(&registry, scan, &[rows[0].id, 77]),
+        import_ids(&registry, scan, &(1..20).collect::<Vec<_>>()),
+        import_ids(&registry, 999, &[1]),
+    ];
+    for reply in &replies {
+        let json = serde_json::to_string(reply).unwrap();
+        let debug = format!("{reply:?}");
+        let log = crate::chat_history::command::log_line("import_sources", reply.code());
+        for text in [&json, &debug, &log] {
+            assert!(!text.contains(NAMES) && !text.contains(&home_text));
+            assert!(!text.contains(".jsonl") && !text.contains("projects"));
+        }
+    }
+    // Only the fixed item fields are on the wire; the chat text only inside the picked one.
+    let json = serde_json::to_value(&replies[0]).unwrap();
+    let first = json["items"][0].as_object().unwrap();
+    let mut keys: Vec<&str> = first.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["id", "import_id", "origin", "outcome", "source", "text"]
+    );
+    assert_eq!(json["items"][1]["outcome"], "gone");
+    assert!(format!("{:?}", replies[0]).contains("items: 2"));
+}
+
+// ---- import and Refresh through the same bound ----------------------------------------------------------------
+
+fn paused_runtime() -> tokio::runtime::Runtime {
+    // Paused clock: a wait ends the moment the runtime has nothing else to do, with no sleeping.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_stalled_import_is_given_up_on_and_its_late_result_is_never_remembered() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "one");
+    let registry = leaked();
+    let (scan, rows) = scanned(registry, tmp.path());
+    let ids = vec![rows[0].id];
+    let remembered = Arc::new(AtomicUsize::new(0));
+    let (release, wait_for_it) = std::sync::mpsc::channel::<()>();
+    let runtime = paused_runtime();
+    let wait = Duration::from_secs(4);
+    let count = remembered.clone();
+    let first = runtime.block_on(import_bounded(
+        registry,
+        wait,
+        scan,
+        ids.clone(),
+        // The stalled reader: blocks until the test lets it go.
+        move || {
+            let _ = wait_for_it.recv();
+        },
+        move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            1
+        },
+    ));
+    assert!(matches!(first, Reply::Unavailable));
+    // The worker is alive and holds the slot: a second import, a scan and a Refresh read are all busy.
+    let second = runtime.block_on(import_bounded(
+        registry,
+        wait,
+        scan,
+        ids.clone(),
+        || {},
+        |_, _| 2,
+    ));
+    assert!(matches!(second, Reply::Busy));
+    let scan_again = runtime.block_on(bounded(registry, wait, || Ok(nothing())));
+    assert!(matches!(scan_again, Reply::Busy));
+    let refresh = runtime.block_on(bounded_with(registry, wait, || 1, |n| n));
+    assert!(matches!(refresh, Bound::Busy));
+    release.send(()).unwrap();
+    while registry.claim().is_none() {
+        std::thread::yield_now();
+    }
+    // Its late result never reached the session table.
+    assert_eq!(remembered.load(Ordering::SeqCst), 0);
+    // The same request now works and remembers.
+    let count = remembered.clone();
+    let done = runtime_real().block_on(import_bounded(
+        registry,
+        Duration::from_secs(60),
+        scan,
+        ids,
+        || {},
+        move |_, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            9
+        },
+    ));
+    let items = imported_items(done);
+    assert_eq!(items[0].outcome, ItemOutcome::Picked);
+    assert_eq!(items[0].import_id, Some(9));
+    assert_eq!(remembered.load(Ordering::SeqCst), 1);
+}
+
+fn runtime_real() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_stalled_refresh_read_answers_unavailable_and_frees_its_slot_when_it_ends() {
+    let registry = leaked();
+    let (release, wait_for_it) = std::sync::mpsc::channel::<()>();
+    let runtime = paused_runtime();
+    let stalled = runtime.block_on(bounded_with(
+        registry,
+        Duration::from_secs(4),
+        move || {
+            let _ = wait_for_it.recv();
+            "late"
+        },
+        |late| late,
+    ));
+    assert!(matches!(stalled, Bound::Unavailable));
+    release.send(()).unwrap();
+    while registry.claim().is_none() {
+        std::thread::yield_now();
+    }
+    let ok = runtime_real().block_on(bounded_with(
+        registry,
+        Duration::from_secs(60),
+        || 5,
+        |n| n + 1,
+    ));
+    assert!(matches!(ok, Bound::Done(6)));
+}
+
+#[test]
+fn the_import_wait_is_sized_from_the_byte_caps() {
+    // 10 chats of at most 64 MiB each, read at 64 MiB/s, fit in the budget; the wait adds the margin.
+    assert!(
+        IMPORT_MAX as u64 * crate::import_chat::MAX_BYTES / (64 * 1024 * 1024)
+            <= IMPORT_BUDGET.as_secs()
+    );
+    assert_eq!(IMPORT_WAIT, IMPORT_BUDGET + WAIT_MARGIN);
+}

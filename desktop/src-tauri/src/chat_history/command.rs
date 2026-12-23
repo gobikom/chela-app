@@ -1,7 +1,7 @@
 //! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
 //! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
 use super::{Entry, HistoryError, Notice, State, Store, quit};
-use crate::chat_sources::{Row, Source, SourceState};
+use crate::chat_sources::{Item, Row, Source, SourceState};
 use serde::{Deserialize, Serialize};
 
 /// The closed request. No `Debug` derive: `Put` holds chat content, so `Debug` is written by hand.
@@ -24,6 +24,11 @@ pub(crate) enum Request {
     Sources {
         sources: Vec<Source>,
     },
+    /// Read ticked chats of the latest scan, by their ids (#492). At most `chat_sources::IMPORT_MAX`.
+    ImportSources {
+        scan: u32,
+        ids: Vec<u32>,
+    },
 }
 
 impl std::fmt::Debug for Request {
@@ -36,6 +41,7 @@ impl std::fmt::Debug for Request {
             Self::DismissNotice { .. } => "Request::DismissNotice",
             Self::QuitReady { .. } => "Request::QuitReady",
             Self::Sources { .. } => "Request::Sources",
+            Self::ImportSources { .. } => "Request::ImportSources",
         })
     }
 }
@@ -50,6 +56,7 @@ impl Request {
             Self::DismissNotice { .. } => "dismiss_notice",
             Self::QuitReady { .. } => "quit_ready",
             Self::Sources { .. } => "sources",
+            Self::ImportSources { .. } => "import_sources",
         }
     }
 }
@@ -90,7 +97,13 @@ pub(crate) enum Reply {
         sources: Vec<SourceState>,
         rows: Vec<Row>,
     },
-    /// A scan is already running.
+    /// The chats of an import request, each with its own fixed outcome (text only for the ones read).
+    Imported {
+        items: Vec<Item>,
+    },
+    /// More chats than one import request takes: none was read.
+    TooMany,
+    /// A scan or an import is already running.
     Busy,
 }
 
@@ -109,6 +122,7 @@ impl std::fmt::Debug for Reply {
                 sources.len(),
                 rows.len()
             ),
+            Self::Imported { items } => write!(f, "Reply::Imported {{ items: {} }}", items.len()),
             other => write!(f, "Reply::{}", other.code()),
         }
     }
@@ -132,6 +146,8 @@ impl Reply {
             Self::Invalid => "invalid",
             Self::Sources { .. } => "sources",
             Self::Busy => "busy",
+            Self::Imported { .. } => "imported",
+            Self::TooMany => "too_many",
         }
     }
 
@@ -143,6 +159,7 @@ impl Reply {
                 | Self::NotSaved
                 | Self::NotRemoved
                 | Self::NotCleared { .. }
+                | Self::TooMany
                 | Self::Invalid
         )
     }
@@ -214,7 +231,7 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
             Reply::Dismissed
         }
         // Dispatched before the store lock is taken (see `chat_history()`); never reaches here.
-        Request::Sources { .. } => Reply::Invalid,
+        Request::Sources { .. } | Request::ImportSources { .. } => Reply::Invalid,
     }
 }
 

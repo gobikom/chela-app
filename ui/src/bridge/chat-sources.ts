@@ -1,0 +1,104 @@
+import { desktopInvoke } from "./desktop";
+
+/**
+ * The desktop's chat discovery and import (#492): `chat_history` actions `sources` and `import_sources` in
+ * desktop/src-tauri/src/chat_sources.rs find the chats Claude Code and Codex keep on this Mac and read the ticked ones.
+ * The host never sends a path or a file name: a chat is an opaque number of the latest scan plus a title, a date, a size and the
+ * source. Closed requests, closed answers: every field is type-checked and anything unknown is dropped. This module never logs and
+ * an error object is never kept or shown (rule #21).
+ */
+export type SourceId = "claude_code" | "codex";
+export type SourceStatus = "found" | "missing";
+export type SourceState = { source: SourceId; status: SourceStatus; count: number };
+/** One found chat. `title` is host-cleaned text; the page still runs it through `unsafeName` before showing it. */
+export type FoundChat = { id: number; title: string | null; modified: number; bytes: number; source: SourceId; imported: boolean };
+export type Scan = { scan: number; partial: boolean; sources: SourceState[]; rows: FoundChat[] };
+
+/** The most chats one import request takes (`IMPORT_MAX` in desktop/src-tauri/src/chat_sources.rs). */
+export const IMPORT_MAX = 10;
+const TIME_MAX = 8.64e15;
+const TITLE_MAX = 200;
+const ORIGIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const isSource = (value: unknown): value is SourceId => value === "claude_code" || value === "codex";
+const whole = (value: unknown, min: number): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= min;
+
+async function ask(request: object): Promise<unknown> {
+  const invoke = desktopInvoke();
+  if (!invoke) return undefined;
+  try {
+    return await invoke("chat_history", { request });
+  } catch {
+    return undefined;
+  }
+}
+
+function row(value: unknown): FoundChat | null {
+  if (!isRecord(value)) return null;
+  const { id, title, modified, bytes, source, imported } = value;
+  if (!whole(id, 1) || !whole(bytes, 0) || !isSource(source) || typeof imported !== "boolean") return null;
+  if (typeof modified !== "number" || !Number.isFinite(modified) || modified < 0 || modified > TIME_MAX) return null;
+  if (title !== null && (typeof title !== "string" || title.length > TITLE_MAX)) return null;
+  return { id, title, modified, bytes, source, imported };
+}
+
+function state(value: unknown): SourceState | null {
+  if (!isRecord(value)) return null;
+  const { source, status, count } = value;
+  if (!isSource(source) || (status !== "found" && status !== "missing") || !whole(count, 0)) return null;
+  return { source, status, count };
+}
+
+/**
+ * Looks for chats in the ticked sources. `null`: plain web, or the desktop does not offer it. `"busy"`: a scan or import is running.
+ * `"unavailable"`: it should work but did not (an error, a timeout, an answer that is not the expected shape). Rows that are not
+ * exactly the expected shape are dropped.
+ */
+export async function scanSources(sources: readonly SourceId[]): Promise<Scan | "busy" | "unavailable" | null> {
+  if (!desktopInvoke()) return null;
+  const answer = await ask({ action: "sources", sources });
+  if (!isRecord(answer)) return "unavailable";
+  if (answer.outcome === "not_offered") return null;
+  if (answer.outcome === "busy") return "busy";
+  if (answer.outcome !== "sources" || !whole(answer.scan, 1) || !Array.isArray(answer.rows) || !Array.isArray(answer.sources)) return "unavailable";
+  return {
+    scan: answer.scan,
+    partial: answer.partial === true,
+    sources: answer.sources.map(state).filter((s): s is SourceState => s !== null),
+    rows: answer.rows.map(row).filter((r): r is FoundChat => r !== null),
+  };
+}
+
+/** What became of one ticked chat. `gone`: not in the latest scan, or no longer the file the scan saw. */
+export type ImportedItem =
+  | { id: number; outcome: "picked"; text: string; importId: number; origin: string; source: SourceId; tail: boolean }
+  | { id: number; outcome: "gone" | "failed" | "too_large" };
+export type ImportResult = { items: ImportedItem[] } | "too_many" | "busy" | "unavailable" | null;
+
+function item(value: unknown): ImportedItem | null {
+  if (!isRecord(value) || !whole(value.id, 1)) return null;
+  const { id, outcome, text, import_id: importId, origin, source, tail } = value;
+  if (outcome === "gone" || outcome === "failed" || outcome === "too_large") return { id, outcome };
+  if (outcome !== "picked" || typeof text !== "string" || !whole(importId, 1) || typeof origin !== "string" || !ORIGIN.test(origin) || !isSource(source)) return null;
+  return { id, outcome, text, importId, origin, source, tail: tail === true };
+}
+
+/**
+ * Reads the ticked chats of scan `scan`, at most `IMPORT_MAX`; more is `too_many` and nothing is read. `null`: plain web or not
+ * offered. Every id ends as an item; one the host did not answer in the expected shape is `failed`.
+ */
+export async function importSources(scan: number, ids: readonly number[]): Promise<ImportResult> {
+  if (!desktopInvoke()) return null;
+  const answer = await ask({ action: "import_sources", scan, ids });
+  if (!isRecord(answer)) return "unavailable";
+  if (answer.outcome === "not_offered") return null;
+  if (answer.outcome === "busy" || answer.outcome === "too_many") return answer.outcome;
+  if (answer.outcome !== "imported" || !Array.isArray(answer.items)) return "unavailable";
+  const got = new Map<number, ImportedItem>();
+  for (const raw of answer.items) {
+    const parsed = item(raw);
+    if (parsed && ids.includes(parsed.id) && !got.has(parsed.id)) got.set(parsed.id, parsed);
+  }
+  return { items: ids.map((id) => got.get(id) ?? { id, outcome: "failed" as const }) };
+}

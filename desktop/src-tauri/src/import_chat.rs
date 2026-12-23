@@ -40,6 +40,9 @@ pub struct Imported {
     id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
+    /// Only the end of a file over [`MAX_BYTES`] was read (a chat found by the host scan, #492).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tail: bool,
 }
 
 impl Imported {
@@ -48,6 +51,7 @@ impl Imported {
             outcome,
             id: None,
             text: None,
+            tail: false,
         }
     }
 }
@@ -154,10 +158,46 @@ pub(crate) fn read_file(path: &Path, recorded: Identity) -> Result<(String, Iden
     Ok((decode(read_capped(file, MAX_BYTES)?)?, identity))
 }
 
+/// Reads an opened chat file of the host scan (#492): a regular file whose text is read whole when it is within
+/// [`MAX_BYTES`]; a larger one is read from its tail only (the last [`MAX_BYTES`], from the first whole line),
+/// and the answer says so. The text must be valid UTF-8 as a whole.
+pub(crate) fn read_open_or_tail(mut file: std::fs::File) -> Result<(String, bool), ReadError> {
+    use std::io::{Seek, SeekFrom};
+    let meta = file.metadata().map_err(|_| ReadError::Failed)?;
+    if !meta.is_file() {
+        return Err(ReadError::Failed);
+    }
+    if meta.len() <= MAX_BYTES {
+        return Ok((decode(read_capped(file, MAX_BYTES)?)?, false));
+    }
+    file.seek(SeekFrom::Start(meta.len() - MAX_BYTES))
+        .map_err(|_| ReadError::Failed)?;
+    let bytes = read_capped(file, MAX_BYTES)?;
+    // The cut is in the middle of a line (and maybe of a character): the text starts after the first newline.
+    let start = bytes
+        .iter()
+        .position(|b| *b == b'\n')
+        .ok_or(ReadError::Failed)?
+        + 1;
+    Ok((decode(bytes[start..].to_vec())?, true))
+}
+
+/// A found chat read again for Refresh: opened without following a link, and it must be the file that was read.
+fn reread_found(path: &Path, recorded: Identity) -> Result<(String, bool), ReadError> {
+    let file = open(path, false).map_err(|_| ReadError::Failed)?;
+    let opened = file.metadata().map_err(|_| ReadError::Failed)?;
+    if !same_file(recorded, identity_of(&opened)) {
+        return Err(ReadError::Failed);
+    }
+    read_open_or_tail(file)
+}
+
 /// The session-only table of picked paths: id → path, newest last, at most [`MAX_KEPT`].
 pub(crate) struct Kept {
     next: u32,
     items: Vec<(u32, PathBuf, Identity)>,
+    /// Ids of chats found by the host scan: Refresh reads them with [`read_open_or_tail`].
+    found: Vec<u32>,
 }
 
 impl Kept {
@@ -165,7 +205,21 @@ impl Kept {
         Kept {
             next: 0,
             items: Vec::new(),
+            found: Vec::new(),
         }
+    }
+
+    /// [`Self::remember`] for a chat the host scan found (read with the tail rule on Refresh).
+    pub(crate) fn remember_found(&mut self, path: PathBuf, identity: Identity) -> u32 {
+        let id = self.remember(path, identity);
+        if !self.found.contains(&id) {
+            self.found.push(id);
+        }
+        id
+    }
+
+    fn is_found(&self, id: u32) -> bool {
+        self.found.contains(&id)
     }
 
     /// Remembers `path` and returns its id (always above 0). The same path again keeps its id, so an
@@ -188,6 +242,9 @@ impl Kept {
         while self.items.len() > MAX_KEPT {
             self.items.remove(0);
         }
+        // A dropped id, or one the counter reused, is no longer a found chat.
+        self.found
+            .retain(|f| *f != id && self.items.iter().any(|(kept, _, _)| kept == f));
         id
     }
 
@@ -201,12 +258,13 @@ impl Kept {
     /// Drops `id` (an unknown id is nothing to do).
     pub(crate) fn forget(&mut self, id: u32) {
         self.items.retain(|(kept, _, _)| *kept != id);
+        self.found.retain(|f| *f != id);
     }
 }
 
 static KEPT: Mutex<Kept> = Mutex::new(Kept::new());
 
-fn kept() -> std::sync::MutexGuard<'static, Kept> {
+pub(crate) fn kept() -> std::sync::MutexGuard<'static, Kept> {
     KEPT.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -255,6 +313,7 @@ pub async fn import_chat(window: WebviewWindow) -> Result<Imported, &'static str
             outcome: Outcome::Picked,
             id: Some(id),
             text: Some(text),
+            tail: false,
         }),
         Ok(Some(Err(error))) => {
             crate::stop_log::warning("chela-app: the chat file could not be used\n".into());
@@ -275,23 +334,42 @@ pub async fn reread_chat(window: WebviewWindow, id: u32) -> Result<Imported, &'s
         crate::stop_log::warning("chela-app: reread chat refused\n".into());
         return Err(why);
     }
-    let Some((path, identity)) = kept().get(id) else {
+    let (entry, found) = {
+        let kept = kept();
+        (kept.get(id), kept.is_found(id))
+    };
+    let Some((path, identity)) = entry else {
         return Ok(Imported::only(Outcome::Failed));
     };
-    // Refresh needs the recorded identity; where there is none (not Unix) it reads as for a pick.
-    let read = tauri::async_runtime::spawn_blocking(move || read_file(&path, identity)).await;
+    // Refresh needs the recorded identity; where there is none (not Unix) it reads as for a pick. The read
+    // goes through the same bounded authority as a scan or an import (one at a time, a hard wait).
+    let read = crate::chat_sources::bounded_with(
+        &crate::chat_sources::REGISTRY,
+        crate::chat_sources::IMPORT_WAIT,
+        move || {
+            if found {
+                reread_found(&path, identity)
+            } else {
+                read_file(&path, identity).map(|(text, _)| (text, false))
+            }
+        },
+        |read| read,
+    )
+    .await;
     match read {
-        Ok(Ok((text, _))) => Ok(Imported {
+        crate::chat_sources::Bound::Done(Ok((text, tail))) => Ok(Imported {
             outcome: Outcome::Picked,
             id: Some(id),
             text: Some(text),
+            tail,
         }),
-        Ok(Err(error)) => {
+        crate::chat_sources::Bound::Done(Err(error)) => {
             crate::stop_log::warning("chela-app: the chat file could not be read again\n".into());
             Ok(Imported::only(error.into()))
         }
-        Err(_) => {
-            crate::stop_log::warning("chela-app: the chat read stopped unexpectedly\n".into());
+        // Another scan, import or read is running, or this one ran out of time: the fixed refusal.
+        crate::chat_sources::Bound::Busy | crate::chat_sources::Bound::Unavailable => {
+            crate::stop_log::warning("chela-app: the chat read did not finish\n".into());
             Err(FAILED)
         }
     }
@@ -487,6 +565,46 @@ mod tests {
         assert_eq!(kept.remember(PathBuf::from("/x/a"), None), 1);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_found_chat_is_read_again_only_if_it_is_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("chat.jsonl");
+        std::fs::write(&file, "one\n").unwrap();
+        let (_, identity) = read_file(&file, None).unwrap();
+        assert_eq!(
+            reread_found(&file, identity),
+            Ok(("one\n".to_owned(), false))
+        );
+        // Another file under the same name, and a link to the first: both refused.
+        let other = dir.path().join("other");
+        std::fs::write(&other, "two\n").unwrap();
+        std::fs::rename(&other, &file).unwrap();
+        assert_eq!(reread_found(&file, identity), Err(ReadError::Failed));
+        let link = dir.path().join("link.jsonl");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(reread_found(&link, None), Err(ReadError::Failed));
+        assert!(reread_found(dir.path(), None).is_err());
+    }
+
+    #[test]
+    fn only_found_chats_are_marked_found_and_the_mark_goes_with_the_row() {
+        let mut kept = Kept::new();
+        let plain = kept.remember(PathBuf::from("/x/a"), None);
+        let found = kept.remember_found(PathBuf::from("/x/b"), None);
+        assert!(!kept.is_found(plain) && kept.is_found(found));
+        kept.forget(found);
+        assert!(!kept.is_found(found));
+        let again = kept.remember(PathBuf::from("/x/c"), None);
+        assert!(!kept.is_found(again));
+        // Dropped past the cap: the mark is dropped with it.
+        let first = kept.remember_found(PathBuf::from("/x/first"), None);
+        for n in 0..MAX_KEPT {
+            kept.remember(PathBuf::from(format!("/y/{n}")), None);
+        }
+        assert!(kept.get(first).is_none() && !kept.is_found(first));
+    }
+
     #[test]
     fn the_outcome_is_closed_text_and_carries_no_path() {
         let json = |o| serde_json::to_string(&Imported::only(o)).unwrap();
@@ -497,10 +615,20 @@ mod tests {
             outcome: Outcome::Picked,
             id: Some(3),
             text: Some("hi".into()),
+            tail: false,
         };
         assert_eq!(
             serde_json::to_string(&picked).unwrap(),
             r#"{"outcome":"picked","id":3,"text":"hi"}"#
+        );
+        let tail = Imported {
+            tail: true,
+            ..picked
+        };
+        assert!(
+            serde_json::to_string(&tail)
+                .unwrap()
+                .ends_with(r#","tail":true}"#)
         );
         assert!(FAILED.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
     }

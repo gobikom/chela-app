@@ -29,6 +29,7 @@ fn closed(n: u32, closed_at: i64) -> Entry {
         truncated: false,
         too_long: false,
         messages: vec![message(Role::User, "hi"), message(Role::Assistant, "hello")],
+        origin: None,
     }
 }
 
@@ -978,4 +979,113 @@ fn an_id_is_recorded_only_when_both_exact_paths_are_confirmed_absent() {
 fn sources_are_not_offered_off_macos() {
     assert!(!offered(false));
     assert!(!cfg!(not(target_os = "macos")) || !offered(true));
+}
+
+// ---- origin of an imported chat (#492) ---------------------------------------------------------------------
+
+const ORIGIN: &str = "649b28cc-0000-4000-8000-000000000001";
+
+fn imported(n: u32, source: Source, origin: Option<&str>) -> Entry {
+    Entry {
+        source,
+        number: 0,
+        origin: origin.map(str::to_owned),
+        ..closed(n, 500)
+    }
+}
+
+#[test]
+fn an_origin_survives_a_write_and_a_read() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    let entry = imported(1, Source::ImportedClaudeCode, Some(ORIGIN));
+    store.put(&mut st, &entry).unwrap();
+    assert!(
+        origins_in(&st).contains(&(crate::chat_sources::Source::ClaudeCode, ORIGIN.to_owned()))
+    );
+    // A new process reads it back from the file.
+    let mut fresh = State::new();
+    let listing = store.list(&mut fresh).unwrap();
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(listing.entries[0].origin.as_deref(), Some(ORIGIN));
+    assert_eq!(origins_in(&fresh).len(), 1);
+    // A Codex chat with the same id is a different key.
+    store
+        .put(&mut st, &imported(2, Source::ImportedCodex, Some(ORIGIN)))
+        .unwrap();
+    assert_eq!(origins_in(&st).len(), 2);
+}
+
+#[test]
+fn origin_must_have_the_uuid_shape_and_belong_to_an_imported_chat() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    for (source, origin) in [
+        (Source::Closed, ORIGIN),
+        (Source::ImportedCodex, "not-a-uuid"),
+        (
+            Source::ImportedCodex,
+            "649B28CC-0000-4000-8000-000000000001",
+        ),
+        (Source::ImportedCodex, "../../etc/passwd-000000000000000000"),
+    ] {
+        let entry = imported(1, source, Some(origin));
+        assert_eq!(
+            store.put(&mut st, &entry).unwrap_err(),
+            HistoryError::Invalid,
+            "{origin}"
+        );
+    }
+    // A file on disk with a bad origin is set aside when read.
+    store.put(&mut st, &closed(3, 10)).unwrap();
+    let path = store.path(&id(3));
+    let bad = std::fs::read_to_string(&path).unwrap().replacen(
+        "\"truncated\"",
+        "\"origin\":\"nope\",\"truncated\"",
+        1,
+    );
+    std::fs::write(&path, bad).unwrap();
+    let mut fresh = State::new();
+    assert!(store.list(&mut fresh).unwrap().entries.is_empty());
+    assert_eq!(Notice::word(fresh.notice()), "set_aside");
+}
+
+#[test]
+fn removing_or_clearing_drops_the_origin() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store
+        .put(
+            &mut st,
+            &imported(1, Source::ImportedClaudeCode, Some(ORIGIN)),
+        )
+        .unwrap();
+    store.remove(&mut st, &id(1)).unwrap();
+    assert!(origins_in(&st).is_empty());
+    store
+        .put(&mut st, &imported(2, Source::ImportedCodex, Some(ORIGIN)))
+        .unwrap();
+    store.clear(&mut st).unwrap();
+    assert!(origins_in(&st).is_empty());
+}
+
+#[test]
+fn the_origins_lookup_never_reads_the_disk() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store
+        .put(&mut st, &imported(1, Source::ImportedCodex, Some(ORIGIN)))
+        .unwrap();
+    // A process whose index is not built yet knows none: it does not scan (and so never evicts or sets aside).
+    let cold = State::new();
+    assert!(origins_in(&cold).is_empty());
+    assert!(cold.index.is_none());
+}
+
+#[test]
+fn an_entry_without_an_origin_reads_unchanged_and_writes_none() {
+    let json = serde_json::to_string(&closed(1, 5)).unwrap();
+    assert!(!json.contains("origin"));
+    let back: Entry = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.origin, None);
 }

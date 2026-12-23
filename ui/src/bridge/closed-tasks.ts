@@ -24,6 +24,8 @@ export type ClosedTask = {
   messages: ClosedMessage[] | null;
   /** Imported rows only: the desktop's handle for Refresh (the path itself never reaches the page). */
   importId?: number;
+  /** Imported rows found by the desktop scan (#492): the session id of the source chat (a uuid, not a path), so a re-scan can mark it imported. */
+  origin?: string;
   /** Imported rows only: older messages were dropped to fit the byte cap. */
   truncated?: boolean;
   /** The id of this chat in the desktop's history store (#483); none while it is only in memory. */
@@ -48,7 +50,7 @@ function bytes(messages: readonly { text: string }[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "truncated" | "unsaved"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "truncated" | "unsaved"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;
@@ -68,7 +70,7 @@ export type ClosedTasks = {
   markUnsaved: (id: TaskId, on: boolean) => void;
 };
 
-export type ImportedInput = { historyId?: string; source: "claude-code" | "codex"; messages: readonly ClosedMessage[]; truncated: boolean; importId?: number; importedAt?: number };
+export type ImportedInput = { historyId?: string; source: "claude-code" | "codex"; messages: readonly ClosedMessage[]; truncated: boolean; importId?: number; origin?: string; importedAt?: number };
 
 /** The host's order: newest first, ties by id (so the page and the store always agree on which chat is the oldest). */
 function newestFirst(a: ClosedTask, b: ClosedTask): number {
@@ -94,13 +96,13 @@ export function createClosedTasks(): ClosedTasks {
       const entry: ClosedTask = { ...row, source: "closed", closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
       set([entry, ...list.filter((old) => old.id !== row.id)].sort(newestFirst).slice(0, CLOSED_LIMIT));
     },
-    addImported: ({ historyId, source, messages, truncated, importId, importedAt }) => {
+    addImported: ({ historyId, source, messages, truncated, importId, origin, importedAt }) => {
       imports += 1;
       const id = `import-${imports}` as TaskId;
       const entry: ClosedTask = {
         id, source: source === "codex" ? "imported-codex" : "imported-claude-code", number: 0, name: null, folder: null,
         closedAt: importedAt ?? Date.now(), messages: messages.map(({ id: mid, role, text }): ClosedMessage => ({ id: mid, role, text })),
-        truncated, ...(importId !== undefined && { importId }), ...(historyId !== undefined && { historyId }),
+        truncated, ...(importId !== undefined && { importId }), ...(origin !== undefined && { origin }), ...(historyId !== undefined && { historyId }),
       };
       set([entry, ...list].sort(newestFirst).slice(0, CLOSED_LIMIT));
       return id;

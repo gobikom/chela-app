@@ -106,6 +106,22 @@ pub(crate) struct Entry {
     truncated: bool,
     too_long: bool,
     messages: Vec<StoredMessage>,
+    /// For a chat imported from a found source (#492): the session id from that chat's file name, so a
+    /// later scan can tell it is already imported. A 36-byte lowercase uuid; never on a closed chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+}
+
+impl Entry {
+    /// The source chat this entry was imported from, if it was.
+    fn origin_key(&self) -> Option<(crate::chat_sources::Source, String)> {
+        let source = match self.source {
+            Source::ImportedClaudeCode => crate::chat_sources::Source::ClaudeCode,
+            Source::ImportedCodex => crate::chat_sources::Source::Codex,
+            Source::Closed => return None,
+        };
+        Some((source, self.origin.clone()?))
+    }
 }
 
 impl std::fmt::Debug for Entry {
@@ -167,6 +183,9 @@ fn check(entry: &Entry) -> Result<(), HistoryError> {
         .is_none_or(|f| f.len() <= folder::MAX_FOLDER && !folder::spoofable(f));
     let text: usize = entry.messages.iter().map(|m| m.text.len()).sum();
     let imported_ok = entry.source == Source::Closed || entry.number == 0;
+    let origin_ok = entry.origin.as_ref().is_none_or(|origin| {
+        entry.source != Source::Closed && crate::chat_sources::uuid_shaped(origin)
+    });
     let ok = entry.version == 1
         && valid_id(&entry.id)
         && name_ok
@@ -176,7 +195,8 @@ fn check(entry: &Entry) -> Result<(), HistoryError> {
         && entry.messages.len() <= MESSAGES_MAX
         && text <= TEXT_MAX
         && (!entry.too_long || entry.messages.is_empty())
-        && imported_ok;
+        && imported_ok
+        && origin_ok;
     ok.then_some(()).ok_or(HistoryError::Invalid)
 }
 
@@ -215,9 +235,11 @@ impl Notice {
 }
 
 /// What the store knows of one file without keeping its text.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Meta {
     closed_at: i64,
+    /// The source chat an imported chat came from, for "already imported" (#492).
+    origin: Option<(crate::chat_sources::Source, String)>,
 }
 
 /// The one authority over the history in this process.
@@ -392,6 +414,7 @@ impl Store {
                         e.id.clone(),
                         Meta {
                             closed_at: e.closed_at,
+                            origin: e.origin_key(),
                         },
                     )
                 })
@@ -503,6 +526,7 @@ impl Store {
                 entry.id.clone(),
                 Meta {
                     closed_at: entry.closed_at,
+                    origin: entry.origin_key(),
                 },
             );
         }
@@ -607,6 +631,23 @@ impl Store {
     }
 }
 
+/// The source chats the kept chats were imported from, read from the in-memory index only: no disk, no scan,
+/// no eviction (the index is built by the page's own `list`, before it can show anything). Before that, or if
+/// the lock is poisoned, there are none. Held only for this short read, so a scan never delays the store.
+pub(crate) fn origins() -> BTreeSet<(crate::chat_sources::Source, String)> {
+    HISTORY
+        .lock()
+        .map_or_else(|_| BTreeSet::new(), |st| origins_in(&st))
+}
+
+fn origins_in(st: &State) -> BTreeSet<(crate::chat_sources::Source, String)> {
+    st.index
+        .iter()
+        .flat_map(BTreeMap::values)
+        .filter_map(|meta| meta.origin.clone())
+        .collect()
+}
+
 /// Fixed refusal text for a window or origin that may not call this command.
 const FAILED: &str = "chat_history failed";
 
@@ -643,6 +684,18 @@ async fn sources_reply(
     reply
 }
 
+/// An `import_sources` request: the files are read off the async runtime and outside the history lock.
+async fn import_reply(offered: bool, scan: u32, ids: Vec<u32>) -> command::Reply {
+    if !offered {
+        return command::Reply::NotOffered;
+    }
+    let reply = crate::chat_sources::import_sources(scan, ids).await;
+    if reply.is_failure() {
+        crate::stop_log::warning(command::log_line("import_sources", reply.code()));
+    }
+    reply
+}
+
 /// The command behind Earlier chats and Settings › About › Clear chat history (#483). The request arrives as
 /// plain JSON and is read only after the window is authorised, so a malformed one from an unauthorised page
 /// gets the same fixed refusal as any other call.
@@ -662,6 +715,9 @@ pub(crate) async fn chat_history(
     let request = match request {
         // The walk never holds the history lock (Quit's write gate must not wait for it).
         command::Request::Sources { sources } => return Ok(sources_reply(&window, &sources).await),
+        command::Request::ImportSources { scan, ids } => {
+            return Ok(import_reply(supported(), scan, ids).await);
+        }
         other => other,
     };
     let action = request.action();

@@ -106,3 +106,25 @@ describe("chat-history bridge", () => {
     for (let i = 0; i < 20; i++) expect(newHistoryId()).toMatch(/^[0-9a-f]{32}$/);
   });
 });
+
+describe("origin of an imported chat (#492)", () => {
+  const origin = "649b28cc-0000-4000-8000-000000000001";
+  it("keeps a uuid-shaped origin on an imported chat only, and drops every other shape", async () => {
+    desktop({ outcome: "ok", notice: "none", generation: 1, entries: [
+      stored(1, { source: "imported-codex", number: 0, origin }),
+      stored(2, { origin }),
+      stored(3, { source: "imported-codex", number: 0, origin: "/Users/x/chat.jsonl" }),
+      stored(4, { source: "imported-claude-code", number: 0 }),
+    ] });
+    const listing = await listHistory();
+    if (listing === null || listing === "unavailable") throw new Error("no listing");
+    expect(listing.entries.map((e) => e.origin)).toEqual([origin, undefined, undefined, undefined]);
+  });
+
+  it("writes the origin along with the chat", async () => {
+    const invoke = desktop({ outcome: "saved" });
+    await putHistory(stored(5, { source: "imported-codex", number: 0, origin }) as unknown as HistoryEntry, 0);
+    const request = (invoke.mock.calls[0]![1] as { request: { entry: { origin?: string } } }).request;
+    expect(request.entry.origin).toBe(origin);
+  });
+});
