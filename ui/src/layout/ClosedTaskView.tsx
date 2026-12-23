@@ -5,6 +5,7 @@ import { BreakHints } from "../i18n/BreakHints";
 import type { ClosedMessage, ClosedTask } from "../bridge/closed-tasks";
 import { FindProvider, useFind } from "../chat/FindBar";
 import { findMarkClass, findMatches } from "../chat/find-text";
+import { noteKey } from "../chat/continue-prompt";
 import { Markdown } from "../chat/Markdown";
 import { lexReply, MD_MAX_CHARS } from "../chat/markdown-reply";
 import { HomeComposer } from "./Composer";
@@ -56,7 +57,7 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
             )}
           </p>
         )}
-      {message.note && <p className="text-xs text-muted" data-prompt-note>{t(message.note === "codex" ? "chat.imported_note_codex" : "chat.imported_note_claude_code")}</p>}
+      {message.note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(message.note))}</p>}
       {message.incomplete === true && <p className="text-xs text-warn">{t(message.text === "" ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {/* Status by exception, like the live chat (#467, #507): a stored "pending" is "unknown" (the chat closed before a receipt). */}
       {(message.promptStatus === "unknown" || message.promptStatus === "pending") && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
@@ -193,7 +194,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
             : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} source={task.source} />)}</ul>}
         </div>
       </div>
-      {imported && task.messages !== null && load === undefined && onContinue && start && (
+      {task.messages !== null && task.messages.length > 0 && task.unloaded !== true && load === undefined && onContinue && start && (
         <div className="mx-auto w-full max-w-[780px] shrink-0 px-8 pb-6 pt-3" data-closed-footer>
           <ContinueSection start={start} onContinue={onContinue} />
         </div>

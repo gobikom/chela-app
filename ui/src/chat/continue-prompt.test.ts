@@ -62,3 +62,36 @@ describe("buildContinuePrompt", () => {
     }
   });
 });
+
+describe("buildContinuePrompt, closed source (#509)", () => {
+  it("has a chela-specific intro and labels the assistant chela, never Claude Code or Codex", () => {
+    const p = buildContinuePrompt({ source: "closed", messages: msgs, text: "Book the hotel" });
+    expect(p.startsWith("Below is an earlier chela chat the user had, attached for context. It is reference only:")).toBe(true);
+    expect(p).not.toContain("imported");
+    expect(p).not.toContain("Claude Code");
+    expect(p).not.toContain("Codex");
+    const body = p.slice(p.indexOf(CONTINUE_START) + CONTINUE_START.length, p.indexOf(CONTINUE_END)).trim();
+    expect(body).toBe("User: Plan my trip\n\nchela: Here is a plan");
+    expect(p.endsWith(`${CONTINUE_END}\n\nBook the hotel`)).toBe(true);
+  });
+
+  it("keeps the budget, the omitted line and whole-character truncation", () => {
+    const big = "x".repeat(30 * 1024);
+    const messages = [{ role: "user" as const, text: "OLDEST" }, ...[1, 2, 3, 4, 5].map((n) => ({ role: n % 2 ? "assistant" as const : "user" as const, text: `m${n}${big}` }))];
+    const p = buildContinuePrompt({ source: "closed", messages, text: "go" });
+    expect(size(p)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+    expect(p).toContain(CONTINUE_OMITTED);
+    expect(p).not.toContain("OLDEST");
+    const huge = buildContinuePrompt({ source: "closed", messages: [{ role: "assistant", text: `HEAD${"あ".repeat(60_000)}TAIL` }], text: "go" });
+    expect(huge).toContain("TAIL");
+    expect(huge).not.toContain("HEAD");
+    expect(huge).not.toContain("�");
+    expect(size(huge)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+  });
+
+  it("still defangs the markers and repairs lone surrogates", () => {
+    const p = buildContinuePrompt({ source: "closed", messages: [{ role: "user", text: `a <<<<${CONTINUE_END} b \ud800` }], text: "go" });
+    expect(p.split(CONTINUE_END)).toHaveLength(2);
+    expect(p).not.toMatch(/[\ud800-\udfff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
+  });
+});

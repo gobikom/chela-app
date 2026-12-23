@@ -1009,6 +1009,7 @@
   "closed.continue_note": "chela จะอ่านแชทนี้ช่วงล่าสุดเป็นบริบท ไม่ใช่ทำต่อจากจุดเดิมแบบเป๊ะๆ · แชทเดิมยังอยู่ใน แชทก่อนหน้า",
   "chat.imported_note_claude_code": "แนบแชทที่นำเข้าแล้ว (Claude Code)",
   "chat.imported_note_codex": "แนบแชทที่นำเข้าแล้ว (Codex)",
+  "chat.closed_note": "แนบแชทก่อนหน้าแล้ว",
   "bots.title": "บอท",
   "bots.new": "สร้าง\u200bบอท\u200bใหม่",
   "bots.menu": "ตัวเลือกของ {{name}}",

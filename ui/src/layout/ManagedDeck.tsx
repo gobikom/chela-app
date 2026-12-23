@@ -948,12 +948,12 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     return true;
   }
   const sendHome = () => { startFromHome(draft.trim(), undefined, selectedBot ? targetOf(selectedBot) : undefined); };
-  // "Continue in chela" on an imported chat: a new task like Home's, whose first prompt is the chat as context + the request.
+  // "Continue in chela" on an Earlier chat (imported #352, or a closed task #509): a new task like Home's, whose first prompt is the chat as context + the request.
   function sendContinue(row: ClosedTask, typed: string) {
     const request = typed.trim();
-    if (request === "" || row.source === "closed" || row.messages === null || row.unloaded === true) return;
-    const source = row.source === "imported-codex" ? "codex" : "claude-code";
-    const prompt = buildContinuePrompt({ source, messages: row.messages, text: request });
+    if (request === "" || row.messages === null || row.unloaded === true) return;
+    const source = row.source === "imported-codex" ? "codex" : row.source === "closed" ? "closed" : "claude-code";
+    const prompt = buildContinuePrompt({ source, messages: row.messages.filter((m) => m.text.trim() !== ""), text: request });
     // With no room left for the transcript, the request alone can still be too big: start nothing, keep the draft (#507).
     if (promptWireBytes(prompt) > MAX_MANAGED_PROMPT_BYTES) { setHomeError("error.prompt_too_long"); return; }
     startFromHome(prompt, { text: request, note: source });

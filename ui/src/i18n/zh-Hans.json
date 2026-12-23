@@ -1009,6 +1009,7 @@
   "closed.continue_note": "chela 会参考这段聊天中最近的几条消息。继续时不会完整恢复之前的状态。原聊天仍保留在「之前的聊天」中。",
   "chat.imported_note_claude_code": "已附上导入的聊天（Claude Code）",
   "chat.imported_note_codex": "已附上导入的聊天（Codex）",
+  "chat.closed_note": "已附上之前的聊天",
   "bots.title": "机器人",
   "bots.new": "新建机器人",
   "bots.menu": "{{name}} 的操作",

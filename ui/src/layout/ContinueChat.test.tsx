@@ -95,9 +95,30 @@ it("Esc while typing in the composer does not leave the view", async () => {
 const row = (source: ClosedTask["source"]): ClosedTask => ({ id: "r1" as ClosedTask["id"], source, number: 1, name: null, folder: null, closedAt: 0, messages: [{ id: "a", role: "user", text: "hi" }] });
 const start: ContinueStart = { folder: "~/shop", recent: ["~/shop"], onFolder: () => {}, full: false, connected: true, busy: false, sending: false, error: null };
 
-it.each([["imported-claude-code", true], ["imported-codex", true], ["closed", false]] as const)("%s row: composer shown = %s", (source, shown) => {
+it.each([["imported-claude-code", true], ["imported-codex", true], ["closed", true]] as const)("%s row: composer shown = %s", (source, shown) => {
   render(<ClosedTaskView task={row(source)} onBack={() => {}} onSave={() => {}} onRemove={() => {}} onContinue={() => {}} start={start} />);
   expect(document.querySelector("[data-continue]") !== null).toBe(shown);
+});
+
+// #509: a closed chat can be continued once it has loaded and has messages.
+it.each([
+  ["closed, loaded, with messages", {}, undefined, true],
+  ["closed, not yet loaded (unloaded row)", { unloaded: true as const, messages: [] }, "loading" as const, false],
+  ["closed, unloaded flag still set", { unloaded: true as const }, undefined, false],
+  ["closed, load failed", {}, "failed" as const, false],
+  ["closed, too long (messages null)", { messages: null }, undefined, false],
+  ["closed, no messages", { messages: [] }, undefined, false],
+  ["imported, loaded", { source: "imported-codex" as const }, undefined, true],
+])("Continue visibility: %s = %s", (_name, patch, load, shown) => {
+  render(<ClosedTaskView task={{ ...row("closed"), ...patch }} load={load} onBack={() => {}} onSave={() => {}} onRemove={() => {}} onContinue={() => {}} start={start} />);
+  expect(document.querySelector("[data-continue]") !== null).toBe(shown);
+});
+
+it("a closed chat's attached-note line uses its own fixed text, not the imported one", () => {
+  const messages: NonNullable<ClosedTask["messages"]> = [{ id: "a", role: "user", text: "next", note: "closed" }];
+  render(<ClosedTaskView task={{ ...row("closed"), messages }} onBack={() => {}} onSave={() => {}} onRemove={() => {}} />);
+  expect(screen.getByText(en["chat.closed_note"])).toBeVisible();
+  expect(document.body.textContent).not.toMatch(/chat\.closed_note|Imported chat attached/);
 });
 
 it("Send hands the typed text to onContinue", async () => {

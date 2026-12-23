@@ -1174,3 +1174,10 @@ fn an_entry_without_an_origin_reads_unchanged_and_writes_none() {
     let back: Entry = serde_json::from_str(&json).unwrap();
     assert_eq!(back.origin, None);
 }
+
+#[test]
+fn closed_note_round_trips() {
+    let text = serde_json::to_string(&Note::Closed).unwrap();
+    assert_eq!(text, "\"closed\"");
+    assert!(serde_json::from_str::<Note>(&text).unwrap() == Note::Closed);
+}

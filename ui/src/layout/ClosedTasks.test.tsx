@@ -67,7 +67,9 @@ it("opens a read-only view: heading focused, markdown drawn safely, no composer;
   await user.click(document.querySelector("[data-closed-task]") as HTMLElement);
   const heading = screen.getByRole("heading", { name: "Task 1 (closed)" });
   expect(heading).toHaveFocus();
-  expect(screen.queryByRole("textbox")).toBeNull();
+  // #509: the chat is read-only; the only message box is the Continue in chela one.
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  expect(screen.getByRole("textbox").closest("[data-continue]")).not.toBeNull();
   const view = document.querySelector("[data-closed-view]") as HTMLElement;
   expect(within(view).getByText("done").tagName).toBe("STRONG");
   expect(view.querySelector("img")).toBeNull();

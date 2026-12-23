@@ -217,7 +217,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   await page.routeWebSocket(new RegExp(`/task/${TASK2}/ws$`), (ws) => {
     ws.send(JSON.stringify(taskInfo));
     ws.send(JSON.stringify(changedFiles));
-    ws.onMessage(() => {});
+    // The second task answers nothing, but what the UI sent is recorded (#509: the prompt that carries an Earlier chat).
+    ws.onMessage((raw) => { bridge.sent.push(JSON.parse(String(raw)) as Record<string, unknown>); });
   });
   await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
     bridge.push = (frame) => ws.send(JSON.stringify(frame));
