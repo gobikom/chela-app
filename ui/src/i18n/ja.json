@@ -1009,6 +1009,7 @@
   "closed.continue_note": "chela はこのチャットの直近のやり取りを参考にします。前回とまったく同じ状態から再開するわけではありません。元のチャットは「以前のチャット」に残ります。",
   "chat.imported_note_claude_code": "インポートしたチャットを添付しました（Claude Code）",
   "chat.imported_note_codex": "インポートしたチャットを添付しました（Codex）",
+  "chat.closed_note": "以前のチャットを添付しました",
   "bots.title": "ボット",
   "bots.new": "新しいボット",
   "bots.menu": "{{name}} の操作",

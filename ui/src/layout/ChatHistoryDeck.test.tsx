@@ -59,7 +59,35 @@ it("a desktop that keeps history lists the stored chats after a launch and says 
   await userEvent.click(rows()[1]!);
   const view = document.querySelector("[data-closed-view]") as HTMLElement;
   expect(within(view).getByText("answer 2")).toBeVisible();
-  expect(screen.queryByRole("textbox")).toBeNull();
+  // #509: a restored closed chat can be continued; the chat itself is still read-only (one box, in the Continue section).
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  expect(screen.getByRole("textbox").closest("[data-continue]")).not.toBeNull();
+});
+
+// #509: Continue on a chat restored after a relaunch attaches only its user/assistant text, as a closed-source prompt with its own note.
+it("Continue on a restored closed chat starts a task with the chat attached and the 'Earlier chat attached' note", async () => {
+  host([stored(1, { messages: [{ role: "user", text: "question 1" }, { role: "assistant", text: "" , incomplete: true }, { role: "assistant", text: "answer 1" }] })]);
+  const { management, sockets } = app();
+  act(() => management.frame({ type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/shop"] }));
+  await openRow(0);
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  const box = await within(view).findByRole("textbox", { name: "Message to chela" });
+  await userEvent.type(box, "Do the next part{Enter}");
+  const create = management.sent.filter((l) => l.includes('"create"'));
+  expect(create).toHaveLength(1);
+  const request = (JSON.parse(create[0]!) as { request: string }).request;
+  act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [{ task: first, request, phase: "ready" }] }));
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => task.onopen?.());
+  await waitFor(() => expect(task.sent.some((l) => l.includes("managed_prompt"))).toBe(true));
+  const sent = (JSON.parse(task.sent.find((l) => l.includes("managed_prompt"))!) as { text: string }).text;
+  expect(sent).toContain("an earlier chela chat the user had, attached for context");
+  expect(sent).toContain("User: question 1\n\nchela: answer 1");
+  expect(sent).not.toContain("chela: \n");
+  expect(sent.endsWith("Do the next part")).toBe(true);
+  expect(await screen.findByText(en["chat.closed_note"])).toBeVisible();
+  expect(screen.queryByText("question 1")).toBeNull();
 });
 
 it("keeps the old hint and sends nothing when the host keeps no history", async () => {
@@ -101,6 +129,37 @@ it("Remove deletes the stored copy and drops the row; a failure keeps the row an
   expect(removeHistory).toHaveBeenCalledTimes(2);
   expect(removeHistory).toHaveBeenLastCalledWith(hex(1));
   expect(rows()).toHaveLength(1);
+});
+
+// #509: the on-disk note kinds stay the ones older builds accept, so a "closed" note is never written: the text is kept, the note is not.
+it("a continued closed chat is written to the host with its text and no note field, and the saved row shows no note line", async () => {
+  host([stored(1)]);
+  vi.mocked(putHistory).mockResolvedValue("saved");
+  const { management, sockets } = app();
+  act(() => management.frame({ type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/shop"] }));
+  await openRow(0);
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  await userEvent.type(await within(view).findByRole("textbox", { name: "Message to chela" }), "Do the next part{Enter}");
+  const request = (JSON.parse(management.sent.find((l) => l.includes('"create"'))!) as { request: string }).request;
+  act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [{ task: first, request, phase: "ready" }] }));
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => { task.onopen?.(); });
+  await waitFor(() => expect(task.sent.some((l) => l.includes("managed_prompt"))).toBe(true));
+  // While live, the bubble carries the note.
+  expect(await screen.findByText(en["chat.closed_note"])).toBeVisible();
+  act(() => { task.frame({ type: "turn_started" }); task.frame({ type: "text", text: "Finished" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
+  await screen.findByText("Finished");
+  await userEvent.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
+  act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+  const entry = vi.mocked(putHistory).mock.calls[0]![0];
+  const user = entry.messages!.find((m) => m.role === "user")!;
+  expect(user.text).toBe("Do the next part");
+  expect(user).not.toHaveProperty("note");
+  expect(JSON.stringify(entry.messages)).not.toContain("note");
+  expect(entry.messages!.every((m) => !("note" in m) || m.note === "claude-code" || m.note === "codex")).toBe(true);
 });
 
 it("a task closed through the real close path is saved as a closed chat, and a failed save is a warn badge plus one line", async () => {
@@ -177,6 +236,7 @@ it("a listed chat shows a loading line while its text is read, then the chat; Sa
   expect(await within(view).findByText("answer 2")).toBeVisible();
   expect(view.querySelector("[data-closed-loading]")).toBeNull();
   expect(view.querySelector("[data-closed-save]")).not.toBeNull();
+  expect(view.querySelector("[data-continue]")).not.toBeNull();
   expect(getHistory).toHaveBeenCalledTimes(1);
 });
 

@@ -82,7 +82,9 @@ test("a closed task is saved, and Earlier chats list it again after a reload, re
   await closedSection(page).getByRole("button", { name: /^Task 1/ }).click();
   await expect(page.getByRole("heading", { name: "Task 1 (closed)" })).toBeFocused();
   await expect(page.getByText(REPLY)).toBeVisible();
-  await expect(page.getByRole("textbox")).toHaveCount(0);
+  // #509: restored after a relaunch, the chat itself is read-only and Continue in chela is offered.
+  await expect(page.getByRole("textbox")).toHaveCount(1);
+  await expect(page.locator("[data-continue]").getByRole("textbox")).toHaveCount(1);
   // Reloading again does not duplicate the row.
   await relaunch(page);
   await expect(closedSection(page).locator("[data-closed-task]")).toHaveCount(1);

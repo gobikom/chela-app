@@ -1009,6 +1009,7 @@
   "closed.continue_note": "chela will read the recent part of this chat as context. This is not an exact resume. The original stays in Earlier chats.",
   "chat.imported_note_claude_code": "Imported chat attached (Claude Code)",
   "chat.imported_note_codex": "Imported chat attached (Codex)",
+  "chat.closed_note": "Earlier chat attached",
   "bots.title": "Bots",
   "bots.new": "New bot",
   "bots.menu": "Actions for {{name}}",

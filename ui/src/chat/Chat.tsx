@@ -29,6 +29,7 @@ import { TipButton } from "../ui/Tooltip";
 import { ApprovalCard } from "./ApprovalCard";
 import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
+import { noteKey } from "./continue-prompt";
 import { FindProvider, useFind } from "./FindBar";
 import { findMarkClass, findMatches } from "./find-text";
 import { Markdown } from "./Markdown";
@@ -185,7 +186,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         <ErrorCard reason={failure} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
-      {note && <p className="text-xs text-muted" data-prompt-note>{t(note === "codex" ? "chat.imported_note_codex" : "chat.imported_note_claude_code")}</p>}
+      {note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(note))}</p>}
       {/* Status by exception (#467): a sent message says nothing. Only "not sure it was sent" is worth a line. */}
       {promptStatus === "unknown" && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
       {finished && <ReplyActions beginCopy={beginCopy} getText={() => textOf(aui.message().getState())} />}

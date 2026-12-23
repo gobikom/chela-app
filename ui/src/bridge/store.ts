@@ -16,7 +16,7 @@ export type Message = {
   note?: PromptNote;
 };
 /** What a prompt shows when it is not what was sent (#352): the typed text, and which imported chat was attached. */
-export type PromptNote = "claude-code" | "codex";
+export type PromptNote = "claude-code" | "codex" | "closed";
 export type PromptDisplay = { text: string; note?: PromptNote };
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
 /**
