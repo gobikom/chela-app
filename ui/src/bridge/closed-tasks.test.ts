@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { CLOSED_CHAT_BYTES, CLOSED_LIMIT, createClosedTasks } from "./closed-tasks";
 import type { TaskId } from "./management";
 
@@ -12,7 +14,7 @@ it("snapshots only role, id, text and the incomplete / prompt status, and stamps
   expect(store.getState()).toEqual([{ id: id(1), source: "closed", number: 1, name: "Mine", folder: "shop", closedAt: 42, messages: [{ id: "u", role: "user", text: "hi", promptStatus: "queued" }] }]);
 });
 
-it("keeps newest first and evicts the oldest past ten", () => {
+it("keeps newest first and evicts the oldest past the limit", () => {
   const store = createClosedTasks();
   for (let n = 1; n <= CLOSED_LIMIT + 2; n++) store.add(row(n));
   const kept = store.getState();
@@ -68,7 +70,7 @@ it("keeps imported chats as rows in the same list: a source, an import id and th
   expect(store.getState().some((r) => r.id === first)).toBe(false);
 });
 
-it("shares the ten-row cap with closed tasks", () => {
+it("shares the row cap with closed tasks", () => {
   const store = createClosedTasks();
   store.add(row(1));
   for (let n = 0; n < CLOSED_LIMIT; n++) store.addImported(imp());
@@ -94,11 +96,11 @@ const stored = (n: number, closedAt: number, extra = {}) => ({
   id: `history-${n}` as TaskId, source: "closed" as const, number: n, name: null, folder: null, closedAt, messages: msgs(), historyId: n.toString(16).padStart(32, "0"), ...extra,
 });
 
-it("loads stored rows newest first with ties by id, capped at ten like the host", () => {
+it("loads stored rows newest first with ties by id, capped at the limit like the host", () => {
   const store = createClosedTasks();
   store.load([stored(1, 5), stored(2, 9), stored(3, 5), stored(4, 7)]);
   expect(store.getState().map((r) => r.number)).toEqual([2, 4, 1, 3]);
-  store.load(Array.from({ length: 12 }, (_, i) => stored(100 + i, 50)));
+  store.load(Array.from({ length: CLOSED_LIMIT + 2 }, (_, i) => stored(100 + i, 50)));
   expect(store.getState()).toHaveLength(CLOSED_LIMIT);
   expect(store.getState().at(-1)?.closedAt).toBeGreaterThanOrEqual(5);
 });
@@ -139,4 +141,25 @@ it("keeps the origin of an imported chat found by the desktop, and no other row 
   const rows = store.getState();
   expect(rows.filter((r) => r.origin === origin)).toHaveLength(1);
   expect(rows.filter((r) => r.origin !== undefined)).toHaveLength(1);
+});
+
+it("keeps 50 chats and the 51st evicts the oldest", () => {
+  expect(CLOSED_LIMIT).toBe(50);
+  const store = createClosedTasks();
+  for (let n = 1; n <= 50; n++) store.add(row(n));
+  expect(store.getState()).toHaveLength(50);
+  expect(store.getState().at(-1)!.id).toBe(id(1));
+  store.add(row(51));
+  const kept = store.getState();
+  expect(kept).toHaveLength(50);
+  expect(kept[0]!.id).toBe(id(51));
+  expect(kept.some((r) => r.id === id(1))).toBe(false);
+  expect(kept.at(-1)!.id).toBe(id(2));
+});
+
+it("keeps the same limit as the desktop host", () => {
+  const rust = readFileSync(resolve(process.cwd(), "..", "desktop/src-tauri/src/chat_history.rs"), "utf8");
+  const host = /pub\(crate\) const CLOSED_LIMIT: usize = (\d+);/.exec(rust);
+  expect(host).not.toBeNull();
+  expect(Number(host![1])).toBe(CLOSED_LIMIT);
 });

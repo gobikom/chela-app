@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BreakHints } from "../i18n/BreakHints";
-import type { ClosedTask } from "../bridge/closed-tasks";
+import { CLOSED_LIMIT, type ClosedTask } from "../bridge/closed-tasks";
 import type { Bot, TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
@@ -243,7 +243,7 @@ function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { ta
         <h2 id="closed-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted outline-none focus:[outline-style:none]">{t("home.closed.title")}</h2>
       </div>
       {notices && onDismissNotice && <ChatHistoryNotices notices={notices} onDismiss={onDismissNotice} />}
-      <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t(kept ? "home.history.kept" : "home.history.soon")}</p>
+      <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t(kept ? "home.history.kept" : "home.history.soon", { max: CLOSED_LIMIT })}</p>
       {tasks.length > 0 && onOpen && <Card as="ul" variant="list" className="m-0 flex list-none flex-col">
         {tasks.map((task) => {
           const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;

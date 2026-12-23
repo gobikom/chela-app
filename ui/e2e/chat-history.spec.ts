@@ -67,7 +67,7 @@ test("a closed task is saved, and Earlier chats list it again after a reload, re
   await installFakeBridge(page);
   await installHistory(page);
   await page.goto(MANAGED_ROUTE);
-  await expect(page.locator("[data-home-history-soon]")).toHaveText(catalogue("en")["home.history.kept"]!);
+  await expect(page.locator("[data-home-history-soon]")).toHaveText(catalogue("en")["home.history.kept"]!.replace("{{max}}", "50"));
   await closeTask1(page);
   await expect(closedSection(page).getByRole("button", { name: /^Task 1/ })).toBeVisible();
   await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("put"));
@@ -160,7 +160,7 @@ for (const lang of ["th", "ja", "zh-Hans"] as const) {
     await installHistory(page, { notice: "set_aside" });
     await page.goto(MANAGED_ROUTE);
     await expect(page.locator("[data-history-notice='set_aside']")).toContainText(t["history.set_aside"]!);
-    await expect(page.locator("[data-home-history-soon]")).toHaveText(t["home.history.kept"]!);
+    await expect(page.locator("[data-home-history-soon]")).toHaveText(t["home.history.kept"]!.replace("{{max}}", "50"));
   });
 }
 

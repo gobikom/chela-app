@@ -33,7 +33,7 @@ const BAD_SUFFIX: &str = ".json.bad";
 const STAGED_PREFIX: &str = ".chat-";
 const STAGED_SUFFIX: &str = ".tmp";
 /// Closed and imported chats kept; the oldest beyond this are deleted (the page keeps the same number).
-pub(crate) const CLOSED_LIMIT: usize = 10;
+pub(crate) const CLOSED_LIMIT: usize = 50;
 /// The most UTF-8 text one kept chat may hold (the page's `CLOSED_CHAT_BYTES`).
 const TEXT_MAX: usize = 2 * 1024 * 1024;
 /// A chat file larger than this is not read (2 MiB of text at the worst JSON escaping, plus the record).

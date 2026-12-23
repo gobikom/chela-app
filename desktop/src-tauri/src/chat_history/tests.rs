@@ -320,27 +320,91 @@ fn text_over_cap_is_refused_and_too_long_row_round_trips() {
 
 /// B12
 #[test]
-fn eleventh_closed_chat_evicts_the_oldest() {
+fn chat_over_the_limit_evicts_the_oldest() {
     let (_tmp, store) = store();
     let mut st = State::new();
-    for n in 1..=10 {
+    let cap = CLOSED_LIMIT as u32;
+    for n in 1..=cap {
         store.put(&mut st, &closed(n, 100)).unwrap();
     }
-    // All ten tie on time: the highest id goes first (tie -> id ascending is kept).
-    store.put(&mut st, &closed(11, 100)).unwrap();
+    // All tie on time: the highest id goes first (tie -> id ascending is kept).
+    store.put(&mut st, &closed(cap + 1, 100)).unwrap();
     assert!(
-        !store.path(&id(11)).exists(),
+        !store.path(&id(cap + 1)).exists(),
         "tie: newest id sorts last and is evicted"
     );
-    store.put(&mut st, &closed(12, 200)).unwrap();
-    assert!(store.path(&id(12)).exists());
-    assert!(!store.path(&id(10)).exists(), "the oldest of the tie goes");
-    assert_eq!(store.list(&mut st).unwrap().entries.len(), 10);
-    // Eviction also runs on load: an 11th file placed by hand goes at the next list.
-    std::fs::write(store.path(&id(13)), encode(&closed(13, 1)).unwrap()).unwrap();
+    store.put(&mut st, &closed(cap + 2, 200)).unwrap();
+    assert!(store.path(&id(cap + 2)).exists());
+    assert!(!store.path(&id(cap)).exists(), "the oldest of the tie goes");
+    assert_eq!(store.list(&mut st).unwrap().entries.len(), CLOSED_LIMIT);
+    // Eviction also runs on load: an extra file placed by hand goes at the next list.
+    std::fs::write(
+        store.path(&id(cap + 3)),
+        encode(&closed(cap + 3, 1)).unwrap(),
+    )
+    .unwrap();
     let listing = store.list(&mut st).unwrap();
-    assert_eq!(listing.entries.len(), 10);
-    assert!(!store.path(&id(13)).exists());
+    assert_eq!(listing.entries.len(), CLOSED_LIMIT);
+    assert!(!store.path(&id(cap + 3)).exists());
+}
+
+/// #511: fifty chats are kept, the 51st evicts the oldest.
+#[test]
+fn fifty_chats_are_kept_and_the_fifty_first_evicts_the_oldest() {
+    assert_eq!(CLOSED_LIMIT, 50);
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    for n in 1..=50 {
+        store.put(&mut st, &closed(n, 1000 + i64::from(n))).unwrap();
+    }
+    assert_eq!(store.list(&mut st).unwrap().entries.len(), 50);
+    assert!(store.path(&id(1)).exists());
+    store.put(&mut st, &closed(51, 1051)).unwrap();
+    assert!(!store.path(&id(1)).exists(), "the oldest goes");
+    assert!(store.path(&id(2)).exists());
+    let listing = store.list(&mut st).unwrap();
+    assert_eq!(listing.entries.len(), 50);
+    assert_eq!(listing.entries[0].id, id(51));
+    assert_eq!(listing.entries[49].id, id(2));
+}
+
+/// #511 real check, run by hand: `cargo test -- --ignored --nocapture history_cost`. Real store, temp folder, never
+/// the app's data folder. Prints counts and timings; asserts only the count.
+#[test]
+#[ignore]
+fn history_cost_of_fifty_one_chats() {
+    use std::time::Instant;
+    let text = "x".repeat(20 * 1024);
+    let big = |n: u32, at: i64| {
+        let mut e = closed(n, at);
+        e.messages = (0..10).map(|_| message(Role::User, &text)).collect();
+        e
+    };
+    let (tmp, store) = store();
+    let mut st = State::new();
+    let t = Instant::now();
+    for n in 1..=51 {
+        store.put(&mut st, &big(n, 1000 + i64::from(n))).unwrap();
+    }
+    println!("put x51 (~200 KiB each, incl. evict): {:?}", t.elapsed());
+    let files = names(&tmp.path().join("data/chat-history")).len();
+    let t = Instant::now();
+    let listing = store.list(&mut st).unwrap();
+    println!("list (cold scan, decodes every file): {:?}", t.elapsed());
+    let mut st2 = State::new();
+    let t = Instant::now();
+    let again = store.list(&mut st2).unwrap();
+    println!("list (fresh state): {:?}", t.elapsed());
+    let t = Instant::now();
+    store.put(&mut st, &big(52, 1052)).unwrap();
+    println!("one more put at the limit: {:?}", t.elapsed());
+    println!(
+        "files on disk after 51 puts: {files}, listed: {}, fresh listed: {}, oldest evicted: {}",
+        listing.entries.len(),
+        again.entries.len(),
+        !store.path(&id(1)).exists()
+    );
+    assert_eq!(listing.entries.len(), 50);
 }
 
 /// B13

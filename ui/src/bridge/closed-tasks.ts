@@ -6,7 +6,7 @@ import type { TaskId } from "./management";
  * Closed tasks and imported chats (#348, #352). Memory, plus the desktop's user-only history store where the host offers it (#483):
  * the rows then come back after a reload or a relaunch. This module only holds the list; `layout/chat-history.tsx` does the saving.
  */
-export const CLOSED_LIMIT = 10;
+export const CLOSED_LIMIT = 50;
 /** The most UTF-8 text one kept chat may hold. */
 export const CLOSED_CHAT_BYTES = 2 * 1024 * 1024;
 

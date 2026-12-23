@@ -46,7 +46,7 @@ it("a desktop that keeps history lists the stored chats after a launch and says 
   vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [stored(1), stored(2), stored(3, { source: "imported-codex", number: 0, folder: null })] });
   app();
   await waitFor(() => expect(rows()).toHaveLength(3));
-  expect(hint()).toHaveTextContent(en["home.history.kept"]);
+  expect(hint()).toHaveTextContent(en["home.history.kept"].replace("{{max}}", "50"));
   expect(rows()[0]).toHaveTextContent(/Closed .*\d/);
   expect(rows()[2]).toHaveTextContent(en["closed.imported_codex"]);
   await userEvent.click(rows()[1]!);
@@ -59,7 +59,7 @@ it("keeps the old hint and sends nothing when the host keeps no history", async 
   vi.mocked(listHistory).mockResolvedValue(null);
   app();
   await waitFor(() => expect(listHistory).toHaveBeenCalled());
-  expect(hint()).toHaveTextContent(en["home.history.soon"]);
+  expect(hint()).toHaveTextContent(en["home.history.soon"].replace("{{max}}", "50"));
   expect(document.querySelector("[data-history-notice]")).toBeNull();
 });
 
@@ -77,7 +77,7 @@ it("says the history cannot be read, in Thai too, and keeps working in memory", 
   vi.mocked(listHistory).mockResolvedValue("unavailable");
   app();
   expect(await screen.findByText(th["history.unavailable"], { selector: "[data-history-notice] *" })).toBeVisible();
-  expect(hint()).toHaveTextContent(th["home.history.soon"]);
+  expect(hint()).toHaveTextContent(th["home.history.soon"].replace("{{max}}", "50"));
 });
 
 it("Remove deletes the stored copy and drops the row; a failure keeps the row and says why", async () => {
