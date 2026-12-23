@@ -2,7 +2,10 @@ import { useSyncExternalStore } from "react";
 import type { Message } from "./store";
 import type { TaskId } from "./management";
 
-/** Closed tasks kept for this session only (#348). Memory only: never written to disk, gone on reload or quit. */
+/**
+ * Closed tasks and imported chats (#348, #352). Memory, plus the desktop's user-only history store where the host offers it (#483):
+ * the rows then come back after a reload or a relaunch. This module only holds the list; `layout/chat-history.tsx` does the saving.
+ */
 export const CLOSED_LIMIT = 10;
 /** The most UTF-8 text one kept chat may hold. */
 export const CLOSED_CHAT_BYTES = 2 * 1024 * 1024;
@@ -23,11 +26,22 @@ export type ClosedTask = {
   importId?: number;
   /** Imported rows only: older messages were dropped to fit the byte cap. */
   truncated?: boolean;
+  /** The id of this chat in the desktop's history store (#483); none while it is only in memory. */
+  historyId?: string;
+  /** A task that was still open when the app closed: its chat is kept, read-only (#483). */
+  endedAtQuit?: true;
+  /** The desktop could not write this chat; it stays in memory until the app closes (#483). */
+  unsaved?: true;
 };
 
 const encoder = new TextEncoder();
 
-function bytes(messages: readonly ClosedMessage[]): number {
+/** Whether a chat's text is within the byte cap, so the whole chat can be kept. */
+export function fitsCap(messages: readonly { text: string }[]): boolean {
+  return bytes(messages) <= CLOSED_CHAT_BYTES;
+}
+
+function bytes(messages: readonly { text: string }[]): number {
   let total = 0;
   for (const message of messages) {
     total += encoder.encode(message.text).length;
@@ -36,7 +50,7 @@ function bytes(messages: readonly ClosedMessage[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "truncated"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "truncated" | "historyId" | "endedAtQuit" | "unsaved"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;
@@ -48,9 +62,23 @@ export type ClosedTasks = {
   addImported: (input: ImportedInput) => TaskId;
   /** Replaces an imported row's messages in place (Refresh); the row keeps its place and time. */
   replaceImported: (id: TaskId, input: Pick<ImportedInput, "messages" | "truncated">) => void;
+  /** Adds rows read from the history store (#483): merged with the rows of this session, same order and cap as the host's. */
+  load: (rows: readonly ClosedTask[]) => void;
+  /** Empties the list (Settings › About › Clear chat history). */
+  clear: () => void;
+  /** Ties a row to its stored chat. */
+  setHistoryId: (id: TaskId, historyId: string) => void;
+  /** Marks a row the desktop could not save (or clears the mark once it could). */
+  markUnsaved: (id: TaskId, on: boolean) => void;
 };
 
 export type ImportedInput = { source: "claude-code" | "codex"; messages: readonly ClosedMessage[]; truncated: boolean; importId?: number; importedAt?: number };
+
+/** The host's order: newest first, ties by id (so the page and the store always agree on which chat is the oldest). */
+function newestFirst(a: ClosedTask, b: ClosedTask): number {
+  const key = (row: ClosedTask) => row.historyId ?? row.id;
+  return b.closedAt - a.closedAt || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+}
 
 export function createClosedTasks(): ClosedTasks {
   let list: readonly ClosedTask[] = [];
@@ -86,6 +114,27 @@ export function createClosedTasks(): ClosedTasks {
       set(list.map((row) => row.id === id ? { ...row, truncated, messages: messages.map(({ id: mid, role, text }): ClosedMessage => ({ id: mid, role, text })) } : row));
     },
     remove: (id) => { if (list.some((row) => row.id === id)) set(list.filter((row) => row.id !== id)); },
+    load: (rows) => {
+      // A row already here (kept this session before the list came back) wins over its stored copy.
+      const known = new Set(list.map((row) => row.historyId).filter((id) => id !== undefined));
+      const fresh = rows.filter((row) => row.historyId === undefined || !known.has(row.historyId));
+      if (fresh.length === 0) return;
+      set([...list, ...fresh].sort(newestFirst).slice(0, CLOSED_LIMIT));
+    },
+    clear: () => { if (list.length > 0) set([]); },
+    setHistoryId: (id, historyId) => {
+      if (list.some((row) => row.id === id && row.historyId !== historyId)) set(list.map((row) => row.id === id ? { ...row, historyId } : row));
+    },
+    markUnsaved: (id, on) => {
+      if (list.some((row) => row.id === id && (row.unsaved === true) !== on)) {
+        set(list.map((row) => {
+          if (row.id !== id) return row;
+          const next: ClosedTask = { ...row };
+          if (on) next.unsaved = true; else delete next.unsaved;
+          return next;
+        }));
+      }
+    },
   };
 }
 

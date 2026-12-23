@@ -1197,5 +1197,14 @@
   "ai.opencode.add_model": "OpenCode のモデルを使うには、その ID（例: opencode/deepseek-v4.1-flash）を chela app の config.json の \"models\" に追加し、chela app を開き直してください。",
   "ai.key.problem.store_failed": "キーを保存できませんでした。もう一度お試しください。",
   "ai.key.problem.store_unreadable": "chela アプリは保存したキーを読み取れませんでした。キーをもう一度保存すると置き換えられます。",
-  "ai.key.notice.keychain_move_failed": "以前のバージョンが Mac のキーチェーンに保存したキーを移せませんでした。キーをもう一度貼り付けて保存してください。"
+  "ai.key.notice.keychain_move_failed": "以前のバージョンが Mac のキーチェーンに保存したキーを移せませんでした。キーをもう一度貼り付けて保存してください。",
+  "home.history.kept": "閉じたタスクとインポートしたチャット（最大 10 件）は、このパソコンに保存されます。設定 › このアプリについて から削除できます。",
+  "closed.ended_at_quit": "アプリを閉じた時点で終了 {{time}}",
+  "closed.unsaved": "このパソコンには未保存",
+  "closed.remove_failed": "このチャットを削除できませんでした。もう一度お試しください。",
+  "history.save_failed": "チャットをこのパソコンに保存できませんでした。アプリを終了するまではここに残ります。",
+  "history.unavailable": "いまはこのパソコンのチャット履歴を読み込めません。新しいチャットはアプリを終了するまで残ります。",
+  "history.set_aside": "保存されたチャットの一部を読み込めなかったため、バックアップのコピーとして別に保管しました。この一覧には表示されません。",
+  "history.not_kept": "保存されたチャットの一部を読み込めませんでした。",
+  "history.dismiss": "閉じる"
 }

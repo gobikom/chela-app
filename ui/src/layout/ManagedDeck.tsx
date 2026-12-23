@@ -39,6 +39,7 @@ import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { unsafeName } from "./drawable";
 import { useTaskNumbers } from "./taskNumbers";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
+import { ChatHistoryContext, useChatHistory } from "./chat-history";
 import { ImportChatNotice, useImportChat } from "./import-chat";
 import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
 import { Welcome } from "./Welcome";
@@ -376,9 +377,12 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const [closedTasks] = useState(createClosedTasks);
   const closedList = useClosedTasks(closedTasks);
   const stores = useRef(new Map<TaskId, TaskStore>());
-  const onStore = useCallback((id: TaskId, store: TaskStore) => { stores.current.set(id, store); }, []);
   const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null }>());
   tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name ?? null, folder: folderOf(task.task) }); });
+  // Where the desktop offers it (#483), closed tasks, imported chats and the chats of open tasks are also kept in a user-only folder.
+  const history = useChatHistory({ closedTasks, tasks, snapshotSeq, getMeta: useCallback((id: TaskId) => meta.current.get(id), []) });
+  const { watch: watchHistory, closeTask: closeHistoryTask, imported: importedHistory } = history;
+  const onStore = useCallback((id: TaskId, store: TaskStore) => { stores.current.set(id, store); watchHistory(id, store); }, [watchHistory]);
   const [viewing, setViewing] = useState<TaskId | null>(null);
   const homeOn = section === "home" || (section === "tasks" && !current);
   const homeOnRef = useRef(false);
@@ -491,7 +495,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         // Closed mid-turn: the reply being written is cut off, and says so like any other interrupted reply.
         const { messages, running } = store.getState();
         const last = messages.length - 1;
-        closedTasks.add({ id: row.task, ...info, messages: running && messages[last]?.role === "assistant"
+        closeHistoryTask({ id: row.task, ...info, messages: running && messages[last]?.role === "assistant"
           ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages });
       }
     }
@@ -505,7 +509,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       closed,
       unlisted: settled.length - closed,
     }));
-  }, [tasks, startupFailures, pendingClose, acceptedCloses, closedTasks]);
+  }, [tasks, startupFailures, pendingClose, acceptedCloses, closeHistoryTask]);
 
   // Sends a create with the folder plus this session's Safety (or the given one) and model. A bot's task passes the bot:
   // its model goes only while the catalog still offers it and it is not the default; the session's model choice is not used.
@@ -955,7 +959,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     setHomeFocus((n) => n + 1);
   };
   const saveChat = useSaveChat();
-  const importChat = useImportChat(closedTasks, setViewing);
+  const onImported = useCallback((id: TaskId) => { importedHistory(id); setViewing(id); }, [importedHistory]);
+  const importChat = useImportChat(closedTasks, onImported);
+  const [removeFailed, setRemoveFailed] = useState<TaskId | null>(null);
   const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task) => {
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
@@ -1047,6 +1053,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   );
 
   return (
+    <ChatHistoryContext.Provider value={history.control}>
     <div className="flex flex-1 min-h-0 flex-col"
       onFocusCapture={(event) => { if (event.target instanceof HTMLElement) lastFocus.current = event.target; }}
       onBlurCapture={(event) => {
@@ -1149,15 +1156,22 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
             else if (row.source === "imported-codex") saveChat.saveMessages(messages, 0, t("closed.imported_codex"), "Codex");
             else saveChat.saveMessages(messages, 0, t("closed.imported_claude_code"), "Claude Code");
           }}
+          removeFailed={removeFailed === viewedClosed.id}
           onRemove={(row) => {
-            flushSync(() => { closedTasks.remove(row.id); setViewing(null); });
-            // The same file picked twice shares one id: forget it only when no other row still uses it.
-            if (row.importId !== undefined && !closedTasks.getState().some((other) => other.importId === row.importId)) void forgetChat(row.importId);
-            (document.getElementById("closed-tasks-title") ?? document.getElementById("home-tasks-title"))?.focus();
+            const done = () => {
+              flushSync(() => { setViewing(null); setRemoveFailed(null); });
+              // The same file picked twice shares one id: forget it only when no other row still uses it.
+              if (row.importId !== undefined && !closedTasks.getState().some((other) => other.importId === row.importId)) void forgetChat(row.importId);
+              (document.getElementById("closed-tasks-title") ?? document.getElementById("home-tasks-title"))?.focus();
+            };
+            setRemoveFailed(null);
+            const outcome = history.remove(row);
+            // With a stored copy the row stays until the host has deleted it; a failure keeps the row and says so.
+            if (outcome === "ok") done(); else void outcome.then((result) => { if (result === "ok") done(); else setRemoveFailed(row.id); });
           }} />
       )}
       {homeOn && !viewedClosed && (
-        <Home closedTasks={closedList} onOpenClosed={(id) => { setHomeError(null); setViewing(id); }} onImportChat={() => { void importChat.importFile(); }} importing={importChat.busy} openTasks={ordered.map((task) => ({
+        <Home closedTasks={closedList} historyKept={history.kept} historyNotices={history.notices} onDismissHistoryNotice={history.dismiss} onOpenClosed={(id) => { setHomeError(null); setViewing(id); }} onImportChat={() => { void importChat.importFile(); }} importing={importChat.busy} openTasks={ordered.map((task) => ({
             id: task.task, number: numberOf(task.task), folder: folderOf(task.task),
             ...labels[task.task],
             bot: bots?.find((bot) => bot.id === botByTask[task.task]) ?? null,
@@ -1196,5 +1210,6 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       <Welcome folderStart={welcomeStart} />
       </VisibleTask>
     </div>
+    </ChatHistoryContext.Provider>
   );
 }

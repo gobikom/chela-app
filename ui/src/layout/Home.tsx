@@ -5,6 +5,7 @@ import type { ClosedTask } from "../bridge/closed-tasks";
 import type { Bot, TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
+import { ChatHistoryNotices, type HistoryNotices } from "./chat-history";
 import { HomeComposer } from "./Composer";
 import { botName } from "./BotMenu";
 import { TaskMenu } from "./TaskMenu";
@@ -69,6 +70,10 @@ export type HomeProps = {
   /** Tasks closed this session, newest first (#348); none → no section. */
   closedTasks?: readonly ClosedTask[];
   onOpenClosed?: (id: TaskId) => void;
+  /** The desktop keeps these chats on this computer (#483): the hint says so, and the fixed history lines show above the list. */
+  historyKept?: boolean;
+  historyNotices?: HistoryNotices;
+  onDismissHistoryNotice?: () => void;
   /** "Import a chat…" (#352): shown with the Earlier chats section, even when that list is empty. */
   onImportChat?: () => void;
   importing?: boolean;
@@ -86,7 +91,7 @@ const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-t
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, onImportChat, importing = false, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, onImportChat, importing = false, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
@@ -142,7 +147,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           ))}
         </section>
         <OpenTasks tasks={openTasks} onOpen={onOpenTask} hiddenCount={hiddenCount} onHide={onHideTask} />
-        {((closedTasks.length > 0 && onOpenClosed) || onImportChat) && <ClosedTasksList tasks={closedTasks} onOpen={onOpenClosed} onImport={onImportChat} importing={importing} />}
+        {((closedTasks.length > 0 && onOpenClosed) || onImportChat) && <ClosedTasksList tasks={closedTasks} onOpen={onOpenClosed} onImport={onImportChat} importing={importing} kept={historyKept} notices={historyNotices} onDismissNotice={onDismissHistoryNotice} />}
       </div>
     </div>
   );
@@ -234,7 +239,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
 }
 
 /** Tasks closed this session (#348). Names and folders get the same unsafe-name handling and clipping as open rows. */
-function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readonly ClosedTask[]; onOpen?: (id: TaskId) => void; onImport?: () => void; importing: boolean }) {
+function ClosedTasksList({ tasks, onOpen, onImport, importing, kept, notices, onDismissNotice }: { tasks: readonly ClosedTask[]; onOpen?: (id: TaskId) => void; onImport?: () => void; importing: boolean; kept: boolean; notices?: HistoryNotices; onDismissNotice?: () => void }) {
   const { t, i18n } = useTranslation();
   const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
   return (
@@ -247,7 +252,8 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
           </Button>
         )}
       </div>
-      <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t("home.history.soon")}</p>
+      {notices && onDismissNotice && <ChatHistoryNotices notices={notices} onDismiss={onDismissNotice} />}
+      <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t(kept ? "home.history.kept" : "home.history.soon")}</p>
       {tasks.length > 0 && onOpen && <Card as="ul" variant="list" className="m-0 flex list-none flex-col">
         {tasks.map((task) => {
           const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
@@ -261,7 +267,8 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing }: { tasks: readon
                     : name !== null ? <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>
                     : folder === null ? t("tabs.named", { number: task.number }) : <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>}
                 </span>
-                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: time.format(task.closedAt) })}</span>
+                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.endedAtQuit ? "closed.ended_at_quit" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: time.format(task.closedAt) })}</span>
+                {task.unsaved && <Badge tone="warn" className="shrink-0">{t("closed.unsaved")}</Badge>}
                 <Badge tone="accent" className="shrink-0">{t("home.closed.open")}</Badge>
               </button>
             </li>

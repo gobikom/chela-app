@@ -40,7 +40,7 @@ const TEXT_MAX: usize = 2 * 1024 * 1024;
 const FILE_MAX: u64 = 16 * 1024 * 1024;
 const MESSAGES_MAX: usize = 20_000;
 const NAME_MAX: usize = 800;
-const NUMBER_MAX: u32 = 99;
+const NUMBER_MAX: u32 = 100_000;
 const BAD_KEEP: usize = 10;
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]

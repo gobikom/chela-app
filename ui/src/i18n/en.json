@@ -1197,5 +1197,14 @@
   "ai.opencode.add_model": "To use an OpenCode model, add its id (for example opencode/deepseek-v4.1-flash) to \"models\" in chela app's config.json, then reopen chela app.",
   "ai.key.problem.store_failed": "The key couldn't be saved. Try again.",
   "ai.key.problem.store_unreadable": "chela app couldn't read its saved keys. Save your key again to replace them.",
-  "ai.key.notice.keychain_move_failed": "chela app couldn't move a key saved by an earlier version out of your Mac's Keychain. Paste the key again to save it."
+  "ai.key.notice.keychain_move_failed": "chela app couldn't move a key saved by an earlier version out of your Mac's Keychain. Paste the key again to save it.",
+  "home.history.kept": "Closed tasks and imported chats (up to 10) are kept on this computer. You can clear them in Settings › About.",
+  "closed.ended_at_quit": "Ended when the app closed {{time}}",
+  "closed.unsaved": "Not saved on this computer",
+  "closed.remove_failed": "Couldn't delete this chat. Try again.",
+  "history.save_failed": "A chat couldn't be saved on this computer. It stays here until you quit.",
+  "history.unavailable": "Chat history can't be read on this computer right now. New chats stay until you quit.",
+  "history.set_aside": "Some saved chats couldn't be read. They were set aside as backup copies and aren't shown here.",
+  "history.not_kept": "Some saved chats couldn't be read.",
+  "history.dismiss": "Dismiss"
 }

@@ -521,7 +521,7 @@ it("a running task with no known preset does not claim a confinement either", as
 
 // #242: the picker's cooldown is never a silent drop: Choose folder… is disabled with a fixed EN/TH reason until it
 // ends, a click meanwhile reaches nothing, and the desktop's "not now" codes show that reason, not an error.
-const asked = (invoke: { mock: { calls: unknown[][] } }) => invoke.mock.calls.filter(([command]) => command !== "preferences_notice");
+const asked = (invoke: { mock: { calls: unknown[][] } }) => invoke.mock.calls.filter(([command]) => command !== "preferences_notice" && command !== "chat_history");
 
 it("#242: during the picker's cooldown Choose folder… is disabled with the fixed EN and TH reason, never silently", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });

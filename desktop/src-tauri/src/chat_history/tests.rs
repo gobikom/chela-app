@@ -710,7 +710,7 @@ fn folder_and_name_limits_are_enforced() {
     e.task = Some("12ab".to_owned());
     assert_eq!(store.put(&mut st, &e), Err(HistoryError::Invalid));
     e.task = None;
-    e.number = 100;
+    e.number = NUMBER_MAX + 1;
     assert_eq!(store.put(&mut st, &e), Err(HistoryError::Invalid));
     e.number = 3;
     e.version = 2;
