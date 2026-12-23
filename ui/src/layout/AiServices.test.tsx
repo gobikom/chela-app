@@ -1049,7 +1049,7 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     expect(within(claude).queryByRole("alert")).toBeNull();
   });
 
-  it("an Add answer is about the id that was sent: a newer draft stays, focus is not pulled back, and the old id is confirmed", async () => {
+  it("an Add answer is about the id that was sent: a newer draft stays, focus is not pulled back, and the old id is turned on", async () => {
     const gates = new Map<string, () => void>();
     const { u, card } = await open({ modelReplyGate: (id) => new Promise<void>((resolve) => gates.set(id, resolve)) });
     const field = await within(card).findByLabelText("Add by id");
@@ -1061,9 +1061,24 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     const elsewhere = within(card).getByRole("button", { name: /^Add a model/ });
     elsewhere.focus();
     gates.get("opencode/kimi-k3")!();
-    expect(await within(card).findByText("kimi-k3 is in the model menu.")).toBeVisible();
+    await waitFor(() => expect(within(card).getByRole("switch", { name: /kimi-k3/ })).toBeChecked());
+    // The confirmation belongs to a field that no longer holds that id, so it is not shown over the newer draft.
+    expect(within(card).queryByText("kimi-k3 is in the model menu.")).toBeNull();
     expect(field).toHaveValue("opencode/next-draft");
     expect(elsewhere).toHaveFocus();
+  });
+
+  it("an Add answer does not pull focus back from another control inside the form", async () => {
+    const gates = new Map<string, () => void>();
+    const { u, card } = await open({ modelReplyGate: (id) => new Promise<void>((resolve) => gates.set(id, resolve)) });
+    const field = await within(card).findByLabelText("Add by id");
+    await u.type(field, "opencode/kimi-k3{Enter}");
+    await waitFor(() => expect(gates.has("opencode/kimi-k3")).toBe(true));
+    const test = within(card).getAllByRole("button", { name: /^Test/ }).at(-1)!;
+    test.focus();
+    gates.get("opencode/kimi-k3")!();
+    await waitFor(() => expect(within(card).getByRole("switch", { name: /kimi-k3/ })).toBeChecked());
+    expect(test).toHaveFocus();
   });
 
   it("a refusal of the sent id is not shown against a newer draft", async () => {

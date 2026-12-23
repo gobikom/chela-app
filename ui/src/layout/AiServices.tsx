@@ -205,6 +205,8 @@ function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provi
     event.preventDefault();
     if (id === "" || pending || full) return;
     if (!idRule(provider, id)) { onInvalid(true); return; }
+    // Where focus was when the person added: the answer may only put focus back if it is still there.
+    const startedFrom = document.activeElement;
     setPending(true);
     const out = await live.setModel(provider, id, true);
     setPending(false);
@@ -212,13 +214,14 @@ function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provi
     // is not shown against a newer draft.
     const same = current.current.trim() === id;
     if (out === "saved" || out === "configured") {
-      setDone({ id, kind: out });
-      if (same) { current.current = ""; setValue(""); }
+      // The confirmation is shown only while the field still holds that id, so it never hides a newer draft's Test result.
+      if (same) { setDone({ id, kind: out }); current.current = ""; setValue(""); }
     } else if (out === "invalid_id" && !same) {
       live.clearModelNotice(provider);
     }
-    // Focus returns to the field only if it is still inside this form: never pulled from wherever the person went.
-    if (form.current?.contains(document.activeElement)) input.current?.focus();
+    // Focus returns to the field only if it has not moved since Add: never pulled from wherever the person went, even inside the form.
+    const now = document.activeElement;
+    if (now === startedFrom || now === document.body) input.current?.focus();
   };
   const blockedTest = id === "" || pending || live.testing !== null;
   return (
@@ -234,6 +237,7 @@ function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provi
             onClick={() => {
               if (blockedTest) return;
               if (!idRule(provider, id)) { onInvalid(true); return; }
+              setDone(null);
               void live.test(provider, id, "form");
             }}>
             {t("ai.test.button")}{" "}<span className="sr-only">{id}</span>
