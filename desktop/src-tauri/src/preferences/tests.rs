@@ -19,6 +19,7 @@ fn full() -> Record {
         sidebar_collapsed: Some(true),
         recent_folders: vec!["~/shop".into(), "/srv/data".into()],
         bots: vec![],
+        added_models: vec!["opencode/glm-5.2".into(), "opencode/gpt-5.5".into()],
     }
 }
 
@@ -76,6 +77,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             sidebar_collapsed: None,
             recent_folders: vec!["~/shop".into()],
             bots: vec![],
+            added_models: vec![],
         })
     );
     // A future version is read the same way, field by field.
@@ -110,6 +112,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             sidebar_collapsed: None,
             recent_folders: vec!["~/shop".into()],
             bots: vec![],
+            added_models: vec![],
         };
         match key {
             "language" => expected.language = None,
@@ -131,6 +134,7 @@ fn version_one_english_and_thai_records_decode_unchanged() {
             decode(bytes.as_bytes()),
             Ok(Record {
                 language: Some(language),
+                added_models: vec![],
                 ..full()
             })
         );
@@ -282,6 +286,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
     assert_eq!(
         keys,
         [
+            "added_models",
             "bots",
             "language",
             "model",
@@ -297,7 +302,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
     assert_eq!(
         value,
         json!({"version":1,"language":"th","sandbox":"read-only",
-            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true,"recent_folders":["~/shop","/srv/data"],"bots":[]})
+            "model":"chatgpt-codex/gpt-6.2","theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true,"recent_folders":["~/shop","/srv/data"],"bots":[],"added_models":["opencode/glm-5.2","opencode/gpt-5.5"]})
     );
     // Defaults are written as nulls and an empty list.
     store.save(&Record::default()).unwrap();
@@ -305,7 +310,7 @@ fn a_saved_record_loads_back_and_has_exactly_the_documented_keys() {
         serde_json::from_slice(&fs::read(dir.path().join(FILE_NAME)).unwrap()).unwrap();
     assert_eq!(
         value,
-        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"recent_folders":[],"bots":[]})
+        json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"recent_folders":[],"bots":[],"added_models":[]})
     );
 }
 
@@ -398,6 +403,10 @@ fn the_worst_case_record_fits_the_size_limit() {
                 folder: worst.clone(),
                 model: Some("m".repeat(models::MAX_MODEL_BYTES)),
             })
+            .collect(),
+        added_models: models::addable(models::Provider::Opencode)
+            .iter()
+            .map(|id| (*id).to_owned())
             .collect(),
     };
     let bytes = encode(&record).unwrap();
@@ -600,4 +609,48 @@ fn a_failed_keep_bad_leaves_an_older_copy_intact_and_no_stage_behind() {
         .collect();
     names.sort();
     assert_eq!(names, [FILE_NAME, BAD_FILE_NAME]);
+}
+
+#[test]
+fn added_models_round_trip_in_file_order() {
+    let (_dir, store) = store();
+    let record = Record {
+        added_models: vec!["opencode/gpt-5.5".into(), "opencode/glm-5.2".into()],
+        ..Record::default()
+    };
+    store.save(&record).unwrap();
+    assert_eq!(store.load(), Ok(Some(record)));
+}
+
+#[test]
+fn added_models_decode_drops_unknown_ids() {
+    let value = json!({"language":"th","model":"glm-5.2","added_models":[
+        "opencode/glm-5.2", "opencode/x-not-known", 5, "opencode/glm-5.2", "-bad", "glm-5.2", null]});
+    let record = decode(value.to_string().as_bytes()).unwrap();
+    assert_eq!(record.added_models, ["opencode/glm-5.2"]);
+    assert_eq!(record.language, Some(Language::Th));
+    assert_eq!(record.model.as_deref(), Some("glm-5.2"));
+    // A value that is not a list reads as empty.
+    for bad in [
+        json!("opencode/glm-5.2"),
+        json!({"a": 1}),
+        json!(7),
+        json!(null),
+    ] {
+        let value = json!({"language":"th","added_models": bad});
+        let record = decode(value.to_string().as_bytes()).unwrap();
+        assert!(record.added_models.is_empty(), "{bad}");
+        assert_eq!(record.language, Some(Language::Th));
+    }
+}
+
+#[test]
+fn an_older_file_without_added_models_loads_with_none() {
+    let value = json!({"version":1,"language":"th","bots":[]});
+    assert!(
+        decode(value.to_string().as_bytes())
+            .unwrap()
+            .added_models
+            .is_empty()
+    );
 }

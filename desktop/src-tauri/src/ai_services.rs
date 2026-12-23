@@ -8,8 +8,9 @@
 //! Every failure is a fixed code from a closed set. The log gets `chela-app: ai_services <action>
 //! <code>` and nothing else.
 use crate::keys::{self, ApiKey, KeyError, KeyNotice, KeyProvider, SecretStore};
+use crate::managed::ModelSave;
 use crate::picker;
-use chela_bridge::models::Provider;
+use chela_bridge::models::{self, Provider};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +46,13 @@ pub(crate) enum Request {
     Test {
         model: String,
     },
+    /// Turn one model of the provider's closed list on or off in the model menu (#486). One id
+    /// per request, so a repeat is harmless.
+    Model {
+        provider: KeyProvider,
+        model: String,
+        on: bool,
+    },
 }
 
 impl std::fmt::Debug for Request {
@@ -54,6 +62,7 @@ impl std::fmt::Debug for Request {
             Self::Save { .. } => "Request::Save(****)",
             Self::Remove { .. } => "Request::Remove",
             Self::Test { .. } => "Request::Test",
+            Self::Model { .. } => "Request::Model",
         })
     }
 }
@@ -65,6 +74,7 @@ impl Request {
             Self::Save { .. } => "save",
             Self::Remove { .. } => "remove",
             Self::Test { .. } => "test",
+            Self::Model { .. } => "model",
         }
     }
 }
@@ -92,6 +102,24 @@ pub(crate) struct ServiceStatus {
 pub(crate) struct SavedKey {
     provider: KeyProvider,
     last4: Option<String>,
+}
+
+/// The models a card can turn on (#486): the provider's closed list without the ids the config
+/// already offers, and which of them are on. Only providers with a list appear.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AddableModels {
+    provider: KeyProvider,
+    addable: Vec<&'static str>,
+    added: Vec<String>,
+}
+
+/// Why a model could not be turned on or off. Closed.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ModelProblem {
+    NotOffered,
+    Full,
+    NotSaved,
 }
 
 /// What a Test found. Fixed words; chela's own text is never passed on.
@@ -146,6 +174,8 @@ pub(crate) enum Reply {
         problem: Option<KeyError>,
         /// A one-time fact about moving an earlier version's Keychain keys into the file, if any.
         notice: Option<KeyNotice>,
+        /// The models each card can turn on; empty where there is no key store (#486).
+        models: Vec<AddableModels>,
     },
     Saved {
         provider: KeyProvider,
@@ -166,6 +196,14 @@ pub(crate) enum Reply {
     Refused {
         reason: KeyError,
     },
+    /// A model was turned on or off; `added` is every model turned on for the provider now.
+    ModelSaved {
+        provider: KeyProvider,
+        added: Vec<String>,
+    },
+    ModelRefused {
+        reason: ModelProblem,
+    },
     Busy,
     Unavailable,
     Unsupported,
@@ -180,6 +218,8 @@ impl Reply {
             Self::Removed { .. } => "removed",
             Self::Tested { result, .. } => result.code(),
             Self::Refused { reason } => reason.code(),
+            Self::ModelSaved { .. } => "model_saved",
+            Self::ModelRefused { .. } => "model_refused",
             Self::Busy => "busy",
             Self::Unavailable => "unavailable",
             Self::Unsupported => "unsupported",
@@ -243,6 +283,11 @@ pub(crate) struct Ctx<'a> {
     /// The resolved chela; `None` when this session has none.
     pub chela: Option<&'a Path>,
     pub in_catalog: &'a dyn Fn(&str) -> bool,
+    /// The models turned on from a card, and the config models (#486).
+    pub added: &'a dyn Fn() -> Vec<String>,
+    pub config_ids: &'a dyn Fn() -> Vec<String>,
+    /// Turns one model on or off in the menu (#486).
+    pub set_model: &'a dyn Fn(Provider, &str, bool) -> ModelSave,
     /// How long a status request waits for a Test in flight before answering without a live check.
     pub slot_wait: Duration,
     pub status_wait: Duration,
@@ -266,7 +311,74 @@ pub(crate) fn handle(ctx: &Ctx<'_>, request: Request) -> Reply {
         Request::Remove { provider } => remove(ctx, provider),
         Request::Status { wait } => status(ctx, wait),
         Request::Test { model } => test(ctx, &model),
+        Request::Model {
+            provider,
+            model,
+            on,
+        } => set_model(ctx, provider, &model, on),
     }
+}
+
+fn set_model(ctx: &Ctx<'_>, provider: KeyProvider, model: &str, on: bool) -> Reply {
+    if !ctx.keys_on {
+        return Reply::Unsupported;
+    }
+    if model.len() > keys::REQUEST_MAX {
+        return Reply::Refused {
+            reason: KeyError::Invalid,
+        };
+    }
+    let service = provider.service();
+    // Defence in depth: the host checks the closed list again before it writes anything.
+    if !models::addable(service).contains(&model) {
+        return Reply::ModelRefused {
+            reason: ModelProblem::NotOffered,
+        };
+    }
+    match (ctx.set_model)(service, model, on) {
+        ModelSave::Saved(added) => Reply::ModelSaved {
+            provider,
+            added: added
+                .into_iter()
+                .filter(|id| Provider::for_id(id) == service)
+                .collect(),
+        },
+        ModelSave::NotOffered => Reply::ModelRefused {
+            reason: ModelProblem::NotOffered,
+        },
+        ModelSave::Full => Reply::ModelRefused {
+            reason: ModelProblem::Full,
+        },
+        ModelSave::NotSaved => Reply::ModelRefused {
+            reason: ModelProblem::NotSaved,
+        },
+    }
+}
+
+/// The cards' switches: each key provider with a closed list, minus the ids the config offers.
+fn addable_models(ctx: &Ctx<'_>) -> Vec<AddableModels> {
+    let added = (ctx.added)();
+    let config = (ctx.config_ids)();
+    KeyProvider::ALL
+        .into_iter()
+        .filter_map(|provider| {
+            let service = provider.service();
+            let addable: Vec<&'static str> = models::addable(service)
+                .iter()
+                .copied()
+                .filter(|id| !config.iter().any(|known| known == id))
+                .collect();
+            (!addable.is_empty()).then(|| AddableModels {
+                provider,
+                added: added
+                    .iter()
+                    .filter(|id| Provider::for_id(id) == service)
+                    .cloned()
+                    .collect(),
+                addable,
+            })
+        })
+        .collect()
 }
 
 fn save(ctx: &Ctx<'_>, provider: KeyProvider, parsed: Result<ApiKey, KeyError>) -> Reply {
@@ -339,6 +451,11 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
                 .collect(),
             problem: snapshot.problem,
             notice: ctx.notice,
+            models: if keys_on {
+                addable_models(ctx)
+            } else {
+                Vec::new()
+            },
         }
     };
     // Off macOS nothing is offered, so nothing is run.
@@ -603,6 +720,11 @@ pub(crate) async fn ai_services(
             .and_then(|p| chela_bridge::wire::resolve_chela(&p));
         let store = keys::default_store();
         let in_catalog = |id: &str| managed.catalog_has(id);
+        let added = || managed.added_models();
+        let config_ids = || managed.config_models();
+        let set_model = |provider: Provider, id: &str, on: bool| {
+            managed.set_added_model(provider, id, on, &keys::key_present)
+        };
         let ctx = Ctx {
             keys_on: keys::supported(),
             notice: keys::notice(),
@@ -610,13 +732,29 @@ pub(crate) async fn ai_services(
             slot: &RUNNING,
             chela: chela.as_deref(),
             in_catalog: &in_catalog,
+            added: &added,
+            config_ids: &config_ids,
+            set_model: &set_model,
             slot_wait: TEST_WAIT + STATUS_WAIT,
             status_wait: STATUS_WAIT,
             test_wait: TEST_WAIT,
             version_wait: crate::setup_cmd::VERSION_WAIT,
             cancel: &crate::connectors::run::Cancel::default(),
         };
-        handle_logged(&ctx, request)
+        let reply = handle_logged(&ctx, request);
+        // A key saved or removed changes which added models the menu offers; an added or removed
+        // model changes the menu itself. Publish so the open chat windows see it (#486).
+        let changed = match reply {
+            Reply::Saved { .. } | Reply::Removed { .. } => {
+                managed.refresh_catalog(&keys::key_present)
+            }
+            Reply::ModelSaved { .. } => true,
+            _ => false,
+        };
+        if changed {
+            managed.publish(crate::run::life(&handle));
+        }
+        reply
     })
     .await;
     Ok(done.unwrap_or_else(|_| {

@@ -72,6 +72,7 @@ fn record(model: Option<&str>) -> Record {
         sidebar_collapsed: None,
         recent_folders: vec!["~/gone".into(), "~/shop".into()],
         bots: vec![],
+        added_models: vec![],
     }
 }
 
@@ -155,7 +156,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":"th","sandbox":sandbox,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,
-            "recent_folders":[launch, "/no/such/folder/anywhere", "~/shop"],"bots":[]})
+            "recent_folders":[launch, "/no/such/folder/anywhere", "~/shop"],"bots":[],"added_models":[]})
     );
     let life = life();
     let mut socket = manage(&managed).await;
@@ -356,7 +357,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":tag,"sandbox":sandbox,"model":OTHER,"theme":"light","text_size":"l","notifications":true,"sidebar_collapsed":true,
-            "recent_folders":[launch],"bots":[]})
+            "recent_folders":[launch],"bots":[],"added_models":[]})
     );
     assert!(managed.notifications_on());
     managed.close_listener();
@@ -853,7 +854,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":null,"sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,
-            "recent_folders":[launch],"bots":[]})
+            "recent_folders":[launch],"bots":[],"added_models":[]})
     );
     managed.close_listener();
 
@@ -882,7 +883,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
     assert_eq!(
         saved(&prefs),
         json!({"version":1,"language":"th","sandbox":null,"model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,
-            "recent_folders":[launch],"bots":[]})
+            "recent_folders":[launch],"bots":[],"added_models":[]})
     );
     managed.close_listener();
 

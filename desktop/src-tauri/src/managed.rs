@@ -14,6 +14,7 @@ use chela_bridge::{
     },
     bots::{self, Bot},
     manager_owner::Revision,
+    models::{self, Provider},
 };
 use std::path::PathBuf;
 use std::{
@@ -55,9 +56,15 @@ struct Session {
     /// Display forms of the folders of accepted creates, most recent first: the launch folder,
     /// then the saved ones (plan item 3, AC9). Saved with the preferences when there is a store.
     recent: VecDeque<String>,
-    /// The models a new task may choose (plan item 2, D1). Empty: no choice (a legacy `model`
-    /// that fails the catalog's id rule). Fixed for the session.
+    /// The models a new task may choose (plan item 2, D1): the config models, then the added ones
+    /// whose provider has a key (#486). Empty: no choice (a legacy `model` that fails the
+    /// catalog's id rule). Rebuilt on add/remove and when a key is saved or removed.
     catalog: Catalog,
+    /// The `models` of `config.json`, kept so the catalog can be rebuilt (#486).
+    extras: Vec<String>,
+    /// The models turned on from an AI services card (#486): ids of `models::addable`, in that
+    /// list's order, whether or not their provider has a key now. Saved with the record.
+    added: Vec<String>,
     /// The remembered choices for new tasks (plan item 3). The model is a member of `catalog` and
     /// never its default (stored as `None`); `sandbox` is `None` where there is no Safety choice.
     /// On a first run only, `language` may be the Setup window's in-memory pick (#430 D), not a
@@ -81,6 +88,21 @@ struct Session {
 }
 
 impl Session {
+    /// The preferences with a remembered model that `candidate` no longer offers dropped to the
+    /// default (`model_reset`, the same note as at launch), and whether that happened (#486).
+    fn without_unoffered(&self, candidate: &Catalog) -> (Preferences, bool) {
+        let mut preferences = self.preferences.clone();
+        let dropped = preferences
+            .model
+            .as_ref()
+            .is_some_and(|model| candidate.get(model.as_str()).is_none());
+        if dropped {
+            preferences.model = None;
+            preferences.model_reset = true;
+        }
+        (preferences, dropped)
+    }
+
     fn record(&self) -> Record {
         self.record_with(&self.preferences)
     }
@@ -98,6 +120,7 @@ impl Session {
             sidebar_collapsed: preferences.sidebar_collapsed,
             recent_folders: self.recent.iter().cloned().collect(),
             bots: self.bots.clone(),
+            added_models: self.added.clone(),
         }
     }
 }
@@ -106,25 +129,78 @@ impl Session {
 const LEGACY_MODEL: &str =
     "chela-app: config.json model is not a catalog id; model choice is off\n";
 
-/// `config.model` first, then `extras`. Extras that fail are an error (the settings validation
-/// already refused them); without extras a legacy default gives the empty catalog and `warn`
-/// receives the fixed `LEGACY_MODEL` line, so the lost choice is never silent (D2.4).
+/// Logged when the added models would overfill the menu (only a changed config can do that).
+/// Fixed text: never an id (#21).
+const ADDED_NOT_FITTING: &str =
+    "chela-app: added models do not fit the model menu; showing the config models\n";
+
+/// `config.model` first, then `extras`, then the `added` ids whose provider is in `present`
+/// (#486). Extras that fail are an error (the settings validation already refused them); without
+/// extras a legacy default gives the empty catalog (and no added ids) and `warn` receives the
+/// fixed `LEGACY_MODEL` line, so the lost choice is never silent (D2.4).
 fn catalog(
     config: &Config,
     extras: &[String],
-    warn: impl FnOnce(&'static str),
+    added: &[String],
+    present: &[Provider],
+    mut warn: impl FnMut(&'static str),
 ) -> chela_bridge::Result<Catalog> {
-    match Catalog::new(&config.model, extras) {
-        Ok(catalog) => Ok(catalog),
+    let base = match Catalog::new(&config.model, extras) {
+        Ok(catalog) => catalog,
         Err(_) if extras.is_empty() => {
             warn(LEGACY_MODEL);
-            Ok(Catalog::default())
+            return Ok(Catalog::default());
         }
-        Err(_) => Err(chela_bridge::error(
-            "config.json: models has an invalid id or more than 7 entries",
-        )
-        .into()),
+        Err(_) => {
+            return Err(chela_bridge::error(
+                "config.json: models has an invalid id or more than 7 entries",
+            )
+            .into());
+        }
+    };
+    let offered: Vec<String> = added
+        .iter()
+        .filter(|id| present.contains(&Provider::for_id(id)))
+        .cloned()
+        .collect();
+    if offered.is_empty() {
+        return Ok(base);
     }
+    Ok(
+        Catalog::with_added(&config.model, extras, &offered).unwrap_or_else(|_| {
+            warn(ADDED_NOT_FITTING);
+            base
+        }),
+    )
+}
+
+/// The providers that have a key now. Reads the key file: call it before taking any lock.
+fn present_providers(key_present: &dyn Fn(Provider) -> bool) -> Vec<Provider> {
+    Provider::ALL
+        .into_iter()
+        .filter(|provider| !models::addable(*provider).is_empty() && key_present(*provider))
+        .collect()
+}
+
+/// `next` as `with_added` would size it, over the config models: false only if it is too many.
+fn fits(config: &Config, extras: &[String], next: &[String]) -> bool {
+    !matches!(
+        Catalog::with_added(&config.model, extras, next),
+        Err(models::ModelError::TooMany)
+    )
+}
+
+/// How an add or remove from a card ended (#486).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ModelSave {
+    /// On disk and in memory; the list is the added models now.
+    Saved(Vec<String>),
+    /// The id is not in the provider's closed list.
+    NotOffered,
+    /// Adding it would put the menu over its limit. Nothing changed.
+    Full,
+    /// No store, or the write failed. Nothing changed.
+    NotSaved,
 }
 
 /// Moves `folder` to the front, deduplicated by display form (the canonical path, home shown as
@@ -302,11 +378,21 @@ impl Managed {
         &self,
         config: Config,
         models: &[String],
-        mut store: Option<PreferencesStore>,
+        store: Option<PreferencesStore>,
     ) -> chela_bridge::Result<()> {
-        let catalog = catalog(&config, models, |line| {
-            crate::stop_log::warning(line.into())
-        })?;
+        self.start_with(config, models, store, &crate::keys::key_present)
+    }
+
+    /// [`Self::start`] with the key check given, so a test needs no key file or environment.
+    pub(crate) fn start_with(
+        &self,
+        config: Config,
+        models: &[String],
+        mut store: Option<PreferencesStore>,
+        key_present: &dyn Fn(Provider) -> bool,
+    ) -> chela_bridge::Result<()> {
+        // Read before the session lock is taken: it may read the key file.
+        let present = present_providers(key_present);
         // The launch folder seeds the recents only if it passes the same checks as a chosen one.
         // Checked before the session lock is taken: it touches the filesystem.
         let launch = config.cwd.to_str().and_then(|cwd| {
@@ -339,6 +425,10 @@ impl Managed {
             }
         };
         let bots = record.bots.clone();
+        let added = record.added_models.clone();
+        let catalog = catalog(&config, models, &added, &present, |line| {
+            crate::stop_log::warning(line.into())
+        })?;
         let (mut preferences, recent, rewrite) = restore(record, &catalog, SANDBOX_CHOICE, launch);
         preferences.first_run = first_run;
         // #430 D: on a first run (no preferences.json) the Setup window's choice seeds the language
@@ -366,6 +456,8 @@ impl Managed {
             terminal_watch,
             recent,
             catalog,
+            extras: models.to_vec(),
+            added,
             preferences,
             store,
             bots,
@@ -794,7 +886,144 @@ impl Managed {
         self.session().as_ref().map(|s| s.config.chela.clone())
     }
 
-    /// `id` is a model this session offers (its catalog is fixed for the session).
+    /// The models turned on from a card, whether or not their provider has a key now (#486).
+    pub(crate) fn added_models(&self) -> Vec<String> {
+        self.session()
+            .as_ref()
+            .map(|session| session.added.clone())
+            .unwrap_or_default()
+    }
+
+    /// The config models (the default and `config.json models`), so a card can leave out the ids
+    /// the menu already has (#486).
+    pub(crate) fn config_models(&self) -> Vec<String> {
+        self.session()
+            .as_ref()
+            .map(|session| {
+                std::iter::once(session.config.model.clone())
+                    .chain(session.extras.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Turns `id` on or off in the menu (#486). Defence in depth after the carrier: only an id of
+    /// the provider's closed list. Disk first, then memory, under the saving lock, like
+    /// [`Self::set_bots`]; the catalog is rebuilt, and a remembered model that is no longer offered
+    /// falls back to the default with `model_reset`, bumping the preferences revision so an older
+    /// write is `Stale`. A repeated toggle is the same write. The caller publishes.
+    ///
+    /// Lock order: the key file is read first, before any lock; then the saving lock, then the
+    /// session lock, which is never held across the write.
+    pub(crate) fn set_added_model(
+        &self,
+        provider: Provider,
+        id: &str,
+        on: bool,
+        key_present: &dyn Fn(Provider) -> bool,
+    ) -> ModelSave {
+        if !models::addable(provider).contains(&id) {
+            return ModelSave::NotOffered;
+        }
+        let present = present_providers(key_present);
+        let _saving = self.lock_saving();
+        let prepared = {
+            let session = self.session();
+            let Some(session) = session.as_ref().filter(|s| s.store.is_some()) else {
+                return ModelSave::NotSaved;
+            };
+            let mut next = session.added.clone();
+            next.retain(|known| known != id);
+            if on {
+                next.push(id.to_owned());
+            }
+            // The closed list's order, so the menu order never depends on the click order.
+            next.sort_by_key(|known| {
+                models::addable(Provider::for_id(known))
+                    .iter()
+                    .position(|listed| listed == known)
+            });
+            if on && !fits(&session.config, &session.extras, &next) {
+                return ModelSave::Full;
+            }
+            let Ok(candidate) = catalog(&session.config, &session.extras, &next, &present, drop)
+            else {
+                return ModelSave::NotSaved;
+            };
+            let (preferences, dropped) = session.without_unoffered(&candidate);
+            let mut record = session.record_with(&preferences);
+            record.added_models = next.clone();
+            (
+                session.store.clone(),
+                record,
+                next,
+                candidate,
+                preferences,
+                dropped,
+            )
+        };
+        let (Some(store), record, next, candidate, preferences, dropped) = prepared else {
+            return ModelSave::NotSaved;
+        };
+        if !Self::write(&store, &record) {
+            return ModelSave::NotSaved;
+        }
+        if let Some(session) = self.session().as_mut() {
+            session.added = next.clone();
+            session.catalog = candidate;
+            session.preferences = preferences;
+            if dropped {
+                session.preferences_revision += 1;
+            }
+        }
+        ModelSave::Saved(next)
+    }
+
+    /// Rebuilds the menu after a key was saved or removed (#486). A remembered model that is no
+    /// longer offered falls back like [`Self::set_added_model`]; that one change is written (a
+    /// failed write is one fixed log line, and memory drops the id anyway, as `start` does).
+    /// `true`: the menu or the remembered model changed, so the caller publishes.
+    pub(crate) fn refresh_catalog(&self, key_present: &dyn Fn(Provider) -> bool) -> bool {
+        let present = present_providers(key_present);
+        let _saving = self.lock_saving();
+        let (candidate, preferences, dropped, write) = {
+            let session = self.session();
+            let Some(session) = session.as_ref() else {
+                return false;
+            };
+            let Ok(candidate) = catalog(
+                &session.config,
+                &session.extras,
+                &session.added,
+                &present,
+                drop,
+            ) else {
+                return false;
+            };
+            if candidate == session.catalog {
+                return false;
+            }
+            let (preferences, dropped) = session.without_unoffered(&candidate);
+            let write = dropped
+                .then(|| session.store.clone())
+                .flatten()
+                .map(|store| (store, session.record_with(&preferences)));
+            (candidate, preferences, dropped, write)
+        };
+        if let Some((store, record)) = write {
+            let _ = Self::write(&store, &record);
+        }
+        if let Some(session) = self.session().as_mut() {
+            session.catalog = candidate;
+            session.preferences = preferences;
+            if dropped {
+                session.preferences_revision += 1;
+            }
+        }
+        true
+    }
+
+    /// `id` is a model this session offers (the catalog changes only with an added model or a key).
     pub(crate) fn catalog_has(&self, id: &str) -> bool {
         self.session()
             .as_ref()
@@ -917,3 +1146,6 @@ mod recent_tests {
 
 #[cfg(all(test, unix))]
 mod preference_tests;
+
+#[cfg(all(test, unix))]
+mod added_model_tests;

@@ -78,10 +78,26 @@ impl KeyProvider {
         }
     }
 
+    /// The service this key is for.
+    pub(crate) fn service(self) -> chela_bridge::models::Provider {
+        use chela_bridge::models::Provider;
+        match self {
+            Self::Anthropic => Provider::Anthropic,
+            Self::Openai => Provider::Openai,
+            Self::Deepseek => Provider::Deepseek,
+            Self::Opencode => Provider::Opencode,
+        }
+    }
+
     /// The provider whose key a model id would use, if the app stores one for it.
     pub(crate) fn of_model(model: &str) -> Option<Self> {
+        Self::of_model_provider(chela_bridge::models::Provider::for_id(model))
+    }
+
+    /// The same for a provider that is already known.
+    pub(crate) fn of_model_provider(provider: chela_bridge::models::Provider) -> Option<Self> {
         use chela_bridge::models::Provider;
-        match Provider::for_id(model) {
+        match provider {
             Provider::Anthropic => Some(Self::Anthropic),
             Provider::Openai => Some(Self::Openai),
             Provider::Deepseek => Some(Self::Deepseek),
@@ -725,6 +741,17 @@ pub(crate) fn snapshot(store: &dyn SecretStore) -> Snapshot {
         }
     }
     Snapshot { saved, problem }
+}
+
+/// Whether `provider` has a key now (#486): saved by the app (macOS, where keys are offered), or a
+/// non-empty value in the app's own environment. Presence only: no key text is read into the result
+/// or logged. Reads the key file, so call it before taking any lock.
+pub(crate) fn key_present(provider: chela_bridge::models::Provider) -> bool {
+    let Some(kp) = KeyProvider::of_model_provider(provider) else {
+        return false;
+    };
+    let in_env = std::env::var_os(kp.env()).is_some_and(|value| !value.is_empty());
+    in_env || (supported() && matches!(default_store().get(kp), Ok(Some(_))))
 }
 
 /// The key a task start will use, read on a worker thread before admission and handed to the
