@@ -913,7 +913,7 @@
   "err.sign_in_required.fix_command": "ターミナルでもう一度サインインしてから、メッセージを送り直してください。",
   "err.sign_in_required.fix_app": "このパソコンの Claude Code アプリでもう一度サインインしてから、メッセージを送り直してください。",
   "err.sign_in_required.fix_key": "chela の設定で、この AI サービスのキーまたはトークンを確認してください。設定を反映するには、chela アプリを終了してから開き直してください。",
-  "err.sign_in_required.fix_app_key": "設定 › AI サービスでキーを追加してから、新しいタスクを始めてください。",
+  "err.sign_in_required.fix_app_key": "{{settings}} › {{ai}}でキーを追加してから、新しいタスクを始めてください。",
   "err.usage_limit.title": "利用上限に達しました",
   "err.usage_limit.what": "AI サービスがこの返信を中断しました。",
   "err.usage_limit.why": "AI サービスから、利用上限に達したとの通知がありました。上限がリセットされる時期は、chela では確認できません。",

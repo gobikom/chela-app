@@ -1,7 +1,7 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import { KEY_PROVIDERS as APP_KEY_PROVIDERS } from "../bridge/ai-services";
-import { useAiLive } from "../layout/AiLive";
+import { useHostKeys } from "./host-keys";
 import { LOGIN_COMMAND } from "../layout/login-command";
 import type { Provider, TurnFailureReason } from "../protocol";
 import { Button } from "../ui/Button";
@@ -84,17 +84,17 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
 
 /**
  * The sign-in step for a service the app keeps a key for: "add your key in Settings" only when the host says it manages keys
- * (the flag Settings › AI services uses to draw the key field); while that is unknown, or false, the setup wording stays.
+ * (the host's capability answer, asked once per window and never a status probe); while that is unknown, or false, the setup wording stays.
  */
 function KeyFix({ fallback }: { fallback: string }) {
   const { t } = useTranslation();
-  const live = useAiLive();
-  return <span>{live !== null ? t("err.sign_in_required.fix_app_key") : fallback}</span>;
+  const keys = useHostKeys();
+  return <span>{keys ? t("err.sign_in_required.fix_app_key", { settings: t("settings.title"), ai: t("settings.tab.ai") }) : fallback}</span>;
 }
 
 /** Where another service is set up: the app's own Settings › AI services when the host manages keys, chela's setup otherwise. */
 function MoreServices() {
   const { t } = useTranslation();
-  const live = useAiLive();
-  return <span className="mt-1.5 block text-muted">{live !== null ? t("err.more_services_app", { settings: t("settings.title"), ai: t("settings.tab.ai") }) : t("err.more_services")}</span>;
+  const keys = useHostKeys();
+  return <span className="mt-1.5 block text-muted">{keys ? t("err.more_services_app", { settings: t("settings.title"), ai: t("settings.tab.ai") }) : t("err.more_services")}</span>;
 }

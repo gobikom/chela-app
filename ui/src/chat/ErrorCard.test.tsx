@@ -12,6 +12,7 @@ import { ManagedApp } from "../ManagedApp";
 import { TURN_FAILURE_REASONS, type TurnFailureReason } from "../protocol";
 import { FixtureSocket } from "../test/fixture-socket";
 import { ErrorCard } from "./ErrorCard";
+import { resetHostCapability } from "../bridge/ai-services";
 
 const first = "0000000000000001";
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
@@ -31,6 +32,19 @@ function managed(extra: object = choice) {
   act(() => task.onopen?.());
   return { management, task };
 }
+/** A desktop host: it answers the capability question and records every request. A status request is what starts an auth probe. */
+const invoke = vi.fn();
+const actions = () => invoke.mock.calls.filter((c) => c[0] === "ai_services").map((c) => (c[1] as { request: { action: string } }).request.action);
+const host = (keys: boolean | "never") => {
+  invoke.mockReset();
+  resetHostCapability();
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
+    invoke: invoke.mockImplementation((_cmd: string, args?: { request?: { action: string } }) => (keys === "never" ? new Promise(() => {})
+      : Promise.resolve(args?.request?.action === "capability" ? { outcome: "capability", keys } : { outcome: "status", keys, checkable: true, problem: null, notice: null, live: true, services: [], saved: [] }))),
+  };
+};
+afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; resetHostCapability(); });
+
 const fail = (task: FixtureSocket, reason: string) => act(() => {
   for (const frame of [{ type: "turn_started" }, { type: "turn_failed", reason }, { type: "turn_ended", stop_reason: "error" }]) task.frame(frame);
 });
@@ -145,14 +159,6 @@ describe("sign_in_required", () => {
     expect(c.getByText(/DeepSeek/)).toBeVisible();
   });
   describe("the key step follows the host's own key flag (#482)", () => {
-    const invoke = vi.fn();
-    const host = (keys: boolean | "never") => {
-      invoke.mockReset();
-      (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
-        invoke: invoke.mockImplementation(() => (keys === "never" ? new Promise(() => {}) : Promise.resolve({ outcome: "status", keys, checkable: true, problem: null, notice: null, live: true, services: [], saved: [] }))),
-      };
-    };
-    afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
     const failDeep = () => {
       const { task } = managed({ ...choice, models: [CLAUDE, DEEP] });
       act(() => task.frame(info("deepseek", DEEP.id)));
@@ -162,9 +168,9 @@ describe("sign_in_required", () => {
     it("flag true: add the key in Settings and start a new task", async () => {
       host(true);
       const c = failDeep();
-      expect(await c.findByText(en["err.sign_in_required.fix_app_key"])).toBeVisible();
-      expect(en["err.sign_in_required.fix_app_key"]).toMatch(/Settings › AI services.*new task/);
-      expect(th["err.sign_in_required.fix_app_key"]).toMatch(/การตั้งค่า › บริการ AI/);
+      expect(await c.findByText("Add your key in Settings › AI services, then start a new task.")).toBeVisible();
+      for (const text of [en, th, ja, zh]) expect(text["err.sign_in_required.fix_app_key"]).toContain("{{settings}} › {{ai}}");
+      expect(th["settings.title"]).toBe("ตั้งค่า");
       expect(c.queryByText(en["err.sign_in_required.fix_key"])).toBeNull();
     });
     it("flag false: the setup wording stays", async () => {
@@ -172,14 +178,15 @@ describe("sign_in_required", () => {
       const c = failDeep();
       await waitFor(() => expect(invoke).toHaveBeenCalled());
       await act(async () => { await Promise.resolve(); });
+      expect(actions()).not.toContain("status");
       expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
-      expect(c.queryByText(en["err.sign_in_required.fix_app_key"])).toBeNull();
+      expect(c.queryByText(/Settings › AI services/)).toBeNull();
     });
     it("flag unknown (the host has not answered): the setup wording stays", () => {
       host("never");
       const c = failDeep();
       expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
-      expect(c.queryByText(en["err.sign_in_required.fix_app_key"])).toBeNull();
+      expect(c.queryByText(/Settings › AI services/)).toBeNull();
     });
     it("a service the app has no key field for (Z.ai) keeps the setup wording even when keys are on", async () => {
       host(true);
@@ -323,35 +330,36 @@ describe("the new-task action", () => {
     expect(c.getByText(en["err.more_services"])).toBeVisible();
   });
   it("the 'another service' note points to Settings › AI services only where the host manages keys", async () => {
-    const invoke = vi.fn();
-    const host = (keys: boolean) => {
-      (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
-        invoke: invoke.mockImplementation(() => Promise.resolve({ outcome: "status", keys, checkable: true, problem: null, notice: null, live: true, services: [], saved: [] })),
-      };
-    };
-    try {
-      for (const keys of [true, false]) {
-        invoke.mockReset();
-        host(keys);
-        const { task } = managed({ ...choice, models: [GPT], default_model: GPT.id });
-        act(() => task.frame(info("chatgpt")));
-        fail(task, "usage_limit");
-        const c = within(card("usage_limit"));
-        if (keys) {
-          expect(await c.findByText("To use another AI service, add its key in Settings › AI services.")).toBeVisible();
-          expect(c.queryByText(en["err.more_services"])).toBeNull();
-          // The screen's own labels are interpolated, never copied into the sentence (Thai: ตั้งค่า, not การตั้งค่า).
-          for (const text of [th, ja, zh]) expect(text["err.more_services_app"]).toContain("{{settings}} › {{ai}}");
-          expect(th["settings.title"]).toBe("ตั้งค่า");
-        } else {
-          await waitFor(() => expect(invoke).toHaveBeenCalled());
-          await act(async () => { await Promise.resolve(); });
-          expect(c.getByText(en["err.more_services"])).toBeVisible();
-          expect(c.queryByText(/Settings › AI services/)).toBeNull();
-        }
-        cleanup();
+    for (const keys of [true, false]) {
+      host(keys);
+      const { task } = managed({ ...choice, models: [GPT], default_model: GPT.id });
+      act(() => task.frame(info("chatgpt")));
+      fail(task, "usage_limit");
+      const c = within(card("usage_limit"));
+      await waitFor(() => expect(invoke).toHaveBeenCalled());
+      if (keys) {
+        expect(await c.findByText("To use another AI service, add its key in Settings › AI services.")).toBeVisible();
+        expect(c.queryByText(en["err.more_services"])).toBeNull();
+        // The screen's own labels are interpolated, never copied into the sentence (Thai: ตั้งค่า, not การตั้งค่า).
+        for (const text of [th, ja, zh]) expect(text["err.more_services_app"]).toContain("{{settings}} › {{ai}}");
+      } else {
+        await act(async () => { await Promise.resolve(); });
+        expect(c.getByText(en["err.more_services"])).toBeVisible();
+        expect(c.queryByText(/Settings › AI services/)).toBeNull();
       }
-    } finally { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; }
+      cleanup();
+    }
+  });
+  it("a chat with several failed turns asks the host for its key capability at most once and never starts an auth status probe", async () => {
+    host(true);
+    const { task } = managed({ ...choice, models: [CLAUDE, DEEP] });
+    act(() => task.frame(info("deepseek", DEEP.id)));
+    for (let i = 0; i < 3; i++) fail(task, "sign_in_required");
+    for (let i = 0; i < 3; i++) fail(task, "usage_limit");
+    expect(document.querySelectorAll("[data-error-card]").length).toBeGreaterThanOrEqual(6);
+    await waitFor(() => expect(screen.getAllByText("Add your key in Settings › AI services, then start a new task.").length).toBe(3));
+    expect(actions().filter((a) => a === "capability").length).toBeLessThanOrEqual(1);
+    expect(actions().filter((a) => a === "status")).toEqual([]);
   });
   it("two models from ONE service: no action (a new task could not use another service), no generic switch hint, the honest note", () => {
     const { task } = managed({ ...choice, models: [GPT, { id: "chatgpt-codex/gpt-6.3", provider: "chatgpt" }], default_model: GPT.id });

@@ -37,6 +37,9 @@ pub(crate) enum Request {
         #[serde(default)]
         wait: bool,
     },
+    /// Whether this build manages keys. Runs no probe and takes no slot, so any part of the page may ask
+    /// (an error card does); the page asks once per window and keeps the answer.
+    Capability,
     Save {
         provider: KeyProvider,
         key: String,
@@ -65,6 +68,7 @@ impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Status { .. } => "Request::Status",
+            Self::Capability => "Request::Capability",
             Self::Save { .. } => "Request::Save(****)",
             Self::Remove { .. } => "Request::Remove",
             Self::Test { .. } => "Request::Test",
@@ -78,6 +82,7 @@ impl Request {
     fn action(&self) -> &'static str {
         match self {
             Self::Status { .. } => "status",
+            Self::Capability => "capability",
             Self::Save { .. } => "save",
             Self::Remove { .. } => "remove",
             Self::Test { .. } => "test",
@@ -206,6 +211,10 @@ impl TestResult {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum Reply {
+    /// The answer to `Capability`: this build can store keys (the same value as `Status.keys`).
+    Capability {
+        keys: bool,
+    },
     Status {
         /// This build can store keys (macOS). When `false` the page shows today's screen.
         keys: bool,
@@ -269,6 +278,7 @@ impl Reply {
     /// The fixed word logged for this reply.
     fn code(&self) -> &'static str {
         match self {
+            Self::Capability { .. } => "capability",
             Self::Status { .. } => "status",
             Self::Saved { .. } => "saved",
             Self::Removed { .. } => "removed",
@@ -378,6 +388,7 @@ pub(crate) fn handle(ctx: &Ctx<'_>, request: Request) -> Reply {
         }
         Request::Remove { provider } => remove(ctx, provider),
         Request::Status { wait } => status(ctx, wait),
+        Request::Capability => Reply::Capability { keys: ctx.keys_on },
         Request::Test { model } => test(ctx, &model),
         Request::Model {
             provider,

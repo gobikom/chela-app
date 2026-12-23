@@ -913,7 +913,7 @@
   "err.sign_in_required.fix_command": "请在终端中重新登录，然后重新发送消息。",
   "err.sign_in_required.fix_app": "请用此电脑上的 Claude Code 应用重新登录，然后重新发送消息。",
   "err.sign_in_required.fix_key": "请在 chela 的设置中检查此 AI 服务的密钥或令牌，然后退出并重新打开 chela 应用，使设置生效。",
-  "err.sign_in_required.fix_app_key": "请在 设置 › AI 服务 中添加您的密钥，然后启动新任务。",
+  "err.sign_in_required.fix_app_key": "请在 {{settings}} › {{ai}} 中添加您的密钥，然后启动新任务。",
   "err.usage_limit.title": "已达到用量上限",
   "err.usage_limit.what": "AI 服务停止了这次回复。",
   "err.usage_limit.why": "AI 服务提示已达到用量上限。chela 无法确认额度何时恢复。",

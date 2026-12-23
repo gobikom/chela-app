@@ -1494,6 +1494,24 @@ fn a_hanging_self_test_times_out_and_its_group_is_stopped() {
     wait_gone(grandchild);
 }
 
+/// The capability question runs no probe and takes no slot: it answers while a Test holds the slot, and it never starts chela.
+#[cfg(unix)]
+#[test]
+fn the_capability_question_runs_no_probe() {
+    let mut f = Fixture::new().chela("1.56.0", STATUS_JSON, "echo ran > \"$0.ran\"; exit 0");
+    f.slot = AtomicBool::new(true);
+    assert_eq!(
+        f.handle(Request::Capability),
+        Reply::Capability { keys: true }
+    );
+    assert!(!f.path("chela.ran").exists());
+    f.keys_on = false;
+    assert_eq!(
+        f.handle(Request::Capability),
+        Reply::Capability { keys: false }
+    );
+}
+
 /// A forced stop (the host's wait ran out) still classifies what chela printed before it: the last bytes are drained
 /// after the group is stopped.
 #[cfg(unix)]
