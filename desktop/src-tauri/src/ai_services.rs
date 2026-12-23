@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{Manager, WebviewWindow};
 
+mod live;
 mod probe;
 
 /// Fixed refusal text for a window or origin that may not call this command.
@@ -53,6 +54,11 @@ pub(crate) enum Request {
         model: String,
         on: bool,
     },
+    /// The ids a card's Add a model can offer now (#491). OpenCode: the provider's live list when
+    /// a key is set, else the bundled one. Claude Code: the bundled aliases.
+    List {
+        provider: AddProvider,
+    },
 }
 
 impl std::fmt::Debug for Request {
@@ -63,6 +69,7 @@ impl std::fmt::Debug for Request {
             Self::Remove { .. } => "Request::Remove",
             Self::Test { .. } => "Request::Test",
             Self::Model { .. } => "Request::Model",
+            Self::List { .. } => "Request::List",
         })
     }
 }
@@ -75,6 +82,7 @@ impl Request {
             Self::Remove { .. } => "remove",
             Self::Test { .. } => "test",
             Self::Model { .. } => "model",
+            Self::List { .. } => "list",
         }
     }
 }
@@ -148,6 +156,16 @@ pub(crate) enum ModelProblem {
     NotSaved,
     /// A legacy default turned model choice off.
     NotAvailable,
+}
+
+/// Where a model list came from. Closed; the page shows one fixed line for `Bundled`.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ListSource {
+    /// The provider's current list, fetched by the host.
+    Live,
+    /// The app's own list: no key, no listing API, or the fetch failed.
+    Bundled,
 }
 
 /// What a Test found. Fixed words; chela's own text is never passed on.
@@ -232,6 +250,13 @@ pub(crate) enum Reply {
     ModelRefused {
         reason: ModelProblem,
     },
+    /// The ids Add a model can offer for `provider`, without the ids the config already offers.
+    /// Each passes `models::addable_id`.
+    ModelList {
+        provider: AddProvider,
+        source: ListSource,
+        models: Vec<String>,
+    },
     Busy,
     Unavailable,
     Unsupported,
@@ -248,6 +273,10 @@ impl Reply {
             Self::Refused { reason } => reason.code(),
             Self::ModelSaved { .. } => "model_saved",
             Self::ModelRefused { .. } => "model_refused",
+            Self::ModelList { source, .. } => match source {
+                ListSource::Live => "list_live",
+                ListSource::Bundled => "list_bundled",
+            },
             Self::Busy => "busy",
             Self::Unavailable => "unavailable",
             Self::Unsupported => "unsupported",
@@ -321,6 +350,9 @@ pub(crate) struct Ctx<'a> {
     pub config_ids: &'a dyn Fn() -> Vec<String>,
     /// Turns one model on or off in the menu (#486).
     pub set_model: &'a dyn Fn(Provider, &str, bool) -> ModelSave,
+    /// Fetches the provider's live list (#491). Called only for OpenCode with a key set; any
+    /// failure is a bare `Err` and the bundled list is shown.
+    pub list: &'a dyn Fn(AddProvider) -> Result<Vec<String>, ()>,
     /// How long a status request waits for a Test in flight before answering without a live check.
     pub slot_wait: Duration,
     pub status_wait: Duration,
@@ -349,6 +381,52 @@ pub(crate) fn handle(ctx: &Ctx<'_>, request: Request) -> Reply {
             model,
             on,
         } => set_model(ctx, provider, &model, on),
+        Request::List { provider } => list(ctx, provider),
+    }
+}
+
+/// The ids Add a model can offer (#491). Only OpenCode with a key set is fetched: the public list
+/// is not asked for before the person has set the service up. Whatever comes back is checked again
+/// against the one id rule, and ids the config already offers are left out.
+fn list(ctx: &Ctx<'_>, provider: AddProvider) -> Reply {
+    if !ctx.keys_on {
+        return Reply::Unsupported;
+    }
+    if !(ctx.model_choice)() {
+        return Reply::ModelRefused {
+            reason: ModelProblem::NotAvailable,
+        };
+    }
+    let service = provider.service();
+    let has_key = provider == AddProvider::Opencode
+        && (matches!(ctx.store.get(KeyProvider::Opencode), Ok(Some(_)))
+            || (ctx.env_key)(KeyProvider::Opencode));
+    let live = if has_key {
+        (ctx.list)(provider).ok()
+    } else {
+        None
+    };
+    let (source, ids) = match live {
+        Some(ids) => (ListSource::Live, ids),
+        None => (
+            ListSource::Bundled,
+            models::suggested(service)
+                .iter()
+                .map(|id| (*id).to_owned())
+                .collect(),
+        ),
+    };
+    let config = (ctx.config_ids)();
+    let mut models: Vec<String> = Vec::new();
+    for id in ids {
+        if models::addable_id(service, &id) && !config.contains(&id) && !models.contains(&id) {
+            models.push(id);
+        }
+    }
+    Reply::ModelList {
+        provider,
+        source,
+        models,
     }
 }
 
@@ -790,6 +868,11 @@ pub(crate) async fn ai_services(
         let set_model = |provider: Provider, id: &str, on: bool| {
             managed.set_added_model(provider, id, on, &keys::key_present)
         };
+        let list = |provider: AddProvider| match provider {
+            AddProvider::Opencode => live::base_url()
+                .and_then(|base| live::list_cached(&base, || live::key_usable(store.as_ref()))),
+            AddProvider::ClaudeCode => Err(()),
+        };
         let ctx = Ctx {
             keys_on: keys::supported(),
             notice: keys::notice(),
@@ -802,6 +885,7 @@ pub(crate) async fn ai_services(
             model_choice: &model_choice,
             config_ids: &config_ids,
             set_model: &set_model,
+            list: &list,
             slot_wait: TEST_WAIT + STATUS_WAIT,
             status_wait: STATUS_WAIT,
             test_wait: TEST_WAIT,

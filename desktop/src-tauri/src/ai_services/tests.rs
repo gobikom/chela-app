@@ -31,6 +31,9 @@ struct Fixture {
     env_key: bool,
     choice: bool,
     model_calls: RefCell<Vec<(Provider, String, bool)>>,
+    /// What the host's live list answers, and how often it was asked (#491).
+    list_answer: fn() -> Result<Vec<String>, ()>,
+    list_calls: std::cell::Cell<usize>,
 }
 
 impl Fixture {
@@ -51,6 +54,8 @@ impl Fixture {
             choice: true,
             model_answer: || ModelSave::Saved(vec!["opencode/glm-5.2".into()]),
             model_calls: RefCell::new(Vec::new()),
+            list_answer: || Err(()),
+            list_calls: std::cell::Cell::new(0),
         }
     }
 
@@ -106,6 +111,10 @@ impl Fixture {
                 .push((provider, id.to_owned(), on));
             (self.model_answer)()
         };
+        let list = |_: AddProvider| {
+            self.list_calls.set(self.list_calls.get() + 1);
+            (self.list_answer)()
+        };
         let env_key = |_: KeyProvider| self.env_key;
         let model_choice = || self.choice;
         let ctx = Ctx {
@@ -120,6 +129,7 @@ impl Fixture {
             model_choice: &model_choice,
             config_ids: &config_ids,
             set_model: &set_model,
+            list: &list,
             slot_wait: self.slot_wait,
             status_wait: LONG,
             test_wait: self.test_wait,
@@ -1473,5 +1483,146 @@ fn a_legacy_default_offers_no_rows_and_refuses_a_toggle() {
         })
         .unwrap(),
         serde_json::json!({"outcome":"model_refused","reason":"not_available"})
+    );
+}
+
+fn list_request(provider: &str) -> Request {
+    decode(serde_json::json!({"action":"list","provider":provider})).unwrap()
+}
+
+fn live_ids() -> Result<Vec<String>, ()> {
+    Ok(vec![
+        "opencode/kimi-k3".into(),
+        "opencode/deepseek-v4.1-flash".into(),
+        "opencode/-flag".into(),
+        "opencode/kimi-k3".into(),
+        "agent/sonnet".into(),
+    ])
+}
+
+/// #491 T7: OpenCode with a key gets the live list, checked again against the id rule, without
+/// repeats and without the ids the config already offers. The reply JSON is exact.
+#[test]
+fn list_gives_the_live_ids_for_opencode_with_a_key() {
+    let mut f = Fixture::new();
+    f.save(KeyProvider::Opencode, KEY);
+    f.list_answer = live_ids;
+    f.config_ids = vec!["opencode/deepseek-v4.1-flash".into()];
+    let reply = f.handle(list_request("opencode"));
+    assert_eq!(f.list_calls.get(), 1);
+    assert_eq!(
+        serde_json::to_value(&reply).unwrap(),
+        serde_json::json!({"outcome":"model_list","provider":"opencode","source":"live","models":["opencode/kimi-k3"]})
+    );
+    // A key in the host's environment counts, as it does for the card.
+    let mut f = Fixture::new();
+    f.env_key = true;
+    f.list_answer = live_ids;
+    assert!(matches!(
+        f.handle(list_request("opencode")),
+        Reply::ModelList {
+            source: ListSource::Live,
+            ..
+        }
+    ));
+}
+
+/// #491 T7, Q9: no key, no fetch. A failed fetch and Claude Code give the bundled list.
+#[test]
+fn list_falls_back_to_the_bundled_ids_and_never_fetches_without_a_key() {
+    let bundled = |provider: &str, ids: &[&str]| serde_json::json!({"outcome":"model_list","provider":provider,"source":"bundled","models":ids});
+    // No key: not asked at all.
+    let mut f = Fixture::new();
+    f.list_answer = live_ids;
+    let reply = f.handle(list_request("opencode"));
+    assert_eq!(f.list_calls.get(), 0);
+    let Reply::ModelList {
+        source: ListSource::Bundled,
+        models,
+        ..
+    } = &reply
+    else {
+        panic!("{reply:?}")
+    };
+    assert_eq!(
+        models.iter().map(String::as_str).collect::<Vec<_>>(),
+        models::suggested(Provider::Opencode)
+    );
+    // A key, but the fetch failed.
+    let mut f = Fixture::new();
+    f.save(KeyProvider::Opencode, KEY);
+    f.config_ids = vec!["opencode/glm-5.2".into()];
+    let reply = f.handle(list_request("opencode"));
+    assert_eq!(f.list_calls.get(), 1);
+    assert!(matches!(
+        reply,
+        Reply::ModelList {
+            source: ListSource::Bundled,
+            ..
+        }
+    ));
+    // Claude Code has no listing API and no key: bundled, never fetched.
+    let mut f = Fixture::new();
+    f.list_answer = live_ids;
+    assert_eq!(
+        serde_json::to_value(f.handle(list_request("claude_code"))).unwrap(),
+        bundled(
+            "claude_code",
+            &["agent/sonnet", "agent/opus", "agent/haiku"]
+        )
+    );
+    assert_eq!(f.list_calls.get(), 0);
+}
+
+/// #491 T7: no keys here, or model choice off, are the same fixed refusals as for `model`; the
+/// request is closed; the log line is two fixed words and has no id.
+#[test]
+fn list_is_gated_closed_and_logs_only_fixed_words() {
+    let mut f = Fixture::new();
+    f.keys_on = false;
+    assert_eq!(f.handle(list_request("opencode")), Reply::Unsupported);
+    let mut f = Fixture::new();
+    f.choice = false;
+    assert_eq!(
+        f.handle(list_request("claude_code")),
+        Reply::ModelRefused {
+            reason: ModelProblem::NotAvailable
+        }
+    );
+    assert_eq!(f.list_calls.get(), 0);
+    for bad in [
+        serde_json::json!({"action":"list","provider":"opencode","extra":1}),
+        serde_json::json!({"action":"list"}),
+        serde_json::json!({"action":"list","provider":"anthropic"}),
+    ] {
+        assert_eq!(
+            decode(bad).unwrap_err(),
+            Reply::Refused {
+                reason: KeyError::Invalid
+            }
+        );
+    }
+    assert_eq!(format!("{:?}", list_request("opencode")), "Request::List");
+    assert_eq!(list_request("opencode").action(), "list");
+    let live = Reply::ModelList {
+        provider: AddProvider::Opencode,
+        source: ListSource::Live,
+        models: vec!["opencode/kimi-k3".into()],
+    };
+    assert_eq!(
+        log_line("list", live.code()),
+        "chela-app: ai_services list list_live\n"
+    );
+    assert_eq!(
+        log_line(
+            "list",
+            Reply::ModelList {
+                provider: AddProvider::ClaudeCode,
+                source: ListSource::Bundled,
+                models: Vec::new()
+            }
+            .code()
+        ),
+        "chela-app: ai_services list list_bundled\n"
     );
 }
