@@ -174,8 +174,30 @@ describe("ai-services bridge", () => {
     expect(invoke.mock.calls).toEqual([["ai_services", { request: { action: "list", provider: "opencode" } }]]);
     desktop({ outcome: "model_list", provider: "claude_code", source: "bundled", models: ["agent/sonnet", "agent/opus"] });
     expect(await listModels("claude_code")).toEqual({ kind: "list", source: "bundled", models: ["agent/sonnet", "agent/opus"] });
-    desktop({ outcome: "model_list", provider: "opencode", source: "SECRET", models: "x" });
-    expect(await listModels("opencode")).toEqual({ kind: "list", source: "bundled", models: [] });
+    // A valid empty list passes; a malformed one is a failure, so the card falls back to its built-in list.
+    desktop({ outcome: "model_list", provider: "opencode", source: "live", models: [] });
+    expect(await listModels("opencode")).toEqual({ kind: "list", source: "live", models: [] });
+    for (const bad of [
+      { outcome: "model_list", provider: "opencode", source: "SECRET", models: [] },
+      { outcome: "model_list", provider: "opencode", models: [] },
+      { outcome: "model_list", provider: "opencode", source: "live", models: "x" },
+      { outcome: "model_list", provider: "opencode", source: "live" },
+      { outcome: "model_list", provider: "claude_code", source: "live", models: ["opencode/x"] },
+    ]) {
+      desktop(bad);
+      expect(await listModels("opencode"), JSON.stringify(bad)).toEqual({ kind: "failed" });
+    }
+  });
+
+  it("a malformed model_saved is a failure: another service, or no list of added models", async () => {
+    for (const bad of [{ outcome: "model_saved", provider: "claude_code", added: [] }, { outcome: "model_saved", provider: "opencode" }, { outcome: "model_saved", provider: "opencode", added: "x" }]) {
+      desktop(bad);
+      expect(await setModel("opencode", "opencode/glm-5.2", true), JSON.stringify(bad)).toEqual({ kind: "failed" });
+    }
+    desktop({ outcome: "model_saved", provider: "opencode", added: [] });
+    expect(await setModel("opencode", "opencode/glm-5.2", false)).toEqual({ kind: "saved", added: [] });
+    desktop({ outcome: "model_saved", provider: "claude_code", added: [], configured: true });
+    expect(await setModel("claude_code", "agent/opus", true)).toEqual({ kind: "saved", added: [], configured: true });
   });
 
   it("a list that was refused or not answered is a refusal, and plain web fails closed", async () => {

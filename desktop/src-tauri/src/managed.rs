@@ -204,6 +204,9 @@ fn fits(config: &Config, extras: &[String], next: &[String]) -> bool {
 pub(crate) enum ModelSave {
     /// On disk and in memory; the list is the added models now.
     Saved(Vec<String>),
+    /// The id is already offered by `config.json` (its default or `models`): an Add is a success
+    /// that writes nothing. The list is the added models, unchanged.
+    Configured(Vec<String>),
     /// The id is not in the provider's closed list.
     NotOffered,
     /// Adding it would put the menu over its limit. Nothing changed.
@@ -990,6 +993,12 @@ impl Managed {
             // A legacy default turned model choice off: there is no menu to add to.
             if session.catalog.is_empty() {
                 return ModelSave::Unavailable;
+            }
+            // An Add of a model the config already offers is a no-op: it stays the config's, and
+            // `added_models` never holds a second copy that a later config edit would orphan.
+            if on && (session.config.model == id || session.extras.iter().any(|known| known == id))
+            {
+                return ModelSave::Configured(session.added.clone());
             }
             let mut next = session.added.clone();
             // An id that is already on keeps its place: a repeat Add is a no-op, so it never

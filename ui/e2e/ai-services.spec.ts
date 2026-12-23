@@ -526,6 +526,29 @@ test("OpenCode list fallback (#491): a built-in answer says so in one line and s
 });
 
 for (const lang of ["en", "th"] as const) {
+  test(`Add by id with a long unbroken id (#491, ${lang} 960x640): the confirmation and the switch wrap, nothing scrolls sideways`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await installKeyHost(page, { addable: true, liveIds: OC_LIVE });
+    const bridge = await installFakeBridge(page, { models: KEY_MODELS });
+    await page.exposeFunction("__setMenu", (models: { id: string; provider: string }[]) => bridge.setModels(models));
+    await page.goto(MANAGED_ROUTE);
+    await openLanguage(page, lang);
+    const t = WORDS[lang];
+    const card = opencodeCard(page);
+    await page.getByLabel(t.key).fill(KEY);
+    await card.getByRole("button", { name: t.save }).click();
+    await card.getByRole("button", { name: t.add }).click();
+    const id = `opencode/${"a1b2c3d4e5".repeat(11)}`;
+    await card.getByLabel(t.byId).fill(id);
+    await card.getByRole("button", { name: t.addId, exact: true }).click();
+    await expect(card.getByRole("switch", { name: /^a1b2c3d4e5/ })).toBeChecked();
+    await expect(card.getByRole("status").filter({ hasText: "a1b2c3d4e5" })).toBeVisible();
+    await noHorizontalScroll(page, `long id ${lang}`);
+    await expectAxeClean(page, `long id ${lang}`);
+  });
+}
+
+for (const lang of ["en", "th"] as const) {
   test(`Claude Code Add a model (#491, ${lang}): no key, three aliases, opus joins the menu, a bad id is refused, no Test, axe, 3:1 borders`, async ({ page }) => {
     await page.setViewportSize({ width: 960, height: 640 });
     await installKeyHost(page, { claude: true });

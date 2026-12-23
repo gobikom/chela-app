@@ -175,47 +175,66 @@ const ID_PLACEHOLDER: Record<ModelProvider, string> = { opencode: "opencode/mode
  * "Add by id": a model the list does not show. The page only checks the id's shape (`idRule`) so a typo is caught at once; the host
  * checks again and decides. OpenCode ids can be tried with Test before they are added; Claude Code has no Test.
  */
-function ByIdForm({ provider, live, full, invalid, onInvalid }: { provider: ModelProvider; live: Live; full: boolean; invalid: boolean; onInvalid: (invalid: boolean) => void }) {
+function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provider: ModelProvider; live: Live; full: boolean; invalid: boolean; alertId: string | null; onInvalid: (invalid: boolean) => void }) {
   const { t } = useTranslation();
   const [value, setValue] = useState("");
   const [pending, setPending] = useState(false);
-  const [added, setAdded] = useState<string | null>(null);
+  // The id the last answer was about, and what it said: "saved" or "configured" (the config already offers it).
+  const [done, setDone] = useState<{ id: string; kind: "saved" | "configured" } | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  // What the field holds now, for an answer that arrives after the person typed something else.
+  const current = useRef("");
   const ids = { field: useId(), hint: useId(), result: useId(), noTest: useId() };
   const id = value.trim();
   const testable = provider === "opencode" && live.status.checkable;
   const recorded = live.lines[provider];
-  const line = recorded !== undefined && id !== "" && recorded.model === id ? recorded : undefined;
-  const text = added !== null ? t("ai.models.added_line", { model: modelLabel(added) })
+  const line = recorded !== undefined && recorded.from === "form" && id !== "" && recorded.model === id ? recorded : undefined;
+  const text = done !== null ? t(done.kind === "configured" ? "ai.models.configured_line" : "ai.models.added_line", { model: modelLabel(done.id) })
     : line === undefined ? "" : line.kind === "running" ? t("ai.test.running") : t(FAIL[line.result]);
-  const tone = added === null && line?.kind === "done" ? (line.result === "works" ? "text-ok" : "text-bad") : "text-muted";
+  const tone = done === null && line?.kind === "done" ? (line.result === "works" ? "text-ok" : "text-bad") : "text-muted";
 
+  const edit = (next: string) => {
+    current.current = next;
+    setValue(next);
+    setDone(null);
+    if (invalid) onInvalid(false);
+    live.clearModelNotice(provider);
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (id === "" || pending || full) return;
     if (!idRule(provider, id)) { onInvalid(true); return; }
     setPending(true);
-    const ok = await live.setModel(provider, id, true);
+    const out = await live.setModel(provider, id, true);
     setPending(false);
-    if (ok) { setValue(""); setAdded(id); }
-    input.current?.focus();
+    // The answer is about the id that was sent. The field is cleared only if it still holds that id, and a refusal of the id
+    // is not shown against a newer draft.
+    const same = current.current.trim() === id;
+    if (out === "saved" || out === "configured") {
+      setDone({ id, kind: out });
+      if (same) { current.current = ""; setValue(""); }
+    } else if (out === "invalid_id" && !same) {
+      live.clearModelNotice(provider);
+    }
+    // Focus returns to the field only if it is still inside this form: never pulled from wherever the person went.
+    if (form.current?.contains(document.activeElement)) input.current?.focus();
   };
   const blockedTest = id === "" || pending || live.testing !== null;
   return (
-    <form className="flex flex-col gap-2" onSubmit={(event) => { void submit(event); }}>
+    <form ref={form} className="flex flex-col gap-2" onSubmit={(event) => { void submit(event); }}>
       <label htmlFor={ids.field} className="text-13 text-fg">{t("ai.models.by_id")}</label>
       <div className="flex flex-wrap items-center gap-2">
         <Field ref={input} id={ids.field} size="sm" dir="ltr" name={`model-id-${provider}`} autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off"
           placeholder={ID_PLACEHOLDER[provider]} aria-invalid={invalid || undefined}
-          aria-describedby={[ids.hint, ids.result, provider === "claude_code" ? ids.noTest : null].filter(Boolean).join(" ")}
-          value={value} className="min-w-[180px] flex-1"
-          onChange={(event) => { setValue(event.target.value); setAdded(null); if (invalid) onInvalid(false); live.clearModelNotice(); }} />
+          aria-describedby={[ids.hint, ids.result, provider === "claude_code" ? ids.noTest : null, invalid ? alertId : null].filter(Boolean).join(" ")}
+          value={value} className="min-w-[180px] flex-1" onChange={(event) => edit(event.target.value)} />
         {testable && (
-          <Button type="button" variant="secondary" size="sm" aria-disabled={blockedTest || undefined}
+          <Button type="button" variant="secondary" size="sm" aria-disabled={blockedTest || undefined} aria-describedby={ids.result}
             onClick={() => {
               if (blockedTest) return;
               if (!idRule(provider, id)) { onInvalid(true); return; }
-              void live.test(provider, id);
+              void live.test(provider, id, "form");
             }}>
             {t("ai.test.button")}{" "}<span className="sr-only">{id}</span>
           </Button>
@@ -223,7 +242,7 @@ function ByIdForm({ provider, live, full, invalid, onInvalid }: { provider: Mode
         <Button type="submit" variant="primary" size="sm" aria-disabled={id === "" || pending || full || undefined}>{t("ai.models.add_id")}</Button>
       </div>
       <p id={ids.hint} className="m-0 text-13 text-muted">{t(`ai.models.id_hint.${provider}`)}</p>
-      <p id={ids.result} role="status" className={`m-0 text-13 empty:sr-only ${tone}`}>{text}</p>
+      <p id={ids.result} role="status" className={`m-0 text-13 [overflow-wrap:anywhere] empty:sr-only ${tone}`}>{text}</p>
       {provider === "claude_code" && <p id={ids.noTest} className="m-0 text-13 text-muted">{t("ai.models.no_test_claude_code")}</p>}
     </form>
   );
@@ -243,13 +262,14 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   const body = useId();
   const hint = useId();
   const findId = useId();
+  const alertId = useId();
   const row = live.status.models[provider];
   if (row === undefined) return null;
   const service = t(`ai.provider.${provider}`);
   // The host's own key check (saved or in its environment): not chela's status, which can be busy or fail.
   if (!row.keyPresent) return <p className="m-0 text-muted">{t("ai.models.need_key", { service })}</p>;
   const full = choice.models.length >= MODEL_LIMIT;
-  const mine = live.modelNotice !== null && live.modelNotice.provider === provider ? live.modelNotice.problem : null;
+  const mine = live.modelNotice[provider] ?? null;
   const problem = badId ? "invalid_id" : mine;
   // Claude Code has no list to fetch: its suggestions come with the status. OpenCode asks the host when the panel opens.
   const state = provider === "opencode" ? live.lists.opencode ?? { kind: "loading" as const } : null;
@@ -287,7 +307,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
                 // A pending switch is aria-disabled, not disabled, so focus stays where it is; the guard stops a second activation.
                 const saving = live.savingModels.has(id);
                 return (
-                  <Switch key={id} size="sm" label={modelLabel(id)} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
+                  <Switch key={id} size="sm" label={<span className="[overflow-wrap:anywhere]">{modelLabel(id)}</span>} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
                     className={saving ? "opacity-60" : ""} aria-disabled={saving || undefined} disabled={!on && full}
                     onChange={(next) => { if (!saving) void live.setModel(provider, id, next); }} />
                 );
@@ -296,11 +316,11 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
             {matching.length > SHOWN_MAX && <p className="m-0 text-13 text-muted">{t("ai.models.more", { shown: SHOWN_MAX, total: matching.length })}</p>}
             {matching.length === 0 && all.length > 0 && <p className="m-0 text-13 text-muted">{t("ai.models.no_match")}</p>}
             {full && <p className="m-0 text-13 text-muted">{t("ai.models.full", { max: MODEL_LIMIT })}</p>}
-            <ByIdForm provider={provider} live={live} full={full} invalid={problem === "invalid_id"} onInvalid={setBadId} />
+            <ByIdForm provider={provider} live={live} full={full} invalid={problem === "invalid_id"} alertId={problem === null ? null : alertId} onInvalid={setBadId} />
           </>
         )}
       </div>
-      {problem !== null && <Notice tone="warn" role="alert">{t(`ai.models.problem.${problem}`, { max: MODEL_LIMIT })}</Notice>}
+      {problem !== null && <Notice id={alertId} tone="warn" role="alert">{t(`ai.models.problem.${problem}`, { max: MODEL_LIMIT })}</Notice>}
     </div>
   );
 }

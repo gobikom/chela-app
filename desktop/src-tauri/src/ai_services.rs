@@ -246,6 +246,9 @@ pub(crate) enum Reply {
     ModelSaved {
         provider: AddProvider,
         added: Vec<String>,
+        /// The id is already in the menu through `config.json`: nothing was written. Left out when false.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        configured: bool,
     },
     ModelRefused {
         reason: ModelProblem,
@@ -455,10 +458,13 @@ fn set_model(ctx: &Ctx<'_>, provider: AddProvider, model: &str, on: bool) -> Rep
     match (ctx.set_model)(service, model, on) {
         ModelSave::Saved(added) => Reply::ModelSaved {
             provider,
-            added: added
-                .into_iter()
-                .filter(|id| Provider::for_id(id) == service)
-                .collect(),
+            added: only_service(added, service),
+            configured: false,
+        },
+        ModelSave::Configured(added) => Reply::ModelSaved {
+            provider,
+            added: only_service(added, service),
+            configured: true,
         },
         ModelSave::NotOffered => Reply::ModelRefused {
             reason: ModelProblem::NotOffered,
@@ -473,6 +479,12 @@ fn set_model(ctx: &Ctx<'_>, provider: AddProvider, model: &str, on: bool) -> Rep
             reason: ModelProblem::NotAvailable,
         },
     }
+}
+
+fn only_service(ids: Vec<String>, service: Provider) -> Vec<String> {
+    ids.into_iter()
+        .filter(|id| Provider::for_id(id) == service)
+        .collect()
 }
 
 /// The cards' switches: each provider with an Add a model control, minus the ids the config
@@ -899,7 +911,7 @@ pub(crate) async fn ai_services(
             Reply::Saved { .. } | Reply::Removed { .. } => {
                 managed.refresh_catalog(&keys::key_present)
             }
-            Reply::ModelSaved { .. } => true,
+            Reply::ModelSaved { configured, .. } => !configured,
             _ => false,
         };
         if changed {

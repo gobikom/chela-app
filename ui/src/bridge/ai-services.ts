@@ -172,13 +172,17 @@ export async function testService(model: string): Promise<TestOutcome> {
   return { kind: refusal(outcome) };
 }
 
-export type ModelResult = { kind: "saved"; added: string[] } | { kind: "refused"; problem: ModelProblem } | { kind: Refusal };
+export type ModelResult = { kind: "saved"; added: string[]; /** The model is already in the menu through `config.json`; nothing was written. */ configured?: true } | { kind: "refused"; problem: ModelProblem } | { kind: Refusal };
 
 /** Turns one model of the service's list on or off in the model menu. The host answers with every model that is on for the service. */
 export async function setModel(provider: ModelProvider, model: string, on: boolean): Promise<ModelResult> {
   const reply = await call({ action: "model", provider, model, on });
   const outcome = outcomeOf(reply);
-  if (reply !== null && outcome === "model_saved") return { kind: "saved", added: modelIds(reply.added, provider) };
+  // A reply about another service, or without its list, is not an answer to this request.
+  if (reply !== null && outcome === "model_saved") {
+    if (reply.provider !== provider || !Array.isArray(reply.added)) return { kind: "failed" };
+    return { kind: "saved", added: modelIds(reply.added, provider), ...(reply.configured === true ? { configured: true as const } : {}) };
+  }
   if (reply !== null && outcome === "model_refused") return { kind: "refused", problem: oneOf(MODEL_PROBLEMS, reply.reason) ?? "not_saved" };
   return { kind: refusal(outcome) };
 }
@@ -192,6 +196,11 @@ export type ListResult = { kind: "list"; source: "live" | "bundled"; models: str
 export async function listModels(provider: ModelProvider): Promise<ListResult> {
   const reply = await call({ action: "list", provider });
   const outcome = outcomeOf(reply);
-  if (reply !== null && outcome === "model_list") return { kind: "list", source: reply.source === "live" ? "live" : "bundled", models: modelIds(reply.models, provider) };
+  if (reply !== null && outcome === "model_list") {
+    // A malformed list is a failure (the card then shows its built-in list); a valid empty one is not.
+    const source = oneOf(["live", "bundled"] as const, reply.source);
+    if (reply.provider !== provider || source === null || !Array.isArray(reply.models)) return { kind: "failed" };
+    return { kind: "list", source, models: modelIds(reply.models, provider) };
+  }
   return { kind: refusal(outcome) };
 }
