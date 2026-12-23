@@ -124,8 +124,8 @@ describe("sign_in_required", () => {
     const c = within(card("sign_in_required"));
     expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
     // A key changed outside the app is only read at start; a token works too.
-    expect(en["err.sign_in_required.fix_key"]).toMatch(/key or token.*quit and reopen chela app/);
-    expect(th["err.sign_in_required.fix_key"]).toMatch(/โทเค็น.*ออกจาก chela app แล้วเปิดใหม่/);
+    expect(en["err.sign_in_required.fix_key"]).toMatch(/key for this AI service in Settings › AI services.*quit and reopen chela app/);
+    expect(th["err.sign_in_required.fix_key"]).toMatch(/การตั้งค่า › บริการ AI.*ออกจาก chela app แล้วเปิดใหม่/);
     expect(c.queryByRole("textbox")).toBeNull();
     expect(c.queryByRole("link")).toBeNull();
     expect(c.getByText(/DeepSeek/)).toBeVisible();

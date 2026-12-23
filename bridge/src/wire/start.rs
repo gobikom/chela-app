@@ -347,7 +347,12 @@ pub(crate) fn prepare(
 
 /// The only variable names a host may add to chela's environment (#469): the pay-per-use
 /// provider API keys. Anything else is dropped, so a host cannot override `PATH` or the like.
-pub const LAUNCH_ENV_NAMES: [&str; 3] = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"];
+pub const LAUNCH_ENV_NAMES: [&str; 4] = [
+    "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENCODE_API_KEY",
+];
 
 /// Sets the host's allowlisted variables on chela's environment, after the inherited one so
 /// they win. Environment only: a value never goes to argv, a log or an error text.

@@ -190,7 +190,8 @@ fn prefixed_models_pick_the_same_key_as_chela_routes() {
         ("chela/agent/claude-sonnet-5", None),
         ("chela/grok-sub/grok-4.7", None),
         ("chela/chatgpt-codex/gpt-5.5", None),
-        ("chela/opencode/glm-5.2", None),
+        ("chela/opencode/glm-5.2", Some(KeyProvider::Opencode)),
+        ("opencode/deepseek-v4.1-flash", Some(KeyProvider::Opencode)),
         ("chela/glm-5.2", None),
     ] {
         assert_eq!(KeyProvider::of_model(model), want, "{model}");
@@ -217,6 +218,11 @@ fn a_stage_hands_one_key_to_one_start() {
     assert!(env("chela/gpt-6").is_empty(), "once");
     assert!(env("agent/claude-sonnet-5").is_empty());
     assert!(env("grok-sub/grok-4.7").is_empty());
+    assert_eq!(
+        env("opencode/deepseek-v4.1-flash"),
+        [("OPENCODE_API_KEY", KEY.to_owned())],
+        "an OpenCode model gets the OpenCode key only, not DeepSeek's"
+    );
     assert_eq!(
         env("claude-sonnet-5"),
         [("ANTHROPIC_API_KEY", KEY.to_owned())]
@@ -270,6 +276,33 @@ fn first_save_creates_owner_only_dir_and_file() {
         on_disk,
         serde_json::json!({"version": 1, "keys": {"openai": KEY}})
     );
+}
+
+/// #482: the OpenCode key is its own record in the file; an older file without it still reads.
+#[test]
+fn opencode_round_trips_in_the_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = file_in(tmp.path());
+    store.set(KeyProvider::Openai, &key(KEY)).unwrap();
+    assert_eq!(
+        store.get(KeyProvider::Opencode),
+        Ok(None),
+        "an older file has no record for it"
+    );
+    store
+        .set(KeyProvider::Opencode, &key("sk-test-OC-a1F4"))
+        .unwrap();
+    assert_eq!(
+        store.get(KeyProvider::Opencode).unwrap(),
+        Some(key("sk-test-OC-a1F4"))
+    );
+    assert_eq!(store.get(KeyProvider::Openai).unwrap(), Some(key(KEY)));
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
+    assert_eq!(on_disk["keys"]["opencode"], "sk-test-OC-a1F4");
+    store.delete(KeyProvider::Opencode).unwrap();
+    assert_eq!(store.get(KeyProvider::Opencode), Ok(None));
+    assert_eq!(store.get(KeyProvider::Openai).unwrap(), Some(key(KEY)));
 }
 
 /// B2: a loosened folder or file is repaired by the next write.

@@ -239,14 +239,14 @@ async function installKeyHost(page: Page, { checkable = true }: { checkable?: bo
             case "status":
               return {
                 outcome: "status", keys: true, checkable: canCheck, problem: null,
-                services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }],
+                services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
                 saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
               };
             case "save": saved.set(String(request.provider), String(request.key)); return { outcome: "saved", provider: request.provider, last4: String(request.key).slice(-4) };
             case "remove": saved.delete(String(request.provider)); return { outcome: "removed", provider: request.provider };
             case "test": {
               // The real host says which key the Test used: the last four of the app's key, or none.
-              const owner = request.model === "chatgpt-codex/gpt-6.2" ? undefined : "openai";
+              const owner = request.model === "chatgpt-codex/gpt-6.2" ? undefined : String(request.model).startsWith("opencode/") ? "opencode" : "openai";
               const key = owner === undefined ? undefined : saved.get(owner);
               return { outcome: "tested", result: owner === undefined ? "works" : "key_rejected", provider: owner ?? null, app_key: key !== undefined, last4: key?.slice(-4) ?? null };
             }
@@ -304,6 +304,43 @@ for (const lang of ["en", "th"] as const) {
     });
   }
 }
+
+test("OpenCode key card (#482): save shows the last four, Test names the OpenCode model, Remove clears it, axe", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page);
+  await installFakeBridge(page, { models: [...KEY_MODELS, { id: "opencode/deepseek-v4.1-flash", provider: "opencode" }] });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-rail="settings"]').click();
+  const panel = page.getByRole("tabpanel");
+  await expect(panel.getByRole("heading", { level: 2, name: "Other services" })).toBeVisible();
+  const card = panel.locator("li").filter({ has: page.getByLabel("API key for OpenCode") });
+  await expect(card.getByText("To use an OpenCode model")).toHaveCount(0);
+  await expectAxeClean(page, "opencode before");
+  await page.getByLabel("API key for OpenCode").fill(KEY);
+  await card.getByRole("button", { name: "Save" }).click();
+  await expect(panel.getByText("••••••••a1F4")).toBeVisible();
+  expect(await page.locator("body").innerHTML()).not.toContain("SECRETVALUE");
+  expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "save"))).toEqual([{ action: "save", provider: "opencode", key: KEY }]);
+  const saved = panel.locator("li").filter({ hasText: "Key saved" }).filter({ hasText: "OpenCode" });
+  await saved.getByRole("button", { name: "Test OpenCode" }).click();
+  await expect(saved.getByRole("status")).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "test"))).toEqual([{ action: "test", model: "opencode/deepseek-v4.1-flash" }]);
+  await expectAxeClean(page, "opencode after");
+  await saved.getByRole("button", { name: "Remove OpenCode" }).click();
+  await expect(page.getByLabel("API key for OpenCode")).toBeVisible();
+});
+
+test("OpenCode with no model in the catalog: the card is there and says how to add one", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page);
+  await installFakeBridge(page, { models: KEY_MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-rail="settings"]').click();
+  const panel = page.getByRole("tabpanel");
+  await expect(panel.getByLabel("API key for OpenCode")).toBeVisible();
+  await expect(panel.getByText(/To use an OpenCode model, add its id/)).toBeVisible();
+  await expectAxeClean(page, "opencode hint");
+});
 
 test("keys by keyboard only: Tab to the field, type, Enter saves, focus lands on Replace; an older chela hides Test", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });

@@ -1,7 +1,7 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
@@ -372,7 +372,7 @@ function aiHost(over: { keys?: boolean; checkable?: boolean; busyAtOpen?: boolea
         saved.delete(String(request.provider));
         return { outcome: "removed", provider: request.provider };
       case "test": {
-        const owner = { "claude-sonnet-5": "anthropic", "gpt-6": "openai" }[String(request.model)];
+        const owner = { "claude-sonnet-5": "anthropic", "gpt-6": "openai", "opencode/deepseek-v4.1-flash": "opencode" }[String(request.model)];
         // The key is read when the Test starts, before the child runs, as the real host does.
         const key = owner === undefined ? undefined : saved.get(owner);
         const result = await (over.test?.() ?? Promise.resolve("works"));
@@ -392,6 +392,37 @@ const row = async (group: string, name: string) => {
   return groupRows(group).find((r) => rowName(r) === name)!;
 };
 const testButton = (r: HTMLElement) => within(r).getByRole("button", { name: /^Test / });
+
+describe("OpenCode key card (#482)", () => {
+  const OC = { id: "opencode/deepseek-v4.1-flash", provider: "opencode" };
+  const HINT = /To use an OpenCode model, add its id/;
+  it("is listed with a key field when keys can be managed, even with no OpenCode model, and says how to add one", async () => {
+    aiHost();
+    await openScreen(keyChoice);
+    const oc = await row("Other services", "OpenCode");
+    expect(within(oc).getByLabelText("API key for OpenCode")).toHaveAttribute("type", "password");
+    expect(within(oc).getByText(HINT)).toBeVisible();
+    // No test is possible without a listed model: no fake option either.
+    expect(within(oc).getByRole("button", { name: /^Test / })).toHaveAttribute("aria-disabled", "true");
+  });
+  it("hides the hint and enables Test when the catalog lists an OpenCode model; Save sends only the provider and key", async () => {
+    const host = aiHost();
+    const { u } = await openScreen({ ...keyChoice, models: [...keyChoice.models, OC] });
+    const oc = await row("Other services", "OpenCode");
+    expect(within(oc).queryByText(HINT)).toBeNull();
+    await u.type(within(oc).getByLabelText("API key for OpenCode"), "sk-oc-SECRETVALUE-a1F4");
+    await u.click(within(oc).getByRole("button", { name: "Save" }));
+    expect(await within(await row("Other services", "OpenCode")).findByText("••••••••a1F4")).toBeVisible();
+    expect(host.calls.filter((c) => c.action === "save")).toEqual([{ action: "save", provider: "opencode", key: "sk-oc-SECRETVALUE-a1F4" }]);
+    expect(document.body.innerHTML).not.toContain("SECRETVALUE");
+    await u.click(testButton(await row("Other services", "OpenCode")));
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: OC.id }]));
+  });
+  it("without the desktop host (web page) it is not listed unless the catalog offers it", async () => {
+    await openScreen(keyChoice);
+    expect(screen.queryByRole("heading", { level: 2, name: "Other services" })).toBeNull();
+  });
+});
 
 it("macOS desktop: each row has one live pill, a Test button except Claude, and no pill is a button", async () => {
   aiHost({ services: { chatgpt: "signed_in", grok: "needs_sign_in", anthropic: "not_set_up", openai: "set_outside" } });
@@ -563,7 +594,7 @@ it("each Test button names its service, so a list of buttons tells them apart", 
   await openScreen(keyChoice);
   await row("Your AI accounts", "ChatGPT");
   const names = screen.getAllByRole("button", { name: /^Test / }).map((b) => b.getAttribute("aria-label") ?? b.textContent);
-  expect(names).toEqual(["Test ChatGPT", "Test Grok", "Test Anthropic API", "Test OpenAI API"]);
+  expect(names).toEqual(["Test ChatGPT", "Test Grok", "Test Anthropic API", "Test OpenAI API", "Test OpenCode"]);
   expect(screen.getAllByRole("button", { name: /^Test / }).every((b) => !b.hasAttribute("aria-label"))).toBe(true);
 });
 

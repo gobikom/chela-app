@@ -252,7 +252,8 @@ export function AiServices() {
   // goes in a neutral group that makes no billing claim.
   const offered = serviceProviders(choice.models, info).filter((p) => !ACCOUNTS.includes(p));
   const keyed = [...API_KEYS, ...offered.filter((p) => PAY_PER_USE.includes(p) && !API_KEYS.includes(p))];
-  const neutral = offered.filter((p) => !PAY_PER_USE.includes(p));
+  // OpenCode is listed whenever keys can be managed, so a key can be saved before its model is added (#482).
+  const neutral = [...offered.filter((p) => !PAY_PER_USE.includes(p)), ...(live?.status.keys && !offered.includes("opencode") ? ["opencode" as const] : [])];
   // A key file problem: from this read, or from the last save or remove.
   const notice = live ? live.notice ?? live.status.problem : null;
 
@@ -284,7 +285,7 @@ export function AiServices() {
         <section className="flex flex-col gap-2">
           <h2 className="lbl">{t("ai.group.other")}</h2>
           <Card as="ul" variant="list">
-            {neutral.map((provider) => row(provider))}
+            {neutral.map((provider) => row(provider, provider === "opencode" && modelOf("opencode") === null ? <p className="text-muted">{t("ai.opencode.add_model")}</p> : undefined))}
           </Card>
         </section>
       )}

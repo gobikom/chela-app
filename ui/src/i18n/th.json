@@ -906,7 +906,7 @@
   "err.sign_in_required.why": "บริการ AI ต้องการให้คุณเข้าสู่ระบบ",
   "err.sign_in_required.fix_command": "เข้าสู่ระบบใหม่ใน Terminal แล้วส่งข้อความอีกครั้ง",
   "err.sign_in_required.fix_app": "เข้าสู่ระบบใหม่ผ่านแอป Claude Code บนเครื่องนี้ แล้วส่งข้อความอีกครั้ง",
-  "err.sign_in_required.fix_key": "ตรวจสอบคีย์ API หรือโทเค็นของบริการ AI นี้ในการตั้งค่า chela จากนั้นออกจาก chela app แล้วเปิดใหม่ เพื่อให้การเปลี่ยนมีผล",
+  "err.sign_in_required.fix_key": "ตรวจสอบคีย์ของบริการ AI นี้ที่ การตั้งค่า › บริการ AI จากนั้นออกจาก chela app แล้วเปิดใหม่ เพื่อให้การเปลี่ยนมีผล",
   "err.usage_limit.title": "ใช้งานครบโควตาแล้ว",
   "err.usage_limit.what": "บริการ AI หยุดคำตอบนี้",
   "err.usage_limit.why": "บริการ AI แจ้งว่าใช้งานครบโควตา และ chela ยังบอกไม่ได้ว่าจะรีเซ็ตเมื่อไร",
@@ -1189,6 +1189,7 @@
   "chat.step.failed_output_limit": "{{step}} (ผลลัพธ์ยาวเกินไป)",
   "ai.signin.again": "เข้าสู่ระบบอีกครั้ง",
   "ai.key.storage_note": "เก็บไว้ในเครื่องนี้ ในการตั้งค่าของ chela app เองที่เฉพาะบัญชีผู้ใช้ของคุณอ่านได้ chela app ส่งให้ chela เท่านั้น ไม่แสดงอีกและไม่เขียนลงบันทึก",
+  "ai.opencode.add_model": "หากต้องการใช้โมเดลของ OpenCode ให้เพิ่มชื่อโมเดล (เช่น opencode/deepseek-v4.1-flash) ลงใน \"models\" ในไฟล์ config.json ของ chela app แล้วเปิด chela app ใหม่",
   "ai.key.problem.store_failed": "บันทึกคีย์ไม่ได้ ลองอีกครั้ง",
   "ai.key.problem.store_unreadable": "chela app อ่านคีย์ที่บันทึกไว้ไม่ได้ บันทึกคีย์อีกครั้งเพื่อแทนที่",
   "ai.key.notice.keychain_move_failed": "chela app ย้ายคีย์ที่เวอร์ชันก่อนหน้าบันทึกไว้ออกจากพวงกุญแจ (Keychain) ของ Mac ไม่ได้ วางคีย์อีกครั้งเพื่อบันทึก"

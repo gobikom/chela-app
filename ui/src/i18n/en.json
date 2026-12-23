@@ -906,7 +906,7 @@
   "err.sign_in_required.why": "The AI service needs you to sign in.",
   "err.sign_in_required.fix_command": "Sign in again in Terminal, then send your message again.",
   "err.sign_in_required.fix_app": "Sign in again with the Claude Code app on this computer, then send your message again.",
-  "err.sign_in_required.fix_key": "Check the key or token for this AI service in chela's setup, then quit and reopen chela app so it takes effect.",
+  "err.sign_in_required.fix_key": "Check the key for this AI service in Settings › AI services, then quit and reopen chela app so it takes effect.",
   "err.usage_limit.title": "You've reached your usage limit",
   "err.usage_limit.what": "The AI service stopped this reply.",
   "err.usage_limit.why": "The AI service reported that its usage limit was reached. chela can't tell when it will reset.",
@@ -1189,6 +1189,7 @@
   "chat.step.failed_output_limit": "{{step}} (output too long)",
   "ai.signin.again": "Sign in again",
   "ai.key.storage_note": "Saved on this computer, in chela app's own settings, where only your user account can read it. chela app passes it only to chela — it never shows it again or writes it to a log.",
+  "ai.opencode.add_model": "To use an OpenCode model, add its id (for example opencode/deepseek-v4.1-flash) to \"models\" in chela app's config.json, then reopen chela app.",
   "ai.key.problem.store_failed": "The key couldn't be saved. Try again.",
   "ai.key.problem.store_unreadable": "chela app couldn't read its saved keys. Save your key again to replace them.",
   "ai.key.notice.keychain_move_failed": "chela app couldn't move a key saved by an earlier version out of your Mac's Keychain. Paste the key again to save it."

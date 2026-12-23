@@ -8,7 +8,7 @@ import type { Provider } from "../protocol";
  * chela's own text never reaches the page (rule #21): results are fixed words that the UI maps to fixed i18n text.
  */
 
-export const KEY_PROVIDERS = ["anthropic", "openai", "deepseek"] as const;
+export const KEY_PROVIDERS = ["anthropic", "openai", "deepseek", "opencode"] as const;
 export type KeyProvider = (typeof KEY_PROVIDERS)[number];
 
 export const SERVICE_STATES = ["signed_in", "needs_sign_in", "key_saved", "set_outside", "not_set_up", "unknown"] as const;

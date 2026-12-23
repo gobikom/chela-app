@@ -63,6 +63,15 @@ it.each([[[CLAUDE, GPT], "C"], [[GPT, CLAUDE], "G"]] as const)("the chip's tile 
   expect(tile.getAttribute("data-letter")).toBe(PROVIDER_LETTER[models[0].provider as keyof typeof PROVIDER_LETTER]);
 });
 
+it("an OpenCode model shows the Oc letter and its short label (#482)", async () => {
+  const OC = { id: "opencode/deepseek-v4.1-flash", provider: "opencode" };
+  setup([OC, GPT]);
+  await user().click(plusButton());
+  expect(chip().querySelector("[data-provider-tile]")!.getAttribute("data-letter")).toBe("Oc");
+  expect(chip()).toHaveTextContent("deepseek-v4.1-flash");
+  expect(chip()).toHaveAttribute("title", OC.id);
+});
+
 it("returns focus after a blank press without refocusing over another control", async () => {
   setup();
   const u = user();

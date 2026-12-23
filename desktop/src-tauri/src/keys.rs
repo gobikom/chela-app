@@ -30,7 +30,7 @@ use tempfile::NamedTempFile;
 const SERVICE: &str = "digital.goko.chela-app.api-key";
 /// The key file's name in the app's data folder.
 const FILE_NAME: &str = "api-keys.json";
-/// A key file larger than this is not read (three keys of at most 512 bytes fit many times over).
+/// A key file larger than this is not read (four keys of at most 512 bytes fit many times over).
 const FILE_MAX: u64 = 64 * 1024;
 /// An API key is at most this many bytes (real keys are far shorter).
 const KEY_MAX: usize = 512;
@@ -46,10 +46,16 @@ pub(crate) enum KeyProvider {
     Anthropic,
     Openai,
     Deepseek,
+    Opencode,
 }
 
 impl KeyProvider {
-    pub(crate) const ALL: [Self; 3] = [Self::Anthropic, Self::Openai, Self::Deepseek];
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Anthropic,
+        Self::Openai,
+        Self::Deepseek,
+        Self::Opencode,
+    ];
 
     /// The environment variable chela reads this key from (one of
     /// `chela_bridge::wire::LAUNCH_ENV_NAMES`).
@@ -58,6 +64,7 @@ impl KeyProvider {
             Self::Anthropic => "ANTHROPIC_API_KEY",
             Self::Openai => "OPENAI_API_KEY",
             Self::Deepseek => "DEEPSEEK_API_KEY",
+            Self::Opencode => "OPENCODE_API_KEY",
         }
     }
 
@@ -67,6 +74,7 @@ impl KeyProvider {
             Self::Anthropic => "anthropic",
             Self::Openai => "openai",
             Self::Deepseek => "deepseek",
+            Self::Opencode => "opencode",
         }
     }
 
@@ -77,6 +85,7 @@ impl KeyProvider {
             Provider::Anthropic => Some(Self::Anthropic),
             Provider::Openai => Some(Self::Openai),
             Provider::Deepseek => Some(Self::Deepseek),
+            Provider::Opencode => Some(Self::Opencode),
             _ => None,
         }
     }
@@ -127,7 +136,7 @@ impl std::fmt::Debug for ApiKey {
 
 impl Drop for ApiKey {
     fn drop(&mut self) {
-        // Best effort: no zeroize dependency for three short strings.
+        // Best effort: no zeroize dependency for four short strings.
         self.0.clear();
     }
 }
