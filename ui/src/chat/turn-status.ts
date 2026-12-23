@@ -29,8 +29,10 @@ export const ANNOUNCE_GAP_MS = 5000;
  * running a command → writing the reply), at most once per `ANNOUNCE_GAP_MS`; a change inside the gap waits and the latest
  * one is spoken. A new file name or count in the same category is not announced. Waiting for the person and the end of the
  * turn clear it: the approval card and the turn-end line have their own announcements.
+ * The throttle belongs to the turn (`turn`: when it started, null between turns), not to the visible line: the line goes
+ * away when a reply preview starts and returns when it is withdrawn, and that must not be announced a second time.
  */
-export function useProgressAnnouncer(view: TurnStatusView | null): string {
+export function useProgressAnnouncer(view: TurnStatusView | null, turn: number | null): string {
   const [text, setText] = useState("");
   const last = useRef<{ category: string | null; at: number }>({ category: null, at: 0 });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -40,6 +42,7 @@ export function useProgressAnnouncer(view: TurnStatusView | null): string {
     timer.current = null;
   };
   useEffect(() => { latest.current = view; });
+  const turnRef = useRef<number | null>(null);
   const kind = view?.kind ?? null;
   const category = view?.category ?? null;
   useEffect(() => {
@@ -47,10 +50,16 @@ export function useProgressAnnouncer(view: TurnStatusView | null): string {
       last.current = { category: next.category, at: Date.now() };
       setText(next.label);
     };
-    const now = latest.current;
-    if (now === null) {
+    if (turn !== turnRef.current) {
+      // A new turn (or none): the throttle starts over.
+      turnRef.current = turn;
       cancel();
       last.current = { category: null, at: 0 };
+    }
+    const now = latest.current;
+    if (now === null) {
+      // A gap inside the turn keeps what was announced, so the same category returning is not spoken again.
+      cancel();
       setText("");
       return;
     }
@@ -77,7 +86,7 @@ export function useProgressAnnouncer(view: TurnStatusView | null): string {
         if (pending !== null && pending.kind !== "waiting" && pending.category !== last.current.category) announce(pending);
       }, wait);
     }
-  }, [kind, category]);
+  }, [kind, category, turn]);
   useEffect(() => cancel, []);
   return text;
 }

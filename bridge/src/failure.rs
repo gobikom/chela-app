@@ -46,18 +46,29 @@ pub fn classify(message: &str) -> TurnFailureReason {
     } else if lower.starts_with("auth error:")
         || lower.contains("chela login")
         || lower.contains("codex login")
-        || lower.contains("provider_auth: no credential available")
+        || wrapped(&lower).starts_with("provider_auth: no credential available")
+        || wrapped(&lower).starts_with("no credential available")
     {
         SignInRequired
     } else if lower.contains("usage limit") {
         UsageLimit
-    } else if lower.contains("http error: error sending request")
-        || lower.contains("retries exhausted: http error")
-    {
+    } else if wrapped(&lower).starts_with("http error: error sending request") {
+        // A transport/send failure only: a decode failure ("error decoding response body") is not a lost connection.
         Network
     } else {
         Unknown
     }
+}
+
+/// The message with chela's own `retries exhausted: ` wrappers removed (chela-kernel `exhausted_retries`). The
+/// two connection and credential phrases are matched only here, at the start, so a provider's response body
+/// that merely quotes them (after ` returned NNN: `) never counts.
+fn wrapped(lower: &str) -> &str {
+    let mut rest = lower;
+    while let Some(inner) = rest.strip_prefix("retries exhausted: ") {
+        rest = inner;
+    }
+    rest
 }
 
 /// `error.code` of the JSON body chela embeds (string, or number like chela's `parse_error_code`).
@@ -127,7 +138,8 @@ mod tests {
                 "no ChatGPT/Codex auth found — run `chela login codex` or `codex login` to authenticate",
                 r#"codex returned 400 Bad Request: {"error":{"code":"invalid_api_key"}}"#,
                 "provider_auth: no credential available",
-                "opencode failed: provider_auth: no credential available",
+                "retries exhausted: provider_auth: no credential available — set OPENCODE_API_KEY",
+                "no credential available — set OPENCODE_API_KEY",
             ],
             SignInRequired,
         );
@@ -155,10 +167,33 @@ mod tests {
             ],
             Network,
         );
+        // Not a lost connection: a decode failure, or a response body that only quotes the phrase.
+        all(
+            &[
+                "retries exhausted: http error: error decoding response body",
+                "http error: error decoding response body",
+                "http error: connection closed before message completed",
+                r#"zai returned 500 Internal Server Error: {"message":"http error: error sending request"}"#,
+                "stream error: http error: error sending request",
+            ],
+            Unknown,
+        );
         // A status still wins over the connection phrase.
         assert_eq!(
             classify("codex returned 401 Unauthorized: http error: error sending request"),
             SignInRequired
+        );
+    }
+
+    #[test]
+    fn a_body_that_quotes_the_credential_phrase_is_not_sign_in() {
+        all(
+            &[
+                r#"zai returned 500 Internal Server Error: {"message":"provider_auth: no credential available"}"#,
+                "stream error (overloaded_error): no credential available",
+                "x said: provider_auth: no credential available",
+            ],
+            Unknown,
         );
     }
 

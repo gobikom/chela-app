@@ -858,6 +858,14 @@ describe("streamed reply and tool steps (#467)", () => {
       apply(event);
       expect(phase()).toBeNull();
     });
+    it("a hidden tool call after a phase report clears it, and the report that follows sets it again", () => {
+      apply({ type: "turn_started" });
+      apply({ type: "turn_phase", phase: "plan" });
+      apply({ type: "reply_continues" });
+      expect(phase()).toBeNull();
+      apply({ type: "turn_phase", phase: "plan" });
+      expect(phase()).toBe("plan");
+    });
     it("a new turn starts with none", () => {
       apply({ type: "turn_started" });
       apply({ type: "turn_phase", phase: "plan" });

@@ -290,7 +290,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const turn = useMemo<Turn>(() => ({ steps, summary: turnSummary, running, since: turnStartedAt, status: turnLine, waiting: waitingOnYou, clean: lastEnd === "clean" }),
     [steps, turnSummary, running, turnStartedAt, turnLine, waitingOnYou, lastEnd]);
   // One polite region for progress: the category of the work, throttled; approvals and the turn's end have their own regions.
-  const progress = useProgressAnnouncer(turnLine);
+  const progress = useProgressAnnouncer(turnLine, running ? turnStartedAt : null);
   const preview = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]!;

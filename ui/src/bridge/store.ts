@@ -550,7 +550,8 @@ export function createTaskStore(): TaskStore {
             return s.running ? { phase: event.phase === "plan" ? "plan" : null } : {};
           case "reply_continues":
             // A call the bridge hides still opens the next segment of the reply: its deltas are live again.
-            return s.replyFinal ? { replyFinal: false } : {};
+            // It also ends a phase report: the next report (the bridge sends it right after this) sets it again.
+            return { ...(s.replyFinal && { replyFinal: false }), ...(s.phase !== null && { phase: null }) };
           case "text_delta_reset":
             return s.messages.some((m) => m.preview !== undefined) ? { messages: dropPreview(s.messages) } : {};
           case "tool_started": {

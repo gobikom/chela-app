@@ -124,11 +124,32 @@ describe("sign_in_required", () => {
     const c = within(card("sign_in_required"));
     expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
     // A key changed outside the app is only read at start; a token works too.
-    expect(en["err.sign_in_required.fix_key"]).toMatch(/key for this AI service in Settings › AI services.*quit and reopen chela app/);
-    expect(th["err.sign_in_required.fix_key"]).toMatch(/การตั้งค่า › บริการ AI.*ออกจาก chela app แล้วเปิดใหม่/);
+    expect(en["err.sign_in_required.fix_key"]).toMatch(/key or token.*quit and reopen chela app/);
+    expect(th["err.sign_in_required.fix_key"]).toMatch(/โทเค็น.*ออกจาก chela app แล้วเปิดใหม่/);
     expect(c.queryByRole("textbox")).toBeNull();
     expect(c.queryByRole("link")).toBeNull();
     expect(c.getByText(/DeepSeek/)).toBeVisible();
+  });
+  describe("on the desktop app, where keys are saved in Settings › AI services", () => {
+    const host = () => { (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke: async () => null }; };
+    afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__; });
+    it("a service the app stores a key for says to add it there and start a new task", () => {
+      host();
+      const { task } = managed({ ...choice, models: [CLAUDE, DEEP] });
+      act(() => task.frame(info("deepseek", DEEP.id)));
+      fail(task, "sign_in_required");
+      expect(within(card("sign_in_required")).getByText(en["err.sign_in_required.fix_app_key"])).toBeVisible();
+      expect(en["err.sign_in_required.fix_app_key"]).toMatch(/Settings › AI services.*new task/);
+      expect(th["err.sign_in_required.fix_app_key"]).toMatch(/การตั้งค่า › บริการ AI/);
+    });
+    it("a service the app has no key field for (Z.ai) keeps the setup wording", () => {
+      host();
+      const ZAI = { id: "glm-5.2", provider: "zai" };
+      const { task } = managed({ ...choice, models: [CLAUDE, ZAI] });
+      act(() => task.frame(info("zai", ZAI.id)));
+      fail(task, "sign_in_required");
+      expect(within(card("sign_in_required")).getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
+    });
   });
   it("an unknown service reads \"the AI service\", never \"Other service\"", () => {
     const { task } = managed();

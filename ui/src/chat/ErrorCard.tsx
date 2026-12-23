@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
+import { canManageKeys, KEY_PROVIDERS as APP_KEY_PROVIDERS } from "../bridge/ai-services";
 import { LOGIN_COMMAND } from "../layout/login-command";
 import type { Provider, TurnFailureReason } from "../protocol";
 import { Button } from "../ui/Button";
@@ -33,12 +34,14 @@ export function ErrorCard({ reason, provider, canSwitch, onNewTask, startingReas
   const signIn = reason === "sign_in_required";
   const switchable = reason === "sign_in_required" || reason === "usage_limit" || reason === "model_unavailable";
   const showAction = switchable && canSwitch && !!onNewTask;
-  // Only a service that is known to use an API key gets the key wording; an unknown one gets neutral words.
+  // Only a service that is known to use an API key gets the key wording; an unknown one gets neutral words. Where the app
+  // itself keeps the key (desktop, a service it stores a key for) the step is the app's own field; elsewhere it is chela's setup.
   const KEY_PROVIDERS: Provider[] = ["anthropic", "openai", "zai", "deepseek", "opencode"];
   const fix = signIn
     ? t(command !== undefined ? "err.sign_in_required.fix_command"
       : provider === "claude_code" ? "err.sign_in_required.fix_app"
-        : provider !== null && KEY_PROVIDERS.includes(provider) ? "err.sign_in_required.fix_key" : "err.sign_in_required.fix_unknown", { service })
+        : provider !== null && (APP_KEY_PROVIDERS as readonly string[]).includes(provider) && canManageKeys() ? "err.sign_in_required.fix_app_key"
+          : provider !== null && KEY_PROVIDERS.includes(provider) ? "err.sign_in_required.fix_key" : "err.sign_in_required.fix_unknown", { service })
     : reason === "usage_limit" ? t(canSwitch ? "err.usage_limit.fix" : "err.usage_limit.fix_wait")
       : reason === "model_unavailable" ? t(canSwitch ? "err.model_unavailable.fix" : "err.model_unavailable.fix_none")
         : reason === "unknown" ? t(managed ? "err.unknown.fix" : "err.unknown.fix_single")

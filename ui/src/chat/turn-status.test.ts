@@ -46,8 +46,8 @@ describe("useProgressAnnouncer", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_000_000); });
   afterEach(() => vi.useRealTimers());
   const v = (kind: TurnStatusView["kind"], label: string, category = label): TurnStatusView => ({ kind, label, category });
-  const run = (initial: TurnStatusView | null) => renderHook(({ view }) => useProgressAnnouncer(view), { initialProps: { view: initial } });
-  const set = (r: ReturnType<typeof run>, view: TurnStatusView | null) => act(() => { r.rerender({ view }); });
+  const run = (initial: TurnStatusView | null, turn: number | null = 1) => renderHook(({ view, turn: id }) => useProgressAnnouncer(view, id), { initialProps: { view: initial, turn } });
+  const set = (r: ReturnType<typeof run>, view: TurnStatusView | null, turn: number | null = 1) => act(() => { r.rerender({ view, turn }); });
   const wait = (ms: number) => act(() => { vi.advanceTimersByTime(ms); });
 
   it("announces the first status at once", () => {
@@ -100,9 +100,30 @@ describe("useProgressAnnouncer", () => {
   it("the end of the turn clears the text and the next turn announces at once", () => {
     const r = run(v("start", "Looking into it…"));
     wait(1000);
-    set(r, null);
+    set(r, null, null);
     expect(r.result.current).toBe("");
-    set(r, v("start", "Looking into it…"));
+    set(r, v("start", "Looking into it…"), 2);
+    expect(r.result.current).toBe("Looking into it…");
+  });
+  it("a reply preview that is withdrawn does not announce the same status twice inside the gap", () => {
+    const r = run(v("start", "Looking into it…"));
+    const spoken = [r.result.current];
+    const note = () => { if (r.result.current !== "" && r.result.current !== spoken.at(-1)) spoken.push(r.result.current); };
+    wait(1000);
+    set(r, null); // the preview starts: the line is gone
+    note();
+    wait(1000);
+    set(r, v("start", "Looking into it…")); // text_delta_reset: it is back
+    note();
+    wait(ANNOUNCE_GAP_MS);
+    note();
+    expect(spoken).toEqual(["Looking into it…"]);
+    expect(r.result.current).toBe("");
+  });
+  it("a new turn id restarts the throttle even without a gap in the line", () => {
+    const r = run(v("start", "Looking into it…"), 1);
+    wait(1000);
+    set(r, v("start", "Looking into it…"), 2);
     expect(r.result.current).toBe("Looking into it…");
   });
   it("unmounting cancels a pending timer", () => {

@@ -9,8 +9,12 @@
 {"type":"model_switch","from":"a","to":"gpt-6.2-sol"}
 {"type":"tool_call","id":"f","name":"read_files","input":"{\"files\":[{\"path\":\"/a/one.md\"},{\"path\":\"/a/two.md\"},{\"path\":\"/a/three.md\"}]}"}
 {"type":"tool_call","id":"g","name":"http_fetch","input":"{\"url\":\"https://u:sk-test-SECRET@Example.com:8443/p?k=hunter2\"}"}
-{"type":"tool_call","id":"h","name":"report_phase","input":"{\"phase\":\"plan\"}"}
+{"type":"tool_call","id":"h","name":"report_phase","input":"{\"phase\":\"planning\"}"}
+{"type":"phase_change","to":"planning","step":1,"total":2,"label":"SYNTHETIC_TOKEN"}
 {"type":"tool_result","id":"h","output":"ok","is_error":false}
+{"type":"tool_call","id":"h2","name":"mcp__chela__report_phase","input":"{\"phase\":\"implementing\"}"}
+{"type":"phase_change","from":"planning","to":"implementing"}
+{"type":"tool_result","id":"h2","output":"ok","is_error":false}
 {"type":"tool_call","id":"i","name":"bash","input":"{\"command\":\"API_KEY=sk-test-SECRET git status\"}"}
 {"type":"tool_result","id":"i","output":"{\"stdout\":\"\",\"stderr\":\"sk-test-SECRET\",\"interrupted\":false,\"returnCodeInterpretation\":\"exit_code:2\"}","is_error":false}
 {"type":"turn_end","stop_reason":"done"}
