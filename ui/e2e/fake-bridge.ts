@@ -64,6 +64,8 @@ export type FakeBridge = {
    * Something else changed the saved settings or bots (#404): the host's revision moves on and its values change, but the page is not told
    * (unless `push`), so its next write is built from an old revision and refused `stale`. The result is followed by the new snapshot.
    */
+  /** The host changed the model menu (#486): the next snapshot carries these models (the first is the default). Sent now. */
+  setModels: (models: { id: string; provider: string }[]) => void;
   changeElsewhere: {
     preferences: (patch: { theme?: "light" | "dark"; text_size?: "s" | "m" | "l" }, push?: boolean) => void;
     bots: (next: BotProfile[], push?: boolean) => void;
@@ -101,7 +103,7 @@ const CATALOG = [
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
 export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
-  const base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
+  let base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, drop: () => {}, managed: [], hold: false, release: () => {},
     // The bridge's own preview fixtures, so the e2e replays what the bridge tests use.
@@ -110,6 +112,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     skills: new Map(),
     holdTurn: false, quietTurn: false, releaseTurn: () => {},
     holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
+    setModels: (next) => {
+      base = { ...base, models: next, default_model: next[0]?.id ?? null };
+      manager?.send(current());
+    },
     hostPreferences: () => ({ language, theme: saved.theme, text_size: saved.text_size }),
     changeElsewhere: {
       preferences: (patch, push = false) => {

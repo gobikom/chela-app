@@ -8,7 +8,7 @@ const TASK_LIMIT = 2;
 // preferences, six bot profiles and setup diagnostics (bridge MAX_WRITE_BUFFER).
 const SNAPSHOT_LIMIT = 32768;
 /** bridge/src/models.rs `MAX_MODELS`. */
-const MODEL_LIMIT = 8;
+export const MODEL_LIMIT = 8;
 const RECENT_LIMIT = 5;
 const FOLDER_LIMIT = 1024;
 /** bridge/src/bots.rs `MAX_BOTS`. */

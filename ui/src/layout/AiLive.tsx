@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, testService, type AiStatus, type KeyProblem, type KeyProvider, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
+import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, setModel as sendModel, testService, type AiStatus, type KeyProblem, type KeyProvider, type ModelProblem, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
 import type { Provider } from "../protocol";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -34,6 +34,12 @@ export type Live = {
   save: (provider: KeyProvider, key: string) => Promise<boolean>;
   remove: (provider: KeyProvider) => Promise<boolean>;
   test: (provider: Provider, model: string) => Promise<void>;
+  /** Turns one model of a service's list on or off in the model menu (#486). `true`: the host saved it. */
+  setModel: (provider: KeyProvider, id: string, on: boolean) => Promise<boolean>;
+  /** Why the last change was refused, until the next try. */
+  modelNotice: ModelProblem | null;
+  /** The model being saved right now, if any. */
+  savingModel: string | null;
 };
 
 /** The host's status, refreshed when the tab opens and after Save, Remove and Test. `null` until it answers, and on every page without keys (web, CLI, Linux, Windows): those render today's screen. */
@@ -41,6 +47,8 @@ export function useAiLive(): Live | null {
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [notice, setNotice] = useState<KeyProblem | null>(null);
   const [testing, setTesting] = useState<Provider | null>(null);
+  const [modelNotice, setModelNotice] = useState<ModelProblem | null>(null);
+  const [savingModel, setSavingModel] = useState<string | null>(null);
   const [lines, setLines] = useState<Partial<Record<Provider, TestLine>>>({});
   const latest = useRef(0);
   const alive = useRef(true);
@@ -96,6 +104,21 @@ export function useAiLive(): Live | null {
     void refresh();
     return true;
   }, [refresh]);
+  const setModel = useCallback(async (provider: KeyProvider, id: string, on: boolean) => {
+    setSavingModel(id);
+    setModelNotice(null);
+    const result = await sendModel(provider, id, on);
+    if (!alive.current) return false;
+    setSavingModel(null);
+    if (result.kind !== "saved") {
+      setModelNotice(result.kind === "refused" ? result.problem : "not_saved");
+      return false;
+    }
+    // Shown at once from the host's own answer; the model menu follows from the host's snapshot.
+    setStatus((s) => (s === null ? s : { ...s, models: { ...s.models, [provider]: { addable: s.models[provider]?.addable ?? [], added: result.added } } }));
+    void refresh();
+    return true;
+  }, [refresh]);
   const test = useCallback(async (provider: Provider, model: string) => {
     setTesting(provider);
     setLines((all) => ({ ...all, [provider]: { kind: "running" } }));
@@ -116,7 +139,7 @@ export function useAiLive(): Live | null {
     if (provider in status.saved) return "key_saved";
     return status.checkable ? (status.services[provider] ?? "unknown") : "not_checkable";
   };
-  return { status, notice, testing, lines: current, state, save, remove, test };
+  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, savingModel };
 }
 
 /** A status pill: a Badge, not a button. */
