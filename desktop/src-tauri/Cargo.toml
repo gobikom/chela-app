@@ -22,6 +22,8 @@ libc = "0.2"
 # the `core-foundation` 0.10 already in the lock.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# terminate (#483): the one Objective-C method tao does not give its app delegate (already in the lock through tao).
+objc2 = "0.6"
 
 # Socket tests: the Linux task tests and the cross-platform model tests (managed/model_tests.rs).
 [dev-dependencies]

@@ -199,7 +199,7 @@ describe("i18n", () => {
 // Chat history (#483): every string exists in all four locales, written in that language (not an English placeholder), with the same
 // placeholders. The key list is spelled out so a key dropped from one catalogue, or added to English only, fails here by name.
 const HISTORY_KEYS = [
-  "home.history.kept", "closed.ended_at_quit", "closed.unsaved", "closed.remove_failed",
+  "home.history.kept", "closed.unsaved", "closed.remove_failed",
   "history.save_failed", "history.unavailable", "history.set_aside", "history.not_kept", "history.dismiss",
   "settings.history", "settings.history_hint", "settings.history_clear", "settings.history_clear_title", "settings.history_clear_confirm",
   "settings.history_clear_yes", "settings.history_clear_no", "settings.history_cleared", "settings.history_clear_failed",
@@ -226,7 +226,7 @@ describe("chat history strings (#483)", () => {
     }
   });
   it("lists every English key under settings.history* / history.* in HISTORY_KEYS (a new one must be added here)", () => {
-    const inEnglish = Object.keys(en).filter((key) => /^(history\.|settings\.history|home\.history\.kept|closed\.(ended_at_quit|unsaved|remove_failed))/.test(key));
+    const inEnglish = Object.keys(en).filter((key) => /^(history\.|settings\.history|home\.history\.kept|closed\.(unsaved|remove_failed))/.test(key));
     expect(inEnglish.sort()).toEqual([...HISTORY_KEYS].sort());
   });
   it("fails the whole-catalogue check if any locale misses any English key or adds one", () => {

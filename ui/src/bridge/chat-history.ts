@@ -4,7 +4,7 @@ import { desktopInvoke } from "./desktop";
  * The desktop's chat history (#483): `chat_history` in desktop/src-tauri/src/chat_history.rs keeps Earlier chats and the chats of open
  * tasks in a user-only folder on this computer. Closed requests, closed answers: anything else is read as "could not". Plain web (and a
  * desktop that does not offer it) has no history: the wrappers answer `null` and the page keeps its lists in memory only.
- * Chat text only ever travels through `invoke`: this module never logs, and an error object is never kept or shown (rule #21).
+ * Chats are kept when a task closes, when one is imported or refreshed, and at Quit. Chat text only ever travels through `invoke`: this module never logs, and an error object is never kept or shown (rule #21).
  */
 export type StoredRole = "user" | "assistant";
 export type StoredPromptStatus = "pending" | "queued" | "unknown";
@@ -12,13 +12,11 @@ export type StoredNote = "claude-code" | "codex";
 export type StoredSource = "closed" | "imported-claude-code" | "imported-codex";
 export type StoredMessage = { role: StoredRole; text: string; incomplete?: true; promptStatus?: StoredPromptStatus; note?: StoredNote };
 
-/** What the page writes: one chat. `state: "open"` is a task still running; `task` is its id. */
+/** What the page writes: one closed (or imported) chat. */
 export type HistoryEntry = {
   version: 1;
   id: string;
   source: StoredSource;
-  state: "open" | "closed";
-  task: string | null;
   number: number;
   name: string | null;
   folder: string | null;
@@ -27,8 +25,8 @@ export type HistoryEntry = {
   tooLong: boolean;
   messages: StoredMessage[];
 };
-/** What the desktop lists. `endedAtQuit`: a task that was still open when the app closed (it comes back closed, read-only). */
-export type StoredChat = HistoryEntry & { endedAtQuit: boolean };
+/** What the desktop lists: the same chats it was given. */
+export type StoredChat = HistoryEntry;
 export type HistoryNotice = "none" | "set_aside" | "not_kept";
 /** `generation`: the host's write generation; every write carries the one the page last saw (a Clear bumps it). */
 export type HistoryListing = { entries: StoredChat[]; notice: HistoryNotice; generation: number };
@@ -61,17 +59,17 @@ function message(value: unknown): StoredMessage | null {
 
 function chat(value: unknown): StoredChat | null {
   if (!isRecord(value)) return null;
-  const { id, source, state, task, number, name, folder, closedAt, truncated, tooLong, messages, endedAtQuit } = value;
+  const { id, source, number, name, folder, closedAt, truncated, tooLong, messages } = value;
   if (typeof id !== "string" || !ID.test(id) || typeof source !== "string" || !SOURCES.includes(source)) return null;
-  if ((state !== "open" && state !== "closed") || !Array.isArray(messages)) return null;
+  if (!Array.isArray(messages)) return null;
   if (typeof number !== "number" || typeof closedAt !== "number" || !Number.isFinite(closedAt) || closedAt < 0 || closedAt > TIME_MAX) return null;
   const parsed = messages.map(message);
   // One unreadable message makes the whole chat unreadable: half a chat is never shown as the chat.
   if (parsed.some((m) => m === null)) return null;
   return {
-    version: 1, id, source: source as StoredSource, state, task: typeof task === "string" ? task : null, number,
+    version: 1, id, source: source as StoredSource, number,
     name: typeof name === "string" ? name : null, folder: typeof folder === "string" ? folder : null, closedAt,
-    truncated: truncated === true, tooLong: tooLong === true, messages: parsed as StoredMessage[], endedAtQuit: endedAtQuit === true,
+    truncated: truncated === true, tooLong: tooLong === true, messages: parsed as StoredMessage[],
   };
 }
 
@@ -131,4 +129,9 @@ export async function clearHistory(): Promise<{ cleared: boolean; generation?: n
 /** Ends the "set aside" notice for this session. */
 export async function dismissHistoryNotice(): Promise<void> {
   await ask({ action: "dismiss_notice" });
+}
+
+/** Tells the host the page has written its chats for Quit (or gave up): the app may go on quitting. Fire and forget. */
+export async function quitReady(): Promise<void> {
+  await ask({ action: "quit_ready" });
 }

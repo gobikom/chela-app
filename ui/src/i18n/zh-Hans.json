@@ -1199,7 +1199,6 @@
   "ai.key.problem.store_unreadable": "chela 应用无法读取已保存的密钥。请重新保存密钥以替换它们。",
   "ai.key.notice.keychain_move_failed": "chela 应用无法把早期版本保存的密钥从 Mac 钥匙串中移出。请重新粘贴密钥并保存。",
   "home.history.kept": "已关闭的任务和导入的聊天（最多 10 项）会保存在这台电脑上。可在 设置 › 关于 中清除。",
-  "closed.ended_at_quit": "关闭应用时已结束 {{time}}",
   "closed.unsaved": "未保存到这台电脑",
   "closed.remove_failed": "无法删除这段聊天。请重试。",
   "history.save_failed": "无法将聊天保存到这台电脑。在您退出应用前，它会保留在这里。",

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, listHistory, newHistoryId, putHistory, removeHistory, type HistoryEntry } from "./chat-history";
+import { clearHistory, dismissHistoryNotice, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -10,10 +10,10 @@ const desktop = (answer: unknown | ((args: { request: Record<string, unknown> })
 };
 const id = (n: number) => n.toString(16).padStart(32, "0");
 const stored = (n: number, extra: object = {}) => ({
-  version: 1, id: id(n), source: "closed", state: "closed", task: null, number: n, name: null, folder: "~/p", closedAt: 5, truncated: false, tooLong: false,
-  endedAtQuit: false, messages: [{ role: "user", text: "hi" }], ...extra,
+  version: 1, id: id(n), source: "closed", number: n, name: null, folder: "~/p", closedAt: 5, truncated: false, tooLong: false,
+  messages: [{ role: "user", text: "hi" }], ...extra,
 });
-const entry = (n: number): HistoryEntry => ({ ...stored(n), endedAtQuit: undefined }) as unknown as HistoryEntry;
+const entry = (n: number): HistoryEntry => stored(n) as unknown as HistoryEntry;
 
 describe("chat-history bridge", () => {
   it("is memory-only on plain web: no call, every answer says so", async () => {
@@ -48,8 +48,8 @@ describe("chat-history bridge", () => {
     desktop({
       outcome: "ok", notice: "set_aside",
       entries: [
-        stored(1, { endedAtQuit: true, messages: [{ role: "assistant", text: "a", incomplete: true, promptStatus: "queued", note: "codex", junk: 1 }] }),
-        stored(2, { id: "../x" }), stored(3, { source: "mystery" }), stored(4, { messages: [{ role: "robot", text: "x" }] }), null, "x", stored(5, { state: "weird" }),
+        stored(1, { messages: [{ role: "assistant", text: "a", incomplete: true, promptStatus: "queued", note: "codex", junk: 1 }] }),
+        stored(2, { id: "../x" }), stored(3, { source: "mystery" }), stored(4, { messages: [{ role: "robot", text: "x" }] }), null, "x", stored(5, { messages: "nope" }),
         stored(6, { tooLong: true, messages: [] }),
       ],
     });
@@ -58,7 +58,7 @@ describe("chat-history bridge", () => {
     if (listing === null || listing === "unavailable") throw new Error("expected a listing");
     expect(listing.notice).toBe("set_aside");
     expect(listing.entries.map((e) => e.id)).toEqual([id(1), id(6)]);
-    expect(listing.entries[0]).toMatchObject({ endedAtQuit: true, messages: [{ role: "assistant", text: "a", incomplete: true, promptStatus: "queued", note: "codex" }] });
+    expect(listing.entries[0]).toMatchObject({ messages: [{ role: "assistant", text: "a", incomplete: true, promptStatus: "queued", note: "codex" }] });
     expect(listing.entries[1]!.tooLong).toBe(true);
   });
 
@@ -92,6 +92,14 @@ describe("chat-history bridge", () => {
     expect(await removeHistory(id(1))).toBe("removed");
     desktop({ outcome: "unavailable" });
     expect(await removeHistory(id(1))).toBe("failed");
+  });
+
+  it("tells the host the page is done for Quit, and fails quietly where there is no host", async () => {
+    const invoke = desktop({ outcome: "ready" });
+    await quitReady();
+    expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "quit_ready" } });
+    delete w.__TAURI_INTERNALS__;
+    await expect(quitReady()).resolves.toBeUndefined();
   });
 
   it("makes ids the host accepts", () => {

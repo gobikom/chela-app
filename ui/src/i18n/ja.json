@@ -1199,7 +1199,6 @@
   "ai.key.problem.store_unreadable": "chela アプリは保存したキーを読み取れませんでした。キーをもう一度保存すると置き換えられます。",
   "ai.key.notice.keychain_move_failed": "以前のバージョンが Mac のキーチェーンに保存したキーを移せませんでした。キーをもう一度貼り付けて保存してください。",
   "home.history.kept": "閉じたタスクとインポートしたチャット（最大 10 件）は、このパソコンに保存されます。設定 › このアプリについて から削除できます。",
-  "closed.ended_at_quit": "アプリを閉じた時点で終了 {{time}}",
   "closed.unsaved": "このパソコンには未保存",
   "closed.remove_failed": "このチャットを削除できませんでした。もう一度お試しください。",
   "history.save_failed": "チャットをこのパソコンに保存できませんでした。アプリを終了するまではここに残ります。",

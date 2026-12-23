@@ -1199,7 +1199,6 @@
   "ai.key.problem.store_unreadable": "chela app couldn't read its saved keys. Save your key again to replace them.",
   "ai.key.notice.keychain_move_failed": "chela app couldn't move a key saved by an earlier version out of your Mac's Keychain. Paste the key again to save it.",
   "home.history.kept": "Closed tasks and imported chats (up to 10) are kept on this computer. You can clear them in Settings › About.",
-  "closed.ended_at_quit": "Ended when the app closed {{time}}",
   "closed.unsaved": "Not saved on this computer",
   "closed.remove_failed": "Couldn't delete this chat. Try again.",
   "history.save_failed": "A chat couldn't be saved on this computer. It stays here until you quit.",

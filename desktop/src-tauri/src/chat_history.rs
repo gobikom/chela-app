@@ -5,7 +5,8 @@
 //! atomically) and never to logs, `Debug` output, error texts, `preferences.json`, `config.json`, the project
 //! folder or any other file.
 //!
-//! One self-describing file per chat; the folder is the index. A write stages the file in the same folder
+//! Chats are kept when a task closes, when a chat is imported or refreshed, and at Quit (see `quit`); a chat that is
+//! still open is never written, so a crash loses chats still open. One self-describing file per chat; the folder is the index. A write stages the file in the same folder
 //! (owner-only before it is named), syncs it and renames it over the old one, so a reader sees the old or the
 //! new whole file. A file that is a link, a pipe, a folder, oversized, not exactly the expected shape or whose
 //! id differs from its name is renamed `*.json.bad` (rename never follows a link) and noted once. Every failure
@@ -23,6 +24,7 @@ use tauri::WebviewWindow;
 use tempfile::NamedTempFile;
 
 mod command;
+pub(crate) mod quit;
 
 const DIR_NAME: &str = "chat-history";
 const FILE_PREFIX: &str = "chat-";
@@ -32,8 +34,6 @@ const STAGED_PREFIX: &str = ".chat-";
 const STAGED_SUFFIX: &str = ".tmp";
 /// Closed and imported chats kept; the oldest beyond this are deleted (the page keeps the same number).
 pub(crate) const CLOSED_LIMIT: usize = 10;
-/// The most open tasks the bridge admits at once.
-const OPEN_LIMIT: usize = 2;
 /// The most UTF-8 text one kept chat may hold (the page's `CLOSED_CHAT_BYTES`).
 const TEXT_MAX: usize = 2 * 1024 * 1024;
 /// A chat file larger than this is not read (2 MiB of text at the worst JSON escaping, plus the record).
@@ -78,13 +78,6 @@ enum Source {
     ImportedCodex,
 }
 
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-enum Phase {
-    Open,
-    Closed,
-}
-
 /// One message of a stored chat. No `Debug` derive: it holds chat text.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -106,8 +99,6 @@ pub(crate) struct Entry {
     version: u32,
     id: String,
     source: Source,
-    state: Phase,
-    task: Option<String>,
     number: u32,
     name: Option<String>,
     folder: Option<String>,
@@ -123,15 +114,6 @@ impl std::fmt::Debug for Entry {
     }
 }
 
-/// An entry as the page reads it: orphaned open chats come as closed rows that ended when the app closed.
-#[derive(Serialize, Debug)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ListedEntry {
-    #[serde(flatten)]
-    entry: Entry,
-    ended_at_quit: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HistoryError {
     Unavailable,
@@ -139,6 +121,8 @@ pub(crate) enum HistoryError {
     Invalid,
     /// The id was removed or cleared in this process (or the page's generation is old): the write is dropped on purpose.
     Stale,
+    /// A delete did not complete: nothing is recorded as removed and the chat can still be written.
+    NotRemoved,
 }
 
 impl HistoryError {
@@ -149,6 +133,7 @@ impl HistoryError {
             Self::NotSaved => "not_saved",
             Self::Invalid => "invalid",
             Self::Stale => "stale",
+            Self::NotRemoved => "not_removed",
         }
     }
 }
@@ -167,24 +152,23 @@ fn id_of(name: &str) -> Option<&str> {
     valid_id(id).then_some(id)
 }
 
+/// The id in `chat-<32hex>.json.bad`, if the name has exactly that shape.
+fn bad_id_of(name: &str) -> Option<&str> {
+    let id = name.strip_prefix(FILE_PREFIX)?.strip_suffix(BAD_SUFFIX)?;
+    valid_id(id).then_some(id)
+}
+
 /// The shape and size limits both the page's entries and the files read back must meet.
 fn check(entry: &Entry) -> Result<(), HistoryError> {
-    let task_ok = entry
-        .task
-        .as_ref()
-        .is_none_or(|t| !t.is_empty() && t.len() <= 32 && t.bytes().all(|b| b.is_ascii_digit()));
     let name_ok = entry.name.as_ref().is_none_or(|n| n.len() <= NAME_MAX);
     let folder_ok = entry
         .folder
         .as_ref()
         .is_none_or(|f| f.len() <= folder::MAX_FOLDER && !folder::spoofable(f));
     let text: usize = entry.messages.iter().map(|m| m.text.len()).sum();
-    let imported = entry.source != Source::Closed;
-    let imported_ok =
-        !imported || (entry.state == Phase::Closed && entry.number == 0 && entry.task.is_none());
+    let imported_ok = entry.source == Source::Closed || entry.number == 0;
     let ok = entry.version == 1
         && valid_id(&entry.id)
-        && task_ok
         && name_ok
         && folder_ok
         && entry.number <= NUMBER_MAX
@@ -234,15 +218,11 @@ impl Notice {
 #[derive(Clone, Copy)]
 struct Meta {
     closed_at: i64,
-    /// Open and written by this process: the page may still have its task.
-    open_here: bool,
 }
 
 /// The one authority over the history in this process.
 pub(crate) struct State {
-    /// Open chats this process wrote (`put` with `open`). Any other open file is from an earlier run.
-    written_open: BTreeSet<String>,
-    /// Removed or cleared ids: a later `put` for one is refused.
+    /// Ids whose stored chat was deleted (removed, or cleared): a later `put` for one is dropped as stale.
     tombstones: BTreeSet<String>,
     notice: Option<Notice>,
     /// Bumped by every Clear; a write that carries an older one is dropped (the page learns it from list and clear).
@@ -254,7 +234,6 @@ pub(crate) struct State {
 impl State {
     pub(crate) const fn new() -> Self {
         Self {
-            written_open: BTreeSet::new(),
             tombstones: BTreeSet::new(),
             notice: None,
             generation: 0,
@@ -298,7 +277,7 @@ pub(crate) fn root() -> Option<&'static Path> {
 
 /// What a list answers with.
 pub(crate) struct Listing {
-    pub(crate) entries: Vec<ListedEntry>,
+    pub(crate) entries: Vec<Entry>,
 }
 
 pub(crate) struct Store {
@@ -376,7 +355,7 @@ impl Store {
     }
 
     /// Reads every chat file, sets aside the odd ones, evicts beyond the cap and rebuilds the index.
-    fn scan(&self, st: &mut State) -> Result<Vec<(Entry, bool)>, HistoryError> {
+    fn scan(&self, st: &mut State) -> Result<Vec<Entry>, HistoryError> {
         let dir = self.dir();
         let mut loaded = Vec::new();
         if self.ready(false)? {
@@ -387,25 +366,18 @@ impl Store {
                 let Some(id) = id_of(name) else { continue };
                 let path = dir.join(name);
                 match Self::read_one(&path, id) {
-                    Ok(entry) => {
-                        let orphan = entry.state == Phase::Open && !st.written_open.contains(id);
-                        loaded.push((entry, orphan));
-                    }
+                    Ok(entry) => loaded.push(entry),
                     Err(_) if std::fs::symlink_metadata(&path).is_err() => {}
                     Err(_) => Self::set_aside(&path, st),
                 }
             }
             Self::trim_bad(&dir);
         }
-        // Closed chats and orphaned open ones count toward the cap; open chats of this run do not.
-        loaded.sort_by(|a, b| (b.0.closed_at, &a.0.id).cmp(&(a.0.closed_at, &b.0.id)));
-        let mut closed_like = 0;
-        loaded.retain(|(entry, orphan)| {
-            if entry.state == Phase::Open && !orphan {
-                return true;
-            }
-            closed_like += 1;
-            if closed_like <= CLOSED_LIMIT {
+        loaded.sort_by(|a, b| (b.closed_at, &a.id).cmp(&(a.closed_at, &b.id)));
+        let mut kept = 0;
+        loaded.retain(|entry| {
+            kept += 1;
+            if kept <= CLOSED_LIMIT {
                 return true;
             }
             // Over the cap: the oldest goes. A failed delete keeps it out of the list, not off the disk.
@@ -415,13 +387,11 @@ impl Store {
         st.index = Some(
             loaded
                 .iter()
-                .map(|(e, orphan)| {
-                    let open_here = e.state == Phase::Open && !orphan;
+                .map(|e| {
                     (
                         e.id.clone(),
                         Meta {
                             closed_at: e.closed_at,
-                            open_here,
                         },
                     )
                 })
@@ -431,7 +401,8 @@ impl Store {
     }
 
     /// Deletes one entry of the history folder without following a link: a real folder (a quarantined one) goes
-    /// with its content, anything else (a file, a pipe, a link itself) is unlinked.
+    /// with its content, anything else (a file, a pipe, a link itself) is unlinked. Callers pass only paths built
+    /// from a fully validated `chat-<32 lowercase hex>.json(.bad)` name.
     fn remove_entry(path: &Path) -> io::Result<()> {
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(path),
@@ -441,7 +412,7 @@ impl Store {
         }
     }
 
-    /// Keeps the newest `BAD_KEEP` set-aside copies.
+    /// Keeps the newest `BAD_KEEP` set-aside copies. Only names of exactly the set-aside shape are touched.
     fn trim_bad(dir: &Path) {
         let Ok(names) = std::fs::read_dir(dir) else {
             return;
@@ -451,7 +422,7 @@ impl Store {
             .filter(|e| {
                 e.file_name()
                     .to_str()
-                    .is_some_and(|n| n.starts_with(FILE_PREFIX) && n.ends_with(BAD_SUFFIX))
+                    .is_some_and(|n| bad_id_of(n).is_some())
             })
             .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
             .collect();
@@ -463,21 +434,9 @@ impl Store {
     }
 
     pub(crate) fn list(&self, st: &mut State) -> Result<Listing, HistoryError> {
-        let entries = self
-            .scan(st)?
-            .into_iter()
-            .map(|(mut entry, orphan)| {
-                if orphan {
-                    entry.state = Phase::Closed;
-                    entry.task = None;
-                }
-                ListedEntry {
-                    entry,
-                    ended_at_quit: orphan,
-                }
-            })
-            .collect();
-        Ok(Listing { entries })
+        Ok(Listing {
+            entries: self.scan(st)?,
+        })
     }
 
     pub(crate) fn put(&self, st: &mut State, entry: &Entry) -> Result<(), HistoryError> {
@@ -514,17 +473,6 @@ impl Store {
         if st.index.is_none() {
             self.scan(st)?;
         }
-        let index = st.index.get_or_insert_with(BTreeMap::new);
-        let open_now = entry.state == Phase::Open;
-        if open_now {
-            let others = index
-                .iter()
-                .filter(|(id, meta)| meta.open_here && **id != entry.id)
-                .count();
-            if others >= OPEN_LIMIT {
-                return Err(HistoryError::Invalid);
-            }
-        }
         let dir = self.dir();
         keys::sweep_staged(&dir, STAGED_PREFIX, STAGED_SUFFIX);
         let mut staged = tempfile::Builder::new()
@@ -550,38 +498,29 @@ impl Store {
         persist(staged, &self.path(&entry.id)).map_err(discard)?;
         #[cfg(unix)]
         let _ = std::fs::File::open(&dir).and_then(|d| d.sync_all());
-        if open_now {
-            st.written_open.insert(entry.id.clone());
-        } else {
-            st.written_open.remove(&entry.id);
-        }
         if let Some(index) = st.index.as_mut() {
             index.insert(
                 entry.id.clone(),
                 Meta {
                     closed_at: entry.closed_at,
-                    open_here: open_now,
                 },
             );
         }
-        if !open_now {
-            self.evict(st);
-        }
+        self.evict(st);
         Ok(())
     }
 
-    /// Deletes the oldest closed (or orphaned open) chats beyond the cap; same order as the page.
+    /// Deletes the oldest chats beyond the cap; same order as the page.
     fn evict(&self, st: &mut State) {
         let Some(index) = st.index.as_mut() else {
             return;
         };
-        let mut closed: Vec<(i64, String)> = index
+        let mut all: Vec<(i64, String)> = index
             .iter()
-            .filter(|(_, m)| !m.open_here)
             .map(|(id, m)| (m.closed_at, id.clone()))
             .collect();
-        closed.sort_by(|a, b| (b.0, &a.1).cmp(&(a.0, &b.1)));
-        for (_, id) in closed.into_iter().skip(CLOSED_LIMIT) {
+        all.sort_by(|a, b| (b.0, &a.1).cmp(&(a.0, &b.1)));
+        for (_, id) in all.into_iter().skip(CLOSED_LIMIT) {
             let gone = match std::fs::remove_file(self.path(&id)) {
                 Ok(()) => true,
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
@@ -592,64 +531,63 @@ impl Store {
         }
     }
 
+    /// Deletes both exact paths of a chat (`chat-<id>.json` and its `.json.bad` copy). Only when both are gone is
+    /// the id recorded as removed; a failure records nothing, so a later write of the same chat still works.
     pub(crate) fn remove(&self, st: &mut State, id: &str) -> Result<(), HistoryError> {
         if !valid_id(id) {
             return Err(HistoryError::Invalid);
         }
-        // Tombstone first: a put that races this remove must lose.
+        if self.ready(false)? {
+            let bad = self.dir().join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
+            for path in [self.path(id), bad] {
+                Self::remove_entry(&path).map_err(|_| HistoryError::NotRemoved)?;
+            }
+        }
         st.tombstones.insert(id.to_owned());
-        st.written_open.remove(id);
         if let Some(index) = st.index.as_mut() {
             index.remove(id);
         }
-        if !self.ready(false)? {
-            return Ok(());
-        }
-        match std::fs::remove_file(self.path(id)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(HistoryError::NotSaved),
-        }
+        Ok(())
     }
 
-    /// Deletes every chat file, set-aside copy and staged file. Every id it knew is refused afterwards.
+    /// Deletes every chat file, set-aside copy and staged file. Only names of exactly the expected shape are
+    /// touched, and only the ids whose files are gone are recorded as removed. The generation is bumped first, so
+    /// a write that was already on its way is dropped whatever its id.
     pub(crate) fn clear(&self, st: &mut State) -> Result<(), HistoryError> {
-        let known: Vec<String> = st
-            .written_open
-            .iter()
-            .cloned()
-            .chain(st.index.iter().flat_map(|i| i.keys().cloned()))
-            .collect();
-        st.tombstones.extend(known);
-        st.written_open.clear();
-        st.index = None;
-        st.notice = None;
         st.generation += 1;
+        st.notice = None;
+        let known: Vec<String> = st.index.iter().flat_map(|i| i.keys().cloned()).collect();
+        st.index = None;
         if !self.ready(false)? {
+            st.tombstones.extend(known);
             return Ok(());
         }
         let dir = self.dir();
         let names = std::fs::read_dir(&dir).map_err(|_| HistoryError::Unavailable)?;
-        let mut failed = false;
+        let mut failed: BTreeSet<String> = BTreeSet::new();
+        let mut gone: BTreeSet<String> = known.into_iter().collect();
+        let mut staged_failed = false;
         for name in names.flatten().map(|e| e.file_name()) {
             let Some(name) = name.to_str() else { continue };
-            let chat = name.starts_with(FILE_PREFIX)
-                && (name.ends_with(FILE_SUFFIX) || name.ends_with(BAD_SUFFIX));
-            let staged = name.starts_with(STAGED_PREFIX) && name.ends_with(STAGED_SUFFIX);
-            if !(chat || staged) {
-                continue;
-            }
-            if let Some(id) = id_of(name) {
-                st.tombstones.insert(id.to_owned());
-            }
-            if Self::remove_entry(&dir.join(name)).is_err() {
-                failed = true;
+            if let Some(id) = id_of(name).or_else(|| bad_id_of(name)) {
+                if Self::remove_entry(&dir.join(name)).is_ok() {
+                    gone.insert(id.to_owned());
+                } else {
+                    failed.insert(id.to_owned());
+                }
+            } else if name.starts_with(STAGED_PREFIX)
+                && name.ends_with(STAGED_SUFFIX)
+                && std::fs::remove_file(dir.join(name)).is_err()
+            {
+                staged_failed = true;
             }
         }
-        if failed {
-            Err(HistoryError::NotSaved)
-        } else {
+        st.tombstones
+            .extend(gone.into_iter().filter(|id| !failed.contains(id)));
+        if failed.is_empty() && !staged_failed {
             Ok(())
+        } else {
+            Err(HistoryError::NotSaved)
         }
     }
 }

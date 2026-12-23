@@ -1,6 +1,6 @@
 //! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
 //! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
-use super::{Entry, HistoryError, ListedEntry, Notice, State, Store};
+use super::{Entry, HistoryError, Notice, State, Store, quit};
 use serde::{Deserialize, Serialize};
 
 /// The closed request. No `Debug` derive: `Put` holds chat content, so `Debug` is written by hand.
@@ -8,10 +8,17 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     List {},
-    Put { entry: Entry, generation: u64 },
-    Remove { id: String },
+    Put {
+        entry: Entry,
+        generation: u64,
+    },
+    Remove {
+        id: String,
+    },
     Clear {},
     DismissNotice {},
+    /// The page has closed every open task and its chats are written (or it gave up): Quit may go on.
+    QuitReady {},
 }
 
 impl std::fmt::Debug for Request {
@@ -22,6 +29,7 @@ impl std::fmt::Debug for Request {
             Self::Remove { .. } => "Request::Remove",
             Self::Clear { .. } => "Request::Clear",
             Self::DismissNotice { .. } => "Request::DismissNotice",
+            Self::QuitReady { .. } => "Request::QuitReady",
         })
     }
 }
@@ -34,6 +42,7 @@ impl Request {
             Self::Remove { .. } => "remove",
             Self::Clear { .. } => "clear",
             Self::DismissNotice { .. } => "dismiss_notice",
+            Self::QuitReady { .. } => "quit_ready",
         }
     }
 }
@@ -43,7 +52,7 @@ impl Request {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum Reply {
     Ok {
-        entries: Vec<ListedEntry>,
+        entries: Vec<Entry>,
         notice: &'static str,
         generation: u64,
     },
@@ -59,9 +68,12 @@ pub(crate) enum Reply {
         generation: u64,
     },
     Dismissed,
+    Ready,
     NotOffered,
     Unavailable,
     NotSaved,
+    /// A Remove that could not delete the chat: nothing is recorded, the chat can still be written.
+    NotRemoved,
     Invalid,
 }
 
@@ -75,9 +87,11 @@ impl Reply {
             Self::Cleared { .. } => "cleared",
             Self::NotCleared { .. } => "not_cleared",
             Self::Dismissed => "dismissed",
+            Self::Ready => "ready",
             Self::NotOffered => "not_offered",
             Self::Unavailable => "unavailable",
             Self::NotSaved => "not_saved",
+            Self::NotRemoved => "not_removed",
             Self::Invalid => "invalid",
         }
     }
@@ -86,7 +100,11 @@ impl Reply {
     pub(crate) fn is_failure(&self) -> bool {
         matches!(
             self,
-            Self::Unavailable | Self::NotSaved | Self::NotCleared { .. } | Self::Invalid
+            Self::Unavailable
+                | Self::NotSaved
+                | Self::NotRemoved
+                | Self::NotCleared { .. }
+                | Self::Invalid
         )
     }
 
@@ -95,6 +113,7 @@ impl Reply {
         vec![
             Self::Unavailable,
             Self::NotSaved,
+            Self::NotRemoved,
             Self::Invalid,
             Self::NotOffered,
             Self::Stale,
@@ -106,6 +125,7 @@ fn failed(error: HistoryError) -> Reply {
     match error {
         HistoryError::Unavailable => Reply::Unavailable,
         HistoryError::NotSaved => Reply::NotSaved,
+        HistoryError::NotRemoved => Reply::NotRemoved,
         HistoryError::Invalid => Reply::Invalid,
         HistoryError::Stale => Reply::Stale,
     }
@@ -145,6 +165,10 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
                 Ok(()) => Reply::Cleared { generation },
                 Err(_) => Reply::NotCleared { generation },
             }
+        }
+        Request::QuitReady { .. } => {
+            quit::ready();
+            Reply::Ready
         }
         Request::DismissNotice { .. } => {
             st.dismiss();

@@ -28,8 +28,6 @@ export type ClosedTask = {
   truncated?: boolean;
   /** The id of this chat in the desktop's history store (#483); none while it is only in memory. */
   historyId?: string;
-  /** A task that was still open when the app closed: its chat is kept, read-only (#483). */
-  endedAtQuit?: true;
   /** The desktop could not write this chat; it stays in memory until the app closes (#483). */
   unsaved?: true;
 };
@@ -50,7 +48,7 @@ function bytes(messages: readonly { text: string }[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "truncated" | "endedAtQuit" | "unsaved"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "truncated" | "unsaved"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;

@@ -29,6 +29,8 @@ mod settings;
 mod setup_check;
 mod setup_cmd;
 mod stop_log;
+#[cfg(target_os = "macos")]
+mod terminate;
 
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 
@@ -98,6 +100,22 @@ pub fn run() {
         // App-level hooks exist before any window does, so none can be missed.
         // Setup's close is seen at CloseRequested: before the reveal it ends the attempt.
         .on_window_event(|window, event| match (window.label(), event) {
+            ("chat", WindowEvent::CloseRequested { api, .. }) => {
+                // Chats are kept at Quit (#483): the page saves its open tasks first, then the window closes.
+                let window = window.clone();
+                match chat_history::quit::step(chat_history::supported()) {
+                    chat_history::quit::Step::Proceed => {}
+                    chat_history::quit::Step::Hold => api.prevent_close(),
+                    chat_history::quit::Step::Save(done) => {
+                        api.prevent_close();
+                        std::thread::spawn(move || {
+                            let page = window.app_handle().get_webview_window("chat");
+                            chat_history::quit::save(page.as_ref(), &done);
+                            let _ = window.destroy();
+                        });
+                    }
+                }
+            }
             ("chat", WindowEvent::Destroyed) => {
                 if run::smoke_failed_reveal() {
                     run::smoke_status("failed reveal Chat destroyed");
@@ -132,6 +150,9 @@ pub fn run() {
                 chat_history::init(dir.clone());
                 keys::init(dir);
             }
+            // Cmd+Q, the Quit menu item, Shut Down, Restart and Log Out end here, not in ExitRequested (#483).
+            #[cfg(target_os = "macos")]
+            terminate::install(handle.clone());
             // The Setup window is built here, not from the config, so its first frame has the saved Theme (#387).
             run::build_setup_window(&handle)?;
             let init_err = handle.state::<run::Diag>().0.clone();
@@ -197,6 +218,26 @@ pub fn run() {
         }
     };
     let on_event = |handle: &tauri::AppHandle, event: RunEvent| {
+        if let RunEvent::ExitRequested { api, .. } = &event {
+            // Chats are kept at Quit (#483): the page saves its open tasks before anything is stopped.
+            match chat_history::quit::step(chat_history::supported()) {
+                chat_history::quit::Step::Proceed => {}
+                chat_history::quit::Step::Hold => {
+                    api.prevent_exit();
+                    return;
+                }
+                chat_history::quit::Step::Save(done) => {
+                    api.prevent_exit();
+                    let handle = handle.clone();
+                    std::thread::spawn(move || {
+                        let page = handle.get_webview_window("chat");
+                        chat_history::quit::save(page.as_ref(), &done);
+                        handle.exit(0);
+                    });
+                    return;
+                }
+            }
+        }
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             stop_for_exit(handle); // idempotent: the second event finds the attempt ended
         }

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
 
-// #483: Earlier chats survive a reload (the desktop's chat history, faked in the page by a stub `__TAURI_INTERNALS__.invoke` that keeps
+// #483: chats are kept when a task closes, when one is imported and at Quit; Earlier chats survive a reload (the desktop's chat history, faked in the page by a stub `__TAURI_INTERNALS__.invoke` that keeps
 // its "files" in localStorage, which survives page.reload()). No chela runs and no real app data is read. Every wait is on an event
 // or on what the page shows, never on time. "Reload" is a fresh visit of the same link (the page drops its token from the address
 // bar, so a plain reload cannot reconnect); the stub's localStorage is what the next visit finds, like files on disk.
@@ -25,15 +25,16 @@ async function installHistory(page: Page, { fail = false, notice = "none" }: { f
       invoke: async (command: string, args?: { request?: { action: string; id?: string; entry?: Record<string, unknown> } }) => {
         if (command !== "chat_history" || !args?.request) throw "unavailable";
         const { action, id, entry } = args.request;
-        w.__historyCalls.push(entry ? `${action}:${String(entry.state)}` : action);
+        w.__historyCalls.push(action);
         switch (action) {
-          case "list": return { outcome: "ok", notice: localStorage.getItem("e2e-history-notice") ?? "none", entries: load().map((row) => ({ ...row, endedAtQuit: false })) };
+          case "list": return { outcome: "ok", notice: localStorage.getItem("e2e-history-notice") ?? "none", generation: 0, entries: load() };
           case "put":
             if (localStorage.getItem("e2e-history-fail") === "1") return { outcome: "not_saved" };
             save([...load().filter((row) => row.id !== entry!.id), entry!]);
             return { outcome: "saved" };
           case "remove": save(load().filter((row) => row.id !== id)); return { outcome: "removed" };
           case "clear": save([]); return { outcome: "cleared" };
+          case "quit_ready": return { outcome: "ready" };
           case "dismiss_notice": localStorage.removeItem("e2e-history-notice"); localStorage.setItem("e2e-history-notice-gone", "1"); return { outcome: "dismissed" };
           default: return { outcome: "invalid" };
         }
@@ -69,7 +70,7 @@ test("a closed task is saved, and Earlier chats list it again after a reload, re
   await expect(page.locator("[data-home-history-soon]")).toHaveText(catalogue("en")["home.history.kept"]!);
   await closeTask1(page);
   await expect(closedSection(page).getByRole("button", { name: /^Task 1/ })).toBeVisible();
-  await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("put:closed"));
+  await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("put"));
   await relaunch(page);
   await expect(closedSection(page).getByRole("button", { name: /^Task 1/ })).toBeVisible();
   await expect(closedSection(page).locator("[data-closed-task]")).toHaveCount(1);
@@ -87,7 +88,7 @@ test("Remove from list deletes the stored copy: the row stays gone after a reloa
   await installHistory(page);
   await page.goto(MANAGED_ROUTE);
   await closeTask1(page);
-  await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("put:closed"));
+  await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("put"));
   await closedSection(page).getByRole("button", { name: /^Task 1/ }).click();
   await page.getByRole("button", { name: "Remove from list" }).click();
   await expect(closedSection(page).locator("[data-closed-task]")).toHaveCount(0);
@@ -102,7 +103,7 @@ test("Settings › About › Clear chat history asks first; Keep changes nothing
   await installHistory(page);
   await page.goto(MANAGED_ROUTE);
   await closeTask1(page);
-  await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("put:closed"));
+  await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("put"));
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "About" }).click();
   const clear = page.getByRole("button", { name: "Clear chat history…" });
@@ -162,3 +163,44 @@ for (const lang of ["th", "ja", "zh-Hans"] as const) {
     await expect(page.locator("[data-home-history-soon]")).toHaveText(t["home.history.kept"]!);
   });
 }
+
+test("Quit: two open tasks are closed through the close path and saved; after a relaunch both are Earlier chats", async ({ page }) => {
+  await installFakeBridge(page);
+  await installHistory(page);
+  await page.goto(MANAGED_ROUTE);
+  for (const n of [1, 2]) {
+    await page.locator('[data-task-action="new"]').first().click();
+    const field = page.getByRole("textbox", { name: "Message to chela" });
+    await field.fill(`Plan my folder ${n}`);
+    await field.press("Enter");
+    await expect(page.getByRole("tab", { name: new RegExp(`^Task ${n}`) })).toBeVisible();
+    await expect(page.getByText(`Plan my folder ${n}`).last()).toBeVisible();
+  }
+  // Nothing was written while the tasks were open.
+  expect(await calls(page)).not.toContain("put");
+  // What the desktop does at Quit (Cmd+Q, the menu, Shut Down, closing the window): ask the page, then wait for its answer.
+  await page.evaluate(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+  await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("quit_ready"));
+  const seen = await calls(page);
+  expect(seen.filter((call) => call === "put")).toHaveLength(2);
+  expect(seen.lastIndexOf("put")).toBeLessThan(seen.indexOf("quit_ready"));
+  await relaunch(page);
+  await expect(closedSection(page).locator("[data-closed-task]")).toHaveCount(2);
+  await expect(closedSection(page).getByRole("button", { name: /^Task 1/ })).toBeVisible();
+  await expect(closedSection(page).getByRole("button", { name: /^Task 2/ })).toBeVisible();
+});
+
+test("Quit with a write that fails still answers the host, and the chat is just not kept", async ({ page }) => {
+  await installFakeBridge(page);
+  await installHistory(page, { fail: true });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-task-action="new"]').first().click();
+  const field = page.getByRole("textbox", { name: "Message to chela" });
+  await field.fill("Plan my folder");
+  await field.press("Enter");
+  await expect(page.getByText(REPLY)).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+  await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("quit_ready"));
+  await relaunch(page);
+  await expect(closedSection(page).locator("[data-closed-task]")).toHaveCount(0);
+});

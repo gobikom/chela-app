@@ -22,8 +22,6 @@ fn closed(n: u32, closed_at: i64) -> Entry {
         version: 1,
         id: id(n),
         source: Source::Closed,
-        state: Phase::Closed,
-        task: None,
         number: n.min(99),
         name: None,
         folder: Some("~/proj".to_owned()),
@@ -31,14 +29,6 @@ fn closed(n: u32, closed_at: i64) -> Entry {
         truncated: false,
         too_long: false,
         messages: vec![message(Role::User, "hi"), message(Role::Assistant, "hello")],
-    }
-}
-
-fn open(n: u32, task: &str, closed_at: i64) -> Entry {
-    Entry {
-        state: Phase::Open,
-        task: Some(task.to_owned()),
-        ..closed(n, closed_at)
     }
 }
 
@@ -50,7 +40,7 @@ fn store() -> (tempfile::TempDir, Store) {
 }
 
 fn ids(listing: &Listing) -> Vec<String> {
-    listing.entries.iter().map(|e| e.entry.id.clone()).collect()
+    listing.entries.iter().map(|e| e.id.clone()).collect()
 }
 
 #[cfg(unix)]
@@ -322,7 +312,7 @@ fn text_over_cap_is_refused_and_too_long_row_round_trips() {
     let kept: Vec<_> = listing
         .entries
         .iter()
-        .map(|e| (e.entry.id.clone(), e.entry.too_long))
+        .map(|e| (e.id.clone(), e.too_long))
         .collect();
     assert_eq!(kept, [(id(1), false), (id(3), true)]);
 }
@@ -372,7 +362,7 @@ fn clear_deletes_everything_and_refuses_late_puts() {
     let (_tmp, store) = store();
     let mut st = State::new();
     store.put(&mut st, &closed(1, 10)).unwrap();
-    store.put(&mut st, &open(2, "7", 11)).unwrap();
+    store.put(&mut st, &closed(2, 11)).unwrap();
     std::fs::write(store.path(&id(3)), "{ nope").unwrap();
     store.list(&mut st).unwrap();
     assert!(std::fs::metadata(format!("{}.bad", store.path(&id(3)).display())).is_ok());
@@ -383,51 +373,9 @@ fn clear_deletes_everything_and_refuses_late_puts() {
     );
     assert_eq!(Notice::word(st.notice()), "none");
     assert_eq!(store.put(&mut st, &closed(1, 12)), Err(HistoryError::Stale));
-    assert_eq!(
-        store.put(&mut st, &open(2, "7", 12)),
-        Err(HistoryError::Stale)
-    );
-    store.put(&mut st, &open(4, "7", 13)).unwrap();
+    assert_eq!(store.put(&mut st, &closed(2, 12)), Err(HistoryError::Stale));
+    store.put(&mut st, &closed(4, 13)).unwrap();
     assert_eq!(store.list(&mut st).unwrap().entries.len(), 1);
-}
-
-/// B15
-#[test]
-fn open_entry_from_an_earlier_process_lists_as_ended_at_quit() {
-    let (_tmp, store) = store();
-    let mut earlier = State::new();
-    store.put(&mut earlier, &open(1, "42", 10)).unwrap();
-    let mut now = State::new(); // the next launch
-    let listing = store.list(&mut now).unwrap();
-    let row = &listing.entries[0];
-    assert!(row.ended_at_quit);
-    assert!(row.entry.state == Phase::Closed && row.entry.task.is_none());
-    assert_eq!(row.entry.messages.len(), 2);
-}
-
-/// B16
-#[test]
-fn open_entry_written_in_this_process_lists_as_open() {
-    let (_tmp, store) = store();
-    let mut st = State::new();
-    store.put(&mut st, &open(1, "42", 10)).unwrap();
-    let listing = store.list(&mut st).unwrap();
-    let row = &listing.entries[0];
-    assert!(!row.ended_at_quit);
-    assert!(row.entry.state == Phase::Open);
-    assert_eq!(row.entry.task.as_deref(), Some("42"));
-    // Closing it rewrites the same file as a closed chat.
-    store.put(&mut st, &closed(1, 20)).unwrap();
-    let row = &store.list(&mut st).unwrap().entries[0];
-    assert!(row.entry.state == Phase::Closed && !row.ended_at_quit);
-    // At most two open chats at once.
-    store.put(&mut st, &open(2, "1", 21)).unwrap();
-    store.put(&mut st, &open(3, "2", 22)).unwrap();
-    assert_eq!(
-        store.put(&mut st, &open(4, "3", 23)),
-        Err(HistoryError::Invalid)
-    );
-    store.put(&mut st, &open(2, "1", 24)).unwrap();
 }
 
 /// B17
@@ -437,24 +385,17 @@ fn debug_and_errors_carry_no_content() {
     entry.name = Some(SENTINEL.to_owned());
     entry.folder = Some(format!("~/{SENTINEL}"));
     entry.messages = vec![message(Role::User, SENTINEL)];
-    let listed = ListedEntry {
-        entry: entry.clone(),
-        ended_at_quit: true,
-    };
     let request = command::Request::Put {
         entry: entry.clone(),
         generation: 0,
     };
-    let mut shown = vec![
-        format!("{entry:?}"),
-        format!("{listed:?}"),
-        format!("{request:?}"),
-    ];
+    let mut shown = vec![format!("{entry:?}"), format!("{request:?}")];
     for e in [
         HistoryError::Unavailable,
         HistoryError::NotSaved,
         HistoryError::Invalid,
         HistoryError::Stale,
+        HistoryError::NotRemoved,
     ] {
         shown.push(format!("{e:?}"));
         shown.push(e.code().to_owned());
@@ -520,7 +461,7 @@ fn writes_only_inside_the_history_folder() {
     let (tmp, store) = store();
     let mut st = State::new();
     store.put(&mut st, &closed(1, 10)).unwrap();
-    store.put(&mut st, &open(2, "5", 11)).unwrap();
+    store.put(&mut st, &closed(2, 11)).unwrap();
     std::fs::write(store.path(&id(3)), "{ nope").unwrap();
     store.list(&mut st).unwrap();
     store.remove(&mut st, &id(1)).unwrap();
@@ -640,7 +581,7 @@ fn ids_must_be_32_lowercase_hex() {
 fn round_trip_keeps_every_field() {
     let (_tmp, store) = store();
     let mut st = State::new();
-    let mut entry = open(1, "1234567890123456", 1_797_292_800_000);
+    let mut entry = closed(1, 1_797_292_800_000);
     entry.name = Some("งาน 🐚 שלום".to_owned());
     entry.folder = Some("~/โปรเจกต์".to_owned());
     entry.messages = vec![
@@ -661,7 +602,7 @@ fn round_trip_keeps_every_field() {
     ];
     store.put(&mut st, &entry).unwrap();
     let listed = store.list(&mut st).unwrap().entries.remove(0);
-    assert!(listed.entry == entry);
+    assert!(listed == entry);
     let mut imported = closed(2, 5);
     imported.source = Source::ImportedClaudeCode;
     imported.number = 0;
@@ -680,12 +621,11 @@ fn round_trip_keeps_every_field() {
             .unwrap()
             .entries
             .iter()
-            .find(|e| e.entry.id == id(2))
+            .find(|e| e.id == id(2))
             .unwrap(),
     )
     .unwrap();
     assert_eq!(json["source"], "imported-claude-code");
-    assert_eq!(json["endedAtQuit"], false);
     assert_eq!(json["closedAt"], 5);
 }
 
@@ -702,9 +642,6 @@ fn folder_and_name_limits_are_enforced() {
     e.name = Some("n".repeat(NAME_MAX + 1));
     assert_eq!(store.put(&mut st, &e), Err(HistoryError::Invalid));
     e.name = None;
-    e.task = Some("12ab".to_owned());
-    assert_eq!(store.put(&mut st, &e), Err(HistoryError::Invalid));
-    e.task = None;
     e.number = NUMBER_MAX + 1;
     assert_eq!(store.put(&mut st, &e), Err(HistoryError::Invalid));
     e.number = 3;
@@ -855,4 +792,137 @@ fn a_time_a_date_cannot_hold_is_refused_and_set_aside() {
     std::fs::write(store.path(&id(2)), serde_json::to_vec(&file).unwrap()).unwrap();
     assert_eq!(ids(&store.list(&mut st).unwrap()), [id(1)]);
     assert_eq!(Notice::word(st.notice()), "set_aside");
+}
+
+fn bad_path(store: &Store, n: u32) -> PathBuf {
+    store.dir().join(format!("chat-{}.json.bad", id(n)))
+}
+
+/// A set-aside copy that cannot be deleted: a folder with content inside a folder that is read-only.
+#[cfg(unix)]
+fn stuck_bad_copy(store: &Store, n: u32) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = bad_path(store, n);
+    std::fs::create_dir(&path).unwrap();
+    std::fs::write(path.join("inner"), "x").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    path
+}
+
+#[cfg(unix)]
+fn release(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+
+#[test]
+fn remove_deletes_both_exact_paths() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    std::fs::write(bad_path(&store, 1), "{ old").unwrap();
+    std::fs::write(bad_path(&store, 2), "{ other").unwrap();
+    store.remove(&mut st, &id(1)).unwrap();
+    assert!(!store.path(&id(1)).exists());
+    assert!(!bad_path(&store, 1).exists(), "its set-aside copy goes too");
+    assert!(bad_path(&store, 2).exists(), "another chat's copy stays");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_remove_records_nothing_and_a_later_write_still_works() {
+    if is_root() {
+        return;
+    }
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    let stuck = stuck_bad_copy(&store, 1);
+    assert_eq!(store.remove(&mut st, &id(1)), Err(HistoryError::NotRemoved));
+    // Nothing was recorded as removed: a Refresh of the same chat is still saved.
+    let mut again = closed(1, 11);
+    again.messages = vec![message(Role::User, "refreshed")];
+    store.put(&mut st, &again).unwrap();
+    release(&stuck);
+    assert_eq!(
+        store.list(&mut st).unwrap().entries[0].messages[0].text,
+        "refreshed"
+    );
+    // Once the copy can go, Remove succeeds and then refuses late writes.
+    store.remove(&mut st, &id(1)).unwrap();
+    assert_eq!(store.put(&mut st, &closed(1, 12)), Err(HistoryError::Stale));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_partial_clear_records_only_what_it_deleted_and_still_moves_the_generation() {
+    if is_root() {
+        return;
+    }
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    store.put(&mut st, &closed(2, 11)).unwrap();
+    let stuck = stuck_bad_copy(&store, 2);
+    let before = st.generation();
+    assert_eq!(store.clear(&mut st), Err(HistoryError::NotSaved));
+    assert_eq!(st.generation(), before + 1);
+    assert!(!store.path(&id(1)).exists());
+    assert_eq!(
+        store.put(&mut st, &closed(1, 12)),
+        Err(HistoryError::Stale),
+        "deleted: refused"
+    );
+    // Chat 2's copy could not go, so 2 is not recorded and can still be written.
+    store.put(&mut st, &closed(2, 13)).unwrap();
+    release(&stuck);
+    store.clear(&mut st).unwrap();
+    assert!(names(&store.dir()).is_empty());
+}
+
+#[test]
+fn only_exact_chat_names_are_ever_deleted() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    let keep = [
+        "chat-foo.json",
+        "chat-foo.json.bad",
+        &format!("chat-{}.json", "a".repeat(31)),
+        &format!("chat-{}.json.bad", "A".repeat(32)),
+        &format!("chat-{}.json.bak", id(7)),
+    ];
+    for name in keep {
+        let dir = store.dir().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("inner"), "x").unwrap();
+    }
+    store.clear(&mut st).unwrap();
+    for name in keep {
+        assert!(
+            store.dir().join(name).join("inner").exists(),
+            "{name} survives Clear"
+        );
+    }
+    assert!(!store.path(&id(1)).exists());
+    // The set-aside trim is as strict: twelve odd folders are never counted or removed.
+    store.list(&mut st).unwrap();
+    for name in keep {
+        assert!(store.dir().join(name).exists(), "{name} survives the trim");
+    }
+}
+
+#[test]
+fn quit_ready_is_a_closed_request_and_a_fixed_reply() {
+    use serde_json::json;
+    assert!(command::decode(json!({"action": "quit_ready"})).is_ok());
+    assert!(command::decode(json!({"action": "quit_ready", "x": 1})).is_err());
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    let reply = command::handle(
+        &store,
+        &mut st,
+        command::decode(json!({"action": "quit_ready"})).unwrap(),
+    );
+    assert_eq!(reply.code(), "ready");
 }

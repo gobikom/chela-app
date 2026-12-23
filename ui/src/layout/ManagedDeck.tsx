@@ -379,10 +379,34 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const stores = useRef(new Map<TaskId, TaskStore>());
   const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null }>());
   tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name ?? null, folder: folderOf(task.task) }); });
-  // Where the desktop offers it (#483), closed tasks, imported chats and the chats of open tasks are also kept in a user-only folder.
-  const history = useChatHistory({ closedTasks, tasks, snapshotSeq, getMeta: useCallback((id: TaskId) => meta.current.get(id), []) });
-  const { watch: watchHistory, closeTask: closeHistoryTask, imported: importedHistory, refreshed: refreshedHistory } = history;
-  const onStore = useCallback((id: TaskId, store: TaskStore) => { stores.current.set(id, store); watchHistory(id, store); }, [watchHistory]);
+  // Where the desktop offers it (#483), closed tasks and imported chats are also kept in a user-only folder: when a task closes, when a chat
+  // is imported or refreshed, and at Quit.
+  const history = useChatHistory({ closedTasks });
+  const { closeTask: closeHistoryTask, imported: importedHistory, refreshed: refreshedHistory, quit: quitHistory } = history;
+  const onStore = useCallback((id: TaskId, store: TaskStore) => { stores.current.set(id, store); }, []);
+  // What a task looked like while open, as the close path needs it. Closed mid-turn: the reply being written is cut off, and says so like any
+  // other interrupted reply.
+  const closedInputOf = useCallback((id: TaskId) => {
+    const store = stores.current.get(id);
+    const info = meta.current.get(id);
+    if (!store || !info) return null;
+    const { messages, running } = store.getState();
+    const last = messages.length - 1;
+    return { id, ...info, messages: running && messages[last]?.role === "assistant"
+      ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages };
+  }, []);
+  // Quit (#483): the desktop asks the page to close every open task through the normal close path (no bot-notes request) and write the chats
+  // before it stops anything. Cmd+Q, the Quit menu item, Shut Down, Restart, Log Out and closing the window all reach it.
+  const openTasksRef = useRef(tasks);
+  openTasksRef.current = tasks;
+  useEffect(() => {
+    const w = window as unknown as { __chelaQuitSave?: () => void };
+    w.__chelaQuitSave = () => {
+      const inputs = openTasksRef.current.flatMap((task) => closedInputOf(task.task) ?? []);
+      void quitHistory(inputs);
+    };
+    return () => { delete w.__chelaQuitSave; };
+  }, [closedInputOf, quitHistory]);
   const [viewing, setViewing] = useState<TaskId | null>(null);
   const homeOn = section === "home" || (section === "tasks" && !current);
   const homeOnRef = useRef(false);
@@ -489,15 +513,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     if (!rowsChanged && settled.length === 0) return;
     const closedRows = settled.filter((row) => wasClosing(row) || acceptedCloses?.includes(row.task));
     for (const row of closedRows) {
-      const store = stores.current.get(row.task);
-      const info = meta.current.get(row.task);
-      if (store && info) {
-        // Closed mid-turn: the reply being written is cut off, and says so like any other interrupted reply.
-        const { messages, running } = store.getState();
-        const last = messages.length - 1;
-        closeHistoryTask({ id: row.task, ...info, messages: running && messages[last]?.role === "assistant"
-          ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages });
-      }
+      const input = closedInputOf(row.task);
+      if (input) closeHistoryTask(input);
     }
     // Forget every task that is no longer listed (a startup failure never reaches `settled`); one waiting for its receipt is still needed.
     for (const id of new Set([...stores.current.keys(), ...meta.current.keys()])) {
@@ -509,7 +526,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       closed,
       unlisted: settled.length - closed,
     }));
-  }, [tasks, startupFailures, pendingClose, acceptedCloses, closeHistoryTask]);
+  }, [tasks, startupFailures, pendingClose, acceptedCloses, closeHistoryTask, closedInputOf]);
 
   // Sends a create with the folder plus this session's Safety (or the given one) and model. A bot's task passes the bot:
   // its model goes only while the catalog still offers it and it is not the default; the session's model choice is not used.
