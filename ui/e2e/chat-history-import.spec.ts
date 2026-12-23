@@ -31,7 +31,11 @@ async function installHost(page: Page, scenario: Scenario) {
         if (command !== "chat_history" || !args?.request) throw "unavailable";
         const { action, id, ids, entry } = args.request;
         switch (action) {
-          case "list": return { outcome: "ok", notice: "none", generation: 0, entries: load() };
+          case "list": return { outcome: "ok", notice: "none", generation: 0, entries: load().map(({ messages, ...rest }) => ({ ...rest, messageCount: (messages as unknown[]).length })) };
+          case "get": {
+            const found = load().find((row) => row.id === id);
+            return found ? { outcome: "chat", entry: found } : { outcome: "invalid" };
+          }
           case "put": save([...load().filter((row) => row.id !== entry!.id), entry!]); return { outcome: "saved" };
           case "remove": save(load().filter((row) => row.id !== id)); return { outcome: "removed" };
           case "clear": save([]); return { outcome: "cleared" };

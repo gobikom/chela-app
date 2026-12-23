@@ -1,7 +1,7 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, listHistory, putHistory, quitReady, removeHistory, type HistoryEntry, type HistoryListing, type StoredChat } from "../bridge/chat-history";
+import { clearHistory, dismissHistoryNotice, getHistory, listHistory, putHistory, quitReady, removeHistory, type HistoryEntry, type HistoryListing, type StoredChat, type StoredSummary } from "../bridge/chat-history";
 import { createClosedTasks } from "../bridge/closed-tasks";
 import type { TaskId } from "../bridge/management";
 import i18n from "../i18n";
@@ -10,7 +10,7 @@ import { ChatHistoryNotices, ChatHistoryStatus, useChatHistory } from "./chat-hi
 
 vi.mock("../bridge/chat-history", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../bridge/chat-history")>()),
-  listHistory: vi.fn(), putHistory: vi.fn(), removeHistory: vi.fn(), clearHistory: vi.fn(), dismissHistoryNotice: vi.fn(), quitReady: vi.fn(),
+  listHistory: vi.fn(), getHistory: vi.fn(), putHistory: vi.fn(), removeHistory: vi.fn(), clearHistory: vi.fn(), dismissHistoryNotice: vi.fn(), quitReady: vi.fn(),
 }));
 
 const SENTINEL = "SENTINEL-ก-𝔘";
@@ -32,9 +32,10 @@ beforeEach(async () => {
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); });
 
-type Listing = null | "unavailable" | (Omit<HistoryListing, "generation"> & { generation?: number });
+type Listing = null | "unavailable" | (Omit<HistoryListing, "generation" | "entries"> & { generation?: number; entries: StoredChat[] });
+const summaryOf = (c: StoredChat): StoredSummary => { const { messages, ...rest } = c; return { ...rest, messageCount: messages.length }; };
 type ListArg = Listing | Promise<Listing>;
-const withGeneration = (list: Listing) => (list !== null && typeof list === "object" ? { generation: 1, ...list } : list);
+const withGeneration = (list: Listing): HistoryListing | "unavailable" | null => (list !== null && typeof list === "object" ? { generation: 1, ...list, entries: list.entries.map(summaryOf) } : list);
 const pending = () => {
   let resolve: (value: Listing) => void = () => {};
   const promise = new Promise<Listing>((done) => { resolve = done; });
@@ -42,6 +43,10 @@ const pending = () => {
 };
 function setup(list: ListArg) {
   vi.mocked(listHistory).mockImplementation(() => (list instanceof Promise ? list.then(withGeneration) : Promise.resolve(withGeneration(list))));
+  vi.mocked(getHistory).mockImplementation(async (id) => {
+    const found = (list instanceof Promise ? undefined : list);
+    return (found !== null && typeof found === "object" ? found.entries.find((c) => c.id === id) : undefined) ?? "failed";
+  });
   const closedTasks = createClosedTasks();
   const view = renderHook(() => useChatHistory({ closedTasks }));
   return { closedTasks, view };
@@ -73,8 +78,18 @@ describe("useChatHistory", () => {
     expect(view.result.current.notices).toMatchObject({ setAside: true, notKept: false, unavailable: false, saveFailed: false });
     const rows = closedTasks.getState();
     expect(rows.map((r) => r.number)).toEqual([3, 2, 1]);
-    expect(rows[1]).toMatchObject({ historyId: hex(2), messages: [{ id: "h0", role: "user", text: "q2" }, { id: "h1", role: "assistant", text: "a2" }] });
+    // The list carries no text: a listed row is empty and marked until its chat is opened.
+    expect(rows[1]).toMatchObject({ historyId: hex(2), unloaded: true, messages: [] });
     expect(rows[0]!.messages).toBeNull();
+    expect(rows[0]).not.toHaveProperty("unloaded");
+    expect(getHistory).not.toHaveBeenCalled();
+    await expect(view.result.current.load(rows[1]!)).resolves.toBe("ok");
+    expect(getHistory).toHaveBeenCalledWith(hex(2));
+    expect(closedTasks.getState()[1]).toMatchObject({ messages: [{ id: "h0", role: "user", text: "q2" }, { id: "h1", role: "assistant", text: "a2" }] });
+    expect(closedTasks.getState()[1]).not.toHaveProperty("unloaded");
+    vi.mocked(getHistory).mockResolvedValueOnce("failed");
+    await expect(view.result.current.load(closedTasks.getState()[2]!)).resolves.toBe("failed");
+    expect(closedTasks.getState()[2]).toMatchObject({ unloaded: true, messages: [] });
     expect(rows[2]).not.toHaveProperty("importId");
   });
 
@@ -157,6 +172,11 @@ describe("useChatHistory", () => {
     expect(failed).toBeInstanceOf(Promise);
     await expect(failed).resolves.toBe("failed");
     expect(closedTasks.getState()).toHaveLength(2);
+    // A listed row has no text yet: it is never written back empty, and once its chat is read it can be.
+    act(() => view.result.current.refreshed(newer!.id));
+    await turn();
+    expect(putHistory).not.toHaveBeenCalled();
+    await expect(view.result.current.load(newer!)).resolves.toBe("ok");
     // Nothing is held against the chat after a failed Remove: writing it again goes through.
     act(() => view.result.current.refreshed(newer!.id));
     await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));

@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, listHistory, putHistory, quitReady, removeHistory, type StoredChat } from "../bridge/chat-history";
+import { clearHistory, dismissHistoryNotice, getHistory, listHistory, putHistory, quitReady, removeHistory, type StoredChat, type StoredSummary } from "../bridge/chat-history";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -11,7 +11,7 @@ import { FixtureSocket } from "../test/fixture-socket";
 
 vi.mock("../bridge/chat-history", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../bridge/chat-history")>()),
-  listHistory: vi.fn(), putHistory: vi.fn(), removeHistory: vi.fn(), clearHistory: vi.fn(), dismissHistoryNotice: vi.fn(), quitReady: vi.fn(),
+  listHistory: vi.fn(), getHistory: vi.fn(), putHistory: vi.fn(), removeHistory: vi.fn(), clearHistory: vi.fn(), dismissHistoryNotice: vi.fn(), quitReady: vi.fn(),
 }));
 
 const first = "0000000000000001";
@@ -21,6 +21,13 @@ const stored = (n: number, extra: Partial<StoredChat> = {}): StoredChat => ({
   version: 1, id: hex(n), source: "closed", number: n, name: null, folder: `~/proj${n}`, closedAt: Date.now() - n * 60_000,
   truncated: false, tooLong: false, messages: [{ role: "user", text: `question ${n}` }, { role: "assistant", text: `answer ${n}` }], ...extra,
 });
+
+const summaryOf = (c: StoredChat): StoredSummary => { const { messages, ...rest } = c; return { ...rest, messageCount: messages.length }; };
+/** The host's list (no text) and its one-chat read, from whole chats. */
+function host(chats: StoredChat[], notice: "none" | "set_aside" | "not_kept" = "none") {
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice, entries: chats.map(summaryOf) });
+  vi.mocked(getHistory).mockImplementation(async (id) => chats.find((c) => c.id === id) ?? "failed");
+}
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -43,10 +50,10 @@ const rows = () => Array.from(document.querySelectorAll<HTMLElement>("[data-clos
 const hint = () => document.querySelector("[data-home-history-soon]") as HTMLElement;
 
 it("a desktop that keeps history lists the stored chats after a launch and says they are kept on this computer", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [stored(1), stored(2), stored(3, { source: "imported-codex", number: 0, folder: null })] });
+  host([stored(1), stored(2), stored(3, { source: "imported-codex", number: 0, folder: null })], "none");
   app();
   await waitFor(() => expect(rows()).toHaveLength(3));
-  expect(hint()).toHaveTextContent(en["home.history.kept"]);
+  expect(hint()).toHaveTextContent(en["home.history.kept"].replace("{{max}}", "50"));
   expect(rows()[0]).toHaveTextContent(/Closed .*\d/);
   expect(rows()[2]).toHaveTextContent(en["closed.imported_codex"]);
   await userEvent.click(rows()[1]!);
@@ -59,12 +66,12 @@ it("keeps the old hint and sends nothing when the host keeps no history", async 
   vi.mocked(listHistory).mockResolvedValue(null);
   app();
   await waitFor(() => expect(listHistory).toHaveBeenCalled());
-  expect(hint()).toHaveTextContent(en["home.history.soon"]);
+  expect(hint()).toHaveTextContent(en["home.history.soon"].replace("{{max}}", "50"));
   expect(document.querySelector("[data-history-notice]")).toBeNull();
 });
 
 it("shows the set-aside notice once with Dismiss, and Dismiss tells the host", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "set_aside", entries: [stored(1)] });
+  host([stored(1)], "set_aside");
   app();
   expect(await screen.findByText(en["history.set_aside"], { selector: "[data-history-notice] *" })).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: en["history.dismiss"] }));
@@ -77,11 +84,11 @@ it("says the history cannot be read, in Thai too, and keeps working in memory", 
   vi.mocked(listHistory).mockResolvedValue("unavailable");
   app();
   expect(await screen.findByText(th["history.unavailable"], { selector: "[data-history-notice] *" })).toBeVisible();
-  expect(hint()).toHaveTextContent(th["home.history.soon"]);
+  expect(hint()).toHaveTextContent(th["home.history.soon"].replace("{{max}}", "50"));
 });
 
 it("Remove deletes the stored copy and drops the row; a failure keeps the row and says why", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [stored(1), stored(2)] });
+  host([stored(1), stored(2)], "none");
   app();
   await waitFor(() => expect(rows()).toHaveLength(2));
   vi.mocked(removeHistory).mockResolvedValueOnce("failed");
@@ -97,7 +104,7 @@ it("Remove deletes the stored copy and drops the row; a failure keeps the row an
 });
 
 it("a task closed through the real close path is saved as a closed chat, and a failed save is a warn badge plus one line", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [] });
+  host([], "none");
   const { management, sockets } = app([initial]);
   const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   act(() => { task.onopen?.(); task.frame({ type: "turn_started" }); task.frame({ type: "text", text: "All done" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
@@ -119,7 +126,7 @@ const second = "0000000000000002";
 const quitSave = () => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave();
 
 it("Quit closes every open task through the close path: both are saved as Earlier chats, then the host is told", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [] });
+  host([], "none");
   const { sockets } = app([initial, { task: second, request: "001122aabbccddee", phase: "ready" }]);
   for (const id of [first, second]) {
     await waitFor(() => expect(sockets.has(`ws://127.0.0.1:44125/task/${id}/ws`)).toBe(true));
@@ -142,7 +149,7 @@ it("Quit closes every open task through the close path: both are saved as Earlie
 });
 
 it("Quit still completes when a write fails: that chat is just not kept", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [] });
+  host([], "none");
   const { sockets } = app([initial]);
   const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   act(() => { task.onopen?.(); task.frame({ type: "turn_started" }); task.frame({ type: "text", text: "All done" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
@@ -151,4 +158,40 @@ it("Quit still completes when a write fails: that chat is just not kept", async 
   act(() => quitSave());
   await waitFor(() => expect(quitReady).toHaveBeenCalledTimes(1));
   expect(putHistory).toHaveBeenCalledTimes(1);
+});
+
+const openRow = async (n: number) => { await waitFor(() => expect(rows().length).toBeGreaterThan(n)); await userEvent.click(rows()[n]!); };
+
+it("a listed chat shows a loading line while its text is read, then the chat; Save and Continue wait for it (#511)", async () => {
+  host([stored(1), stored(2, { source: "imported-codex", number: 0, folder: null })]);
+  let release: (chat: StoredChat) => void = () => {};
+  vi.mocked(getHistory).mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+  app();
+  await openRow(1);
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  expect(view.querySelector("[data-closed-loading]")).toHaveTextContent(en["closed.loading"]);
+  expect(view.querySelector("[data-closed-save]")).toBeNull();
+  expect(view.querySelector("[data-continue]")).toBeNull();
+  expect(within(view).queryByText("answer 2")).toBeNull();
+  await act(async () => { release(stored(2, { source: "imported-codex", number: 0, folder: null })); });
+  expect(await within(view).findByText("answer 2")).toBeVisible();
+  expect(view.querySelector("[data-closed-loading]")).toBeNull();
+  expect(view.querySelector("[data-closed-save]")).not.toBeNull();
+  expect(getHistory).toHaveBeenCalledTimes(1);
+});
+
+it("a chat the desktop cannot read says so, keeps Remove, and Try again reads it (#511)", async () => {
+  host([stored(1), stored(2)]);
+  const chat = stored(2);
+  vi.mocked(getHistory).mockResolvedValueOnce("failed").mockResolvedValue(chat);
+  app();
+  await openRow(1);
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  expect(await within(view).findByRole("alert")).toHaveTextContent(en["closed.load_failed"]);
+  expect(view.querySelector("[data-closed-remove]")).not.toBeNull();
+  expect(view.querySelector("[data-closed-save]")).toBeNull();
+  await userEvent.click(within(view).getByRole("button", { name: en["closed.load_retry"] }));
+  expect(await within(view).findByText("answer 2")).toBeVisible();
+  expect(view.querySelector("[data-closed-load-failed]")).toBeNull();
+  expect(getHistory).toHaveBeenCalledTimes(2);
 });

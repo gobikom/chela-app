@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  clearHistory, dismissHistoryNotice, listHistory, newHistoryId, putHistory, quitReady, removeHistory,
-  type HistoryEntry, type HistoryNotice, type StoredChat, type StoredMessage,
+  clearHistory, dismissHistoryNotice, getHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory,
+  type HistoryEntry, type HistoryNotice, type StoredMessage, type StoredSummary,
 } from "../bridge/chat-history";
 import { fitsCap, type ClosedInput, type ClosedMessage, type ClosedTask, type ClosedTasks } from "../bridge/closed-tasks";
 import type { TaskId } from "../bridge/management";
@@ -39,6 +39,8 @@ export type ChatImportControl = {
   batching?: boolean;
   /** How many chats are kept now (closed tasks and imported chats), against `CLOSED_LIMIT`. */
   saved?: number;
+  /** The first answer about the stored chats is in, so `saved` counts them all. Absent: nothing to wait for. */
+  ready?: boolean;
 };
 export const ChatImportContext = createContext<ChatImportControl | null>(null);
 export function useChatImportControl(): ChatImportControl | null {
@@ -69,10 +71,11 @@ function toMessage(message: StoredMessage, index: number): ClosedMessage {
 }
 
 /** The rows the page lists: a stored chat comes back as a closed row. */
-function rowOf(chat: StoredChat): ClosedTask {
+function rowOf(chat: StoredSummary): ClosedTask {
   return {
     id: `history-${chat.id}` as TaskId, source: chat.source, number: chat.number, name: chat.name, folder: chat.folder, closedAt: chat.closedAt,
-    messages: chat.tooLong ? null : chat.messages.map(toMessage), historyId: chat.id,
+    // The list carries no text (#511): the messages come with `load` when the chat is opened.
+    messages: chat.tooLong ? null : [], historyId: chat.id, ...(!chat.tooLong && { unloaded: true as const }),
     ...(chat.truncated && { truncated: true }),
     ...(chat.origin !== undefined && { origin: chat.origin }),
   };
@@ -178,7 +181,8 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
 
   /** Queues a row's chat for writing (where history is kept, or while that is still being found out). */
   const save = useCallback((row: ClosedTask | undefined) => {
-    if (!row || (modeRef.current !== "kept" && modeRef.current !== "pending")) return;
+    // A row that was only listed has no text here: it is already stored, and writing it would empty it.
+    if (!row || row.unloaded === true || (modeRef.current !== "kept" && modeRef.current !== "pending")) return;
     persist(build(row));
   }, [persist]);
 
@@ -238,6 +242,15 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     }
   }, [closedTasks, pump]);
 
+  /** Reads a listed chat's messages from the host when it is opened (#511). */
+  const load = useCallback(async (row: ClosedTask): Promise<"ok" | "failed"> => {
+    if (row.historyId === undefined) return "failed";
+    const chat = await getHistory(row.historyId).catch(() => "failed" as const);
+    if (chat === "failed") return "failed";
+    closedTasks.fill(row.id, chat.messages.map(toMessage));
+    return "ok";
+  }, [closedTasks]);
+
   const dismiss = useCallback(() => { setHostNotice("none"); void dismissHistoryNotice(); }, []);
 
   /**
@@ -255,7 +268,8 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   }), [hostNotice, mode, failed]);
   const kept = mode === "kept";
   const control = useMemo<ChatHistoryControl>(() => ({ kept, clear }), [kept, clear]);
-  return useMemo(() => ({ kept, notices, dismiss, remove, clear, closeTask, imported: persistImported, refreshed: persistImported, quit, control }), [kept, notices, dismiss, remove, clear, closeTask, persistImported, quit, control]);
+  const ready = mode !== "pending";
+  return useMemo(() => ({ kept, ready, load, notices, dismiss, remove, clear, closeTask, imported: persistImported, refreshed: persistImported, quit, control }), [kept, ready, load, notices, dismiss, remove, clear, closeTask, persistImported, quit, control]);
 }
 
 const lines = (notices: HistoryNotices, t: (key: string) => string): { key: string; text: string; dismiss?: boolean }[] => [

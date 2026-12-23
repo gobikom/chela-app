@@ -951,7 +951,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // "Continue in chela" on an imported chat: a new task like Home's, whose first prompt is the chat as context + the request.
   function sendContinue(row: ClosedTask, typed: string) {
     const request = typed.trim();
-    if (request === "" || row.source === "closed" || row.messages === null) return;
+    if (request === "" || row.source === "closed" || row.messages === null || row.unloaded === true) return;
     const source = row.source === "imported-codex" ? "codex" : "claude-code";
     const prompt = buildContinuePrompt({ source, messages: row.messages, text: request });
     // With no room left for the transcript, the request alone can still be too big: start nothing, keep the draft (#507).
@@ -989,8 +989,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const { importFile: pickImportFile, busy: importBusy, notice: importNotice } = importChat;
   const { importFoundBatch, batching } = useImportFound(closedTasks, importedHistory);
   const savedCount = closedList.length;
-  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice, importFoundBatch, batching, saved: savedCount }),
-    [pickImportFile, importBusy, importNotice, importFoundBatch, batching, savedCount]);
+  const historyReady = history.ready;
+  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice, importFoundBatch, batching, saved: savedCount, ready: historyReady }),
+    [pickImportFile, importBusy, importNotice, importFoundBatch, batching, savedCount, historyReady]);
   const [removeFailed, setRemoveFailed] = useState<TaskId | null>(null);
   const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task) => {
@@ -1009,6 +1010,21 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     };
   }));
   const viewedClosed: ClosedTask | null = closedList.find((row) => row.id === viewing) ?? null;
+  // A chat that came from the stored list has no text yet (#511): the host reads it when the chat is opened.
+  const [loadFailed, setLoadFailed] = useState<{ id: TaskId; attempt: number } | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const unloadedId = viewedClosed?.unloaded === true ? viewedClosed.id : null;
+  const loadChat = history.load;
+  useEffect(() => {
+    if (unloadedId === null) return;
+    const row = closedTasks.getState().find((other) => other.id === unloadedId);
+    if (!row) return;
+    let live = true;
+    void loadChat(row).then((result) => { if (live && result === "failed") setLoadFailed({ id: unloadedId, attempt: loadAttempt }); });
+    return () => { live = false; };
+  }, [unloadedId, loadAttempt, loadChat, closedTasks]);
+  const closedLoad: "loading" | "failed" | undefined = viewedClosed?.unloaded !== true ? undefined
+    : loadFailed?.id === viewedClosed.id && loadFailed.attempt === loadAttempt ? "failed" : "loading";
   // The viewed row went away (evicted by newer closes) while open: back to Home, focus on its list rather than the body.
   const viewLost = useRef(false);
   useLayoutEffect(() => {
@@ -1177,13 +1193,13 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       ))}
       </TaskView>
       {homeOn && viewedClosed && (
-        <ClosedTaskView task={viewedClosed} onBack={backFromClosed}
+        <ClosedTaskView task={viewedClosed} onBack={backFromClosed} load={closedLoad} onRetry={() => setLoadAttempt((n) => n + 1)}
           onContinue={(typed) => sendContinue(viewedClosed, typed)}
           start={{ folder: homeFolder, recent, onFolder: (folder) => { setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, sending: homeSending, error: homeError,
             modelOpen: homeModelOpen, onModelOpened: () => setHomeModelOpen(false) }}
           onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}
           onSave={(row) => {
-            if (!row.messages) return;
+            if (!row.messages || row.unloaded === true) return;
             const messages = row.messages.map((m) => ({ ...m }));
             if (row.source === "closed") saveChat.saveMessages(messages, Math.max(row.number, 1), row.name);
             else if (row.source === "imported-codex") saveChat.saveMessages(messages, 0, t("closed.imported_codex"), "Codex");
