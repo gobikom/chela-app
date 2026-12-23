@@ -75,6 +75,25 @@ fn at(path: &Path, seconds: u64) {
 const BOTH: [Source; 2] = [Source::ClaudeCode, Source::Codex];
 const NEVER: &dyn Fn() -> bool = &|| false;
 
+/// One scan against a registry of its own, without the thread and the wait (see `bounded` for those).
+fn run(
+    registry: &Registry,
+    home: &Path,
+    wanted: &[Source],
+    limits: Limits,
+    walk_over: &dyn Fn() -> bool,
+    title_over: &dyn Fn() -> bool,
+    imported: impl FnOnce() -> BTreeSet<(Source, String)>,
+) -> Reply {
+    let Some(_running) = registry.claim() else {
+        return Reply::Busy;
+    };
+    match prepare(home, wanted, limits, walk_over, title_over, imported) {
+        Ok(prepared) => prepared.commit(registry),
+        Err(reply) => reply,
+    }
+}
+
 fn limits() -> Limits {
     Limits::DEFAULT
 }
@@ -913,4 +932,188 @@ fn the_scan_reply_has_no_path_or_file_name() {
         .collect();
     top.sort_unstable();
     assert_eq!(top, ["outcome", "partial", "rows", "scan", "sources"]);
+}
+
+// ---- the visit cap keeps what was admitted -----------------------------------------------------------------
+
+#[test]
+fn the_visit_cap_keeps_the_rows_admitted_before_it() {
+    let tmp = home();
+    codex(tmp.path(), "2026/12/22", UUID_A, "first");
+    codex(tmp.path(), "2026/12/22", UUID_B, "second");
+    // Entries: year, month, day, file 1, file 2. A cap of 4 admits the first file and stops at the second.
+    let cap = Limits {
+        list_max: 1_000,
+        visit_max: 4,
+    };
+    let result = found_scan(tmp.path(), &BOTH, cap, NEVER);
+    assert!(result.partial);
+    assert_eq!(result.items.len(), 1);
+    // A cap that fits them all keeps both and is not partial.
+    let cap = Limits {
+        list_max: 1_000,
+        visit_max: 5,
+    };
+    let result = found_scan(tmp.path(), &BOTH, cap, NEVER);
+    assert!(!result.partial);
+    assert_eq!(result.items.len(), 2);
+}
+
+#[test]
+fn the_clock_runs_out_on_a_later_file_but_earlier_rows_stay() {
+    let tmp = home();
+    codex(tmp.path(), "2026/12/22", UUID_A, "first");
+    codex(tmp.path(), "2026/12/22", UUID_B, "second");
+    // How many times a whole scan asks the clock.
+    let asked = Cell::new(0);
+    let counting = || {
+        asked.set(asked.get() + 1);
+        false
+    };
+    assert_eq!(
+        found_scan(tmp.path(), &BOTH, limits(), &counting)
+            .items
+            .len(),
+        2
+    );
+    // Then run it with the clock running out at every possible call: a scan that was cut keeps what it had
+    // admitted, never more than there is, and some cut lands between the two files.
+    let mut kept_one_cut = false;
+    let mut last = 0;
+    for after in 0..=asked.get() {
+        let calls = Cell::new(0);
+        let over = || {
+            calls.set(calls.get() + 1);
+            calls.get() > after
+        };
+        let result = found_scan(tmp.path(), &BOTH, limits(), &over);
+        assert!(result.items.len() <= 2 && result.items.len() >= last);
+        last = result.items.len();
+        assert!(result.partial || result.items.len() == 2);
+        kept_one_cut |= result.partial && result.items.len() == 1;
+    }
+    assert!(kept_one_cut);
+}
+
+// ---- I/O errors make the scan partial ------------------------------------------------------------------------
+
+#[cfg(unix)]
+#[test]
+fn a_root_that_cannot_be_checked_makes_the_scan_partial() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "prompt");
+    let dot = tmp.path().join(".claude");
+    std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = found_scan(tmp.path(), &BOTH, limits(), NEVER);
+    std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(result.partial);
+        assert_eq!(status(&result, Source::ClaudeCode), Status::Missing);
+    }
+}
+
+/// A reader that fails: a read error is not the end of the file.
+struct Failing;
+
+impl std::io::Read for Failing {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Other.into())
+    }
+}
+
+impl BufRead for Failing {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        Err(std::io::ErrorKind::Other.into())
+    }
+    fn consume(&mut self, _: usize) {}
+}
+
+#[test]
+fn a_read_error_is_not_the_end_of_the_file() {
+    let titled = title_from(Failing, Source::ClaudeCode, NEVER);
+    assert!(titled.failed && titled.title.is_none() && !titled.expired);
+    assert_eq!(header_from(Failing, NEVER), Header::Unreadable);
+}
+
+// ---- the command's own bound ---------------------------------------------------------------------------------
+
+fn leaked() -> &'static Registry {
+    Box::leak(Box::new(Registry::new()))
+}
+
+fn nothing() -> Prepared {
+    Prepared {
+        partial: false,
+        sources: Vec::new(),
+        rows: Vec::new(),
+        items: Vec::new(),
+    }
+}
+
+#[test]
+fn a_stalled_scan_is_given_up_on_and_its_late_result_is_discarded() {
+    let registry = leaked();
+    let (release, wait_for_it) = std::sync::mpsc::channel::<()>();
+    // Paused clock: the wait ends the moment the runtime has nothing else to do, with no sleeping.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let wait = Duration::from_secs(4);
+    let first = runtime.block_on(bounded(registry, wait, move || {
+        // The stalled reader: blocks until the test lets it go.
+        let _ = wait_for_it.recv();
+        Ok(nothing())
+    }));
+    assert!(matches!(first, Reply::Unavailable));
+    // The worker is alive and holds the slot: a second request is busy, and nothing started.
+    let second = runtime.block_on(bounded(registry, wait, || Ok(nothing())));
+    assert!(matches!(second, Reply::Busy));
+    // Let it finish; the slot frees only when its thread ends.
+    release.send(()).unwrap();
+    while registry.claim().is_none() {
+        std::thread::yield_now();
+    }
+    // Its late result never replaced the table.
+    assert_eq!(locked(&registry.table).scan, 0);
+    // The next scan runs normally and is number 1.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let third = runtime.block_on(bounded(registry, Duration::from_secs(60), || Ok(nothing())));
+    assert!(matches!(third, Reply::Sources { scan: 1, .. }));
+}
+
+#[test]
+fn a_scan_that_finishes_in_time_commits_and_frees_the_slot() {
+    let registry = leaked();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let reply = runtime.block_on(bounded(registry, Duration::from_secs(60), || Ok(nothing())));
+    assert!(matches!(reply, Reply::Sources { scan: 1, .. }));
+    let invalid = runtime.block_on(bounded(registry, Duration::from_secs(60), || {
+        Err(Reply::Invalid)
+    }));
+    assert!(matches!(invalid, Reply::Invalid));
+    while registry.claim().is_none() {
+        std::thread::yield_now();
+    }
+    assert_eq!(locked(&registry.table).scan, 1);
+}
+
+#[test]
+fn the_sources_debug_text_is_counts_only() {
+    let reply = Reply::Sources {
+        scan: 7,
+        partial: true,
+        sources: Vec::new(),
+        rows: Vec::new(),
+    };
+    let text = format!("{reply:?}");
+    assert!(text.contains("rows: 0") && !text.contains('7'));
 }

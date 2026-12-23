@@ -20,6 +20,12 @@
 //! opened, before every entry, and between every chunk read of a line; when it runs out the work stops at
 //! once and the reply is `partial`. An I/O error other than "not found" also makes the reply `partial`.
 //!
+//! The command does not trust the walk to honour the clock: it runs the scan on its own detached thread and
+//! waits at most [`TOTAL_BUDGET`] plus [`WAIT_MARGIN`] ([`bounded`], after `bridge/src/preview.rs`). When the
+//! wait is over it answers `unavailable`; the thread keeps the "a scan is running" slot until it really ends
+//! (a second request answers `busy`), and its late result is discarded (a per-scan ticket decides, under
+//! lock, whether the scan may replace the table).
+//!
 //! The scan never touches the history store in this part: the keys of already-imported chats arrive from the
 //! caller (none in PR 1), and the scan holds no lock but its own table's.
 use crate::chat_history::command::Reply;
@@ -42,6 +48,8 @@ pub(crate) const VISIT_MAX: usize = 20_000;
 const TOTAL_BUDGET: Duration = Duration::from_secs(3);
 /// The part of [`TOTAL_BUDGET`] the walk may use; titles get the rest (at least one second).
 const WALK_BUDGET: Duration = Duration::from_secs(2);
+/// How long past [`TOTAL_BUDGET`] the command waits for the scan thread before it gives up on it.
+const WAIT_MARGIN: Duration = Duration::from_millis(500);
 /// The most bytes of a file read to find its title.
 const HEAD_MAX: u64 = 1024 * 1024;
 /// A line longer than this is skipped, not parsed.
@@ -128,13 +136,24 @@ fn roots(home: &Path) -> [(Source, PathBuf); 2] {
     ]
 }
 
-fn real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+/// Whether `path` is a real folder (not a link). "Not there" is `false`; any other error also makes the
+/// answer `false` and marks the scan incomplete.
+fn real_dir(path: &Path, budget: &mut Budget) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_dir(),
+        Err(error) => {
+            // A parent that is a file answers `NotADirectory`: the same as not being there.
+            if error.kind() != std::io::ErrorKind::NotADirectory {
+                budget.failed(&error);
+            }
+            false
+        }
+    }
 }
 
 /// A root is there only when it and its parent (`.claude`, `.codex`) are real folders, not links.
-fn root_status(root: &Path) -> Status {
-    if root.parent().is_some_and(real_dir) && real_dir(root) {
+fn root_status(root: &Path, budget: &mut Budget) -> Status {
+    if root.parent().is_some_and(|parent| real_dir(parent, budget)) && real_dir(root, budget) {
         Status::Found
     } else {
         Status::Missing
@@ -168,9 +187,9 @@ impl Budget<'_> {
         true
     }
 
-    /// Counts one directory entry (an error entry too); false once a cap is hit (and from then on).
-    fn step(&mut self) -> bool {
-        if !self.check() {
+    /// Counts one entry against the visit cap (the clock is checked separately, before the iterator advances).
+    fn count(&mut self) -> bool {
+        if self.stopped {
             return false;
         }
         self.visited += 1;
@@ -193,27 +212,38 @@ impl Budget<'_> {
     }
 }
 
-/// The entries of `dir` (at most what the budget allows), each with its own `lstat`. Nothing is opened once
-/// the budget is spent; every entry, an error one too, is counted.
-fn entries(dir: &Path, budget: &mut Budget) -> Vec<(OsString, PathBuf, std::fs::Metadata)> {
+/// Calls `f` for each entry of `dir`, each with its own `lstat`, one at a time: what `f` admits is kept
+/// even if the budget runs out on a later entry. Nothing is opened once the budget is spent; the clock is
+/// checked before the directory is opened and before every advance of the iterator, and every entry, an
+/// error one too, is counted. `f` may stop the walk (`budget.stopped`).
+fn each(
+    dir: &Path,
+    budget: &mut Budget,
+    f: &mut dyn FnMut(&mut Budget, OsString, PathBuf, std::fs::Metadata),
+) {
     if !budget.check() {
-        return Vec::new();
+        return;
     }
     #[cfg(test)]
     {
         budget.opens += 1;
     }
-    let read = match std::fs::read_dir(dir) {
+    let mut read = match std::fs::read_dir(dir) {
         Ok(read) => read,
         Err(error) => {
             budget.failed(&error);
-            return Vec::new();
+            return;
         }
     };
-    let mut out = Vec::new();
-    for entry in read {
-        if !budget.step() {
-            break;
+    loop {
+        if !budget.check() {
+            return;
+        }
+        let Some(entry) = read.next() else {
+            return;
+        };
+        if !budget.count() {
+            return;
         }
         let entry = match entry {
             Ok(entry) => entry,
@@ -224,11 +254,10 @@ fn entries(dir: &Path, budget: &mut Budget) -> Vec<(OsString, PathBuf, std::fs::
         };
         let path = entry.path();
         match std::fs::symlink_metadata(&path) {
-            Ok(meta) => out.push((entry.file_name(), path, meta)),
+            Ok(meta) => f(budget, entry.file_name(), path, meta),
             Err(error) => budget.failed(&error),
         }
     }
-    out
 }
 
 fn uuid_shaped(text: &str) -> bool {
@@ -283,56 +312,58 @@ fn found(source: Source, origin: String, path: PathBuf, meta: &std::fs::Metadata
 /// `projects/<dir>/<uuid>.jsonl`: depth exactly 2. Folders inside `<dir>` (sub-agent logs) are never entered.
 fn walk_claude(root: &Path, budget: &mut Budget) -> Vec<Found> {
     let mut out = Vec::new();
-    for (_, project, meta) in entries(root, budget) {
+    each(root, budget, &mut |budget, _, project, meta| {
         if !meta.is_dir() {
-            continue;
+            return;
         }
-        for (name, path, meta) in entries(&project, budget) {
+        each(&project, budget, &mut |_, name, path, meta| {
             if let (true, Some(origin)) = (meta.is_file(), claude_origin(&name)) {
                 out.push(found(Source::ClaudeCode, origin, path, &meta));
             }
-        }
-    }
+        });
+    });
     out
 }
 
-/// `sessions/YYYY/MM/DD/rollout-…-<uuid>.jsonl`: depth exactly 4, digit folders only.
+/// `sessions/YYYY/MM/DD/rollout-…-<uuid>.jsonl`: depth exactly 4, digit folders only, and a first line that
+/// is a `session_meta` record. Each file is admitted (or not) as soon as it is seen.
 fn walk_codex(root: &Path, budget: &mut Budget) -> Vec<Found> {
     let mut out = Vec::new();
-    for (year, year_path, meta) in entries(root, budget) {
+    each(root, budget, &mut |budget, year, year_path, meta| {
         if !(meta.is_dir() && digits(&year, 4)) {
-            continue;
+            return;
         }
-        for (month, month_path, meta) in entries(&year_path, budget) {
-            if !(meta.is_dir() && digits(&month, 2)) {
-                continue;
-            }
-            for (day, day_path, meta) in entries(&month_path, budget) {
-                if !(meta.is_dir() && digits(&day, 2)) {
-                    continue;
+        each(
+            &year_path,
+            budget,
+            &mut |budget, month, month_path, meta| {
+                if !(meta.is_dir() && digits(&month, 2)) {
+                    return;
                 }
-                for (name, path, meta) in entries(&day_path, budget) {
-                    let (true, Some(origin)) = (meta.is_file(), codex_origin(&name)) else {
-                        continue;
-                    };
-                    let item = found(Source::Codex, origin, path, &meta);
-                    // A Codex session starts with a `session_meta` record; a file that does not is not one.
-                    if !budget.check() {
-                        return out;
+                each(&month_path, budget, &mut |budget, day, day_path, meta| {
+                    if !(meta.is_dir() && digits(&day, 2)) {
+                        return;
                     }
-                    match check_header(&item, budget.over) {
-                        Header::Yes => out.push(item),
-                        Header::No => {}
-                        Header::Unreadable => budget.incomplete = true,
-                        Header::Expired => {
-                            budget.stopped = true;
-                            return out;
+                    each(&day_path, budget, &mut |budget, name, path, meta| {
+                        let (true, Some(origin)) = (meta.is_file(), codex_origin(&name)) else {
+                            return;
+                        };
+                        let item = found(Source::Codex, origin, path, &meta);
+                        // A Codex session starts with a `session_meta` record; a file that does not is not one.
+                        if !budget.check() {
+                            return;
                         }
-                    }
-                }
-            }
-        }
-    }
+                        match check_header(&item, budget.over) {
+                            Header::Yes => out.push(item),
+                            Header::No => {}
+                            Header::Unreadable => budget.incomplete = true,
+                            Header::Expired => budget.stopped = true,
+                        }
+                    });
+                });
+            },
+        );
+    });
     out
 }
 
@@ -357,7 +388,12 @@ fn scan(home: &Path, wanted: &[Source], limits: Limits, walk_over: &dyn Fn() -> 
     let mut statuses = Vec::new();
     let mut items = Vec::new();
     for (source, root) in roots(home) {
-        let status = root_status(&root);
+        // Out of time before this root: it is not probed, and is reported as not found (the reply is partial).
+        let status = if budget.check() {
+            root_status(&root, &mut budget)
+        } else {
+            Status::Missing
+        };
         statuses.push((source, status));
         if status == Status::Missing || !wanted.contains(&source) {
             continue;
@@ -568,6 +604,8 @@ enum Line {
     Oversized,
     /// The clock ran out before the line ended.
     Expired,
+    /// The file could not be read (an I/O error, not the end of it).
+    Failed,
 }
 
 /// Reads one line into `line`, never holding more than `max` bytes. The clock is checked before every chunk
@@ -586,7 +624,7 @@ fn read_line<R: BufRead>(
         }
         let chunk = match reader.fill_buf() {
             Ok(chunk) => chunk,
-            Err(_) => return Line::Eof,
+            Err(_) => return Line::Failed,
         };
         if chunk.is_empty() {
             return match (any, oversized) {
@@ -623,6 +661,8 @@ fn read_line<R: BufRead>(
 struct Titled {
     title: Option<String>,
     expired: bool,
+    /// A read error: the result is not complete.
+    failed: bool,
 }
 
 /// The title of a chat given its first bytes: the first typed user text, cleaned. A line over
@@ -630,22 +670,24 @@ struct Titled {
 /// between chunk reads and between parses.
 fn title_from<R: BufRead>(mut reader: R, source: Source, over: &dyn Fn() -> bool) -> Titled {
     let mut line = Vec::new();
-    let none = |expired| Titled {
+    let none = |expired, failed| Titled {
         title: None,
         expired,
+        failed,
     };
     loop {
         match read_line(&mut reader, &mut line, LINE_MAX, over) {
-            Line::Eof => return none(false),
-            Line::Expired => return none(true),
+            Line::Eof => return none(false, false),
+            Line::Expired => return none(true, false),
+            Line::Failed => return none(false, true),
             Line::Oversized => continue,
             Line::Whole => {}
         }
         if over() {
-            return none(true);
+            return none(true, false);
         }
         let Ok(text) = std::str::from_utf8(&line) else {
-            return none(false);
+            return none(false, false);
         };
         let Ok(Value::Object(record)) = serde_json::from_str::<Value>(text) else {
             continue;
@@ -654,6 +696,7 @@ fn title_from<R: BufRead>(mut reader: R, source: Source, over: &dyn Fn() -> bool
             return Titled {
                 title: clean(&typed),
                 expired: false,
+                failed: false,
             };
         }
     }
@@ -674,9 +717,11 @@ fn open_found(item: &Found) -> std::io::Result<std::fs::File> {
 fn title_of(item: &Found, over: &dyn Fn() -> bool) -> Titled {
     match open_found(item) {
         Ok(file) => title_from(BufReader::new(file.take(HEAD_MAX)), item.source, over),
+        // Cannot be opened (a permission error, a swap): the row is listed without a title.
         Err(_) => Titled {
             title: None,
             expired: false,
+            failed: false,
         },
     }
 }
@@ -696,6 +741,7 @@ fn header_from<R: BufRead>(mut reader: R, over: &dyn Fn() -> bool) -> Header {
     let mut line = Vec::new();
     match read_line(&mut reader, &mut line, LINE_MAX, over) {
         Line::Expired => Header::Expired,
+        Line::Failed => Header::Unreadable,
         Line::Eof | Line::Oversized => Header::No,
         Line::Whole => {
             let record = std::str::from_utf8(&line)
@@ -737,6 +783,12 @@ pub(crate) struct Registry {
     scanning: AtomicBool,
 }
 
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Registry {
     pub(crate) const fn new() -> Self {
         Self {
@@ -748,7 +800,7 @@ impl Registry {
         }
     }
 
-    /// Claims the one running scan; `None` when another is running.
+    /// Claims the one running scan; `None` when another is running. The slot is held until the guard drops.
     fn claim(&self) -> Option<Running<'_>> {
         // Lazy: `then_some` would build (and drop, clearing the flag) a guard that was never granted.
         (!self.scanning.swap(true, Ordering::AcqRel)).then(|| Running(&self.scanning))
@@ -756,10 +808,7 @@ impl Registry {
 
     /// Replaces the table whole; returns the new scan number.
     fn replace(&self, items: Vec<Found>) -> u32 {
-        let mut table = self
-            .table
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut table = locked(&self.table);
         table.scan = table.scan.wrapping_add(1).max(1);
         table.items.clear();
         table
@@ -779,43 +828,126 @@ impl Drop for Running<'_> {
 
 pub(crate) static REGISTRY: Registry = Registry::new();
 
-/// The scan the command runs: the real caps and clocks.
-pub(crate) fn sources(
-    home: &Path,
-    wanted: &[Source],
-    imported: impl FnOnce() -> BTreeSet<(Source, String)>,
+/// A finished scan, before it has a scan number. Holds the found files (paths): no `Debug`.
+struct Prepared {
+    partial: bool,
+    sources: Vec<SourceState>,
+    rows: Vec<Row>,
+    items: Vec<Found>,
+}
+
+impl Prepared {
+    /// Replaces the registry's table with this scan's files and answers with its rows.
+    fn commit(self, registry: &Registry) -> Reply {
+        let scan = registry.replace(self.items);
+        Reply::Sources {
+            scan,
+            partial: self.partial,
+            sources: self.sources,
+            rows: self.rows,
+        }
+    }
+}
+
+/// Where a scan stands, decided under one lock by the thread (commit) and the waiting command (give up).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Running,
+    /// The scan replaced the table; its reply is on its way.
+    Committed,
+    /// The command stopped waiting: the scan must not replace the table.
+    Abandoned,
+}
+
+/// The scan the command runs: the real caps and clocks, on its own thread, waited for with a bound.
+pub(crate) async fn sources(home: std::path::PathBuf, wanted: Vec<Source>) -> Reply {
+    bounded(&REGISTRY, TOTAL_BUDGET + WAIT_MARGIN, move || {
+        let start = Instant::now();
+        prepare(
+            &home,
+            &wanted,
+            Limits::DEFAULT,
+            &|| start.elapsed() > WALK_BUDGET,
+            &|| start.elapsed() > TOTAL_BUDGET,
+            // PR 1 never reads the history store: no chat is known to be imported yet.
+            BTreeSet::new,
+        )
+    })
+    .await
+}
+
+/// Runs `work` on its own detached thread and waits at most `wait` for it: the one authority over how long
+/// a scan may take, whatever the work does. One scan at a time: a request while one is running (also one the
+/// command gave up on, which holds the slot until its thread really ends) is `busy`. When the wait is over the
+/// answer is `unavailable`, and the late result is discarded: only a scan that is not abandoned may replace
+/// the table.
+async fn bounded(
+    registry: &'static Registry,
+    wait: Duration,
+    work: impl FnOnce() -> Result<Prepared, Reply> + Send + 'static,
 ) -> Reply {
-    let start = Instant::now();
-    run(
-        &REGISTRY,
-        home,
-        wanted,
-        Limits::DEFAULT,
-        &|| start.elapsed() > WALK_BUDGET,
-        &|| start.elapsed() > TOTAL_BUDGET,
-        imported,
-    )
+    let Some(running) = registry.claim() else {
+        return Reply::Busy;
+    };
+    let phase = std::sync::Arc::new(Mutex::new(Phase::Running));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let thread_phase = phase.clone();
+    let spawned = std::thread::Builder::new()
+        .name("chat-sources".into())
+        .spawn(move || {
+            let _running = running; // released when the thread ends, not when the command stops waiting
+            let reply = match work() {
+                Ok(prepared) => {
+                    let mut phase = locked(&thread_phase);
+                    if *phase == Phase::Abandoned {
+                        return;
+                    }
+                    *phase = Phase::Committed;
+                    prepared.commit(registry)
+                }
+                Err(reply) => reply,
+            };
+            let _ = tx.send(reply);
+        });
+    if spawned.is_err() {
+        return Reply::Unavailable;
+    }
+    match tokio::time::timeout(wait, &mut rx).await {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(_)) => Reply::Unavailable,
+        Err(_) => {
+            let abandoned = {
+                let mut phase = locked(&phase);
+                let running = *phase == Phase::Running;
+                if running {
+                    *phase = Phase::Abandoned;
+                }
+                running
+            };
+            if abandoned {
+                return Reply::Unavailable;
+            }
+            // Committed in the same instant: its reply is already on its way.
+            rx.await.unwrap_or(Reply::Unavailable)
+        }
+    }
 }
 
 /// One `sources` request. A source may be asked for once; none at all is invalid. `walk_over` and
 /// `title_over` say when the walk and the title reads are out of time; past `title_over` a row has no title
-/// and the reply is `partial`.
-fn run(
-    registry: &Registry,
+/// and the reply is `partial`. Does not touch the table: see [`Registry::replace`].
+fn prepare(
     home: &Path,
     wanted: &[Source],
     limits: Limits,
     walk_over: &dyn Fn() -> bool,
     title_over: &dyn Fn() -> bool,
     imported: impl FnOnce() -> BTreeSet<(Source, String)>,
-) -> Reply {
+) -> Result<Prepared, Reply> {
     let distinct: BTreeSet<Source> = wanted.iter().copied().collect();
     if wanted.is_empty() || distinct.len() != wanted.len() {
-        return Reply::Invalid;
+        return Err(Reply::Invalid);
     }
-    let Some(_running) = registry.claim() else {
-        return Reply::Busy;
-    };
     let Scan {
         mut partial,
         statuses,
@@ -833,6 +965,7 @@ fn run(
         }
         let titled = title_of(item, title_over);
         cut = titled.expired;
+        partial |= titled.failed;
         titles.push(titled.title);
     }
     partial |= cut;
@@ -850,7 +983,7 @@ fn run(
             imported: imported.contains(&(item.source, item.origin.clone())),
         })
         .collect();
-    let states = SOURCES
+    let sources = SOURCES
         .iter()
         .filter_map(|source| {
             let (_, status) = statuses.iter().find(|(s, _)| s == source)?;
@@ -861,13 +994,12 @@ fn run(
             })
         })
         .collect();
-    let scan = registry.replace(items);
-    Reply::Sources {
-        scan,
+    Ok(Prepared {
         partial,
-        sources: states,
+        sources,
         rows,
-    }
+        items,
+    })
 }
 
 #[cfg(test)]

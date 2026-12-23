@@ -99,13 +99,13 @@ impl std::fmt::Debug for Reply {
         match self {
             Self::Ok { entries, .. } => write!(f, "Reply::Ok {{ entries: {} }}", entries.len()),
             Self::Sources {
-                scan,
                 partial,
                 sources,
                 rows,
+                ..
             } => write!(
                 f,
-                "Reply::Sources {{ scan: {scan}, partial: {partial}, sources: {}, rows: {} }}",
+                "Reply::Sources {{ partial: {partial}, sources: {}, rows: {} }}",
                 sources.len(),
                 rows.len()
             ),

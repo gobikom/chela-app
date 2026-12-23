@@ -635,13 +635,8 @@ async fn sources_reply(
     let (true, Some(home)) = (supported(), home) else {
         return command::Reply::NotOffered;
     };
-    let wanted = wanted.to_vec();
     // No store, no lock: PR 1 only looks at the two tools' folders (the page's "already imported" flags come later).
-    let done = tauri::async_runtime::spawn_blocking(move || {
-        crate::chat_sources::sources(&home, &wanted, BTreeSet::new)
-    })
-    .await;
-    let reply = done.unwrap_or(command::Reply::Unavailable);
+    let reply = crate::chat_sources::sources(home, wanted.to_vec()).await;
     if reply.is_failure() {
         crate::stop_log::warning(command::log_line("sources", reply.code()));
     }

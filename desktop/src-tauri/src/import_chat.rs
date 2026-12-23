@@ -108,7 +108,7 @@ pub(crate) fn identity_of(meta: &std::fs::Metadata) -> Identity {
 }
 
 #[cfg(not(unix))]
-fn identity_of(_meta: &std::fs::Metadata) -> Identity {
+pub(crate) fn identity_of(_meta: &std::fs::Metadata) -> Identity {
     None
 }
 
