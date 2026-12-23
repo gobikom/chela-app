@@ -1276,5 +1276,13 @@
   "settings.history.cap": "นำเข้าได้ครั้งละไม่เกิน {{max}} แชท",
   "settings.history.stale": "แชทบางรายการย้ายหรือเปลี่ยนไปแล้วหลังสร้างรายการ ค้นหาอีกครั้งเพื่ออัปเดต",
   "settings.history.import_retry": "นำเข้าไม่ได้ในตอนนี้ ยังเลือกไว้ตามเดิม ลองอีกครั้ง",
-  "settings.history.evict": "ล่าสุดเก็บแชทใหม่สุดได้ {{max}} แชท การนำเข้านี้จะลบแชทที่บันทึกไว้เก่ากว่าออกเพื่อให้มีที่ว่าง"
+  "settings.history.evict": "ล่าสุดเก็บแชทใหม่สุดได้ {{max}} แชท การนำเข้านี้จะลบแชทที่บันทึกไว้เก่ากว่าออกเพื่อให้มีที่ว่าง",
+  "settings.history.find_label": "ค้นหาแชท",
+  "settings.history.find_placeholder": "พิมพ์ส่วนหนึ่งของชื่อแชท",
+  "settings.history.find_none": "ไม่มีแชทที่ตรงกัน",
+  "settings.history.find_shown_one": "แสดง {{count}} แชท",
+  "settings.history.find_shown_other": "แสดง {{count}} แชท",
+  "settings.history.provider_label": "แสดงแชทจาก",
+  "settings.history.provider_all": "ทั้งหมด",
+  "settings.history.partial": "อาจมีบางแชทที่ไม่แสดงในรายการ ค้นหาอีกครั้ง"
 }

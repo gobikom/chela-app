@@ -9,6 +9,7 @@ import { ChatHistoryNotices, type HistoryNotices } from "./chat-history";
 import { HomeComposer } from "./Composer";
 import { botName } from "./BotMenu";
 import { TaskMenu } from "./TaskMenu";
+import { matches } from "./match";
 import { unsafeName } from "./drawable";
 import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
@@ -149,13 +150,6 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
       </div>
     </div>
   );
-}
-
-/** Every word typed must appear in the row's text (v6 `hasAll`), whatever the case. */
-function matches(query: string, text: string): boolean {
-  const words = query.toLocaleLowerCase().split(/\s+/).filter((word) => word !== "");
-  const hay = text.toLocaleLowerCase();
-  return words.every((word) => hay.includes(word));
 }
 
 /**

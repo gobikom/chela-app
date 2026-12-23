@@ -7,8 +7,12 @@ import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Checkbox } from "../ui/Checkbox";
+import { Field } from "../ui/Field";
+import { ScrollFade } from "../ui/ScrollFade";
+import { Segmented } from "../ui/Segmented";
 import { Notice } from "../ui/Notice";
 import { unsafeName } from "./drawable";
+import { matches } from "./match";
 import type { ChatImportControl } from "./chat-history";
 
 const P = "settings.history.";
@@ -18,6 +22,11 @@ const SOURCES: readonly SourceId[] = ["claude_code", "codex"];
 const NAME: Record<SourceId, string> = { claude_code: "Claude Code", codex: "Codex" };
 
 type Phase = "looking" | "ready" | "unavailable" | "none";
+/** More rows than this and the list gets a find field. */
+const FIND_OVER = 20;
+/** How long typing in find must pause before the count is announced; the list itself narrows at once. */
+const ANNOUNCE_MS = 500;
+type Provider = "all" | SourceId;
 type Outcome = { kind: "done"; ok: number; total: number; gone: number } | { kind: "retry" } | null;
 type Answer = Awaited<ReturnType<typeof scanSources>>;
 
@@ -38,6 +47,11 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const [done, setDone] = useState<ReadonlySet<number>>(new Set());
   const [outcome, setOutcome] = useState<Outcome>(null);
   const [working, setWorking] = useState(false);
+  const [query, setQuery] = useState("");
+  // The announcement of how many chats are shown: typing is announced once it settles (about half a second), a provider change at once.
+  const [settled, setSettled] = useState("");
+  const [announced, setAnnounced] = useState<{ n: number; count: number } | null>(null);
+  const [provider, setProvider] = useState<Provider>("all");
   const [refreshing, setRefreshing] = useState(false);
   const alive = useRef(true);
   const latest = useRef(0);
@@ -48,6 +62,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const resultLine = useRef<HTMLParagraphElement>(null);
   const runButton = useRef<HTMLButtonElement>(null);
   const capId = useId();
+  const findId = useId();
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
@@ -93,9 +108,17 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     wasBatching.current = now;
   }, [importer.batching, phase, offered, look]);
 
-  const shown = useMemo(() => (scan?.rows ?? []).filter((row) => enabled.has(row.source)), [scan, enabled]);
+  // `inList`: the rows of the ticked sources. The selection lives here, so find and the provider filter only narrow what is drawn.
+  const inList = useMemo(() => (scan?.rows ?? []).filter((row) => enabled.has(row.source)), [scan, enabled]);
   const importable = (row: FoundChat) => !row.imported && !done.has(row.id);
-  const ticked = shown.filter((row) => selected.has(row.id) && importable(row));
+  const ticked = inList.filter((row) => selected.has(row.id) && importable(row));
+  const both = SOURCES.every((source) => inList.some((row) => row.source === source));
+  const showFind = inList.length > FIND_OVER;
+  const view = both ? provider : "all";
+  // Find matches the title the row shows (localized "Untitled chat" included), never a title the row refuses to draw.
+  const titleOf = useCallback((row: FoundChat) => (row.title !== null && row.title.trim() !== "" && !unsafeName(row.title) ? row.title : t(`${P}untitled`)), [t]);
+  const narrow = useCallback((who: Provider, text: string) => inList.filter((row) => (who === "all" || row.source === who) && (!showFind || matches(text, titleOf(row)))), [inList, showFind, titleOf]);
+  const shown = useMemo(() => narrow(view, query), [narrow, view, query]);
   const capped = ticked.length >= IMPORT_MAX;
   const evicts = ticked.length > 0 && ticked.length + (importer.saved ?? 0) > CLOSED_LIMIT;
   const foundSources = new Set((scan?.sources ?? []).filter((s) => s.status === "found" && s.count > 0).map((s) => s.source));
@@ -108,6 +131,12 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     ? new Intl.NumberFormat(i18n.language, { style: "unit", unit: "kilobyte", maximumFractionDigits: 0 }).format(Math.max(1, Math.round(bytes / 1024)))
     : new Intl.NumberFormat(i18n.language, { style: "unit", unit: "megabyte", maximumFractionDigits: 1 }).format(bytes / (1024 * 1024));
 
+  useEffect(() => {
+    if (query === settled) return;
+    const timer = window.setTimeout(() => { setSettled(query); setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(view, query).length })); }, ANNOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [query, settled, narrow, view]);
+
   const toggle = (id: number, on: boolean) => setSelected((now) => {
     const next = new Set(now);
     if (on) next.add(id); else next.delete(id);
@@ -115,9 +144,16 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   });
   const toggleSource = (source: SourceId, on: boolean) => {
     setEnabled((now) => { const next = new Set(now); if (on) next.add(source); else next.delete(source); return next; });
+    if (!on) setProvider("all");
     if (!on) setSelected((now) => new Set([...now].filter((id) => scan?.rows.find((row) => row.id === id)?.source !== source)));
   };
-  const selectNew = () => { if (!importing) setSelected(new Set(shown.filter(importable).slice(0, IMPORT_MAX).map((row) => row.id))); };
+  // Acts on what is shown and keeps what is already ticked, up to the cap.
+  const selectNew = () => {
+    if (importing) return;
+    const next = new Set(ticked.map((row) => row.id));
+    for (const row of shown) if (next.size < IMPORT_MAX && importable(row)) next.add(row.id);
+    setSelected(next);
+  };
 
   const run = async () => {
     if (!idle || !scan || !importFoundBatch || ticked.length === 0) return;
@@ -155,6 +191,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
       )}
       {phase === "ready" && scan && (
         <>
+          {scan.partial && <p data-import-partial className="m-0 text-13 text-muted">{t(`${P}partial`)}</p>}
           <h3 className={HEADING}>{t(`${P}sources`)}</h3>
           <Card variant="list" role="group" aria-label={t(`${P}sources`)} data-import-sources>
             {SOURCES.map((source) => {
@@ -186,13 +223,34 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                   {ticked.length > 0 && <Button variant="ghost" size="sm" data-import-select-none aria-disabled={importing || undefined} onClick={() => { if (!importing) setSelected(new Set()); }}>{t(`${P}select_none`)}</Button>}
                   {again}
                 </div>
-                <div role="group" aria-label={t(`${P}list_heading`)} className="flex flex-col divide-y divide-row-line">
-                  {shown.map((row) => {
+                {(showFind || both) && (
+                  <div role="search" className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    {showFind && (
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <label htmlFor={findId} className="text-13 text-muted">{t(`${P}find_label`)}</label>
+                        <Field id={findId} type="text" size="sm" value={query} data-import-find autoComplete="off" spellCheck={false}
+                          placeholder={t(`${P}find_placeholder`)} onChange={(event) => setQuery(event.target.value)} />
+                      </div>
+                    )}
+                    {both && (
+                      <Segmented kind="radio" name="history-provider" aria-label={t(`${P}provider_label`)} data-import-provider value={provider} onChange={(next) => { setProvider(next); setSettled(query); setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(next, query).length })); }}
+                        options={[{ value: "all", label: t(`${P}provider_all`) }, { value: "claude_code", label: NAME.claude_code }, { value: "codex", label: NAME.codex }]} />
+                    )}
+                  </div>
+                )}
+                {/* Always mounted: after the person has used find or the filter, a change says how many chats are shown (a repeated count differs by a space, so it is read again). */}
+                <p role="status" data-import-announce className="sr-only">{announced ? t(`${P}find_shown`, { count: announced.count }) + (announced.n % 2 === 0 ? "\u00a0" : "") : ""}</p>
+                {shown.length === 0 ? (
+                  <p data-import-none className="m-0 py-2 text-13 text-muted">{t(`${P}find_none`)}</p>
+                ) : (
+                  <ScrollFade role="group" aria-label={t(`${P}list_heading`)} data-import-scroll className="max-h-[300px] overflow-y-auto">
+                    <div className="flex flex-col divide-y divide-row-line">
+                      {shown.map((row) => {
                     const already = !importable(row);
                     const on = selected.has(row.id) && !already;
                     const blocked = !on && capped;
                     const badge = `import-already-${row.id}`;
-                    const title = row.title !== null && row.title.trim() !== "" && !unsafeName(row.title) ? row.title : t(`${P}untitled`);
+                    const title = titleOf(row);
                     return (
                       <div key={row.id} data-import-row={row.id} className="flex items-center gap-3 py-2">
                         <Checkbox checked={on} className="min-w-0 flex-1" onChange={(next) => toggle(row.id, next)}
@@ -206,6 +264,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     );
                   })}
                 </div>
+                  </ScrollFade>
+                )}
                 <div className="flex flex-wrap items-center gap-3 pt-1">
                   <div role="status" className="flex min-w-0 flex-1 flex-col text-13 text-muted">
                     <span data-import-selected>{t(`${P}selected`, { count: ticked.length })}</span>
