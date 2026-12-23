@@ -128,6 +128,4 @@ it("clears, marks unsaved and sets the history id without touching other rows", 
   store.setHistoryId(id(2), "b".repeat(32));
   expect(listener).toHaveBeenCalledTimes(1);
   expect(store.getState().find((r) => r.id === id(2))?.historyId).toBe("b".repeat(32));
-  store.clear();
-  expect(store.getState()).toEqual([]);
 });

@@ -551,8 +551,9 @@ impl Store {
     }
 
     /// Deletes every chat file, set-aside copy and staged file. Only names of exactly the expected shape are
-    /// touched, and only the ids whose files are gone are recorded as removed. The generation is bumped first, so
-    /// a write that was already on its way is dropped whatever its id.
+    /// touched. The generation is bumped first, so a write that was already on its way is dropped whatever its id.
+    /// An id is recorded as removed only when both of its exact paths are confirmed absent afterwards; any error
+    /// (a delete, or the folder walk itself) makes the whole Clear fail, so nothing is reported cleared that is not.
     pub(crate) fn clear(&self, st: &mut State) -> Result<(), HistoryError> {
         st.generation += 1;
         st.notice = None;
@@ -562,29 +563,43 @@ impl Store {
             st.tombstones.extend(known);
             return Ok(());
         }
+        let entries = std::fs::read_dir(self.dir()).map_err(|_| HistoryError::Unavailable)?;
+        self.clear_walk(st, known, entries.map(|e| e.map(|e| e.file_name())))
+    }
+
+    /// The walk of [`Self::clear`] over the names it was given (an `Err` is a folder entry that could not be read).
+    fn clear_walk(
+        &self,
+        st: &mut State,
+        known: Vec<String>,
+        names: impl Iterator<Item = io::Result<std::ffi::OsString>>,
+    ) -> Result<(), HistoryError> {
         let dir = self.dir();
-        let names = std::fs::read_dir(&dir).map_err(|_| HistoryError::Unavailable)?;
-        let mut failed: BTreeSet<String> = BTreeSet::new();
-        let mut gone: BTreeSet<String> = known.into_iter().collect();
-        let mut staged_failed = false;
-        for name in names.flatten().map(|e| e.file_name()) {
+        let mut seen: BTreeSet<String> = known.into_iter().collect();
+        let mut complete = true;
+        for name in names {
+            let Ok(name) = name else {
+                complete = false;
+                continue;
+            };
             let Some(name) = name.to_str() else { continue };
             if let Some(id) = id_of(name).or_else(|| bad_id_of(name)) {
-                if Self::remove_entry(&dir.join(name)).is_ok() {
-                    gone.insert(id.to_owned());
-                } else {
-                    failed.insert(id.to_owned());
-                }
-            } else if name.starts_with(STAGED_PREFIX)
-                && name.ends_with(STAGED_SUFFIX)
-                && std::fs::remove_file(dir.join(name)).is_err()
-            {
-                staged_failed = true;
+                seen.insert(id.to_owned());
+                complete &= Self::remove_entry(&dir.join(name)).is_ok();
+            } else if name.starts_with(STAGED_PREFIX) && name.ends_with(STAGED_SUFFIX) {
+                complete &= std::fs::remove_file(dir.join(name)).is_ok();
             }
         }
-        st.tombstones
-            .extend(gone.into_iter().filter(|id| !failed.contains(id)));
-        if failed.is_empty() && !staged_failed {
+        let absent = |path: PathBuf| matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        for id in seen {
+            let bad = dir.join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
+            if absent(self.path(&id)) && absent(bad) {
+                st.tombstones.insert(id);
+            } else {
+                complete = false;
+            }
+        }
+        if complete {
             Ok(())
         } else {
             Err(HistoryError::NotSaved)

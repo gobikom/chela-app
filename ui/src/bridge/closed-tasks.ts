@@ -62,8 +62,6 @@ export type ClosedTasks = {
   replaceImported: (id: TaskId, input: Pick<ImportedInput, "messages" | "truncated">) => void;
   /** Adds rows read from the history store (#483): merged with the rows of this session, same order and cap as the host's. */
   load: (rows: readonly ClosedTask[]) => void;
-  /** Empties the list (Settings › About › Clear chat history). */
-  clear: () => void;
   /** Ties a row to its stored chat. */
   setHistoryId: (id: TaskId, historyId: string) => void;
   /** Marks a row the desktop could not save (or clears the mark once it could). */
@@ -119,7 +117,6 @@ export function createClosedTasks(): ClosedTasks {
       if (fresh.length === 0) return;
       set([...list, ...fresh].sort(newestFirst).slice(0, CLOSED_LIMIT));
     },
-    clear: () => { if (list.length > 0) set([]); },
     setHistoryId: (id, historyId) => {
       if (list.some((row) => row.id === id && row.historyId !== historyId)) set(list.map((row) => row.id === id ? { ...row, historyId } : row));
     },

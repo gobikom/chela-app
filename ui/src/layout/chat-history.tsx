@@ -191,14 +191,23 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   }, [closedTasks]);
 
   const clear = useCallback(async (): Promise<"cleared" | "failed"> => {
+    // Clear targets the rows there are now. A chat closed while the host clears (Quit does that) is not one of them: its write waits in the
+    // queue and goes out with the generation the Clear returns.
+    const targeted = closedTasks.getState();
     clearing.current = true;
     try {
       const result = await clearHistory();
       if (result.generation !== undefined) generation.current = result.generation;
       if (!result.cleared) return "failed";
-      closedTasks.clear();
-      queued.current.clear();
-      setFailed(new Set());
+      for (const row of targeted) {
+        if (row.historyId !== undefined) queued.current.delete(row.historyId);
+        closedTasks.remove(row.id);
+      }
+      setFailed((now) => {
+        const gone = new Set(targeted.flatMap((row) => row.historyId ?? []));
+        const next = new Set([...now].filter((id) => !gone.has(id)));
+        return next.size === now.size ? now : next;
+      });
       setHostNotice("none");
       return "cleared";
     } finally {

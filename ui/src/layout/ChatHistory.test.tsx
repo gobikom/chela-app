@@ -230,7 +230,7 @@ describe("useChatHistory", () => {
     });
   });
 
-  it("Clear pauses the queue, then resumes it with the generation the host returned", async () => {
+  it("Clear pauses the queue, then resumes it with the generation the host returned; a chat closed meanwhile survives", async () => {
     const { closedTasks, view } = setup({ notice: "none", entries: [], generation: 3 });
     await settled(view, true);
     let release: (value: "saved") => void = () => {};
@@ -242,18 +242,16 @@ describe("useChatHistory", () => {
     vi.mocked(clearHistory).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
     let cleared: Promise<string> = Promise.resolve("");
     act(() => { cleared = view.result.current.clear(); });
-    // A close that arrives while the host clears waits in the queue; the Clear then takes the row with the rest.
+    // A close that arrives while the host clears waits in the queue; the Clear does not take it.
     act(() => view.result.current.closeTask(close(2)));
     await act(async () => { release("saved"); });
     expect(putHistory).toHaveBeenCalledTimes(1);
     await act(async () => { finish({ cleared: true, generation: 4 }); });
     await expect(cleared).resolves.toBe("cleared");
-    await turn();
-    expect(putHistory).toHaveBeenCalledTimes(1);
-    expect(closedTasks.getState()).toHaveLength(0);
-    act(() => view.result.current.closeTask(close(3)));
     await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(2));
     expect(vi.mocked(putHistory).mock.calls[1]![1]).toBe(4);
+    expect(lastPut().number).toBe(2);
+    expect(closedTasks.getState().map((r) => r.number)).toEqual([2]);
   });
 
   it("a partial Clear keeps the rows, takes the host's new generation, and the queue goes on with it", async () => {
@@ -265,6 +263,29 @@ describe("useChatHistory", () => {
     act(() => view.result.current.closeTask(close(2)));
     await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
     expect(vi.mocked(putHistory).mock.calls[0]![1]).toBe(2);
+  });
+
+  it("Clear during Quit targets only the rows there were: the chats Quit closes meanwhile survive and are written with the new generation, before the host is told", async () => {
+    const { closedTasks, view } = setup({ notice: "none", entries: [chat(1)], generation: 3 });
+    await settled(view, true);
+    let finish: (value: { cleared: boolean; generation?: number }) => void = () => {};
+    vi.mocked(clearHistory).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let cleared: Promise<string> = Promise.resolve("");
+    act(() => { cleared = view.result.current.clear(); });
+    let quitting: Promise<void> = Promise.resolve();
+    act(() => { quitting = view.result.current.quit([close(2), close(3)]); });
+    await turn();
+    // Paused while the host clears: nothing written, the host not told.
+    expect(putHistory).not.toHaveBeenCalled();
+    expect(quitReady).not.toHaveBeenCalled();
+    await act(async () => { finish({ cleared: true, generation: 9 }); });
+    await expect(cleared).resolves.toBe("cleared");
+    await act(async () => { await quitting; });
+    expect(puts().map((e) => e.number).sort()).toEqual([2, 3]);
+    expect(vi.mocked(putHistory).mock.calls.every(([, generation]) => generation === 9)).toBe(true);
+    expect(quitReady).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(quitReady).mock.invocationCallOrder[0]!).toBeGreaterThan(Math.max(...vi.mocked(putHistory).mock.invocationCallOrder));
+    expect(closedTasks.getState().map((r) => r.number).sort()).toEqual([2, 3]);
   });
 
   describe("Quit", () => {

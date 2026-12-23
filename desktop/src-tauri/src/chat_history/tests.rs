@@ -926,3 +926,50 @@ fn quit_ready_is_a_closed_request_and_a_fixed_reply() {
     );
     assert_eq!(reply.code(), "ready");
 }
+
+#[test]
+fn a_folder_entry_that_cannot_be_read_fails_the_clear_and_records_only_confirmed_ids() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    store.put(&mut st, &closed(2, 11)).unwrap();
+    store.list(&mut st).unwrap();
+    // The walk sees chat 1, then an entry it cannot read; chat 2 is never named.
+    let walk = vec![
+        Ok(std::ffi::OsString::from(format!("chat-{}.json", id(1)))),
+        Err(io::Error::other("unreadable entry")),
+    ];
+    st.generation += 1;
+    st.index = None;
+    assert_eq!(
+        store.clear_walk(&mut st, Vec::new(), walk.into_iter()),
+        Err(HistoryError::NotSaved)
+    );
+    assert!(!store.path(&id(1)).exists());
+    assert!(store.path(&id(2)).exists(), "never reached, so it stays");
+    assert_eq!(store.put(&mut st, &closed(1, 12)), Err(HistoryError::Stale));
+    // Chat 2 was not confirmed absent (it is not even recorded): it can still be written.
+    store.put(&mut st, &closed(2, 13)).unwrap();
+}
+
+#[test]
+fn an_id_is_recorded_only_when_both_exact_paths_are_confirmed_absent() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    // Chat 1 is listed in the index, but a set-aside copy of it is a name the walk does not return.
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    std::fs::write(bad_path(&store, 1), "{ old").unwrap();
+    st.generation += 1;
+    let known = vec![id(1)];
+    st.index = None;
+    let walk = vec![Ok(std::ffi::OsString::from(format!("chat-{}.json", id(1))))];
+    assert_eq!(
+        store.clear_walk(&mut st, known, walk.into_iter()),
+        Err(HistoryError::NotSaved)
+    );
+    assert_eq!(
+        store.put(&mut st, &closed(1, 12)),
+        Ok(()),
+        "its .bad copy is still there, so it is not recorded"
+    );
+}

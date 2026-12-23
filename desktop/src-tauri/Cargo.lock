@@ -520,7 +520,6 @@ dependencies = [
  "gtk",
  "libc",
  "notify-rust",
- "objc2",
  "security-framework",
  "serde",
  "serde_json",

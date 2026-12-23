@@ -396,7 +396,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages };
   }, []);
   // Quit (#483): the desktop asks the page to close every open task through the normal close path (no bot-notes request) and write the chats
-  // before it stops anything. Cmd+Q, the Quit menu item, Shut Down, Restart, Log Out and closing the window all reach it.
+  // before it stops anything. Cmd+Q, the app menu's Quit and closing the window reach it (not the Dock's Quit or a system shutdown).
   const openTasksRef = useRef(tasks);
   openTasksRef.current = tasks;
   useEffect(() => {

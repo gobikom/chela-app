@@ -29,8 +29,6 @@ mod settings;
 mod setup_check;
 mod setup_cmd;
 mod stop_log;
-#[cfg(target_os = "macos")]
-mod terminate;
 
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
 
@@ -42,6 +40,32 @@ fn stop_for_exit(handle: &tauri::AppHandle) {
 }
 #[cfg(not(target_os = "linux"))]
 use run::stop as stop_for_exit;
+
+/// Replaces the app menu's standard Quit item (it ends in `[NSApp terminate:]`, which cannot be held back) with one of the same
+/// label and Cmd+Q that goes through the Quit save (#483). The rest of the default menu is kept.
+#[cfg(target_os = "macos")]
+fn quit_menu(handle: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(handle)?;
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next()
+        && let Some(MenuItemKind::Predefined(quit)) = app_menu.items()?.pop()
+    {
+        let label = quit.text()?;
+        app_menu.remove(&quit)?;
+        app_menu.append(&MenuItem::with_id(
+            handle,
+            QUIT_ID,
+            label,
+            true,
+            Some("CmdOrCtrl+Q"),
+        )?)?;
+    }
+    handle.set_menu(menu)?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+const QUIT_ID: &str = "chela-quit";
 
 /// `false`: another app holds this profile, so this launch must end (#408). The fixed line has no
 /// path or value. The lock lives in app state until the process ends.
@@ -102,18 +126,11 @@ pub fn run() {
         .on_window_event(|window, event| match (window.label(), event) {
             ("chat", WindowEvent::CloseRequested { api, .. }) => {
                 // Chats are kept at Quit (#483): the page saves its open tasks first, then the window closes.
-                let window = window.clone();
-                match chat_history::quit::step(chat_history::supported()) {
-                    chat_history::quit::Step::Proceed => {}
-                    chat_history::quit::Step::Hold => api.prevent_close(),
-                    chat_history::quit::Step::Save(done) => {
-                        api.prevent_close();
-                        std::thread::spawn(move || {
-                            let page = window.app_handle().get_webview_window("chat");
-                            chat_history::quit::save(page.as_ref(), &done);
-                            let _ = window.destroy();
-                        });
-                    }
+                let target = window.clone();
+                if chat_history::quit::intercept(window.app_handle(), move |_| {
+                    let _ = target.destroy();
+                }) {
+                    api.prevent_close();
                 }
             }
             ("chat", WindowEvent::Destroyed) => {
@@ -129,6 +146,16 @@ pub fn run() {
                 run::setup_closed(window.app_handle())
             }
             _ => {}
+        })
+        .on_menu_event(|handle, event| {
+            #[cfg(target_os = "macos")]
+            if event.id().as_ref() == QUIT_ID
+                && !chat_history::quit::intercept(handle, |h| h.exit(0))
+            {
+                handle.exit(0);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (handle, event);
         })
         .on_page_load(|webview, payload| {
             if webview.label() == "setup" && payload.event() == PageLoadEvent::Finished {
@@ -150,9 +177,9 @@ pub fn run() {
                 chat_history::init(dir.clone());
                 keys::init(dir);
             }
-            // Cmd+Q, the Quit menu item, Shut Down, Restart and Log Out end here, not in ExitRequested (#483).
+            // Cmd+Q and the app menu's Quit go through the Quit save instead of `terminate:` (#483).
             #[cfg(target_os = "macos")]
-            terminate::install(handle.clone());
+            quit_menu(&handle)?;
             // The Setup window is built here, not from the config, so its first frame has the saved Theme (#387).
             run::build_setup_window(&handle)?;
             let init_err = handle.state::<run::Diag>().0.clone();
@@ -218,24 +245,13 @@ pub fn run() {
         }
     };
     let on_event = |handle: &tauri::AppHandle, event: RunEvent| {
-        if let RunEvent::ExitRequested { api, .. } = &event {
-            // Chats are kept at Quit (#483): the page saves its open tasks before anything is stopped.
-            match chat_history::quit::step(chat_history::supported()) {
-                chat_history::quit::Step::Proceed => {}
-                chat_history::quit::Step::Hold => {
-                    api.prevent_exit();
-                    return;
-                }
-                chat_history::quit::Step::Save(done) => {
-                    api.prevent_exit();
-                    let handle = handle.clone();
-                    std::thread::spawn(move || {
-                        let page = handle.get_webview_window("chat");
-                        chat_history::quit::save(page.as_ref(), &done);
-                        handle.exit(0);
-                    });
-                    return;
-                }
+        if let RunEvent::ExitRequested { api, code, .. } = &event {
+            // Chats are kept at Quit (#483): the page saves its open tasks before anything is stopped. The exit goes on with the code it
+            // came with (0 for the implicit exit after the last window).
+            let code = code.unwrap_or(0);
+            if chat_history::quit::intercept(handle, move |handle| handle.exit(code)) {
+                api.prevent_exit();
+                return;
             }
         }
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
