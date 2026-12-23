@@ -26,7 +26,7 @@ export type HelperKind = (typeof HELPER_KINDS)[number];
 export const HELPER_STATUSES = ["ok", "error", "timeout", "interrupted", "other"] as const;
 export type HelperStatus = (typeof HELPER_STATUSES)[number];
 
-export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "unknown"] as const;
+export const TURN_FAILURE_REASONS = ["model_unavailable", "sign_in_required", "usage_limit", "commands_blocked", "network", "unknown"] as const;
 export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
 
 /** Why the agent stopped (bridge/src/protocol.rs `StopReason`): fixed codes, never chela's text (#200). */

@@ -150,6 +150,8 @@ pub enum TurnFailureReason {
     UsageLimit,
     /// chela's headless policy denied shell commands for this run (#190).
     CommandsBlocked,
+    /// chela could not send the request to the AI service (connection failed, #480).
+    Network,
     Unknown,
 }
 

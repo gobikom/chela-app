@@ -3,7 +3,8 @@
 //! 0. a `policy_block` for the bash capability seen in the same turn (`classify_turn`, #190)
 //! 1. the provider JSON body chela embeds after "returned <status>…: " -> `error.code`
 //! 2. the HTTP status chela prints after " returned "
-//! 3. a few fixed chela phrases (including the bash-capability denial wording, #190).
+//! 3. a few fixed chela phrases (including the bash-capability denial wording, #190, the
+//!    connection failure #480 and a missing provider credential #482).
 //!
 //! The message is never stored, logged or returned.
 use crate::protocol::TurnFailureReason;
@@ -45,10 +46,15 @@ pub fn classify(message: &str) -> TurnFailureReason {
     } else if lower.starts_with("auth error:")
         || lower.contains("chela login")
         || lower.contains("codex login")
+        || lower.contains("provider_auth: no credential available")
     {
         SignInRequired
     } else if lower.contains("usage limit") {
         UsageLimit
+    } else if lower.contains("http error: error sending request")
+        || lower.contains("retries exhausted: http error")
+    {
+        Network
     } else {
         Unknown
     }
@@ -120,6 +126,8 @@ mod tests {
                 "auth error: refresh failed",
                 "no ChatGPT/Codex auth found — run `chela login codex` or `codex login` to authenticate",
                 r#"codex returned 400 Bad Request: {"error":{"code":"invalid_api_key"}}"#,
+                "provider_auth: no credential available",
+                "opencode failed: provider_auth: no credential available",
             ],
             SignInRequired,
         );
@@ -138,11 +146,28 @@ mod tests {
     }
 
     #[test]
+    fn classifies_network() {
+        all(
+            &[
+                "http error: error sending request for url (https://example.invalid/v1)",
+                "retries exhausted: http error: error sending request for url (https://example.invalid/v1)",
+                "HTTP ERROR: ERROR SENDING REQUEST",
+            ],
+            Network,
+        );
+        // A status still wins over the connection phrase.
+        assert_eq!(
+            classify("codex returned 401 Unauthorized: http error: error sending request"),
+            SignInRequired
+        );
+    }
+
+    #[test]
     fn classifies_unknown() {
         all(
             &[
                 "",
-                "http error: error sending request",
+                "http error: something else",
                 r#"codex returned 400 Bad Request: {"error":{"code":"context_length_exceeded"}}"#,
                 "stream error (overloaded_error): x",
                 "paid call refused: budget",
@@ -235,6 +260,14 @@ mod tests {
                 "usage_limit",
             ),
             (format!("http error: {leak}"), "unknown"),
+            (
+                format!("retries exhausted: http error: error sending request {leak}"),
+                "network",
+            ),
+            (
+                format!("provider_auth: no credential available {leak}"),
+                "sign_in_required",
+            ),
             (format!("{BASH_DENIED} {leak}"), "commands_blocked"),
         ] {
             let frame = serde_json::to_string(&UiEvent::TurnFailed {

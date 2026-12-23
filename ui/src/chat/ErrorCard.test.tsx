@@ -73,6 +73,19 @@ describe("honest copy", () => {
   });
 });
 
+describe("network (#480)", () => {
+  it("says the AI service could not be reached and asks for the connection to be checked", () => {
+    const { task } = managed();
+    act(() => task.frame(info("grok", GROK.id)));
+    fail(task, "network");
+    const c = within(card("network"));
+    expect(c.getByText(en["err.network.fix"])).toBeVisible();
+    expect(c.getByText(en["err.network.title"])).toBeVisible();
+    // A connection problem has no "switch service" shortcut and no sign-in command.
+    expect(c.queryByRole("button")).toBeNull();
+  });
+});
+
 describe("sign_in_required", () => {
   it.each([["chatgpt", "chela login codex"], ["grok", "chela login grok"]])("%s: the command to copy, with what it prints", async (provider, command) => {
     const { task } = managed();
