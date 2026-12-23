@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
+import { openRail } from "./nav";
 
 // #483: chats are kept when a task closes, when one is imported and at Quit; Earlier chats survive a reload (the desktop's chat history, faked in the page by a stub `__TAURI_INTERNALS__.invoke` that keeps
 // its "files" in localStorage, which survives page.reload()). No chela runs and no real app data is read. Every wait is on an event
@@ -27,7 +28,11 @@ async function installHistory(page: Page, { fail = false, notice = "none" }: { f
         const { action, id, entry } = args.request;
         w.__historyCalls.push(action);
         switch (action) {
-          case "list": return { outcome: "ok", notice: localStorage.getItem("e2e-history-notice") ?? "none", generation: 0, entries: load() };
+          case "list": return { outcome: "ok", notice: localStorage.getItem("e2e-history-notice") ?? "none", generation: 0, entries: load().map(({ messages, ...rest }) => ({ ...rest, messageCount: (messages as unknown[]).length })) };
+          case "get": {
+            const found = load().find((row) => row.id === id);
+            return found ? { outcome: "chat", entry: found } : { outcome: "invalid" };
+          }
           case "put":
             if (localStorage.getItem("e2e-history-fail") === "1") return { outcome: "not_saved" };
             save([...load().filter((row) => row.id !== entry!.id), entry!]);
@@ -203,4 +208,34 @@ test("Quit with a write that fails still answers the host, and the chat is just 
   await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("quit_ready"));
   await relaunch(page);
   await expect(closedSection(page).locator("[data-closed-task]")).toHaveCount(0);
+});
+
+test("fifty stored chats: Show all puts focus on the heading, Tab walks every row to the last, and a row opens its chat (#511)", async ({ page }) => {
+  await installFakeBridge(page);
+  await installHistory(page);
+  await page.addInitScript(() => {
+    if (localStorage.getItem("e2e-history") !== null) return;
+    const rows = Array.from({ length: 50 }, (_, i) => ({
+      version: 1, id: (i + 1).toString(16).padStart(32, "0"), source: "closed", number: i + 1, name: null, folder: `~/proj${i + 1}`, closedAt: 1_700_000_000_000 + i,
+      truncated: false, tooLong: false, messages: [{ role: "user", text: `question ${i + 1}` }, { role: "assistant", text: `answer ${i + 1}` }],
+    }));
+    localStorage.setItem("e2e-history", JSON.stringify(rows));
+  });
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.locator("[data-closed-task]")).toHaveCount(50);
+  await expect(page.locator("[data-recent-item]")).toHaveCount(5);
+  await openRail(page, "skills");
+  await page.locator("[data-recent-all]").click();
+  const heading = page.getByRole("heading", { name: "Earlier chats" });
+  await expect(heading).toBeFocused();
+  const rows = page.locator("[data-closed-task]");
+  await page.keyboard.press("Tab");
+  await expect(rows.first()).toBeFocused();
+  for (let n = 1; n < 50; n++) await page.keyboard.press("Tab");
+  await expect(rows.last()).toBeFocused();
+  await expect(rows.last()).toBeInViewport();
+  // The oldest row's text was never in the list: it is read when the row is opened.
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-closed-view]").getByText("answer 1")).toBeVisible();
+  expect(await calls(page)).toContain("get");
 });

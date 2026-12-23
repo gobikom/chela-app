@@ -124,6 +124,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const foundSources = new Set((scan?.sources ?? []).filter((s) => s.status === "found" && s.count > 0).map((s) => s.source));
   const empty = phase === "ready" && (foundSources.size === 0 || (scan?.rows.length ?? 0) === 0);
   const importing = working || importer.batching === true;
+  // Until the stored chats are counted the warning above could miss an eviction: no batch starts (#511).
+  const counted = importer.ready !== false;
   const idle = !importing && !refreshing;
 
   const date = useMemo(() => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" }), [i18n.language]);
@@ -156,7 +158,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   };
 
   const run = async () => {
-    if (!idle || !scan || !importFoundBatch || ticked.length === 0) return;
+    if (!idle || !counted || !scan || !importFoundBatch || ticked.length === 0) return;
     const ids = ticked.map((row) => row.id);
     setWorking(true);
     setOutcome(null);
@@ -270,9 +272,10 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                   <div role="status" className="flex min-w-0 flex-1 flex-col text-13 text-muted">
                     <span data-import-selected>{t(`${P}selected`, { count: ticked.length })}</span>
                     {capped && <span id={capId} data-import-cap className="text-warn">{t(`${P}cap`, { max: IMPORT_MAX })}</span>}
+                    {!counted && <span data-import-counting>{t(`${P}counting`)}</span>}
                     {evicts && <span data-import-evict>{t(`${P}evict`, { max: CLOSED_LIMIT })}</span>}
                   </div>
-                  <Button ref={runButton} variant="primary" size="sm" data-import-run aria-disabled={ticked.length === 0 || !idle || undefined}
+                  <Button ref={runButton} variant="primary" size="sm" data-import-run aria-disabled={ticked.length === 0 || !idle || !counted || undefined}
                     onClick={() => void run()}>
                     {ticked.length === 0 ? t(`${P}import_none`) : t(`${P}import_button`, { count: ticked.length })}
                   </Button>

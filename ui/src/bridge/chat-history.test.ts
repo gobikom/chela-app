@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
+import { clearHistory, dismissHistoryNotice, getHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -44,22 +44,35 @@ describe("chat-history bridge", () => {
     expect(await putHistory(entry(1), 0)).toBe("not_saved");
   });
 
-  it("keeps well-formed entries and drops the rest, one bad message drops its whole chat", async () => {
+  it("lists summaries without any message text, and drops entries that are not the expected shape", async () => {
     desktop({
       outcome: "ok", notice: "set_aside",
       entries: [
-        stored(1, { messages: [{ role: "assistant", text: "a", incomplete: true, promptStatus: "queued", note: "codex", junk: 1 }] }),
-        stored(2, { id: "../x" }), stored(3, { source: "mystery" }), stored(4, { messages: [{ role: "robot", text: "x" }] }), null, "x", stored(5, { messages: "nope" }),
-        stored(6, { tooLong: true, messages: [] }),
+        { ...stored(1, { messageCount: 3 }), messages: undefined }, stored(1, { id: "../x" }), stored(3, { source: "mystery" }), null, "x",
+        { ...stored(6, { tooLong: true, messageCount: 0 }), messages: undefined },
       ],
     });
     const listing = await listHistory();
-    expect(listing).not.toBeNull();
     if (listing === null || listing === "unavailable") throw new Error("expected a listing");
     expect(listing.notice).toBe("set_aside");
     expect(listing.entries.map((e) => e.id)).toEqual([id(1), id(6)]);
-    expect(listing.entries[0]).toMatchObject({ messages: [{ role: "assistant", text: "a", incomplete: true, promptStatus: "queued", note: "codex" }] });
+    expect(listing.entries[0]).toMatchObject({ messageCount: 3 });
+    expect(listing.entries[0]).not.toHaveProperty("messages");
     expect(listing.entries[1]!.tooLong).toBe(true);
+  });
+
+  it("opens one stored chat whole; a missing, odd or other chat is failed", async () => {
+    const invoke = desktop(({ request }: { request: Record<string, unknown> }) => ({ outcome: "chat", entry: stored(request.id === id(2) ? 9 : 1, { messages: [{ role: "assistant", text: "a", incomplete: true, promptStatus: "queued", note: "codex", junk: 1 }] }) }));
+    expect(await getHistory(id(1))).toMatchObject({ id: id(1), messages: [{ role: "assistant", text: "a", incomplete: true, promptStatus: "queued", note: "codex" }] });
+    expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "get", id: id(1) } });
+    // The host answered with another chat than the one asked for.
+    expect(await getHistory(id(2))).toBe("failed");
+    desktop({ outcome: "invalid" });
+    expect(await getHistory(id(1))).toBe("failed");
+    desktop({ outcome: "chat", entry: stored(1, { messages: [{ role: "robot", text: "x" }] }) });
+    expect(await getHistory(id(1))).toBe("failed");
+    delete w.__TAURI_INTERNALS__;
+    expect(await getHistory(id(1))).toBe("failed");
   });
 
   it("reads an unknown notice as none and an unknown put answer as not saved", async () => {

@@ -1,6 +1,6 @@
 //! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
 //! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
-use super::{Entry, HistoryError, Notice, State, Store, quit};
+use super::{Entry, HistoryError, Notice, State, Store, Summary, quit};
 use crate::chat_sources::{Item, Row, Source, SourceState};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,10 @@ pub(crate) enum Request {
         generation: u64,
     },
     Remove {
+        id: String,
+    },
+    /// One stored chat whole, when the page opens it (#511). The list carries no message text.
+    Get {
         id: String,
     },
     Clear {},
@@ -37,6 +41,7 @@ impl std::fmt::Debug for Request {
             Self::List { .. } => "Request::List",
             Self::Put { .. } => "Request::Put(****)",
             Self::Remove { .. } => "Request::Remove",
+            Self::Get { .. } => "Request::Get",
             Self::Clear { .. } => "Request::Clear",
             Self::DismissNotice { .. } => "Request::DismissNotice",
             Self::QuitReady { .. } => "Request::QuitReady",
@@ -52,6 +57,7 @@ impl Request {
             Self::List { .. } => "list",
             Self::Put { .. } => "put",
             Self::Remove { .. } => "remove",
+            Self::Get { .. } => "get",
             Self::Clear { .. } => "clear",
             Self::DismissNotice { .. } => "dismiss_notice",
             Self::QuitReady { .. } => "quit_ready",
@@ -67,9 +73,13 @@ impl Request {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum Reply {
     Ok {
-        entries: Vec<Entry>,
+        entries: Vec<Summary>,
         notice: &'static str,
         generation: u64,
+    },
+    /// One stored chat with its messages (answer to `get`). No text ever reaches a log or `Debug`.
+    Chat {
+        entry: Box<Entry>,
     },
     Saved,
     /// The write was dropped on purpose (removed, cleared or from before a Clear): not a failure.
@@ -132,6 +142,7 @@ impl Reply {
     pub(crate) fn code(&self) -> &'static str {
         match self {
             Self::Ok { .. } => "ok",
+            Self::Chat { .. } => "chat",
             Self::Saved => "saved",
             Self::Stale => "stale",
             Self::Removed => "removed",
@@ -198,7 +209,7 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
     match request {
         Request::List { .. } => match store.list(st) {
             Ok(listing) => Reply::Ok {
-                entries: listing.entries,
+                entries: listing.entries.iter().map(Entry::summary).collect(),
                 notice: Notice::word(st.notice()),
                 generation: st.generation(),
             },
@@ -214,6 +225,9 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
         Request::Remove { id } => store
             .remove(st, &id)
             .map_or_else(failed, |()| Reply::Removed),
+        Request::Get { id } => store.get(&id).map_or_else(failed, |entry| Reply::Chat {
+            entry: Box::new(entry),
+        }),
         Request::Clear { .. } => {
             let outcome = store.clear(st);
             let generation = st.generation();

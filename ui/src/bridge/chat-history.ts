@@ -27,11 +27,13 @@ export type HistoryEntry = {
   /** Imported chats found by the desktop (#492): the session id from the source chat's file name (a uuid), so a later scan can mark it imported. Never a path. */
   origin?: string;
 };
-/** What the desktop lists: the same chats it was given. */
+/** What the desktop returns for one chat it is asked for: the same chat it was given. */
 export type StoredChat = HistoryEntry;
+/** What the desktop lists (#511): every chat without its messages; one transcript is read with `getHistory` when the chat is opened. */
+export type StoredSummary = Omit<HistoryEntry, "messages"> & { messageCount: number };
 export type HistoryNotice = "none" | "set_aside" | "not_kept";
 /** `generation`: the host's write generation; every write carries the one the page last saw (a Clear bumps it). */
-export type HistoryListing = { entries: StoredChat[]; notice: HistoryNotice; generation: number };
+export type HistoryListing = { entries: StoredSummary[]; notice: HistoryNotice; generation: number };
 
 const ID = /^[0-9a-f]{32}$/;
 const ORIGIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -78,6 +80,14 @@ function chat(value: unknown): StoredChat | null {
   };
 }
 
+function summary(value: unknown): StoredSummary | null {
+  const parsed = chat(isRecord(value) ? { ...value, messages: [] } : value);
+  if (parsed === null || !isRecord(value)) return null;
+  const { version, id, source, number, name, folder, closedAt, truncated, tooLong, origin } = parsed;
+  const count = value.messageCount;
+  return { version, id, source, number, name, folder, closedAt, truncated, tooLong, ...(origin !== undefined && { origin }), messageCount: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : 0 };
+}
+
 async function ask(request: object): Promise<unknown> {
   const invoke = desktopInvoke();
   if (!invoke) return undefined;
@@ -102,10 +112,18 @@ export async function listHistory(): Promise<HistoryListing | "unavailable" | nu
   const word = outcome(answer);
   if (word === "not_offered") return null;
   if (word !== "ok" || !isRecord(answer) || !Array.isArray(answer.entries)) return "unavailable";
-  const entries = answer.entries.map(chat).filter((entry): entry is StoredChat => entry !== null);
+  const entries = answer.entries.map(summary).filter((entry): entry is StoredSummary => entry !== null);
   const notice = typeof answer.notice === "string" && NOTICES.includes(answer.notice) ? (answer.notice as HistoryNotice) : "none";
   const generation = typeof answer.generation === "number" && Number.isSafeInteger(answer.generation) ? answer.generation : 0;
   return { entries, notice, generation };
+}
+
+/** Reads one stored chat whole, for the page to open it (#511). Anything but a chat of exactly the expected shape is `failed`. */
+export async function getHistory(id: string): Promise<StoredChat | "failed"> {
+  const answer = await ask({ action: "get", id });
+  if (outcome(answer) !== "chat" || !isRecord(answer)) return "failed";
+  const entry = chat(answer.entry);
+  return entry !== null && entry.id === id ? entry : "failed";
 }
 
 /**

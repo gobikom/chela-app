@@ -112,7 +112,43 @@ pub(crate) struct Entry {
     origin: Option<String>,
 }
 
+/// One chat as the list reports it: everything but the transcript (#511). The page asks for one transcript with
+/// `get` when a chat is opened, so the startup list stays small however long the kept chats are. No `Debug` derive.
+#[derive(Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Summary {
+    version: u32,
+    id: String,
+    source: Source,
+    number: u32,
+    name: Option<String>,
+    folder: Option<String>,
+    closed_at: i64,
+    truncated: bool,
+    too_long: bool,
+    message_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<String>,
+}
+
 impl Entry {
+    /// The list's view of this chat: no message text.
+    pub(crate) fn summary(&self) -> Summary {
+        Summary {
+            version: self.version,
+            id: self.id.clone(),
+            source: self.source,
+            number: self.number,
+            name: self.name.clone(),
+            folder: self.folder.clone(),
+            closed_at: self.closed_at,
+            truncated: self.truncated,
+            too_long: self.too_long,
+            message_count: self.messages.len(),
+            origin: self.origin.clone(),
+        }
+    }
+
     /// The source chat this entry was imported from, if it was.
     fn origin_key(&self) -> Option<(crate::chat_sources::Source, String)> {
         let source = match self.source {
@@ -460,6 +496,18 @@ impl Store {
         Ok(Listing {
             entries: self.scan(st)?,
         })
+    }
+
+    /// Reads one stored chat whole, for the page to open it (#511). Same strict checks as the list; a file that
+    /// is missing or unreadable is `Invalid` (the next list sets an odd one aside).
+    pub(crate) fn get(&self, id: &str) -> Result<Entry, HistoryError> {
+        if !valid_id(id) {
+            return Err(HistoryError::Invalid);
+        }
+        if !self.ready(false)? {
+            return Err(HistoryError::Invalid);
+        }
+        Self::read_one(&self.path(id), id)
     }
 
     pub(crate) fn put(&self, st: &mut State, entry: &Entry) -> Result<(), HistoryError> {

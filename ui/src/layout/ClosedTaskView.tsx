@@ -99,7 +99,7 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
  * A closed task's chat, read-only (#348): no composer, no approvals, no activity. Back / Esc returns to Home; Save and
  * Remove are the only actions. The heading takes focus when the view opens.
  */
-export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = false, onRefresh, refreshing = false, onContinue, start }: {
+export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = false, onRefresh, refreshing = false, onContinue, start, load, onRetry }: {
   task: ClosedTask; onBack: () => void; onSave: (task: ClosedTask) => void; onRemove: (task: ClosedTask) => void;
   /** The desktop could not delete the stored copy (#483): the row stays and one fixed line says so. */
   removeFailed?: boolean;
@@ -107,6 +107,8 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
   onRefresh?: (task: ClosedTask) => void; refreshing?: boolean;
   /** Imported chats only (#352): start a new task with this chat as context. Without both, no composer is drawn. */
   onContinue?: (text: string) => void; start?: ContinueStart;
+  /** A chat from the stored list reads its text when opened (#511): still loading, or the desktop could not read it (Retry). */
+  load?: "loading" | "failed"; onRetry?: () => void;
 }) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -139,7 +141,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
   const imported = task.source !== "closed";
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
   return (
-    <FindProvider rootRef={root} composerId={FIND_ID} visible={task.messages !== null} messageIds={task.messages?.map((m) => m.id) ?? []}>
+    <FindProvider rootRef={root} composerId={FIND_ID} visible={task.messages !== null && load === undefined} messageIds={load === undefined ? task.messages?.map((m) => m.id) ?? [] : []}>
       {(findBar, isSearching, findAnnouncement) => {
         searching.current = isSearching;
         return (
@@ -158,7 +160,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
           {!imported && (name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={tabTitle(task.number, folder, name, true)}><bdi dir="auto">{name ?? folder}</bdi></span>}
         </div>
         <div className="flex flex-wrap gap-2">
-          {task.messages !== null && (
+          {task.messages !== null && load === undefined && (
             <Button variant="secondary" size="sm" data-closed-save onClick={() => onSave(task)}>
               {t("closed.save")}
             </Button>
@@ -179,12 +181,19 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
       {/* Focusable so the keyboard can scroll a plain-text transcript (no tabbable child; WebKit 277290). */}
       <div ref={scroller} tabIndex={0} role="region" aria-label={t("closed.scroll_region")} className="min-h-0 flex-1 overflow-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2" data-closed-scroll>
         <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4 px-8 pb-4">
-          {task.messages === null
+          {load === "loading" ? <p role="status" data-closed-loading className="m-0 text-13 text-muted">{t("closed.loading")}</p>
+            : load === "failed" ? (
+              <div className="flex flex-col items-start gap-2">
+                <p role="alert" data-closed-load-failed className="m-0 text-13 text-warn">{t("closed.load_failed")}</p>
+                <Button variant="secondary" size="sm" data-closed-load-retry onClick={() => onRetry?.()}>{t("closed.load_retry")}</Button>
+              </div>
+            )
+            : task.messages === null
             ? <Card as="p" pad="sm" size="13" tone="muted" data-closed-too-long>{t("closed.too_long")}</Card>
             : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} source={task.source} />)}</ul>}
         </div>
       </div>
-      {imported && task.messages !== null && onContinue && start && (
+      {imported && task.messages !== null && load === undefined && onContinue && start && (
         <div className="mx-auto w-full max-w-[780px] shrink-0 px-8 pb-6 pt-3" data-closed-footer>
           <ContinueSection start={start} onContinue={onContinue} />
         </div>

@@ -47,7 +47,7 @@ const count = (h: Host, action: string) => h.requests.filter((r) => r.action ===
 // The deck's part, in miniature: it owns the batch (useImportFound) and the list the batch lands in; the picker can be closed and opened.
 let store: ClosedTasks;
 const kept = () => store.getState();
-function Harness({ rescanKey = 0, preload = 0 }: { rescanKey?: number; preload?: number }) {
+function Harness({ rescanKey = 0, preload = 0, ready, saved }: { rescanKey?: number; preload?: number; ready?: boolean; saved?: number }) {
   const [tasks] = useState(() => {
     const made = createClosedTasks();
     for (let i = 0; i < preload; i += 1) made.addImported({ source: "claude-code", messages: [], truncated: false, origin: ORIGIN(100 + i), importedAt: 1000 + i });
@@ -57,7 +57,7 @@ function Harness({ rescanKey = 0, preload = 0 }: { rescanKey?: number; preload?:
   const list = useClosedTasks(tasks);
   const { importFoundBatch, batching } = useImportFound(tasks, () => {});
   const [open, setOpen] = useState(true);
-  const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch, batching, saved: list.length };
+  const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch, batching, saved: saved ?? list.length, ...(ready !== undefined && { ready }) };
   return (
     <>
       <button type="button" data-toggle onClick={() => setOpen((now) => !now)}>toggle</button>
@@ -65,7 +65,7 @@ function Harness({ rescanKey = 0, preload = 0 }: { rescanKey?: number; preload?:
     </>
   );
 }
-function show(props: { rescanKey?: number; preload?: number } = {}, strict = false) {
+function show(props: { rescanKey?: number; preload?: number; ready?: boolean; saved?: number } = {}, strict = false) {
   const tree = (p: typeof props) => strict ? <StrictMode><Harness {...p} /></StrictMode> : <Harness {...p} />;
   const view = render(tree(props));
   return { ...view, again: (p: typeof props) => view.rerender(tree(p)) };
@@ -315,6 +315,28 @@ describe("ChatImport picker", () => {
     await waitFor(() => expect(count(h, "sources")).toBe(2));
   });
 
+  it("does not start a batch until the stored chats are counted, then the eviction warning is there with import", async () => {
+    const h = host({ rows: [row(1), row(2)], src: sources(2) });
+    const user = userEvent.setup();
+    // The first list is still on its way: the page knows none of the stored chats yet, so its count is short.
+    const view = show({ ready: false, saved: 0 });
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(checks()[1]!);
+    expect(document.querySelector("[data-import-counting]")).toHaveTextContent(en["settings.history.counting"]);
+    expect(runButton()).toHaveAttribute("aria-disabled", "true");
+    expect(document.querySelector("[data-import-evict]")).toBeNull();
+    await user.click(runButton());
+    expect(count(h, "import_sources")).toBe(0);
+    // The list has answered with a full history: the warning shows and the batch can start.
+    view.again({ ready: true, saved: CLOSED_LIMIT });
+    expect(document.querySelector("[data-import-counting]")).toBeNull();
+    expect(document.querySelector("[data-import-evict]")).toHaveTextContent(`Earlier chats keep the ${CLOSED_LIMIT} newest chats`);
+    expect(runButton()).not.toHaveAttribute("aria-disabled");
+    await user.click(runButton());
+    await waitFor(() => expect(count(h, "import_sources")).toBe(1));
+  });
+
   it("warns that older saved chats are removed only when the batch would not fit", async () => {
     host({ rows: Array.from({ length: 4 }, (_, i) => row(i + 1)), src: sources(4) });
     const user = userEvent.setup();
@@ -324,7 +346,7 @@ describe("ChatImport picker", () => {
     await user.click(checks()[1]!);
     expect(document.querySelector("[data-import-evict]")).toBeNull();
     await user.click(checks()[2]!);
-    expect(document.querySelector("[data-import-evict]")).toHaveTextContent(`Recent keeps the ${CLOSED_LIMIT} newest chats`);
+    expect(document.querySelector("[data-import-evict]")).toHaveTextContent(`Earlier chats keep the ${CLOSED_LIMIT} newest chats`);
     await user.click(checks()[2]!);
     expect(document.querySelector("[data-import-evict]")).toBeNull();
   });

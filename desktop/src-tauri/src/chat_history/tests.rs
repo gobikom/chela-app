@@ -368,43 +368,64 @@ fn fifty_chats_are_kept_and_the_fifty_first_evicts_the_oldest() {
     assert_eq!(listing.entries[49].id, id(2));
 }
 
-/// #511 real check, run by hand: `cargo test -- --ignored --nocapture history_cost`. Real store, temp folder, never
-/// the app's data folder. Prints counts and timings; asserts only the count.
+/// #511: the list carries no message text; `get` returns one chat whole.
+#[test]
+fn list_reply_has_no_text_and_get_returns_one_chat_whole() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    let mut entry = closed(1, 10);
+    entry.messages = vec![message(Role::User, SENTINEL)];
+    store.put(&mut st, &entry).unwrap();
+    let list = command::handle(&store, &mut st, command::Request::List {});
+    let json = serde_json::to_string(&list).unwrap();
+    assert!(
+        !json.contains(SENTINEL),
+        "the list never carries message text"
+    );
+    assert!(json.contains("\"messageCount\":1"));
+    assert!(!json.contains("\"messages\""));
+    let got = command::handle(&store, &mut st, command::Request::Get { id: id(1) });
+    assert!(serde_json::to_string(&got).unwrap().contains(SENTINEL));
+    for bad in [id(2), "../x".to_owned(), String::new()] {
+        let miss = command::handle(&store, &mut st, command::Request::Get { id: bad });
+        assert!(matches!(miss, command::Reply::Invalid));
+    }
+}
+
+/// #511 real check, run by hand: `cargo test --lib -- --ignored --nocapture history_cost`. Real store, temp folder,
+/// never the app's data folder. Fifty chats of ~2 MiB each (the per-chat cap); prints the reply sizes and timings.
 #[test]
 #[ignore]
-fn history_cost_of_fifty_one_chats() {
+fn history_cost_of_fifty_large_chats() {
     use std::time::Instant;
     let text = "x".repeat(20 * 1024);
     let big = |n: u32, at: i64| {
         let mut e = closed(n, at);
-        e.messages = (0..10).map(|_| message(Role::User, &text)).collect();
+        e.messages = (0..100).map(|_| message(Role::User, &text)).collect();
         e
     };
     let (tmp, store) = store();
     let mut st = State::new();
-    let t = Instant::now();
     for n in 1..=51 {
         store.put(&mut st, &big(n, 1000 + i64::from(n))).unwrap();
     }
-    println!("put x51 (~200 KiB each, incl. evict): {:?}", t.elapsed());
     let files = names(&tmp.path().join("data/chat-history")).len();
     let t = Instant::now();
-    let listing = store.list(&mut st).unwrap();
-    println!("list (cold scan, decodes every file): {:?}", t.elapsed());
-    let mut st2 = State::new();
+    let list = command::handle(&store, &mut st, command::Request::List {});
+    let listed = t.elapsed();
+    let list_bytes = serde_json::to_vec(&list).unwrap().len();
+    let full: Vec<Entry> = store.list(&mut State::new()).unwrap().entries;
+    let old_bytes = serde_json::to_vec(&full).unwrap().len();
     let t = Instant::now();
-    let again = store.list(&mut st2).unwrap();
-    println!("list (fresh state): {:?}", t.elapsed());
-    let t = Instant::now();
-    store.put(&mut st, &big(52, 1052)).unwrap();
-    println!("one more put at the limit: {:?}", t.elapsed());
+    let got = command::handle(&store, &mut st, command::Request::Get { id: id(30) });
+    let opened = t.elapsed();
+    let get_bytes = serde_json::to_vec(&got).unwrap().len();
+    println!("files on disk after 51 puts: {files}");
     println!(
-        "files on disk after 51 puts: {files}, listed: {}, fresh listed: {}, oldest evicted: {}",
-        listing.entries.len(),
-        again.entries.len(),
-        !store.path(&id(1)).exists()
+        "list: {listed:?} on the host, reply {list_bytes} bytes (was {old_bytes} bytes with every transcript)"
     );
-    assert_eq!(listing.entries.len(), 50);
+    println!("get one chat: {opened:?}, reply {get_bytes} bytes");
+    assert_eq!(files, 50);
 }
 
 /// B13

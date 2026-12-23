@@ -22,6 +22,8 @@ export type ClosedTask = {
   closedAt: number;
   /** null: the chat was over the byte cap, so only the row is kept. */
   messages: ClosedMessage[] | null;
+  /** The row came from the desktop's list, which carries no text (#511): `messages` is empty until the chat is opened and `fill` loads it. */
+  unloaded?: true;
   /** Imported rows only: the desktop's handle for Refresh (the path itself never reaches the page). */
   importId?: number;
   /** Imported rows found by the desktop scan (#492): the session id of the source chat (a uuid, not a path), so a re-scan can mark it imported. */
@@ -50,7 +52,7 @@ function bytes(messages: readonly { text: string }[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "truncated" | "unsaved"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "truncated" | "unsaved" | "unloaded"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;
@@ -64,6 +66,8 @@ export type ClosedTasks = {
   replaceImported: (id: TaskId, input: Pick<ImportedInput, "messages" | "truncated">) => void;
   /** Adds rows read from the history store (#483): merged with the rows of this session, same order and cap as the host's. */
   load: (rows: readonly ClosedTask[]) => void;
+  /** Gives a listed row its messages once the host has read the chat (#511). A row that is gone or already loaded is left alone. */
+  fill: (id: TaskId, messages: readonly ClosedMessage[]) => void;
   /** Ties a row to its stored chat. */
   setHistoryId: (id: TaskId, historyId: string) => void;
   /** Marks a row the desktop could not save (or clears the mark once it could). */
@@ -109,7 +113,21 @@ export function createClosedTasks(): ClosedTasks {
     },
     replaceImported: (id, { messages, truncated }) => {
       if (!list.some((row) => row.id === id && row.source !== "closed")) return;
-      set(list.map((row) => row.id === id ? { ...row, truncated, messages: messages.map(({ id: mid, role, text }): ClosedMessage => ({ id: mid, role, text })) } : row));
+      set(list.map((row) => {
+        if (row.id !== id) return row;
+        const next: ClosedTask = { ...row, truncated, messages: messages.map(({ id: mid, role, text }): ClosedMessage => ({ id: mid, role, text })) };
+        delete next.unloaded;
+        return next;
+      }));
+    },
+    fill: (id, messages) => {
+      if (!list.some((row) => row.id === id && row.unloaded === true)) return;
+      set(list.map((row) => {
+        if (row.id !== id) return row;
+        const next: ClosedTask = { ...row, messages: [...messages] };
+        delete next.unloaded;
+        return next;
+      }));
     },
     remove: (id) => { if (list.some((row) => row.id === id)) set(list.filter((row) => row.id !== id)); },
     load: (rows) => {
