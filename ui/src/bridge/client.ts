@@ -1,5 +1,5 @@
 import { classifyEvent, type Classified, type UiCommand } from "../protocol";
-import { MAX_PROMPT_WIRE_BYTES, promptWireBytes } from "./prompt-limit";
+import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "./prompt-limit";
 import type { PromptDisplay, TaskStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
@@ -290,7 +290,8 @@ export function connect({
   };
   dial();
 
-  const sendPrompt = (text: string, display?: PromptDisplay): boolean | "too_long" => {
+  const sendPrompt = (raw: string, display?: PromptDisplay): boolean | "too_long" => {
+    const text = wellFormed(raw);
     if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;

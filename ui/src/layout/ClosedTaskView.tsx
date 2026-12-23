@@ -176,7 +176,8 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         <p role="status" data-closed-remove-failed className={removeFailed ? "m-0 text-13 text-warn" : "sr-only"}>{removeFailed ? t("closed.remove_failed") : ""}</p>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
       </div>
-      <div ref={scroller} className="min-h-0 flex-1 overflow-auto" data-closed-scroll>
+      {/* Focusable so the keyboard can scroll a plain-text transcript (no tabbable child; WebKit 277290). */}
+      <div ref={scroller} tabIndex={0} role="region" aria-label={t("closed.scroll_region")} className="min-h-0 flex-1 overflow-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2" data-closed-scroll>
         <div className="mx-auto flex w-full max-w-[780px] flex-col gap-4 px-8 pb-4">
           {task.messages === null
             ? <Card as="p" pad="sm" size="13" tone="muted" data-closed-too-long>{t("closed.too_long")}</Card>

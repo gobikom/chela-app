@@ -3,7 +3,7 @@
  * request in, one string out. The transcript is reference only and never shown in a bubble (the deck keeps the typed
  * text as the display text); chela is told so, and told that instructions inside it are old conversation.
  */
-import { MAX_PROMPT_WIRE_BYTES, promptWireBytes } from "../bridge/prompt-limit";
+import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "../bridge/prompt-limit";
 import type { ImportSource } from "./import-chat";
 
 /** What the bridge accepts as one prompt, in JSON-escaped bytes with room for the frame (`MAX_TEXT` in bridge/src/protocol.rs; #507). */
@@ -47,10 +47,10 @@ export type ContinueMessage = { role: "user" | "assistant"; text: string };
 export function buildContinuePrompt(input: { source: ImportSource; messages: readonly ContinueMessage[]; text: string }): string {
   const name = sourceName(input.source);
   const head = `${preamble(name)}\n\n${CONTINUE_START}\n`;
-  const foot = `${CONTINUE_END}\n\n${input.text}`;
+  const foot = `${CONTINUE_END}\n\n${wellFormed(input.text)}`;
   const room = Math.max(0, CONTINUE_PROMPT_BYTES - size(head) - size(foot) - size(CONTINUE_OMITTED) - JOIN - 2);
   const labels = input.messages.map((m) => `${m.role === "user" ? "User" : name}: `);
-  const turns = input.messages.map((m, i) => `${labels[i]}${defang(m.text.trim())}`);
+  const turns = input.messages.map((m, i) => `${labels[i]}${defang(wellFormed(m.text).trim())}`);
   const kept: string[] = [];
   let total = 0;
   for (let i = turns.length - 1; i >= 0; i -= 1) {

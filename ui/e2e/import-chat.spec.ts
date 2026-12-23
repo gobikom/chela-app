@@ -102,3 +102,23 @@ test("EN: in a long imported chat the Continue box stays in view and the list op
   // The prompt-status line never shows a raw key.
   await expect(page.locator("[data-closed-view]")).not.toContainText("chat.prompt_");
 });
+
+test("EN: the transcript scrolls from the keyboard in a plain-text chat, and the heading and the Continue box stay visible (#507)", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  // Only user messages: plain text, nothing tabbable inside the list.
+  const plain = Array.from({ length: 60 }, (_, i) => JSON.stringify({ type: "user", message: { role: "user", content: `Plain question ${i}` } })).join("\n");
+  await chooseFile(page, { name: "plain.jsonl", buffer: Buffer.from(plain) });
+  const heading = page.getByRole("heading", { name: "Imported from Claude Code" });
+  await expect(heading).toBeFocused();
+  const region = page.getByRole("region", { name: "Chat messages (scrollable)" });
+  for (let i = 0; i < 10 && !(await region.evaluate((el) => el === document.activeElement)); i += 1) await page.keyboard.press("Tab");
+  await expect(region).toBeFocused();
+  const top = () => region.evaluate((el) => el.scrollTop);
+  const before = await top();
+  expect(before).toBeGreaterThan(0); // opened at the newest message
+  await page.keyboard.press("PageUp");
+  await expect.poll(top).toBeLessThan(before);
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("textbox", { name: "Message to chela" })).toBeInViewport({ ratio: 1 });
+});

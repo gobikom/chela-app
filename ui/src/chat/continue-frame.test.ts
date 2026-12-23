@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { MAX_PROMPT_WIRE_BYTES } from "../bridge/prompt-limit";
+import { MAX_PROMPT_WIRE_BYTES, promptWireBytes } from "../bridge/prompt-limit";
 import { buildContinuePrompt } from "./continue-prompt";
 
 // chela's INPUT_LINE_MAX_BYTES (crates/chela-transport/src/session_spool/mod.rs): the whole signed stdin line (#507).
@@ -34,6 +34,29 @@ describe("Continue in chela: the signed prompt line fits chela's stdin limit (#5
   });
 
   it("the budget is the escaped size less the frame margin", () => {
+    expect(MAX_PROMPT_WIRE_BYTES).toBe(65_024);
+    expect(CHELA_LINE_MAX).toBe(65_536);
     expect(MAX_PROMPT_WIRE_BYTES).toBe(CHELA_LINE_MAX - 512);
+  });
+
+  it("a text of exactly the budget, with both counters at their widest, still signs within chela's limit", () => {
+    const unit = '"ก\n';
+    const per = promptWireBytes(unit);
+    const text = unit.repeat(Math.floor(MAX_PROMPT_WIRE_BYTES / per)) + "a".repeat(MAX_PROMPT_WIRE_BYTES % per);
+    expect(promptWireBytes(text)).toBe(MAX_PROMPT_WIRE_BYTES);
+    const frame = `{"epoch":0,"id":"bridge-prompt-18446744073709551615","mac":"${"A".repeat(43)}=","n":18446744073709551615,"text":${JSON.stringify(text)},"type":"prompt"}`;
+    expect(bytes(frame)).toBeLessThanOrEqual(CHELA_LINE_MAX);
+  });
+
+  it("a request that alone fills the budget still comes out over it (the deck refuses to start that task)", () => {
+    const text = buildContinuePrompt({ source: "claude-code", messages: [{ role: "user", text: "old" }], text: "x".repeat(MAX_PROMPT_WIRE_BYTES) });
+    expect(promptWireBytes(text)).toBeGreaterThan(MAX_PROMPT_WIRE_BYTES);
+  });
+
+  it("a lone surrogate in an imported chat is replaced before sizing", () => {
+    const text = buildContinuePrompt({ source: "codex", messages: [{ role: "user", text: "a\ud800b" }], text: "go\udc00" });
+    expect(text).toContain("a\ufffdb");
+    expect(text.endsWith("go\ufffd")).toBe(true);
+    expect(text).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])/);
   });
 });

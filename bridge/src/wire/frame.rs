@@ -111,22 +111,22 @@ mod tests {
     fn a_max_prompt_full_of_escapes_signs_within_chela_cap() {
         use crate::protocol::{INPUT_LINE_MAX, MAX_TEXT, escaped_len, valid_prompt};
         // Newlines, quotes, a backslash, a control character and Thai: every one escapes or is multibyte.
+        // Measure the unit once, repeat it to the budget and pad with plain bytes to land on MAX_TEXT exactly.
         let unit = "\"a\n\\\u{1}ก\n";
-        let mut text = String::new();
-        while escaped_len(&text) + escaped_len(unit) <= MAX_TEXT {
-            text.push_str(unit);
-        }
+        let unit_len = escaped_len(unit);
+        let mut text = unit.repeat(MAX_TEXT / unit_len);
+        text.push_str(&"a".repeat(MAX_TEXT % unit_len));
+        assert_eq!(escaped_len(&text), MAX_TEXT);
         assert!(valid_prompt(&text));
-        assert!(!valid_prompt(&format!("{text}{unit}")));
+        assert!(!valid_prompt(&format!("{text}a")));
+        // Both counters at their widest: `n` is a u64 (20 digits) and so is the one in the frame id.
         let mut signer = Signer::new([7; 32]);
+        signer.n = u64::MAX - 1;
+        let id = format!("bridge-prompt-{}", u64::MAX);
         let line = signer
-            .line_within(
-                INPUT_LINE_MAX,
-                "prompt",
-                Some("bridge-prompt-4294967295"),
-                json!({"text": text}),
-            )
+            .line_within(INPUT_LINE_MAX, "prompt", Some(&id), json!({"text": text}))
             .expect("fits");
+        assert!(line.contains(&format!("\"n\":{}", u64::MAX)));
         assert!(line.len() - 1 <= INPUT_LINE_MAX, "{}", line.len());
     }
 

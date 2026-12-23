@@ -13,6 +13,8 @@ import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
 import { buildContinuePrompt } from "../chat/continue-prompt";
+import { MAX_MANAGED_PROMPT_BYTES } from "../bridge/client";
+import { promptWireBytes } from "../bridge/prompt-limit";
 import { Chat } from "../chat/Chat";
 import { iconButtonClasses } from "../ui/IconButton";
 import { Icon } from "../ui/icons";
@@ -951,7 +953,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const request = typed.trim();
     if (request === "" || row.source === "closed" || row.messages === null) return;
     const source = row.source === "imported-codex" ? "codex" : "claude-code";
-    startFromHome(buildContinuePrompt({ source, messages: row.messages, text: request }), { text: request, note: source });
+    const prompt = buildContinuePrompt({ source, messages: row.messages, text: request });
+    // With no room left for the transcript, the request alone can still be too big: start nothing, keep the draft (#507).
+    if (promptWireBytes(prompt) > MAX_MANAGED_PROMPT_BYTES) { setHomeError("error.prompt_too_long"); return; }
+    startFromHome(prompt, { text: request, note: source });
   }
   // A definite failure before the receipt (the task failed, is closing, or is gone) turns the held copy into a notice card.
   // It never touches a composer or Home's draft, and it is never resent.
