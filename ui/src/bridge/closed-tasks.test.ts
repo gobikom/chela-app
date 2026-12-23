@@ -4,7 +4,7 @@ import type { TaskId } from "./management";
 
 const id = (n: number) => n.toString(16).padStart(16, "0") as TaskId;
 const msgs = (text = "hi") => [{ id: "u", role: "user" as const, text }, { id: "a", role: "assistant" as const, text: "reply" }];
-const row = (n: number, messages = msgs(), extra = {}) => ({ id: id(n), number: n, name: null, folder: null, messages, ...extra });
+const row = (n: number, messages = msgs(), extra = {}) => ({ id: id(n), number: n, name: null, folder: null, messages, closedAt: 1000 + n, ...extra });
 
 it("snapshots only role, id, text and the incomplete / prompt status, and stamps the close time", () => {
   const store = createClosedTasks();
@@ -77,7 +77,7 @@ it("shares the ten-row cap with closed tasks", () => {
 
 it("replaces an imported row's messages in place and ignores closed rows and unknown ids", () => {
   const store = createClosedTasks();
-  store.add(row(1));
+  store.add(row(1, msgs(), { closedAt: 1 }));
   const a = store.addImported(imp("old", { importId: 3, importedAt: 9 }));
   const b = store.addImported(imp("other"));
   store.replaceImported(a, { messages: [{ id: "imp-0", role: "user", text: "new" }], truncated: true });

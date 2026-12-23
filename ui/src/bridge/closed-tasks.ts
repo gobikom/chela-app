@@ -50,7 +50,7 @@ function bytes(messages: readonly { text: string }[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "truncated" | "historyId" | "endedAtQuit" | "unsaved"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "truncated" | "endedAtQuit" | "unsaved"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;
@@ -72,7 +72,7 @@ export type ClosedTasks = {
   markUnsaved: (id: TaskId, on: boolean) => void;
 };
 
-export type ImportedInput = { source: "claude-code" | "codex"; messages: readonly ClosedMessage[]; truncated: boolean; importId?: number; importedAt?: number };
+export type ImportedInput = { historyId?: string; source: "claude-code" | "codex"; messages: readonly ClosedMessage[]; truncated: boolean; importId?: number; importedAt?: number };
 
 /** The host's order: newest first, ties by id (so the page and the store always agree on which chat is the oldest). */
 function newestFirst(a: ClosedTask, b: ClosedTask): number {
@@ -96,17 +96,17 @@ export function createClosedTasks(): ClosedTasks {
           id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus }), ...(note && { note }),
         }));
       const entry: ClosedTask = { ...row, source: "closed", closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
-      set([entry, ...list.filter((old) => old.id !== row.id)].slice(0, CLOSED_LIMIT));
+      set([entry, ...list.filter((old) => old.id !== row.id)].sort(newestFirst).slice(0, CLOSED_LIMIT));
     },
-    addImported: ({ source, messages, truncated, importId, importedAt }) => {
+    addImported: ({ historyId, source, messages, truncated, importId, importedAt }) => {
       imports += 1;
       const id = `import-${imports}` as TaskId;
       const entry: ClosedTask = {
         id, source: source === "codex" ? "imported-codex" : "imported-claude-code", number: 0, name: null, folder: null,
         closedAt: importedAt ?? Date.now(), messages: messages.map(({ id: mid, role, text }): ClosedMessage => ({ id: mid, role, text })),
-        truncated, ...(importId !== undefined && { importId }),
+        truncated, ...(importId !== undefined && { importId }), ...(historyId !== undefined && { historyId }),
       };
-      set([entry, ...list].slice(0, CLOSED_LIMIT));
+      set([entry, ...list].sort(newestFirst).slice(0, CLOSED_LIMIT));
       return id;
     },
     replaceImported: (id, { messages, truncated }) => {

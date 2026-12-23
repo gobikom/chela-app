@@ -381,7 +381,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name ?? null, folder: folderOf(task.task) }); });
   // Where the desktop offers it (#483), closed tasks, imported chats and the chats of open tasks are also kept in a user-only folder.
   const history = useChatHistory({ closedTasks, tasks, snapshotSeq, getMeta: useCallback((id: TaskId) => meta.current.get(id), []) });
-  const { watch: watchHistory, closeTask: closeHistoryTask, imported: importedHistory } = history;
+  const { watch: watchHistory, closeTask: closeHistoryTask, imported: importedHistory, refreshed: refreshedHistory } = history;
   const onStore = useCallback((id: TaskId, store: TaskStore) => { stores.current.set(id, store); watchHistory(id, store); }, [watchHistory]);
   const [viewing, setViewing] = useState<TaskId | null>(null);
   const homeOn = section === "home" || (section === "tasks" && !current);
@@ -960,7 +960,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   };
   const saveChat = useSaveChat();
   const onImported = useCallback((id: TaskId) => { importedHistory(id); setViewing(id); }, [importedHistory]);
-  const importChat = useImportChat(closedTasks, onImported);
+  const importChat = useImportChat(closedTasks, onImported, refreshedHistory);
   const [removeFailed, setRemoveFailed] = useState<TaskId | null>(null);
   const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task) => {

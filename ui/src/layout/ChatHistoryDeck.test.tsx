@@ -26,7 +26,7 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   vi.mocked(putHistory).mockResolvedValue("saved");
   vi.mocked(removeHistory).mockResolvedValue("removed");
-  vi.mocked(clearHistory).mockResolvedValue("cleared");
+  vi.mocked(clearHistory).mockResolvedValue({ cleared: true, generation: 1 });
   vi.mocked(dismissHistoryNotice).mockResolvedValue(undefined);
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
@@ -42,7 +42,7 @@ const rows = () => Array.from(document.querySelectorAll<HTMLElement>("[data-clos
 const hint = () => document.querySelector("[data-home-history-soon]") as HTMLElement;
 
 it("a desktop that keeps history lists the stored chats after a launch and says they are kept on this computer", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ notice: "none", entries: [stored(1), stored(2, { endedAtQuit: true }), stored(3, { source: "imported-codex", number: 0, folder: null })] });
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [stored(1), stored(2, { endedAtQuit: true }), stored(3, { source: "imported-codex", number: 0, folder: null })] });
   app();
   await waitFor(() => expect(rows()).toHaveLength(3));
   expect(hint()).toHaveTextContent(en["home.history.kept"]);
@@ -66,7 +66,7 @@ it("keeps the old hint and sends nothing when the host keeps no history", async 
 });
 
 it("shows the set-aside notice once with Dismiss, and Dismiss tells the host", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ notice: "set_aside", entries: [stored(1)] });
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "set_aside", entries: [stored(1)] });
   app();
   expect(await screen.findByText(en["history.set_aside"], { selector: "[data-history-notice] *" })).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: en["history.dismiss"] }));
@@ -83,7 +83,7 @@ it("says the history cannot be read, in Thai too, and keeps working in memory", 
 });
 
 it("Remove deletes the stored copy and drops the row; a failure keeps the row and says why", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ notice: "none", entries: [stored(1), stored(2)] });
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [stored(1), stored(2)] });
   app();
   await waitFor(() => expect(rows()).toHaveLength(2));
   vi.mocked(removeHistory).mockResolvedValueOnce("failed");
@@ -99,7 +99,7 @@ it("Remove deletes the stored copy and drops the row; a failure keeps the row an
 });
 
 it("a task closed through the real close path is saved as a closed chat, and a failed save is a warn badge plus one line", async () => {
-  vi.mocked(listHistory).mockResolvedValue({ notice: "none", entries: [] });
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [] });
   const { management, sockets } = app([initial]);
   const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   act(() => { task.onopen?.(); task.frame({ type: "turn_started" }); task.frame({ type: "text", text: "All done" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });

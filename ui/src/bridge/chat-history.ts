@@ -30,10 +30,13 @@ export type HistoryEntry = {
 /** What the desktop lists. `endedAtQuit`: a task that was still open when the app closed (it comes back closed, read-only). */
 export type StoredChat = HistoryEntry & { endedAtQuit: boolean };
 export type HistoryNotice = "none" | "set_aside" | "not_kept";
-export type HistoryListing = { entries: StoredChat[]; notice: HistoryNotice };
+/** `generation`: the host's write generation; every write carries the one the page last saw (a Clear bumps it). */
+export type HistoryListing = { entries: StoredChat[]; notice: HistoryNotice; generation: number };
 
 const ID = /^[0-9a-f]{32}$/;
 const SOURCES: readonly string[] = ["closed", "imported-claude-code", "imported-codex"];
+/** The latest time a JavaScript `Date` holds (ms); a record beyond it could not be shown. */
+const TIME_MAX = 8.64e15;
 const NOTICES: readonly string[] = ["none", "set_aside", "not_kept"];
 
 /** A fresh chat id: 32 lowercase hex digits (the host refuses any other shape). */
@@ -61,7 +64,7 @@ function chat(value: unknown): StoredChat | null {
   const { id, source, state, task, number, name, folder, closedAt, truncated, tooLong, messages, endedAtQuit } = value;
   if (typeof id !== "string" || !ID.test(id) || typeof source !== "string" || !SOURCES.includes(source)) return null;
   if ((state !== "open" && state !== "closed") || !Array.isArray(messages)) return null;
-  if (typeof number !== "number" || typeof closedAt !== "number" || !Number.isFinite(closedAt)) return null;
+  if (typeof number !== "number" || typeof closedAt !== "number" || !Number.isFinite(closedAt) || closedAt < 0 || closedAt > TIME_MAX) return null;
   const parsed = messages.map(message);
   // One unreadable message makes the whole chat unreadable: half a chat is never shown as the chat.
   if (parsed.some((m) => m === null)) return null;
@@ -98,23 +101,31 @@ export async function listHistory(): Promise<HistoryListing | "unavailable" | nu
   if (word !== "ok" || !isRecord(answer) || !Array.isArray(answer.entries)) return "unavailable";
   const entries = answer.entries.map(chat).filter((entry): entry is StoredChat => entry !== null);
   const notice = typeof answer.notice === "string" && NOTICES.includes(answer.notice) ? (answer.notice as HistoryNotice) : "none";
-  return { entries, notice };
+  const generation = typeof answer.generation === "number" && Number.isSafeInteger(answer.generation) ? answer.generation : 0;
+  return { entries, notice, generation };
 }
 
-/** Writes one chat. `removed`: it was removed or cleared meanwhile (nothing to show). Anything else that is not `saved` is `not_saved`. */
-export async function putHistory(entry: HistoryEntry): Promise<"saved" | "removed" | "not_saved"> {
-  const word = outcome(await ask({ action: "put", entry }));
-  return word === "saved" || word === "removed" ? word : "not_saved";
+/**
+ * Writes one chat under the generation the page last saw. `stale`: the host dropped it on purpose (the chat was removed or cleared, or
+ * the Clear came first): nothing to show. Anything else that is not `saved` is `not_saved`.
+ */
+export async function putHistory(entry: HistoryEntry, generation: number): Promise<"saved" | "stale" | "not_saved"> {
+  const word = outcome(await ask({ action: "put", entry, generation }));
+  return word === "saved" || word === "stale" ? word : "not_saved";
 }
 
-/** Deletes one stored chat. */
+/** Deletes one stored chat (and, on the host, refuses any later write of it). Plain web and a host without history have nothing stored. */
 export async function removeHistory(id: string): Promise<"removed" | "failed"> {
-  return outcome(await ask({ action: "remove", id })) === "removed" ? "removed" : "failed";
+  if (!desktopInvoke()) return "removed";
+  const word = outcome(await ask({ action: "remove", id }));
+  return word === "removed" || word === "not_offered" ? "removed" : "failed";
 }
 
-/** Deletes every stored chat (set-aside copies too). */
-export async function clearHistory(): Promise<"cleared" | "failed"> {
-  return outcome(await ask({ action: "clear" })) === "cleared" ? "cleared" : "failed";
+/** Deletes every stored chat (set-aside copies too). The host's new generation comes back with either answer when it gave one. */
+export async function clearHistory(): Promise<{ cleared: boolean; generation?: number }> {
+  const answer = await ask({ action: "clear" });
+  const generation = isRecord(answer) && typeof answer.generation === "number" && Number.isSafeInteger(answer.generation) ? answer.generation : undefined;
+  return { cleared: outcome(answer) === "cleared", ...(generation !== undefined && { generation }) };
 }
 
 /** Ends the "set aside" notice for this session. */

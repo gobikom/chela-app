@@ -360,10 +360,7 @@ fn remove_deletes_and_refuses_late_put() {
     store.put(&mut st, &closed(1, 10)).unwrap();
     store.remove(&mut st, &id(1)).unwrap();
     assert!(!store.path(&id(1)).exists());
-    assert_eq!(
-        store.put(&mut st, &closed(1, 11)),
-        Err(HistoryError::Removed)
-    );
+    assert_eq!(store.put(&mut st, &closed(1, 11)), Err(HistoryError::Stale));
     assert!(!store.path(&id(1)).exists());
     store.remove(&mut st, &id(1)).unwrap();
     assert_eq!(store.remove(&mut st, "../x"), Err(HistoryError::Invalid));
@@ -385,13 +382,10 @@ fn clear_deletes_everything_and_refuses_late_puts() {
         "chats, .bad copies and staged files are gone"
     );
     assert_eq!(Notice::word(st.notice()), "none");
-    assert_eq!(
-        store.put(&mut st, &closed(1, 12)),
-        Err(HistoryError::Removed)
-    );
+    assert_eq!(store.put(&mut st, &closed(1, 12)), Err(HistoryError::Stale));
     assert_eq!(
         store.put(&mut st, &open(2, "7", 12)),
-        Err(HistoryError::Removed)
+        Err(HistoryError::Stale)
     );
     store.put(&mut st, &open(4, "7", 13)).unwrap();
     assert_eq!(store.list(&mut st).unwrap().entries.len(), 1);
@@ -449,6 +443,7 @@ fn debug_and_errors_carry_no_content() {
     };
     let request = command::Request::Put {
         entry: entry.clone(),
+        generation: 0,
     };
     let mut shown = vec![
         format!("{entry:?}"),
@@ -459,7 +454,7 @@ fn debug_and_errors_carry_no_content() {
         HistoryError::Unavailable,
         HistoryError::NotSaved,
         HistoryError::Invalid,
-        HistoryError::Removed,
+        HistoryError::Stale,
     ] {
         shown.push(format!("{e:?}"));
         shown.push(e.code().to_owned());
@@ -727,9 +722,11 @@ fn request_is_closed() {
     assert!(command::decode(json!({"action": "wipe"})).is_err());
     assert!(command::decode(json!({"action": "list", "extra": 1})).is_err());
     assert!(command::decode(json!({"action": "remove"})).is_err());
-    assert!(command::decode(json!({"action": "put", "entry": {"id": id(1)}})).is_err());
+    assert!(
+        command::decode(json!({"action": "put", "generation": 0, "entry": {"id": id(1)}})).is_err()
+    );
     let full = serde_json::to_value(closed(1, 5)).unwrap();
-    assert!(command::decode(json!({"action": "put", "entry": full})).is_ok());
+    assert!(command::decode(json!({"action": "put", "generation": 0, "entry": full})).is_ok());
 }
 
 /// The command's handler end to end: list/put/remove/clear/dismiss as the page sees them.
@@ -744,7 +741,10 @@ fn handler_answers_with_closed_words() {
     };
     let entry = serde_json::to_value(closed(1, 5)).unwrap();
     assert_eq!(
-        say(&mut st, json!({"action": "put", "entry": entry}))["outcome"],
+        say(
+            &mut st,
+            json!({"action": "put", "generation": 0, "entry": entry})
+        )["outcome"],
         "saved"
     );
     let listed = say(&mut st, json!({"action": "list"}));
@@ -757,19 +757,102 @@ fn handler_answers_with_closed_words() {
     );
     let entry = serde_json::to_value(closed(1, 6)).unwrap();
     assert_eq!(
-        say(&mut st, json!({"action": "put", "entry": entry}))["outcome"],
-        "removed"
+        say(
+            &mut st,
+            json!({"action": "put", "generation": 0, "entry": entry})
+        )["outcome"],
+        "stale"
     );
     assert_eq!(
         say(&mut st, json!({"action": "remove", "id": "x"}))["outcome"],
         "invalid"
     );
-    assert_eq!(
-        say(&mut st, json!({"action": "clear"}))["outcome"],
-        "cleared"
-    );
+    let cleared = say(&mut st, json!({"action": "clear"}));
+    assert_eq!(cleared["outcome"], "cleared");
+    assert_eq!(cleared["generation"], 1);
+    assert_eq!(listed["generation"], 0);
     assert_eq!(
         say(&mut st, json!({"action": "dismiss_notice"}))["outcome"],
         "dismissed"
     );
+}
+
+/// Round 1: the host is the one authority over write order.
+#[test]
+fn a_write_from_before_a_clear_is_stale_whatever_its_id() {
+    use serde_json::json;
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    let say = |st: &mut State, v: serde_json::Value| {
+        serde_json::to_value(command::handle(&store, st, command::decode(v).unwrap())).unwrap()
+    };
+    let listed = say(&mut st, json!({"action": "list"}));
+    let seen = listed["generation"].as_u64().unwrap();
+    // A first save that the page started before Clear, with an id the host never saw.
+    assert_eq!(
+        say(&mut st, json!({"action": "clear"}))["generation"],
+        seen + 1
+    );
+    let late = serde_json::to_value(closed(9, 5)).unwrap();
+    assert_eq!(
+        say(
+            &mut st,
+            json!({"action": "put", "generation": seen, "entry": late.clone()})
+        )["outcome"],
+        "stale"
+    );
+    assert!(!store.path(&id(9)).exists());
+    assert_eq!(
+        say(
+            &mut st,
+            json!({"action": "put", "generation": seen + 1, "entry": late})
+        )["outcome"],
+        "saved"
+    );
+}
+
+#[test]
+fn a_quarantined_folder_is_cleared_too_without_following_links() {
+    let (tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    // A folder named like a chat is set aside as `.json.bad` (see `chat_file_symlink_is_not_followed`).
+    std::fs::create_dir(store.path(&id(4))).unwrap();
+    std::fs::write(store.path(&id(4)).join("inner.txt"), "x").unwrap();
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"), "k").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        &outside,
+        store.dir().join(format!("chat-{}.json.bad", id(5))),
+    )
+    .unwrap();
+    store.list(&mut st).unwrap();
+    let bad = format!("{}.bad", store.path(&id(4)).display());
+    assert!(std::fs::symlink_metadata(&bad).unwrap().is_dir());
+    store.clear(&mut st).unwrap();
+    assert!(
+        names(&store.dir()).is_empty(),
+        "the quarantined folder and the link are gone"
+    );
+    assert!(
+        outside.join("keep.txt").exists(),
+        "a link's target is never followed"
+    );
+}
+
+#[test]
+fn a_time_a_date_cannot_hold_is_refused_and_set_aside() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    let mut e = closed(1, TIME_MAX);
+    assert!(store.put(&mut st, &e).is_ok());
+    e.closed_at = TIME_MAX + 1;
+    assert_eq!(store.put(&mut st, &e), Err(HistoryError::Invalid));
+    let mut file = closed(2, 5);
+    file.closed_at = TIME_MAX + 1;
+    std::fs::write(store.path(&id(2)), serde_json::to_vec(&file).unwrap()).unwrap();
+    assert_eq!(ids(&store.list(&mut st).unwrap()), [id(1)]);
+    assert_eq!(Notice::word(st.notice()), "set_aside");
 }

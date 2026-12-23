@@ -239,6 +239,11 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
 }
 
 /** Tasks closed this session (#348). Names and folders get the same unsafe-name handling and clipping as open rows. */
+/** A time the formatter can show; a value a `Date` cannot hold (it would throw) shows as nothing. */
+function shown(format: Intl.DateTimeFormat, ms: number): string {
+  return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? format.format(ms) : "";
+}
+
 function ClosedTasksList({ tasks, onOpen, onImport, importing, kept, notices, onDismissNotice }: { tasks: readonly ClosedTask[]; onOpen?: (id: TaskId) => void; onImport?: () => void; importing: boolean; kept: boolean; notices?: HistoryNotices; onDismissNotice?: () => void }) {
   const { t, i18n } = useTranslation();
   const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
@@ -267,7 +272,7 @@ function ClosedTasksList({ tasks, onOpen, onImport, importing, kept, notices, on
                     : name !== null ? <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>
                     : folder === null ? t("tabs.named", { number: task.number }) : <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>}
                 </span>
-                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.endedAtQuit ? "closed.ended_at_quit" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: time.format(task.closedAt) })}</span>
+                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.endedAtQuit ? "closed.ended_at_quit" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: shown(time, task.closedAt) })}</span>
                 {task.unsaved && <Badge tone="warn" className="shrink-0">{t("closed.unsaved")}</Badge>}
                 <Badge tone="accent" className="shrink-0">{t("home.closed.open")}</Badge>
               </button>

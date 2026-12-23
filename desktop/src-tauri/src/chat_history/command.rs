@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     List {},
-    Put { entry: Entry },
+    Put { entry: Entry, generation: u64 },
     Remove { id: String },
     Clear {},
     DismissNotice {},
@@ -45,10 +45,19 @@ pub(crate) enum Reply {
     Ok {
         entries: Vec<ListedEntry>,
         notice: &'static str,
+        generation: u64,
     },
     Saved,
+    /// The write was dropped on purpose (removed, cleared or from before a Clear): not a failure.
+    Stale,
     Removed,
-    Cleared,
+    Cleared {
+        generation: u64,
+    },
+    /// A Clear that could not delete everything: the generation is still new, so older writes stay dropped.
+    NotCleared {
+        generation: u64,
+    },
     Dismissed,
     NotOffered,
     Unavailable,
@@ -61,8 +70,10 @@ impl Reply {
         match self {
             Self::Ok { .. } => "ok",
             Self::Saved => "saved",
+            Self::Stale => "stale",
             Self::Removed => "removed",
-            Self::Cleared => "cleared",
+            Self::Cleared { .. } => "cleared",
+            Self::NotCleared { .. } => "not_cleared",
             Self::Dismissed => "dismissed",
             Self::NotOffered => "not_offered",
             Self::Unavailable => "unavailable",
@@ -73,7 +84,10 @@ impl Reply {
 
     /// Only these are worth a log line: the ones that say something went wrong.
     pub(crate) fn is_failure(&self) -> bool {
-        matches!(self, Self::Unavailable | Self::NotSaved | Self::Invalid)
+        matches!(
+            self,
+            Self::Unavailable | Self::NotSaved | Self::NotCleared { .. } | Self::Invalid
+        )
     }
 
     #[cfg(test)]
@@ -83,7 +97,7 @@ impl Reply {
             Self::NotSaved,
             Self::Invalid,
             Self::NotOffered,
-            Self::Removed,
+            Self::Stale,
         ]
     }
 }
@@ -93,7 +107,7 @@ fn failed(error: HistoryError) -> Reply {
         HistoryError::Unavailable => Reply::Unavailable,
         HistoryError::NotSaved => Reply::NotSaved,
         HistoryError::Invalid => Reply::Invalid,
-        HistoryError::Removed => Reply::Removed,
+        HistoryError::Stale => Reply::Stale,
     }
 }
 
@@ -110,14 +124,28 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
             Ok(listing) => Reply::Ok {
                 entries: listing.entries,
                 notice: Notice::word(st.notice()),
+                generation: st.generation(),
             },
             Err(e) => failed(e),
         },
-        Request::Put { entry } => store.put(st, &entry).map_or_else(failed, |()| Reply::Saved),
+        Request::Put { entry, generation } => {
+            // The host is the one authority: a write from before the last Clear is dropped here.
+            if generation != st.generation() {
+                return Reply::Stale;
+            }
+            store.put(st, &entry).map_or_else(failed, |()| Reply::Saved)
+        }
         Request::Remove { id } => store
             .remove(st, &id)
             .map_or_else(failed, |()| Reply::Removed),
-        Request::Clear { .. } => store.clear(st).map_or_else(failed, |()| Reply::Cleared),
+        Request::Clear { .. } => {
+            let outcome = store.clear(st);
+            let generation = st.generation();
+            match outcome {
+                Ok(()) => Reply::Cleared { generation },
+                Err(_) => Reply::NotCleared { generation },
+            }
+        }
         Request::DismissNotice { .. } => {
             st.dismiss();
             Reply::Dismissed

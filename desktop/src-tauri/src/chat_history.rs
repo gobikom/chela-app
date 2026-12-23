@@ -41,6 +41,8 @@ const FILE_MAX: u64 = 16 * 1024 * 1024;
 const MESSAGES_MAX: usize = 20_000;
 const NAME_MAX: usize = 800;
 const NUMBER_MAX: u32 = 100_000;
+/// The latest time a JavaScript `Date` can hold (ms); a record beyond it could not be shown by the page.
+const TIME_MAX: i64 = 8_640_000_000_000_000;
 const BAD_KEEP: usize = 10;
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +137,8 @@ pub(crate) enum HistoryError {
     Unavailable,
     NotSaved,
     Invalid,
-    Removed,
+    /// The id was removed or cleared in this process (or the page's generation is old): the write is dropped on purpose.
+    Stale,
 }
 
 impl HistoryError {
@@ -145,7 +148,7 @@ impl HistoryError {
             Self::Unavailable => "unavailable",
             Self::NotSaved => "not_saved",
             Self::Invalid => "invalid",
-            Self::Removed => "removed",
+            Self::Stale => "stale",
         }
     }
 }
@@ -185,7 +188,7 @@ fn check(entry: &Entry) -> Result<(), HistoryError> {
         && name_ok
         && folder_ok
         && entry.number <= NUMBER_MAX
-        && entry.closed_at >= 0
+        && (0..=TIME_MAX).contains(&entry.closed_at)
         && entry.messages.len() <= MESSAGES_MAX
         && text <= TEXT_MAX
         && (!entry.too_long || entry.messages.is_empty())
@@ -242,6 +245,8 @@ pub(crate) struct State {
     /// Removed or cleared ids: a later `put` for one is refused.
     tombstones: BTreeSet<String>,
     notice: Option<Notice>,
+    /// Bumped by every Clear; a write that carries an older one is dropped (the page learns it from list and clear).
+    generation: u64,
     /// Every chat file seen or written: lets a put evict without reading the other chats.
     index: Option<BTreeMap<String, Meta>>,
 }
@@ -252,12 +257,17 @@ impl State {
             written_open: BTreeSet::new(),
             tombstones: BTreeSet::new(),
             notice: None,
+            generation: 0,
             index: None,
         }
     }
 
     pub(crate) fn notice(&self) -> Option<Notice> {
         self.notice
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub(crate) fn dismiss(&mut self) {
@@ -324,6 +334,10 @@ impl Store {
     }
 
     /// Reads one chat file without following a link; anything that is not exactly a chat is `Err`.
+    /// The file is opened `O_NOFOLLOW | O_NONBLOCK` and its type is checked on the open descriptor, so a pipe
+    /// named like a chat can neither be followed nor block the history lock. Scope: the folder is the user's own
+    /// 0700 data folder, so a same-user process swapping folders between the checks is out of scope, as for the
+    /// key file (`keys.rs`); there is no directory-descriptor walk.
     fn read_one(path: &Path, id: &str) -> Result<Entry, HistoryError> {
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_file() => {}
@@ -332,7 +346,10 @@ impl Store {
         let mut options = std::fs::OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        );
         let file = options.open(path).map_err(|_| HistoryError::Invalid)?;
         if !file.metadata().is_ok_and(|m| m.is_file()) {
             return Err(HistoryError::Invalid);
@@ -413,6 +430,17 @@ impl Store {
         Ok(loaded)
     }
 
+    /// Deletes one entry of the history folder without following a link: a real folder (a quarantined one) goes
+    /// with its content, anything else (a file, a pipe, a link itself) is unlinked.
+    fn remove_entry(path: &Path) -> io::Result<()> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(path),
+            Ok(_) => std::fs::remove_file(path),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Keeps the newest `BAD_KEEP` set-aside copies.
     fn trim_bad(dir: &Path) {
         let Ok(names) = std::fs::read_dir(dir) else {
@@ -430,7 +458,7 @@ impl Store {
         bad.sort();
         let extra = bad.len().saturating_sub(BAD_KEEP);
         for (_, path) in bad.into_iter().take(extra) {
-            let _ = std::fs::remove_file(path);
+            let _ = Self::remove_entry(&path);
         }
     }
 
@@ -479,7 +507,7 @@ impl Store {
     ) -> Result<(), HistoryError> {
         check(entry)?;
         if st.tombstones.contains(&entry.id) {
-            return Err(HistoryError::Removed);
+            return Err(HistoryError::Stale);
         }
         let bytes = encode(entry)?;
         self.ready(true)?;
@@ -596,6 +624,7 @@ impl Store {
         st.written_open.clear();
         st.index = None;
         st.notice = None;
+        st.generation += 1;
         if !self.ready(false)? {
             return Ok(());
         }
@@ -613,7 +642,7 @@ impl Store {
             if let Some(id) = id_of(name) {
                 st.tombstones.insert(id.to_owned());
             }
-            if std::fs::remove_file(dir.join(name)).is_err() {
+            if Self::remove_entry(&dir.join(name)).is_err() {
                 failed = true;
             }
         }

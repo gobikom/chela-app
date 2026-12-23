@@ -18,9 +18,9 @@ const entry = (n: number): HistoryEntry => ({ ...stored(n), endedAtQuit: undefin
 describe("chat-history bridge", () => {
   it("is memory-only on plain web: no call, every answer says so", async () => {
     expect(await listHistory()).toBeNull();
-    expect(await putHistory(entry(1))).toBe("not_saved");
-    expect(await removeHistory(id(1))).toBe("failed");
-    expect(await clearHistory()).toBe("failed");
+    expect(await putHistory(entry(1), 0)).toBe("not_saved");
+    expect(await removeHistory(id(1))).toBe("removed");
+    expect(await clearHistory()).toEqual({ cleared: false });
   });
 
   it("sends one closed request to the one command", async () => {
@@ -28,7 +28,7 @@ describe("chat-history bridge", () => {
     await clearHistory();
     await removeHistory(id(2));
     await dismissHistoryNotice();
-    await putHistory(entry(3));
+    await putHistory(entry(3), 0);
     expect(invoke.mock.calls.map(([command, args]) => [command, (args as { request: { action: string } }).request.action])).toEqual([
       ["chat_history", "clear"], ["chat_history", "remove"], ["chat_history", "dismiss_notice"], ["chat_history", "put"],
     ]);
@@ -41,7 +41,7 @@ describe("chat-history bridge", () => {
     expect(await listHistory()).toBe("unavailable");
     w.__TAURI_INTERNALS__ = { invoke: vi.fn(async () => { throw new Error("SENTINEL"); }) };
     expect(await listHistory()).toBe("unavailable");
-    expect(await putHistory(entry(1))).toBe("not_saved");
+    expect(await putHistory(entry(1), 0)).toBe("not_saved");
   });
 
   it("keeps well-formed entries and drops the rest, one bad message drops its whole chat", async () => {
@@ -64,13 +64,34 @@ describe("chat-history bridge", () => {
 
   it("reads an unknown notice as none and an unknown put answer as not saved", async () => {
     desktop({ outcome: "ok", notice: "whatever", entries: [] });
-    expect(await listHistory()).toEqual({ entries: [], notice: "none" });
+    expect(await listHistory()).toEqual({ entries: [], notice: "none", generation: 0 });
     desktop({ outcome: "banana" });
-    expect(await putHistory(entry(1))).toBe("not_saved");
-    desktop({ outcome: "removed" });
-    expect(await putHistory(entry(1))).toBe("removed");
+    expect(await putHistory(entry(1), 0)).toBe("not_saved");
+    desktop({ outcome: "stale" });
+    expect(await putHistory(entry(1), 0)).toBe("stale");
     desktop({ outcome: "saved" });
-    expect(await putHistory(entry(1))).toBe("saved");
+    expect(await putHistory(entry(1), 0)).toBe("saved");
+  });
+
+  it("carries the host's generation on list and clear, and sends the page's with every put", async () => {
+    desktop({ outcome: "ok", notice: "none", entries: [], generation: 4 });
+    expect(await listHistory()).toMatchObject({ generation: 4 });
+    const invoke = desktop({ outcome: "saved" });
+    await putHistory(entry(1), 4);
+    expect(invoke).toHaveBeenCalledWith("chat_history", { request: expect.objectContaining({ action: "put", generation: 4 }) });
+    desktop({ outcome: "cleared", generation: 5 });
+    expect(await clearHistory()).toEqual({ cleared: true, generation: 5 });
+    desktop({ outcome: "not_cleared", generation: 6 });
+    expect(await clearHistory()).toEqual({ cleared: false, generation: 6 });
+  });
+
+  it("drops a chat whose time a Date cannot hold, and reads not_offered on remove as nothing stored", async () => {
+    desktop({ outcome: "ok", notice: "none", entries: [stored(1, { closedAt: 8.64e15 + 1 }), stored(2, { closedAt: 8.64e15 }), stored(3, { closedAt: -1 })], generation: 0 });
+    expect((await listHistory() as { entries: { id: string }[] }).entries.map((e) => e.id)).toEqual([id(2)]);
+    desktop({ outcome: "not_offered" });
+    expect(await removeHistory(id(1))).toBe("removed");
+    desktop({ outcome: "unavailable" });
+    expect(await removeHistory(id(1))).toBe("failed");
   });
 
   it("makes ids the host accepts", () => {

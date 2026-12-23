@@ -1,7 +1,7 @@
 import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, listHistory, putHistory, removeHistory, type HistoryEntry, type StoredChat } from "../bridge/chat-history";
+import { clearHistory, dismissHistoryNotice, listHistory, putHistory, removeHistory, type HistoryEntry, type HistoryListing, type StoredChat } from "../bridge/chat-history";
 import { createClosedTasks } from "../bridge/closed-tasks";
 import type { ManagedTask, TaskId } from "../bridge/management";
 import { createTaskStore } from "../bridge/store";
@@ -28,13 +28,16 @@ beforeEach(async () => {
   await i18n.changeLanguage("en");
   vi.mocked(putHistory).mockResolvedValue("saved");
   vi.mocked(removeHistory).mockResolvedValue("removed");
-  vi.mocked(clearHistory).mockResolvedValue("cleared");
+  vi.mocked(clearHistory).mockResolvedValue({ cleared: true, generation: 1 });
   vi.mocked(dismissHistoryNotice).mockResolvedValue(undefined);
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); });
 
-function setup(list: Awaited<ReturnType<typeof listHistory>>, tasks: ManagedTask[] = [], snapshotSeq = 1) {
-  vi.mocked(listHistory).mockResolvedValue(list);
+type Listing = null | "unavailable" | (Omit<HistoryListing, "generation"> & { generation?: number });
+type ListArg = Listing | Promise<Listing>;
+const withGeneration = (list: Listing) => (list !== null && typeof list === "object" ? { generation: 1, ...list } : list);
+function setup(list: ListArg, tasks: ManagedTask[] = [], snapshotSeq = 1) {
+  vi.mocked(listHistory).mockImplementation(() => (list instanceof Promise ? list.then(withGeneration) : Promise.resolve(withGeneration(list))));
   const closedTasks = createClosedTasks();
   const metas = new Map<TaskId, { number: number; name: string | null; folder: string | null }>(tasks.map((t, i) => [t.task, { number: i + 1, name: null, folder: "~/proj" }]));
   const view = renderHook((props: { tasks: ManagedTask[]; snapshotSeq: number }) => useChatHistory({ closedTasks, tasks: props.tasks, snapshotSeq: props.snapshotSeq, getMeta: (id) => metas.get(id) }),
@@ -201,21 +204,151 @@ describe("useChatHistory", () => {
     expect(closedTasks.getState().map((r) => r.number)).toEqual([2]);
   });
 
-  it("Remove waits for a save of that chat that is in flight", async () => {
+  it("Remove does not wait for a save of that chat that is in flight: the host orders them and refuses a later write", async () => {
     const { closedTasks, view } = setup({ notice: "none", entries: [] });
+    await settled(view, true);
+    let release: (value: "stale") => void = () => {};
+    vi.mocked(putHistory).mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
+    act(() => view.result.current.closeTask({ id: task(1), number: 1, name: null, folder: null, messages: live("hi", "yo") }));
+    await waitFor(() => expect(putHistory).toHaveBeenCalled());
+    const id = lastPut().id;
+    const removal = view.result.current.remove(closedTasks.getState()[0]!) as Promise<string>;
+    await expect(removal).resolves.toBe("ok");
+    expect(removeHistory).toHaveBeenCalledWith(id);
+    await act(async () => { release("stale"); });
+    // The host dropped the write on purpose: no failure line, no mark.
+    expect(view.result.current.notices.saveFailed).toBe(false);
+  });
+
+  describe("with the list still unresolved (the host is the one authority over order)", () => {
+    const pending = () => {
+      let resolve: (value: Listing) => void = () => {};
+      const promise = new Promise<Listing>((done) => { resolve = done; });
+      return { promise, resolve };
+    };
+    const stored5 = () => chat(5, { state: "open", task: task(1), messages: [{ role: "user", text: "before" }, { role: "assistant", text: "earlier reply" }] });
+    const settleTurn = () => act(async () => { await Promise.resolve(); });
+
+    it("a reply end waits, then continues the stored chat under its id with its messages first", async () => {
+      const list = pending();
+      const { view } = setup(list.promise, [managed(1)]);
+      const store = createTaskStore();
+      act(() => view.result.current.watch(task(1), store));
+      act(() => { store.setState({ messages: live("after", "later"), running: true }); store.setState({ running: false }); });
+      await settleTurn();
+      expect(putHistory).not.toHaveBeenCalled();
+      await act(async () => { list.resolve({ notice: "none", entries: [stored5()] }); });
+      await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+      expect(lastPut().id).toBe(hex(5));
+      expect(lastPut().messages.map((m) => m.text)).toEqual(["before", "earlier reply", "after", "later"]);
+    });
+
+    it("a close waits too: the row and the stored chat are the stored chat plus the close, not a second chat", async () => {
+      const list = pending();
+      const { closedTasks, view } = setup(list.promise, [managed(1)]);
+      act(() => view.result.current.closeTask({ id: task(1), number: 1, name: null, folder: null, messages: live("after", "later") }));
+      await settleTurn();
+      expect(putHistory).not.toHaveBeenCalled();
+      await act(async () => { list.resolve({ notice: "none", entries: [stored5()] }); });
+      await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+      expect(lastPut()).toMatchObject({ id: hex(5), state: "closed", task: null });
+      expect(lastPut().messages.map((m) => m.text)).toEqual(["before", "earlier reply", "after", "later"]);
+      expect(closedTasks.getState()).toHaveLength(1);
+    });
+
+    it("an import is written only after the list, under the id its row was given", async () => {
+      const list = pending();
+      const { closedTasks, view } = setup(list.promise);
+      const row = closedTasks.addImported({ historyId: hex(7), source: "codex", messages: [{ id: "a", role: "user", text: "hello" }], truncated: false });
+      act(() => view.result.current.imported(row));
+      await settleTurn();
+      expect(putHistory).not.toHaveBeenCalled();
+      await act(async () => { list.resolve({ notice: "none", entries: [] }); });
+      await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+      expect(lastPut()).toMatchObject({ id: hex(7), source: "imported-codex", state: "closed" });
+    });
+
+    it("Remove is sent to the host at once, drops the queued write, and the late list does not bring the chat back", async () => {
+      const list = pending();
+      const { closedTasks, view } = setup(list.promise);
+      const row = closedTasks.addImported({ historyId: hex(7), source: "codex", messages: [{ id: "a", role: "user", text: "hello" }], truncated: false });
+      act(() => view.result.current.imported(row));
+      await expect(view.result.current.remove(closedTasks.getState()[0]!)).resolves.toBe("ok");
+      expect(removeHistory).toHaveBeenCalledWith(hex(7));
+      expect(closedTasks.getState()).toHaveLength(0);
+      await act(async () => { list.resolve({ notice: "none", entries: [chat(7)] }); });
+      await settled(view, true);
+      expect(putHistory).not.toHaveBeenCalled();
+      expect(closedTasks.getState()).toHaveLength(0);
+    });
+
+    it("nothing is written when the host turns out to keep no history", async () => {
+      const list = pending();
+      const { closedTasks, view } = setup(list.promise);
+      act(() => view.result.current.closeTask({ id: task(1), number: 1, name: null, folder: null, messages: live("hi", "yo") }));
+      await act(async () => { list.resolve(null); });
+      await waitFor(() => expect(closedTasks.getState()).toHaveLength(1));
+      expect(putHistory).not.toHaveBeenCalled();
+    });
+  });
+
+  it("Clear racing a first save: it blocks new writes until it returns, then writes carry the new generation", async () => {
+    const { closedTasks, view } = setup({ notice: "none", entries: [], generation: 3 });
     await settled(view, true);
     let release: (value: "saved") => void = () => {};
     vi.mocked(putHistory).mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
     act(() => view.result.current.closeTask({ id: task(1), number: 1, name: null, folder: null, messages: live("hi", "yo") }));
-    await waitFor(() => expect(putHistory).toHaveBeenCalled());
-    let done = false;
-    const removal = (view.result.current.remove(closedTasks.getState()[0]!) as Promise<string>).then((r) => { done = true; return r; });
-    await Promise.resolve();
-    expect(removeHistory).not.toHaveBeenCalled();
-    expect(done).toBe(false);
+    await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(putHistory).mock.calls[0]![1]).toBe(3);
+    let finish: (value: { cleared: boolean; generation?: number }) => void = () => {};
+    vi.mocked(clearHistory).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    let cleared: Promise<string> = Promise.resolve("");
+    act(() => { cleared = view.result.current.clear(); });
+    // A save that arrives while the host clears is not queued.
+    act(() => view.result.current.closeTask({ id: task(2), number: 2, name: null, folder: null, messages: live("a", "b") }));
     await act(async () => { release("saved"); });
-    await expect(removal).resolves.toBe("ok");
-    expect(removeHistory).toHaveBeenCalledWith(lastPut().id);
+    await act(async () => { finish({ cleared: true, generation: 4 }); });
+    await expect(cleared).resolves.toBe("cleared");
+    expect(putHistory).toHaveBeenCalledTimes(1);
+    expect(closedTasks.getState()).toHaveLength(0);
+    act(() => view.result.current.closeTask({ id: task(3), number: 3, name: null, folder: null, messages: live("c", "d") }));
+    await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(putHistory).mock.calls[1]![1]).toBe(4);
+  });
+
+  it("a failed Clear still takes the host's new generation, so later saves are not all dropped", async () => {
+    const { view } = setup({ notice: "none", entries: [], generation: 1 });
+    await settled(view, true);
+    vi.mocked(clearHistory).mockResolvedValueOnce({ cleared: false, generation: 2 });
+    await act(async () => { await expect(view.result.current.clear()).resolves.toBe("failed"); });
+    act(() => view.result.current.closeTask({ id: task(1), number: 1, name: null, folder: null, messages: live("hi", "yo") }));
+    await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(putHistory).mock.calls[0]![1]).toBe(2);
+  });
+
+  it("a refreshed import is written again under its existing id; a failure shows the not-saved state", async () => {
+    const { closedTasks, view } = setup({ notice: "none", entries: [] });
+    await settled(view, true);
+    const row = closedTasks.addImported({ historyId: hex(8), source: "claude-code", messages: [{ id: "a", role: "user", text: "old" }], truncated: false, importId: 2 });
+    act(() => view.result.current.imported(row));
+    await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+    closedTasks.replaceImported(row, { messages: [{ id: "a", role: "user", text: "new" }], truncated: false });
+    vi.mocked(putHistory).mockResolvedValueOnce("not_saved");
+    act(() => view.result.current.refreshed(row));
+    await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(2));
+    expect(lastPut()).toMatchObject({ id: hex(8) });
+    expect(lastPut().messages.map((m) => m.text)).toEqual(["new"]);
+    await waitFor(() => expect(closedTasks.getState()[0]!.unsaved).toBe(true));
+  });
+
+  it("stops watching a task that left the deck", async () => {
+    const { view } = setup({ notice: "none", entries: [] }, [managed(1)]);
+    await settled(view, true);
+    const store = createTaskStore();
+    act(() => view.result.current.watch(task(1), store));
+    view.rerender({ tasks: [], snapshotSeq: 1 });
+    act(() => { store.setState({ messages: live("a", "b"), running: true }); store.setState({ running: false }); });
+    expect(putHistory).not.toHaveBeenCalled();
   });
 
   it("Clear empties the list and the page's memory of ids, so an open task is saved again under a new id", async () => {
@@ -231,7 +364,7 @@ describe("useChatHistory", () => {
     act(() => { store.setState({ messages: live("a", "b", "c", "d"), running: true }); store.setState({ running: false }); });
     await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(2));
     expect(lastPut().id).not.toBe(before);
-    vi.mocked(clearHistory).mockResolvedValueOnce("failed");
+    vi.mocked(clearHistory).mockResolvedValueOnce({ cleared: false });
     closedTasks.add({ id: task(8), number: 8, name: null, folder: null, messages: live("x", "y") });
     await act(async () => { await expect(view.result.current.clear()).resolves.toBe("failed"); });
     expect(closedTasks.getState()).toHaveLength(1);
