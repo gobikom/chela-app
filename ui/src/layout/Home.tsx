@@ -10,7 +10,7 @@ import { HomeComposer } from "./Composer";
 import { botName } from "./BotMenu";
 import { TaskMenu } from "./TaskMenu";
 import { matches } from "./match";
-import { unsafeName } from "./drawable";
+import { importedParts, unsafeName } from "./drawable";
 import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
@@ -228,6 +228,22 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
   );
 }
 
+/**
+ * An imported row's words: the chat's title and its folder, like a closed task's name and folder ("Fix the login page · shop"), with the source in
+ * a chip beside the time. With no title (an older row, a file with no typed text) it is the fixed source label, with the folder after it when there is one.
+ */
+function ImportedLabel({ task }: { task: ClosedTask }) {
+  const { t } = useTranslation();
+  const { title, folder } = importedParts(task);
+  const label = t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code");
+  return (
+    <>
+      {title !== null ? <bdi dir="auto" title={title} className="block min-w-0 truncate" data-task-name>{title}</bdi> : label}
+      {folder !== null && <><span className="shrink-0"> · </span><bdi dir="ltr" className="block min-w-0 max-w-[40%] shrink-0 truncate" data-folder>{folder}</bdi></>}
+    </>
+  );
+}
+
 /** Tasks closed this session (#348). Names and folders get the same unsafe-name handling and clipping as open rows. */
 /** A time the formatter can show; a value a `Date` cannot hold (it would throw) shows as nothing. */
 function shown(format: Intl.DateTimeFormat, ms: number): string {
@@ -253,10 +269,11 @@ function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { ta
               <button type="button" data-closed-task={task.id} onClick={() => onOpen(task.id)}
                 className={ROW}>
                 <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium">
-                  {task.source !== "closed" ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code")
+                  {task.source !== "closed" ? <ImportedLabel task={task} />
                     : name !== null ? <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>
                     : folder === null ? t("tabs.named", { number: task.number }) : <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>}
                 </span>
+                {task.source !== "closed" && importedParts(task).title !== null && <Badge tone="neutral" className="shrink-0" data-closed-source>{t(task.source === "imported-codex" ? "chat.codex" : "chat.claude_code")}</Badge>}
                 <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: shown(time, task.closedAt) })}</span>
                 {task.unsaved && <Badge tone="warn" className="shrink-0">{t("closed.unsaved")}</Badge>}
                 <Badge tone="accent" className="shrink-0">{t("home.closed.open")}</Badge>

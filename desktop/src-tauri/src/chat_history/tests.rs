@@ -1191,3 +1191,91 @@ fn a_continued_closed_chats_message_parses_without_a_note_and_a_closed_note_is_n
             .is_ok()
     );
 }
+
+// ---- an imported chat keeps its title and work folder (owner decision 2026-12-24) --------------------------
+//
+// Compatibility both ways: this change adds no key and no enum value to the stored entry. `Entry`, `Source` and `check` are the
+// ones of main@7f41335, so an older build reads what this one writes; these tests pin that. `name` holds the title (80
+// characters at most, far under `NAME_MAX`) and `folder` the chat's own work folder, never the session file's path.
+
+/// The keys of main@7f41335's entry (`Entry` with `deny_unknown_fields`): an older build rejects any other.
+const MAIN_KEYS: [&str; 11] = [
+    "closedAt",
+    "folder",
+    "id",
+    "messages",
+    "name",
+    "number",
+    "origin",
+    "source",
+    "tooLong",
+    "truncated",
+    "version",
+];
+
+fn titled_import(n: u32) -> Entry {
+    Entry {
+        name: Some("ซ่อมหน้า login ของร้าน ".repeat(3).trim().to_owned()),
+        folder: Some("/Users/a/Downloads/ร้านค้า".to_owned()),
+        ..imported(n, Source::ImportedClaudeCode, Some(ORIGIN))
+    }
+}
+
+#[test]
+fn an_imported_entry_with_a_title_and_a_folder_round_trips_and_adds_no_key() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    let entry = titled_import(1);
+    store.put(&mut st, &entry).unwrap();
+    let listing = store.list(&mut st).unwrap();
+    assert_eq!(listing.entries[0].name, entry.name);
+    assert_eq!(listing.entries[0].folder, entry.folder);
+    assert_eq!(listing.entries[0].origin.as_deref(), Some(ORIGIN));
+    // The file holds exactly the keys main@7f41335 has, no more.
+    let on_disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(store.path(&id(1))).unwrap()).unwrap();
+    let mut keys: Vec<&str> = on_disk
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, MAIN_KEYS);
+    assert_eq!(on_disk["source"], "imported-claude-code");
+}
+
+#[test]
+fn a_stored_imported_entry_parses_with_main_7f41335_rules() {
+    // Written by hand in main's shape (its `Entry`, `Source` and `check` are unchanged by this PR, `git diff main --
+    // desktop/src-tauri/src/chat_history.rs` is empty): both sources, a title and a folder, strict decode.
+    for source in ["imported-claude-code", "imported-codex"] {
+        let json = format!(
+            r#"{{"version":1,"id":"{}","source":"{source}","number":0,"name":"Fix the login page","folder":"/Users/a/Downloads","closedAt":1000,"truncated":false,"tooLong":false,"messages":[{{"role":"user","text":"hi"}}],"origin":"{ORIGIN}"}}"#,
+            id(7)
+        );
+        let entry = decode(json.as_bytes(), &id(7)).unwrap_or_else(|_| panic!("{source} refused"));
+        assert_eq!(entry.name.as_deref(), Some("Fix the login page"));
+        assert_eq!(entry.folder.as_deref(), Some("/Users/a/Downloads"));
+    }
+    // What this build writes is read by the same strict decode.
+    let written = serde_json::to_vec(&titled_import(8)).unwrap();
+    assert!(decode(&written, &id(8)).is_ok());
+}
+
+#[test]
+fn an_imported_entry_with_a_folder_the_old_rules_refuse_is_refused_by_both() {
+    // The cap and the spoof rule are the ones `check` has always had: a folder over the cap, or with a control or bidi
+    // character, never reaches the disk (the page and the host's `clean_folder` drop it first).
+    for folder in [
+        "x".repeat(folder::MAX_FOLDER + 1),
+        "/a/b\u{202E}c".to_owned(),
+    ] {
+        let entry = Entry {
+            folder: Some(folder),
+            ..titled_import(2)
+        };
+        assert_eq!(check(&entry), Err(HistoryError::Invalid));
+    }
+    assert_eq!(check(&titled_import(3)), Ok(()));
+}

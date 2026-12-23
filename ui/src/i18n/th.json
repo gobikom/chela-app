@@ -995,6 +995,8 @@
   "approval.announce_many": "คำขอที่ {{first}} ถึง {{last}}: chela ต้องให้คุณอนุญาต {{count}} เรื่อง แสดงก่อน: {{title}}",
   "closed.refresh": "รีเฟรช",
   "closed.imported_claude_code": "นำเข้าจาก Claude Code",
+  "closed.imported_folder": "{{title}} · {{folder}}",
+  "closed.imported_row": "{{name}} · {{source}}",
   "closed.imported_codex": "นำเข้าจาก Codex",
   "closed.imported_truncated": "ไม่แสดงข้อความที่เก่ากว่านี้",
   "closed.log_imported": "แชทที่นำเข้า",

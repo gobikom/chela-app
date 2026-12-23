@@ -19,7 +19,7 @@ vi.mock("../bridge/desktop", async (importOriginal) => ({
 
 const first = "0000000000000001";
 const SECRET = "SECRET-TRANSCRIPT-LINE";
-const file = [["user", `Plan my trip ${SECRET}`], ["assistant", "Here is a plan"]]
+const file = [["user", "Plan my trip"], ["assistant", `Here is a plan ${SECRET}`]]
   .map(([role, text]) => JSON.stringify({ type: role, message: { role, content: [{ type: "text", text }] } })).join("\n");
 
 beforeEach(async () => { await i18n.changeLanguage("en"); vi.mocked(importChat).mockResolvedValue({ outcome: "picked", text: file }); });
@@ -70,8 +70,8 @@ it("Send starts a new task whose prompt is the chat as context + the request, an
   await waitFor(() => expect(task(first).sent.some((l) => l.includes("managed_prompt"))).toBe(true));
   const sent = (JSON.parse(task(first).sent.find((l) => l.includes("managed_prompt"))!) as { text: string }).text;
   expect(sent).toContain("imported into chela-app for context");
-  expect(sent).toContain(`User: Plan my trip ${SECRET}`);
-  expect(sent).toContain("Claude Code: Here is a plan");
+  expect(sent).toContain("User: Plan my trip");
+  expect(sent).toContain(`Claude Code: Here is a plan ${SECRET}`);
   expect(sent.endsWith("Book the hotel")).toBe(true);
   expect(await screen.findByText("Book the hotel")).toBeVisible();
   expect(screen.getByText(en["chat.imported_note_claude_code"])).toBeVisible();

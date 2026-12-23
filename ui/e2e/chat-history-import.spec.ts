@@ -52,7 +52,8 @@ async function installHost(page: Page, scenario: Scenario) {
             await (window as unknown as { __gate?: Promise<void> }).__gate;
             return { outcome: "imported", items: ids!.map((n) => kind === "unreadable" && n === 2
               ? { id: n, outcome: "failed" }
-              : { id: n, outcome: "picked", text: chat(titleOf(n - 1)), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false }) };
+              : { id: n, outcome: "picked", text: chat(titleOf(n - 1)), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false,
+                title: titleOf(n - 1), folder: n === 1 ? "/Users/e2e/shop" : n === 2 ? "/Users/e2e/Downloads" : null }) };
           default: return { outcome: "invalid" };
         }
       },
@@ -175,6 +176,28 @@ test("one found: tick two, Import stays on the tab, says how many, the rows turn
   await expect(row(page, "Fix the login page").getByText(w.already)).toBeVisible();
   await expect(page.locator("[data-import-run]")).toHaveAttribute("aria-disabled", "true");
   await expect(page.locator("[data-recent-item]")).toHaveCount(2);
+});
+
+test("two imported chats keep their own titles on their rows, and Continue starts in the folder each was started in", async ({ page }) => {
+  await start(page, "one");
+  await box(page, "Fix the login page on the shop site").check();
+  await box(page, "Turn receipts into an expense table").check();
+  await page.locator("[data-import-run]").click();
+  await expect(page.locator("[data-import-result]")).toBeFocused();
+  await page.locator('[data-rail="home"]').click();
+  const rows = page.locator("[data-closed-task]");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.filter({ hasText: "Fix the login page on the shop site" })).toContainText("shop");
+  await expect(rows.filter({ hasText: "Turn receipts into an expense table" })).toContainText("Downloads");
+  await expect(rows.filter({ hasText: "Imported from Claude Code" })).toHaveCount(0);
+  await expect(rows.first().locator("[data-closed-source]")).toHaveText("Claude Code");
+  // Each chat's Continue box has its own folder preselected on the chip (the last part of the path), not Home's folder.
+  await rows.filter({ hasText: "Fix the login page on the shop site" }).click();
+  await expect(page.locator('[data-continue] [data-chip="folder"]')).toContainText("shop");
+  await page.getByRole("button", { name: "Back" }).click();
+  await rows.filter({ hasText: "Turn receipts into an expense table" }).click();
+  await expect(page.locator('[data-continue] [data-chip="folder"]')).toContainText("Downloads");
+  await expectAxeClean(page, "an imported chat with its title and folder");
 });
 
 test("leaving the tab while a batch runs does not lose it: the chat still lands in Recent", async ({ page }) => {

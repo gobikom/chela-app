@@ -55,7 +55,7 @@ export function useImportChat(closedTasks: ClosedTasks, onImported: (id: TaskId)
       if ("kind" in result) { fail(result.kind); return; }
       const { chat, id, tail } = result;
       // The chat id is assigned with the row, so the list order and the stored order agree from the start.
-      onImported(closedTasks.addImported({ historyId: newHistoryId(), source: chat.source, messages: chat.messages, truncated: chat.truncated || tail, ...(id !== undefined && { importId: id }) }));
+      onImported(closedTasks.addImported({ historyId: newHistoryId(), source: chat.source, messages: chat.messages, name: chat.title, folder: chat.folder, truncated: chat.truncated || tail, ...(id !== undefined && { importId: id }) }));
     } finally {
       if (desktop) { working.current = false; setBusy(false); }
     }
@@ -122,6 +122,9 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
         const { chat } = parsed;
         persist(closedTasks.addImported({
           historyId: newHistoryId(), source: item.source === "codex" ? "codex" : "claude-code", messages: chat.messages,
+          // The host read the title and the work folder from the head of the file (and checked the folder is still a folder); the parser's title
+          // stands in when the scan ran out of time before it got to this chat. The folder is the host's alone.
+          name: item.title ?? chat.title, folder: item.folder,
           // Only the end of a very large file was read: older messages are not shown, whatever the parser kept.
           truncated: chat.truncated || item.tail, importId: item.importId, origin: item.origin,
         }));

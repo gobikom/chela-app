@@ -8,6 +8,7 @@ import { fitsCap, type ClosedInput, type ClosedMessage, type ClosedTask, type Cl
 import type { TaskId } from "../bridge/management";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
+import { TITLE_CHARS } from "../chat/import-chat";
 import { unsafeName } from "./drawable";
 import type { FoundBatch, ImportNotice } from "./import-chat";
 
@@ -51,6 +52,9 @@ export function useChatImportControl(): ChatImportControl | null {
 export type HistoryNotices = { setAside: boolean; notKept: boolean; unavailable: boolean; saveFailed: boolean };
 
 const NAME_CHARS = 200;
+/** The host's folder cap, in bytes (`folder::MAX_FOLDER`): an imported chat's folder is a whole path, so a long Thai path is over it well before 1,000 characters. */
+const FOLDER_BYTES = 1024;
+const bytesOf = (text: string) => new TextEncoder().encode(text).length;
 
 function toStored(message: ClosedMessage): StoredMessage {
   return {
@@ -90,8 +94,9 @@ function build(row: ClosedTask): HistoryEntry {
   return {
     version: 1, id: row.historyId ?? "", source: row.source, number: imported ? 0 : row.number,
     // Only text the host would accept: a display name is clipped, a folder it would refuse is left out. An imported chat's file path is never stored.
-    name: imported || row.name === null ? null : row.name.slice(0, NAME_CHARS),
-    folder: imported || row.folder === null || row.folder.length > 1000 || unsafeName(row.folder) ? null : row.folder,
+    // An imported chat keeps its title (80 characters at most) and the work folder it was started in; never the path of the file it came from.
+    name: row.name === null ? null : imported ? Array.from(row.name).slice(0, TITLE_CHARS).join("") : row.name.slice(0, NAME_CHARS),
+    folder: row.folder === null || bytesOf(row.folder) > FOLDER_BYTES || unsafeName(row.folder) ? null : row.folder,
     closedAt: row.closedAt, truncated: row.truncated === true, tooLong: !fits, messages: fits ? messages : [],
     // Kept with an imported chat, so a Refresh re-put (and a re-scan) still knows where it came from.
     ...(imported && row.origin !== undefined && { origin: row.origin }),

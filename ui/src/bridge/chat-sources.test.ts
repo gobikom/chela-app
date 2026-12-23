@@ -83,12 +83,22 @@ describe("importSources", () => {
     ] });
     const got = await importSources(7, [1, 2, 3, 4]);
     expect(got).toEqual({ items: [
-      { id: 1, outcome: "picked", text: "{}", importId: 4, origin: ORIGIN, source: "codex", tail: true },
+      { id: 1, outcome: "picked", text: "{}", importId: 4, origin: ORIGIN, source: "codex", tail: true, title: null, folder: null },
       { id: 2, outcome: "gone" },
       { id: 3, outcome: "failed" },
       { id: 4, outcome: "too_large" },
     ] });
     expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "import_sources", scan: 7, ids: [1, 2, 3, 4] } });
+  });
+
+  it("carries the host's title and work folder, and drops a value that is not text or is over its cap", async () => {
+    desktop({ outcome: "imported", items: [
+      picked(1, { title: "Fix the login page", folder: "/Users/a/Downloads" }), picked(2, { title: 7, folder: ["x"] }),
+      picked(3, { title: "t".repeat(201), folder: "/".padEnd(1025, "a") }),
+    ] });
+    const got = await importSources(7, [1, 2, 3]);
+    if (got === null || typeof got === "string") throw new Error("no result");
+    expect(got.items.map((i) => (i.outcome === "picked" ? [i.title, i.folder] : null))).toEqual([["Fix the login page", "/Users/a/Downloads"], [null, null], [null, null]]);
   });
 
   it("refuses an origin that is not a uuid and an item for an id it did not ask for", async () => {

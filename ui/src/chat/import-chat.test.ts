@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IMPORT_CHAT_BYTES, parseChat } from "./import-chat";
+import { cleanFolder, FOLDER_MAX, IMPORT_CHAT_BYTES, parseChat } from "./import-chat";
 
 const jl = (...records: unknown[]) => records.map((r) => JSON.stringify(r)).join("\n");
 const cu = (content: unknown, extra = {}) => ({ type: "user", message: { role: "user", content }, ...extra });
@@ -20,7 +20,7 @@ describe("Claude Code", () => {
       cu([{ type: "text", text: "<system-reminder>x</system-reminder>" }, { type: "text", text: "Second question" }]),
       { type: "summary", summary: "s" },
     ));
-    expect(out).toEqual({ ok: true, chat: { source: "claude-code", truncated: false, messages: [
+    expect(out).toEqual({ ok: true, chat: { source: "claude-code", truncated: false, title: "Hello there", folder: null, messages: [
       { id: "imp-0", role: "user", text: "Hello there" },
       { id: "imp-1", role: "assistant", text: "Hi!" },
       { id: "imp-2", role: "user", text: "Second question" },
@@ -98,7 +98,7 @@ describe("Codex", () => {
       xm("assistant", "output_text", "Done."),
       xm("assistant", "input_text", "wrong block type"),
     ));
-    expect(out).toEqual({ ok: true, chat: { source: "codex", truncated: false, messages: [
+    expect(out).toEqual({ ok: true, chat: { source: "codex", truncated: false, title: "Fix the bug", folder: null, messages: [
       { id: "imp-0", role: "user", text: "Fix the bug" },
       { id: "imp-1", role: "assistant", text: "Done." },
     ] } });
@@ -135,5 +135,53 @@ describe("limits and errors", () => {
     expect(parseChat(jl({ hello: "world" }, [1, 2], "str", 5))).toEqual({ ok: false, error: "unrecognised" });
     expect(parseChat(jl(cu([{ type: "tool_result", content: "x" }]), { type: "summary" }))).toEqual({ ok: false, error: "empty" });
     expect(parseChat(jl(xm("developer", "input_text", "rules")))).toEqual({ ok: false, error: "empty" });
+  });
+});
+
+describe("the title and the work folder", () => {
+  const chat = (out: ReturnType<typeof parseChat>) => { if (!out.ok) throw new Error("not parsed"); return out.chat; };
+
+  it("takes the title from the first typed user text, before the byte cap drops the start of a long chat", () => {
+    const big = "x".repeat(IMPORT_CHAT_BYTES / 2 - 3);
+    const out = chat(parseChat(jl(cu("First question\nmore lines"), ca([{ type: "text", text: big }]), cu(big), ca([{ type: "text", text: "newest" }]))));
+    expect(out.truncated).toBe(true);
+    expect(out.messages[0]!.text).not.toContain("First question");
+    expect(out.title).toBe("First question");
+  });
+
+  it("has no title when the chat has no typed user text", () => {
+    expect(chat(parseChat(jl(ca([{ type: "text", text: "Hi" }])))).title).toBeNull();
+  });
+
+  it("reads a Claude Code chat's folder from the cwd of its records", () => {
+    const out = chat(parseChat(jl({ type: "summary" }, cu("Hello", { cwd: "/Users/a/Downloads/" }), ca([{ type: "text", text: "Hi" }], { cwd: "/elsewhere" }))));
+    expect(out.folder).toBe("/Users/a/Downloads");
+  });
+
+  it("reads a Codex chat's folder from its session_meta, and from turn_context when that has none", () => {
+    const meta = (cwd?: unknown) => ({ type: "session_meta", payload: { id: "x", ...(cwd !== undefined && { cwd }) } });
+    const turn = { type: "turn_context", payload: { cwd: "/Users/a/docs" } };
+    expect(chat(parseChat(jl(meta("/Users/a/shop"), xm("user", "input_text", "Go"), turn))).folder).toBe("/Users/a/shop");
+    expect(chat(parseChat(jl(meta(), xm("user", "input_text", "Go"), turn))).folder).toBe("/Users/a/docs");
+  });
+
+  it("does not take a Codex chat's folder from a Claude Code record, or the other way round", () => {
+    expect(chat(parseChat(jl(xm("user", "input_text", "Go"), { cwd: "/not/codex" }))).folder).toBeNull();
+    expect(chat(parseChat(jl(cu("Hello"), { type: "session_meta", payload: { cwd: "/not/claude" } }))).folder).toBeNull();
+  });
+
+  it.each([
+    ["a relative path", "shop/app"], ["~", "~/shop"], ["the root", "/"], ["a network path", "//server/share"], ["a parent part", "/a/../b"],
+    ["a bidi control", "/a/b\u202Ec"], ["a newline", "/a/b\nc"], ["a number", 7], ["over the cap", `/${"a".repeat(FOLDER_MAX)}`],
+  ])("drops a folder that is %s", (_name, value) => {
+    expect(cleanFolder(value)).toBeNull();
+  });
+
+  it("keeps an absolute path as written, minus its trailing slash, and counts the cap in bytes", () => {
+    expect(cleanFolder("/Users/a/ร้านค้า/")).toBe("/Users/a/ร้านค้า");
+    expect(cleanFolder("C:\\Work\\shop")).toBe("C:\\Work\\shop");
+    // 400 Thai characters are 1,200 bytes: over the host's 1,024-byte cap although only 400 characters.
+    expect(cleanFolder(`/${"ก".repeat(400)}`)).toBeNull();
+    expect(cleanFolder(`/${"a".repeat(FOLDER_MAX - 1)}`)).not.toBeNull();
   });
 });

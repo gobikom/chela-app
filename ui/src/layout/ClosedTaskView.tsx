@@ -9,7 +9,7 @@ import { noteKey } from "../chat/continue-prompt";
 import { Markdown } from "../chat/Markdown";
 import { lexReply, MD_MAX_CHARS } from "../chat/markdown-reply";
 import { HomeComposer } from "./Composer";
-import { unsafeName } from "./drawable";
+import { importedParts, unsafeName } from "./drawable";
 import { otherModalOpen } from "./Palette";
 import { useSendReason } from "./send-reason";
 import { isEditable, isTypingIme } from "./shortcuts";
@@ -140,6 +140,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
   const tabTitle = useTabTitle();
   const name = task.name !== null && !unsafeName(task.name) ? task.name : null;
   const imported = task.source !== "closed";
+  const parts = importedParts(task);
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
   return (
     <FindProvider rootRef={root} composerId={FIND_ID} visible={task.messages !== null && load === undefined} messageIds={load === undefined ? task.messages?.map((m) => m.id) ?? [] : []}>
@@ -158,6 +159,13 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         </div>
         <div className="flex min-w-0 flex-col">
           <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none">{imported ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code") : t("closed.title", { number: task.number })}</h1>
+          {imported && (parts.title ?? parts.folder) !== null && (
+            <span className="min-w-0 truncate text-13 text-muted" data-closed-detail>
+              {parts.title !== null && <bdi dir="auto">{parts.title}</bdi>}
+              {parts.title !== null && parts.folder !== null && " · "}
+              {parts.folder !== null && <bdi dir="ltr" data-folder>{parts.folder}</bdi>}
+            </span>
+          )}
           {!imported && (name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={tabTitle(task.number, folder, name, true)}><bdi dir="auto">{name ?? folder}</bdi></span>}
         </div>
         <div className="flex flex-wrap gap-2">

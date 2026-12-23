@@ -1410,7 +1410,15 @@ fn the_import_reply_has_no_path_or_file_name() {
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["id", "import_id", "origin", "outcome", "source", "text"]
+        [
+            "id",
+            "import_id",
+            "origin",
+            "outcome",
+            "source",
+            "text",
+            "title"
+        ]
     );
     assert_eq!(json["items"][1]["outcome"], "gone");
     assert!(format!("{:?}", replies[0]).contains("items: 2"));
@@ -1817,4 +1825,154 @@ fn the_whole_batch_reply_fits_the_encoded_cap_envelope_included() {
         1
     );
     assert!(encoded_len(&reply) <= IMPORT_WIRE_MAX);
+}
+
+// ---- the chat's own work folder (owner decision 2026-12-24) -----------------------------------------------
+
+/// A Claude Code chat whose records carry `cwd`.
+fn claude_in(home: &Path, uuid: &str, cwd: &str, text: &str) -> PathBuf {
+    let path = claude_path(home, "proj", uuid);
+    let snapshot = serde_json::json!({"type": "file-history-snapshot"}).to_string();
+    let line = serde_json::json!({"type": "user", "cwd": cwd,
+        "message": {"role": "user", "content": text}})
+    .to_string();
+    write(&path, &[&snapshot, &line]);
+    path
+}
+
+/// A Codex chat whose `session_meta` names `cwd`.
+fn codex_in(home: &Path, uuid: &str, cwd: &str, text: &str) -> PathBuf {
+    let path = codex_path(home, "2026/12/22", uuid);
+    let meta =
+        serde_json::json!({"type": "session_meta", "payload": {"id": "x", "cwd": cwd}}).to_string();
+    let line = serde_json::json!({"type": "response_item", "payload": {"type": "message",
+        "role": "user", "content": [{"type": "input_text", "text": text}]}})
+    .to_string();
+    write(&path, &[&meta, &line]);
+    path
+}
+
+#[test]
+fn clean_folder_keeps_an_absolute_path_and_drops_anything_else() {
+    assert_eq!(clean_folder("/Users/a/shop"), Some("/Users/a/shop".into()));
+    assert_eq!(
+        clean_folder("  /Users/a/shop/ \n"),
+        Some("/Users/a/shop".into())
+    );
+    assert_eq!(
+        clean_folder("/Users/a/ร้านค้า"),
+        Some("/Users/a/ร้านค้า".into())
+    );
+    for bad in [
+        "",
+        "/",
+        "relative/dir",
+        "~/shop",
+        "//server/share",
+        "/a/../b",
+        "/a/b\u{202E}c",
+        "/a/b\nc",
+        "/a/b\u{200B}c",
+    ] {
+        assert_eq!(clean_folder(bad), None, "{bad:?}");
+    }
+    // Capped, not cut: a path over the folder cap is dropped (half a path is another folder).
+    let long = format!("/{}", "a".repeat(folder::MAX_FOLDER));
+    assert_eq!(clean_folder(&long), None);
+    let fits = format!("/{}", "a".repeat(folder::MAX_FOLDER - 1));
+    assert_eq!(clean_folder(&fits).as_deref(), Some(fits.as_str()));
+}
+
+#[test]
+fn the_scan_returns_the_work_folder_of_each_chat_with_its_title() {
+    let tmp = home();
+    let shop = tmp.path().join("work/shop");
+    let docs = tmp.path().join("work/docs");
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::create_dir_all(&docs).unwrap();
+    claude_in(
+        tmp.path(),
+        UUID_A,
+        shop.to_str().unwrap(),
+        "Fix the login page",
+    );
+    codex_in(
+        tmp.path(),
+        UUID_B,
+        docs.to_str().unwrap(),
+        "Draft the report",
+    );
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    let by = |source| rows.iter().find(|r| r.source == source).unwrap();
+    let claude = by(Source::ClaudeCode);
+    assert_eq!(claude.title.as_deref(), Some("Fix the login page"));
+    assert_eq!(claude.folder.as_deref(), shop.to_str());
+    let codex = by(Source::Codex);
+    assert_eq!(codex.title.as_deref(), Some("Draft the report"));
+    assert_eq!(codex.folder.as_deref(), docs.to_str());
+    // The import carries the same two values with the chat's text.
+    let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
+    let items = imported_items(import_ids(&registry, scan, &ids));
+    for item in items {
+        let row = rows.iter().find(|r| r.id == item.id).unwrap();
+        assert_eq!(item.title, row.title);
+        assert_eq!(item.folder, row.folder);
+        assert!(item.folder.is_some());
+    }
+}
+
+#[test]
+fn a_work_folder_that_is_gone_a_file_or_home_is_not_offered() {
+    let tmp = home();
+    for (n, (uuid, cwd)) in [
+        (UUID_A, tmp.path().join("gone")),
+        (UUID_B, a_file_in(tmp.path())),
+        (UUID_C, tmp.path().to_path_buf()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = claude_path(tmp.path(), &format!("p{n}"), uuid);
+        let line = serde_json::json!({"type": "user", "cwd": cwd.to_str().unwrap(),
+            "message": {"role": "user", "content": "hello"}})
+        .to_string();
+        write(&path, &[&line]);
+    }
+    let registry = Registry::new();
+    let (_, rows) = scanned(&registry, tmp.path());
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert_eq!(row.title.as_deref(), Some("hello"));
+        assert_eq!(row.folder, None);
+    }
+}
+
+fn a_file_in(dir: &Path) -> PathBuf {
+    let file = dir.join("afile");
+    std::fs::write(&file, "x").unwrap();
+    file
+}
+
+#[test]
+fn a_chat_without_a_work_folder_still_has_its_title() {
+    let tmp = home();
+    claude(tmp.path(), "proj", UUID_A, "No cwd here");
+    let registry = Registry::new();
+    let (_, rows) = scanned(&registry, tmp.path());
+    assert_eq!(rows[0].title.as_deref(), Some("No cwd here"));
+    assert_eq!(rows[0].folder, None);
+}
+
+#[test]
+fn the_work_folder_is_never_in_debug_output() {
+    let tmp = home();
+    let shop = tmp.path().join("FOLDERSENTINEL-zq");
+    std::fs::create_dir_all(&shop).unwrap();
+    claude_in(tmp.path(), UUID_A, shop.to_str().unwrap(), "Title sentinel");
+    let registry = Registry::new();
+    let (scan, rows) = scanned(&registry, tmp.path());
+    assert!(rows[0].folder.is_some());
+    let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
+    assert!(!format!("{:?}{:?}", rows[0], items[0]).contains("SENTINEL"));
 }

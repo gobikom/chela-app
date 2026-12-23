@@ -1,10 +1,13 @@
 //! Finding the chats Claude Code and Codex keep on this Mac (#492, PR 1: discovery only).
 //!
-//! Invariant: no source path, folder name or file name ever leaves this process (not to the page, a log
-//! line, an error text, `Debug` output or any stored file), and only regular, non-link files at the fixed
+//! Invariant: no source path or file name ever leaves this process (not to the page, a log line, an error
+//! text, `Debug` output or any stored file), and only regular, non-link files at the fixed
 //! depth and name shape under the two fixed roots are read, within the count, size and time caps. The page
 //! gets fixed metadata only: an opaque id (a small number from the table of the latest scan), a title, a
-//! date, a size, the source and whether the chat is already imported.
+//! date, a size, the source and whether the chat is already imported. One more value leaves, by owner decision
+//! (2026-12-24): the chat's own work folder (`cwd` in the session file), cleaned by [`clean_folder`] and only if
+//! it is still a folder, so Continue can start there. It is the work folder the person chose, never where the
+//! session file is kept, and like the title it is shown on a row and never logged.
 //!
 //! Links: every ancestor is looked up by path with `symlink_metadata`, and a root, folder or file that is
 //! itself a link is skipped. That is a check of the path at one moment, not a hold on it: a same-user process
@@ -35,6 +38,7 @@
 //! caller (none in PR 1), and the scan holds no lock but its own table's.
 use crate::chat_history::command::Reply;
 use crate::import_chat::{Identity, identity_of, open, same_file};
+use chela_bridge::folder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -116,6 +120,8 @@ pub(crate) struct SourceState {
 pub(crate) struct Row {
     id: u32,
     title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
     modified: i64,
     bytes: u64,
     source: Source,
@@ -152,6 +158,9 @@ struct Found {
     source: Source,
     /// The session id from the file name (a uuid): the key for "already imported".
     origin: String,
+    /// What the scan read from the file's head ([`prepare`] sets them): the title and the usable work folder.
+    title: Option<String>,
+    folder: Option<String>,
 }
 
 fn roots(home: &Path) -> [(Source, PathBuf); 2] {
@@ -331,6 +340,8 @@ fn found(source: Source, origin: String, path: PathBuf, meta: &std::fs::Metadata
         bytes: meta.len(),
         source,
         origin,
+        title: None,
+        folder: None,
     }
 }
 
@@ -619,6 +630,58 @@ fn clean(text: &str) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
+/// The work folder a record names: a Claude Code record's `cwd`, or a Codex `session_meta` / `turn_context`
+/// payload's `cwd`. As written; [`clean_folder`] decides whether it can be kept.
+fn cwd_in(record: &Map<String, Value>, source: Source) -> Option<&str> {
+    match source {
+        Source::ClaudeCode => record.get("cwd")?.as_str(),
+        Source::Codex => {
+            if !matches!(
+                record.get("type")?.as_str()?,
+                "session_meta" | "turn_context"
+            ) {
+                return None;
+            }
+            record.get("payload")?.as_object()?.get("cwd")?.as_str()
+        }
+    }
+}
+
+/// The folder rule (owner decision 2026-12-24): an absolute local path of at most [`folder::MAX_FOLDER`]
+/// bytes with no control or format character (the rule the bridge and the store apply, `folder::spoofable`),
+/// no `..` part, no trailing slash, and not the root. A longer path is dropped, never cut (half a path is
+/// another folder). `None` when nothing usable is left. Mirrored by `cleanFolder` in `ui/src/chat/import-chat.ts`.
+pub(crate) fn clean_folder(raw: &str) -> Option<String> {
+    let text = raw.trim_matches(js_ws);
+    let text = if text.len() > 1 {
+        text.trim_end_matches(['/', '\\'])
+    } else {
+        text
+    };
+    let local = text.starts_with('/') && !text.starts_with("//");
+    let drive = {
+        let mut chars = text.chars();
+        matches!((chars.next(), chars.next(), chars.next()), (Some(d), Some(':'), Some('\\' | '/')) if d.is_ascii_alphabetic())
+    };
+    let root = text.chars().all(|c| matches!(c, '/' | '\\')) || (drive && text.len() <= 3);
+    let dotdot = text.split(['/', '\\']).any(|part| part == "..");
+    let ok = (local || drive)
+        && !root
+        && !dotdot
+        && text.len() <= folder::MAX_FOLDER
+        && !folder::spoofable(text);
+    ok.then(|| text.to_owned())
+}
+
+/// [`clean_folder`], and it must still be a folder that is not the home folder (a home folder is refused as a
+/// work folder, so Continue would only meet that refusal). One `stat`, no listing: nothing here can ask macOS for
+/// access to a folder.
+fn usable_folder(raw: &str, home: &Path) -> Option<String> {
+    let text = clean_folder(raw)?;
+    let path = Path::new(&text);
+    (path != home && path.is_dir()).then_some(text)
+}
+
 /// How a bounded line read ended.
 enum Line {
     /// Nothing more to read.
@@ -685,6 +748,8 @@ fn read_line<R: BufRead>(
 /// What a title read gave. `expired`: the clock cut it short.
 struct Titled {
     title: Option<String>,
+    /// The `cwd` the file's head names, as written (not yet [`clean_folder`]ed).
+    cwd: Option<String>,
     expired: bool,
     /// A read error: the result is not complete.
     failed: bool,
@@ -695,31 +760,37 @@ struct Titled {
 /// between chunk reads and between parses.
 fn title_from<R: BufRead>(mut reader: R, source: Source, over: &dyn Fn() -> bool) -> Titled {
     let mut line = Vec::new();
-    let none = |expired, failed| Titled {
+    let mut cwd: Option<String> = None;
+    let none = |cwd, expired, failed| Titled {
         title: None,
+        cwd,
         expired,
         failed,
     };
     loop {
         match read_line(&mut reader, &mut line, LINE_MAX, over) {
-            Line::Eof => return none(false, false),
-            Line::Expired => return none(true, false),
-            Line::Failed => return none(false, true),
+            Line::Eof => return none(cwd, false, false),
+            Line::Expired => return none(cwd, true, false),
+            Line::Failed => return none(cwd, false, true),
             Line::Oversized => continue,
             Line::Whole => {}
         }
         if over() {
-            return none(true, false);
+            return none(cwd, true, false);
         }
         let Ok(text) = std::str::from_utf8(&line) else {
-            return none(false, false);
+            return none(cwd, false, false);
         };
         let Ok(Value::Object(record)) = serde_json::from_str::<Value>(text) else {
             continue;
         };
+        if cwd.is_none() {
+            cwd = cwd_in(&record, source).map(str::to_owned);
+        }
         if let Some(typed) = typed_in(&record, source) {
             return Titled {
                 title: clean(&typed),
+                cwd,
                 expired: false,
                 failed: false,
             };
@@ -745,6 +816,7 @@ fn title_of(item: &Found, over: &dyn Fn() -> bool) -> Titled {
         // Cannot be opened (a permission error, a swap): the row is listed without a title.
         Err(_) => Titled {
             title: None,
+            cwd: None,
             expired: false,
             failed: false,
         },
@@ -914,6 +986,11 @@ pub(crate) struct Item {
     origin: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<Source>,
+    /// What the scan read from this chat's head: its title and its usable work folder (see [`clean_folder`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
     /// Only the end of a file over 64 MiB was read: "Older messages aren't shown".
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     tail: bool,
@@ -934,6 +1011,8 @@ impl Item {
             import_id: None,
             origin: None,
             source: None,
+            title: None,
+            folder: None,
             tail: false,
         }
     }
@@ -1014,6 +1093,8 @@ fn import_one(id: u32, found: &Found, room: &mut Room) -> Fetched {
                 import_id: None,
                 origin: Some(found.origin.clone()),
                 source: Some(found.source),
+                title: found.title.clone(),
+                folder: found.folder.clone(),
                 tail,
             };
             // The item as it stands, plus what the commit adds to it (`,"import_id":4294967295`).
@@ -1269,32 +1350,31 @@ fn prepare(
     let Scan {
         mut partial,
         statuses,
-        items,
+        mut items,
     } = scan(home, wanted, limits, walk_over);
-    let mut titles: Vec<Option<String>> = Vec::with_capacity(items.len());
     let mut cut = false;
-    for item in &items {
+    for item in &mut items {
         if !cut && title_over() {
             cut = true;
         }
         if cut {
-            titles.push(None);
             continue;
         }
         let titled = title_of(item, title_over);
         cut = titled.expired;
         partial |= titled.failed;
-        titles.push(titled.title);
+        item.folder = titled.cwd.and_then(|cwd| usable_folder(&cwd, home));
+        item.title = titled.title;
     }
     partial |= cut;
     let imported = imported();
     let rows: Vec<Row> = items
         .iter()
-        .zip(titles)
         .zip(1u32..)
-        .map(|((item, title), id)| Row {
+        .map(|(item, id)| Row {
             id,
-            title,
+            title: item.title.clone(),
+            folder: item.folder.clone(),
             modified: item.modified,
             bytes: item.bytes,
             source: item.source,
