@@ -82,7 +82,7 @@ Pass `className` for **layout only** (margin, width, shrink); colour, size, radi
 The claw pinch (the Thinking mark's inner finger only; `ChelaMark pinch`, Thinking only, 20px), the shimmering "Thinking…" and working labels, the streaming caret and the fade-in live in `ui/src/index.css` and exist only under
 `prefers-reduced-motion: no-preference` (the global reduce rule is the backstop). Without them every state still reads from its glyph and words
 (spinner → still ring, ✓ / ✗ / ■, "Worked for Ns · N steps"), and the reply appears a line at a time instead of word by word. Colours are `text2` / `fg`
-and the `bg-accent` fill for the caret; nothing new. Under reduced motion the Thinking mark breathes (2.4s, opacity .55), the one animation the reduce rule lets through.
+and the `bg-accent` fill for the caret; nothing new. Under reduced motion the Thinking mark breathes twice (2.4s each, down to opacity .55) and then rests at full opacity, the one animation the reduce rule lets through.
 
 ## Guardrails (CI fails on these)
 
