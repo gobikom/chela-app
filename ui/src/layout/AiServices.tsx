@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import type { Provider, TurnFailureReason } from "../protocol";
@@ -10,13 +10,14 @@ import { Select } from "../ui/Select";
 import { Badge } from "../ui/Badge";
 import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
+import { Field } from "../ui/Field";
 import { Icon } from "../ui/icons";
 import { PROVIDER_LETTER } from "../ui/ProviderTile";
 import { Notice } from "../ui/Notice";
-import { KEY_PROVIDERS, type KeyProvider } from "../bridge/ai-services";
+import { KEY_PROVIDERS, MODEL_PROVIDERS, idRule, type KeyProvider, type ModelProvider } from "../bridge/ai-services";
 import { MODEL_LIMIT } from "../bridge/management";
 import { Switch } from "../ui/Switch";
-import { KeyField, StatusPill, TestButton, TestResultLine, useAiLive, type Live } from "./AiLive";
+import { FAIL, KeyField, StatusPill, TestButton, TestResultLine, useAiLive, type Live } from "./AiLive";
 
 
 /** The steps line above the command. `chela login codex` and `chela login grok` both print a link and a code (device-code flow); they open no browser. */
@@ -113,6 +114,7 @@ const PAY_PER_USE: readonly Provider[] = ["anthropic", "openai", "deepseek"];
 /** Always shown in the pay-per-use group (the README's two API-key services). */
 const API_KEYS: readonly Provider[] = ["anthropic", "openai"];
 
+const isModelProvider = (provider: Provider): provider is ModelProvider => (MODEL_PROVIDERS as readonly string[]).includes(provider);
 const isKeyProvider = (provider: Provider): provider is KeyProvider => (KEY_PROVIDERS as readonly string[]).includes(provider);
 
 /**
@@ -162,28 +164,108 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
   );
 }
 
+/** The most switches shown at once; the rest are reached by typing in the find field. */
+const SHOWN_MAX = 30;
+/** Above this many models the find field appears. */
+const FIND_FROM = 8;
+/** An id is shown to the person as a fixed placeholder, not translated: it is a format. */
+const ID_PLACEHOLDER: Record<ModelProvider, string> = { opencode: "opencode/model-id", claude_code: "agent/model-id" };
+
 /**
- * "Add a model" on a key card (#486): switches for the models the host lists for the service. Each applies at once
- * (a Switch, not a checkbox beside a Save). Without a key there are no switches, so none can add a model that then
- * could not run. Only where the live status exists; a service with no list shows nothing.
+ * "Add by id": a model the list does not show. The page only checks the id's shape (`idRule`) so a typo is caught at once; the host
+ * checks again and decides. OpenCode ids can be tried with Test before they are added; Claude Code has no Test.
  */
-function AddModels({ provider, live }: { provider: KeyProvider; live: Live }) {
+function ByIdForm({ provider, live, full, invalid, onInvalid }: { provider: ModelProvider; live: Live; full: boolean; invalid: boolean; onInvalid: (invalid: boolean) => void }) {
+  const { t } = useTranslation();
+  const [value, setValue] = useState("");
+  const [pending, setPending] = useState(false);
+  const [added, setAdded] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const ids = { field: useId(), hint: useId(), result: useId(), noTest: useId() };
+  const id = value.trim();
+  const testable = provider === "opencode" && live.status.checkable;
+  const recorded = live.lines[provider];
+  const line = recorded !== undefined && id !== "" && recorded.model === id ? recorded : undefined;
+  const text = added !== null ? t("ai.models.added_line", { model: modelLabel(added) })
+    : line === undefined ? "" : line.kind === "running" ? t("ai.test.running") : t(FAIL[line.result]);
+  const tone = added === null && line?.kind === "done" ? (line.result === "works" ? "text-ok" : "text-bad") : "text-muted";
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (id === "" || pending || full) return;
+    if (!idRule(provider, id)) { onInvalid(true); return; }
+    setPending(true);
+    const ok = await live.setModel(provider, id, true);
+    setPending(false);
+    if (ok) { setValue(""); setAdded(id); }
+    input.current?.focus();
+  };
+  const blockedTest = id === "" || pending || live.testing !== null;
+  return (
+    <form className="flex flex-col gap-2" onSubmit={(event) => { void submit(event); }}>
+      <label htmlFor={ids.field} className="text-13 text-fg">{t("ai.models.by_id")}</label>
+      <div className="flex flex-wrap items-center gap-2">
+        <Field ref={input} id={ids.field} size="sm" dir="ltr" name={`model-id-${provider}`} autoComplete="off" spellCheck={false} autoCapitalize="off" autoCorrect="off"
+          placeholder={ID_PLACEHOLDER[provider]} aria-invalid={invalid || undefined}
+          aria-describedby={[ids.hint, ids.result, provider === "claude_code" ? ids.noTest : null].filter(Boolean).join(" ")}
+          value={value} className="min-w-[180px] flex-1"
+          onChange={(event) => { setValue(event.target.value); setAdded(null); if (invalid) onInvalid(false); live.clearModelNotice(); }} />
+        {testable && (
+          <Button type="button" variant="secondary" size="sm" aria-disabled={blockedTest || undefined}
+            onClick={() => {
+              if (blockedTest) return;
+              if (!idRule(provider, id)) { onInvalid(true); return; }
+              void live.test(provider, id);
+            }}>
+            {t("ai.test.button")}{" "}<span className="sr-only">{id}</span>
+          </Button>
+        )}
+        <Button type="submit" variant="primary" size="sm" aria-disabled={id === "" || pending || full || undefined}>{t("ai.models.add_id")}</Button>
+      </div>
+      <p id={ids.hint} className="m-0 text-13 text-muted">{t(`ai.models.id_hint.${provider}`)}</p>
+      <p id={ids.result} role="status" className={`m-0 text-13 empty:sr-only ${tone}`}>{text}</p>
+      {provider === "claude_code" && <p id={ids.noTest} className="m-0 text-13 text-muted">{t("ai.models.no_test_claude_code")}</p>}
+    </form>
+  );
+}
+
+/**
+ * "Add a model" on the OpenCode and Claude Code cards (#486, #491): switches for the models of the service, which apply at once
+ * (a Switch, not a checkbox beside a Save), and Add by id for one the list does not show. OpenCode needs a key (the host's own
+ * check), so without one there is only a line that says so; Claude Code needs none. Only where the live status exists.
+ */
+function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) {
   const { t } = useTranslation();
   const choice = useModelChoice();
   const [open, setOpen] = useState(false);
+  const [find, setFind] = useState("");
+  const [badId, setBadId] = useState(false);
   const body = useId();
   const hint = useId();
+  const findId = useId();
   const row = live.status.models[provider];
-  if (row === undefined || row.addable.length === 0) return null;
+  if (row === undefined) return null;
   const service = t(`ai.provider.${provider}`);
   // The host's own key check (saved or in its environment): not chela's status, which can be busy or fail.
   if (!row.keyPresent) return <p className="m-0 text-muted">{t("ai.models.need_key", { service })}</p>;
   const full = choice.models.length >= MODEL_LIMIT;
-  const problem = live.modelNotice;
+  const mine = live.modelNotice !== null && live.modelNotice.provider === provider ? live.modelNotice.problem : null;
+  const problem = badId ? "invalid_id" : mine;
+  // Claude Code has no list to fetch: its suggestions come with the status. OpenCode asks the host when the panel opens.
+  const state = provider === "opencode" ? live.lists.opencode ?? { kind: "loading" as const } : null;
+  const listed = state === null ? row.addable : state.kind === "loading" ? [] : state.models ?? row.addable;
+  // The ones that are on come first (in the order they were added), then the list in the host's order. An id that is on but not
+  // listed (added by id, or no longer offered) stays, so it can be turned off.
+  const all = [...row.added, ...listed.filter((id) => !row.added.includes(id))];
+  const query = all.length > FIND_FROM ? find.trim().toLowerCase() : "";
+  const matching = query === "" ? all : all.filter((id) => id.toLowerCase().includes(query));
+  const shown = matching.slice(0, SHOWN_MAX);
+  const status = state?.kind === "loading" ? t("ai.models.loading", { service }) : state?.kind === "bundled" ? t("ai.models.fallback", { service }) : "";
   return (
     <div className="flex flex-col gap-2">
       <div>
-        <Button variant="secondary" size="sm" aria-expanded={open} aria-controls={body} onClick={() => setOpen(!open)}>
+        <Button variant="secondary" size="sm" aria-expanded={open} aria-controls={body}
+          onClick={() => { if (!open && provider === "opencode") void live.loadList("opencode"); setOpen(!open); }}>
           {t("ai.models.add")}<span className="sr-only"> {service}</span>
           <span aria-hidden="true" className={`inline-flex ${open ? "rotate-90" : ""}`}><Icon name="chevron" size={14} /></span>
         </Button>
@@ -191,9 +273,16 @@ function AddModels({ provider, live }: { provider: KeyProvider; live: Live }) {
       <div id={body} hidden={!open} className="flex flex-col gap-2">
         {open && (
           <>
-            <p id={hint} className="m-0 text-13 text-muted">{t("ai.models.hint", { service })}</p>
+            <p id={hint} className="m-0 text-13 text-muted">{provider === "claude_code" ? t("ai.models.hint_claude_code") : t("ai.models.hint", { service })}</p>
+            {provider === "opencode" && <p role="status" className="m-0 text-13 text-muted empty:sr-only">{status}</p>}
+            {all.length > FIND_FROM && (
+              <div className="flex flex-col gap-1">
+                <label htmlFor={findId} className="text-13 text-fg">{t("ai.models.find")}</label>
+                <Field id={findId} type="search" size="sm" dir="ltr" autoComplete="off" spellCheck={false} value={find} className="min-w-[180px] flex-1" onChange={(event) => setFind(event.target.value)} />
+              </div>
+            )}
             <div role="group" aria-label={t("ai.models.add")} aria-describedby={hint} className="flex flex-col gap-1">
-              {row.addable.map((id) => {
+              {shown.map((id) => {
                 const on = row.added.includes(id);
                 // A pending switch is aria-disabled, not disabled, so focus stays where it is; the guard stops a second activation.
                 const saving = live.savingModels.has(id);
@@ -204,7 +293,10 @@ function AddModels({ provider, live }: { provider: KeyProvider; live: Live }) {
                 );
               })}
             </div>
+            {matching.length > SHOWN_MAX && <p className="m-0 text-13 text-muted">{t("ai.models.more", { shown: SHOWN_MAX, total: matching.length })}</p>}
+            {matching.length === 0 && all.length > 0 && <p className="m-0 text-13 text-muted">{t("ai.models.no_match")}</p>}
             {full && <p className="m-0 text-13 text-muted">{t("ai.models.full", { max: MODEL_LIMIT })}</p>}
+            <ByIdForm provider={provider} live={live} full={full} invalid={problem === "invalid_id"} onInvalid={setBadId} />
           </>
         )}
       </div>
@@ -297,8 +389,8 @@ export function AiServices() {
   const live = useAiLive();
   const modelOf = (provider: Provider) => choice.models.find((m) => m.provider === provider)?.id ?? null;
   const row = (provider: Provider, children?: ReactNode) => {
-    // A key card with a closed model list gets its "Add a model" control (#486); only where the live status exists.
-    const more = live && isKeyProvider(provider) ? <AddModels provider={provider} live={live} /> : undefined;
+    // OpenCode and Claude Code get their "Add a model" control (#486, #491); only where the live status exists.
+    const more = live && isModelProvider(provider) ? <AddModels provider={provider} live={live} /> : undefined;
     return (
       <AccountRow key={provider} provider={provider} failed={failedProvider === provider} live={live} model={modelOf(provider)}>
         {more === undefined ? children : <>{children}{more}</>}

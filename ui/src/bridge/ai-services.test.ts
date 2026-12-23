@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, setModel, testService } from "./ai-services";
+import { aiStatus, canManageKeys, idRule, keyMark, listModels, removeKey, saveKey, setModel, testService } from "./ai-services";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -103,7 +103,7 @@ describe("ai-services bridge", () => {
     expect(await testService("m")).toEqual({ kind: "tested", result: "service_error", mark: "none" });
   });
 
-  it("reads the models a card can turn on: closed provider list, valid ids only, an empty list is no row", async () => {
+  it("reads the models a card can turn on: closed provider list, valid ids only, other services are no row", async () => {
     desktop({
       outcome: "status", keys: true, checkable: true,
       models: [
@@ -126,7 +126,7 @@ describe("ai-services bridge", () => {
     const invoke = desktop({ outcome: "model_saved", provider: "opencode", added: ["opencode/glm-5.2", "bad id"] });
     expect(await setModel("opencode", "opencode/glm-5.2", true)).toEqual({ kind: "saved", added: ["opencode/glm-5.2"] });
     expect(invoke.mock.calls).toEqual([["ai_services", { request: { action: "model", provider: "opencode", model: "opencode/glm-5.2", on: true } }]]);
-    for (const reason of ["not_offered", "full", "not_saved", "not_available"] as const) {
+    for (const reason of ["not_offered", "invalid_id", "full", "not_saved", "not_available"] as const) {
       desktop({ outcome: "model_refused", reason });
       expect(await setModel("opencode", "opencode/glm-5.2", false)).toEqual({ kind: "refused", problem: reason });
     }
@@ -140,5 +140,62 @@ describe("ai-services bridge", () => {
     expect(await setModel("opencode", "opencode/glm-5.2", true)).toEqual({ kind: "failed" });
     w.__TAURI_INTERNALS__ = { invoke: async () => { throw new Error("SECRET"); } };
     expect(await setModel("opencode", "opencode/glm-5.2", true)).toEqual({ kind: "failed" });
+  });
+
+  it("keeps a row with nothing left to suggest: OpenCode with every suggestion in the config plus an id added by hand, and Claude Code with no key", async () => {
+    desktop({
+      outcome: "status", keys: true, checkable: true,
+      models: [
+        { provider: "opencode", key_present: true, addable: [], added: ["opencode/kimi-k3", "agent/sonnet"] },
+        { provider: "claude_code", key_present: true, addable: ["agent/sonnet", "agent/opus", "agent/haiku", "opencode/x"], added: [] },
+      ],
+    });
+    expect(await aiStatus()).toMatchObject({
+      models: {
+        // An id of the other service is dropped from each row.
+        opencode: { addable: [], added: ["opencode/kimi-k3"], keyPresent: true },
+        claude_code: { addable: ["agent/sonnet", "agent/opus", "agent/haiku"], added: [], keyPresent: true },
+      },
+    });
+    // The host sends both rows, even when both are empty: still a row, so the card can fetch a list or take an id.
+    desktop({ outcome: "status", keys: true, models: [{ provider: "opencode", key_present: false, addable: [], added: [] }, { provider: "claude_code", key_present: true, addable: [], added: [] }] });
+    expect(await aiStatus()).toMatchObject({ models: { opencode: { addable: [], added: [], keyPresent: false }, claude_code: { keyPresent: true } } });
+  });
+
+  it("sends a Claude Code model with its own provider name", async () => {
+    const invoke = desktop({ outcome: "model_saved", provider: "claude_code", added: ["agent/opus", "opencode/glm-5.3", "a b"] });
+    expect(await setModel("claude_code", "agent/opus", true)).toEqual({ kind: "saved", added: ["agent/opus"] });
+    expect(invoke.mock.calls).toEqual([["ai_services", { request: { action: "model", provider: "claude_code", model: "agent/opus", on: true } }]]);
+  });
+
+  it("reads a model list: source, ids with the service's prefix only, an unknown source is bundled", async () => {
+    const invoke = desktop({ outcome: "model_list", provider: "opencode", source: "live", models: ["opencode/kimi-k3", "agent/sonnet", "opencode/a b", "opencode/\u202ex", `opencode/${"a".repeat(129)}`, 5, "opencode/glm-5.3"] });
+    expect(await listModels("opencode")).toEqual({ kind: "list", source: "live", models: ["opencode/kimi-k3", "opencode/glm-5.3"] });
+    expect(invoke.mock.calls).toEqual([["ai_services", { request: { action: "list", provider: "opencode" } }]]);
+    desktop({ outcome: "model_list", provider: "claude_code", source: "bundled", models: ["agent/sonnet", "agent/opus"] });
+    expect(await listModels("claude_code")).toEqual({ kind: "list", source: "bundled", models: ["agent/sonnet", "agent/opus"] });
+    desktop({ outcome: "model_list", provider: "opencode", source: "SECRET", models: "x" });
+    expect(await listModels("opencode")).toEqual({ kind: "list", source: "bundled", models: [] });
+  });
+
+  it("a list that was refused or not answered is a refusal, and plain web fails closed", async () => {
+    expect(await listModels("opencode")).toEqual({ kind: "failed" });
+    desktop({ outcome: "model_refused", reason: "not_available" });
+    expect(await listModels("opencode")).toEqual({ kind: "failed" });
+    for (const outcome of ["busy", "unavailable", "unsupported"] as const) {
+      desktop({ outcome });
+      expect(await listModels("opencode")).toEqual({ kind: outcome });
+    }
+    w.__TAURI_INTERNALS__ = { invoke: async () => { throw new Error("SECRET"); } };
+    expect(await listModels("opencode")).toEqual({ kind: "failed" });
+  });
+
+  it("the page's own id check: prefix, then a letter or digit, then id characters, at most 128", () => {
+    expect(idRule("opencode", "opencode/kimi-k3")).toBe(true);
+    expect(idRule("claude_code", "agent/claude-opus-5")).toBe(true);
+    expect(idRule("claude_code", "agent/sonnet")).toBe(true);
+    for (const id of ["kimi-k3", "opencode/", "opencode/-x", "opencode/.x", "opencode/a b", "opencode/modèle", "agent/sonnet", `opencode/${"a".repeat(120)}`, ""]) expect(idRule("opencode", id), id).toBe(false);
+    expect(idRule("claude_code", "agent/-x")).toBe(false);
+    expect(idRule("claude_code", "opencode/x")).toBe(false);
   });
 });

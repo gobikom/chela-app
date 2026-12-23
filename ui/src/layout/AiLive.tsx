@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { aiStatus, canManageKeys, keyMark, removeKey, saveKey, setModel as sendModel, testService, type AiStatus, type KeyProblem, type KeyProvider, type ModelProblem, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
+import { aiStatus, canManageKeys, keyMark, listModels, removeKey, saveKey, setModel as sendModel, testService, type AiStatus, type KeyProblem, type KeyProvider, type ModelProblem, type ModelProvider, type Refusal, type ServiceState, type TestResult } from "../bridge/ai-services";
 import type { Provider } from "../protocol";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -22,6 +22,12 @@ const STATE_TEXT: Record<ServiceState, string> = {
 /** `model`: the model id that was tested; a line is shown only while that is still the card's Test target (#486). `mark`: which key the result is about (see `KeyMark`); `null` for a refusal, which describes no key. */
 export type TestLine = { kind: "running"; model: string } | { kind: "done"; model: string; result: TestResult | Refusal; mark: string | null };
 
+/**
+ * What a card's Add a model list is: waiting for the host, or the host's answer. `models` is `null` when the host did not answer at all
+ * (the card then shows the built-in suggestions from the status).
+ */
+export type ListState = { kind: "loading" } | { kind: "live" | "bundled"; models: string[] | null };
+
 export type Live = {
   status: AiStatus;
   notice: KeyProblem | null;
@@ -35,9 +41,13 @@ export type Live = {
   remove: (provider: KeyProvider) => Promise<boolean>;
   test: (provider: Provider, model: string) => Promise<void>;
   /** Turns one model of a service's list on or off in the model menu (#486). `true`: the host saved it. */
-  setModel: (provider: KeyProvider, id: string, on: boolean) => Promise<boolean>;
-  /** Why the last change was refused, until the next try. */
-  modelNotice: ModelProblem | null;
+  setModel: (provider: ModelProvider, id: string, on: boolean) => Promise<boolean>;
+  /** Why the last change was refused and for which card, until the next try. */
+  modelNotice: { provider: ModelProvider; problem: ModelProblem } | null;
+  clearModelNotice: () => void;
+  /** The list each card offers (#491). A card asks once per page visit; the host keeps the answer for the app session. */
+  lists: Partial<Record<ModelProvider, ListState>>;
+  loadList: (provider: ModelProvider) => Promise<void>;
   /** The models being saved right now: one request per id, others stay usable. */
   savingModels: ReadonlySet<string>;
 };
@@ -47,7 +57,9 @@ export function useAiLive(): Live | null {
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [notice, setNotice] = useState<KeyProblem | null>(null);
   const [testing, setTesting] = useState<Provider | null>(null);
-  const [modelNotice, setModelNotice] = useState<ModelProblem | null>(null);
+  const [modelNotice, setModelNotice] = useState<{ provider: ModelProvider; problem: ModelProblem } | null>(null);
+  const [lists, setLists] = useState<Partial<Record<ModelProvider, ListState>>>({});
+  const asked = useRef(new Set<ModelProvider>());
   const [savingModels, setSavingModels] = useState<ReadonlySet<string>>(new Set());
   const pending = useRef(new Set<string>());
   const [lines, setLines] = useState<Partial<Record<Provider, TestLine>>>({});
@@ -105,7 +117,17 @@ export function useAiLive(): Live | null {
     void refresh();
     return true;
   }, [refresh]);
-  const setModel = useCallback(async (provider: KeyProvider, id: string, on: boolean) => {
+  const loadList = useCallback(async (provider: ModelProvider) => {
+    // At most once per provider while this tab is open. The host keeps a good answer for the app session and asks again after a failed one.
+    if (asked.current.has(provider)) return;
+    asked.current.add(provider);
+    setLists((all) => ({ ...all, [provider]: { kind: "loading" } }));
+    const out = await listModels(provider);
+    if (!alive.current) return;
+    setLists((all) => ({ ...all, [provider]: out.kind === "list" ? { kind: out.source, models: out.models } : { kind: "bundled", models: null } }));
+  }, []);
+  const clearModelNotice = useCallback(() => setModelNotice(null), []);
+  const setModel = useCallback(async (provider: ModelProvider, id: string, on: boolean) => {
     // One request per model at a time: a second activation of the same switch is ignored until the host answers.
     if (pending.current.has(id)) return false;
     pending.current.add(id);
@@ -116,7 +138,7 @@ export function useAiLive(): Live | null {
     if (!alive.current) return false;
     setSavingModels(new Set(pending.current));
     if (result.kind !== "saved") {
-      setModelNotice(result.kind === "refused" ? result.problem : "not_saved");
+      setModelNotice({ provider, problem: result.kind === "refused" ? result.problem : "not_saved" });
       return false;
     }
     // Keep the provider's row (the key answer, the list) and change only this model's membership, from the
@@ -151,7 +173,7 @@ export function useAiLive(): Live | null {
     if (provider in status.saved) return "key_saved";
     return status.checkable ? (status.services[provider] ?? "unknown") : "not_checkable";
   };
-  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, savingModels };
+  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, clearModelNotice, lists, loadList, savingModels };
 }
 
 /** A status pill: a Badge, not a button. */
@@ -161,7 +183,7 @@ export function StatusPill({ state }: { state: ServiceState | "not_checkable" })
   return <Badge tone={STATE_TONE[state]}>{t(STATE_TEXT[state])}</Badge>;
 }
 
-const FAIL: Record<TestResult | Refusal, string> = {
+export const FAIL: Record<TestResult | Refusal, string> = {
   works: "ai.test.works",
   key_rejected: "ai.test.fail.key_rejected",
   not_signed_in: "ai.test.fail.not_signed_in",

@@ -25,8 +25,14 @@ export const KEY_NOTICES = ["keychain_move_failed"] as const;
 export type KeyNotice = (typeof KEY_NOTICES)[number];
 
 /** Why a model could not be turned on or off (the host's closed list). */
-export const MODEL_PROBLEMS = ["not_offered", "full", "not_saved", "not_available"] as const;
+export const MODEL_PROBLEMS = ["not_offered", "invalid_id", "full", "not_saved", "not_available"] as const;
 export type ModelProblem = (typeof MODEL_PROBLEMS)[number];
+
+/** The services with an Add a model control (#491): OpenCode (a key) and Claude Code (no key, no listing, no Test). */
+export const MODEL_PROVIDERS = ["opencode", "claude_code"] as const;
+export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
+/** The id prefix that routes a model to its service. */
+export const MODEL_PREFIX: Record<ModelProvider, string> = { opencode: "opencode/", claude_code: "agent/" };
 
 /** `busy`: another check is running. `unavailable`: no chela yet. `unsupported`: this chela is too old for it. `failed`: anything else. */
 export type Refusal = "busy" | "unavailable" | "unsupported" | "failed";
@@ -45,8 +51,8 @@ export type AiStatus = {
   problem: KeyProblem | null;
   /** A one-time fact about moving an earlier version's Keychain keys into the file. */
   notice: KeyNotice | null;
-  /** The models a card can turn on (#486): the ids the host lists for the service, which are on, and whether the host says the service has a key (its own check: saved or in the environment, whatever chela's status says). Only services with a list. */
-  models: Partial<Record<KeyProvider, { addable: string[]; added: string[]; keyPresent: boolean }>>;
+  /** The models a card can turn on (#486, #491): the built-in suggestions, which ids are on, and whether the service is ready (OpenCode: the host's own key check, saved or in the environment, whatever chela's status says; Claude Code: always). A row can have no suggestions left and still matter: ids added by hand, or a live list to fetch. */
+  models: Partial<Record<ModelProvider, { addable: string[]; added: string[]; keyPresent: boolean }>>;
 };
 
 /** True inside the desktop shell, the only place keys can be kept. */
@@ -71,7 +77,17 @@ const oneOf = <T extends string>(list: readonly T[], value: unknown): T | null =
 const LAST4 = /^[\x21-\x7E]{4}$/;
 /** A model id as the host sends it: the bridge's id syntax (`models.rs check`) without the checks the host already made. */
 const MODEL_ID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
-const modelIds = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && MODEL_ID.test(id)) : []);
+const modelIds = (value: unknown, provider?: ModelProvider): string[] =>
+  Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && MODEL_ID.test(id) && (provider === undefined || id.startsWith(MODEL_PREFIX[provider]))) : [];
+
+/**
+ * The page's own check of a typed id, before anything is sent: the service's prefix, then a letter or digit, then the id characters,
+ * at most 128 bytes. Advisory only: the host applies the same rule (and one more) and decides.
+ */
+export function idRule(provider: ModelProvider, id: string): boolean {
+  const prefix = MODEL_PREFIX[provider];
+  return id.startsWith(prefix) && id.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(id.slice(prefix.length));
+}
 const PROVIDERS: readonly Provider[] = ["claude_code", "anthropic", "chatgpt", "openai", "grok", "zai", "deepseek", "opencode"];
 
 /** Reads the status, or the refusal when the host did not answer one (no host, a refusal, or a reply of another shape). */
@@ -95,9 +111,9 @@ export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
   const models: AiStatus["models"] = {};
   for (const item of Array.isArray(reply.models) ? reply.models : []) {
     const row = item as { provider?: unknown; addable?: unknown; added?: unknown; key_present?: unknown };
-    const provider = oneOf(KEY_PROVIDERS, row?.provider);
-    const addable = modelIds(row?.addable);
-    if (provider !== null && addable.length > 0) models[provider] = { addable, added: modelIds(row.added), keyPresent: row.key_present === true };
+    const provider = oneOf(MODEL_PROVIDERS, row?.provider);
+    // The host always sends a row for each of its two services, even with nothing left to suggest.
+    if (provider !== null) models[provider] = { addable: modelIds(row.addable, provider), added: modelIds(row.added, provider), keyPresent: row.key_present === true };
   }
   return {
     keys: reply.keys === true,
@@ -159,10 +175,23 @@ export async function testService(model: string): Promise<TestOutcome> {
 export type ModelResult = { kind: "saved"; added: string[] } | { kind: "refused"; problem: ModelProblem } | { kind: Refusal };
 
 /** Turns one model of the service's list on or off in the model menu. The host answers with every model that is on for the service. */
-export async function setModel(provider: KeyProvider, model: string, on: boolean): Promise<ModelResult> {
+export async function setModel(provider: ModelProvider, model: string, on: boolean): Promise<ModelResult> {
   const reply = await call({ action: "model", provider, model, on });
   const outcome = outcomeOf(reply);
-  if (reply !== null && outcome === "model_saved") return { kind: "saved", added: modelIds(reply.added) };
+  if (reply !== null && outcome === "model_saved") return { kind: "saved", added: modelIds(reply.added, provider) };
   if (reply !== null && outcome === "model_refused") return { kind: "refused", problem: oneOf(MODEL_PROBLEMS, reply.reason) ?? "not_saved" };
+  return { kind: refusal(outcome) };
+}
+
+export type ListResult = { kind: "list"; source: "live" | "bundled"; models: string[] } | { kind: Refusal };
+
+/**
+ * The ids Add a model can offer for a service. `live`: the service's own current list, which the host fetched without any key;
+ * `bundled`: the app's built-in list (the fetch failed, or the service has no list). Ids that do not start with the service's prefix are dropped.
+ */
+export async function listModels(provider: ModelProvider): Promise<ListResult> {
+  const reply = await call({ action: "list", provider });
+  const outcome = outcomeOf(reply);
+  if (reply !== null && outcome === "model_list") return { kind: "list", source: reply.source === "live" ? "live" : "bundled", models: modelIds(reply.models, provider) };
   return { kind: refusal(outcome) };
 }
