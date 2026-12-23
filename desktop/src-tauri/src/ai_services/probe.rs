@@ -72,31 +72,20 @@ pub(super) enum Ran {
         stdout: Vec<u8>,
         stderr: Vec<u8>,
     },
-    /// It did not finish in time, was cancelled, or was stopped early on a fixed token; its group was
+    /// It did not finish in time, was cancelled, or the app is shutting down; its group was
     /// stopped. What it had written so far is kept, so a provider rejection it already printed is not lost.
-    TimedOut { stdout: Vec<u8>, stderr: Vec<u8> },
+    TimedOut { stderr: Vec<u8> },
     /// It could not be started or observed, or wrote past a cap.
     NotRun,
 }
 
-pub(super) fn run(
-    exe: &Path,
-    args: &[&str],
-    env: &[(&'static str, String)],
-    wait: Duration,
-    cancel: &Cancel,
-) -> Ran {
-    run_stopping_on(exe, args, env, wait, cancel, &[])
-}
-
 #[cfg(not(unix))]
-pub(super) fn run_stopping_on(
+pub(super) fn run(
     _: &Path,
     _: &[&str],
     _: &[(&'static str, String)],
     _: Duration,
     _: &Cancel,
-    _: &[u8],
 ) -> Ran {
     Ran::NotRun
 }
@@ -121,26 +110,16 @@ fn drain(pipe: &mut impl std::io::Read, out: &mut Vec<u8>, cap: usize) -> Result
     }
 }
 
-/// [`run`] that also stops the child as soon as `needle` (a fixed token) shows on its stderr: the run ends as
-/// `TimedOut` with what was written, so the caller can classify it. An empty `needle` never matches.
 #[cfg(unix)]
-pub(super) fn run_stopping_on(
+pub(super) fn run(
     exe: &Path,
     args: &[&str],
     env: &[(&'static str, String)],
     wait: Duration,
     cancel: &Cancel,
-    needle: &[u8],
 ) -> Ran {
     let deadline = Instant::now() + wait;
-    run_until(
-        exe,
-        args,
-        env,
-        &|| Instant::now() >= deadline,
-        cancel,
-        needle,
-    )
+    run_until(exe, args, env, &|| Instant::now() >= deadline, cancel)
 }
 
 /// [`run`] with the deadline as a check, so a test can end a hung run when it is ready instead of
@@ -152,7 +131,6 @@ pub(super) fn run_until(
     env: &[(&'static str, String)],
     expired: &dyn Fn() -> bool,
     cancel: &Cancel,
-    needle: &[u8],
 ) -> Ran {
     // Counted before the shutdown check: shutdown either sees this run and waits, or this run sees it.
     let _active = Active::enter();
@@ -231,13 +209,13 @@ pub(super) fn run_until(
                 return Ran::NotRun;
             }
         }
-        let early = !needle.is_empty() && err.windows(needle.len()).any(|w| w == needle);
-        if early || cancel.stopped() || SHUTDOWN.load(Ordering::SeqCst) || expired() {
+        if cancel.stopped() || SHUTDOWN.load(Ordering::SeqCst) || expired() {
             stop(child);
-            return Ran::TimedOut {
-                stdout: out,
-                stderr: err,
-            };
+            // The group is gone: take the last bytes it wrote (bounded, nonblocking) so the caller
+            // classifies what chela printed up to the stop.
+            let _ = drain(&mut stderr, &mut err, STDERR_MAX);
+            err.truncate(STDERR_MAX);
+            return Ran::TimedOut { stderr: err };
         }
         std::thread::sleep(Duration::from_millis(5));
     }

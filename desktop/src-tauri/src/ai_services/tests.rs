@@ -1243,11 +1243,11 @@ fn exited(code: i32, err: &str) -> probe::Ran {
 
 fn timed_out(err: &str) -> probe::Ran {
     probe::Ran::TimedOut {
-        stdout: Vec::new(),
         stderr: err.as_bytes().to_vec(),
     }
 }
 
+const MODEL: &str = "opencode/deepseek-v4.1-flash";
 /// The auth line of the real chela 1.62.0 (OpenCode, wrong key), as recorded; it holds no key.
 const AUTH_LINE: &str = "[chela] auth failed on opencode/deepseek-v4.1-flash (opencode returned 401 Unauthorized: {\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid credential\"}}) \u{2014} retrying same model in 30s (1/3)\n";
 /// The whole stderr of that run: startup lines, the auth line, then chela's own limit.
@@ -1364,10 +1364,73 @@ fn stderr_classification_table() {
             true,
             TestResult::Timeout,
         ),
+        // A retry that recovers: the notice was printed, then the run passed. Exit 0 is always Works.
+        (
+            probe::Ran::Exited {
+                code: Some(0),
+                stdout: Vec::new(),
+                stderr: format!(
+                    "{AUTH_LINE}self-test: PASS /model\nself-test: PASS echo task\nself-test: OK\n"
+                )
+                .into_bytes(),
+            },
+            true,
+            TestResult::Works,
+        ),
+        // A notice for another model, then a timeout, is only a timeout (also a model id that merely starts the same).
+        (
+            exited(
+                1,
+                &format!(
+                    "{}self-test: FAIL self-test: timed out after 25s\n",
+                    AUTH_LINE.replace("opencode/deepseek-v4.1-flash", "opencode/glm-5.3")
+                ),
+            ),
+            true,
+            TestResult::Timeout,
+        ),
+        (
+            exited(
+                1,
+                &format!(
+                    "{}self-test: FAIL self-test: timed out after 25s\n",
+                    AUTH_LINE.replace("deepseek-v4.1-flash (", "deepseek-v4.1-flash-x (")
+                ),
+            ),
+            true,
+            TestResult::Timeout,
+        ),
+        // A notice without the 401 response is only a timeout.
+        (
+            exited(
+                1,
+                "[chela] auth failed on opencode/deepseek-v4.1-flash (opencode returned 500 Server Error) - retrying same model in 30s (1/3)\nself-test: FAIL self-test: timed out after 25s\n",
+            ),
+            true,
+            TestResult::Timeout,
+        ),
+        (
+            timed_out(
+                "[chela] auth failed on opencode/deepseek-v4.1-flash (opencode returned 500) - retrying\n",
+            ),
+            true,
+            TestResult::Timeout,
+        ),
+        // The notice is not at the start of its line, or the line is cut off before its newline.
+        (
+            timed_out(&format!("x {AUTH_LINE}")),
+            true,
+            TestResult::Timeout,
+        ),
+        (
+            timed_out(AUTH_LINE.trim_end_matches('\n')),
+            true,
+            TestResult::Timeout,
+        ),
         (probe::Ran::NotRun, false, TestResult::NotRun),
     ];
     for (ran, own_key, want) in cases {
-        assert_eq!(classify(&ran, own_key), want);
+        assert_eq!(classify(&ran, own_key, MODEL), want);
     }
 }
 
@@ -1420,7 +1483,7 @@ fn a_hanging_self_test_times_out_and_its_group_is_stopped() {
         gave_up.set(gave_up.get() || late);
         late
     };
-    let ran = probe::run_until(&chela, &["--self-test"], &[], &expired, &cancel, &[]);
+    let ran = probe::run_until(&chela, &["--self-test"], &[], &expired, &cancel);
     assert!(matches!(ran, probe::Ran::TimedOut { .. }));
     assert!(!gave_up.get(), "the child never became ready");
     let (pid, grandchild) = (
@@ -1431,27 +1494,23 @@ fn a_hanging_self_test_times_out_and_its_group_is_stopped() {
     wait_gone(grandchild);
 }
 
-/// A wrong key: chela prints its auth rejection and then keeps waiting (it retries only after its own limit). The
-/// host stops at the token, with the long `test_wait` untouched, and the result is the rejection, not a timeout.
+/// A forced stop (the host's wait ran out) still classifies what chela printed before it: the last bytes are drained
+/// after the group is stopped.
 #[cfg(unix)]
 #[test]
-fn a_printed_auth_rejection_ends_the_test_at_once() {
+fn a_forced_stop_keeps_the_last_bytes_for_classification() {
     let f = Fixture::new().chela(
         "1.56.0",
         STATUS_JSON,
-        "echo $$ > \"$0.pid\"; echo '[chela] auth failed on opencode/deepseek-v4.1-flash (opencode returned 401 Unauthorized) - retrying same model in 30s (1/3)' >&2; exec sleep 1000",
+        "echo $$ > \"$0.pid\"; echo '[chela] auth failed on opencode/deepseek-v4.1-flash (opencode returned 401 Unauthorized) - retrying same model in 30s (1/3)' >&2; echo ready > \"$0.ready\"; exec sleep 1000",
     );
-    f.save(KeyProvider::Opencode, KEY);
-    let reply = f.test("opencode/deepseek-v4.1-flash");
-    match reply {
-        Reply::Tested {
-            result, app_key, ..
-        } => {
-            assert_eq!(result, TestResult::KeyRejected);
-            assert!(app_key);
-        }
-        _ => panic!("expected a Test result"),
-    }
+    let ready = f.path("chela.ready");
+    let chela = f.chela.clone().unwrap();
+    let hard = std::time::Instant::now() + Duration::from_secs(30);
+    let expired = || ready.exists() || std::time::Instant::now() >= hard;
+    let ran = probe::run_until(&chela, &["--self-test"], &[], &expired, &Cancel::default());
+    assert_eq!(classify(&ran, true, MODEL), TestResult::KeyRejected);
+    assert_eq!(classify(&ran, false, MODEL), TestResult::NotSignedIn);
     wait_gone(pid_file(&f.path("chela.pid")));
 }
 

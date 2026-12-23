@@ -96,5 +96,5 @@ function KeyFix({ fallback }: { fallback: string }) {
 function MoreServices() {
   const { t } = useTranslation();
   const live = useAiLive();
-  return <span className="mt-1.5 block text-muted">{t(live !== null ? "err.more_services_app" : "err.more_services")}</span>;
+  return <span className="mt-1.5 block text-muted">{live !== null ? t("err.more_services_app", { settings: t("settings.title"), ai: t("settings.tab.ai") }) : t("err.more_services")}</span>;
 }

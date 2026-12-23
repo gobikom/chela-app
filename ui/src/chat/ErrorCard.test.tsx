@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
+import ja from "../i18n/ja.json";
+import zh from "../i18n/zh-Hans.json";
 import { App } from "../App";
 import { ManagedApp } from "../ManagedApp";
 import { TURN_FAILURE_REASONS, type TurnFailureReason } from "../protocol";
@@ -336,14 +338,16 @@ describe("the new-task action", () => {
         fail(task, "usage_limit");
         const c = within(card("usage_limit"));
         if (keys) {
-          expect(await c.findByText(en["err.more_services_app"])).toBeVisible();
+          expect(await c.findByText("To use another AI service, add its key in Settings › AI services.")).toBeVisible();
           expect(c.queryByText(en["err.more_services"])).toBeNull();
-          expect(en["err.more_services_app"]).toMatch(/Settings › AI services/);
+          // The screen's own labels are interpolated, never copied into the sentence (Thai: ตั้งค่า, not การตั้งค่า).
+          for (const text of [th, ja, zh]) expect(text["err.more_services_app"]).toContain("{{settings}} › {{ai}}");
+          expect(th["settings.title"]).toBe("ตั้งค่า");
         } else {
           await waitFor(() => expect(invoke).toHaveBeenCalled());
           await act(async () => { await Promise.resolve(); });
           expect(c.getByText(en["err.more_services"])).toBeVisible();
-          expect(c.queryByText(en["err.more_services_app"])).toBeNull();
+          expect(c.queryByText(/Settings › AI services/)).toBeNull();
         }
         cleanup();
       }

@@ -770,35 +770,34 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
         .into_iter()
         .collect();
     env.push(("CHELA_MODEL", model.to_owned()));
-    // chela prints its provider auth failure token, then retries the same key after its own 25 s limit
-    // (gobikom/chela#383), so a wrong key can never turn into a pass: stop at the token instead of waiting.
-    let ran = probe::run_stopping_on(
-        chela,
-        &["--self-test"],
-        &env,
-        ctx.test_wait,
-        ctx.cancel,
-        AUTH_FAILED,
-    );
+    let ran = probe::run(chela, &["--self-test"], &env, ctx.test_wait, ctx.cancel);
     // `env` and `key` held the key: gone before anything is classified or returned.
     drop(env);
     drop(key);
     Reply::Tested {
-        result: classify(&ran, app_key),
+        result: classify(&ran, app_key, model),
         provider,
         app_key,
         last4,
     }
 }
 
-/// chela's fixed stderr line start for a provider auth rejection (`[chela] auth failed on <model> (...)`). Only this
-/// prefix is matched; the rest of the line is never read.
-const AUTH_FAILED: &[u8] = b"[chela] auth failed on ";
+/// Whether the output has a complete line (ends in a newline) that is chela's retry notice for exactly this model,
+/// `[chela] auth failed on <model> (...)`, carrying the invalid-credential response it saw (`401 Unauthorized`).
+/// Only these fixed parts are matched; the rest of the line is never read.
+fn auth_rejected_line(stderr: &[u8], model: &str) -> bool {
+    let head = format!("[chela] auth failed on {model} ");
+    stderr.split_inclusive(|b| *b == b'\n').any(|line| {
+        line.ends_with(b"\n")
+            && line.starts_with(head.as_bytes())
+            && line.windows(16).any(|w| w == b"401 Unauthorized")
+    })
+}
 
 /// Maps a self-test run to a fixed result. Only fixed tokens are matched; the text is then dropped.
-fn classify(ran: &probe::Ran, own_key: bool) -> TestResult {
-    let contains = |text: &[u8], needle: &[u8]| text.windows(needle.len()).any(|w| w == needle);
-    // The provider rejected the credential before the run ran out of time: that, not the time, is the answer.
+fn classify(ran: &probe::Ran, own_key: bool, model: &str) -> TestResult {
+    // The provider rejected the credential. A run that only ends in a timeout is read as that rejection
+    // only when chela had already printed its retry notice for this model with the 401 (gobikom/chela#383).
     let rejected = || {
         if own_key {
             TestResult::KeyRejected
@@ -812,8 +811,8 @@ fn classify(ran: &probe::Ran, own_key: bool) -> TestResult {
             stdout,
             stderr,
         } => (*code, stdout, stderr),
-        probe::Ran::TimedOut { stdout, stderr } => {
-            return if contains(stderr, AUTH_FAILED) || contains(stdout, AUTH_FAILED) {
+        probe::Ran::TimedOut { stderr } => {
+            return if auth_rejected_line(stderr, model) {
                 rejected()
             } else {
                 TestResult::Timeout
@@ -847,9 +846,8 @@ fn classify(ran: &probe::Ran, own_key: bool) -> TestResult {
     } else if seen(b"provider unavailable (credential_unreadable)") {
         TestResult::CredentialUnreadable
     } else if seen(b"FAIL self-test: timed out after") {
-        // chela retries a rejected credential past its own 25 s limit (gobikom/chela#383): the rejection
-        // it already printed is the answer, not the timeout.
-        if seen(AUTH_FAILED) {
+        // chela retries a rejected credential past its own 25 s limit (gobikom/chela#383).
+        if auth_rejected_line(stderr, model) {
             rejected()
         } else {
             TestResult::Timeout

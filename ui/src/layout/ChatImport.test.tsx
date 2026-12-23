@@ -320,10 +320,22 @@ describe("ChatImport picker", () => {
     const user = userEvent.setup();
     // The first list is still on its way: the page knows none of the stored chats yet, so its count is short.
     const view = show({ ready: false, saved: 0 });
+    // The announcing region is mounted (empty) before the scan resolves, so what goes into it is read out.
+    const note = () => document.querySelector("[data-import-ready]")!;
+    expect(note()).toHaveAttribute("role", "status");
+    expect(note()).toHaveTextContent("");
     await ready();
     await user.click(checks()[0]!);
     await user.click(checks()[1]!);
     expect(document.querySelector("[data-import-counting]")).toHaveTextContent(en["settings.history.counting"]);
+    expect(note()).toHaveTextContent(en["settings.history.counting"]);
+    // Keyboard: a disabled Import is skipped by Tab.
+    const stops = async () => {
+      const seen = new Set<Element | null>();
+      for (let i = 0; i < 40; i++) { await user.tab(); seen.add(document.activeElement); }
+      return seen;
+    };
+    expect((await stops()).has(runButton())).toBe(false);
     expect(runButton()).toHaveAttribute("aria-disabled", "true");
     // Really disabled (dimmed, not focusable), not just the muted look of an empty selection.
     expect(runButton()).toBeDisabled();
@@ -336,6 +348,8 @@ describe("ChatImport picker", () => {
     expect(document.querySelector("[data-import-evict]")).toHaveTextContent(`Earlier chats keep the ${CLOSED_LIMIT} newest chats`);
     expect(runButton()).not.toHaveAttribute("aria-disabled");
     expect(runButton()).toBeEnabled();
+    expect(note()).toHaveTextContent(en["settings.history.import_ready"]);
+    expect((await stops()).has(runButton())).toBe(true);
     await user.click(runButton());
     await waitFor(() => expect(count(h, "import_sources")).toBe(1));
   });
