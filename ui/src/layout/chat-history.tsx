@@ -57,7 +57,9 @@ function toStored(message: ClosedMessage): StoredMessage {
     role: message.role, text: message.text,
     ...(message.incomplete === true && { incomplete: true as const }),
     ...(message.promptStatus && { promptStatus: message.promptStatus }),
-    ...(message.note && { note: message.note }),
+    // Only an imported chat's note is stored: the on-disk note kinds stay the ones older builds accept (a "closed" note would
+    // make them set the whole chat aside as .bad). The live task shows "Earlier chat attached"; the saved chat has no note line (#509).
+    ...(message.note && message.note !== "closed" && { note: message.note }),
   };
 }
 

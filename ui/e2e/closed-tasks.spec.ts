@@ -67,6 +67,8 @@ test("EN: Continue in chela under a closed task's chat starts a new task with th
   await section.getByRole("button", { name: "Send" }).click();
 
   await expect(page.getByRole("tab", { name: /^Task 2/ })).toBeVisible();
+  // The closed Task 1 is not open again: Task 2 is the only open tab.
+  await expect(page.getByRole("tab")).toHaveCount(1);
   await expect(page.getByText("Now write the summary")).toBeVisible();
   await expect(page.getByText("Earlier chat attached")).toBeVisible();
   await expect(page.getByText("Plan my folder")).toHaveCount(0);

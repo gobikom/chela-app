@@ -205,7 +205,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         const answer = () => {
           ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
           tasks = second
-            ? [{ task: TASK, request: created[0], phase: "ready" }, { task: TASK2, request: command.request, phase: "ready" }]
+            ? [...tasks.filter((t) => (t as { task: string }).task !== TASK2), { task: TASK2, request: command.request, phase: "ready" }]
             : [{ task: TASK, request: command.request, phase: "ready" }];
           ws.send(current());
         };

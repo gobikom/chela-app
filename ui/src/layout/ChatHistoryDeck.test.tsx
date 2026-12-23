@@ -131,6 +131,37 @@ it("Remove deletes the stored copy and drops the row; a failure keeps the row an
   expect(rows()).toHaveLength(1);
 });
 
+// #509: the on-disk note kinds stay the ones older builds accept, so a "closed" note is never written: the text is kept, the note is not.
+it("a continued closed chat is written to the host with its text and no note field, and the saved row shows no note line", async () => {
+  host([stored(1)]);
+  vi.mocked(putHistory).mockResolvedValue("saved");
+  const { management, sockets } = app();
+  act(() => management.frame({ type: "snapshot", tasks: [], sandbox_choice: true, recent_folders: ["~/shop"] }));
+  await openRow(0);
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  await userEvent.type(await within(view).findByRole("textbox", { name: "Message to chela" }), "Do the next part{Enter}");
+  const request = (JSON.parse(management.sent.find((l) => l.includes('"create"'))!) as { request: string }).request;
+  act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [{ task: first, request, phase: "ready" }] }));
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => { task.onopen?.(); });
+  await waitFor(() => expect(task.sent.some((l) => l.includes("managed_prompt"))).toBe(true));
+  // While live, the bubble carries the note.
+  expect(await screen.findByText(en["chat.closed_note"])).toBeVisible();
+  act(() => { task.frame({ type: "turn_started" }); task.frame({ type: "text", text: "Finished" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
+  await screen.findByText("Finished");
+  await userEvent.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
+  act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+  const entry = vi.mocked(putHistory).mock.calls[0]![0];
+  const user = entry.messages!.find((m) => m.role === "user")!;
+  expect(user.text).toBe("Do the next part");
+  expect(user).not.toHaveProperty("note");
+  expect(JSON.stringify(entry.messages)).not.toContain("note");
+  expect(entry.messages!.every((m) => !("note" in m) || m.note === "claude-code" || m.note === "codex")).toBe(true);
+});
+
 it("a task closed through the real close path is saved as a closed chat, and a failed save is a warn badge plus one line", async () => {
   host([], "none");
   const { management, sockets } = app([initial]);

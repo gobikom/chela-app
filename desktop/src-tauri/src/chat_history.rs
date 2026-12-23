@@ -66,8 +66,6 @@ enum Note {
     ClaudeCode,
     #[serde(rename = "codex")]
     Codex,
-    #[serde(rename = "closed")]
-    Closed,
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]

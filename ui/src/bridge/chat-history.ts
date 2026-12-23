@@ -8,7 +8,7 @@ import { desktopInvoke } from "./desktop";
  */
 export type StoredRole = "user" | "assistant";
 export type StoredPromptStatus = "pending" | "queued" | "unknown";
-export type StoredNote = "claude-code" | "codex" | "closed";
+export type StoredNote = "claude-code" | "codex";
 export type StoredSource = "closed" | "imported-claude-code" | "imported-codex";
 export type StoredMessage = { role: StoredRole; text: string; incomplete?: true; promptStatus?: StoredPromptStatus; note?: StoredNote };
 
@@ -58,7 +58,7 @@ function message(value: unknown): StoredMessage | null {
     role, text,
     ...(incomplete === true && { incomplete: true as const }),
     ...(promptStatus === "pending" || promptStatus === "queued" || promptStatus === "unknown" ? { promptStatus } : {}),
-    ...(note === "claude-code" || note === "codex" || note === "closed" ? { note } : {}),
+    ...(note === "claude-code" || note === "codex" ? { note } : {}),
   };
 }
 

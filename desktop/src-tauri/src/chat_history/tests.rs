@@ -1175,9 +1175,19 @@ fn an_entry_without_an_origin_reads_unchanged_and_writes_none() {
     assert_eq!(back.origin, None);
 }
 
+// #509: the page writes a continued closed chat's prompt as plain text with no `note`, in the one form every build accepts;
+// a `closed` note is not a stored kind (an older build would set the whole chat aside as `.bad`).
 #[test]
-fn closed_note_round_trips() {
-    let text = serde_json::to_string(&Note::Closed).unwrap();
-    assert_eq!(text, "\"closed\"");
-    assert!(serde_json::from_str::<Note>(&text).unwrap() == Note::Closed);
+fn a_continued_closed_chats_message_parses_without_a_note_and_a_closed_note_is_not_stored() {
+    let plain = r#"{"role":"user","text":"Do the next part"}"#;
+    let message: StoredMessage = serde_json::from_str(plain).unwrap();
+    assert!(message.note.is_none() && message.text == "Do the next part");
+    assert!(
+        serde_json::from_str::<StoredMessage>(r#"{"role":"user","text":"x","note":"closed"}"#)
+            .is_err()
+    );
+    assert!(
+        serde_json::from_str::<StoredMessage>(r#"{"role":"user","text":"x","note":"codex"}"#)
+            .is_ok()
+    );
 }
