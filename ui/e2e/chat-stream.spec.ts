@@ -52,11 +52,17 @@ async function startTask(page: Page, opts: { holdTurn?: boolean; quiet?: boolean
 test("a reply streams in as a preview, then the final text replaces it", async ({ page }) => {
   const { bridge } = await startTask(page);
   await expect(page.getByText("Thinking…")).toBeVisible();
+  // The claw pinches (finger only); every other mark stays still.
+  await expect(page.locator("svg.chela-pinch .chela-pinch-finger")).toHaveCSS("animation-name", "chela-pinch");
+  await expect(page.locator("svg.chela-pinch")).toHaveCSS("animation-name", "none");
+  await expect(page.locator("[data-brand] [data-chela-mark]")).toHaveCSS("animation-name", "none");
+  await expect(page.locator("[data-brand] [data-chela-mark] path").last()).toHaveCSS("animation-name", "none");
   bridge.push({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "notes.md" } });
   await expect(page.getByText("Reading notes.md")).toBeVisible();
   await shot(page, "02-thinking-steps-running");
   bridge.push({ type: "text_delta", text: "First line of the plan.\nSecond line is still being wri" });
   await expect(page.getByText("First line of the plan.")).toBeVisible();
+  await expect(page.locator("svg.chela-pinch")).toHaveCount(0);
   await shot(page, "01-streaming-midway");
   // Not final: no Copy row while the reply is a preview.
   await expect(page.getByRole("button", { name: "Copy" })).toHaveCount(0);
@@ -133,6 +139,8 @@ test("reduced motion: the reply shows whole and the page stays axe-clean", async
   await page.emulateMedia({ reducedMotion: "reduce" });
   const { bridge } = await startTask(page);
   await expect(page.getByText("Thinking…")).toBeVisible();
+  await expect(page.locator("svg.chela-pinch .chela-pinch-finger")).toHaveCSS("animation-name", "none");
+  await expect(page.locator("svg.chela-pinch")).toHaveCSS("animation-name", "chela-breathe");
   bridge.push({ type: "text_delta", text: "Whole line one.\nWhole line two." });
   await expect(page.getByText("Whole line one.")).toBeVisible();
   await shot(page, "08-reduced-motion");

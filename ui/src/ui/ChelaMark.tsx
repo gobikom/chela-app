@@ -3,7 +3,10 @@
 const OUTER = "M92 36 C70 30 40 40 36 64 C40 88 70 98 92 92";
 const FINGER = "M58 72 C58 60 68 53 82 53";
 
-export function ChelaMark({ size, className }: { size: number; className?: string }) {
+// `pinch` is for the Thinking indicator only; the motion lives in index.css (no inline style: CSP).
+export function ChelaMark({ size, className, pinch = false }: { size: number; className?: string; pinch?: boolean }) {
+  const svgClass = ["shrink-0", pinch && "chela-pinch", className].filter(Boolean).join(" ");
+  const fingerClass = ["stroke-mark-ink", size > 16 && "chela-mark-finger", pinch && "chela-pinch-finger"].filter(Boolean).join(" ");
   return (
     <svg
       data-chela-mark
@@ -12,12 +15,12 @@ export function ChelaMark({ size, className }: { size: number; className?: strin
       height={size}
       aria-hidden="true"
       focusable="false"
-      className={className ? `shrink-0 ${className}` : "shrink-0"}
+      className={svgClass}
     >
       <path d={OUTER} fill="none" strokeWidth="13" strokeLinecap="round" className="stroke-mark-ink" />
       {/* At 16px and below the quiet finger would vanish, so it is drawn at full colour. */}
       <path d={FINGER} fill="none" strokeWidth="9" strokeLinecap="round"
-        className={size > 16 ? "stroke-mark-ink chela-mark-finger" : "stroke-mark-ink"} />
+        className={fingerClass} />
     </svg>
   );
 }

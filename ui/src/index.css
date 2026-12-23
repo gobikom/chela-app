@@ -21,12 +21,15 @@
   stroke-opacity: var(--mark-finger);
 }
 
-/* Chat motion (#467): the pulsing mark, the shimmering "working" label and the streaming caret. They exist only when the
+/* Chat motion (#467): the pinching claw, the shimmering "working" label and the streaming caret. They exist only when the
    person has not asked for reduced motion; without them every state still reads from its glyph and text. Colours are the
    existing text tokens. */
 @media (prefers-reduced-motion: no-preference) {
-  .chela-pulse {
-    animation: chela-pulse 1.6s ease-in-out infinite;
+  /* Thinking: the claw's inner finger pinches closed and springs open, pivoting at its base (58,72 in the 128 viewBox). */
+  .chela-pinch .chela-pinch-finger {
+    transform-box: view-box;
+    transform-origin: 58px 72px;
+    animation: chela-pinch 1.6s cubic-bezier(0.5, 0, 0.3, 1) infinite;
   }
   .chela-shimmer {
     background: linear-gradient(90deg, hsl(var(--text2)) 0%, hsl(var(--text2)) 40%, hsl(var(--fg)) 50%, hsl(var(--text2)) 60%, hsl(var(--text2)) 100%);
@@ -43,8 +46,14 @@
     animation: chela-fade 0.28s ease-out both;
   }
 }
-@keyframes chela-pulse {
-  50% { opacity: 0.45; }
+@keyframes chela-pinch {
+  0%, 100% { transform: rotate(0); }
+  45% { transform: rotate(-22deg); }
+  60% { transform: rotate(4deg); }
+  75% { transform: rotate(0); }
+}
+@keyframes chela-breathe {
+  50% { opacity: 0.55; }
 }
 @keyframes chela-shimmer {
   from { background-position: 100% 0; }
@@ -61,6 +70,13 @@
   .chela-shimmer {
     background: none;
     -webkit-text-fill-color: currentColor;
+  }
+}
+/* Reduced motion: the finger stays still and the Thinking mark only breathes (2.4s, under 1 Hz, no flash). The one animation
+   the global reduce rule lets through: the class beats the universal selector, both !important. */
+@media (prefers-reduced-motion: reduce) {
+  .chela-pinch {
+    animation: chela-breathe 2.4s ease-in-out infinite !important;
   }
 }
 

@@ -22,4 +22,10 @@ describe("Thinking", () => {
     expect(status.textContent).toBe(before);
     expect(status.closest("p")).toHaveTextContent("Thinking… 3s");
   });
+  it("T2: the mark pinches, sits outside the live region, and the old pulse wrapper is gone", () => {
+    const { container } = render(<Thinking since={Date.now()} />);
+    expect(container.querySelector("svg.chela-pinch .chela-pinch-finger")).not.toBeNull();
+    expect(container.querySelector(".chela-pulse")).toBeNull();
+    expect(screen.getByRole("status").contains(container.querySelector("svg"))).toBe(false);
+  });
 });

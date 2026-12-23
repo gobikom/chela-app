@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { parse, type AtRule, type Rule } from "postcss";
 import { expect, it } from "vitest";
 
 const css = readFileSync(resolve(process.cwd(), "src/index.css"), "utf8");
@@ -74,4 +75,34 @@ it("resets letter-spacing for Thai so section headings keep their vowels and ton
 it("loads no remote font or CDN and honours reduced motion", () => {
   expect(css + tokens + html).not.toMatch(/https?:\/\//);
   expect(css).toMatch(/prefers-reduced-motion:\s*reduce/);
+});
+
+it("the claw pinch runs only without reduced motion, pivoting at the finger base; reduce makes the mark breathe (!important beats the global backstop)", () => {
+  const root = parse(css);
+  const rules: { media: string | null; rule: Rule }[] = [];
+  root.walkRules((rule) => {
+    if (!rule.selector.includes("chela-pinch")) return;
+    rules.push({ media: rule.parent?.type === "atrule" ? (rule.parent as AtRule).params : null, rule });
+  });
+  const decl = (r: Rule, prop: string) => r.nodes.find((n) => n.type === "decl" && n.prop === prop) as import("postcss").Declaration | undefined;
+  const finger = rules.find((r) => r.rule.selector === ".chela-pinch .chela-pinch-finger")!;
+  expect(finger.media).toBe("(prefers-reduced-motion: no-preference)");
+  expect(decl(finger.rule, "animation")!.value).toMatch(/^chela-pinch 1\.6s cubic-bezier\(0\.5, 0, 0\.3, 1\) infinite$/);
+  expect(decl(finger.rule, "transform-box")!.value).toBe("view-box");
+  expect(decl(finger.rule, "transform-origin")!.value).toBe("58px 72px");
+  expect(rules.filter((r) => r.media === null)).toEqual([]);
+  const breathe = rules.find((r) => r.rule.selector === ".chela-pinch")!;
+  expect(breathe.media).toBe("(prefers-reduced-motion: reduce)");
+  expect(decl(breathe.rule, "animation")!.value).toBe("chela-breathe 2.4s ease-in-out infinite");
+  expect(decl(breathe.rule, "animation")!.important).toBe(true);
+  const frames = (name: string) => {
+    const out: string[] = [];
+    root.walkAtRules("keyframes", (k) => {
+      if (k.params === name) k.walkRules((r) => { out.push(`${r.selector}{${r.nodes.map((n) => n.toString()).join(";")}}`); });
+    });
+    return out;
+  };
+  expect(frames("chela-pinch")).toContain("45%{transform: rotate(-22deg)}");
+  expect(frames("chela-breathe")).toContain("50%{opacity: 0.55}");
+  expect(css).not.toContain("chela-pulse");
 });
