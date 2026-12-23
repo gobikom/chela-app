@@ -29,6 +29,13 @@ describe("dev gallery", () => {
     expect(switches.some((el) => el.hasAttribute("disabled"))).toBe(true);
     expect(switches.some((el) => el.className.includes("w-9") && el.firstElementChild!.className.includes("w-9"))).toBe(true);
     expect(container.querySelector('[data-primitive="Switch"] label')).not.toBeNull();
+    // Checkbox: on / off, disabled, aria-disabled, with a label and a hint.
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('[data-primitive="Checkbox"] input[type=checkbox]')];
+    expect(boxes.some((el) => el.checked)).toBe(true);
+    expect(boxes.some((el) => !el.checked)).toBe(true);
+    expect(boxes.some((el) => el.disabled)).toBe(true);
+    expect(boxes.some((el) => el.getAttribute("aria-disabled") === "true")).toBe(true);
+    expect(container.querySelector('[data-primitive="Checkbox"] [id$="-desc"]')).not.toBeNull();
     // Disclosure: open and closed, with and without a count; RowButton: enabled and disabled rows.
     const disclosure = container.querySelector('[data-primitive="Disclosure"]')!;
     expect(disclosure.querySelector('button[aria-expanded="true"]')).not.toBeNull();

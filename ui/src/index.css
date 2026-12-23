@@ -262,6 +262,24 @@ body:lang(zh-Hans) {
   [role="switch"][aria-checked="true"]:focus-visible > .switch-track {
     outline-color: HighlightText !important;
   }
+  /* Checkbox primitive (ui/Checkbox.tsx): the painted box and tick take system colours. Off = Field with a ButtonText edge; on = Highlight
+     with a HighlightText tick. The focus outline is the OS-repainted transparent one set in the component. */
+  .checkbox-input {
+    forced-color-adjust: none;
+    background-color: Field !important;
+    border-color: ButtonText !important;
+  }
+  .checkbox-input:checked {
+    background-color: Highlight !important;
+    border-color: Highlight !important;
+  }
+  .checkbox-input:focus-visible {
+    outline-color: Highlight !important;
+  }
+  .checkbox-tick {
+    forced-color-adjust: none;
+    color: HighlightText !important;
+  }
   [role="tab"].task-tab {
     border-bottom-color: transparent;
   }

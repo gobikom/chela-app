@@ -140,7 +140,7 @@ export function rawFields(source: string): string[] {
 /** Leftovers that are not fields in a frame (a borderless command palette header, the composer textarea inside its box). Burn-down only. */
 const FIELD_BASELINE: string[] = ["layout/Composer.tsx::textarea", "layout/Palette.tsx::input"];
 /** The only files allowed to render a raw field: the primitives themselves. */
-const FIELD_PRIMITIVES = ["ui/Field.tsx", "ui/Select.tsx"];
+const FIELD_PRIMITIVES = ["ui/Field.tsx", "ui/Select.tsx", "ui/Checkbox.tsx"];
 const rawFound = files.filter((f) => !FIELD_PRIMITIVES.includes(f)).flatMap((f) => rawFields(readFileSync(resolve(src, f), "utf8")).map((tag) => `${f}::${tag}`));
 
 describe("design guard: text fields use the Field / Select primitives", () => {

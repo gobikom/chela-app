@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-// Builds the real UI and serves it with `vite preview`; the bridge is faked in the browser (e2e/fake-bridge.ts).
+// Builds the real UI and serves it with `vite preview` (plus `vite` dev for the gallery on 4174); the bridge is faked in the browser (e2e/fake-bridge.ts).
 export default defineConfig({
   testDir: "./e2e",
   outputDir: "./e2e/out/results",
@@ -11,10 +11,19 @@ export default defineConfig({
   retries: 0,
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
   use: { baseURL: "http://127.0.0.1:4173", browserName: "chromium" },
-  webServer: {
-    command: "pnpm exec vite build && pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort",
-    url: "http://127.0.0.1:4173",
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
-  },
+  webServer: [
+    {
+      command: "pnpm exec vite build && pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort",
+      url: "http://127.0.0.1:4173",
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+    },
+    // The dev-only design gallery (gallery.html is not part of the build): primitives are checked in a real browser (e2e/checkbox.spec.ts).
+    {
+      command: "pnpm exec vite --host 127.0.0.1 --port 4174 --strictPort",
+      url: "http://127.0.0.1:4174/gallery.html",
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+    },
+  ],
 });

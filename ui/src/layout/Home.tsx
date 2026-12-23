@@ -16,6 +16,7 @@ import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskSta
 import { useSendReason } from "./send-reason";
 import { Button, FOCUS_INSET } from "../ui/Button";
 import { Card } from "../ui/Card";
+import { Checkbox } from "../ui/Checkbox";
 import { Field } from "../ui/Field";
 import { Badge } from "../ui/Badge";
 import { Notice, noticeClasses, NoticeIcon } from "../ui/Notice";
@@ -186,10 +187,8 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
     <section aria-labelledby="home-tasks-title" data-home-tasks className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2.5">
         <h2 id="home-tasks-title" tabIndex={-1} className="m-0 flex-1 text-xs font-semibold uppercase tracking-[.04em] text-muted outline-none focus:[outline-style:none]">{t("home.tasks.title")}</h2>
-        {hiddenCount > 0 && <label className="inline-flex items-center gap-2 text-13 text-muted">
-          <input type="checkbox" checked={showHidden} onChange={(event) => { setUsed(true); setShowHidden(event.target.checked); }} />
-          {t("home.tasks.show_hidden", { count: hiddenCount })}
-        </label>}
+        {hiddenCount > 0 && <Checkbox checked={showHidden} onChange={(checked) => { setUsed(true); setShowHidden(checked); }}
+          label={t("home.tasks.show_hidden", { count: hiddenCount })} />}
         {visible.length > 0 && (
           <div role="search" className="relative inline-flex items-center">
             <span aria-hidden="true" className="pointer-events-none absolute start-2.5 text-muted"><Icon name="search" size={14} /></span>
