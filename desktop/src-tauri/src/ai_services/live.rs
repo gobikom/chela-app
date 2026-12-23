@@ -119,6 +119,9 @@ fn fetch_within(base: &Url, wait: Duration) -> Result<Vec<String>, ()> {
         }
     }
     let client = builder.build().map_err(|_| ())?;
+    // One deadline for the whole answer: reqwest's timeout restarts on every body read, so a
+    // server that trickles bytes is cut off here instead.
+    let deadline = std::time::Instant::now() + wait;
     let response = client
         .get(url)
         .header("accept", "application/json")
@@ -131,10 +134,18 @@ fn fetch_within(base: &Url, wait: Duration) -> Result<Vec<String>, ()> {
         return Err(());
     }
     let mut body = Vec::new();
-    response
-        .take(MAX_BODY + 1)
-        .read_to_end(&mut body)
-        .map_err(|_| ())?;
+    let mut reader = response.take(MAX_BODY + 1);
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        if std::time::Instant::now() >= deadline {
+            return Err(());
+        }
+        let n = reader.read(&mut chunk).map_err(|_| ())?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
     if body.len() as u64 > MAX_BODY {
         return Err(());
     }
