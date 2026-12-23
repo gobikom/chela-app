@@ -127,6 +127,12 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   // Until the stored chats are counted the warning above could miss an eviction: no batch starts (#511).
   const counted = importer.ready !== false;
   const idle = !importing && !refreshing;
+  // The live region below is mounted (empty) from the start, so a change in it is announced: first that the saved chats are
+  // being checked, then that Import is available once they are (only if the person was told it was not).
+  const listShown = phase === "ready" && !!scan && !empty;
+  const [waited, setWaited] = useState(false);
+  useEffect(() => { if (listShown && !counted) setWaited(true); }, [listShown, counted]);
+  const readyNote = !listShown ? "" : !counted ? t(`${P}counting`) : waited ? t(`${P}import_ready`) : "";
 
   const date = useMemo(() => new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" }), [i18n.language]);
   const size = (bytes: number) => bytes < 1024 * 1024
@@ -272,10 +278,10 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                   <div role="status" className="flex min-w-0 flex-1 flex-col text-13 text-muted">
                     <span data-import-selected>{t(`${P}selected`, { count: ticked.length })}</span>
                     {capped && <span id={capId} data-import-cap className="text-warn">{t(`${P}cap`, { max: IMPORT_MAX })}</span>}
-                    {!counted && <span data-import-counting>{t(`${P}counting`)}</span>}
+                    {!counted && <span data-import-counting aria-hidden="true">{t(`${P}counting`)}</span>}
                     {evicts && <span data-import-evict>{t(`${P}evict`, { max: CLOSED_LIMIT })}</span>}
                   </div>
-                  <Button ref={runButton} variant="primary" size="sm" data-import-run aria-disabled={ticked.length === 0 || !idle || !counted || undefined}
+                  <Button ref={runButton} variant="primary" size="sm" data-import-run disabled={!counted || undefined} aria-disabled={ticked.length === 0 || !idle || !counted || undefined}
                     onClick={() => void run()}>
                     {ticked.length === 0 ? t(`${P}import_none`) : t(`${P}import_button`, { count: ticked.length })}
                   </Button>
@@ -285,6 +291,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
           )}
         </>
       )}
+      <p role="status" data-import-ready className="sr-only">{readyNote}</p>
       {/* Always mounted so the result is announced when it appears. It stays through a refresh of the list. */}
       <p ref={resultLine} tabIndex={-1} role="status" data-import-result
         className={outcome === null ? "sr-only" : outcome.kind === "retry" || outcome.ok < outcome.total ? "m-0 text-13 text-warn" : "m-0 text-13 text-muted"}>

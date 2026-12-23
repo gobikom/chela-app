@@ -198,7 +198,7 @@ describe("i18n", () => {
 // Chat history (#483): every string exists in all four locales, written in that language (not an English placeholder), with the same
 // placeholders. The key list is spelled out so a key dropped from one catalogue, or added to English only, fails here by name.
 const HISTORY_KEYS = [
-  "home.history.kept", "closed.unsaved", "closed.remove_failed", "closed.loading", "closed.load_failed", "closed.load_retry", "settings.history.counting",
+  "home.history.kept", "closed.unsaved", "closed.remove_failed", "closed.loading", "closed.load_failed", "closed.load_retry", "settings.history.counting", "settings.history.import_ready",
   "history.save_failed", "history.unavailable", "history.set_aside", "history.not_kept", "history.dismiss",
   "settings.history", "settings.history_hint", "settings.history_clear", "settings.history_clear_title", "settings.history_clear_confirm",
   "settings.history_clear_yes", "settings.history_clear_no", "settings.history_cleared", "settings.history_clear_failed",

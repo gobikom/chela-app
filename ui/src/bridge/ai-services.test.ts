@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aiStatus, canManageKeys, idRule, keyMark, listModels, removeKey, saveKey, setModel, testService } from "./ai-services";
+import { aiStatus, canManageKeys, hostManagesKeys, resetHostCapability, idRule, keyMark, listModels, removeKey, saveKey, setModel, testService } from "./ai-services";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
-afterEach(() => { delete w.__TAURI_INTERNALS__; });
+afterEach(() => { delete w.__TAURI_INTERNALS__; resetHostCapability(); });
 const desktop = (answer: unknown | ((args: { request: Record<string, unknown> }) => unknown)) => {
   const invoke = vi.fn(async (_command: string, args?: object) => (typeof answer === "function" ? (answer as (a: object) => unknown)(args ?? {}) : answer));
   w.__TAURI_INTERNALS__ = { invoke };
@@ -16,6 +16,14 @@ describe("ai-services bridge", () => {
     expect(await saveKey("anthropic", "k")).toEqual({ kind: "failed" });
     expect(await removeKey("anthropic")).toEqual({ kind: "failed" });
     expect(await testService("m")).toEqual({ kind: "failed" });
+  });
+
+  it("asks the key capability once per window, keeps the answer, and never sends a status request", async () => {
+    expect(await hostManagesKeys()).toBe(false);
+    const invoke = desktop({ outcome: "capability", keys: true });
+    expect(await Promise.all([hostManagesKeys(), hostManagesKeys(), hostManagesKeys()])).toEqual([true, true, true]);
+    expect(await hostManagesKeys()).toBe(true);
+    expect(invoke.mock.calls).toEqual([["ai_services", { request: { action: "capability" } }]]);
   });
 
   it("sends one closed request to the one command", async () => {

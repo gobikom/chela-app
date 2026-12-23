@@ -72,8 +72,9 @@ pub(super) enum Ran {
         stdout: Vec<u8>,
         stderr: Vec<u8>,
     },
-    /// It did not finish in time, or was cancelled; its group was stopped.
-    TimedOut,
+    /// It did not finish in time, was cancelled, or the app is shutting down; its group was
+    /// stopped. What it had written so far is kept, so a provider rejection it already printed is not lost.
+    TimedOut { stderr: Vec<u8> },
     /// It could not be started or observed, or wrote past a cap.
     NotRun,
 }
@@ -210,7 +211,11 @@ pub(super) fn run_until(
         }
         if cancel.stopped() || SHUTDOWN.load(Ordering::SeqCst) || expired() {
             stop(child);
-            return Ran::TimedOut;
+            // The group is gone: take the last bytes it wrote (bounded, nonblocking) so the caller
+            // classifies what chela printed up to the stop.
+            let _ = drain(&mut stderr, &mut err, STDERR_MAX);
+            err.truncate(STDERR_MAX);
+            return Ran::TimedOut { stderr: err };
         }
         std::thread::sleep(Duration::from_millis(5));
     }

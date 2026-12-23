@@ -51,7 +51,10 @@ const box = () => screen.getByRole("textbox", { name: "Message to chela" });
 it("an imported chat shows Continue in chela with the Home folder chip, the fixed note and an example placeholder", async () => {
   await openImported();
   const section = document.querySelector("[data-continue]") as HTMLElement;
-  expect(within(section).getByRole("heading", { name: en["closed.continue_title"] })).toBeVisible();
+  const title = within(section).getByRole("heading", { name: en["closed.continue_title"] });
+  expect(title).toBeVisible();
+  // The brand name stays lowercase "chela" in every language: this label is never uppercased.
+  expect(title).not.toHaveClass("uppercase");
   expect(box()).toHaveAttribute("placeholder", en["closed.continue_placeholder"]);
   expect(section.querySelector('[data-chip="folder"]')).not.toBeNull();
   expect(section).toHaveTextContent(en["closed.continue_note"]);

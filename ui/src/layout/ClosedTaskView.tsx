@@ -83,7 +83,7 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
   const { error } = start;
   return (
     <section aria-labelledby="continue-title" data-continue className="flex flex-col gap-2">
-      <h2 id="continue-title" className="m-0 text-xs font-semibold uppercase tracking-[.04em] text-muted">{t("closed.continue_title")}</h2>
+      <h2 id="continue-title" className="m-0 text-xs font-semibold tracking-[.04em] text-muted">{t("closed.continue_title")}</h2>
       <HomeComposer value={text} onChange={setText} onSend={() => onContinue(text)} reason={reason} folder={start.folder} recent={start.recent}
         onFolder={start.onFolder} busy={start.sending || start.busy} modelOpen={start.modelOpen} onModelOpened={start.onModelOpened}
         inputId={CONTINUE_ID} placeholder={t("closed.continue_placeholder")}

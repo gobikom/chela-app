@@ -60,6 +60,30 @@ export function canManageKeys(): boolean {
   return desktopInvoke() !== undefined;
 }
 
+let capability: Promise<boolean> | null = null;
+/**
+ * Whether the host manages keys (macOS desktop), asked once per window and kept. The host answers it without running a probe or
+ * taking the Test slot, so any part of the page may use it (an error card does); an unanswered or failed ask is asked again later.
+ */
+export function hostManagesKeys(): Promise<boolean> {
+  if (!canManageKeys()) return Promise.resolve(false);
+  capability ??= call({ action: "capability" }).then((reply) => {
+    const yes = outcomeOf(reply) === "capability" && reply?.keys === true;
+    if (outcomeOf(reply) === "capability") known = yes;
+    else capability = null;
+    return yes;
+  });
+  return capability;
+}
+/** Forgets the kept answer (tests; the host never changes within a window). */
+export function resetHostCapability(): void {
+  capability = null;
+  known = null;
+}
+let known: boolean | null = null;
+/** The kept answer, if the host has given one. */
+export const hostKeysKnown = (): boolean | null => known;
+
 async function call(request: { action: string; [key: string]: unknown }): Promise<Record<string, unknown> | null> {
   const invoke = desktopInvoke();
   if (!invoke) return null;
