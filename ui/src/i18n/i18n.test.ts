@@ -204,6 +204,13 @@ const HISTORY_KEYS = [
   "settings.history", "settings.history_hint", "settings.history_clear", "settings.history_clear_title", "settings.history_clear_confirm",
   "settings.history_clear_yes", "settings.history_clear_no", "settings.history_cleared", "settings.history_clear_failed",
   "settings.history.clear_heading", "settings.history.import_heading", "settings.history.import_intro", "settings.history.import_file",
+  "settings.history.find_intro", "settings.history.sources", "settings.history.source_count_one", "settings.history.source_count_other",
+  "settings.history.not_found", "settings.history.list_heading", "settings.history.found_one", "settings.history.found_other",
+  "settings.history.select_new", "settings.history.select_none", "settings.history.already", "settings.history.selected_one",
+  "settings.history.selected_other", "settings.history.import_none", "settings.history.import_button_one", "settings.history.import_button_other",
+  "settings.history.imported_one", "settings.history.imported_other", "settings.history.imported_partial_one",
+  "settings.history.imported_partial_other", "settings.history.untitled", "settings.history.looking", "settings.history.unavailable",
+  "settings.history.empty_title", "settings.history.empty_body", "settings.history.empty_none", "settings.history.again", "settings.history.stale", "settings.history.import_retry", "settings.history.evict", "settings.history.cap",
 ] as const;
 
 describe("chat history strings (#483)", () => {

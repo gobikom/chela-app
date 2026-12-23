@@ -92,7 +92,7 @@ test("Show all lists every earlier chat on Home and puts focus on its heading, f
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     await page.getByRole("tab", { name: "Chat history" }).click();
     const chooser = page.waitForEvent("filechooser");
-    await page.getByRole("button", { name: "Choose a file…" }).click();
+    await page.getByRole("button", { name: "Choose a file instead…" }).click();
     await (await chooser).setFiles({ name: `session-${n}.jsonl`, mimeType: "application/json", buffer: Buffer.from(CHAT) });
     await page.getByRole("button", { name: "Back to Home" }).click();
   }

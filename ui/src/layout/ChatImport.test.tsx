@@ -1,0 +1,490 @@
+import { StrictMode, useState } from "react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "../i18n";
+import en from "../i18n/en.json";
+import { createClosedTasks, useClosedTasks, type ClosedTasks } from "../bridge/closed-tasks";
+import { ChatImport } from "./ChatImport";
+import type { ChatImportControl } from "./chat-history";
+import { useImportFound } from "./import-chat";
+
+const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+const ORIGIN = (n: number) => `649b28cc-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const jl = (...lines: object[]) => lines.map((l) => JSON.stringify(l)).join("\n");
+const CHAT = jl({ type: "user", message: { role: "user", content: [{ type: "text", text: "short chat" }] } }, { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "reply" }] } });
+const row = (id: number, extra: object = {}) => ({ id, title: `Chat number ${id}`, modified: 1766400000000 - id * 86400000, bytes: 84000, source: "claude_code", imported: false, ...extra });
+const sources = (cc = 2, cx = 0) => [{ source: "claude_code", status: cc ? "found" : "missing", count: cc }, { source: "codex", status: cx ? "found" : "missing", count: cx }];
+
+type Host = {
+  rows: object[]; src: object[]; items?: (ids: number[]) => object[]; requests: { action: string; ids?: number[] }[];
+  /** Held until released: the answer of the next scan / import. */
+  scanGate?: Promise<void>; importGate?: Promise<void>; importAnswer?: object;
+};
+function host(h: Partial<Host> = {}) {
+  const state: Host = { rows: [row(1), row(2)], src: sources(), requests: [], ...h };
+  const invoke = vi.fn(async (_cmd: string, args?: object) => {
+    const request = (args as { request: { action: string; ids?: number[] } }).request;
+    state.requests.push(request);
+    if (request.action === "sources") {
+      // What the scan saw is fixed when it starts, like a real folder walk; the answer may come later.
+      const { rows, src } = state;
+      const token = state.requests.filter((r) => r.action === "sources").length;
+      await state.scanGate;
+      return { outcome: "sources", scan: token, partial: false, sources: src, rows };
+    }
+    await state.importGate;
+    if (state.importAnswer) return state.importAnswer;
+    const ids = request.ids ?? [];
+    return { outcome: "imported", items: state.items ? state.items(ids) : ids.map((id) => ({ id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false })) };
+  });
+  w.__TAURI_INTERNALS__ = { invoke };
+  return state;
+}
+const gate = () => { let open!: () => void; const wait = new Promise<void>((resolve) => { open = resolve; }); return { wait, open }; };
+const count = (h: Host, action: string) => h.requests.filter((r) => r.action === action).length;
+
+// The deck's part, in miniature: it owns the batch (useImportFound) and the list the batch lands in; the picker can be closed and opened.
+let store: ClosedTasks;
+const kept = () => store.getState();
+function Harness({ rescanKey = 0, preload = 0 }: { rescanKey?: number; preload?: number }) {
+  const [tasks] = useState(() => {
+    const made = createClosedTasks();
+    for (let i = 0; i < preload; i += 1) made.addImported({ source: "claude-code", messages: [], truncated: false, origin: ORIGIN(100 + i), importedAt: 1000 + i });
+    return made;
+  });
+  store = tasks;
+  const list = useClosedTasks(tasks);
+  const { importFoundBatch, batching } = useImportFound(tasks, () => {});
+  const [open, setOpen] = useState(true);
+  const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch, batching, saved: list.length };
+  return (
+    <>
+      <button type="button" data-toggle onClick={() => setOpen((now) => !now)}>toggle</button>
+      {open && <ChatImport importer={importer} rescanKey={rescanKey} fallbackIntro="file only"><button type="button" data-import-file>Choose a file instead…</button></ChatImport>}
+    </>
+  );
+}
+function show(props: { rescanKey?: number; preload?: number } = {}, strict = false) {
+  const tree = (p: typeof props) => strict ? <StrictMode><Harness {...p} /></StrictMode> : <Harness {...p} />;
+  const view = render(tree(props));
+  return { ...view, again: (p: typeof props) => view.rerender(tree(p)) };
+}
+const runButton = () => document.querySelector("[data-import-run]") as HTMLElement;
+const result = () => document.querySelector("[data-import-result]") as HTMLElement;
+const checks = () => within(document.querySelector("[data-import-list]") as HTMLElement).getAllByRole("checkbox") as HTMLInputElement[];
+const ready = () => screen.findByText(en["settings.history.list_heading"]);
+
+beforeEach(async () => { await i18n.changeLanguage("en"); });
+afterEach(() => { cleanup(); delete w.__TAURI_INTERNALS__; });
+
+describe("ChatImport picker", () => {
+  it("is not offered on plain web: only the intro and the file link", () => {
+    show();
+    expect(screen.getByText("file only")).toBeVisible();
+    expect(document.querySelector("[data-import-list]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Choose a file instead…" })).toBeVisible();
+  });
+
+  it("shows the empty state when no source is found, and Check again scans again", async () => {
+    const h = host({ rows: [], src: sources(0, 0) });
+    const user = userEvent.setup();
+    show();
+    expect(await screen.findByText(en["settings.history.empty_title"])).toBeVisible();
+    expect(screen.getAllByRole("checkbox").every((box) => (box as HTMLInputElement).disabled)).toBe(true);
+    h.rows = [row(1)]; h.src = sources(1);
+    await user.click(screen.getByRole("button", { name: en["settings.history.again"] }));
+    expect(await screen.findByText("Chat number 1")).toBeVisible();
+    expect(h.requests.filter((r) => r.action === "sources")).toHaveLength(2);
+  });
+
+  it("one source found: the other is disabled and says so in words", async () => {
+    host();
+    show();
+    await ready();
+    const codex = document.querySelector("[data-import-source=codex]") as HTMLInputElement;
+    expect(codex.disabled).toBe(true);
+    expect(codex.checked).toBe(false);
+    expect(screen.getByText(en["settings.history.not_found"])).toBeVisible();
+    expect(screen.getByText("Claude Code — 2 chats")).toBeVisible();
+  });
+
+  it("Import is disabled at 0, imports the ticked rows as one request, stays put and says how many", async () => {
+    const h = host();
+    const user = userEvent.setup();
+    show();
+    await ready();
+    expect(runButton()).toHaveAttribute("aria-disabled", "true");
+    await user.click(runButton());
+    expect(h.requests.some((r) => r.action === "import_sources")).toBe(false);
+    await user.click(checks()[0]!);
+    expect(runButton()).toHaveTextContent("Import 1 chat");
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+    expect(h.requests.filter((r) => r.action === "import_sources")).toEqual([{ action: "import_sources", scan: 1, ids: [1] }]);
+    expect(kept()).toHaveLength(1);
+    expect(kept()[0]).toMatchObject({ source: "imported-claude-code", truncated: false, importId: 1, origin: ORIGIN(1) });
+    expect(screen.getByText(en["settings.history.already"])).toBeVisible();
+    expect(runButton()).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() => expect(document.activeElement).toBe(result()));
+  });
+
+  it("a chat read from the tail of a big file is stored truncated", async () => {
+    host({ items: (ids) => ids.map((id) => ({ id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: true })) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await waitFor(() => expect(kept()).toHaveLength(1));
+    expect(kept()[0]!.truncated).toBe(true);
+  });
+
+  it("an unreadable chat is counted and named in the partial line", async () => {
+    host({ items: (ids) => ids.map((id) => id === 2 ? { id, outcome: "failed" } : { id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false }) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 of 2. 1 chat couldn't be read."));
+    expect(kept()).toHaveLength(1);
+  });
+
+  it("text the app cannot parse counts as unreadable too", async () => {
+    host({ items: (ids) => ids.map((id) => ({ id, outcome: "picked", text: "not a chat", import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false })) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 0 of 1. 1 chat couldn't be read."));
+    expect(kept()).toHaveLength(0);
+  });
+
+  it("an already imported row is disabled with a badge and skipped by Select all new", async () => {
+    host({ rows: [row(1, { imported: true }), row(2)] });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    expect(screen.getByText(en["settings.history.already"])).toBeVisible();
+    expect(checks()[0]).toHaveAttribute("aria-disabled", "true");
+    await user.click(checks()[0]!);
+    expect(runButton()).toHaveAttribute("aria-disabled", "true");
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    expect(checks().map((box) => box.checked)).toEqual([false, true]);
+    expect(screen.getByText(en["settings.history.selected_other"].replace("{{count}}", "1"))).toBeVisible();
+  });
+
+  it("unticking a source hides its rows and drops them from the selection", async () => {
+    host({ rows: [row(1), row(2, { source: "codex" })], src: sources(1, 1) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    expect(runButton()).toHaveTextContent("Import 2 chats");
+    await user.click(document.querySelector("[data-import-source=codex]")!);
+    expect(screen.queryByText("Chat number 2")).toBeNull();
+    expect(runButton()).toHaveTextContent("Import 1 chat");
+    await user.click(document.querySelector("[data-import-source=codex]")!);
+    expect(screen.getByText("Chat number 2")).toBeVisible();
+    expect(runButton()).toHaveTextContent("Import 1 chat");
+  });
+
+  it("caps one import at 10: Select all new ticks 10, the rest are aria-disabled and a warning says why", async () => {
+    const rows = Array.from({ length: 12 }, (_, i) => row(i + 1));
+    const h = host({ rows, src: sources(12) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    expect(checks().filter((box) => box.checked)).toHaveLength(10);
+    expect(document.querySelector("[data-import-cap]")).toHaveTextContent("up to 10 chats");
+    const rest = checks().filter((box) => !box.checked);
+    expect(rest).toHaveLength(2);
+    expect(rest.every((box) => box.getAttribute("aria-disabled") === "true")).toBe(true);
+    await user.click(rest[0]!);
+    expect(runButton()).toHaveTextContent("Import 10 chats");
+    // Unticking one frees the cap again.
+    await user.click(checks()[0]!);
+    expect(document.querySelector("[data-import-cap]")).toBeNull();
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 9 chats."));
+    expect(h.requests.find((r) => r.action === "import_sources")!.ids).toHaveLength(9);
+  });
+
+  it("shows a fixed line when the scan fails, and never a path from a hostile host", async () => {
+    const h = host({ rows: [{ ...row(1), path: "/Users/someone/.claude/projects/x.jsonl", file: "secret.jsonl" }] });
+    show();
+    await ready();
+    expect(document.body.textContent).not.toMatch(/\/Users|secret\.jsonl|\.jsonl/);
+    cleanup();
+    h.rows = [];
+    w.__TAURI_INTERNALS__ = { invoke: vi.fn(async () => { throw new Error("/Users/someone/x"); }) };
+    show();
+    expect(await screen.findByText(en["settings.history.unavailable"])).toBeVisible();
+    expect(document.body.textContent).not.toMatch(/\/Users/);
+  });
+
+  it("a title with control or bidi characters is not shown; the row is Untitled chat", async () => {
+    host({ rows: [row(1, { title: "evil\u202Etitle" }), row(2, { title: null })] });
+    show();
+    await ready();
+    expect(screen.getAllByText(en["settings.history.untitled"])).toHaveLength(2);
+  });
+
+  it("a batch that finishes after leaving the tab is still kept, and lands in the list", async () => {
+    const hold = gate();
+    const h = host({ importGate: hold.wait });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await waitFor(() => expect(count(h, "import_sources")).toBe(1));
+    await user.click(document.querySelector("[data-toggle]")!);
+    expect(document.querySelector("[data-import-list]")).toBeNull();
+    await act(async () => { hold.open(); });
+    await waitFor(() => expect(kept()).toHaveLength(1));
+    expect(kept()[0]).toMatchObject({ origin: ORIGIN(1) });
+  });
+
+  it("a chat whose source and origin are already kept is not added again, even when the store never confirmed the first copy", async () => {
+    // `useImportFound` here is given a persist that does nothing: a slow or failed write. The list alone must stop the second copy.
+    const h = host();
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await waitFor(() => expect(kept()).toHaveLength(1));
+    // The stub host does not know the chat is imported, so a fresh scan offers it again.
+    await user.click(document.querySelector("[data-import-refresh]")!);
+    await waitFor(() => expect(count(h, "sources")).toBe(2));
+    await waitFor(() => expect(within(document.querySelector("[data-import-list]") as HTMLElement).queryByText(en["settings.history.already"])).toBeNull());
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await waitFor(() => expect(count(h, "import_sources")).toBe(2));
+    await waitFor(() => expect(within(document.querySelector("[data-import-list]") as HTMLElement).getByText(en["settings.history.already"])).toBeVisible());
+    expect(kept()).toHaveLength(1);
+  });
+
+  it("Check again in the list replaces the rows, clears the selection and keeps the last result line", async () => {
+    const h = host();
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+    await user.click(checks()[1]!);
+    h.rows = [row(5), row(6), row(7)];
+    const next = gate();
+    h.scanGate = next.wait;
+    await user.click(document.querySelector("[data-import-refresh]")!);
+    // While the new scan runs, the old list and the last result stay.
+    expect(screen.getByText("Chat number 2")).toBeVisible();
+    expect(result()).toHaveTextContent("Imported 1 chat.");
+    await act(async () => { next.open(); });
+    expect(await screen.findByText("Chat number 7")).toBeVisible();
+    expect(screen.queryByText("Chat number 2")).toBeNull();
+    expect(result()).toHaveTextContent("Imported 1 chat.");
+    expect(runButton()).toHaveAttribute("aria-disabled", "true");
+    expect(checks().some((box) => box.checked)).toBe(false);
+  });
+
+  it("a chat that is gone says the list is out of date, and Check again scans again", async () => {
+    const h = host({ items: (ids) => ids.map((id) => id === 2 ? { id, outcome: "gone" } : { id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false }) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent(en["settings.history.stale"]));
+    expect(result()).toHaveTextContent("Imported 1 of 2.");
+    await user.click(document.querySelector("[data-import-refresh]")!);
+    await waitFor(() => expect(count(h, "sources")).toBe(2));
+  });
+
+  it("looks again after a successful Clear (the key changes)", async () => {
+    const h = host();
+    const view = show({ rescanKey: 0 });
+    await ready();
+    expect(count(h, "sources")).toBe(1);
+    view.again({ rescanKey: 1 });
+    await waitFor(() => expect(count(h, "sources")).toBe(2));
+  });
+
+  it("warns that older saved chats are removed only when the batch would not fit", async () => {
+    host({ rows: Array.from({ length: 4 }, (_, i) => row(i + 1)), src: sources(4) });
+    const user = userEvent.setup();
+    show({ preload: 8 });
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(checks()[1]!);
+    expect(document.querySelector("[data-import-evict]")).toBeNull();
+    await user.click(checks()[2]!);
+    expect(document.querySelector("[data-import-evict]")).toHaveTextContent("Recent keeps the 10 newest chats");
+    await user.click(checks()[2]!);
+    expect(document.querySelector("[data-import-evict]")).toBeNull();
+  });
+
+  it("a second activation while a batch runs sends one batch", async () => {
+    const hold = gate();
+    const h = host({ importGate: hold.wait });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await user.click(runButton());
+    await user.keyboard("{Enter}");
+    await act(async () => { hold.open(); });
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+    expect(count(h, "import_sources")).toBe(1);
+  });
+
+  it("a busy or unavailable import keeps the selection and can be retried", async () => {
+    const h = host({ importAnswer: { outcome: "busy" } });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent(en["settings.history.import_retry"]));
+    expect(runButton()).toHaveTextContent("Import 2 chats");
+    expect(runButton()).not.toHaveAttribute("aria-disabled");
+    delete h.importAnswer;
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 2 chats."));
+    expect(kept()).toHaveLength(2);
+  });
+
+  it("two mounts of the picker (Strict Mode) share one scan", async () => {
+    const hold = gate();
+    const h = host({ scanGate: hold.wait });
+    show({}, true);
+    await waitFor(() => expect(count(h, "sources")).toBeGreaterThan(0));
+    await act(async () => { hold.open(); });
+    await ready();
+    expect(count(h, "sources")).toBe(1);
+  });
+
+  it("the Already imported badge describes its checkbox", async () => {
+    host({ rows: [row(1, { imported: true }), row(2)] });
+    show();
+    await ready();
+    const box = checks()[0]!;
+    const badge = document.getElementById(box.getAttribute("aria-describedby")!);
+    expect(badge).toHaveTextContent(en["settings.history.already"]);
+  });
+
+  it("Space on a row blocked by the cap does not tick it", async () => {
+    host({ rows: Array.from({ length: 12 }, (_, i) => row(i + 1)), src: sources(12) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    const blocked = checks()[11]!;
+    blocked.focus();
+    await user.keyboard(" ");
+    expect(runButton()).toHaveTextContent("Import 10 chats");
+    expect(document.querySelector("[data-import-cap]")).toBeVisible();
+  });
+
+  it("focus goes to the result only if it was still on Import", async () => {
+    const hold = gate();
+    host({ importGate: hold.wait });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    checks()[1]!.focus();
+    await act(async () => { hold.open(); });
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    expect(document.activeElement).toBe(checks()[1]);
+  });
+
+  it("with a full list, a chat whose origin was the oldest saved one is not re-added and does not evict a second chat", async () => {
+    // 10 saved (101 is the second oldest). The batch is [a new chat, the oldest saved chat]: adding the first evicts the oldest, so the live list
+    // no longer shows it, but the snapshot taken before the batch does.
+    host({ rows: [row(1), row(2)], items: (ids) => ids.map((id) => ({ id, outcome: "picked", text: CHAT, import_id: id, origin: id === 2 ? ORIGIN(100) : ORIGIN(id), source: "claude_code", tail: false })) });
+    const user = userEvent.setup();
+    show({ preload: 10 });
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+    const origins = kept().map((task) => task.origin);
+    expect(origins).toHaveLength(10);
+    expect(origins).toContain(ORIGIN(1));
+    expect(origins).not.toContain(ORIGIN(100));
+    expect(origins).toContain(ORIGIN(101));
+  });
+
+  it("a Clear that finishes while a scan runs queues one fresh scan, and the old answer is not shown", async () => {
+    const hold = gate();
+    const h = host({ rows: [row(1)], src: sources(1), scanGate: hold.wait });
+    const view = show({ rescanKey: 0 });
+    await waitFor(() => expect(count(h, "sources")).toBe(1));
+    h.rows = [row(9)];
+    view.again({ rescanKey: 1 });
+    // Not sent while the first is still out.
+    expect(count(h, "sources")).toBe(1);
+    await act(async () => { hold.open(); });
+    expect(await screen.findByText("Chat number 9")).toBeVisible();
+    expect(screen.queryByText("Chat number 1")).toBeNull();
+    expect(count(h, "sources")).toBe(2);
+  });
+
+  it("while a batch runs the rows and sources cannot be changed, and an all-kept batch says so", async () => {
+    const hold = gate();
+    host({ importGate: hold.wait, rows: [row(1), row(2)], src: sources(2, 0) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    // Make chat 1 already kept, so the batch finds nothing new.
+    store.addImported({ source: "claude-code", messages: [], truncated: false, origin: ORIGIN(1) });
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    expect(checks()[1]).toHaveAttribute("aria-disabled", "true");
+    expect(document.querySelector("[data-import-source=claude_code]")).toHaveAttribute("aria-disabled", "true");
+    await user.click(checks()[1]!);
+    await act(async () => { hold.open(); });
+    await waitFor(() => expect(result()).toHaveTextContent(en["settings.history.already"]));
+    expect(kept()).toHaveLength(1);
+    expect(checks()[1]).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("after a re-scan a reused row id is a different chat: the next import sends the new token and only the newly ticked ids", async () => {
+    const h = host({ rows: [row(1), row(2)] });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    h.rows = [row(1, { title: "A different chat" }), row(3)];
+    await user.click(document.querySelector("[data-import-refresh]")!);
+    expect(await screen.findByText("A different chat")).toBeVisible();
+    await user.click(checks()[1]!);
+    expect(runButton()).toHaveTextContent("Import 1 chat");
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+    expect(h.requests.filter((r) => r.action === "import_sources")).toEqual([{ action: "import_sources", scan: 2, ids: [3] }]);
+  });
+
+  it("an unavailable import (an answer of the wrong shape) keeps the selection and can be retried", async () => {
+    const h = host({ importAnswer: { outcome: "nonsense" } });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(checks()[0]!);
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent(en["settings.history.import_retry"]));
+    expect(runButton()).toHaveTextContent("Import 1 chat");
+    delete h.importAnswer;
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
+  });
+});

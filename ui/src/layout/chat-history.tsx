@@ -9,7 +9,7 @@ import type { TaskId } from "../bridge/management";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { unsafeName } from "./drawable";
-import type { ImportNotice } from "./import-chat";
+import type { FoundBatch, ImportNotice } from "./import-chat";
 
 /**
  * Chat history between launches (#483). The desktop keeps Earlier chats in a user-only folder on this computer; this hook is the page's
@@ -28,7 +28,18 @@ export function useChatHistoryControl(): ChatHistoryControl | null {
 }
 
 /** What Settings › Chat history needs to bring a chat in: start the file picker, whether one is running, and the last failure (a fixed kind, never a path). */
-export type ChatImportControl = { importFile: () => void; busy: boolean; notice: ImportNotice };
+export type ChatImportControl = {
+  importFile: () => void; busy: boolean; notice: ImportNotice;
+  /**
+   * Reads the ticked chats of a scan and keeps them, owned by the deck, not by the picker: a batch that finishes after the person went to another
+   * screen is still kept. Never opens a chat (bulk import stays on the tab). Absent: no picker.
+   */
+  importFoundBatch?: (scan: number, ids: readonly number[]) => Promise<FoundBatch>;
+  /** A batch is running (the picker may have been closed and opened again meanwhile). */
+  batching?: boolean;
+  /** How many chats are kept now (closed tasks and imported chats), against `CLOSED_LIMIT`. */
+  saved?: number;
+};
 export const ChatImportContext = createContext<ChatImportControl | null>(null);
 export function useChatImportControl(): ChatImportControl | null {
   return useContext(ChatImportContext);

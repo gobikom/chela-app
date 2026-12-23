@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
-// #352 / #492: on plain web Settings › Chat history › "Choose a file…" opens a file chooser (.jsonl), lists the chat under Earlier chats, opens it
+// #352 / #492: on plain web Settings › Chat history › "Choose a file instead…" opens a file chooser (.jsonl), lists the chat under Earlier chats, opens it
 // read-only and Find works. The fixture is small and synthetic. Every wait is on an event or on what the page shows.
 
 const FILE = [
@@ -11,12 +11,12 @@ const FILE = [
   { type: "user", message: { role: "user", content: [{ type: "tool_result", content: "TOOL OUTPUT" }] } },
 ].map((record) => JSON.stringify(record)).join("\n");
 
-/** The one way in: Settings › Chat history › Choose a file… (the Home button is gone). */
+/** The one way in: Settings › Chat history › Choose a file instead… (the Home button is gone). */
 async function chooseFile(page: Page, file: { name: string; buffer: Buffer }) {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Chat history" }).click();
   const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Choose a file…" }).click();
+  await page.getByRole("button", { name: "Choose a file instead…" }).click();
   await (await chooser).setFiles({ ...file, mimeType: "application/json" });
 }
 

@@ -40,7 +40,7 @@ import { unsafeName } from "./drawable";
 import { useTaskNumbers } from "./taskNumbers";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
 import { ChatHistoryContext, ChatHistoryStatus, ChatImportContext, useChatHistory } from "./chat-history";
-import { ImportChatNotice, useImportChat } from "./import-chat";
+import { ImportChatNotice, useImportChat, useImportFound } from "./import-chat";
 import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
 import { Welcome } from "./Welcome";
 import { Workspace } from "./Workspace";
@@ -982,7 +982,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const onImported = useCallback((id: TaskId) => { importedHistory(id); setViewing(id); show("home"); }, [importedHistory, show]);
   const importChat = useImportChat(closedTasks, onImported, refreshedHistory);
   const { importFile: pickImportFile, busy: importBusy, notice: importNotice } = importChat;
-  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice }), [pickImportFile, importBusy, importNotice]);
+  const { importFoundBatch, batching } = useImportFound(closedTasks, importedHistory);
+  const savedCount = closedList.length;
+  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice, importFoundBatch, batching, saved: savedCount }),
+    [pickImportFile, importBusy, importNotice, importFoundBatch, batching, savedCount]);
   const [removeFailed, setRemoveFailed] = useState<TaskId | null>(null);
   const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task) => {

@@ -8,8 +8,8 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 const WORDS = {
-  en: { tab: "Chat history", file: "Choose a file…", importHeading: "Import chats", none: "No chats yet.", link: "Import chats from other apps", clear: "Clear", palette: "Settings › Chat history" },
-  th: { tab: "ประวัติแชท", file: "เลือกไฟล์…", importHeading: "นำเข้าแชท", none: "ยังไม่มีแชท", link: "นำเข้าแชทจากแอปอื่น", clear: "ล้างข้อมูล", palette: "ตั้งค่า › ประวัติแชท" },
+  en: { tab: "Chat history", file: "Choose a file instead…", importHeading: "Import chats", none: "No chats yet.", link: "Import chats from other apps", clear: "Clear", palette: "Settings › Chat history" },
+  th: { tab: "ประวัติแชท", file: "เลือกไฟล์แทน…", importHeading: "นำเข้าแชท", none: "ยังไม่มีแชท", link: "นำเข้าแชทจากแอปอื่น", clear: "ล้างข้อมูล", palette: "ตั้งค่า › ประวัติแชท" },
 } as const;
 
 async function expectAxeClean(page: Page, step: string) {

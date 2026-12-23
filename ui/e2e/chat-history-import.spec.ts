@@ -1,0 +1,231 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+
+// #492 PR5: the import picker in Settings › Chat history, against a stub desktop host (`__TAURI_INTERNALS__.invoke`) that answers
+// `chat_history` list | put | sources | import_sources and keeps its "files" in localStorage, so a relaunch finds them like files on disk. The
+// chat texts are small inline Claude Code lines; no real chat folder is read. Every wait is on what the page shows, never on time.
+
+const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
+type Scenario = "none" | "one" | "unreadable" | "many";
+const WORDS = {
+  en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can import up to 10 chats at a time.", ok2: "Imported 2 chats. They're in Recent." },
+  th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 10 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
+} as const;
+
+/** The stub host. `scenario` decides what a scan finds; `origins` of stored chats make a row "imported" on the next scan. */
+async function installHost(page: Page, scenario: Scenario) {
+  await page.addInitScript((kind) => {
+    const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    const load = (): Record<string, unknown>[] => JSON.parse(localStorage.getItem("e2e-history") ?? "[]") as Record<string, unknown>[];
+    const save = (rows: Record<string, unknown>[]) => localStorage.setItem("e2e-history", JSON.stringify(rows));
+    const uuid = (n: number) => `649b28cc-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const chat = (text: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n" +
+      JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Answer to: ${text}` }] } });
+    const TITLES = ["Fix the login page on the shop site", "Turn receipts into an expense table", "Rename photos from the Chiang Mai trip", "Draft the monthly sales summary", "Clean up the customer list and remove duplicate names from last year", "Write a thank-you email to a supplier", "Compare two quotations and list the differences", "Notes for Monday's meeting", "Plan the stock count", "Summarise supplier emails", "Translate the price list", "Tidy the invoices folder"];
+    let scans = 0;
+    const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : 12;
+    w.__TAURI_INTERNALS__ = {
+      invoke: async (command: string, args?: { request?: { action: string; id?: string; ids?: number[]; entry?: Record<string, unknown> } }) => {
+        if (command !== "chat_history" || !args?.request) throw "unavailable";
+        const { action, id, ids, entry } = args.request;
+        switch (action) {
+          case "list": return { outcome: "ok", notice: "none", generation: 0, entries: load() };
+          case "put": save([...load().filter((row) => row.id !== entry!.id), entry!]); return { outcome: "saved" };
+          case "remove": save(load().filter((row) => row.id !== id)); return { outcome: "removed" };
+          case "clear": save([]); return { outcome: "cleared" };
+          case "quit_ready": return { outcome: "ready" };
+          case "sources": {
+            const have = new Set(load().map((row) => row.origin));
+            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: TITLES[i], modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)) }));
+            const cx = rows.filter((r) => r.source === "codex").length;
+            return { outcome: "sources", scan: ++scans, partial: false, rows, sources: [
+              { source: "claude_code", status: rows.length - cx > 0 ? "found" : "missing", count: rows.length - cx },
+              { source: "codex", status: cx > 0 ? "found" : "missing", count: cx }] };
+          }
+          case "import_sources":
+            await (window as unknown as { __gate?: Promise<void> }).__gate;
+            return { outcome: "imported", items: ids!.map((n) => kind === "unreadable" && n === 2
+              ? { id: n, outcome: "failed" }
+              : { id: n, outcome: "picked", text: chat(TITLES[n - 1]!), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false }) };
+          default: return { outcome: "invalid" };
+        }
+      },
+    };
+  }, scenario);
+}
+
+async function switchToThai(page: Page) {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "Language & display" }).click();
+  await page.getByText("ภาษาไทย", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("lang", "th");
+}
+
+async function openTab(page: Page, lang: "en" | "th") {
+  if (lang === "th") await switchToThai(page);
+  else await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: WORDS[lang].tab }).click();
+}
+
+async function start(page: Page, scenario: Scenario, opts: { lang?: "en" | "th"; scheme?: "light" | "dark"; size?: [number, number] } = {}) {
+  const { lang = "en", scheme = "dark", size = [1280, 800] } = opts;
+  await page.emulateMedia({ colorScheme: scheme });
+  await page.setViewportSize({ width: size[0], height: size[1] });
+  await installFakeBridge(page);
+  await installHost(page, scenario);
+  await page.goto(MANAGED_ROUTE);
+  await expect(page.locator("html")).toHaveCSS("color-scheme", scheme);
+  await openTab(page, lang);
+  return WORDS[lang];
+}
+
+async function relaunch(page: Page, lang: "en" | "th" = "en") {
+  await page.goto("about:blank");
+  await page.goto(MANAGED_ROUTE);
+  await openTab(page, lang);
+}
+
+async function expectAxeClean(page: Page, step: string) {
+  const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
+  expect(violations.map((v) => `${v.id} (${v.impact}): ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`), `axe at: ${step}`).toEqual([]);
+}
+
+async function noHorizontalScroll(page: Page, step: string) {
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(over, `horizontal scroll at: ${step}`).toBeLessThanOrEqual(0);
+  const column = await page.getByRole("tabpanel").evaluate((el) => { const s = el.closest(".overflow-auto") as HTMLElement | null; return s ? s.scrollWidth - s.clientWidth : 0; });
+  expect(column, `column scroll at: ${step}`).toBeLessThanOrEqual(0);
+}
+
+/** WCAG 1.4.11: the box of every checkbox against the surface behind it, and the border of every picker button, is at least 3:1 (or a 4.5:1 label on its own fill). */
+async function expectControlBorderContrast(page: Page, step: string) {
+  const rows = await page.getByRole("tabpanel").evaluate((panel) => {
+    const lum = (rgb: number[]) => {
+      const [r, g, b] = rgb.map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const parse = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+    const surface = (el: Element): number[] => {
+      for (let node: Element | null = el.parentElement; node; node = node.parentElement) {
+        const c = parse(getComputedStyle(node).backgroundColor);
+        if (c.length === 3 || (c.length === 4 && c[3]! > 0.99)) return c.slice(0, 3);
+      }
+      return [12, 12, 12];
+    };
+    return [...panel.querySelectorAll('input[type="checkbox"], button')].map((el) => {
+      const style = getComputedStyle(el);
+      const border = parse(style.borderTopColor), back = surface(el);
+      const a = border.length === 4 ? border[3]! : 1;
+      const mixed = border.slice(0, 3).map((v, i) => v * a + back[i]! * (1 - a));
+      const [hi, lo] = [lum(mixed), lum(back)].sort((x, y) => y - x);
+      const fill = parse(style.backgroundColor);
+      // A ghost button has no fill: its label sits on the surface behind it.
+      const [lh, ll] = [lum(parse(style.color)), lum(fill.length === 4 && fill[3]! < 0.5 ? back : fill.slice(0, 3))].sort((x, y) => y - x);
+      const checkbox = el.tagName === "INPUT";
+      const disabled = el.getAttribute("aria-disabled") === "true" || (el as HTMLInputElement).disabled;
+      return { name: (el.textContent ?? el.getAttribute("data-import-source") ?? "box").trim().slice(0, 30), checkbox, disabled, ratio: (hi! + 0.05) / (lo! + 0.05), label: (lh! + 0.05) / (ll! + 0.05) };
+    });
+  });
+  expect(rows.length, `controls found at: ${step}`).toBeGreaterThan(2);
+  // A disabled control is exempt from contrast (WCAG 1.4.11), the same stance as every other spec here.
+  for (const row of rows.filter((r) => !r.disabled)) {
+    const ok = row.checkbox ? row.ratio >= 3 : row.ratio >= 3 || row.label >= 4.5;
+    expect(ok, `${row.name} border ${row.ratio.toFixed(2)} label ${row.label.toFixed(2)} at: ${step}`).toBe(true);
+  }
+}
+
+const row = (page: Page, title: string) => page.locator("[data-import-row]").filter({ hasText: title });
+const box = (page: Page, title: string) => page.getByRole("checkbox", { name: title });
+
+test("none found: the empty state, both sources disabled, Check again scans again, the file link stays", async ({ page }) => {
+  const w = await start(page, "none");
+  await expect(page.getByText(w.empty)).toBeVisible();
+  for (const source of ["claude_code", "codex"]) await expect(page.locator(`[data-import-source=${source}]`)).toBeDisabled();
+  await expect(page.locator("[data-import-file]")).toBeVisible();
+  await page.screenshot({ path: "e2e/out/picker-empty-en-dark.png" });
+  await page.getByRole("button", { name: w.again }).click();
+  await expect(page.getByText(w.empty)).toBeVisible();
+});
+
+test("one found: tick two, Import stays on the tab, says how many, the rows turn Already imported and Recent lists them", async ({ page }) => {
+  const w = await start(page, "one", { scheme: "light" });
+  await expect(page.locator("[data-import-source=codex]")).toBeEnabled();
+  await expect(page.locator("[data-import-run]")).toHaveAttribute("aria-disabled", "true");
+  await box(page, "Fix the login page on the shop site").check();
+  await box(page, "Turn receipts into an expense table").check();
+  await expect(page.locator("[data-import-run]")).toHaveText("Import 2 chats");
+  await page.screenshot({ path: "e2e/out/picker-en-light.png" });
+  await page.locator("[data-import-run]").click();
+  await expect(page.locator("[data-import-result]")).toHaveText(w.ok2);
+  await expect(page.locator("[data-import-result]")).toBeFocused();
+  await expect(page.getByRole("tab", { name: w.tab })).toHaveAttribute("aria-selected", "true");
+  await expect(row(page, "Fix the login page").getByText(w.already)).toBeVisible();
+  await expect(page.locator("[data-import-run]")).toHaveAttribute("aria-disabled", "true");
+  await expect(page.locator("[data-recent-item]")).toHaveCount(2);
+});
+
+test("leaving the tab while a batch runs does not lose it: the chat still lands in Recent", async ({ page }) => {
+  const w = await start(page, "one");
+  await page.evaluate(() => {
+    const g = window as unknown as { __gate?: Promise<void>; __open?: () => void };
+    g.__gate = new Promise<void>((resolve) => { g.__open = resolve; });
+  });
+  await box(page, "Fix the login page on the shop site").check();
+  await page.locator("[data-import-run]").click();
+  await page.getByRole("tab", { name: "About" }).click();
+  await expect(page.locator("[data-import-list]")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __open: () => void }).__open());
+  await expect(page.locator("[data-recent-item]")).toHaveCount(1);
+  await page.getByRole("tab", { name: w.tab }).click();
+  await expect(row(page, "Fix the login page").getByText(w.already)).toBeVisible();
+});
+
+test("unreadable: one chat fails, the partial line says Imported 1 of 2", async ({ page }) => {
+  const w = await start(page, "unreadable");
+  await page.getByRole("button", { name: w.selectNew }).click();
+  await page.locator("[data-import-run]").click();
+  await expect(page.locator("[data-import-result]")).toHaveText(w.partial);
+  await expect(page.locator("[data-import-row]").getByText(w.already)).toHaveCount(1);
+});
+
+test("already imported: after a relaunch the rows show Already imported and Select all new skips them", async ({ page }) => {
+  const w = await start(page, "one");
+  await box(page, "Fix the login page on the shop site").check();
+  await page.locator("[data-import-run]").click();
+  await expect(page.locator("[data-import-result]")).toContainText("Imported 1 chat");
+  await relaunch(page);
+  await expect(row(page, "Fix the login page").getByText(w.already)).toBeVisible();
+  await page.getByRole("button", { name: w.selectNew }).click();
+  await expect(page.locator("[data-import-run]")).toHaveText("Import 2 chats");
+  await expect(box(page, "Fix the login page on the shop site")).not.toBeChecked();
+});
+
+test("cap: Select all new ticks 10 of 12, the other two are aria-disabled and the warning says why", async ({ page }) => {
+  const w = await start(page, "many", { lang: "th", scheme: "dark" });
+  await page.getByRole("button", { name: w.selectNew }).click();
+  await expect(page.locator("[data-import-run]")).toHaveText("นำเข้า 10 แชท");
+  await expect(page.locator("[data-import-cap]")).toHaveText(w.cap);
+  await expect(page.locator('[data-import-row] input[aria-disabled="true"]')).toHaveCount(2);
+  await page.locator("[data-import-cap]").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "e2e/out/picker-cap-th-dark.png" });
+  await expectAxeClean(page, "cap");
+});
+
+for (const lang of ["en", "th"] as const) {
+  for (const scheme of ["dark", "light"] as const) {
+    for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+      test(`picker (${lang} ${scheme} ${width}x${height}): axe, 3:1 control borders, no sideways scroll`, async ({ page }) => {
+        const w = await start(page, "one", { lang, scheme, size: [width, height] });
+        await page.getByRole("button", { name: w.selectNew }).click();
+        await box(page, "Fix the login page on the shop site").focus();
+        await page.locator("[data-import-list]").scrollIntoViewIfNeeded();
+        await expectAxeClean(page, `picker ${lang} ${scheme} ${width}`);
+        await expectControlBorderContrast(page, `picker ${lang} ${scheme} ${width}`);
+        await noHorizontalScroll(page, `picker ${lang} ${scheme} ${width}`);
+        if (width === 1280) await page.screenshot({ path: `e2e/out/picker-${lang}-${scheme}.png`, fullPage: true });
+      });
+    }
+  }
+}
