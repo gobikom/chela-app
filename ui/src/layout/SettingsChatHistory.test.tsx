@@ -6,6 +6,7 @@ import i18n, { OFFERED } from "../i18n";
 import en from "../i18n/en.json";
 import { a11yViolations } from "../test/axe";
 import { AppShell } from "./AppShell";
+import { OffersHistory } from "../test/offers-history";
 import { ChatHistoryContext, ChatImportContext, type ChatHistoryControl, type ChatImportControl } from "./chat-history";
 import { Settings } from "./Settings";
 
@@ -18,7 +19,7 @@ afterEach(() => cleanup());
 
 const noImport: ChatImportControl = { importFile: () => {}, busy: false, notice: null };
 async function about(control: ChatHistoryControl | null, importer: ChatImportControl | null = noImport, tab = "history") {
-  render(<ChatHistoryContext.Provider value={control}><ChatImportContext.Provider value={importer}><AppShell><Settings /></AppShell></ChatImportContext.Provider></ChatHistoryContext.Provider>);
+  render(<ChatHistoryContext.Provider value={control}><ChatImportContext.Provider value={importer}><AppShell><OffersHistory /><Settings /></AppShell></ChatImportContext.Provider></ChatHistoryContext.Provider>);
   await userEvent.setup().click(screen.getByRole("tab", { name: i18n.t(`settings.tab.${tab}`) }));
 }
 const kept = (clear: ChatHistoryControl["clear"] = vi.fn(async () => "cleared" as const)): ChatHistoryControl => ({ kept: true, clear });
@@ -158,13 +159,28 @@ describe("Settings › Chat history", () => {
     expect(again).not.toHaveBeenCalled();
   });
 
-  it("shows a file failure as one fixed line in an always-mounted status, and leaves a refresh failure to the deck", async () => {
+  it("shows a failure inline, next to the button, as plain text (the deck's one live region announces it)", async () => {
     await about(kept(), { importFile: () => {}, busy: false, notice: { kind: "unrecognised", n: 1 } });
-    expect(document.querySelector("[data-import-notice]")).toHaveTextContent(en["import.unrecognised"]);
-    expect(document.querySelector("[data-import-notice]")).toHaveAttribute("role", "status");
+    const line = document.querySelector("[data-import-inline]") as HTMLElement;
+    expect(line).toHaveTextContent(en["import.unrecognised"]);
+    expect(line).not.toHaveAttribute("role");
     cleanup();
-    await about(kept(), { importFile: () => {}, busy: false, notice: { kind: "refresh_failed", n: 1 } });
-    expect(document.querySelector("[data-import-notice]")).toHaveTextContent("");
+    await about(kept(), { importFile: () => {}, busy: false, notice: null });
+    expect(document.querySelector("[data-import-inline]")).toBeNull();
+  });
+
+  it("has no tab where the workspace cannot import a chat (a bare shell registered nothing)", () => {
+    render(<AppShell><Settings /></AppShell>);
+    expect(screen.queryByRole("tab", { name: en["settings.tab.history"] })).toBeNull();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toContain(en["settings.tab.about"]);
+  });
+
+  it("the Recent link from another Settings tab opens Chat history and puts focus on the Settings heading", async () => {
+    await about(kept(), noImport, "about");
+    expect(screen.getByRole("tab", { name: en["settings.tab.about"] })).toHaveAttribute("aria-selected", "true");
+    await userEvent.setup().click(screen.getByRole("button", { name: en["rail.recent_import"] }));
+    expect(screen.getByRole("tab", { name: en["settings.tab.history"] })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
   });
 
   it("has no import section without an import provider (a bare Settings)", async () => {

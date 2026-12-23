@@ -16,6 +16,7 @@ import type { Preferences } from "../bridge/management";
 import type { PreferenceOutcome } from "../bridge/manager-client";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
+import { OffersHistory } from "../test/offers-history";
 
 const { version } = JSON.parse(readFileSync(resolve(process.cwd(), "package.json"), "utf8")) as { version: string };
 const row = (label: string) => screen.getByText(label, { selector: "span" }).closest<HTMLElement>("[data-row]")!;
@@ -31,7 +32,7 @@ async function tab(name: string) {
 }
 
 it("has one h1 and five page tabs; the default tab is AI services, with no fake controls", () => {
-  render(<AppShell><Settings /></AppShell>);
+  render(<AppShell><OffersHistory /><Settings /></AppShell>);
   expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Settings"]);
   const tabs = screen.getAllByRole("tab");
   expect(tabs.map((t) => t.textContent)).toEqual(["AI services", "Instructions", "Safety", "Language & display", "Chat history", "About"]);
@@ -42,7 +43,7 @@ it("has one h1 and five page tabs; the default tab is AI services, with no fake 
 });
 
 it("Language & display: a native Language dropdown and segmented Theme and Text size controls", async () => {
-  render(<AppShell><Settings /></AppShell>);
+  render(<AppShell><OffersHistory /><Settings /></AppShell>);
   await tab("Language & display");
   expect(screen.getByRole("radio", { name: "English" })).toBeChecked();
   const theme = screen.getByRole("radiogroup", { name: "Theme" });
@@ -103,7 +104,7 @@ it("#277: desktop Settings › Language & display shows the saved Notifications 
   vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn() });
   try {
     render(<PreferencesProvider preferences={{ ...notificationPrefs, notifications: true }} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
-      <AppShell><Settings /></AppShell>
+      <AppShell><OffersHistory /><Settings /></AppShell>
     </PreferencesProvider>);
     await tab("Language & display");
     const toggle = screen.getByRole("switch", { name: en["settings.notifications"] });
@@ -119,7 +120,7 @@ it("#277: desktop Settings › Language & display shows the saved Notifications 
 
 it("#277: the browser page's Settings has no Notifications toggle, even when saved on", async () => {
   render(<PreferencesProvider preferences={{ ...notificationPrefs, notifications: true }} inFlight={false} saving={false} outcome={null} save={() => "sent"}>
-    <AppShell><Settings /></AppShell>
+    <AppShell><OffersHistory /><Settings /></AppShell>
   </PreferencesProvider>);
   await tab("Language & display");
   expect(screen.queryByRole("switch")).toBeNull();
@@ -127,7 +128,7 @@ it("#277: the browser page's Settings has no Notifications toggle, even when sav
 });
 
 it("About: Version from ui/package.json, then one muted, non-focusable 'more soon' line and no fake controls", async () => {
-  render(<AppShell><Settings /></AppShell>);
+  render(<AppShell><OffersHistory /><Settings /></AppShell>);
   await tab("About");
   expect(row("Version")).toHaveTextContent(`Versionchela app ${version}`);
   const soon = screen.getByText("More settings are coming soon.");
@@ -141,7 +142,7 @@ it("About: Version from ui/package.json, then one muted, non-focusable 'more soo
 });
 
 it("changes the CLI theme with native arrow keys and keeps the choice across tabs", async () => {
-  render(<AppShell><Settings /></AppShell>);
+  render(<AppShell><OffersHistory /><Settings /></AppShell>);
   await tab("Language & display");
   screen.getByRole("radio", { name: "System" }).focus();
   await userEvent.setup().keyboard("{ArrowLeft}");
@@ -153,7 +154,7 @@ it("changes the CLI theme with native arrow keys and keeps the choice across tab
 });
 
 it("changes CLI text size with native arrow keys and keeps the choice across tabs", async () => {
-  render(<AppShell><Settings /></AppShell>);
+  render(<AppShell><OffersHistory /><Settings /></AppShell>);
   await tab("Language & display");
   screen.getByRole("radio", { name: "Medium" }).focus();
   await userEvent.setup().keyboard("{ArrowRight}");
@@ -166,7 +167,7 @@ it("changes CLI text size with native arrow keys and keeps the choice across tab
 
 it.each(["en", "th"])("starts each %s text-size radio name with its visible letter", async (lang) => {
   await i18n.changeLanguage(lang);
-  render(<AppShell><Settings /></AppShell>);
+  render(<AppShell><OffersHistory /><Settings /></AppShell>);
   await tab(i18n.t("settings.tab.display"));
   const group = screen.getByRole("radiogroup", { name: i18n.t("settings.text_size") });
   const radios = within(group).getAllByRole("radio");
@@ -179,7 +180,7 @@ it.each(["en", "th"])("starts each %s text-size radio name with its visible lett
 });
 
 it("renders fully in Thai", async () => {
-  render(<AppShell><Settings /></AppShell>);
+  render(<AppShell><OffersHistory /><Settings /></AppShell>);
   await act(() => i18n.changeLanguage("th"));
   expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("ตั้งค่า");
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["บริการ AI", "คำสั่งประจำ", "ความปลอดภัย", "ภาษาและการแสดงผล", "ประวัติแชท", "เกี่ยวกับ"]);
@@ -195,7 +196,7 @@ it("renders fully in Thai", async () => {
 });
 
 it("outside managed mode (single-task page) promises nothing is remembered and shows no save status", async () => {
-  render(<AppShell><Settings /></AppShell>);
+  render(<AppShell><OffersHistory /><Settings /></AppShell>);
   await tab("Safety");
   expect(document.body).not.toHaveTextContent("remembers these choices");
   expect(within(screen.getByRole("main")).queryByRole("status")).toBeNull();
@@ -209,7 +210,7 @@ function safetyPage(mode: SafetyMode, sandbox?: "read-only" | "workspace-write" 
   }
   render(
     <SafetyModeProvider mode={mode}>
-      <TaskOwner store={store}><AppShell><Settings /></AppShell></TaskOwner>
+      <TaskOwner store={store}><AppShell><OffersHistory /><Settings /></AppShell></TaskOwner>
     </SafetyModeProvider>,
   );
 }
@@ -510,7 +511,7 @@ it("#427: a failed save is said on the tab of its control (display, safety, AI s
   for (const { controls, shown } of cases) {
     let node: HTMLElement | null = null;
     let text = "";
-    render(<PreferencesContext.Provider value={{ ...api, notSavedSettings: !controls.includes("model" as never), notSavedModel: controls.includes("model" as never), notSavedControls: controls } as never}><AppShell><Settings /></AppShell></PreferencesContext.Provider>);
+    render(<PreferencesContext.Provider value={{ ...api, notSavedSettings: !controls.includes("model" as never), notSavedModel: controls.includes("model" as never), notSavedControls: controls } as never}><AppShell><OffersHistory /><Settings /></AppShell></PreferencesContext.Provider>);
     for (const name of ["AI services", "Instructions", "Safety", "Language & display", "Chat history", "About"]) {
       await tab(name);
       // The one live region stays in the page with the same text, so the failure is announced once and never again on a tab switch.
@@ -536,7 +537,7 @@ it("#427: a save with no changed control (Welcome skip) whose result is lost sti
   const tree = (outcome: PreferenceOutcome | null) => (
     <SafetyModeProvider mode="choose">
       <PreferencesProvider preferences={host} snapshotSeq={1} saving={false} inFlight={false} outcome={outcome} save={() => "sent"}>
-        <AppShell><Skip /><Settings /></AppShell>
+        <AppShell><OffersHistory /><Skip /><Settings /></AppShell>
       </PreferencesProvider>
     </SafetyModeProvider>
   );
@@ -553,7 +554,7 @@ it("#404: one tab's refusal never shows on another, and a lost result on one tab
   const { PreferencesContext } = await import("./preferences");
   const api = { theme: "dark", change: () => {}, textSize: "m", notifications: false, available: true, notSavedSettings: true, notSavedModel: false, notSavedStale: true, modelGone: false, firstRun: false, markSeen: () => {}, replaying: false, replay: () => {}, opener: null,
     failedControls: ["sandbox"], gone: ["sandbox"], notSavedUnconfirmed: true, unconfirmedControls: ["theme"], notSavedControls: ["sandbox", "theme"] } as const;
-  render(<PreferencesContext.Provider value={api as never}><AppShell><Settings /></AppShell></PreferencesContext.Provider>);
+  render(<PreferencesContext.Provider value={api as never}><AppShell><OffersHistory /><Settings /></AppShell></PreferencesContext.Provider>);
   const status = () => screen.getAllByRole("status").find((el) => el.textContent?.includes(en["settings.unconfirmed"]))!;
   await tab("Safety");
   expect(screen.getByText(en["settings.stale_gone"], { selector: "[data-notice] *" })).toBeVisible();

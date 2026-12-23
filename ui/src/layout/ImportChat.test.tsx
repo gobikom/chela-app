@@ -6,6 +6,7 @@ import { canRereadChat, forgetChat, importChat, rereadChat, saveChat } from "../
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { ManagedApp } from "../ManagedApp";
+import { NOTICE_MS } from "./import-chat";
 import { FixtureSocket } from "../test/fixture-socket";
 
 vi.mock("../bridge/desktop", async (importOriginal) => ({
@@ -33,11 +34,9 @@ async function home() {
   return userEvent.setup();
 }
 const importButton = () => screen.getByRole("button", { name: en["settings.history.import_file"] });
-// The deck shows a refresh failure and Settings › Chat history shows a file failure; each is a status line, so read whichever has text.
-const notice = () => {
-  const all = [...document.querySelectorAll<HTMLElement>("[data-import-notice]")];
-  return all.find((line) => line.textContent) ?? all[0]!;
-};
+// The deck's one live region announces every failure (a refresh or a file pick); Settings › Chat history also draws it inline.
+const notice = () => document.querySelector("[data-import-notice]") as HTMLElement;
+const inline = () => document.querySelector("[data-import-inline]") as HTMLElement | null;
 /** The one way in (#492): Settings › Chat history › Choose a file…. */
 async function pickFile(user: ReturnType<typeof userEvent.setup>) {
   if (!screen.queryByRole("button", { name: en["settings.history.import_file"] })) {
@@ -102,6 +101,10 @@ it.each([
   const user = await home();
   await pickFile(user);
   await waitFor(() => expect(notice()).toHaveTextContent((en as Record<string, string>)[key]!));
+  // Inline on the tab the person is on, and one live region: the deck's copy is then screen-reader only.
+  expect(inline()).toHaveTextContent((en as Record<string, string>)[key]!);
+  expect(notice()).toHaveClass("sr-only");
+  await user.click(document.querySelector('[data-rail="home"]') as HTMLElement);
   expect(document.querySelector("[data-closed-task]")).toBeNull();
 });
 
@@ -222,4 +225,48 @@ it("on the web a new Import click supersedes a pick that is still pending", asyn
   await act(async () => { first({ outcome: "cancelled" }); });
   expect(screen.getByText("second pick")).toBeVisible();
   expect(notice()).toHaveTextContent("");
+});
+
+it("a failure from a slow pick is announced wherever the person is, shows inline on return until it expires, and is never replayed afterwards", async () => {
+  // Testing Library waits on a zero timer after each user action and only advances fake timers when it sees `jest`: say so, so a fake clock cannot stall it.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  (globalThis as { jest?: unknown }).jest = { advanceTimersByTime: (ms: number) => vi.advanceTimersByTime(ms) };
+  try {
+    let finish!: (value: { outcome: "failed" }) => void;
+    vi.mocked(importChat).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const sockets = new Map<string, FixtureSocket>();
+    const open = (url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; };
+    render(<ManagedApp token="fixture" open={open} />);
+    act(() => sockets.get("ws://127.0.0.1:44125/manage")!.frame({ type: "snapshot", tasks: [] }));
+    const user = userEvent.setup({ delay: null });
+    await pickFile(user);
+    // Mid-read the person goes to another tab; the read ends there.
+    await user.click(screen.getByRole("tab", { name: en["settings.tab.about"] }));
+    expect(inline()).toBeNull();
+    await act(async () => { finish({ outcome: "failed" }); });
+    expect(notice()).toHaveTextContent(en["import.failed"]);
+    expect(notice()).not.toHaveClass("sr-only");
+    // Back on Chat history: the same failure, inline, and the deck's copy goes quiet (one announcement, no duplicate on screen).
+    await user.click(screen.getByRole("tab", { name: en["settings.tab.history"] }));
+    expect(inline()).toHaveTextContent(en["import.failed"]);
+    expect(notice()).toHaveClass("sr-only");
+    expect(notice()).toHaveTextContent(en["import.failed"]);
+    // Switching tabs back and forth keeps it, and it expires once, in the deck's state.
+    await user.click(screen.getByRole("tab", { name: en["settings.tab.about"] }));
+    await user.click(screen.getByRole("tab", { name: en["settings.tab.history"] }));
+    expect(inline()).toHaveTextContent(en["import.failed"]);
+    act(() => { vi.advanceTimersByTime(NOTICE_MS - 1); });
+    expect(inline()).toHaveTextContent(en["import.failed"]);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(inline()).toBeNull();
+    expect(notice()).toHaveTextContent("");
+    // No replay of the expired failure when the person comes back to the tab.
+    await user.click(screen.getByRole("tab", { name: en["settings.tab.about"] }));
+    await user.click(screen.getByRole("tab", { name: en["settings.tab.history"] }));
+    expect(inline()).toBeNull();
+    expect(notice()).toHaveTextContent("");
+  } finally {
+    delete (globalThis as { jest?: unknown }).jest;
+    vi.useRealTimers();
+  }
 });

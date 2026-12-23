@@ -4,6 +4,7 @@ import { useState } from "react";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
 import { AppShell, TaskView, useSection } from "./AppShell";
+import { OffersHistory } from "../test/offers-history";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 
@@ -15,7 +16,7 @@ function Go({ to }: { to: "skills" | "instructions" | "connectors" | "ai_service
 
 async function open(name: string) {
   const user = userEvent.setup();
-  render(<AppShell><Go to="skills" /><Go to="instructions" /><Go to="connectors" /><Go to="ai_services" /><TaskView><p>task</p></TaskView></AppShell>);
+  render(<AppShell><OffersHistory /><Go to="skills" /><Go to="instructions" /><Go to="connectors" /><Go to="ai_services" /><TaskView><p>task</p></TaskView></AppShell>);
   await user.click(within(screen.getByRole("navigation", { name: "App sections" })).getByRole("button", { name }));
   return user;
 }

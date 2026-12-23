@@ -42,8 +42,10 @@ function SidebarToggle({ flipped }: { flipped: MutableRefObject<boolean> }) {
 
 function Recent({ flipped }: { flipped: MutableRefObject<boolean> }) {
   const { t } = useTranslation();
-  const { recent, showAllRecent, show } = useSection();
+  const { recent, showAllRecent, show, historyTab } = useSection();
   const [open, setOpen] = useState(true);
+  // Where chats cannot be brought in (the single-task page) an empty Recent stays out of the way, as before.
+  if (recent.length === 0 && !historyTab) return null;
   if (recent.length === 0) {
     // Nothing to list yet: say so, and offer the one way to bring chats in (Settings › Chat history). A link, so a ghost Button (DESIGN: ghost = navigation).
     return (

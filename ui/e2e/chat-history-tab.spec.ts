@@ -90,3 +90,13 @@ test("EN: About no longer has Clear chat history", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Clear chat history…" })).toHaveCount(0);
   await expect(page.getByText("Chat history", { exact: true })).toHaveCount(1); // only the tab itself
 });
+
+test("EN: the Recent link from another Settings tab opens Chat history and puts focus on the Settings heading", async ({ page }) => {
+  await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("tab", { name: "About" }).click();
+  await page.getByRole("button", { name: "Import chats from other apps" }).click();
+  await expect(page.getByRole("tab", { name: "Chat history" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused();
+});

@@ -67,13 +67,16 @@ type ShellValue = {
   setShowAllRecent: (action: (() => void) | null) => void;
   botsSlot: BotsSlot | null;
   setBotsSlot: (slot: BotsSlot | null) => void;
+  /** Whether this workspace can bring chats in (#492): the deck registers it, and the Settings tab, the sidebar link and the palette entry all follow it. */
+  historyTab: boolean;
+  setHistoryTab: (offered: boolean) => void;
   setSidebarMemory: (memory: SidebarMemory | null) => void;
 };
 const noop = () => {};
 const SectionContext = createContext<ShellValue>({
   section: "tasks", settingsTab: "ai", setSettingsTab: noop, focusHeading: false,
   show: noop, headerSlot: null, changeGroups: [], setChangeGroups: noop, changesCount: 0, newTask: null, setNewTask: noop,
-  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, setSidebarMemory: noop,
+  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, historyTab: false, setHistoryTab: noop, setSidebarMemory: noop,
 });
 export const useSection = () => useContext(SectionContext);
 
@@ -136,6 +139,15 @@ export function useBotsSlot(slot: BotsSlot | null) {
   }, [unread, setBotsSlot]);
 }
 
+/** Registers that this workspace offers Settings › Chat history (the page that imports a chat): one flag for the tab, the Recent link and the palette entry. */
+export function useChatHistoryTab(offered: boolean) {
+  const { setHistoryTab } = useSection();
+  useEffect(() => {
+    setHistoryTab(offered);
+    return () => setHistoryTab(false);
+  }, [offered, setHistoryTab]);
+}
+
 /** Registers where the host remembers the sidebar state; none where it cannot (the choice then lasts for the session only). */
 export function useSidebarMemory(memory: SidebarMemory | null) {
   const { setSidebarMemory } = useSection();
@@ -153,11 +165,11 @@ export function useSidebarMemory(memory: SidebarMemory | null) {
 export function useHeadingFocus() {
   const { focusHeading } = useSection();
   const heading = useRef<HTMLHeadingElement>(null);
+  // On mount, and when an in-page link asks for it while the screen is already up (Recent › Import chats from another Settings tab);
+  // a re-render with the same request must not pull focus back.
   useEffect(() => {
     if (focusHeading) heading.current?.focus();
-    // Mount only: a later re-render must not pull focus back.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [focusHeading]);
   return heading;
 }
 
@@ -268,6 +280,7 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
   const setShowAllRecent = useCallback((action: (() => void) | null) => { recentAll.current = action; }, []);
   const showAllRecent = useCallback(() => { if (recentAll.current) recentAll.current(); else show("home"); }, [show]);
   const [botsSlot, setBotsSlot] = useState<BotsSlot | null>(null);
+  const [historyTab, setHistoryTab] = useState(false);
   // The sidebar starts expanded. The host's remembered choice is adopted once, and only while the person has not chosen yet.
   const [collapsed, setCollapsed] = useState(false);
   const collapsedNow = useRef(false);
@@ -301,9 +314,9 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
   }, []);
   const value = useMemo<ShellValue>(() => ({
     ...shown, show, headerSlot, changeGroups, setChangeGroups, changesCount, newTask, setNewTask,
-    collapsed, toggleSidebar, recent, setRecent, showAllRecent, setShowAllRecent, botsSlot, setBotsSlot, setSidebarMemory,
+    collapsed, toggleSidebar, recent, setRecent, showAllRecent, setShowAllRecent, botsSlot, setBotsSlot, historyTab, setHistoryTab, setSidebarMemory,
     setSettingsTab: (settingsTab) => setShown((now) => ({ ...now, settingsTab, focusHeading: false })),
-  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, showAllRecent, setShowAllRecent, botsSlot, setSidebarMemory]);
+  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, showAllRecent, setShowAllRecent, botsSlot, historyTab, setSidebarMemory]);
   return (
     <SectionContext.Provider value={value}>
     <SafetyProvider>

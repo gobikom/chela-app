@@ -8,6 +8,7 @@ import { FIXTURE_REVISION } from "../test/fixture-socket";
 import { BOT, FIRST, managedBots, openBots } from "../test/bots-app";
 import { AppShell, useSection, useBotsSlot, useRecentRegistry, useSidebarMemory, type RecentItem } from "./AppShell";
 import { RECENT_LIMIT } from "./Sidebar";
+import { OffersHistory } from "../test/offers-history";
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(cleanup);
@@ -82,7 +83,7 @@ function Where() {
 }
 
 it("S5b: with nothing to list, Recent says so and offers one link to Settings â€º Chat history (#492)", async () => {
-  render(<AppShell><Rows items={[]} /><Where /></AppShell>);
+  render(<AppShell><OffersHistory /><Rows items={[]} /><Where /></AppShell>);
   expect(screen.getByRole("button", { name: "Recent" })).toHaveAttribute("aria-expanded", "true");
   expect(document.querySelector("[data-recent-empty]")).toHaveTextContent(en["rail.recent_none"]);
   expect(document.querySelector("[data-recent-item]")).toBeNull();
@@ -90,12 +91,18 @@ it("S5b: with nothing to list, Recent says so and offers one link to Settings â€
   expect(document.querySelector("[data-where]")).toHaveTextContent("settings/history");
 });
 
-it("S5b2: collapsed, the empty Recent link is not drawn; with rows it is gone", async () => {
+it("S5b3: where chats cannot be brought in (no deck registered it) an empty Recent stays out and so does the link", () => {
   render(<AppShell><Rows items={[]} /></AppShell>);
+  expect(screen.queryByRole("button", { name: "Recent" })).toBeNull();
+  expect(screen.queryByRole("button", { name: en["rail.recent_import"] })).toBeNull();
+});
+
+it("S5b2: collapsed, the empty Recent link is not drawn; with rows it is gone", async () => {
+  render(<AppShell><OffersHistory /><Rows items={[]} /></AppShell>);
   await user().click(screen.getByRole("button", { name: "Collapse sidebar" }));
   expect(screen.queryByRole("button", { name: en["rail.recent_import"] })).toBeNull();
   cleanup();
-  render(<AppShell><Rows items={[{ id: "a", title: "Chat A", closed: false, current: false, open: () => {} }]} /></AppShell>);
+  render(<AppShell><OffersHistory /><Rows items={[{ id: "a", title: "Chat A", closed: false, current: false, open: () => {} }]} /></AppShell>);
   expect(screen.queryByRole("button", { name: en["rail.recent_import"] })).toBeNull();
 });
 

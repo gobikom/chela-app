@@ -18,7 +18,7 @@ import { iconButtonClasses } from "../ui/IconButton";
 import { Icon } from "../ui/icons";
 import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
-import { TaskView, useBotsSlot, useChangesRegistry, useNewTaskAction, useRecentRegistry, useSection, type RecentItem } from "./AppShell";
+import { TaskView, useBotsSlot, useChatHistoryTab, useChangesRegistry, useNewTaskAction, useRecentRegistry, useSection, type RecentItem } from "./AppShell";
 import { BotForm, type BotDraft, type BotPresetDraft } from "./BotForm";
 import { BotPresetPicker } from "./BotPresetPicker";
 import { Bots, type BotRow } from "./Bots";
@@ -270,7 +270,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
   const { t } = useTranslation();
-  const { section, show } = useSection();
+  const { section, show, settingsTab } = useSection();
   const safetyMode = useSafetyMode();
   const { preset } = useSafetyChoice();
   const modelChoice = useModelChoice();
@@ -663,6 +663,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   }, [tasks, botByTask, bots, reports]);
   const unreadBots = Object.values(botRows).filter((row) => row.unread).length;
   useBotsSlot(bots === null ? null : { unread: unreadBots });
+  // The deck provides the importer, so it is the one that offers Settings › Chat history (tab, Recent link, palette entry).
+  useChatHistoryTab(true);
   // Leaving a bot store (the host stopped offering one) while on its screen goes back to Tasks.
   useEffect(() => { if (section === "bots" && bots === null) show("tasks"); }, [section, bots, show]);
   // Recent: the open tasks, then the chats closed or imported this session. Nothing is stored beyond this window.
@@ -1090,8 +1092,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       {/* Always mounted, so the text is announced when it appears (a region that appears already filled often is not). */}
       <p role="status" className="sr-only" data-bot-applied>{botApplied ? t("settings.applied") : ""}</p>
       <SaveChatNotice notice={saveChat.notice} />
-      {/* A refresh failure shows here; a file pick shows in Settings › Chat history, next to its button. */}
-      <ImportChatNotice notice={importChat.notice?.kind === "refresh_failed" ? importChat.notice : null} />
+      {/* The one live region for an import failure; the same text shows inline while Settings › Chat history is open. */}
+      <ImportChatNotice notice={importChat.notice} quiet={section === "settings" && settingsTab === "history"} />
       <ChatHistoryStatus notices={history.notices} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task) => (

@@ -21,7 +21,7 @@ import { NOTE, Page } from "./screen";
 import { Card } from "../ui/Card";
 import { Switch } from "../ui/Switch";
 import { SetupCheck, SetupCheckContext } from "./SetupCheck";
-import { ImportChatNotice } from "./import-chat";
+import { ImportChatInline } from "./import-chat";
 
 export type SettingsTab = "ai" | "instructions" | "safety" | "display" | "setup" | "history" | "about";
 
@@ -142,8 +142,6 @@ const SECTION_HEADING = "m-0 text-xs font-semibold uppercase tracking-[.04em] te
 function ChatHistoryTab({ clear }: { clear: ReturnType<typeof useHistoryClear> }) {
   const { t } = useTranslation();
   const importer = useChatImportControl();
-  // A refresh failure is shown by the deck; this tab shows the file picker's own.
-  const mine = importer?.notice && importer.notice.kind !== "refresh_failed" ? importer.notice : null;
   return (
     <div className="flex flex-col gap-3">
       {importer && (
@@ -155,7 +153,7 @@ function ChatHistoryTab({ clear }: { clear: ReturnType<typeof useHistoryClear> }
               {t("settings.history.import_file")}
             </Button>
           </div>
-          <ImportChatNotice notice={mine} />
+          <ImportChatInline notice={importer.notice} />
         </section>
       )}
       {clear.kept && (
@@ -211,18 +209,18 @@ export function Settings() {
   const historyClear = useHistoryClear();
   const againButton = useRef<HTMLButtonElement>(null);
   const staleBody = useId();
-  const { settingsTab, setSettingsTab } = useSection();
+  const { settingsTab, setSettingsTab, historyTab } = useSection();
   const diagnostics = useContext(SetupCheckContext);
   // The native shell can show an unavailable result; a plain browser never shows this tab.
   const showSetup = diagnostics !== null && hasNativePicker();
-  const active = settingsTab === "setup" && !showSetup ? "ai" : settingsTab;
+  const active = (settingsTab === "setup" && !showSetup) || (settingsTab === "history" && !historyTab) ? "ai" : settingsTab;
   const tabs: PageTab<SettingsTab>[] = [
     { id: "ai", label: t("settings.tab.ai") },
     { id: "instructions", label: t("settings.tab.instructions") },
     { id: "safety", label: t("settings.tab.safety") },
     { id: "display", label: t("settings.tab.display") },
     ...(showSetup ? [{ id: "setup" as const, label: t("settings.tab.setup") }] : []),
-    { id: "history", label: t("settings.tab.history") },
+    ...(historyTab ? [{ id: "history" as const, label: t("settings.tab.history") }] : []),
     { id: "about", label: t("settings.tab.about") },
   ];
   // #404: every notice about saved settings comes from one derived list (`noticesFor`), each scoped to its own controls. This tab
@@ -294,7 +292,7 @@ export function Settings() {
             document.getElementById(tabId("settings", "ai"))?.focus();
           }} />
         )}
-        {settingsTab === "history" && <ChatHistoryTab clear={historyClear} />}
+        {active === "history" && <ChatHistoryTab clear={historyClear} />}
         {settingsTab === "about" && (
           <>
             <Card variant="list">

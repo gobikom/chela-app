@@ -1,4 +1,6 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import en from "./i18n/en.json";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import "./i18n";
@@ -35,5 +37,19 @@ describe("App", () => {
     render(<App token={null} open={open} />);
     expect(screen.getByText(/Open chela from the link/)).toBeInTheDocument();
     expect(sockets).toHaveLength(0);
+  });
+
+  it("the single-task page offers no Chat history anywhere: no Settings tab, no palette entry and no Recent link (#492)", async () => {
+    const { open } = stub();
+    const user = userEvent.setup();
+    render(<App token="tok" open={open} />);
+    expect(screen.queryByRole("button", { name: en["rail.recent_import"] })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Recent" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.queryByRole("tab", { name: en["settings.tab.history"] })).toBeNull();
+    expect(screen.getAllByRole("tab").length).toBeGreaterThan(2);
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    await user.keyboard("chat history");
+    expect(screen.queryByRole("option", { name: /Chat history/ })).toBeNull();
   });
 });
