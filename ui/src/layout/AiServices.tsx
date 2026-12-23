@@ -115,6 +115,11 @@ const PAY_PER_USE: readonly Provider[] = ["anthropic", "openai", "deepseek"];
 const API_KEYS: readonly Provider[] = ["anthropic", "openai"];
 
 const isModelProvider = (provider: Provider): provider is ModelProvider => (MODEL_PROVIDERS as readonly string[]).includes(provider);
+/**
+ * Whether the card's "Add a model" control can be used now: the provider has one and the host's own key check passes (OpenCode needs
+ * a saved key, Claude Code none). The control and the hiding of Test both read this, so they cannot disagree (#508).
+ */
+const canAddModels = (provider: Provider, live: Live): boolean => isModelProvider(provider) && live.status.models[provider]?.keyPresent === true;
 const isKeyProvider = (provider: Provider): provider is KeyProvider => (KEY_PROVIDERS as readonly string[]).includes(provider);
 
 /**
@@ -134,8 +139,8 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
   const hasKey = !isKeyProvider(provider) || state === "key_saved" || state === "set_outside";
   const testable = live != null && live.status.checkable && provider !== "claude_code";
   const keyed = live != null && isKeyProvider(provider);
-  // No model in the menu and no "Add a model" control (only OpenCode and Claude Code have one): Test could never run, so say why instead (#508).
-  const noWay = testable && model == null && !isModelProvider(provider);
+  // No model in the menu and no usable "Add a model" control (only OpenCode with a key, and Claude Code, have one): Test could never run, so say why instead (#508).
+  const noWay = testable && model == null && !canAddModels(provider, live);
   return (
     <li className="px-4 py-3 text-sm">
       <div className="flex min-h-[34px] flex-wrap items-center gap-x-3 gap-y-1">
@@ -274,7 +279,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   if (row === undefined) return null;
   const service = t(`ai.provider.${provider}`);
   // The host's own key check (saved or in its environment): not chela's status, which can be busy or fail.
-  if (!row.keyPresent) return <p className="m-0 text-muted">{t("ai.models.need_key", { service })}</p>;
+  if (!canAddModels(provider, live)) return <p className="m-0 text-muted">{t("ai.models.need_key", { service })}</p>;
   const full = choice.models.length >= MODEL_LIMIT;
   const mine = live.modelNotice[provider] ?? null;
   const problem = badId ? "invalid_id" : mine;

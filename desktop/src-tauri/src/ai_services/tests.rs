@@ -239,13 +239,9 @@ fn reply_never_carries_key() {
     }
 }
 
-const OPENCODE_IDS: [&str; 3] = [
-    "opencode/deepseek-v4.1-flash",
-    "opencode/glm-5.2",
-    "opencode/gpt-5.5",
-];
+const OPENCODE_IDS: [&str; 2] = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3"];
 
-/// The `models` rows a status carries: OpenCode with its three suggestions, and Claude Code,
+/// The `models` rows a status carries: OpenCode with its two suggestions, and Claude Code,
 /// which is always ready (#491).
 fn opencode_models(added: &[&str]) -> Vec<AddableModels> {
     opencode_models_with(added, false)
@@ -370,7 +366,7 @@ fn status_lists_a_claude_code_row_ready_without_a_key() {
         serde_json::to_value(&models).unwrap(),
         serde_json::json!([
             {"provider":"opencode","key_present":false,
-             "addable":["opencode/deepseek-v4.1-flash","opencode/glm-5.2","opencode/gpt-5.5"],
+             "addable":["opencode/deepseek-v4.1-flash","opencode/glm-5.3"],
              "added":["opencode/kimi-k3"]},
             {"provider":"claude_code","key_present":true,
              "addable":["agent/sonnet","agent/opus","agent/haiku"],
@@ -464,8 +460,8 @@ fn model_action_saves_a_listed_id_and_the_reply_shape_is_exact() {
 #[test]
 fn status_lists_the_addable_models_of_providers_with_a_list() {
     let mut f = Fixture::new();
-    f.added = vec!["opencode/glm-5.2".into(), "glm-5.2".into()];
-    f.config_ids = vec!["agent/claude-sonnet-5".into(), "opencode/gpt-5.5".into()];
+    f.added = vec!["opencode/glm-5.3".into(), "glm-5.2".into()];
+    f.config_ids = vec!["agent/claude-sonnet-5".into(), "opencode/glm-5.3".into()];
     let Reply::Status { models, .. } = f.handle(Request::Status { wait: false }) else {
         panic!("status")
     };
@@ -474,15 +470,15 @@ fn status_lists_the_addable_models_of_providers_with_a_list() {
         AddableModels {
             provider: AddProvider::Opencode,
             key_present: false,
-            addable: vec!["opencode/deepseek-v4.1-flash", "opencode/glm-5.2"],
-            added: vec!["opencode/glm-5.2".into()],
+            addable: vec!["opencode/deepseek-v4.1-flash"],
+            added: vec!["opencode/glm-5.3".into()],
         }
     );
     assert_eq!(
         serde_json::to_value(&models[0]).unwrap(),
         serde_json::json!({"provider":"opencode","key_present":false,
-            "addable":["opencode/deepseek-v4.1-flash","opencode/glm-5.2"],
-            "added":["opencode/glm-5.2"]})
+            "addable":["opencode/deepseek-v4.1-flash"],
+            "added":["opencode/glm-5.3"]})
     );
 }
 

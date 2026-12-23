@@ -225,6 +225,8 @@ const KEY_MODELS = [...MODELS.slice(0, 3), { id: "claude-sonnet-5", provider: "a
 const KEY = "sk-test-SECRETVALUE-a1F4";
 
 /** The OpenCode models the host suggests for its card (#486); a copy of `models::suggested`. */
+const OC_BUNDLED = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3"];
+/** A live list with one more model than the bundled two. */
 const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3", "opencode/glm-5.3-flash"];
 /** A live OpenCode list (#491): more than 8 ids, so the find field shows; `kimi-k3` is not in it, so it can be added by id. */
 const OC_LIVE = ["glm-5.3", "deepseek-v4.1-flash", "qwen3-coder-plus", "minimax-m2.5", "gemini-3-flash", "mistral-large-3", "llama-5-70b", "gpt-oss-240b", "command-a-2", "nova-pro-3", "phi-6", "yi-lightning-3"].map((id) => `opencode/${id}`);
@@ -236,14 +238,14 @@ type HostOptions = {
   addable?: boolean;
   /** The host also sends the Claude Code row (it needs no key). */
   claude?: boolean;
-  /** What a `list` action answers: the live ids (default: the three suggestions), or the built-in list. */
+  /** What a `list` action answers: the live ids (default: the bundled two and one more), or the built-in list. */
   list?: "live" | "bundled";
   liveIds?: string[];
 };
 
 /** `addable`: the host also lists OpenCode's models, and a `model` action changes the menu by calling `window.__setMenu` (exposed by the test) before it answers, like the real host publishes first. */
 async function installKeyHost(page: Page, { checkable = true, addable = false, claude = false, list = "live", liveIds = OC_IDS }: HostOptions = {}) {
-  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, ids, cc, menu }) => {
+  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, bundled, cc, menu }) => {
     const w = window as unknown as AiWindow & { __setMenu?: (models: { id: string; provider: string }[]) => Promise<void> };
     const saved = new Map<string, string>();
     const added = new Set<string>();
@@ -262,12 +264,12 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
                 services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
                 saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
                 models: [
-                  ...(withModels ? [{ provider: "opencode", key_present: saved.has("opencode"), addable: ids, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
+                  ...(withModels ? [{ provider: "opencode", key_present: saved.has("opencode"), addable: bundled, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
                   ...(withClaude ? [{ provider: "claude_code", key_present: true, addable: cc, added: [...added].filter((id) => id.startsWith("agent/")) }] : []),
                 ],
               };
             case "list":
-              return { outcome: "model_list", provider: request.provider, source, models: source === "live" ? live : ids };
+              return { outcome: "model_list", provider: request.provider, source, models: source === "live" ? live : bundled };
             case "save": saved.set(String(request.provider), String(request.key)); return { outcome: "saved", provider: request.provider, last4: String(request.key).slice(-4) };
             case "remove": saved.delete(String(request.provider)); return { outcome: "removed", provider: request.provider };
             case "model": {
@@ -295,7 +297,7 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
         return answer;
       },
     };
-  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, ids: OC_IDS, cc: CC_IDS, menu: KEY_MODELS });
+  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, bundled: OC_BUNDLED, cc: CC_IDS, menu: KEY_MODELS });
 }
 
 for (const lang of ["en", "th"] as const) {
@@ -333,10 +335,9 @@ for (const lang of ["en", "th"] as const) {
       // Test: the result line is a live region; ✓ for ChatGPT, a plain ✗ for the OpenAI key.
       const rows = panel.locator("li");
       await rows.nth(1).getByRole("button", { name: t.test }).click();
-      await expect(rows.nth(1).getByRole("status")).toContainText(t.works);
-      await expect(rows.nth(1).getByRole("status").locator("code")).toHaveText("chatgpt-codex/gpt-6.2");
+      await expect(rows.nth(1).getByRole("status")).toHaveText(`${t.works} chatgpt-codex/gpt-6.2`);
       await rows.nth(4).getByRole("button", { name: t.test }).click();
-      await expect(rows.nth(4).getByRole("status")).toContainText(t.rejected);
+      await expect(rows.nth(4).getByRole("status")).toHaveText(`${t.rejected} gpt-6`);
       await expectAxeClean(page, `keys after ${lang} ${width}`);
       await noHorizontalScroll(page, `keys ${lang} ${width}`);
       await expectControlBorderContrast(page, `keys ${lang} ${width}`);
@@ -378,7 +379,7 @@ test("a service with no model in the menu and no Add a model control shows a tru
   await page.locator('[data-rail="settings"]').click();
   const panel = page.getByRole("tabpanel");
   const grok = panel.locator("li").filter({ hasText: "Grok" }).first();
-  await expect(grok.getByText("No Grok model is set up in chela, so there is nothing to test here.")).toBeVisible();
+  await expect(grok.getByText("No Grok model in the menu to test.")).toBeVisible();
   await expect(grok.getByRole("button", { name: /^Test/ })).toHaveCount(0);
   await expect(grok.getByText("Add a model for this service to test it.")).toHaveCount(0);
   await expectAxeClean(page, "no way to test");
@@ -430,9 +431,7 @@ for (const lang of ["en", "th"] as const) {
       expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "model"))).toEqual([{ action: "model", provider: "opencode", model: "opencode/glm-5.3", on: true }]);
       await card.getByRole("button", { name: t.test, exact: true }).click();
       // The result line names the model it tested (#508), as text.
-      const result = card.getByRole("status").filter({ hasText: t.works });
-      await expect(result).toBeVisible();
-      await expect(result.locator("code")).toHaveText("opencode/glm-5.3");
+      await expect(card.getByRole("status").filter({ has: page.locator("code") })).toHaveText(`${t.works} opencode/glm-5.3`);
       expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "test"))).toEqual([{ action: "test", model: "opencode/glm-5.3" }]);
       await expectAxeClean(page, `add model on ${lang} ${width}`);
       await noHorizontalScroll(page, `add model ${lang} ${width}`);
@@ -527,7 +526,7 @@ for (const lang of ["en", "th"] as const) {
   }
 }
 
-test("OpenCode list fallback (#491): a built-in answer says so in one line and still offers the three built-in models", async ({ page }) => {
+test("OpenCode list fallback (#491): a built-in answer says so in one line and still offers the two built-in models", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await installKeyHost(page, { addable: true, list: "bundled" });
   await installFakeBridge(page, { models: KEY_MODELS });
@@ -538,7 +537,7 @@ test("OpenCode list fallback (#491): a built-in answer says so in one line and s
   await card.getByRole("button", { name: "Save" }).click();
   await card.getByRole("button", { name: "Add a model" }).click();
   await expect(card.getByText(WORDS.en.fallback)).toBeVisible();
-  await expect(card.getByRole("switch")).toHaveCount(3);
+  await expect(card.getByRole("switch")).toHaveCount(2);
   await expect(card.getByLabel(WORDS.en.find)).toHaveCount(0);
   await expectAxeClean(page, "fallback");
   await expectControlBorderContrast(page, "fallback");

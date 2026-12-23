@@ -350,6 +350,8 @@ const keyChoice = { ...choice, models: [CLAUDE, GPT, ANTHROPIC, OPENAI], default
 
 type Call = { action: string; [key: string]: unknown };
 /** A fake desktop host: it answers `ai_services` like the real one (the key goes in once and never comes back). */
+/** The bundled suggestions (a copy of `models::suggested`) and a live list that has one more model. */
+const OC_BUNDLED = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3"];
 const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3", "opencode/glm-5.3-flash"];
 const CC_IDS = ["agent/sonnet", "agent/opus", "agent/haiku"];
 function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; listIds?: string[]; listGate?: Promise<void>; keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; modelReplyGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
@@ -370,14 +372,14 @@ function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; 
           services: Object.entries(over.services ?? {}).map(([provider, state]) => ({ provider, state })),
           saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
           models: [
-            ...(over.models ? [{ provider: "opencode", key_present: over.keyPresent ?? saved.has("opencode"), addable: OC_IDS, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
+            ...(over.models ? [{ provider: "opencode", key_present: over.keyPresent ?? saved.has("opencode"), addable: OC_BUNDLED, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
             ...(over.claude ? [{ provider: "claude_code", key_present: true, addable: CC_IDS, added: [...added].filter((id) => id.startsWith("agent/")) }] : []),
           ],
         };
       case "list":
         await over.listGate;
         if (over.list === "refuse") return { outcome: "model_refused", reason: "not_available" };
-        return { outcome: "model_list", provider: request.provider, source: over.list ?? "live", models: over.listIds ?? OC_IDS };
+        return { outcome: "model_list", provider: request.provider, source: over.list ?? "live", models: over.listIds ?? (over.list === "bundled" ? OC_BUNDLED : OC_IDS) };
       case "model":
         if (over.modelAnswer) { await over.modelReplyGate?.(String(request.model)); return over.modelAnswer; }
         if (!String(request.model).startsWith(request.provider === "claude_code" ? "agent/" : "opencode/")) return { outcome: "model_refused", reason: "invalid_id" };
@@ -429,8 +431,9 @@ describe("OpenCode key card (#482)", () => {
     expect(within(oc).getByLabelText("API key for OpenCode")).toHaveAttribute("type", "password");
     expect(within(oc).queryByText(HINT)).toBeNull();
     expect(oc.textContent).not.toContain("config.json");
-    // No test is possible without a listed model: no fake option either.
-    expect(within(oc).getByRole("button", { name: /^Test / })).toHaveAttribute("aria-disabled", "true");
+    // No test is possible without a listed model, and this host has no Add a model control (#508): no Test, a fixed line.
+    expect(within(oc).queryByRole("button", { name: /^Test / })).toBeNull();
+    expect(within(oc).getByText("No OpenCode model in the menu to test.")).toBeVisible();
   });
   it("hides the hint and enables Test when the catalog lists an OpenCode model; Save sends only the provider and key", async () => {
     const host = aiHost();
@@ -635,7 +638,7 @@ it("macOS desktop: each row has one live pill, a Test button except Claude, and 
   for (const r of [accounts[1]!, ...groupRows("Pay-per-use API keys")]) expect(testButton(r)).toBeVisible();
   // #508: keyChoice offers no Grok model and Grok has no "Add a model" control, so its row says so instead of offering Test.
   expect(within(accounts[2]!).queryByRole("button", { name: /^Test / })).toBeNull();
-  expect(within(accounts[2]!).getByText("No Grok model is set up in chela, so there is nothing to test here.")).toBeVisible();
+  expect(within(accounts[2]!).getByText("No Grok model in the menu to test.")).toBeVisible();
   expect(screen.getByText("Test sends one tiny request to the service. It may use a very small part of your plan or credit.")).toBeVisible();
   expect(screen.getByText(/chela app can't check usage\./)).toBeVisible();
   expect(screen.queryByText("API keys are set up in chela itself, outside this app.")).toBeNull();
@@ -793,7 +796,7 @@ it("each Test button names its service, so a list of buttons tells them apart", 
   await openScreen(keyChoice);
   await row("Your AI accounts", "ChatGPT");
   const names = screen.getAllByRole("button", { name: /^Test / }).map((b) => b.getAttribute("aria-label") ?? b.textContent);
-  expect(names).toEqual(["Test ChatGPT", "Test Anthropic API", "Test OpenAI API", "Test OpenCode"]);
+  expect(names).toEqual(["Test ChatGPT", "Test Anthropic API", "Test OpenAI API"]);
   expect(screen.getAllByRole("button", { name: /^Test / }).every((b) => !b.hasAttribute("aria-label"))).toBe(true);
 });
 
@@ -848,7 +851,7 @@ it("U6: Test without a model or a key is aria-disabled with the reason visible, 
   const openai = await row("Pay-per-use API keys", "OpenAI API");
   // #508: Anthropic has no model in the menu and no "Add a model" control, so there is no Test, only a true line.
   expect(within(anthropic).queryByRole("button", { name: /^Test / })).toBeNull();
-  expect(within(anthropic).getByText("No Anthropic API model is set up in chela, so there is nothing to test here.")).toBeVisible();
+  expect(within(anthropic).getByText("No Anthropic API model in the menu to test.")).toBeVisible();
   expect(testButton(openai)).toHaveAttribute("aria-disabled", "true");
   expect(within(openai).getByText("Save a key first.")).toBeVisible();
   expect(testButton(openai)).toHaveAccessibleDescription("Save a key first.");
@@ -866,6 +869,21 @@ it("#508: a Test result names the model it tested, as text", async () => {
   const tested = status.querySelector("code");
   expect(tested?.textContent).toBe(GPT.id);
   expect(tested).toHaveAttribute("dir", "ltr");
+});
+
+it("#508: OpenCode with no model in the menu and no key hides Test; with a model in the menu and no key Test stays, disabled", async () => {
+  aiHost({ models: true, keyPresent: false });
+  await openScreen(keyChoice);
+  const bare = await row("Other services", "OpenCode");
+  expect(within(bare).queryByRole("button", { name: /^Test / })).toBeNull();
+  expect(within(bare).getByText("No OpenCode model in the menu to test.")).toBeVisible();
+  expect(within(bare).getByText("Save your OpenCode key to add its models.")).toBeVisible();
+  cleanup();
+  aiHost({ models: true, keyPresent: false });
+  await openScreen({ ...keyChoice, models: [...keyChoice.models, { id: "opencode/glm-5.3", provider: "opencode" }] });
+  const withModel = await row("Other services", "OpenCode");
+  expect(testButton(withModel)).toHaveAttribute("aria-disabled", "true");
+  expect(within(withModel).queryByText("No OpenCode model in the menu to test.")).toBeNull();
 });
 
 it("AC7: an older chela keeps keys but hides status and Test, and says to update", async () => {
@@ -921,14 +939,14 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     expect(lists(host)).toEqual([{ action: "list", provider: "opencode" }]);
   });
 
-  it("a built-in answer says so in one fixed line and shows the three built-in switches; a refusal does the same", async () => {
-    const first = await open({ list: "bundled", listIds: OC_IDS });
+  it("a built-in answer says so in one fixed line and shows the two built-in switches; a refusal does the same", async () => {
+    const first = await open({ list: "bundled" });
     expect(await within(first.card).findByText("Couldn't get the current list from OpenCode. Showing the built-in list.")).toBeVisible();
-    expect(within(first.card).getAllByRole("switch")).toHaveLength(3);
+    expect(within(first.card).getAllByRole("switch")).toHaveLength(2);
     cleanup();
     const second = await open({ list: "refuse" });
     expect(await within(second.card).findByText("Couldn't get the current list from OpenCode. Showing the built-in list.")).toBeVisible();
-    expect(within(second.card).getAllByRole("switch")).toHaveLength(3);
+    expect(within(second.card).getAllByRole("switch")).toHaveLength(2);
   });
 
   it("puts the models that are on first, keeps one that is not listed, and shows a find field only above 8 models", async () => {
