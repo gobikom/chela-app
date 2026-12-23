@@ -55,7 +55,7 @@ pub(super) async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> boo
 }
 
 /// A fake chela that records its argv `$7` (the model) and then idles.
-fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let record = dir.join("model.rec");
     let exe = dir.join("fixture");
     fs::write(
@@ -107,13 +107,21 @@ fn the_session_catalog_needs_valid_extras_and_tolerates_a_legacy_default() {
     };
     let silent = |line: &str| panic!("unexpected warning: {line}");
     let extras = vec!["chatgpt-codex/gpt-6.2".to_owned()];
-    let offered = catalog(&config("agent/claude-sonnet-5"), &extras, silent).unwrap();
+    let offered = catalog(&config("agent/claude-sonnet-5"), &extras, &[], &[], silent).unwrap();
     assert_eq!(offered.len(), 2);
-    assert_eq!(catalog(&config("glm-5.2"), &[], silent).unwrap().len(), 1);
+    assert_eq!(
+        catalog(&config("glm-5.2"), &[], &[], &[], silent)
+            .unwrap()
+            .len(),
+        1
+    );
     // Legacy: a default the stricter id rule refuses still launches, with no choice, and says
     // so once in fixed text that never names the id.
     let mut warned = Vec::new();
-    let legacy = catalog(&config("my secret-model"), &[], |line| warned.push(line)).unwrap();
+    let legacy = catalog(&config("my secret-model"), &[], &[], &[], |line| {
+        warned.push(line)
+    })
+    .unwrap();
     assert!(legacy.is_empty());
     assert_eq!(
         warned,
@@ -121,11 +129,11 @@ fn the_session_catalog_needs_valid_extras_and_tolerates_a_legacy_default() {
     );
     assert!(!warned[0].contains("secret"));
     // With extras, nothing is dropped silently: the start fails instead, in fixed text.
-    let err = catalog(&config("my secret-model"), &extras, silent).unwrap_err();
+    let err = catalog(&config("my secret-model"), &extras, &[], &[], silent).unwrap_err();
     assert!(!err.to_string().contains("secret"), "{err}");
-    assert!(catalog(&config("m"), &["-x".to_owned()], silent).is_err());
+    assert!(catalog(&config("m"), &["-x".to_owned()], &[], &[], silent).is_err());
     let eight: Vec<String> = (0..8).map(|i| format!("m{i}")).collect();
-    assert!(catalog(&config("m"), &eight, silent).is_err());
+    assert!(catalog(&config("m"), &eight, &[], &[], silent).is_err());
 }
 
 /// The snapshot lists the catalog; a create naming an offered model spawns chela with it as

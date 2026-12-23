@@ -3,6 +3,7 @@
 use super::*;
 use crate::connectors::run::Cancel;
 use crate::keys::tests::MemoryStore;
+use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 
@@ -21,6 +22,15 @@ struct Fixture {
     notice: Option<crate::keys::KeyNotice>,
     test_wait: Duration,
     slot_wait: Duration,
+    /// The config models and the models already on, as the host would report them (#486).
+    config_ids: Vec<String>,
+    added: Vec<String>,
+    /// What the host's `set_model` answers, and what it was asked.
+    model_answer: fn() -> ModelSave,
+    /// A key in the host's environment only (#486), and whether model choice is on.
+    env_key: bool,
+    choice: bool,
+    model_calls: RefCell<Vec<(Provider, String, bool)>>,
 }
 
 impl Fixture {
@@ -35,6 +45,12 @@ impl Fixture {
             notice: None,
             test_wait: LONG,
             slot_wait: SLOT_WAIT,
+            config_ids: Vec::new(),
+            added: Vec::new(),
+            env_key: false,
+            choice: true,
+            model_answer: || ModelSave::Saved(vec!["opencode/glm-5.2".into()]),
+            model_calls: RefCell::new(Vec::new()),
         }
     }
 
@@ -82,6 +98,16 @@ impl Fixture {
                     | "chela/agent/claude-x"
             )
         };
+        let added = || self.added.clone();
+        let config_ids = || self.config_ids.clone();
+        let set_model = |provider: Provider, id: &str, on: bool| {
+            self.model_calls
+                .borrow_mut()
+                .push((provider, id.to_owned(), on));
+            (self.model_answer)()
+        };
+        let env_key = |_: KeyProvider| self.env_key;
+        let model_choice = || self.choice;
         let ctx = Ctx {
             keys_on: self.keys_on,
             notice: self.notice,
@@ -89,6 +115,11 @@ impl Fixture {
             slot: &self.slot,
             chela: self.chela.as_deref(),
             in_catalog: &in_catalog,
+            added: &added,
+            env_key: &env_key,
+            model_choice: &model_choice,
+            config_ids: &config_ids,
+            set_model: &set_model,
             slot_wait: self.slot_wait,
             status_wait: LONG,
             test_wait: self.test_wait,
@@ -198,6 +229,188 @@ fn reply_never_carries_key() {
     }
 }
 
+const OPENCODE_IDS: [&str; 3] = [
+    "opencode/deepseek-v4.1-flash",
+    "opencode/glm-5.2",
+    "opencode/gpt-5.5",
+];
+
+/// The `models` rows a status carries when only OpenCode has a closed list.
+fn opencode_models(added: &[&str]) -> Vec<AddableModels> {
+    opencode_models_with(added, false)
+}
+
+fn opencode_models_with(added: &[&str], key_present: bool) -> Vec<AddableModels> {
+    vec![AddableModels {
+        provider: KeyProvider::Opencode,
+        key_present,
+        addable: OPENCODE_IDS.to_vec(),
+        added: added.iter().map(|id| (*id).to_owned()).collect(),
+    }]
+}
+
+fn model_request(provider: &str, model: &str, on: bool) -> Request {
+    decode(serde_json::json!({"action":"model","provider":provider,"model":model,"on":on})).unwrap()
+}
+
+/// #486 T-A1: an id outside the closed list, or for another provider, is refused before the host
+/// is asked.
+#[test]
+fn model_action_refuses_ids_outside_the_closed_list() {
+    let f = Fixture::new();
+    for (provider, id) in [
+        ("opencode", "opencode/not-listed"),
+        ("opencode", "glm-5.2"),
+        ("opencode", "-x"),
+        ("anthropic", "opencode/glm-5.2"),
+        ("anthropic", "claude-sonnet-5"),
+    ] {
+        assert_eq!(
+            f.handle(model_request(provider, id, true)),
+            Reply::ModelRefused {
+                reason: ModelProblem::NotOffered
+            },
+            "{id}"
+        );
+    }
+    assert!(f.model_calls.borrow().is_empty());
+    // Too long to be an id: refused as invalid, never forwarded.
+    let long = "a".repeat(keys::REQUEST_MAX + 1);
+    assert_eq!(
+        f.handle(model_request("opencode", &long, true)),
+        Reply::Refused {
+            reason: KeyError::Invalid
+        }
+    );
+    assert!(f.model_calls.borrow().is_empty());
+}
+
+/// #486 T-A2: a listed id goes to the host once, and the reply has an exact shape.
+#[test]
+fn model_action_saves_a_listed_id_and_the_reply_shape_is_exact() {
+    let f = Fixture::new();
+    let reply = f.handle(model_request("opencode", "opencode/glm-5.2", true));
+    assert_eq!(
+        reply,
+        Reply::ModelSaved {
+            provider: KeyProvider::Opencode,
+            added: vec!["opencode/glm-5.2".into()]
+        }
+    );
+    assert_eq!(
+        f.model_calls.take(),
+        [(Provider::Opencode, "opencode/glm-5.2".to_owned(), true)]
+    );
+    assert_eq!(
+        serde_json::to_value(&reply).unwrap(),
+        serde_json::json!({"outcome":"model_saved","provider":"opencode","added":["opencode/glm-5.2"]})
+    );
+    for (answer, reason, word) in [
+        (
+            (|| ModelSave::Full) as fn() -> ModelSave,
+            ModelProblem::Full,
+            "full",
+        ),
+        (|| ModelSave::NotSaved, ModelProblem::NotSaved, "not_saved"),
+        (
+            || ModelSave::NotOffered,
+            ModelProblem::NotOffered,
+            "not_offered",
+        ),
+    ] {
+        let mut f = Fixture::new();
+        f.model_answer = answer;
+        let reply = f.handle(model_request("opencode", "opencode/glm-5.2", false));
+        assert_eq!(reply, Reply::ModelRefused { reason });
+        assert_eq!(
+            serde_json::to_value(&reply).unwrap(),
+            serde_json::json!({"outcome":"model_refused","reason":word})
+        );
+    }
+    // Without keys on this host the action is not offered.
+    let mut f = Fixture::new();
+    f.keys_on = false;
+    assert_eq!(
+        f.handle(model_request("opencode", "opencode/glm-5.2", true)),
+        Reply::Unsupported
+    );
+    assert!(f.model_calls.borrow().is_empty());
+}
+
+/// #486 T-A3: status lists only the providers that have a closed list, minus the config models,
+/// and which are on.
+#[test]
+fn status_lists_the_addable_models_of_providers_with_a_list() {
+    let mut f = Fixture::new();
+    f.added = vec!["opencode/glm-5.2".into(), "glm-5.2".into()];
+    f.config_ids = vec!["agent/claude-sonnet-5".into(), "opencode/gpt-5.5".into()];
+    let Reply::Status { models, .. } = f.handle(Request::Status { wait: false }) else {
+        panic!("status")
+    };
+    assert_eq!(
+        models,
+        [AddableModels {
+            provider: KeyProvider::Opencode,
+            key_present: false,
+            addable: vec!["opencode/deepseek-v4.1-flash", "opencode/glm-5.2"],
+            added: vec!["opencode/glm-5.2".into()],
+        }]
+    );
+    assert_eq!(
+        serde_json::to_value(&models).unwrap(),
+        serde_json::json!([{"provider":"opencode","key_present":false,
+            "addable":["opencode/deepseek-v4.1-flash","opencode/glm-5.2"],
+            "added":["opencode/glm-5.2"]}])
+    );
+}
+
+/// #486 T-A4/T-A5: the log line for a model change is two fixed words, and an extra field is
+/// refused whole.
+#[test]
+fn model_log_line_has_no_id_and_unknown_fields_are_refused() {
+    assert_eq!(
+        log_line(
+            "model",
+            Reply::ModelSaved {
+                provider: KeyProvider::Opencode,
+                added: vec![]
+            }
+            .code()
+        ),
+        "chela-app: ai_services model model_saved\n"
+    );
+    assert_eq!(
+        log_line(
+            "model",
+            Reply::ModelRefused {
+                reason: ModelProblem::Full
+            }
+            .code()
+        ),
+        "chela-app: ai_services model model_refused\n"
+    );
+    assert_eq!(
+        format!("{:?}", model_request("opencode", "opencode/glm-5.2", true)),
+        "Request::Model"
+    );
+    assert_eq!(
+        model_request("opencode", "opencode/glm-5.2", true).action(),
+        "model"
+    );
+    for bad in [
+        serde_json::json!({"action":"model","provider":"opencode","model":"opencode/glm-5.2","on":true,"extra":1}),
+        serde_json::json!({"action":"model","provider":"opencode","model":"opencode/glm-5.2"}),
+        serde_json::json!({"action":"model","provider":"zai","model":"opencode/glm-5.2","on":true}),
+    ] {
+        assert_eq!(
+            decode(bad).unwrap_err(),
+            Reply::Refused {
+                reason: KeyError::Invalid
+            }
+        );
+    }
+}
+
 /// K1 (request half), K3: no `Debug` or log line has the key.
 #[test]
 fn stop_log_never_has_key() {
@@ -231,7 +444,7 @@ fn stop_log_never_has_key() {
         ]
         .map(KeyError::code),
     );
-    for action in ["status", "save", "remove", "test"] {
+    for action in ["status", "save", "remove", "test", "model"] {
         for code in &codes {
             let line = log_line(action, code);
             assert_eq!(line, format!("chela-app: ai_services {action} {code}\n"));
@@ -369,6 +582,7 @@ fn unsupported_platform_hides_keys() {
             saved: vec![],
             problem: None,
             notice: None,
+            models: vec![],
         }
     );
     assert!(!f.store.holds(KeyProvider::Anthropic) && keys::snapshot(&f.store).saved.is_empty());
@@ -672,6 +886,7 @@ fn older_chela_is_not_checkable_and_not_testable() {
             saved: vec![],
             problem: None,
             notice: None,
+            models: opencode_models(&[]),
         }
     );
     assert_eq!(f.test("claude-sonnet-5"), Reply::Unsupported);
@@ -1023,4 +1238,76 @@ fn a_cancel_stops_a_running_self_test() {
     assert_eq!(result_of(f.test("claude-sonnet-5")), TestResult::Timeout);
     stopper.join().unwrap();
     wait_gone(pid_file(&f.path("chela.pid")));
+}
+
+/// #486: whether a service has a key is the host's own answer, not chela's report.
+#[test]
+fn key_present_is_the_hosts_answer_for_a_saved_key_and_an_env_only_key() {
+    let f = Fixture::new();
+    let present = |f: &Fixture| match f.handle(Request::Status { wait: false }) {
+        Reply::Status { models, .. } => models[0].key_present,
+        other => panic!("{other:?}"),
+    };
+    assert!(!present(&f));
+    f.save(KeyProvider::Opencode, KEY);
+    assert!(present(&f));
+    // Another service's key is not OpenCode's.
+    let f = Fixture::new();
+    f.save(KeyProvider::Openai, KEY);
+    assert!(!present(&f));
+    // A key set only in the environment: nothing saved, still present.
+    let mut f = Fixture::new();
+    f.env_key = true;
+    assert!(present(&f));
+    assert!(keys::snapshot(&f.store).saved.is_empty());
+}
+
+/// #486: the key answer does not wait for, or depend on, the status probe.
+#[cfg(unix)]
+#[test]
+fn key_present_survives_a_busy_or_failed_probe() {
+    let mut f = Fixture::new().chela("1.56.0", "exit 1", "exit 0");
+    f.env_key = true;
+    // Failed probe: chela answered nothing usable.
+    let Reply::Status {
+        models, services, ..
+    } = f.handle(Request::Status { wait: false })
+    else {
+        panic!("status")
+    };
+    assert!(services.iter().all(|s| s.state == ServiceState::Unknown));
+    assert_eq!(models, opencode_models_with(&[], true));
+    // Busy probe: a Test holds the slot, so the status is not live.
+    let held = Slot::take(&f.slot).unwrap();
+    let Reply::Status { live, models, .. } = f.handle(Request::Status { wait: false }) else {
+        panic!("status")
+    };
+    assert!(!live);
+    assert_eq!(models, opencode_models_with(&[], true));
+    drop(held);
+}
+
+/// #486: a legacy default turned model choice off: no rows, and a fixed refusal for a toggle.
+#[test]
+fn a_legacy_default_offers_no_rows_and_refuses_a_toggle() {
+    let mut f = Fixture::new();
+    f.choice = false;
+    let Reply::Status { models, .. } = f.handle(Request::Status { wait: false }) else {
+        panic!("status")
+    };
+    assert!(models.is_empty());
+    assert_eq!(
+        f.handle(model_request("opencode", "opencode/glm-5.2", true)),
+        Reply::ModelRefused {
+            reason: ModelProblem::NotAvailable
+        }
+    );
+    assert!(f.model_calls.borrow().is_empty());
+    assert_eq!(
+        serde_json::to_value(Reply::ModelRefused {
+            reason: ModelProblem::NotAvailable
+        })
+        .unwrap(),
+        serde_json::json!({"outcome":"model_refused","reason":"not_available"})
+    );
 }

@@ -81,6 +81,18 @@ pub fn routing_id(id: &str) -> &str {
 }
 
 impl Provider {
+    /// Every service, so a caller can ask one question of each.
+    pub const ALL: [Self; 8] = [
+        Self::ClaudeCode,
+        Self::Opencode,
+        Self::Grok,
+        Self::Chatgpt,
+        Self::Openai,
+        Self::Zai,
+        Self::Deepseek,
+        Self::Anthropic,
+    ];
+
     /// Prefix table in chela's order (most specific first).
     pub fn for_id(id: &str) -> Self {
         let id = routing_id(id);
@@ -102,6 +114,22 @@ impl Provider {
         } else {
             Self::Anthropic
         }
+    }
+}
+
+/// The OpenCode ids a person may turn on from the OpenCode card (#486).
+const OPENCODE_ADDABLE: &[&str] = &[
+    "opencode/deepseek-v4.1-flash",
+    "opencode/glm-5.2",
+    "opencode/gpt-5.5",
+];
+
+/// The ids the app may add to the model menu from a provider card (#486). Closed: the person
+/// never types one, and no other id reaches `added_models`. Only OpenCode has a list for now.
+pub fn addable(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Opencode => OPENCODE_ADDABLE,
+        _ => &[],
     }
 }
 
@@ -127,6 +155,28 @@ impl Catalog {
             }
         }
         Ok(Self { ids })
+    }
+
+    /// The config models as [`Catalog::new`] builds them, then each `added` id that is not
+    /// already offered (#486). Every id must pass [`check`]. The size is counted after
+    /// deduplication, so an added id that is also a config model counts once; over
+    /// [`MAX_MODELS`] is refused.
+    pub fn with_added(
+        default: &str,
+        extras: &[String],
+        added: &[String],
+    ) -> Result<Self, ModelError> {
+        let mut catalog = Self::new(default, extras)?;
+        for id in added {
+            check(id)?;
+            if catalog.get(id).is_none() {
+                catalog.ids.push(ModelId(id.clone()));
+            }
+        }
+        if catalog.ids.len() > MAX_MODELS {
+            return Err(ModelError::TooMany);
+        }
+        Ok(catalog)
     }
 
     /// The offered id equal to `id`, if any.
@@ -246,6 +296,58 @@ mod tests {
         assert_eq!(Catalog::new("bad model", &[]), Err(ModelError::Invalid));
         assert!(Catalog::default().is_empty());
         assert_eq!(Catalog::default().default_model(), None);
+    }
+
+    #[test]
+    fn addable_ids_route_to_their_provider_and_pass_check() {
+        use Provider::*;
+        for provider in Provider::ALL {
+            let ids = addable(provider);
+            for (i, id) in ids.iter().enumerate() {
+                assert_eq!(check(id), Ok(()), "{id}");
+                assert_eq!(Provider::for_id(id), provider, "{id}");
+                assert!(!ids[..i].contains(id), "duplicate {id}");
+            }
+            assert_eq!(ids.is_empty(), provider != Opencode, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn with_added_appends_after_config_dedups_and_bounds() {
+        let v = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let catalog = Catalog::with_added(
+            "d",
+            &v(&["opencode/glm-5.2", "x"]),
+            &v(&["opencode/gpt-5.5", "opencode/glm-5.2"]),
+        )
+        .unwrap();
+        let ids: Vec<_> = catalog.entries().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["d", "opencode/glm-5.2", "x", "opencode/gpt-5.5"]);
+
+        let six: Vec<String> = (0..5).map(|i| format!("m{i}")).collect();
+        let two = v(&["opencode/glm-5.2", "opencode/gpt-5.5"]);
+        assert_eq!(
+            Catalog::with_added("d", &six, &two).unwrap().len(),
+            MAX_MODELS
+        );
+        let seven: Vec<String> = (0..7).map(|i| format!("m{i}")).collect();
+        assert_eq!(
+            Catalog::with_added("d", &seven, &two),
+            Err(ModelError::TooMany)
+        );
+        // An added id already in config counts once.
+        let mut seven_with = seven.clone();
+        seven_with[0] = "opencode/glm-5.2".to_owned();
+        assert_eq!(
+            Catalog::with_added("d", &seven_with, &v(&["opencode/glm-5.2"]))
+                .unwrap()
+                .len(),
+            MAX_MODELS
+        );
+        assert_eq!(
+            Catalog::with_added("d", &[], &v(&["-bad"])),
+            Err(ModelError::Invalid)
+        );
     }
 
     /// Copied from chela `ProviderKind::detect` tests (crates/chela-providers/src/provider.rs)

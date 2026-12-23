@@ -24,6 +24,10 @@ export type KeyProblem = (typeof KEY_PROBLEMS)[number];
 export const KEY_NOTICES = ["keychain_move_failed"] as const;
 export type KeyNotice = (typeof KEY_NOTICES)[number];
 
+/** Why a model could not be turned on or off (the host's closed list). */
+export const MODEL_PROBLEMS = ["not_offered", "full", "not_saved", "not_available"] as const;
+export type ModelProblem = (typeof MODEL_PROBLEMS)[number];
+
 /** `busy`: another check is running. `unavailable`: no chela yet. `unsupported`: this chela is too old for it. `failed`: anything else. */
 export type Refusal = "busy" | "unavailable" | "unsupported" | "failed";
 
@@ -41,6 +45,8 @@ export type AiStatus = {
   problem: KeyProblem | null;
   /** A one-time fact about moving an earlier version's Keychain keys into the file. */
   notice: KeyNotice | null;
+  /** The models a card can turn on (#486): the ids the host lists for the service, which are on, and whether the host says the service has a key (its own check: saved or in the environment, whatever chela's status says). Only services with a list. */
+  models: Partial<Record<KeyProvider, { addable: string[]; added: string[]; keyPresent: boolean }>>;
 };
 
 /** True inside the desktop shell, the only place keys can be kept. */
@@ -63,6 +69,9 @@ const outcomeOf = (reply: Record<string, unknown> | null): string => (reply === 
 const refusal = (outcome: string): Refusal => (outcome === "busy" || outcome === "unavailable" || outcome === "unsupported" ? outcome : "failed");
 const oneOf = <T extends string>(list: readonly T[], value: unknown): T | null => (list as readonly unknown[]).includes(value) ? (value as T) : null;
 const LAST4 = /^[\x21-\x7E]{4}$/;
+/** A model id as the host sends it: the bridge's id syntax (`models.rs check`) without the checks the host already made. */
+const MODEL_ID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
+const modelIds = (value: unknown): string[] => (Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && MODEL_ID.test(id)) : []);
 const PROVIDERS: readonly Provider[] = ["claude_code", "anthropic", "chatgpt", "openai", "grok", "zai", "deepseek", "opencode"];
 
 /** Reads the status, or the refusal when the host did not answer one (no host, a refusal, or a reply of another shape). */
@@ -83,6 +92,13 @@ export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
     const provider = oneOf(KEY_PROVIDERS, row?.provider);
     if (provider !== null) saved[provider] = typeof row.last4 === "string" && LAST4.test(row.last4) ? row.last4 : null;
   }
+  const models: AiStatus["models"] = {};
+  for (const item of Array.isArray(reply.models) ? reply.models : []) {
+    const row = item as { provider?: unknown; addable?: unknown; added?: unknown; key_present?: unknown };
+    const provider = oneOf(KEY_PROVIDERS, row?.provider);
+    const addable = modelIds(row?.addable);
+    if (provider !== null && addable.length > 0) models[provider] = { addable, added: modelIds(row.added), keyPresent: row.key_present === true };
+  }
   return {
     keys: reply.keys === true,
     checkable: reply.checkable === true,
@@ -91,6 +107,7 @@ export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
     saved,
     problem: oneOf(KEY_PROBLEMS, reply.problem),
     notice: oneOf(KEY_NOTICES, reply.notice),
+    models,
   };
 }
 
@@ -136,5 +153,16 @@ export async function testService(model: string): Promise<TestOutcome> {
     const mark = reply.app_key !== true ? "none" : typeof reply.last4 === "string" && LAST4.test(reply.last4) ? reply.last4 : "short";
     return { kind: "tested", result: oneOf(TEST_RESULTS, reply.result) ?? "service_error", mark };
   }
+  return { kind: refusal(outcome) };
+}
+
+export type ModelResult = { kind: "saved"; added: string[] } | { kind: "refused"; problem: ModelProblem } | { kind: Refusal };
+
+/** Turns one model of the service's list on or off in the model menu. The host answers with every model that is on for the service. */
+export async function setModel(provider: KeyProvider, model: string, on: boolean): Promise<ModelResult> {
+  const reply = await call({ action: "model", provider, model, on });
+  const outcome = outcomeOf(reply);
+  if (reply !== null && outcome === "model_saved") return { kind: "saved", added: modelIds(reply.added) };
+  if (reply !== null && outcome === "model_refused") return { kind: "refused", problem: oneOf(MODEL_PROBLEMS, reply.reason) ?? "not_saved" };
   return { kind: refusal(outcome) };
 }

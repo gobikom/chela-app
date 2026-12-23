@@ -14,6 +14,8 @@ import { Icon } from "../ui/icons";
 import { PROVIDER_LETTER } from "../ui/ProviderTile";
 import { Notice } from "../ui/Notice";
 import { KEY_PROVIDERS, type KeyProvider } from "../bridge/ai-services";
+import { MODEL_LIMIT } from "../bridge/management";
+import { Switch } from "../ui/Switch";
 import { KeyField, StatusPill, TestButton, TestResultLine, useAiLive, type Live } from "./AiLive";
 
 
@@ -160,6 +162,57 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
   );
 }
 
+/**
+ * "Add a model" on a key card (#486): switches for the models the host lists for the service. Each applies at once
+ * (a Switch, not a checkbox beside a Save). Without a key there are no switches, so none can add a model that then
+ * could not run. Only where the live status exists; a service with no list shows nothing.
+ */
+function AddModels({ provider, live }: { provider: KeyProvider; live: Live }) {
+  const { t } = useTranslation();
+  const choice = useModelChoice();
+  const [open, setOpen] = useState(false);
+  const body = useId();
+  const hint = useId();
+  const row = live.status.models[provider];
+  if (row === undefined || row.addable.length === 0) return null;
+  const service = t(`ai.provider.${provider}`);
+  // The host's own key check (saved or in its environment): not chela's status, which can be busy or fail.
+  if (!row.keyPresent) return <p className="m-0 text-muted">{t("ai.models.need_key", { service })}</p>;
+  const full = choice.models.length >= MODEL_LIMIT;
+  const problem = live.modelNotice;
+  return (
+    <div className="flex flex-col gap-2">
+      <div>
+        <Button variant="secondary" size="sm" aria-expanded={open} aria-controls={body} onClick={() => setOpen(!open)}>
+          {t("ai.models.add")}<span className="sr-only"> {service}</span>
+          <span aria-hidden="true" className={`inline-flex ${open ? "rotate-90" : ""}`}><Icon name="chevron" size={14} /></span>
+        </Button>
+      </div>
+      <div id={body} hidden={!open} className="flex flex-col gap-2">
+        {open && (
+          <>
+            <p id={hint} className="m-0 text-13 text-muted">{t("ai.models.hint", { service })}</p>
+            <div role="group" aria-label={t("ai.models.add")} aria-describedby={hint} className="flex flex-col gap-1">
+              {row.addable.map((id) => {
+                const on = row.added.includes(id);
+                // A pending switch is aria-disabled, not disabled, so focus stays where it is; the guard stops a second activation.
+                const saving = live.savingModels.has(id);
+                return (
+                  <Switch key={id} size="sm" label={modelLabel(id)} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
+                    className={saving ? "opacity-60" : ""} aria-disabled={saving || undefined} disabled={!on && full}
+                    onChange={(next) => { if (!saving) void live.setModel(provider, id, next); }} />
+                );
+              })}
+            </div>
+            {full && <p className="m-0 text-13 text-muted">{t("ai.models.full", { max: MODEL_LIMIT })}</p>}
+          </>
+        )}
+      </div>
+      {problem !== null && <Notice tone="warn" role="alert">{t(`ai.models.problem.${problem}`, { max: MODEL_LIMIT })}</Notice>}
+    </div>
+  );
+}
+
 /** A copy-only sign-in command with the steps that the real CLI follows (a link and a device code; it opens no browser). */
 function DeviceSteps({ command }: { command: string }) {
   const { t } = useTranslation();
@@ -243,9 +296,15 @@ export function AiServices() {
   const choice = useModelChoice();
   const live = useAiLive();
   const modelOf = (provider: Provider) => choice.models.find((m) => m.provider === provider)?.id ?? null;
-  const row = (provider: Provider, children?: ReactNode) => (
-    <AccountRow key={provider} provider={provider} failed={failedProvider === provider} live={live} model={modelOf(provider)}>{children}</AccountRow>
-  );
+  const row = (provider: Provider, children?: ReactNode) => {
+    // A key card with a closed model list gets its "Add a model" control (#486); only where the live status exists.
+    const more = live && isKeyProvider(provider) ? <AddModels provider={provider} live={live} /> : undefined;
+    return (
+      <AccountRow key={provider} provider={provider} failed={failedProvider === provider} live={live} model={modelOf(provider)}>
+        {more === undefined ? children : <>{children}{more}</>}
+      </AccountRow>
+    );
+  };
   const failedProvider = failure !== null && STATUS[failure] !== undefined && info !== null ? info.provider : null;
   // Services the bridge offers (or the task runs) beyond the fixed rows get a row too, so none is hidden.
   // A service may bill per use or by subscription (OpenCode Zen vs Go, Z.ai): unless it is known to be pay-per-use it
@@ -285,7 +344,7 @@ export function AiServices() {
         <section className="flex flex-col gap-2">
           <h2 className="lbl">{t("ai.group.other")}</h2>
           <Card as="ul" variant="list">
-            {neutral.map((provider) => row(provider, provider === "opencode" && modelOf("opencode") === null ? <p className="text-muted">{t("ai.opencode.add_model")}</p> : undefined))}
+            {neutral.map((provider) => row(provider))}
           </Card>
         </section>
       )}
