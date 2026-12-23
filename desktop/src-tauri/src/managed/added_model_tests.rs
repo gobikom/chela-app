@@ -97,22 +97,23 @@ async fn an_added_model_joins_the_menu_after_the_config_models_and_is_saved() {
     let dir = tempfile::tempdir().unwrap();
     let (managed, prefs) = start(dir.path(), &["glm-5.2"], None, &keys);
     let mut socket = manage(&managed).await;
-    // Click order is not menu order: the closed list's order is.
+    // Menu order is add order (#491).
     assert_eq!(
         managed.set_added_model(Provider::Opencode, GPT, true, &keys),
         ModelSave::Saved(vec![GPT.into()])
     );
     assert_eq!(
         managed.set_added_model(Provider::Opencode, GLM, true, &keys),
-        ModelSave::Saved(vec![GLM.into(), GPT.into()])
+        ModelSave::Saved(vec![GPT.into(), GLM.into()])
     );
-    menu(&managed, &mut socket, &[DEFAULT, "glm-5.2", GLM, GPT]).await;
-    assert_eq!(saved(&prefs)["added_models"], json!([GLM, GPT]));
-    // A repeat is the same write.
+    menu(&managed, &mut socket, &[DEFAULT, "glm-5.2", GPT, GLM]).await;
+    assert_eq!(saved(&prefs)["added_models"], json!([GPT, GLM]));
+    // A repeat of the first id changes nothing, not even the order.
     assert_eq!(
-        managed.set_added_model(Provider::Opencode, GLM, true, &keys),
-        ModelSave::Saved(vec![GLM.into(), GPT.into()])
+        managed.set_added_model(Provider::Opencode, GPT, true, &keys),
+        ModelSave::Saved(vec![GPT.into(), GLM.into()])
     );
+    assert_eq!(saved(&prefs)["added_models"], json!([GPT, GLM]));
     // Remove one: gone from the menu and the file.
     assert_eq!(
         managed.set_added_model(Provider::Opencode, GLM, false, &keys),
@@ -265,9 +266,11 @@ async fn no_store_or_a_failed_write_is_not_saved_and_an_unknown_id_is_not_offere
         ModelSave::NotSaved
     );
     assert!(managed.added_models().is_empty() && !managed.catalog_has(GLM));
-    // An id outside the closed list, or for another provider, is refused before anything.
+    // An id that fails the id rule, or is for another provider, is refused before anything.
     for (provider, id) in [
-        (Provider::Opencode, "opencode/not-listed"),
+        (Provider::Opencode, "opencode/-flag"),
+        (Provider::Opencode, "opencode/"),
+        (Provider::ClaudeCode, "agent/-x"),
         (Provider::Opencode, "glm-5.2"),
         (Provider::Anthropic, GLM),
         (Provider::Anthropic, "claude-sonnet-5"),
@@ -460,5 +463,74 @@ async fn a_legacy_default_refuses_a_toggle_with_a_fixed_result() {
         ModelSave::Unavailable
     );
     assert!(!prefs.join(FILE_NAME).exists());
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_model_added_by_id_survives_a_restart_and_reaches_the_launch_task() {
+    const BY_ID: &str = "opencode/kimi-k3";
+    let dir = tempfile::tempdir().unwrap();
+    let (managed, prefs) = start(dir.path(), &[], None, &keys);
+    assert_eq!(
+        managed.set_added_model(Provider::Opencode, BY_ID, true, &keys),
+        ModelSave::Saved(vec![BY_ID.into()])
+    );
+    assert_eq!(saved(&prefs)["added_models"], json!([BY_ID]));
+    // Pick it through the normal preferences path, then reopen the same store.
+    let offered = Catalog::with_added(DEFAULT, &[], &[BY_ID.to_owned()]).unwrap();
+    let base = managed.revisions().0;
+    assert_eq!(
+        managed.set_preferences(base, None, None, offered.get(BY_ID), None, None, None, None),
+        Save::Written
+    );
+    assert_eq!(saved(&prefs)["model"], BY_ID);
+    managed.close_listener();
+    let (managed, _) = start(dir.path(), &[], None, &keys);
+    assert!(managed.catalog_has(BY_ID));
+    let launched = managed.launch_start().model.expect("the remembered model");
+    assert_eq!(launched.as_str(), BY_ID);
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_claude_code_model_is_offered_without_any_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (managed, prefs) = start(dir.path(), &[], None, &no_keys);
+    let mut socket = manage(&managed).await;
+    assert_eq!(
+        managed.set_added_model(Provider::ClaudeCode, "agent/opus", true, &no_keys),
+        ModelSave::Saved(vec!["agent/opus".into()])
+    );
+    menu(&managed, &mut socket, &[DEFAULT, "agent/opus"]).await;
+    assert_eq!(saved(&prefs)["added_models"], json!(["agent/opus"]));
+    // An OpenCode id beside it still needs its key.
+    assert_eq!(
+        managed.set_added_model(Provider::Opencode, GLM, true, &no_keys),
+        ModelSave::Saved(vec!["agent/opus".into(), GLM.into()])
+    );
+    menu(&managed, &mut socket, &[DEFAULT, "agent/opus"]).await;
+    managed.close_listener();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_unsafe_id_is_not_offered_and_nothing_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let (managed, prefs) = start(dir.path(), &[], None, &keys);
+    let before = fs::read(prefs.join(FILE_NAME)).ok();
+    for (provider, id) in [
+        (Provider::ClaudeCode, "agent/-x"),
+        (Provider::ClaudeCode, "agent/"),
+        (Provider::ClaudeCode, "agent/a b"),
+        (Provider::Opencode, "opencode/a//b"),
+        (Provider::Opencode, "chela/opencode/x"),
+    ] {
+        assert_eq!(
+            managed.set_added_model(provider, id, true, &keys),
+            ModelSave::NotOffered,
+            "{id}"
+        );
+    }
+    assert_eq!(fs::read(prefs.join(FILE_NAME)).ok(), before);
+    assert!(managed.added_models().is_empty());
     managed.close_listener();
 }

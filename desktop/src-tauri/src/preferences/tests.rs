@@ -404,9 +404,9 @@ fn the_worst_case_record_fits_the_size_limit() {
                 model: Some("m".repeat(models::MAX_MODEL_BYTES)),
             })
             .collect(),
-        added_models: models::addable(models::Provider::Opencode)
-            .iter()
-            .map(|id| (*id).to_owned())
+        // The most the menu holds, each id at the byte limit (#491).
+        added_models: (0..models::MAX_MODELS)
+            .map(|i| format!("opencode/{i}{}", "a".repeat(models::MAX_MODEL_BYTES - 10)))
             .collect(),
     };
     let bytes = encode(&record).unwrap();
@@ -623,23 +623,32 @@ fn added_models_round_trip() {
 }
 
 #[test]
-fn added_models_decode_drops_unknown_ids() {
+fn added_models_decode_drops_ids_that_fail_the_id_rule() {
     let value = json!({"language":"th","model":"glm-5.2","added_models":[
-        "opencode/glm-5.2", "opencode/x-not-known", 5, "opencode/glm-5.2", "-bad", "glm-5.2", null]});
+        "opencode/glm-5.2", "opencode/kimi-k3", 5, "opencode/glm-5.2", "-bad", "glm-5.2", null,
+        "agent/-x", "gpt-6", "opencode/", "opencode/a b", "agent/sonnet"]});
     let record = decode(value.to_string().as_bytes()).unwrap();
-    assert_eq!(record.added_models, ["opencode/glm-5.2"]);
+    assert_eq!(
+        record.added_models,
+        ["opencode/glm-5.2", "opencode/kimi-k3", "agent/sonnet"]
+    );
     assert_eq!(record.language, Some(Language::Th));
     assert_eq!(record.model.as_deref(), Some("glm-5.2"));
-    // File order does not decide the menu order: the closed list's does.
+    // File order is the add order and is kept (#491).
     let value = json!({"added_models":["opencode/gpt-5.5","opencode/deepseek-v4.1-flash","opencode/glm-5.2"]});
     assert_eq!(
         decode(value.to_string().as_bytes()).unwrap().added_models,
         [
+            "opencode/gpt-5.5",
             "opencode/deepseek-v4.1-flash",
-            "opencode/glm-5.2",
-            "opencode/gpt-5.5"
+            "opencode/glm-5.2"
         ]
     );
+    // More than the menu holds is cut at the limit, keeping the first valid ones.
+    let nine: Vec<String> = (0..9).map(|i| format!("opencode/m{i}")).collect();
+    let value = json!({ "added_models": nine });
+    let record = decode(value.to_string().as_bytes()).unwrap();
+    assert_eq!(record.added_models, nine[..models::MAX_MODELS]);
     // A value that is not a list reads as empty.
     for bad in [
         json!("opencode/glm-5.2"),

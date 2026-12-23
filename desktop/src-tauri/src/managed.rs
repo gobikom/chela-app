@@ -178,11 +178,16 @@ fn catalog(
     )
 }
 
-/// The providers that have a key now. Reads the key file: call it before taking any lock.
+/// The providers whose added models are offered now: those with an add list that have a key, and
+/// Claude Code, which has none (it uses the person's Claude Code sign-in; #491). Reads the key
+/// file: call it before taking any lock.
 fn present_providers(key_present: &dyn Fn(Provider) -> bool) -> Vec<Provider> {
     Provider::ALL
         .into_iter()
-        .filter(|provider| !models::addable(*provider).is_empty() && key_present(*provider))
+        .filter(|provider| {
+            models::prefix(*provider).is_some()
+                && (*provider == Provider::ClaudeCode || key_present(*provider))
+        })
         .collect()
 }
 
@@ -954,9 +959,9 @@ impl Managed {
             .unwrap_or_default()
     }
 
-    /// Turns `id` on or off in the menu (#486). Defence in depth after the carrier: only an id of
-    /// the provider's closed list. Disk first, then memory, under the saving lock, like
-    /// [`Self::set_bots`]; the catalog is rebuilt, and a remembered model that is no longer offered
+    /// Turns `id` on or off in the menu (#486). Defence in depth after the carrier: only an id
+    /// that passes [`models::addable_id`] for its provider. Disk first, then memory, under the
+    /// saving lock, like [`Self::set_bots`]; the catalog is rebuilt, and a remembered model that is no longer offered
     /// falls back to the default with `model_reset`, bumping the preferences revision so an older
     /// write is `Stale`. A repeated toggle is the same write. The caller publishes.
     ///
@@ -971,7 +976,7 @@ impl Managed {
         on: bool,
         key_present: &dyn Fn(Provider) -> bool,
     ) -> ModelSave {
-        if !models::addable(provider).contains(&id) {
+        if !models::addable_id(provider, id) {
             return ModelSave::NotOffered;
         }
         let _catalog = self.lock_catalog();
@@ -987,16 +992,16 @@ impl Managed {
                 return ModelSave::Unavailable;
             }
             let mut next = session.added.clone();
-            next.retain(|known| known != id);
+            // An id that is already on keeps its place: a repeat Add is a no-op, so it never
+            // moves it to the end of the menu.
             if on {
-                next.push(id.to_owned());
+                if !next.iter().any(|known| known == id) {
+                    next.push(id.to_owned());
+                }
+            } else {
+                next.retain(|known| known != id);
             }
-            // The closed list's order, so the menu order never depends on the click order.
-            next.sort_by_key(|known| {
-                models::addable(Provider::for_id(known))
-                    .iter()
-                    .position(|listed| listed == known)
-            });
+            // Add order: the menu shows the models in the order they were turned on (#491).
             if on && !fits(&session.config, &session.extras, &next) {
                 return ModelSave::Full;
             }
