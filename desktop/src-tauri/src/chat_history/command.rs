@@ -126,6 +126,6 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
 }
 
 /// The one fixed log line. Both words come from closed sets.
-pub(crate) fn log_line(action: &'static str, code: &'static str) -> String {
+pub(super) fn log_line(action: &'static str, code: &'static str) -> String {
     format!("chela-app: chat history {action} {code}\n")
 }

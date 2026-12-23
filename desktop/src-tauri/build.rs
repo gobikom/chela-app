@@ -23,6 +23,7 @@ fn main() {
             "connectors",
             "connectors_exec",
             "ai_services",
+            "chat_history",
         ]),
     ))
     .expect("failed to run tauri-build");

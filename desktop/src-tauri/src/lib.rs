@@ -3,7 +3,6 @@
 //! (invariant (iii)).
 
 mod ai_services;
-#[allow(dead_code)] // wired to a command in the next commit (#483)
 mod chat_history;
 // Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
 mod connectors;
@@ -130,6 +129,7 @@ pub fn run() {
             }
             // Where the API-key file lives (#476): the app's per-user data folder. No path is logged.
             if let Ok(dir) = app.path().app_data_dir() {
+                chat_history::init(dir.clone());
                 keys::init(dir);
             }
             // The Setup window is built here, not from the config, so its first frame has the saved Theme (#387).
@@ -148,6 +148,7 @@ pub fn run() {
         connectors::connectors,
         connectors::connectors_exec,
         ai_services::ai_services,
+        chat_history::chat_history,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
@@ -170,6 +171,7 @@ pub fn run() {
         connectors::connectors,
         connectors::connectors_exec,
         ai_services::ai_services,
+        chat_history::chat_history,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,

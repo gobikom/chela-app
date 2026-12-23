@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use tauri::WebviewWindow;
 use tempfile::NamedTempFile;
 
 mod command;
@@ -138,6 +139,7 @@ pub(crate) enum HistoryError {
 }
 
 impl HistoryError {
+    #[cfg(test)]
     pub(crate) fn code(self) -> &'static str {
         match self {
             Self::Unavailable => "unavailable",
@@ -621,6 +623,54 @@ impl Store {
             Ok(())
         }
     }
+}
+
+/// Fixed refusal text for a window or origin that may not call this command.
+const FAILED: &str = "chat_history failed";
+
+fn gate(window: &WebviewWindow) -> Result<(), &'static str> {
+    let url = window.url().ok();
+    if let Err(why) =
+        crate::picker::authorize(window.label(), url.as_ref(), crate::picker::granted())
+    {
+        crate::stop_log::warning(format!("chela-app: chat history refused ({why:?})\n"));
+        return Err(FAILED);
+    }
+    Ok(())
+}
+
+/// The command behind Earlier chats and Settings › About › Clear chat history (#483). The request arrives as
+/// plain JSON and is read only after the window is authorised, so a malformed one from an unauthorised page
+/// gets the same fixed refusal as any other call.
+#[tauri::command]
+pub(crate) async fn chat_history(
+    window: WebviewWindow,
+    request: serde_json::Value,
+) -> Result<command::Reply, &'static str> {
+    gate(&window)?;
+    let request = match command::decode(request) {
+        Ok(request) => request,
+        Err(reply) => {
+            crate::stop_log::warning(command::log_line("request", reply.code()));
+            return Ok(reply);
+        }
+    };
+    let action = request.action();
+    let Some(root) = root().filter(|_| supported()) else {
+        return Ok(command::Reply::NotOffered);
+    };
+    let store = Store::new(root.to_path_buf());
+    // Disk I/O: off the async runtime's threads.
+    let done = tauri::async_runtime::spawn_blocking(move || match HISTORY.lock() {
+        Ok(mut st) => command::handle(&store, &mut st, request),
+        Err(_) => command::Reply::NotSaved,
+    })
+    .await;
+    let reply = done.unwrap_or(command::Reply::NotSaved);
+    if reply.is_failure() {
+        crate::stop_log::warning(command::log_line(action, reply.code()));
+    }
+    Ok(reply)
 }
 
 /// Removes the staged file (best effort; the error being reported is the primary one).
