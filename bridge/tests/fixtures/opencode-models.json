@@ -1,0 +1,1770 @@
+{
+ "_note": "Trimmed snapshot of GET https://opencode.ai/inference/openai/v1/models taken 2026-12-23; only the fields the id checks read.",
+ "object": "list",
+ "data": [
+  {
+   "id": "big-pickle",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "mimo-v2.6-flash-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "deepseek-v4.1-flash-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "claude-fable-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "jev-1.13",
+   "type": "decision",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "systemone": {}
+   }
+  },
+  {
+   "id": "claude-fable-5-1",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-haiku-4-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-haiku-5-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-opus-4-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-opus-4-6",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-opus-4-7",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-opus-4-8",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-opus-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-opus-5-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-sonnet-4-6",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-sonnet-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-sonnet-5-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "deepseek-v4.1-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "deepseek-v4-pro",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "gemini-3.5-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "gemini-3.5-flash-lite",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "gemini-3.6-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "gemini-3.7-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "gemini-3.8-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "gemini-4-argon",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "glm-5.3",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "glm-5.3-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "gpt-5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5-codex",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.1",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.1-codex",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.1-codex-max",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.1-codex-mini",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.2",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.2-codex",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.3-codex",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.3-codex-spark",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.4",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.4-mini",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.4-nano",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.4-pro",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.5-pro",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.6-luna",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.6-sol",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-6-astra",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-6-sol",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-6.1-sol",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-6-luna",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-5.6-terra",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-image-2.5-sunburst",
+   "type": "image",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "images": {}
+   }
+  },
+  {
+   "id": "grok-4.5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "grok-4.6",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "grok-4.7",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "grok-build-0.1",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "kimi-k3",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "minimax-m2.5",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "minimax-m2.7",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "minimax-m3",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "muse-spark-1.2",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "muse-spark-1.3",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "muse-wonder-1.0",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "mistral-large-4",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "qwen3.5-plus",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "qwen3.6-plus",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "qwen3.8-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "qwen3.8-max",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "gpt-live-1",
+   "type": "realtime",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "live": {}
+   }
+  },
+  {
+   "id": "iceman-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "nemotron-3.5-super-vl-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "jev-1.13-free",
+   "type": "decision",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "systemone": {}
+   }
+  },
+  {
+   "id": "nemotron-3.5-lightning-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "muse-ember-1.0",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "claude-fable-5-2",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "gemini-4-carbon",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "gemini-decision-1",
+   "type": "decision",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "systemone": {}
+   }
+  },
+  {
+   "id": "gpt-6-luna-decision",
+   "type": "decision",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "systemone": {}
+   }
+  },
+  {
+   "id": "gemini-4-hydrogen",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "gemini-nano-banana-2.1",
+   "type": "image",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "images": {},
+    "generate-content": {}
+   }
+  },
+  {
+   "id": "hy4-flash-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "grok-imagine-image-2.0",
+   "type": "image",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "images": {}
+   }
+  },
+  {
+   "id": "minimax-h3-image",
+   "type": "image",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "images": {}
+   }
+  },
+  {
+   "id": "gpt-6.2-sol",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gpt-6.2-astra",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "gemini-4-neon",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "minimax-h3-video",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "seedance-2.5",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "text-embedding-3-small",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "text-embedding-3-large",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "gemini-embedding-001",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "gemini-embedding-2",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "codestral-embed",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "mistral-embed",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "qwen3-embedding-8b",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "bge-m3",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "cohere-embed-v5-fast",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "cohere-embed-v5-pro",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "voyage-4",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "voyage-code-4",
+   "type": "embedding",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "embeddings": {}
+   }
+  },
+  {
+   "id": "gemini-omni-1.2-flash",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "gpt-live-1.1",
+   "type": "realtime",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "live": {}
+   }
+  },
+  {
+   "id": "jev-1.14",
+   "type": "decision",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "systemone": {}
+   }
+  },
+  {
+   "id": "grok-imagine-video-1.5",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "grok-imagine-video-1.5-lite",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "kimi-k3.1-pro",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "gpt-transcribe",
+   "type": "transcription",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "transcriptions": {}
+   }
+  },
+  {
+   "id": "grok-voice-transcribe-2.0",
+   "type": "transcription",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "transcriptions": {}
+   }
+  },
+  {
+   "id": "subq-savant-1.4-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "deepseek-v4.1-flash-ultra-fast",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "amazon-ergo-1.0",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "qwen3.8-omni-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "muse-ember-1.1-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "flint-v1.1-free",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "seedance-2.5-flash",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "veo-3.1",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "veo-3.1-fast",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "gemini-nano-banana-3",
+   "type": "image",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "images": {},
+    "generate-content": {}
+   }
+  },
+  {
+   "id": "seedream-5.5",
+   "type": "image",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "images": {}
+   }
+  },
+  {
+   "id": "gpt-6.3-astra",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "grok-voice-tts-1.0",
+   "type": "speech",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "speech": {}
+   }
+  },
+  {
+   "id": "sonic-3",
+   "type": "speech",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "speech": {}
+   }
+  },
+  {
+   "id": "kokoro-82m",
+   "type": "speech",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "speech": {}
+   }
+  },
+  {
+   "id": "gemini-3.8-flash-tts",
+   "type": "speech",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "speech": {}
+   }
+  },
+  {
+   "id": "gemini-3.8-flash-lite-tts",
+   "type": "speech",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "speech": {}
+   }
+  },
+  {
+   "id": "voxtral-tts-3",
+   "type": "speech",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "speech": {}
+   }
+  },
+  {
+   "id": "gemini-transcribe-1",
+   "type": "transcription",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "transcriptions": {}
+   }
+  },
+  {
+   "id": "voxtral-mini-transcribe-3",
+   "type": "transcription",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "transcriptions": {}
+   }
+  },
+  {
+   "id": "voxtral-small-transcribe-3",
+   "type": "transcription",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "transcriptions": {}
+   }
+  },
+  {
+   "id": "whisper-large-v3",
+   "type": "transcription",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "transcriptions": {}
+   }
+  },
+  {
+   "id": "whisper-large-v3-turbo",
+   "type": "transcription",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "transcriptions": {}
+   }
+  },
+  {
+   "id": "deepseek-v4.1-flash-fast",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "gemini-decision-2",
+   "type": "decision",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "systemone": {}
+   }
+  },
+  {
+   "id": "muse-image-2.0",
+   "type": "image",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "images": {}
+   }
+  },
+  {
+   "id": "muse-video-2.0",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "jev-1.16",
+   "type": "decision",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "systemone": {}
+   }
+  },
+  {
+   "id": "gemini-helium",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "generate-content": {},
+    "interactions": {}
+   }
+  },
+  {
+   "id": "muse-ember-1.1",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "responses": {}
+   }
+  },
+  {
+   "id": "glm-5.3-fast",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "kimi-k3.1-pro-fast",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "minimax-m3.1-flash",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "hy4",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "nemotron-3.5-super-vl",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "chat-completions": {}
+   }
+  },
+  {
+   "id": "minimax-h3-highspeed",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "minimax-h3-lite",
+   "type": "video",
+   "capabilities": {
+    "tools": {
+     "supported": false
+    }
+   },
+   "api": {
+    "videos": {}
+   }
+  },
+  {
+   "id": "claude-opus-5-6",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  },
+  {
+   "id": "claude-sonnet-5-6",
+   "type": "chat",
+   "capabilities": {
+    "tools": {
+     "supported": true
+    }
+   },
+   "api": {
+    "messages": {}
+   }
+  }
+ ]
+}
