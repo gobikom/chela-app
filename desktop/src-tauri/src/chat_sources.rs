@@ -1,0 +1,1006 @@
+//! Finding the chats Claude Code and Codex keep on this Mac (#492, PR 1: discovery only).
+//!
+//! Invariant: no source path, folder name or file name ever leaves this process (not to the page, a log
+//! line, an error text, `Debug` output or any stored file), and only regular, non-link files at the fixed
+//! depth and name shape under the two fixed roots are read, within the count, size and time caps. The page
+//! gets fixed metadata only: an opaque id (a small number from the table of the latest scan), a title, a
+//! date, a size, the source and whether the chat is already imported.
+//!
+//! Links: every ancestor is looked up by path with `symlink_metadata`, and a root, folder or file that is
+//! itself a link is skipped. That is a check of the path at one moment, not a hold on it: a same-user process
+//! swapping a folder between the check and the `read_dir` is out of scope (as for `keys.rs`). The one thing
+//! that is held is the final file: it is opened `O_NOFOLLOW | O_NONBLOCK` and the type and `(dev, ino)` are
+//! checked on the open descriptor, which must be the one the walk saw.
+//!
+//! Codex files are listed only when their first line is a `session_meta` record, read through the same
+//! bounded, identity-checked reader as the title. Titles come from the first [`HEAD_MAX`] bytes.
+//!
+//! Time: one total budget ([`TOTAL_BUDGET`]). The walk (and the Codex header reads) may use the first
+//! [`WALK_BUDGET`] of it; the title reads get what is left. The clock is checked before every directory is
+//! opened, before every entry, and between every chunk read of a line; when it runs out the work stops at
+//! once and the reply is `partial`. An I/O error other than "not found" also makes the reply `partial`.
+//!
+//! The command does not trust the walk to honour the clock: it runs the scan on its own detached thread and
+//! waits at most [`TOTAL_BUDGET`] plus [`WAIT_MARGIN`] ([`bounded`], after `bridge/src/preview.rs`). When the
+//! wait is over it answers `unavailable`; the thread keeps the "a scan is running" slot until it really ends
+//! (a second request answers `busy`), and its late result is discarded (a per-scan ticket decides, under
+//! lock, whether the scan may replace the table).
+//!
+//! The scan never touches the history store in this part: the keys of already-imported chats arrive from the
+//! caller (none in PR 1), and the scan holds no lock but its own table's.
+use crate::chat_history::command::Reply;
+use crate::import_chat::{Identity, identity_of, open, same_file};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+/// The most chats one scan lists (the newest by modified time).
+pub(crate) const LIST_MAX: usize = 1_000;
+/// The most directory entries one scan reads.
+pub(crate) const VISIT_MAX: usize = 20_000;
+/// The whole scan (walk, headers and titles) must end within this.
+const TOTAL_BUDGET: Duration = Duration::from_secs(3);
+/// The part of [`TOTAL_BUDGET`] the walk may use; titles get the rest (at least one second).
+const WALK_BUDGET: Duration = Duration::from_secs(2);
+/// How long past [`TOTAL_BUDGET`] the command waits for the scan thread before it gives up on it.
+const WAIT_MARGIN: Duration = Duration::from_millis(500);
+/// The most bytes of a file read to find its title.
+const HEAD_MAX: u64 = 1024 * 1024;
+/// A line longer than this is skipped, not parsed.
+const LINE_MAX: usize = 256 * 1024;
+/// The most characters of a title.
+const TITLE_CHARS: usize = 80;
+/// The latest time a JavaScript `Date` can hold (ms), as in the history store.
+const TIME_MAX: i64 = 8_640_000_000_000_000;
+
+/// Where a chat came from. These are the wire words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Source {
+    ClaudeCode,
+    Codex,
+}
+
+/// Both sources, in the order a reply lists them.
+const SOURCES: [Source; 2] = [Source::ClaudeCode, Source::Codex];
+
+/// Whether a source's folder is there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Status {
+    Found,
+    Missing,
+}
+
+/// One source in a reply: its status and how many chats are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct SourceState {
+    source: Source,
+    status: Status,
+    count: usize,
+}
+
+/// One chat in a reply. Fixed metadata only; never a path or a file name. `Debug` prints nothing of it.
+#[derive(Serialize, Clone, PartialEq, Eq)]
+pub(crate) struct Row {
+    id: u32,
+    title: Option<String>,
+    modified: i64,
+    bytes: u64,
+    source: Source,
+    imported: bool,
+}
+
+impl std::fmt::Debug for Row {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Row")
+    }
+}
+
+/// The count and time caps of one scan. Tests pass smaller ones.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) list_max: usize,
+    pub(crate) visit_max: usize,
+}
+
+impl Limits {
+    pub(crate) const DEFAULT: Self = Self {
+        list_max: LIST_MAX,
+        visit_max: VISIT_MAX,
+    };
+}
+
+/// One chat file the walk found. Holds the path: no `Debug`, no `Serialize`.
+#[derive(Clone)]
+struct Found {
+    path: PathBuf,
+    identity: Identity,
+    modified: i64,
+    bytes: u64,
+    source: Source,
+    /// The session id from the file name (a uuid): the key for "already imported".
+    origin: String,
+}
+
+fn roots(home: &Path) -> [(Source, PathBuf); 2] {
+    [
+        (Source::ClaudeCode, home.join(".claude").join("projects")),
+        (Source::Codex, home.join(".codex").join("sessions")),
+    ]
+}
+
+/// Whether `path` is a real folder (not a link). "Not there" is `false`; any other error also makes the
+/// answer `false` and marks the scan incomplete.
+fn real_dir(path: &Path, budget: &mut Budget) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_dir(),
+        Err(error) => {
+            // A parent that is a file answers `NotADirectory`: the same as not being there.
+            if error.kind() != std::io::ErrorKind::NotADirectory {
+                budget.failed(&error);
+            }
+            false
+        }
+    }
+}
+
+/// A root is there only when it and its parent (`.claude`, `.codex`) are real folders, not links.
+fn root_status(root: &Path, budget: &mut Budget) -> Status {
+    if root.parent().is_some_and(|parent| real_dir(parent, budget)) && real_dir(root, budget) {
+        Status::Found
+    } else {
+        Status::Missing
+    }
+}
+
+/// The visit count and the clock of one walk.
+struct Budget<'a> {
+    visited: usize,
+    visit_max: usize,
+    over: &'a dyn Fn() -> bool,
+    /// A cap or the clock ran out: the whole walk stops.
+    stopped: bool,
+    /// Something could not be read (an error other than "not found"): the result is not complete.
+    incomplete: bool,
+    /// Directories opened (tests check that none is opened after the budget ran out).
+    #[cfg(test)]
+    opens: usize,
+}
+
+impl Budget<'_> {
+    /// Whether work may go on; asked before every directory or file is opened. Once false, always false.
+    fn check(&mut self) -> bool {
+        if self.stopped {
+            return false;
+        }
+        if (self.over)() {
+            self.stopped = true;
+            return false;
+        }
+        true
+    }
+
+    /// Counts one entry against the visit cap (the clock is checked separately, before the iterator advances).
+    fn count(&mut self) -> bool {
+        if self.stopped {
+            return false;
+        }
+        self.visited += 1;
+        if self.visited > self.visit_max {
+            self.stopped = true;
+            return false;
+        }
+        true
+    }
+
+    /// An I/O error: silent when the thing just went away, otherwise the result is not complete.
+    fn failed(&mut self, error: &std::io::Error) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            self.incomplete = true;
+        }
+    }
+
+    fn partial(&self) -> bool {
+        self.stopped || self.incomplete
+    }
+}
+
+/// Calls `f` for each entry of `dir`, each with its own `lstat`, one at a time: what `f` admits is kept
+/// even if the budget runs out on a later entry. Nothing is opened once the budget is spent; the clock is
+/// checked before the directory is opened and before every advance of the iterator, and every entry, an
+/// error one too, is counted. `f` may stop the walk (`budget.stopped`).
+fn each(
+    dir: &Path,
+    budget: &mut Budget,
+    f: &mut dyn FnMut(&mut Budget, OsString, PathBuf, std::fs::Metadata),
+) {
+    if !budget.check() {
+        return;
+    }
+    #[cfg(test)]
+    {
+        budget.opens += 1;
+    }
+    let mut read = match std::fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(error) => {
+            budget.failed(&error);
+            return;
+        }
+    };
+    loop {
+        if !budget.check() {
+            return;
+        }
+        let Some(entry) = read.next() else {
+            return;
+        };
+        if !budget.count() {
+            return;
+        }
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                budget.failed(&error);
+                continue;
+            }
+        };
+        let path = entry.path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => f(budget, entry.file_name(), path, meta),
+            Err(error) => budget.failed(&error),
+        }
+    }
+}
+
+fn uuid_shaped(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(at, b)| match at {
+            8 | 13 | 18 | 23 => *b == b'-',
+            _ => b.is_ascii_digit() || (b'a'..=b'f').contains(b),
+        })
+}
+
+fn digits(name: &OsString, len: usize) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.len() == len && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Claude Code: `<uuid>.jsonl` exactly. The origin is the uuid.
+fn claude_origin(name: &OsString) -> Option<String> {
+    let stem = name.to_str()?.strip_suffix(".jsonl")?;
+    uuid_shaped(stem).then(|| stem.to_owned())
+}
+
+/// Codex: `rollout-<anything>-<uuid>.jsonl`. The origin is the trailing uuid.
+fn codex_origin(name: &OsString) -> Option<String> {
+    let stem = name.to_str()?.strip_suffix(".jsonl")?;
+    let at = stem.len().checked_sub(36)?;
+    let (head, tail) = (stem.get(..at)?, stem.get(at..)?);
+    let head = head.strip_suffix('-')?;
+    (head.len() > "rollout-".len() && head.starts_with("rollout-") && uuid_shaped(tail))
+        .then(|| tail.to_owned())
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .map_or(0, |ms| ms.min(TIME_MAX))
+}
+
+fn found(source: Source, origin: String, path: PathBuf, meta: &std::fs::Metadata) -> Found {
+    Found {
+        path,
+        identity: identity_of(meta),
+        modified: modified_ms(meta),
+        bytes: meta.len(),
+        source,
+        origin,
+    }
+}
+
+/// `projects/<dir>/<uuid>.jsonl`: depth exactly 2. Folders inside `<dir>` (sub-agent logs) are never entered.
+fn walk_claude(root: &Path, budget: &mut Budget) -> Vec<Found> {
+    let mut out = Vec::new();
+    each(root, budget, &mut |budget, _, project, meta| {
+        if !meta.is_dir() {
+            return;
+        }
+        each(&project, budget, &mut |_, name, path, meta| {
+            if let (true, Some(origin)) = (meta.is_file(), claude_origin(&name)) {
+                out.push(found(Source::ClaudeCode, origin, path, &meta));
+            }
+        });
+    });
+    out
+}
+
+/// `sessions/YYYY/MM/DD/rollout-…-<uuid>.jsonl`: depth exactly 4, digit folders only, and a first line that
+/// is a `session_meta` record. Each file is admitted (or not) as soon as it is seen.
+fn walk_codex(root: &Path, budget: &mut Budget) -> Vec<Found> {
+    let mut out = Vec::new();
+    each(root, budget, &mut |budget, year, year_path, meta| {
+        if !(meta.is_dir() && digits(&year, 4)) {
+            return;
+        }
+        each(
+            &year_path,
+            budget,
+            &mut |budget, month, month_path, meta| {
+                if !(meta.is_dir() && digits(&month, 2)) {
+                    return;
+                }
+                each(&month_path, budget, &mut |budget, day, day_path, meta| {
+                    if !(meta.is_dir() && digits(&day, 2)) {
+                        return;
+                    }
+                    each(&day_path, budget, &mut |budget, name, path, meta| {
+                        let (true, Some(origin)) = (meta.is_file(), codex_origin(&name)) else {
+                            return;
+                        };
+                        let item = found(Source::Codex, origin, path, &meta);
+                        // A Codex session starts with a `session_meta` record; a file that does not is not one.
+                        if !budget.check() {
+                            return;
+                        }
+                        match check_header(&item, budget.over) {
+                            Header::Yes => out.push(item),
+                            Header::No => {}
+                            Header::Unreadable => budget.incomplete = true,
+                            Header::Expired => budget.stopped = true,
+                        }
+                    });
+                });
+            },
+        );
+    });
+    out
+}
+
+/// What a walk found: the newest [`Limits::list_max`] chats, newest first.
+struct Scan {
+    partial: bool,
+    statuses: Vec<(Source, Status)>,
+    items: Vec<Found>,
+}
+
+/// Walks the ticked sources. An unticked one is only checked for being there.
+fn scan(home: &Path, wanted: &[Source], limits: Limits, walk_over: &dyn Fn() -> bool) -> Scan {
+    let mut budget = Budget {
+        visited: 0,
+        visit_max: limits.visit_max,
+        over: walk_over,
+        stopped: false,
+        incomplete: false,
+        #[cfg(test)]
+        opens: 0,
+    };
+    let mut statuses = Vec::new();
+    let mut items = Vec::new();
+    for (source, root) in roots(home) {
+        // Out of time before this root: it is not probed, and is reported as not found (the reply is partial).
+        let status = if budget.check() {
+            root_status(&root, &mut budget)
+        } else {
+            Status::Missing
+        };
+        statuses.push((source, status));
+        if status == Status::Missing || !wanted.contains(&source) {
+            continue;
+        }
+        items.extend(match source {
+            Source::ClaudeCode => walk_claude(&root, &mut budget),
+            Source::Codex => walk_codex(&root, &mut budget),
+        });
+    }
+    // `read_dir` order is arbitrary: newest first, ties by origin then source, so the cut is stable.
+    items.sort_by(|a, b| (b.modified, &a.origin, a.source).cmp(&(a.modified, &b.origin, b.source)));
+    let mut partial = budget.partial();
+    if items.len() > limits.list_max {
+        items.truncate(limits.list_max);
+        partial = true;
+    }
+    Scan {
+        partial,
+        statuses,
+        items,
+    }
+}
+
+// ---- title -----------------------------------------------------------------------------------------------
+
+/// JavaScript's `\s` and `trim()` set (not Rust's: U+FEFF is in, U+0085 is out).
+fn js_ws(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
+/// The wrappers and notices the tools inject into a user turn. Copied from `INJECTED` in
+/// `ui/src/chat/import-chat.ts`; keep the two in step (the shared cases in `testdata/chat-title-cases.json`
+/// run against both).
+const INJECTED: [&str; 16] = [
+    "<command-name>",
+    "<command-message>",
+    "<command-args>",
+    "<local-command-stdout>",
+    "<local-command-stderr>",
+    "<local-command-caveat>",
+    "<system-reminder>",
+    "<environment_context>",
+    "<user_instructions>",
+    "<user-prompt-submit-hook>",
+    "<bash-input>",
+    "<bash-stdout>",
+    "<bash-stderr>",
+    "<task-notification>",
+    "# AGENTS.md",
+    "[Request interrupted by user",
+];
+
+/// `typedText` of the importer: not empty and not an injected wrapper.
+fn typed_text(text: &str) -> bool {
+    let t = text.trim_matches(js_ws);
+    !t.is_empty() && !INJECTED.iter().any(|prefix| t.starts_with(prefix))
+}
+
+/// `codexTypedText` of the importer: any user text that opens with a tag is not typed. The pattern is
+/// `^<[A-Za-z_][\w.:-]*[\s>/]`, written by hand.
+fn codex_typed_text(text: &str) -> bool {
+    if !typed_text(text) {
+        return false;
+    }
+    let t = text.trim_matches(js_ws);
+    let Some(rest) = t.strip_prefix('<') else {
+        return true;
+    };
+    let mut chars = rest.chars();
+    if !chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    {
+        return true;
+    }
+    let after = chars.find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')));
+    !after.is_some_and(|c| js_ws(c) || c == '>' || c == '/')
+}
+
+/// `codexRequest` of the importer: a prompt with attachments has a header; keep only the request.
+fn codex_request(text: &str) -> &str {
+    const FILES: &str = "# Files mentioned by the user:";
+    const REQUEST: &str = "\n## My request:\n";
+    match text.find(REQUEST) {
+        Some(at) if text.trim_start_matches(js_ws).starts_with(FILES) => {
+            &text[at + REQUEST.len()..]
+        }
+        _ => text,
+    }
+}
+
+/// `blockTexts` of the importer.
+fn block_texts<'a>(content: &'a Value, kind: &str) -> Vec<&'a str> {
+    match content {
+        Value::String(text) if kind == "text" => vec![text.as_str()],
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| {
+                let block = block.as_object()?;
+                (block.get("type")?.as_str()? == kind)
+                    .then(|| block.get("text")?.as_str())
+                    .flatten()
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The first text a person typed in this record, by the importer's own rules.
+fn typed_in(record: &Map<String, Value>, source: Source) -> Option<String> {
+    match source {
+        Source::ClaudeCode => {
+            let kind = record.get("type")?.as_str()?;
+            let message = record.get("message")?.as_object()?;
+            if !matches!(kind, "user" | "assistant") || message.get("role")?.as_str()? != "user" {
+                return None;
+            }
+            let flagged = |key: &str| record.get(key) == Some(&Value::Bool(true));
+            if [
+                "isSidechain",
+                "isMeta",
+                "isCompactSummary",
+                "isVisibleInTranscriptOnly",
+            ]
+            .into_iter()
+            .any(flagged)
+            {
+                return None;
+            }
+            block_texts(message.get("content")?, "text")
+                .into_iter()
+                .find(|t| typed_text(t))
+                .map(str::to_owned)
+        }
+        Source::Codex => {
+            if record.get("type")?.as_str()? != "response_item" {
+                return None;
+            }
+            let payload = record.get("payload")?.as_object()?;
+            if payload.get("type")?.as_str()? != "message"
+                || payload.get("role")?.as_str()? != "user"
+            {
+                return None;
+            }
+            block_texts(payload.get("content")?, "input_text")
+                .into_iter()
+                .map(codex_request)
+                .find(|t| codex_typed_text(t))
+                .map(str::to_owned)
+        }
+    }
+}
+
+/// Characters a title never keeps: controls, bidi controls, zero-width and joiner-like marks (U+061C,
+/// U+200B-U+200F, U+202A-U+202E, U+2060, U+2066-U+2069, U+FEFF). The importer derives no title and strips
+/// none of these from message text; the shared cases in `testdata/chat-title-cases.json` define the rule and
+/// the page's parity test (PR 2) must apply the same strip when it computes the expected title.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// The title rule: trim, first line, whitespace runs to one space, hidden characters dropped, trim,
+/// the first [`TITLE_CHARS`] characters, trim the end. `None` when nothing is left.
+fn clean(text: &str) -> Option<String> {
+    let line = text.trim_matches(js_ws).split('\n').next().unwrap_or("");
+    let mut collapsed = String::with_capacity(line.len());
+    let mut space = false;
+    for c in line.chars() {
+        if js_ws(c) {
+            space = true;
+            continue;
+        }
+        if space {
+            collapsed.push(' ');
+            space = false;
+        }
+        collapsed.push(c);
+    }
+    if space {
+        collapsed.push(' ');
+    }
+    let shown: String = collapsed.chars().filter(|c| !hidden(*c)).collect();
+    let title: String = shown
+        .trim_matches(js_ws)
+        .chars()
+        .take(TITLE_CHARS)
+        .collect();
+    let title = title.trim_end_matches(js_ws);
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
+/// How a bounded line read ended.
+enum Line {
+    /// Nothing more to read.
+    Eof,
+    /// A whole line (with its newline, unless it is the last one) of at most `max` bytes is in the buffer.
+    Whole,
+    /// The line was longer than `max`: it was drained in chunks and not kept (the buffer is empty).
+    Oversized,
+    /// The clock ran out before the line ended.
+    Expired,
+    /// The file could not be read (an I/O error, not the end of it).
+    Failed,
+}
+
+/// Reads one line into `line`, never holding more than `max` bytes. The clock is checked before every chunk
+/// (the reader's buffer size), so even one huge line cannot run past the budget.
+fn read_line<R: BufRead>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    max: usize,
+    over: &dyn Fn() -> bool,
+) -> Line {
+    line.clear();
+    let (mut any, mut oversized) = (false, false);
+    loop {
+        if over() {
+            return Line::Expired;
+        }
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(_) => return Line::Failed,
+        };
+        if chunk.is_empty() {
+            return match (any, oversized) {
+                (false, _) => Line::Eof,
+                (true, true) => Line::Oversized,
+                (true, false) => Line::Whole,
+            };
+        }
+        any = true;
+        let (take, done) = match chunk.iter().position(|b| *b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (chunk.len(), false),
+        };
+        if !oversized {
+            if line.len() + take > max {
+                oversized = true;
+                line.clear();
+            } else {
+                line.extend_from_slice(&chunk[..take]);
+            }
+        }
+        reader.consume(take);
+        if done {
+            return if oversized {
+                Line::Oversized
+            } else {
+                Line::Whole
+            };
+        }
+    }
+}
+
+/// What a title read gave. `expired`: the clock cut it short.
+struct Titled {
+    title: Option<String>,
+    expired: bool,
+    /// A read error: the result is not complete.
+    failed: bool,
+}
+
+/// The title of a chat given its first bytes: the first typed user text, cleaned. A line over
+/// [`LINE_MAX`] or that is not JSON is skipped; text that is not UTF-8 ends the search. The clock is checked
+/// between chunk reads and between parses.
+fn title_from<R: BufRead>(mut reader: R, source: Source, over: &dyn Fn() -> bool) -> Titled {
+    let mut line = Vec::new();
+    let none = |expired, failed| Titled {
+        title: None,
+        expired,
+        failed,
+    };
+    loop {
+        match read_line(&mut reader, &mut line, LINE_MAX, over) {
+            Line::Eof => return none(false, false),
+            Line::Expired => return none(true, false),
+            Line::Failed => return none(false, true),
+            Line::Oversized => continue,
+            Line::Whole => {}
+        }
+        if over() {
+            return none(true, false);
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            return none(false, false);
+        };
+        let Ok(Value::Object(record)) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        if let Some(typed) = typed_in(&record, source) {
+            return Titled {
+                title: clean(&typed),
+                expired: false,
+                failed: false,
+            };
+        }
+    }
+}
+
+/// Opens a found file for reading: without following a link, and it must be a regular file with the
+/// identity the walk saw (an `InvalidData` error otherwise).
+fn open_found(item: &Found) -> std::io::Result<std::fs::File> {
+    let file = open(&item.path, false)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || !same_file(item.identity, identity_of(&meta)) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
+}
+
+/// A chat's title from its file. Any failure is no title (the row is still listed).
+fn title_of(item: &Found, over: &dyn Fn() -> bool) -> Titled {
+    match open_found(item) {
+        Ok(file) => title_from(BufReader::new(file.take(HEAD_MAX)), item.source, over),
+        // Cannot be opened (a permission error, a swap): the row is listed without a title.
+        Err(_) => Titled {
+            title: None,
+            expired: false,
+            failed: false,
+        },
+    }
+}
+
+/// What the first line of a Codex file said.
+#[derive(Debug, PartialEq, Eq)]
+enum Header {
+    Yes,
+    No,
+    /// The file could not be opened or checked (not just gone).
+    Unreadable,
+    Expired,
+}
+
+/// Whether the first physical line is a `session_meta` record.
+fn header_from<R: BufRead>(mut reader: R, over: &dyn Fn() -> bool) -> Header {
+    let mut line = Vec::new();
+    match read_line(&mut reader, &mut line, LINE_MAX, over) {
+        Line::Expired => Header::Expired,
+        Line::Failed => Header::Unreadable,
+        Line::Eof | Line::Oversized => Header::No,
+        Line::Whole => {
+            let record = std::str::from_utf8(&line)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok());
+            match record {
+                Some(Value::Object(record))
+                    if record.get("type").and_then(Value::as_str) == Some("session_meta") =>
+                {
+                    Header::Yes
+                }
+                _ => Header::No,
+            }
+        }
+    }
+}
+
+fn check_header(item: &Found, over: &dyn Fn() -> bool) -> Header {
+    match open_found(item) {
+        Ok(file) => header_from(BufReader::new(file.take(HEAD_MAX)), over),
+        // Gone since the listing: nothing to report.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Header::No,
+        Err(_) => Header::Unreadable,
+    }
+}
+
+// ---- the table of the latest scan and the reply ---------------------------------------------------------
+
+/// The ids of the latest scan. Holds paths: no `Debug`, no `Serialize`.
+struct Table {
+    /// The number of the latest scan (wraps, never 0). An id from an older scan is gone.
+    scan: u32,
+    items: Vec<(u32, Found)>,
+}
+
+/// The latest scan's table and the "a scan is running" flag. A process has one ([`REGISTRY`]); tests make their own.
+pub(crate) struct Registry {
+    table: Mutex<Table>,
+    scanning: AtomicBool,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Registry {
+    pub(crate) const fn new() -> Self {
+        Self {
+            table: Mutex::new(Table {
+                scan: 0,
+                items: Vec::new(),
+            }),
+            scanning: AtomicBool::new(false),
+        }
+    }
+
+    /// Claims the one running scan; `None` when another is running. The slot is held until the guard drops.
+    fn claim(&self) -> Option<Running<'_>> {
+        // Lazy: `then_some` would build (and drop, clearing the flag) a guard that was never granted.
+        (!self.scanning.swap(true, Ordering::AcqRel)).then(|| Running(&self.scanning))
+    }
+
+    /// Replaces the table whole; returns the new scan number.
+    fn replace(&self, items: Vec<Found>) -> u32 {
+        let mut table = locked(&self.table);
+        table.scan = table.scan.wrapping_add(1).max(1);
+        table.items.clear();
+        table
+            .items
+            .extend(items.into_iter().zip(1u32..).map(|(item, id)| (id, item)));
+        table.scan
+    }
+}
+
+struct Running<'a>(&'a AtomicBool);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) static REGISTRY: Registry = Registry::new();
+
+/// A finished scan, before it has a scan number. Holds the found files (paths): no `Debug`.
+struct Prepared {
+    partial: bool,
+    sources: Vec<SourceState>,
+    rows: Vec<Row>,
+    items: Vec<Found>,
+}
+
+impl Prepared {
+    /// Replaces the registry's table with this scan's files and answers with its rows.
+    fn commit(self, registry: &Registry) -> Reply {
+        let scan = registry.replace(self.items);
+        Reply::Sources {
+            scan,
+            partial: self.partial,
+            sources: self.sources,
+            rows: self.rows,
+        }
+    }
+}
+
+/// Where a scan stands, decided under one lock by the thread (commit) and the waiting command (give up).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Running,
+    /// The scan replaced the table; its reply is on its way.
+    Committed,
+    /// The command stopped waiting: the scan must not replace the table.
+    Abandoned,
+}
+
+/// The scan the command runs: the real caps and clocks, on its own thread, waited for with a bound.
+pub(crate) async fn sources(home: std::path::PathBuf, wanted: Vec<Source>) -> Reply {
+    bounded(&REGISTRY, TOTAL_BUDGET + WAIT_MARGIN, move || {
+        let start = Instant::now();
+        prepare(
+            &home,
+            &wanted,
+            Limits::DEFAULT,
+            &|| start.elapsed() > WALK_BUDGET,
+            &|| start.elapsed() > TOTAL_BUDGET,
+            // PR 1 never reads the history store: no chat is known to be imported yet.
+            BTreeSet::new,
+        )
+    })
+    .await
+}
+
+/// Runs `work` on its own detached thread and waits at most `wait` for it: the one authority over how long
+/// a scan may take, whatever the work does. One scan at a time: a request while one is running (also one the
+/// command gave up on, which holds the slot until its thread really ends) is `busy`. When the wait is over the
+/// answer is `unavailable`, and the late result is discarded: only a scan that is not abandoned may replace
+/// the table.
+async fn bounded(
+    registry: &'static Registry,
+    wait: Duration,
+    work: impl FnOnce() -> Result<Prepared, Reply> + Send + 'static,
+) -> Reply {
+    let Some(running) = registry.claim() else {
+        return Reply::Busy;
+    };
+    let phase = std::sync::Arc::new(Mutex::new(Phase::Running));
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let thread_phase = phase.clone();
+    let spawned = std::thread::Builder::new()
+        .name("chat-sources".into())
+        .spawn(move || {
+            let _running = running; // released when the thread ends, not when the command stops waiting
+            let reply = match work() {
+                Ok(prepared) => {
+                    let mut phase = locked(&thread_phase);
+                    if *phase == Phase::Abandoned {
+                        return;
+                    }
+                    *phase = Phase::Committed;
+                    prepared.commit(registry)
+                }
+                Err(reply) => reply,
+            };
+            let _ = tx.send(reply);
+        });
+    if spawned.is_err() {
+        return Reply::Unavailable;
+    }
+    match tokio::time::timeout(wait, &mut rx).await {
+        Ok(Ok(reply)) => reply,
+        Ok(Err(_)) => Reply::Unavailable,
+        Err(_) => {
+            let abandoned = {
+                let mut phase = locked(&phase);
+                let running = *phase == Phase::Running;
+                if running {
+                    *phase = Phase::Abandoned;
+                }
+                running
+            };
+            if abandoned {
+                return Reply::Unavailable;
+            }
+            // Committed in the same instant: its reply is already on its way.
+            rx.await.unwrap_or(Reply::Unavailable)
+        }
+    }
+}
+
+/// One `sources` request. A source may be asked for once; none at all is invalid. `walk_over` and
+/// `title_over` say when the walk and the title reads are out of time; past `title_over` a row has no title
+/// and the reply is `partial`. Does not touch the table: see [`Registry::replace`].
+fn prepare(
+    home: &Path,
+    wanted: &[Source],
+    limits: Limits,
+    walk_over: &dyn Fn() -> bool,
+    title_over: &dyn Fn() -> bool,
+    imported: impl FnOnce() -> BTreeSet<(Source, String)>,
+) -> Result<Prepared, Reply> {
+    let distinct: BTreeSet<Source> = wanted.iter().copied().collect();
+    if wanted.is_empty() || distinct.len() != wanted.len() {
+        return Err(Reply::Invalid);
+    }
+    let Scan {
+        mut partial,
+        statuses,
+        items,
+    } = scan(home, wanted, limits, walk_over);
+    let mut titles: Vec<Option<String>> = Vec::with_capacity(items.len());
+    let mut cut = false;
+    for item in &items {
+        if !cut && title_over() {
+            cut = true;
+        }
+        if cut {
+            titles.push(None);
+            continue;
+        }
+        let titled = title_of(item, title_over);
+        cut = titled.expired;
+        partial |= titled.failed;
+        titles.push(titled.title);
+    }
+    partial |= cut;
+    let imported = imported();
+    let rows: Vec<Row> = items
+        .iter()
+        .zip(titles)
+        .zip(1u32..)
+        .map(|((item, title), id)| Row {
+            id,
+            title,
+            modified: item.modified,
+            bytes: item.bytes,
+            source: item.source,
+            imported: imported.contains(&(item.source, item.origin.clone())),
+        })
+        .collect();
+    let sources = SOURCES
+        .iter()
+        .filter_map(|source| {
+            let (_, status) = statuses.iter().find(|(s, _)| s == source)?;
+            Some(SourceState {
+                source: *source,
+                status: *status,
+                count: rows.iter().filter(|r| r.source == *source).count(),
+            })
+        })
+        .collect();
+    Ok(Prepared {
+        partial,
+        sources,
+        rows,
+        items,
+    })
+}
+
+#[cfg(test)]
+mod tests;

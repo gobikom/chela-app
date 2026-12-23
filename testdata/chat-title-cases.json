@@ -1,0 +1,273 @@
+[
+ {
+  "name": "claude: a plain prompt",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Fix the login page on the shop site\"}}",
+   "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"Sure.\"}]}}"
+  ],
+  "title": "Fix the login page on the shop site"
+ },
+ {
+  "name": "claude: an injected command wrapper first, then the real prompt",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"<command-name>/clear</command-name>\"}}",
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Draft the monthly report\"}}",
+   "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"ok\"}]}}"
+  ],
+  "title": "Draft the monthly report"
+ },
+ {
+  "name": "claude: an isMeta record is skipped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Hidden caveat text\"}, \"isMeta\": true}",
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"The real question\"}}",
+   "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"ok\"}]}}"
+  ],
+  "title": "The real question"
+ },
+ {
+  "name": "claude: a side chain record is skipped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Side chain prompt\"}, \"isSidechain\": true}",
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Main prompt\"}}"
+  ],
+  "title": "Main prompt"
+ },
+ {
+  "name": "claude: array content, a tool result then text",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": [{\"type\": \"tool_result\", \"content\": \"result text\"}, {\"type\": \"text\", \"text\": \"Now rename the files\"}]}}",
+   "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"done\"}]}}"
+  ],
+  "title": "Now rename the files"
+ },
+ {
+  "name": "claude: a system reminder is not typed",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"<system-reminder>be careful</system-reminder>\"}}",
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"What changed today?\"}}"
+  ],
+  "title": "What changed today?"
+ },
+ {
+  "name": "claude: a multi-line prompt keeps its first line",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"First line of the prompt\\nsecond line\\nthird line\"}}"
+  ],
+  "title": "First line of the prompt"
+ },
+ {
+  "name": "claude: leading blank lines and spaces are trimmed",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"\\n\\n   Spaced   out    words  \\nnext\"}}"
+  ],
+  "title": "Spaced out words"
+ },
+ {
+  "name": "claude: a 200 character prompt is cut at 80",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"
+  ],
+  "title": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ },
+ {
+  "name": "claude: a Thai prompt",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"ช่วยแก้หน้าเข้าสู่ระบบของร้านค้าให้หน่อย\"}}"
+  ],
+  "title": "ช่วยแก้หน้าเข้าสู่ระบบของร้านค้าให้หน่อย"
+ },
+ {
+  "name": "claude: bidi and zero-width characters are stripped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Pay‮ the​ bill‏ now⁦\"}}"
+  ],
+  "title": "Pay the bill now"
+ },
+ {
+  "name": "claude: a control character is stripped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Tab\\there and bell\\u0007 gone\"}}"
+  ],
+  "title": "Tab here and bell gone"
+ },
+ {
+  "name": "claude: a whitespace-only prompt is not typed, the next one is",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"   \\n\\t  \"}}",
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"After the blank\"}}"
+  ],
+  "title": "After the blank"
+ },
+ {
+  "name": "claude: no user text gives no title",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"Hello\"}]}}",
+   "{\"type\": \"assistant\", \"message\": {\"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"Anything else?\"}]}}"
+  ],
+  "title": null
+ },
+ {
+  "name": "claude: invalid JSON lines are skipped",
+  "source": "claude_code",
+  "lines": [
+   "not json at all",
+   "{\"type\":",
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Real prompt after junk\"}}"
+  ],
+  "title": "Real prompt after junk"
+ },
+ {
+  "name": "claude: a line that is JSON but not an object is skipped",
+  "source": "claude_code",
+  "lines": [
+   "[1,2,3]",
+   "\"text\"",
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Real one\"}}"
+  ],
+  "title": "Real one"
+ },
+ {
+  "name": "claude: an interrupted marker is not typed",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"[Request interrupted by user]\"}}",
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Try again please\"}}"
+  ],
+  "title": "Try again please"
+ },
+ {
+  "name": "claude: only hidden characters leave no title",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"​‍\"}}"
+  ],
+  "title": null
+ },
+ {
+  "name": "codex: environment context, then the real prompt",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"session_meta\", \"payload\": {\"id\": \"x\"}}",
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<environment_context>\\n<cwd>/x</cwd>\\n</environment_context>\"}]}}",
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Add a dark mode switch\"}]}}",
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"ok\"}]}}"
+  ],
+  "title": "Add a dark mode switch"
+ },
+ {
+  "name": "codex: a files header keeps only the request",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"# Files mentioned by the user:\\n\\n## a.txt: /tmp/a.txt\\n\\n## My request:\\nSummarise the attached note\"}]}}"
+  ],
+  "title": "Summarise the attached note"
+ },
+ {
+  "name": "codex: a skill block is dropped",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<skill name=\\\"x\\\">\\nbody\\n</skill>\"}]}}",
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Plan the trip\"}]}}"
+  ],
+  "title": "Plan the trip"
+ },
+ {
+  "name": "codex: a tag with attributes is dropped",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<codex_internal_context version=\\\"2\\\">x</codex_internal_context>\"}]}}",
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Real request here\"}]}}"
+  ],
+  "title": "Real request here"
+ },
+ {
+  "name": "codex: a prompt that starts with a less-than sign but is not a tag is kept",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"<3 this app, please add a heart icon\"}]}}"
+  ],
+  "title": "<3 this app, please add a heart icon"
+ },
+ {
+  "name": "codex: an AGENTS.md block is dropped",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"# AGENTS.md instructions for /x\\n\\nbody\"}]}}",
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Hello Codex\"}]}}"
+  ],
+  "title": "Hello Codex"
+ },
+ {
+  "name": "codex: an assistant message is never a title",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"I can help\"}]}}",
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Please help\"}]}}"
+  ],
+  "title": "Please help"
+ },
+ {
+  "name": "codex: no user text gives no title",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"session_meta\", \"payload\": {\"id\": \"x\"}}",
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"assistant\", \"content\": [{\"type\": \"output_text\", \"text\": \"Hi\"}]}}"
+  ],
+  "title": null
+ },
+ {
+  "name": "codex: a multi-line prompt keeps its first line",
+  "source": "codex",
+  "lines": [
+   "{\"type\": \"response_item\", \"payload\": {\"type\": \"message\", \"role\": \"user\", \"content\": [{\"type\": \"input_text\", \"text\": \"Line one\\nLine two\"}]}}"
+  ],
+  "title": "Line one"
+ },
+ {
+  "name": "claude: an Arabic letter mark (U+061C) is stripped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Pay؜ the bill\"}}"
+  ],
+  "title": "Pay the bill"
+ },
+ {
+  "name": "claude: a word joiner (U+2060) is stripped",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"Fix⁠ the⁠ page\"}}"
+  ],
+  "title": "Fix the page"
+ },
+ {
+  "name": "claude: every bidi and zero-width mark is stripped (U+FEFF counts as whitespace, as in JavaScript)",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"​A‌B‍C‎D‏E‪F‫G‬H‭I‮J⁦K⁧L⁨M⁩N﻿O⁠P؜Q\"}}"
+  ],
+  "title": "ABCDEFGHIJKLMN OPQ"
+ },
+ {
+  "name": "claude: only an Arabic letter mark and a word joiner leave no title",
+  "source": "claude_code",
+  "lines": [
+   "{\"type\": \"user\", \"message\": {\"role\": \"user\", \"content\": \"؜⁠\"}}"
+  ],
+  "title": null
+ }
+]

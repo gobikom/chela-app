@@ -973,3 +973,9 @@ fn an_id_is_recorded_only_when_both_exact_paths_are_confirmed_absent() {
         "its .bad copy is still there, so it is not recorded"
     );
 }
+
+#[test]
+fn sources_are_not_offered_off_macos() {
+    assert!(!offered(false));
+    assert!(!cfg!(not(target_os = "macos")) || !offered(true));
+}

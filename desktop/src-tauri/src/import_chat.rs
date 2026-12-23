@@ -102,13 +102,13 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<String, ReadError> {
 pub(crate) type Identity = Option<(u64, u64)>;
 
 #[cfg(unix)]
-fn identity_of(meta: &std::fs::Metadata) -> Identity {
+pub(crate) fn identity_of(meta: &std::fs::Metadata) -> Identity {
     use std::os::unix::fs::MetadataExt;
     Some((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-fn identity_of(_meta: &std::fs::Metadata) -> Identity {
+pub(crate) fn identity_of(_meta: &std::fs::Metadata) -> Identity {
     None
 }
 
@@ -123,7 +123,7 @@ pub(crate) fn same_file(recorded: Identity, opened: Identity) -> bool {
 
 /// Opens `path` for reading without blocking on a pipe (Unix), so a named pipe cannot stall the read.
 /// With `follow` false a symlink at `path` is not followed (`O_NOFOLLOW`).
-fn open(path: &Path, follow: bool) -> std::io::Result<std::fs::File> {
+pub(crate) fn open(path: &Path, follow: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]

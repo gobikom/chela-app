@@ -20,10 +20,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 use tempfile::NamedTempFile;
 
-mod command;
+pub(crate) mod command;
 pub(crate) mod quit;
 
 const DIR_NAME: &str = "chat-history";
@@ -621,6 +621,28 @@ fn gate(window: &WebviewWindow) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A `sources` request: the scan runs off the async runtime and outside the history lock.
+async fn sources_reply(
+    window: &WebviewWindow,
+    wanted: &[crate::chat_sources::Source],
+) -> command::Reply {
+    let home = window
+        .app_handle()
+        .path()
+        .home_dir()
+        .ok()
+        .filter(|h| h.is_absolute());
+    let (true, Some(home)) = (supported(), home) else {
+        return command::Reply::NotOffered;
+    };
+    // No store, no lock: PR 1 only looks at the two tools' folders (the page's "already imported" flags come later).
+    let reply = crate::chat_sources::sources(home, wanted.to_vec()).await;
+    if reply.is_failure() {
+        crate::stop_log::warning(command::log_line("sources", reply.code()));
+    }
+    reply
+}
+
 /// The command behind Earlier chats and Settings › About › Clear chat history (#483). The request arrives as
 /// plain JSON and is read only after the window is authorised, so a malformed one from an unauthorised page
 /// gets the same fixed refusal as any other call.
@@ -636,6 +658,11 @@ pub(crate) async fn chat_history(
             crate::stop_log::warning(command::log_line("request", reply.code()));
             return Ok(reply);
         }
+    };
+    let request = match request {
+        // The walk never holds the history lock (Quit's write gate must not wait for it).
+        command::Request::Sources { sources } => return Ok(sources_reply(&window, &sources).await),
+        other => other,
     };
     let action = request.action();
     let Some(root) = root().filter(|_| supported()) else {
