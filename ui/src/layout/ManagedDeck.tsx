@@ -12,7 +12,7 @@ import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/s
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
-import { buildContinuePrompt } from "../chat/continue-prompt";
+import { buildContinue } from "../chat/continue-prompt";
 import { MAX_MANAGED_PROMPT_BYTES } from "../bridge/client";
 import { promptWireBytes } from "../bridge/prompt-limit";
 import { Chat } from "../chat/Chat";
@@ -978,7 +978,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const request = typed.trim();
     if (request === "" || row.messages === null || row.unloaded === true) return;
     const source = row.source === "imported-codex" ? "codex" : row.source === "closed" ? "closed" : "claude-code";
-    const prompt = buildContinuePrompt({ source, messages: row.messages.filter((m) => m.text.trim() !== ""), text: request });
+    const { prompt, sent, omitted } = buildContinue({ source, messages: row.messages.filter((m) => m.text.trim() !== ""), text: request });
     // With no room left for the transcript, the request alone can still be too big: start nothing, keep the draft (#507).
     if (promptWireBytes(prompt) > MAX_MANAGED_PROMPT_BYTES) { setHomeError("error.prompt_too_long"); return; }
     // While the chip still shows the chat's untouched prefill, the create says so (`folderFromChat`) and the bridge checks that the folder is still
@@ -987,7 +987,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const own = chatFolderOf(row);
     const untouched = continueFolder?.row !== row.id && own !== null;
     pendingContinueRow.current = row.id;
-    startFromHome(prompt, { text: request, note: source }, undefined, continueFolderOf(row), untouched);
+    startFromHome(prompt, { text: request, note: source, earlier: { messages: sent, omitted } }, undefined, continueFolderOf(row), untouched);
     pendingContinueRow.current = null;
   }
   // A definite failure before the receipt (the task failed, is closing, or is gone) turns the held copy into a notice card.

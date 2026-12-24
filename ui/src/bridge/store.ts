@@ -16,10 +16,14 @@ export type Message = {
   preview?: string;
   /** A user message that went out with an imported chat attached as context: the chat itself is never kept here. */
   note?: PromptNote;
+  /** With `note`: the earlier messages that were actually sent as context (oldest first), shown dimmed above this message. In memory only; never saved. */
+  earlier?: EarlierContext;
 };
 /** What a prompt shows when it is not what was sent (#352): the typed text, and which imported chat was attached. */
 export type PromptNote = "claude-code" | "codex" | "closed";
-export type PromptDisplay = { text: string; note?: PromptNote };
+/** The part of an earlier chat that went out with a continued task: exactly the sent messages, and whether older ones were left out. */
+export type EarlierContext = { messages: { role: "user" | "assistant"; text: string }[]; omitted: boolean };
+export type PromptDisplay = { text: string; note?: PromptNote; earlier?: EarlierContext };
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
 /**
  * The file preview of one task (#214): the listed `path` it is for and what is known of it. The text is untrusted file
@@ -247,7 +251,7 @@ export type State = {
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
   setConnection: (connection: Connection) => void;
-  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote) => string;
+  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
@@ -443,9 +447,9 @@ export function createTaskStore(): TaskStore {
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
         ...(connection === "open" ? { error: null } : { ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()), ...(s.running && { dropped: true }) }),
       })),
-    addUser: (text, promptStatus, note) => {
+    addUser: (text, promptStatus, note, earlier) => {
       const id = nextId();
-      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }) };
+      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }) };
       set((s) => ({ messages: [...s.messages, message], error: null }));
       return id;
     },

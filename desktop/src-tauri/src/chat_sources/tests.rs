@@ -1569,12 +1569,15 @@ fn a_stalled_refresh_read_answers_unavailable_and_frees_its_slot_when_it_ends() 
 
 #[test]
 fn the_import_wait_is_sized_from_the_byte_caps() {
-    // 10 chats of at most 64 MiB each, read at 64 MiB/s, fit in the budget; the wait adds the margin.
+    // 20 chats of at most 64 MiB each, read at 64 MiB/s, fit in the budget; the wait adds the margin.
     assert!(
         IMPORT_MAX as u64 * crate::import_chat::MAX_BYTES / (64 * 1024 * 1024)
             <= IMPORT_BUDGET.as_secs()
     );
     assert_eq!(IMPORT_WAIT, IMPORT_BUDGET + WAIT_MARGIN);
+    // A Refresh read is one file: it keeps its own, shorter wait.
+    assert!(crate::import_chat::MAX_BYTES / (64 * 1024 * 1024) <= REFRESH_BUDGET.as_secs());
+    assert_eq!(REFRESH_WAIT, REFRESH_BUDGET + WAIT_MARGIN);
 }
 
 // ---- the request commits, never the worker -------------------------------------------------------------------
@@ -1941,7 +1944,7 @@ fn item_for<'a>(items: &'a [Item], title: &str) -> &'a Item {
 }
 
 #[test]
-fn the_scan_has_no_work_folder_and_the_import_returns_it_with_the_title() {
+fn the_scan_has_only_the_folder_name_and_the_import_returns_the_whole_folder_with_the_title() {
     let tmp = home();
     let shop = tmp.path().join("work/shop");
     let docs = tmp.path().join("work/docs");
@@ -1961,9 +1964,10 @@ fn the_scan_has_no_work_folder_and_the_import_returns_it_with_the_title() {
     );
     let registry = Registry::new();
     let (scan, rows) = scanned(&registry, tmp.path());
-    // The scan reply never carries a work path, only the import of ticked chats does.
+    // The scan reply carries only the last part of a work folder; the whole path comes with the import of ticked chats.
     let wire = serde_json::to_string(&rows).unwrap();
-    assert!(!wire.contains("folder") && !wire.contains("work/"));
+    assert!(wire.contains("\"folder\":\"shop\"") && wire.contains("\"folder\":\"docs\""));
+    assert!(!wire.contains("work/"));
     let ids: Vec<u32> = rows.iter().map(|r| r.id).collect();
     let items = imported_items(import_ids(&registry, scan, &ids));
     assert_eq!(
@@ -2045,6 +2049,34 @@ fn the_work_folder_is_never_in_debug_output() {
     let (rows, items) = import_all(&Registry::new(), tmp.path());
     assert!(items[0].folder.is_some());
     assert!(!format!("{:?}{:?}", rows[0], items[0]).contains("SENTINEL"));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn a_scan_row_carries_only_the_last_part_of_the_work_folder() {
+    let tmp = home();
+    let shop = tmp.path().join("deep").join("shop-zq");
+    std::fs::create_dir_all(&shop).unwrap();
+    claude_in(tmp.path(), UUID_A, shop.to_str().unwrap(), "Title");
+    claude(tmp.path(), "other", UUID_B, "No cwd");
+    let (rows, _) = import_all(&Registry::new(), tmp.path());
+    let json = serde_json::to_string(&rows).unwrap();
+    assert!(json.contains("\"folder\":\"shop-zq\""));
+    assert!(!json.contains("deep"));
+    assert!(!json.contains(tmp.path().to_str().unwrap()));
+    assert_eq!(json.matches("\"folder\"").count(), 1);
+}
+
+#[test]
+fn the_folder_name_is_the_last_part_of_a_unix_or_windows_path() {
+    assert_eq!(folder_name("/a/b/shop").as_deref(), Some("shop"));
+    assert_eq!(folder_name("/a/b\\c").as_deref(), Some("b\\c"));
+    assert_eq!(folder_name("C:\\a\\shop").as_deref(), Some("shop"));
+    assert_eq!(folder_name("C:/a/shop").as_deref(), Some("shop"));
+    assert_eq!(
+        folder_name("\\\\host\\share\\shop").as_deref(),
+        Some("shop")
+    );
 }
 
 #[test]

@@ -301,7 +301,7 @@ export function connect({
       return false;
     }
     const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
-    pending = { id, message: store().addUser(display?.text ?? text, "pending", display?.note), timeout };
+    pending = { id, message: store().addUser(display?.text ?? text, "pending", display?.note, display?.earlier), timeout };
     return true;
   };
 
