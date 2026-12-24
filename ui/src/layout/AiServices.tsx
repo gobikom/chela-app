@@ -14,10 +14,10 @@ import { Field } from "../ui/Field";
 import { Icon } from "../ui/icons";
 import { PROVIDER_LETTER } from "../ui/ProviderTile";
 import { Notice } from "../ui/Notice";
-import { KEY_PROVIDERS, MODEL_PROVIDERS, idRule, type KeyProvider, type ModelProvider } from "../bridge/ai-services";
+import { KEY_PROVIDERS, MODEL_PROVIDERS, ROW_TEST_PROVIDERS, SIGN_IN_PROVIDERS, idRule, type KeyProvider, type ModelProvider } from "../bridge/ai-services";
 import { MODEL_LIMIT } from "../bridge/management";
 import { Switch } from "../ui/Switch";
-import { FAIL, KeyField, StatusPill, TestButton, TestResultLine, useAiLive, type Live } from "./AiLive";
+import { KeyField, StatusPill, TestButton, TestResultLine, useAiLive, type Live } from "./AiLive";
 
 
 /** The steps line above the command. `chela login codex` and `chela login grok` both print a link and a code (device-code flow); they open no browser. */
@@ -115,11 +115,15 @@ const PAY_PER_USE: readonly Provider[] = ["anthropic", "openai", "deepseek"];
 const API_KEYS: readonly Provider[] = ["anthropic", "openai"];
 
 const isModelProvider = (provider: Provider): provider is ModelProvider => (MODEL_PROVIDERS as readonly string[]).includes(provider);
+const signInOnly = (provider: ModelProvider): boolean => SIGN_IN_PROVIDERS.includes(provider);
 /**
- * Whether the card's "Add a model" control can be used now: the provider has one and the host's own key check passes (OpenCode needs
- * a saved key, Claude Code none). The control and the hiding of Test both read this, so they cannot disagree (#508).
+ * Whether the card's "Add a model" control can be used now: the provider has one and it is ready. OpenCode needs a key (the host's own
+ * check), Claude Code none, and Grok and ChatGPT need the person to be signed in (the status says so: nothing is offered on a guess).
  */
-const canAddModels = (provider: Provider, live: Live): boolean => isModelProvider(provider) && live.status.models[provider]?.keyPresent === true;
+const canAddModels = (provider: Provider, live: Live): boolean =>
+  isModelProvider(provider) && live.status.models[provider]?.keyPresent === true && (!signInOnly(provider) || live.state(provider) === "signed_in");
+/** A card whose models are tested from each model's own row, so its header has no Test. */
+const testsByRow = (provider: Provider): boolean => ROW_TEST_PROVIDERS.includes(provider);
 const isKeyProvider = (provider: Provider): provider is KeyProvider => (KEY_PROVIDERS as readonly string[]).includes(provider);
 
 /**
@@ -139,8 +143,11 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
   const hasKey = !isKeyProvider(provider) || state === "key_saved" || state === "set_outside";
   const testable = live != null && live.status.checkable && provider !== "claude_code";
   const keyed = live != null && isKeyProvider(provider);
-  // No model in the menu and no usable "Add a model" control (only OpenCode with a key, and Claude Code, have one): Test could never run, so say why instead (#508).
-  const noWay = testable && model == null && !canAddModels(provider, live);
+  // No model in the menu: there is nothing to test, so say so instead of a Test that could never run (#508). Added models get their own Test.
+  const rowTests = testsByRow(provider);
+  // A model just added shows in the host's own list before the next snapshot offers it: that is not "nothing to test".
+  const justAdded = rowTests && isModelProvider(provider) && (live?.status.models[provider]?.added.length ?? 0) > 0;
+  const noWay = testable && model == null && !justAdded;
   return (
     <li className="px-4 py-3 text-sm">
       <div className="flex min-h-[34px] flex-wrap items-center gap-x-3 gap-y-1">
@@ -158,14 +165,14 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
         ) : (
           <Badge><span aria-hidden="true" className="text-11">–</span>{t(setup)}</Badge>
         )}
-        {testable && !noWay && <TestButton provider={provider} name={t(`ai.provider.${provider}`)} live={live} model={model ?? null} hasKey={hasKey} describedBy={resultId} />}
+        {testable && !noWay && !rowTests && <TestButton provider={provider} name={t(`ai.provider.${provider}`)} live={live} model={model ?? null} hasKey={hasKey} describedBy={resultId} />}
       </div>
       {(children !== undefined || keyed || testable) && (
         <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-13 text-text2">
           {children}
           {keyed && <KeyField provider={provider} name={t(`ai.provider.${provider}`)} saved={state === "key_saved"} last4={live.status.saved[provider] ?? null} live={live} />}
           {noWay && <p className="m-0 text-13 text-muted">{t("ai.test.no_way", { service: t(`ai.provider.${provider}`) })}</p>}
-          {testable && !noWay && <TestResultLine id={resultId} provider={provider} live={live} model={model ?? null} hasKey={hasKey} />}
+          {testable && !noWay && !rowTests && <TestResultLine id={resultId} provider={provider} live={live} model={model ?? null} hasKey={hasKey} />}
         </div>
       )}
     </li>
@@ -177,11 +184,11 @@ const SHOWN_MAX = 30;
 /** Above this many models the find field appears. */
 const FIND_FROM = 8;
 /** An id is shown to the person as a fixed placeholder, not translated: it is a format. */
-const ID_PLACEHOLDER: Record<ModelProvider, string> = { opencode: "opencode/model-id", claude_code: "agent/model-id" };
+const ID_PLACEHOLDER: Record<ModelProvider, string> = { opencode: "opencode/model-id", claude_code: "agent/model-id", grok: "grok-sub/model-id", chatgpt: "chatgpt-codex/model-id" };
 
 /**
  * "Add by id": a model the list does not show. The page only checks the id's shape (`idRule`) so a typo is caught at once; the host
- * checks again and decides. OpenCode ids can be tried with Test before they are added; Claude Code has no Test.
+ * checks again and decides. A model is tested from its own row once it is added, never from here.
  */
 function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provider: ModelProvider; live: Live; full: boolean; invalid: boolean; alertId: string | null; onInvalid: (invalid: boolean) => void }) {
   const { t } = useTranslation();
@@ -195,12 +202,7 @@ function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provi
   const current = useRef("");
   const ids = { field: useId(), hint: useId(), result: useId(), noTest: useId() };
   const id = value.trim();
-  const testable = provider === "opencode" && live.status.checkable;
-  const recorded = live.lines[provider];
-  const line = recorded !== undefined && recorded.from === "form" && id !== "" && recorded.model === id ? recorded : undefined;
-  const text = done !== null ? t(done.kind === "configured" ? "ai.models.configured_line" : "ai.models.added_line", { model: modelLabel(done.id) })
-    : line === undefined ? "" : line.kind === "running" ? t("ai.test.running") : t(FAIL[line.result]);
-  const tone = done === null && line?.kind === "done" ? (line.result === "works" ? "text-ok" : "text-bad") : "text-muted";
+  const text = done !== null ? t(done.kind === "configured" ? "ai.models.configured_line" : "ai.models.added_line", { model: modelLabel(done.id) }) : "";
 
   const edit = (next: string) => {
     current.current = next;
@@ -231,7 +233,6 @@ function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provi
     const now = document.activeElement;
     if (now === startedFrom || now === document.body) input.current?.focus();
   };
-  const blockedTest = id === "" || pending || live.testing !== null;
   return (
     <form ref={form} className="flex flex-col gap-2" onSubmit={(event) => { void submit(event); }}>
       <label htmlFor={ids.field} className="text-13 text-fg">{t("ai.models.by_id")}</label>
@@ -240,30 +241,39 @@ function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provi
           placeholder={ID_PLACEHOLDER[provider]} aria-invalid={invalid || undefined}
           aria-describedby={[ids.hint, ids.result, provider === "claude_code" ? ids.noTest : null, invalid ? alertId : null].filter(Boolean).join(" ")}
           value={value} className="min-w-[180px] flex-1" onChange={(event) => edit(event.target.value)} />
-        {testable && (
-          <Button type="button" variant="secondary" size="sm" aria-disabled={blockedTest || undefined} aria-describedby={ids.result}
-            onClick={() => {
-              if (blockedTest) return;
-              if (!idRule(provider, id)) { onInvalid(true); return; }
-              setDone(null);
-              void live.test(provider, id, "form");
-            }}>
-            {t("ai.test.button")}{" "}<span className="sr-only">{id}</span>
-          </Button>
-        )}
         <Button type="submit" variant="primary" size="sm" aria-disabled={id === "" || pending || full || undefined}>{t("ai.models.add_id")}</Button>
       </div>
       <p id={ids.hint} className="m-0 text-13 text-muted">{t(`ai.models.id_hint.${provider}`)}</p>
-      <p id={ids.result} role="status" className={`m-0 text-13 [overflow-wrap:anywhere] empty:sr-only ${tone}`}>{text}</p>
+      <p id={ids.result} role="status" className="m-0 text-13 text-muted [overflow-wrap:anywhere] empty:sr-only">{text}</p>
       {provider === "claude_code" && <p id={ids.noTest} className="m-0 text-13 text-muted">{t("ai.models.no_test_claude_code")}</p>}
     </form>
   );
 }
 
 /**
- * "Add a model" on the OpenCode and Claude Code cards (#486, #491): switches for the models of the service, which apply at once
+ * One model of a card: its switch (or name) and, for a service whose models are tested one by one, its own Test button with a result
+ * line under it. Test is only for a model that is in the menu (`testable`; the host refuses any other). The button's name holds the
+ * model id, so every Test is unique; the result line names the id as a code span and is announced only for the row just tested.
+ */
+function ModelRow({ provider, live, id, testable = true, children }: { provider: ModelProvider; live: Live; id: string; testable?: boolean; children: ReactNode }) {
+  const result = useId();
+  const inMenu = testsByRow(provider) && testable;
+  return (
+    <div className="flex flex-col">
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-1">
+        {children}
+        {inMenu && live.status.checkable && <TestButton provider={provider} name={id} live={live} model={id} hasKey describedBy={result} />}
+      </div>
+      {/* A model that is not in the menu has no result: one that left it keeps none. */}
+      {inMenu && <TestResultLine id={result} provider={provider} live={live} model={id} hasKey />}
+    </div>
+  );
+}
+
+/**
+ * "Add a model" on the OpenCode, Claude Code, Grok and ChatGPT cards (#486, #491): switches for the models of the service, which apply at once
  * (a Switch, not a checkbox beside a Save), and Add by id for one the list does not show. OpenCode needs a key (the host's own
- * check), so without one there is only a line that says so; Claude Code needs none. Only where the live status exists.
+ * check) and Grok and ChatGPT a sign-in, so without one there is only a line that says so; Claude Code needs none. Only where the live status exists.
  */
 function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) {
   const { t } = useTranslation();
@@ -279,7 +289,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   if (row === undefined) return null;
   const service = t(`ai.provider.${provider}`);
   // The host's own key check (saved or in its environment): not chela's status, which can be busy or fail.
-  if (!canAddModels(provider, live)) return <p className="m-0 text-muted">{t("ai.models.need_key", { service })}</p>;
+  if (!canAddModels(provider, live)) return <p className="m-0 text-muted">{t(signInOnly(provider) ? "ai.models.need_signin" : "ai.models.need_key", { service })}</p>;
   const full = choice.models.length >= MODEL_LIMIT;
   const mine = live.modelNotice[provider] ?? null;
   const problem = badId ? "invalid_id" : mine;
@@ -288,10 +298,13 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   const listed = state === null ? row.addable : state.kind === "loading" ? [] : state.models ?? row.addable;
   // The ones that are on come first (in the order they were added), then the list in the host's order. An id that is on but not
   // listed (added by id, or no longer offered) stays, so it can be turned off.
-  const all = [...row.added, ...listed.filter((id) => !row.added.includes(id))];
+  // Models the config offers are their own rows below, not switches (the host leaves them out of its lists; a stale list may not).
+  const ownedIds = testsByRow(provider) ? choice.models.filter((m) => m.provider === provider && !row.added.includes(m.id)).map((m) => m.id) : [];
+  const all = [...row.added, ...listed.filter((id) => !row.added.includes(id) && !ownedIds.includes(id))];
   const query = all.length > FIND_FROM ? find.trim().toLowerCase() : "";
   const matching = query === "" ? all : all.filter((id) => id.toLowerCase().includes(query));
   const shown = matching.slice(0, SHOWN_MAX);
+  const owned = ownedIds;
   const status = state?.kind === "loading" ? t("ai.models.loading", { service }) : state?.kind === "bundled" ? t("ai.models.fallback", { service }) : "";
   return (
     <div className="flex flex-col gap-2">
@@ -314,14 +327,24 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
               </div>
             )}
             <div role="group" aria-label={t("ai.models.add")} aria-describedby={hint} className="flex flex-col gap-1">
+              {owned.map((id) => (
+                <ModelRow key={id} provider={provider} live={live} id={id}>
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="text-sm text-fg [overflow-wrap:anywhere]">{modelLabel(id)}</span>
+                    <span className="text-13 text-muted [overflow-wrap:anywhere]">{id}</span>
+                  </span>
+                </ModelRow>
+              ))}
               {shown.map((id) => {
                 const on = row.added.includes(id);
                 // A pending switch is aria-disabled, not disabled, so focus stays where it is; the guard stops a second activation.
                 const saving = live.savingModels.has(id);
                 return (
-                  <Switch key={id} size="sm" label={<span className="[overflow-wrap:anywhere]">{modelLabel(id)}</span>} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
-                    className={saving ? "opacity-60" : ""} aria-disabled={saving || undefined} disabled={!on && full}
-                    onChange={(next) => { if (!saving) void live.setModel(provider, id, next); }} />
+                  <ModelRow key={id} provider={provider} live={live} id={id} testable={on}>
+                    <Switch size="sm" label={<span className="[overflow-wrap:anywhere]">{modelLabel(id)}</span>} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
+                      className={`min-w-0 flex-1 ${saving ? "opacity-60" : ""}`} aria-disabled={saving || undefined} disabled={!on && full}
+                      onChange={(next) => { if (!saving) void live.setModel(provider, id, next); }} />
+                  </ModelRow>
                 );
               })}
             </div>

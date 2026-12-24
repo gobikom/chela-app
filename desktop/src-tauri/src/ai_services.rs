@@ -93,21 +93,25 @@ impl Request {
 }
 
 /// The providers whose card has Add a model (#491). A closed set: the page cannot name another.
-/// The wire names match `models::Provider`'s (`opencode`, `claude_code`).
+/// The wire names match `models::Provider`'s (`opencode`, `claude_code`, `grok`, `chatgpt`).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AddProvider {
     Opencode,
     ClaudeCode,
+    Grok,
+    Chatgpt,
 }
 
 impl AddProvider {
-    const ALL: [Self; 2] = [Self::Opencode, Self::ClaudeCode];
+    const ALL: [Self; 4] = [Self::Opencode, Self::ClaudeCode, Self::Grok, Self::Chatgpt];
 
     fn service(self) -> Provider {
         match self {
             Self::Opencode => Provider::Opencode,
             Self::ClaudeCode => Provider::ClaudeCode,
+            Self::Grok => Provider::Grok,
+            Self::Chatgpt => Provider::Chatgpt,
         }
     }
 }
@@ -520,8 +524,9 @@ fn addable_models(ctx: &Ctx<'_>, snapshot: &keys::Snapshot) -> Vec<AddableModels
                 AddProvider::Opencode => {
                     snapshot.has(KeyProvider::Opencode) || (ctx.env_key)(KeyProvider::Opencode)
                 }
-                // No key and no sign-in signal exist for Claude Code: the card is always usable.
-                AddProvider::ClaudeCode => true,
+                // No key exists for the subscription services: the host has no sign-in signal of its own
+                // here, so the page gates Grok and ChatGPT on the status's signed-in state. Not a capability claim.
+                AddProvider::ClaudeCode | AddProvider::Grok | AddProvider::Chatgpt => true,
             };
             // Always a row, even with nothing left to suggest: `added` and the key state still show.
             AddableModels {
@@ -922,7 +927,7 @@ pub(crate) async fn ai_services(
         let list = |provider: AddProvider| match provider {
             AddProvider::Opencode => live::base_url()
                 .and_then(|base| live::list_cached(&base, || live::key_usable(store.as_ref()))),
-            AddProvider::ClaudeCode => Err(()),
+            AddProvider::ClaudeCode | AddProvider::Grok | AddProvider::Chatgpt => Err(()),
         };
         let ctx = Ctx {
             keys_on: keys::supported(),

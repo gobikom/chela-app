@@ -28,11 +28,18 @@ export type KeyNotice = (typeof KEY_NOTICES)[number];
 export const MODEL_PROBLEMS = ["not_offered", "invalid_id", "full", "not_saved", "not_available"] as const;
 export type ModelProblem = (typeof MODEL_PROBLEMS)[number];
 
-/** The services with an Add a model control (#491): OpenCode (a key) and Claude Code (no key, no listing, no Test). */
-export const MODEL_PROVIDERS = ["opencode", "claude_code"] as const;
+/**
+ * The services with an Add a model control (#491): OpenCode (a key), Claude Code (no key, no listing, no Test), and Grok and ChatGPT
+ * (their subscription sign-in, no key and no listing; a model is added by id and tested on its own row).
+ */
+export const MODEL_PROVIDERS = ["opencode", "claude_code", "grok", "chatgpt"] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
 /** The id prefix that routes a model to its service. */
-export const MODEL_PREFIX: Record<ModelProvider, string> = { opencode: "opencode/", claude_code: "agent/" };
+export const MODEL_PREFIX: Record<ModelProvider, string> = { opencode: "opencode/", claude_code: "agent/", grok: "grok-sub/", chatgpt: "chatgpt-codex/" };
+/** The model services that have no key: ready when the person is signed in (the status says so), else the card asks them to sign in. */
+export const SIGN_IN_PROVIDERS: readonly ModelProvider[] = ["grok", "chatgpt"];
+/** The services whose models are tested one by one, from each model's own row (not from the card's header). */
+export const ROW_TEST_PROVIDERS: readonly Provider[] = ["opencode", "grok", "chatgpt"];
 
 /** `busy`: another check is running. `unavailable`: no chela yet. `unsupported`: this chela is too old for it. `failed`: anything else. */
 export type Refusal = "busy" | "unavailable" | "unsupported" | "failed";

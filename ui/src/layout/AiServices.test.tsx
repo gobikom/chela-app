@@ -354,7 +354,8 @@ type Call = { action: string; [key: string]: unknown };
 const OC_BUNDLED = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3"];
 const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3", "opencode/glm-5.3-flash"];
 const CC_IDS = ["agent/sonnet", "agent/opus", "agent/haiku"];
-function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; listIds?: string[]; listGate?: Promise<void>; keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; modelReplyGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string } = {}) {
+const PREFIX: Record<string, string> = { opencode: "opencode/", claude_code: "agent/", grok: "grok-sub/", chatgpt: "chatgpt-codex/" };
+function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; listIds?: string[]; listGate?: Promise<void>; keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; modelReplyGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string; subscriptions?: boolean } = {}) {
   const saved = new Map<string, string>();
   const calls: Call[] = [];
   const added = new Set<string>(over.preAdded ?? []);
@@ -374,6 +375,8 @@ function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; 
           models: [
             ...(over.models ? [{ provider: "opencode", key_present: over.keyPresent ?? saved.has("opencode"), addable: OC_BUNDLED, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
             ...(over.claude ? [{ provider: "claude_code", key_present: true, addable: CC_IDS, added: [...added].filter((id) => id.startsWith("agent/")) }] : []),
+            // Grok and ChatGPT: no key and no suggestions; the page gates them on the signed-in state.
+            ...(over.subscriptions ? [{ provider: "grok", key_present: true, addable: [], added: [...added].filter((id) => id.startsWith("grok-sub/")) }, { provider: "chatgpt", key_present: true, addable: [], added: [...added].filter((id) => id.startsWith("chatgpt-codex/")) }] : []),
           ],
         };
       case "list":
@@ -382,13 +385,13 @@ function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; 
         return { outcome: "model_list", provider: request.provider, source: over.list ?? "live", models: over.listIds ?? (over.list === "bundled" ? OC_BUNDLED : OC_IDS) };
       case "model":
         if (over.modelAnswer) { await over.modelReplyGate?.(String(request.model)); return over.modelAnswer; }
-        if (!String(request.model).startsWith(request.provider === "claude_code" ? "agent/" : "opencode/")) return { outcome: "model_refused", reason: "invalid_id" };
+        if (!String(request.model).startsWith(PREFIX[String(request.provider)] ?? "opencode/")) return { outcome: "model_refused", reason: "invalid_id" };
         await over.modelGate?.(String(request.model));
         if (request.on === true) added.add(String(request.model));
         else added.delete(String(request.model));
         {
           // Committed in request order; only the delivery of the answer can be held (and so reordered).
-          const answer = { outcome: "model_saved", provider: request.provider, added: [...added].filter((id) => id.startsWith(request.provider === "claude_code" ? "agent/" : "opencode/")) };
+          const answer = { outcome: "model_saved", provider: request.provider, added: [...added].filter((id) => id.startsWith(PREFIX[String(request.provider)] ?? "opencode/")) };
           await over.modelReplyGate?.(String(request.model));
           return answer;
         }
@@ -420,6 +423,11 @@ const row = async (group: string, name: string) => {
   return groupRows(group).find((r) => rowName(r) === name)!;
 };
 const testButton = (r: HTMLElement) => within(r).getByRole("button", { name: /^Test / });
+/** Opens a card's folded "Add a model" panel (a model's Test lives on its row inside it). */
+const openAddModel = async (u: ReturnType<typeof user>, r: HTMLElement, service: string) => {
+  const toggle = within(r).getByRole("button", { name: new RegExp(`^Add a model\\s*${service}`) });
+  if (toggle.getAttribute("aria-expanded") !== "true") await u.click(toggle);
+};
 
 describe("OpenCode key card (#482)", () => {
   const OC = { id: "opencode/deepseek-v4.1-flash", provider: "opencode" };
@@ -436,7 +444,7 @@ describe("OpenCode key card (#482)", () => {
     expect(within(oc).getByText("No OpenCode model in the menu to test.")).toBeVisible();
   });
   it("hides the hint and enables Test when the catalog lists an OpenCode model; Save sends only the provider and key", async () => {
-    const host = aiHost();
+    const host = aiHost({ models: true });
     const { u } = await openScreen({ ...keyChoice, models: [...keyChoice.models, OC] });
     const oc = await row("Other services", "OpenCode");
     expect(within(oc).queryByText(HINT)).toBeNull();
@@ -445,7 +453,11 @@ describe("OpenCode key card (#482)", () => {
     expect(await within(await row("Other services", "OpenCode")).findByText("••••••••a1F4")).toBeVisible();
     expect(host.calls.filter((c) => c.action === "save")).toEqual([{ action: "save", provider: "opencode", key: "sk-oc-SECRETVALUE-a1F4" }]);
     expect(document.body.innerHTML).not.toContain("SECRETVALUE");
-    await u.click(testButton(await row("Other services", "OpenCode")));
+    // No Test in the card's header: the model's own row has it, inside "Add a model".
+    expect(within(await row("Other services", "OpenCode")).queryByRole("button", { name: /^Test / })).toBeNull();
+    const card = await row("Other services", "OpenCode");
+    await openAddModel(u, card, "OpenCode");
+    await u.click(within(card).getByRole("button", { name: `Test ${OC.id}` }));
     await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: OC.id }]));
   });
   it("a key set outside shows Add a model; switches turn models on at once and send one closed request each (#486)", async () => {
@@ -530,7 +542,8 @@ describe("OpenCode key card (#482)", () => {
     aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" } });
     const { u, management } = await openScreen({ ...keyChoice, models: [...keyChoice.models, OC] });
     const oc = await row("Other services", "OpenCode");
-    await u.click(testButton(oc));
+    await openAddModel(u, oc, "OpenCode");
+    await u.click(within(oc).getByRole("button", { name: `Test ${OC.id}` }));
     expect(await within(oc).findByText(/Works/)).toBeVisible();
     // The host removes the model: the next snapshot no longer lists it.
     act(() => management().frame(snapshot(keyChoice)));
@@ -623,8 +636,8 @@ describe("OpenCode key card (#482)", () => {
   });
 });
 
-it("macOS desktop: each row has one live pill, a Test button except Claude, and no pill is a button", async () => {
-  aiHost({ services: { chatgpt: "signed_in", grok: "needs_sign_in", anthropic: "not_set_up", openai: "set_outside" } });
+it("macOS desktop: each row has one live pill, a header Test only on the key cards, and no pill is a button", async () => {
+  aiHost({ subscriptions: true, services: { chatgpt: "signed_in", grok: "needs_sign_in", anthropic: "not_set_up", openai: "set_outside" } });
   await openScreen(keyChoice);
   const accounts = groupRows("Your AI accounts");
   await within(accounts[1]!).findByText("Signed in");
@@ -635,9 +648,12 @@ it("macOS desktop: each row has one live pill, a Test button except Claude, and 
     expect(chipOf(r).closest("button")).toBeNull();
   }
   expect(within(accounts[0]!).queryByRole("button", { name: /^Test / })).toBeNull();
-  for (const r of [accounts[1]!, ...groupRows("Pay-per-use API keys")]) expect(testButton(r)).toBeVisible();
-  // #508: keyChoice offers no Grok model and Grok has no "Add a model" control, so its row says so instead of offering Test.
+  for (const r of groupRows("Pay-per-use API keys")) expect(testButton(r)).toBeVisible();
+  // Grok and ChatGPT test each model on its own row: no Test in the header, whatever the sign-in state.
+  expect(within(accounts[1]!).queryByRole("button", { name: /^Test / })).toBeNull();
   expect(within(accounts[2]!).queryByRole("button", { name: /^Test / })).toBeNull();
+  // Not signed in to Grok, and keyChoice offers no Grok model: its row says there is nothing to test and asks to sign in.
+  expect(within(accounts[2]!).getByText("Sign in to Grok to add its models.")).toBeVisible();
   expect(within(accounts[2]!).getByText("No Grok model in the menu to test.")).toBeVisible();
   expect(screen.getByText("Test sends one tiny request to the service. It may use a very small part of your plan or credit.")).toBeVisible();
   expect(screen.getByText(/chela app can't check usage\./)).toBeVisible();
@@ -754,20 +770,24 @@ it("#476: a failed move of an earlier version's Keychain key says so, once, abov
 
 it("U3: Test shows Testing…, then a fixed success or plain reason in a live region; the cost note stays", async () => {
   let release: (result: string) => void = () => {};
-  aiHost({ services: { chatgpt: "signed_in" }, test: () => new Promise<string>((resolve) => { release = resolve; }) });
+  aiHost({ subscriptions: true, services: { chatgpt: "signed_in" }, test: () => new Promise<string>((resolve) => { release = resolve; }) });
   const { u } = await openScreen(keyChoice);
   const chatgpt = await row("Your AI accounts", "ChatGPT");
   await within(chatgpt).findByText("Signed in");
-  const status = within(chatgpt).getByRole("status");
+  await openAddModel(u, chatgpt, "ChatGPT");
+  const test = within(chatgpt).getByRole("button", { name: `Test ${GPT.id}` });
+  const status = document.getElementById(test.getAttribute("aria-describedby")!)!;
+  expect(status).toHaveAttribute("role", "status");
   expect(status).toBeEmptyDOMElement();
-  await u.click(testButton(chatgpt));
+  await u.click(test);
   expect(status).toHaveTextContent("Testing…");
   // One test at a time: every Test button is aria-disabled but stays focusable.
-  expect(testButton(chatgpt)).toHaveAttribute("aria-disabled", "true");
+  expect(test).toHaveAttribute("aria-disabled", "true");
   await act(async () => release("works"));
   expect(status).toHaveTextContent("✓ Works · tested just now");
   expect(status).toHaveClass("text-ok");
-  expect(testButton(chatgpt)).not.toHaveAttribute("aria-disabled");
+  expect(status.querySelector("code")).toHaveTextContent(GPT.id);
+  expect(test).not.toHaveAttribute("aria-disabled");
 });
 
 it.each([
@@ -782,21 +802,24 @@ it.each([
   ["not_run", "✗ The test couldn't start."],
   ["anything-else", "✗ The service answered with an error."],
 ])("U3: Test result %s reads in plain words", async (result, text) => {
-  aiHost({ services: { chatgpt: "signed_in" }, test: async () => result });
+  aiHost({ subscriptions: true, services: { chatgpt: "signed_in" }, test: async () => result });
   const { u } = await openScreen(keyChoice);
   const chatgpt = await row("Your AI accounts", "ChatGPT");
   await within(chatgpt).findByText("Signed in");
-  await u.click(testButton(chatgpt));
+  await openAddModel(u, chatgpt, "ChatGPT");
+  await u.click(within(chatgpt).getByRole("button", { name: `Test ${GPT.id}` }));
   expect(await within(chatgpt).findByText(text)).toHaveClass("text-bad");
   expect(document.body.textContent).not.toContain("anything-else");
 });
 
-it("each Test button names its service, so a list of buttons tells them apart", async () => {
-  aiHost({ services: { chatgpt: "signed_in" } });
-  await openScreen(keyChoice);
-  await row("Your AI accounts", "ChatGPT");
+it("each Test button names its service (header) or its model id (row), so a list of buttons tells them apart", async () => {
+  aiHost({ subscriptions: true, services: { chatgpt: "signed_in" } });
+  const { u } = await openScreen(keyChoice);
+  const chatgpt = await row("Your AI accounts", "ChatGPT");
+  expect(screen.getAllByRole("button", { name: /^Test / }).map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Test Anthropic API", "Test OpenAI API"]);
+  await openAddModel(u, chatgpt, "ChatGPT");
   const names = screen.getAllByRole("button", { name: /^Test / }).map((b) => b.getAttribute("aria-label") ?? b.textContent);
-  expect(names).toEqual(["Test ChatGPT", "Test Anthropic API", "Test OpenAI API"]);
+  expect(names).toEqual([`Test ${GPT.id}`, "Test Anthropic API", "Test OpenAI API"]);
   expect(screen.getAllByRole("button", { name: /^Test / }).every((b) => !b.hasAttribute("aria-label"))).toBe(true);
 });
 
@@ -860,18 +883,20 @@ it("U6: Test without a model or a key is aria-disabled with the reason visible, 
 });
 
 it("#508: a Test result names the model it tested, as text", async () => {
-  aiHost();
+  aiHost({ subscriptions: true, services: { chatgpt: "signed_in" } });
   const { u } = await openScreen({ ...choice, models: [CLAUDE, GPT], default_model: CLAUDE.id });
   const chatgpt = await row("Your AI accounts", "ChatGPT");
-  await u.click(testButton(chatgpt));
-  const status = within(chatgpt).getByRole("status");
+  await openAddModel(u, chatgpt, "ChatGPT");
+  const test = within(chatgpt).getByRole("button", { name: `Test ${GPT.id}` });
+  await u.click(test);
+  const status = document.getElementById(test.getAttribute("aria-describedby")!)!;
   await waitFor(() => expect(status).toHaveTextContent("✓ Works · tested just now"));
   const tested = status.querySelector("code");
   expect(tested?.textContent).toBe(GPT.id);
   expect(tested).toHaveAttribute("dir", "ltr");
 });
 
-it("#508: OpenCode with no model in the menu and no key hides Test; with a model in the menu and no key Test stays, disabled", async () => {
+it("#508: OpenCode with no model in the menu and no key hides Test; with a model in the menu and no key there is no Test either, only the key line", async () => {
   aiHost({ models: true, keyPresent: false });
   await openScreen(keyChoice);
   const bare = await row("Other services", "OpenCode");
@@ -882,7 +907,8 @@ it("#508: OpenCode with no model in the menu and no key hides Test; with a model
   aiHost({ models: true, keyPresent: false });
   await openScreen({ ...keyChoice, models: [...keyChoice.models, { id: "opencode/glm-5.3", provider: "opencode" }] });
   const withModel = await row("Other services", "OpenCode");
-  expect(testButton(withModel)).toHaveAttribute("aria-disabled", "true");
+  expect(within(withModel).queryByRole("button", { name: /^Test / })).toBeNull();
+  expect(within(withModel).getByText("Save your OpenCode key to add its models.")).toBeVisible();
   expect(within(withModel).queryByText("No OpenCode model in the menu to test.")).toBeNull();
 });
 
@@ -1022,21 +1048,19 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     expect(field).toHaveAttribute("aria-invalid", "true");
   });
 
-  it("Test on a typed id sends the test for that id and shows the result by the field, not in the card's own line", async () => {
+  it("the by-id form has no Test: an id is tested from its own row once it is added", async () => {
     const { host, u, card } = await open();
     const field = await within(card).findByLabelText("Add by id");
-    const test = within(card).getByRole("button", { name: "Test" });
-    expect(test).toHaveAttribute("aria-disabled", "true");
-    await u.type(field, "opencode/kimi-k3");
+    expect(within(card).queryByRole("button", { name: /^Test/ })).toBeNull();
+    await u.type(field, "opencode/kimi-k3{Enter}");
+    await waitFor(() => expect(within(card).getByRole("switch", { name: /kimi-k3/ })).toBeChecked());
     await u.click(within(card).getByRole("button", { name: "Test opencode/kimi-k3" }));
     await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: "opencode/kimi-k3" }]));
     const result = await within(card).findByText("✓ Works · tested just now");
-    expect(result.id).not.toBe("");
-    expect(field.getAttribute("aria-describedby")).toContain(result.id);
-    // The result describes that id only: another id does not show it.
-    await u.clear(field);
-    await u.type(field, "opencode/other");
-    expect(within(card).queryByText("✓ Works · tested just now")).toBeNull();
+    // The result sits under that model's row, with the id as a code span; other rows stay empty.
+    expect(result.querySelector("code")).toHaveTextContent("opencode/kimi-k3");
+    expect(within(card).getAllByText("✓ Works · tested just now")).toHaveLength(1);
+    expect(within(card).getByRole("button", { name: "Test opencode/kimi-k3" }).getAttribute("aria-describedby")).toBe(result.id);
   });
 
   it("the Add button is not available while the menu is full", async () => {
@@ -1108,11 +1132,11 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     const field = await within(card).findByLabelText("Add by id");
     await u.type(field, "opencode/kimi-k3{Enter}");
     await waitFor(() => expect(gates.has("opencode/kimi-k3")).toBe(true));
-    const test = within(card).getAllByRole("button", { name: /^Test/ }).at(-1)!;
-    test.focus();
+    const other = within(card).getByRole("button", { name: "Add" });
+    other.focus();
     gates.get("opencode/kimi-k3")!();
     await waitFor(() => expect(within(card).getByRole("switch", { name: /kimi-k3/ })).toBeChecked());
-    expect(test).toHaveFocus();
+    expect(other).toHaveFocus();
   });
 
   it("a refusal of the sent id is not shown against a newer draft", async () => {
@@ -1182,19 +1206,133 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     expect(within(oc).getByRole("alert")).toBeVisible();
   });
 
-  it("a Test started from the form announces in the form only, even when the id is the card's own model", async () => {
+  it("a row's Test announces in its own row only, and the other rows stay silent", async () => {
     const OC = { id: "opencode/deepseek-v4.1-flash", provider: "opencode" };
     const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" } });
     const { u } = await openScreen({ ...keyChoice, models: [...keyChoice.models, OC] });
     const card = await row("Other services", "OpenCode");
     await u.click(await within(card).findByRole("button", { name: /^Add a model/ }));
-    const field = await within(card).findByLabelText("Add by id");
-    await u.type(field, OC.id);
     const test = within(card).getByRole("button", { name: `Test ${OC.id}` });
     await u.click(test);
     await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: OC.id }]));
     const result = await within(card).findByText("✓ Works · tested just now");
     expect(within(card).getAllByText("✓ Works · tested just now")).toHaveLength(1);
     expect(test.getAttribute("aria-describedby")).toBe(result.id);
+    expect(result.querySelector("code")).toHaveTextContent(OC.id);
+  });
+});
+
+describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () => {
+  const GROK = { id: "grok-sub/grok-4.7", provider: "grok" };
+  const GROK_HINT = /^Starts with grok-sub\/, for example grok-sub\/grok-4\.7\./;
+  const CHATGPT_HINT = /^Starts with chatgpt-codex\/, for example chatgpt-codex\/gpt-6\.2\./;
+  const open = async (service: "Grok" | "ChatGPT", over: Parameters<typeof aiHost>[0] = {}, models: object[] = keyChoice.models) => {
+    const state = service === "Grok" ? "grok" : "chatgpt";
+    const host = aiHost({ subscriptions: true, services: { [state]: "signed_in" }, ...over });
+    const { u } = await openScreen({ ...keyChoice, models });
+    const card = await row("Your AI accounts", service);
+    await within(card).findByText("Signed in");
+    return { host, u, card };
+  };
+
+  it("a signed-in Grok card gets the Add a model control with its own id hint and placeholder, and no Test in its header", async () => {
+    const { u, card } = await open("Grok");
+    expect(within(card).queryByRole("button", { name: /^Test / })).toBeNull();
+    // Nothing in the menu yet: the card says so, and offers the way to add one.
+    expect(within(card).getByText("No Grok model in the menu to test.")).toBeVisible();
+    await openAddModel(u, card, "Grok");
+    expect(within(card).getByText(GROK_HINT)).toBeVisible();
+    expect(within(card).getByLabelText("Add by id")).toHaveAttribute("placeholder", "grok-sub/model-id");
+    expect(within(card).queryByRole("switch")).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^Test/ })).toBeNull();
+  });
+
+  it("the ChatGPT card is the same control with chatgpt-codex/ ids", async () => {
+    const { u, card } = await open("ChatGPT");
+    await openAddModel(u, card, "ChatGPT");
+    expect(within(card).getByText(CHATGPT_HINT)).toBeVisible();
+    expect(within(card).getByLabelText("Add by id")).toHaveAttribute("placeholder", "chatgpt-codex/model-id");
+  });
+
+  it("an id of the wrong service, a bare prefix or a bad first character is refused on the page and nothing is sent", async () => {
+    const { host, u, card } = await open("Grok");
+    await openAddModel(u, card, "Grok");
+    const field = within(card).getByLabelText("Add by id");
+    for (const bad of ["chatgpt-codex/gpt-6.2", "grok-sub/", "grok-sub/-x", "grok-4.7", "grok-sub/a b"]) {
+      await u.clear(field);
+      await u.type(field, bad);
+      await u.click(within(card).getByRole("button", { name: "Add" }));
+      expect(await within(card).findByRole("alert")).toHaveTextContent("That id can't be used.");
+      expect(field).toHaveAttribute("aria-invalid", "true");
+    }
+    expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
+  });
+
+  it("adding an id sends one closed request, turns the switch on, and the new row has its own Test", async () => {
+    const { host, u, card } = await open("Grok");
+    await openAddModel(u, card, "Grok");
+    const field = within(card).getByLabelText("Add by id");
+    await u.type(field, `${GROK.id}{Enter}`);
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "model")).toEqual([{ action: "model", provider: "grok", model: GROK.id, on: true }]));
+    expect(await within(card).findByRole("switch", { name: "grok-4.7" })).toBeChecked();
+    expect(field).toHaveValue("");
+    expect(within(card).getByRole("button", { name: `Test ${GROK.id}` })).toBeVisible();
+    // The card's own line for an empty menu is gone once there is a model.
+    expect(within(card).queryByText("No Grok model in the menu to test.")).toBeNull();
+  });
+
+  it("Test on a row tests that row's model id: with two models each Test sends its own id and only the tested row shows a result", async () => {
+    const GPT_B = { id: "chatgpt-codex/gpt-6.2-mini", provider: "chatgpt" };
+    const { host, u, card } = await open("ChatGPT", { preAdded: [GPT.id, GPT_B.id] }, [...keyChoice.models, GPT_B]);
+    await openAddModel(u, card, "ChatGPT");
+    const first = within(card).getByRole("button", { name: `Test ${GPT.id}` });
+    const second = within(card).getByRole("button", { name: `Test ${GPT_B.id}` });
+    await u.click(second);
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: GPT_B.id }]));
+    const result = await within(card).findByText("✓ Works · tested just now");
+    expect(result.querySelector("code")).toHaveTextContent(GPT_B.id);
+    expect(second.getAttribute("aria-describedby")).toBe(result.id);
+    expect(first.getAttribute("aria-describedby")).not.toBe(result.id);
+    expect(within(card).getAllByText("✓ Works · tested just now")).toHaveLength(1);
+    await u.click(first);
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "test").at(-1)).toEqual({ action: "test", model: GPT.id }));
+    // A newer Test replaces the older line: still exactly one result on the card.
+    expect((await within(card).findByText("✓ Works · tested just now")).id).toBe(first.getAttribute("aria-describedby"));
+    expect(within(card).getAllByText("✓ Works · tested just now")).toHaveLength(1);
+  });
+
+  it("a failed row Test says why in plain words, with the model id, and never shows a key", async () => {
+    const { u, card } = await open("Grok", { preAdded: [GROK.id], test: async () => "not_signed_in" }, [...keyChoice.models, GROK]);
+    await openAddModel(u, card, "Grok");
+    await u.click(within(card).getByRole("button", { name: `Test ${GROK.id}` }));
+    const line = await within(card).findByText("✗ Not signed in.");
+    expect(line).toHaveClass("text-bad");
+    expect(line.querySelector("code")).toHaveTextContent(GROK.id);
+  });
+
+  it("a model the config offers is a row with its own Test, not a switch", async () => {
+    const { u, card } = await open("ChatGPT");
+    await openAddModel(u, card, "ChatGPT");
+    expect(within(card).queryByRole("switch")).toBeNull();
+    expect(within(card).getByRole("button", { name: `Test ${GPT.id}` })).toBeVisible();
+  });
+
+  it("when the card is not signed in it asks to sign in instead of showing the add form (no fake capability)", async () => {
+    aiHost({ subscriptions: true, services: { grok: "needs_sign_in", chatgpt: "signed_in" } });
+    await openScreen(keyChoice);
+    const grok = await row("Your AI accounts", "Grok");
+    await within(grok).findByText("Needs sign-in");
+    expect(within(grok).getByText("Sign in to Grok to add its models.")).toBeVisible();
+    expect(within(grok).queryByRole("button", { name: /^Add a model/ })).toBeNull();
+    expect(within(grok).queryByLabelText("Add by id")).toBeNull();
+    // The signed-in card beside it still has the control.
+    expect(within(await row("Your AI accounts", "ChatGPT")).getByRole("button", { name: /^Add a model\s*ChatGPT/ })).toBeVisible();
+  });
+
+  it("without the live status (web page) neither card gets the control or a Test", async () => {
+    await openScreen(keyChoice);
+    const grok = await row("Your AI accounts", "Grok");
+    expect(within(grok).queryByRole("button", { name: /^Add a model/ })).toBeNull();
+    expect(within(grok).queryByRole("button", { name: /^Test/ })).toBeNull();
   });
 });

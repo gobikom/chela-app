@@ -139,6 +139,8 @@ pub fn prefix(provider: Provider) -> Option<&'static str> {
     match provider {
         Provider::Opencode => Some("opencode/"),
         Provider::ClaudeCode => Some("agent/"),
+        Provider::Grok => Some("grok-sub/"),
+        Provider::Chatgpt => Some("chatgpt-codex/"),
         _ => None,
     }
 }
@@ -376,6 +378,21 @@ mod tests {
         assert!(addable_id(ClaudeCode, "agent/claude-opus-5"));
         assert!(addable_id(ClaudeCode, "agent/sonnet"));
         assert!(addable_id(Opencode, "opencode/a"));
+    }
+
+    #[test]
+    fn addable_id_accepts_grok_and_chatgpt_ids_and_only_with_their_own_prefix() {
+        use Provider::*;
+        assert!(addable_id(Grok, "grok-sub/grok-4.7"));
+        assert!(addable_id(Chatgpt, "chatgpt-codex/gpt-6.2"));
+        assert!(!addable_id(Grok, "chatgpt-codex/gpt-6.2"));
+        assert!(!addable_id(Chatgpt, "grok-sub/grok-4.7"));
+        assert!(!addable_id(Grok, "grok-sub/"));
+        assert!(!addable_id(Grok, "grok-sub/-x"));
+        assert!(!addable_id(Chatgpt, "chatgpt-codex/.x"));
+        assert!(!addable_id(Grok, "chela/grok-sub/grok-4.7"));
+        assert!(!addable_id(Grok, "grok-sub/a b"));
+        assert!(!addable_id(Grok, "gpt-6.2"));
     }
 
     #[test]

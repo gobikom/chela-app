@@ -261,6 +261,18 @@ fn opencode_models_with(added: &[&str], key_present: bool) -> Vec<AddableModels>
             addable: vec!["agent/sonnet", "agent/opus", "agent/haiku"],
             added: Vec::new(),
         },
+        AddableModels {
+            provider: AddProvider::Grok,
+            key_present: true,
+            addable: Vec::new(),
+            added: Vec::new(),
+        },
+        AddableModels {
+            provider: AddProvider::Chatgpt,
+            key_present: true,
+            addable: Vec::new(),
+            added: Vec::new(),
+        },
     ]
 }
 
@@ -329,12 +341,29 @@ fn model_action_saves_an_id_typed_by_hand_for_each_card() {
             "agent/claude-opus-5",
             "claude_code",
         ),
+        (AddProvider::Grok, "grok-sub/grok-4.7", "grok"),
+        (AddProvider::Chatgpt, "chatgpt-codex/gpt-6.2", "chatgpt"),
     ] {
         let reply = f.handle(model_request(wire, id, true));
         assert!(matches!(reply, Reply::ModelSaved { provider: got, .. } if got == provider));
         assert_eq!(f.model_calls.borrow().last().unwrap().1, id);
     }
-    assert_eq!(f.model_calls.borrow().len(), 2);
+    assert_eq!(f.model_calls.borrow().len(), 4);
+    // An id of another service is refused before the host is asked.
+    for (wire, id) in [
+        ("grok", "chatgpt-codex/gpt-6.2"),
+        ("chatgpt", "grok-sub/grok-4.7"),
+        ("grok", "grok-sub/"),
+        ("chatgpt", "chatgpt-codex/-x"),
+    ] {
+        assert_eq!(
+            f.handle(model_request(wire, id, true)),
+            Reply::ModelRefused {
+                reason: ModelProblem::InvalidId
+            }
+        );
+    }
+    assert_eq!(f.model_calls.borrow().len(), 4);
 }
 
 /// #491: Claude Code needs no key, so a model is saved with none and the reply says so.
@@ -370,7 +399,9 @@ fn status_lists_a_claude_code_row_ready_without_a_key() {
              "added":["opencode/kimi-k3"]},
             {"provider":"claude_code","key_present":true,
              "addable":["agent/sonnet","agent/opus","agent/haiku"],
-             "added":["agent/opus"]}
+             "added":["agent/opus"]},
+            {"provider":"grok","key_present":true,"addable":[],"added":[]},
+            {"provider":"chatgpt","key_present":true,"addable":[],"added":[]}
         ])
     );
     // A config model is left out of the suggestions.

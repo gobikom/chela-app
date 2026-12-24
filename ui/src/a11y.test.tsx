@@ -593,6 +593,7 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
         return {
           outcome: "status", keys: true, checkable: true, problem: "store_unreadable", saved,
           services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: "key_saved" }, { provider: "openai", state: "not_set_up" }],
+          models: [{ provider: "grok", key_present: true, addable: [], added: [] }, { provider: "chatgpt", key_present: true, addable: [], added: [] }],
         };
       });
       const { task } = managed(keyed);
@@ -602,7 +603,12 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       screen.getByLabelText(i18n.t("ai.key.label", { service: i18n.t("ai.provider.openai") }));
       screen.getByText(i18n.t("ai.key.problem.store_unreadable"));
       await check();
-      await userEvent.setup().click(screen.getAllByRole("button", { name: new RegExp(`^${i18n.t("ai.test.button")} `) })[0]!);
+      // ChatGPT is signed in: its model is tested from its own row, inside "Add a model"; Grok is not, so it only asks to sign in.
+      screen.getByText(i18n.t("ai.models.need_signin", { service: i18n.t("ai.provider.grok") }));
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: new RegExp(`^${i18n.t("ai.models.add")}`) }));
+      await check();
+      await user.click(screen.getByRole("button", { name: new RegExp(`^${i18n.t("ai.test.button")} chatgpt-codex/`) }));
       await screen.findByText(i18n.t("ai.test.fail.key_rejected"));
       await check();
     });
