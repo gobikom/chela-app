@@ -65,7 +65,7 @@ test("EN: a file that is not a chat shows one fixed notice", async ({ page }) =>
   await expect(page.locator("[data-closed-task]")).toHaveCount(0);
 });
 
-test("EN: Continue in chela starts a new task; the bubble shows only the typed text and the note", async ({ page }) => {
+test("EN: Continue in chela starts a new task; the new bubble shows only the typed text and the note, with the sent messages above as reference", async ({ page }) => {
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await chooseFile(page, { name: "session.jsonl", buffer: Buffer.from(FILE) });
@@ -81,9 +81,10 @@ test("EN: Continue in chela starts a new task; the bubble shows only the typed t
   const bubble = page.getByText("Now write the summary");
   await expect(bubble).toBeVisible();
   await expect(page.getByText("Imported chat attached (Claude Code)")).toBeVisible();
-  // The new task's chat does not show the attached chat (its title still names the Earlier chat in Recent, outside the chat).
-  await expect(page.getByRole("log").getByText("Where is the quarterly report?")).toHaveCount(0);
-  await expect(page.getByText("It is in the finance folder.")).toHaveCount(0);
+  // The messages that were sent show above as reference only (2C), in their own labelled region, before the new message.
+  const earlier = page.getByRole("region", { name: "Earlier chat · reference only" });
+  await expect(earlier.getByText("It is in the finance folder.")).toBeVisible();
+  await expect(earlier.locator("[data-earlier-message]")).toHaveCount(2);
   // What was sent carries the chat as context; what is shown does not.
   await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(1);
   const sent = String(bridge.sent.find((f) => f.type === "managed_prompt")!.text);

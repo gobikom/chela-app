@@ -30,6 +30,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
 import { noteKey } from "./continue-prompt";
+import { EarlierMessages } from "./EarlierMessages";
 import { FindProvider, useFind } from "./FindBar";
 import { findMarkClass, findMatches } from "./find-text";
 import { Markdown } from "./Markdown";
@@ -62,7 +63,7 @@ const convert = (m: Message): ThreadMessageLike => ({
   id: m.id,
   role: m.role,
   content: [{ type: "text", text: m.text }],
-  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, failureDetail: m.failureDetail, note: m.note } },
+  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, failureDetail: m.failureDetail, note: m.note, earlier: m.earlier } },
 });
 
 const textOf = (message: Pick<AppendMessage, "content">) =>
@@ -158,6 +159,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
   const failureDetail = useAuiState((s) => s.message.metadata.custom?.failureDetail as Message["failureDetail"]);
   const note = useAuiState((s) => s.message.metadata.custom?.note as Message["note"]);
+  const earlier = useAuiState((s) => s.message.metadata.custom?.earlier as Message["earlier"]);
   const { newTask } = useSection();
   const { canChoose, models } = useModelChoice();
   const provider = useOwner((o) => o.taskInfo?.provider ?? null);
@@ -173,6 +175,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const finished = !user && !empty && !(isLast && turn?.running === true);
   return (
     <MessagePrimitive.Root className={`${user ? "mb-4 flex flex-col items-end" : "group mb-4"}`}>
+      {user && note && earlier && <EarlierMessages earlier={earlier} source={note} />}
       {user ? <p className="sr-only">{t(who)}</p> : (
         <AuthorLine pinch={lastReply && turn.running && !turn.waiting} />
       )}
@@ -384,7 +387,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (sent !== true) onFirstPromptFailed?.();
     else if (client.sendPrompt) onFirstPromptSent?.(owner.getState().messages.at(-1)?.id ?? null);
     else {
-      owner.getState().addUser(firstPromptDisplay?.text ?? firstPrompt, undefined, firstPromptDisplay?.note);
+      owner.getState().addUser(firstPromptDisplay?.text ?? firstPrompt, undefined, firstPromptDisplay?.note, firstPromptDisplay?.earlier);
       onFirstPromptDone?.("queued");
     }
   }, [firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, interactive, connection, online, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);

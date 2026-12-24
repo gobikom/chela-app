@@ -58,6 +58,11 @@ export type ContinueMessage = { role: "user" | "assistant"; text: string };
  * one-prompt limit after the preamble and the request, so a long chat never makes the send fail.
  */
 export function buildContinuePrompt(input: { source: ContinueSource; messages: readonly ContinueMessage[]; text: string }): string {
+  return buildContinue(input).prompt;
+}
+
+/** The prompt, and exactly which messages went into it (the newest ones, oldest first) so the new task can show what chela was given. */
+export function buildContinue(input: { source: ContinueSource; messages: readonly ContinueMessage[]; text: string }): { prompt: string; sent: ContinueMessage[]; omitted: boolean } {
   const name = sourceName(input.source);
   const head = `${preamble(input.source)}\n\n${CONTINUE_START}\n`;
   const foot = `${CONTINUE_END}\n\n${wellFormed(input.text)}`;
@@ -82,5 +87,9 @@ export function buildContinuePrompt(input: { source: ContinueSource; messages: r
   }
   const omitted = kept.length < turns.length || (kept.length === 1 && kept[0] !== turns.at(-1));
   const body = [...(omitted ? [CONTINUE_OMITTED] : []), ...kept].join("\n\n");
-  return `${head}${body}${body === "" ? "" : "\n"}${foot}`;
+  return {
+    prompt: `${head}${body}${body === "" ? "" : "\n"}${foot}`,
+    sent: input.messages.slice(input.messages.length - kept.length),
+    omitted: kept.length < turns.length,
+  };
 }

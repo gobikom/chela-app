@@ -1,0 +1,51 @@
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import i18n from "../i18n";
+import en from "../i18n/en.json";
+import { EARLIER_SHOWN, EarlierMessages } from "./EarlierMessages";
+
+beforeEach(async () => { await i18n.changeLanguage("en"); });
+afterEach(cleanup);
+
+const make = (n: number) => Array.from({ length: n }, (_, i) => ({ role: i % 2 === 0 ? "user" as const : "assistant" as const, text: `message ${i + 1}` }));
+const texts = () => [...document.querySelectorAll("[data-earlier-message]")].map((el) => el.textContent ?? "");
+
+it("shows the last three, a count button for the rest, and a divider; Show fewer collapses back", async () => {
+  const user = userEvent.setup();
+  render(<EarlierMessages earlier={{ messages: make(8), omitted: true }} source="claude-code" />);
+  expect(screen.getByRole("region", { name: en["chat.earlier_label"] })).toBeInTheDocument();
+  expect(texts()).toHaveLength(EARLIER_SHOWN);
+  expect(texts()[0]).toContain("message 6");
+  expect(screen.getByText(en["chat.earlier_omitted"])).toBeInTheDocument();
+  expect(screen.getByText(en["chat.earlier_hint"])).toBeInTheDocument();
+  expect(screen.getByRole("separator")).toHaveTextContent(en["chat.earlier_new"]);
+  const button = screen.getByRole("button", { name: "Show 5 earlier messages" });
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  button.focus();
+  await user.keyboard("{Enter}");
+  expect(texts()).toHaveLength(8);
+  const less = screen.getByRole("button", { name: en["chat.earlier_less"] });
+  expect(less).toBe(button);
+  expect(less).toHaveAttribute("aria-expanded", "true");
+  expect(less).toHaveFocus();
+  await user.keyboard(" ");
+  expect(texts()).toHaveLength(3);
+  expect(button).toHaveAttribute("aria-expanded", "false");
+});
+
+it("uses the singular for one remaining message, and no button when 3 or fewer were sent", () => {
+  const { rerender } = render(<EarlierMessages earlier={{ messages: make(4), omitted: false }} source="codex" />);
+  expect(screen.getByRole("button", { name: "Show 1 earlier message" })).toBeInTheDocument();
+  expect(screen.queryByText(en["chat.earlier_omitted"])).toBeNull();
+  rerender(<EarlierMessages earlier={{ messages: make(3), omitted: false }} source="codex" />);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(within(document.querySelector("[data-earlier]") as HTMLElement).getAllByText("Codex")).toHaveLength(1);
+});
+
+it("dims with a colour token, never opacity", () => {
+  render(<EarlierMessages earlier={{ messages: make(2), omitted: false }} source="closed" />);
+  const el = document.querySelector("[data-earlier-message]") as HTMLElement;
+  expect(el.className).toContain("text-muted");
+  expect(document.querySelector("[data-earlier]")!.innerHTML).not.toMatch(/opacity/);
+});

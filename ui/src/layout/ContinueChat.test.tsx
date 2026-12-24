@@ -78,8 +78,14 @@ it("Send starts a new task whose prompt is the chat as context + the request, an
   expect(sent.endsWith("Book the hotel")).toBe(true);
   expect(await screen.findByText("Book the hotel")).toBeVisible();
   expect(screen.getByText(en["chat.imported_note_claude_code"])).toBeVisible();
-  expect(document.body).not.toHaveTextContent(SECRET);
-  expect(document.body).not.toHaveTextContent(USER_SECRET);
+  // #2C: the messages that were sent show above, dimmed, as reference (3 or fewer: all of them, no "Show more").
+  const earlier = document.querySelector("[data-earlier]") as HTMLElement;
+  expect(within(earlier).getByRole("region", { name: en["chat.earlier_label"] })).toBeVisible();
+  expect(earlier.querySelectorAll("[data-earlier-message]")).toHaveLength(3);
+  expect(earlier).toHaveTextContent(SECRET);
+  expect(earlier).toHaveTextContent(USER_SECRET);
+  expect(earlier.querySelector("[data-earlier-toggle]")).toBeNull();
+  expect(earlier.querySelector("[data-earlier-omitted]")).toBeNull();
   // The imported row stays in Earlier chats.
   expect(document.querySelectorAll("[data-closed-task]")).toHaveLength(0);
 });
