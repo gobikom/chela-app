@@ -15,13 +15,14 @@ const SLOT_WAIT: Duration = Duration::from_millis(100);
 struct Fixture {
     dir: tempfile::TempDir,
     store: MemoryStore,
-    slot: AtomicBool,
+    slot: ProbeSlot,
     cancel: Cancel,
     chela: Option<PathBuf>,
     keys_on: bool,
     notice: Option<crate::keys::KeyNotice>,
     test_wait: Duration,
     slot_wait: Duration,
+    status_wait: Duration,
     /// The config models and the models already on, as the host would report them (#486).
     config_ids: Vec<String>,
     added: Vec<String>,
@@ -41,13 +42,14 @@ impl Fixture {
         Fixture {
             dir: tempfile::tempdir().unwrap(),
             store: MemoryStore::default(),
-            slot: AtomicBool::new(false),
+            slot: ProbeSlot::new(),
             cancel: Cancel::default(),
             chela: None,
             keys_on: true,
             notice: None,
             test_wait: LONG,
             slot_wait: SLOT_WAIT,
+            status_wait: LONG,
             config_ids: Vec::new(),
             added: Vec::new(),
             env_key: false,
@@ -131,7 +133,7 @@ impl Fixture {
             set_model: &set_model,
             list: &list,
             slot_wait: self.slot_wait,
-            status_wait: LONG,
+            status_wait: self.status_wait,
             test_wait: self.test_wait,
             version_wait: LONG,
             cancel: &self.cancel,
@@ -261,6 +263,18 @@ fn opencode_models_with(added: &[&str], key_present: bool) -> Vec<AddableModels>
             addable: vec!["agent/sonnet", "agent/opus", "agent/haiku"],
             added: Vec::new(),
         },
+        AddableModels {
+            provider: AddProvider::Grok,
+            key_present: true,
+            addable: Vec::new(),
+            added: Vec::new(),
+        },
+        AddableModels {
+            provider: AddProvider::Chatgpt,
+            key_present: true,
+            addable: Vec::new(),
+            added: Vec::new(),
+        },
     ]
 }
 
@@ -329,12 +343,29 @@ fn model_action_saves_an_id_typed_by_hand_for_each_card() {
             "agent/claude-opus-5",
             "claude_code",
         ),
+        (AddProvider::Grok, "grok-sub/grok-4.7", "grok"),
+        (AddProvider::Chatgpt, "chatgpt-codex/gpt-6.2", "chatgpt"),
     ] {
         let reply = f.handle(model_request(wire, id, true));
         assert!(matches!(reply, Reply::ModelSaved { provider: got, .. } if got == provider));
         assert_eq!(f.model_calls.borrow().last().unwrap().1, id);
     }
-    assert_eq!(f.model_calls.borrow().len(), 2);
+    assert_eq!(f.model_calls.borrow().len(), 4);
+    // An id of another service is refused before the host is asked.
+    for (wire, id) in [
+        ("grok", "chatgpt-codex/gpt-6.2"),
+        ("chatgpt", "grok-sub/grok-4.7"),
+        ("grok", "grok-sub/"),
+        ("chatgpt", "chatgpt-codex/-x"),
+    ] {
+        assert_eq!(
+            f.handle(model_request(wire, id, true)),
+            Reply::ModelRefused {
+                reason: ModelProblem::InvalidId
+            }
+        );
+    }
+    assert_eq!(f.model_calls.borrow().len(), 4);
 }
 
 /// #491: Claude Code needs no key, so a model is saved with none and the reply says so.
@@ -370,7 +401,9 @@ fn status_lists_a_claude_code_row_ready_without_a_key() {
              "added":["opencode/kimi-k3"]},
             {"provider":"claude_code","key_present":true,
              "addable":["agent/sonnet","agent/opus","agent/haiku"],
-             "added":["agent/opus"]}
+             "added":["agent/opus"]},
+            {"provider":"grok","key_present":true,"addable":[],"added":[]},
+            {"provider":"chatgpt","key_present":true,"addable":[],"added":[]}
         ])
     );
     // A config model is left out of the suggestions.
@@ -1138,31 +1171,90 @@ fn test_refuses_a_typed_id_that_fails_the_id_rule() {
     assert!(!f.path("test_argv").exists());
 }
 
-/// #491 B6: an OpenCode id that is not in the menu may be tested before it is added, with the
-/// OpenCode key only.
+/// An id that is not in the menu is refused before anything runs: a model is tested from its own
+/// row once it is added, never before (the page has no way to ask for it either).
 #[cfg(unix)]
 #[test]
-fn an_opencode_id_not_in_the_menu_is_tested_with_the_opencode_key() {
+fn an_id_not_in_the_menu_is_refused_and_nothing_runs() {
     let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
-    f.save(KeyProvider::Deepseek, "sk-test-deepseek-DD11");
     f.save(KeyProvider::Opencode, "sk-test-opencode-OC42");
-    let reply = f.test("opencode/kimi-k3");
-    assert!(matches!(
-        &reply,
-        Reply::Tested {
-            result: TestResult::Works,
-            provider: Some(KeyProvider::Opencode),
-            app_key: true,
-            ..
-        }
-    ));
-    let env = fs::read_to_string(f.path("test_env")).unwrap();
-    assert!(env.contains("CHELA_MODEL=opencode/kimi-k3"), "{env}");
+    for id in [
+        "opencode/kimi-k3",
+        "grok-sub/grok-4.7",
+        "chatgpt-codex/gpt-6.2",
+    ] {
+        assert_eq!(
+            f.test(id),
+            Reply::Refused {
+                reason: KeyError::Invalid
+            },
+            "{id}"
+        );
+    }
+    assert!(!f.path("test_argv").exists());
+}
+
+/// A Test never loses to a status read: started while one is in flight it waits for it (woken by
+/// the release, not by a timer) and then runs, instead of answering "busy".
+#[cfg(unix)]
+#[test]
+fn a_test_started_during_a_status_read_waits_for_it_and_runs() {
+    let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let reply = std::thread::scope(|scope| {
+        let slot = &f.slot;
+        scope.spawn(move || {
+            let status = Slot::take_status(slot).unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(status);
+        });
+        // Release only once the Test is really waiting for the read.
+        scope.spawn(move || {
+            while slot.waiting() == 0 {
+                std::thread::yield_now();
+            }
+            release_tx.send(()).unwrap();
+        });
+        held_rx.recv().unwrap();
+        f.test("claude-sonnet-5")
+    });
     assert!(
-        env.contains("OPENCODE_API_KEY=sk-test-opencode-OC42"),
-        "{env}"
+        matches!(
+            reply,
+            Reply::Tested {
+                result: TestResult::Works,
+                ..
+            }
+        ),
+        "{reply:?}"
     );
-    assert!(env.contains("DEEPSEEK_API_KEY=<unset>"), "{env}");
+    assert!(Slot::take(&f.slot).is_some(), "the slot is free afterwards");
+}
+
+/// Only a real concurrent Test is "busy": a Test holds the slot, and a second Test is refused at once
+/// without waiting.
+#[cfg(unix)]
+#[test]
+fn a_second_test_is_busy_at_once() {
+    let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
+    let _held = Slot::take(&f.slot).unwrap();
+    assert_eq!(f.test("claude-sonnet-5"), Reply::Busy);
+    assert_eq!(f.slot.waiting(), 0);
+    assert!(!f.path("test_argv").exists());
+}
+
+/// A status read that never ends cannot block a Test past the bound: the Test answers the fixed
+/// "couldn't start", never a false "another test is still running".
+#[cfg(unix)]
+#[test]
+fn a_status_read_that_never_ends_cannot_block_a_test_past_the_bound() {
+    let mut f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
+    f.status_wait = Duration::from_millis(50);
+    let _stuck = Slot::take_status(&f.slot).unwrap();
+    assert_eq!(f.test("claude-sonnet-5"), Reply::Unavailable);
+    assert!(!f.path("test_argv").exists());
 }
 
 /// P4 / BC11: one probe at a time. Test is refused as busy; a status request does not need the
@@ -1499,7 +1591,7 @@ fn a_hanging_self_test_times_out_and_its_group_is_stopped() {
 #[test]
 fn the_capability_question_runs_no_probe() {
     let mut f = Fixture::new().chela("1.56.0", STATUS_JSON, "echo ran > \"$0.ran\"; exit 0");
-    f.slot = AtomicBool::new(true);
+    let _held = Slot::take(&f.slot).unwrap();
     assert_eq!(
         f.handle(Request::Capability),
         Reply::Capability { keys: true }

@@ -139,6 +139,8 @@ pub fn prefix(provider: Provider) -> Option<&'static str> {
     match provider {
         Provider::Opencode => Some("opencode/"),
         Provider::ClaudeCode => Some("agent/"),
+        Provider::Grok => Some("grok-sub/"),
+        Provider::Chatgpt => Some("chatgpt-codex/"),
         _ => None,
     }
 }
@@ -376,6 +378,52 @@ mod tests {
         assert!(addable_id(ClaudeCode, "agent/claude-opus-5"));
         assert!(addable_id(ClaudeCode, "agent/sonnet"));
         assert!(addable_id(Opencode, "opencode/a"));
+    }
+
+    #[test]
+    fn addable_id_accepts_grok_and_chatgpt_ids_and_only_with_their_own_prefix() {
+        use Provider::*;
+        assert!(addable_id(Grok, "grok-sub/grok-4.7"));
+        assert!(addable_id(Chatgpt, "chatgpt-codex/gpt-6.2"));
+        assert!(!addable_id(Grok, "chatgpt-codex/gpt-6.2"));
+        assert!(!addable_id(Chatgpt, "grok-sub/grok-4.7"));
+        assert!(!addable_id(Grok, "grok-sub/"));
+        assert!(!addable_id(Grok, "grok-sub/-x"));
+        assert!(!addable_id(Chatgpt, "chatgpt-codex/.x"));
+        assert!(!addable_id(Grok, "chela/grok-sub/grok-4.7"));
+        assert!(!addable_id(Grok, "grok-sub/a b"));
+        assert!(!addable_id(Grok, "gpt-6.2"));
+    }
+
+    /// The same cases run in `ui/src/bridge/ai-services.test.ts` against the page's `idRule`: the
+    /// page and the host refuse and accept exactly the same ids.
+    #[test]
+    fn addable_id_shared_cases_with_the_page_rule() {
+        use Provider::*;
+        assert!(addable_id(Opencode, "opencode/a"), "opencode/a");
+        assert!(addable_id(Grok, "grok-sub/a.b"), "grok-sub/a.b");
+        assert!(
+            addable_id(Chatgpt, "chatgpt-codex/a/b"),
+            "chatgpt-codex/a/b"
+        );
+        assert!(
+            addable_id(ClaudeCode, "agent/a:b@c+d-e_f"),
+            "agent/a:b@c+d-e_f"
+        );
+        assert!(addable_id(Opencode, "opencode/a/./b"), "opencode/a/./b");
+        assert!(!addable_id(Opencode, "opencode/a//b"), "opencode/a//b");
+        assert!(!addable_id(Opencode, "opencode/a/../x"), "opencode/a/../x");
+        assert!(!addable_id(Opencode, "opencode/a/.."), "opencode/a/..");
+        assert!(!addable_id(Grok, "grok-sub/a//b"), "grok-sub/a//b");
+        assert!(!addable_id(Grok, "grok-sub/x/../y"), "grok-sub/x/../y");
+        assert!(
+            !addable_id(Chatgpt, "chatgpt-codex/a/.."),
+            "chatgpt-codex/a/.."
+        );
+        assert!(!addable_id(ClaudeCode, "agent/a//"), "agent/a//");
+        assert!(!addable_id(Opencode, "opencode//a"), "opencode//a");
+        assert!(!addable_id(Grok, "grok-sub/a b"), "grok-sub/a b");
+        assert!(!addable_id(Chatgpt, "chatgpt-codex/-a"), "chatgpt-codex/-a");
     }
 
     #[test]

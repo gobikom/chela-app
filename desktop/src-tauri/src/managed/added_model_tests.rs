@@ -523,6 +523,42 @@ async fn a_claude_code_model_is_offered_without_any_key() {
     managed.close_listener();
 }
 
+/// Grok and ChatGPT use the person's own sign-in, so like Claude Code their added models are
+/// offered with no key at all (`present_providers`), and a reload through the preferences file
+/// (`preferences.rs`, the one id rule) keeps them.
+#[tokio::test(flavor = "current_thread")]
+async fn grok_and_chatgpt_models_are_offered_without_any_key_and_survive_a_reload() {
+    const GROK: &str = "grok-sub/grok-4.7";
+    const CHATGPT: &str = "chatgpt-codex/gpt-6.2";
+    let dir = tempfile::tempdir().unwrap();
+    let (managed, prefs) = start(dir.path(), &[], None, &no_keys);
+    assert!(!managed.catalog_has(GROK));
+    assert_eq!(
+        managed.set_added_model(Provider::Grok, GROK, true, &no_keys),
+        ModelSave::Saved(vec![GROK.into()])
+    );
+    assert!(managed.catalog_has(GROK));
+    assert_eq!(
+        managed.set_added_model(Provider::Chatgpt, CHATGPT, true, &no_keys),
+        ModelSave::Saved(vec![GROK.into(), CHATGPT.into()])
+    );
+    assert!(managed.catalog_has(CHATGPT));
+    // Another service's id is not accepted for the card.
+    assert_eq!(
+        managed.set_added_model(Provider::Grok, CHATGPT, true, &no_keys),
+        ModelSave::NotOffered
+    );
+    assert_eq!(saved(&prefs)["added_models"], json!([GROK, CHATGPT]));
+    managed.close_listener();
+    // A new run reads the saved file back: both are still offered, still with no key.
+    let dir = tempfile::tempdir().unwrap();
+    let file = json!({"version":1,"added_models":[GROK, CHATGPT]});
+    let (managed, _) = start(dir.path(), &[], Some(file), &no_keys);
+    assert!(managed.catalog_has(GROK));
+    assert!(managed.catalog_has(CHATGPT));
+    managed.close_listener();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn an_unsafe_id_is_not_offered_and_nothing_is_written() {
     let dir = tempfile::tempdir().unwrap();

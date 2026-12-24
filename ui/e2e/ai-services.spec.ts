@@ -241,11 +241,15 @@ type HostOptions = {
   /** What a `list` action answers: the live ids (default: the bundled two and one more), or the built-in list. */
   list?: "live" | "bundled";
   liveIds?: string[];
+  /** Grok's sign-in state (default: needs sign-in). The host always sends the Grok and ChatGPT rows: no key, no suggestions. */
+  grok?: "signed_in" | "needs_sign_in";
+  /** ChatGPT's sign-in state (default: signed in). */
+  chatgpt?: "signed_in" | "needs_sign_in";
 };
 
 /** `addable`: the host also lists OpenCode's models, and a `model` action changes the menu by calling `window.__setMenu` (exposed by the test) before it answers, like the real host publishes first. */
-async function installKeyHost(page: Page, { checkable = true, addable = false, claude = false, list = "live", liveIds = OC_IDS }: HostOptions = {}) {
-  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, bundled, cc, menu }) => {
+async function installKeyHost(page: Page, { checkable = true, addable = false, claude = false, list = "live", liveIds = OC_IDS, grok = "needs_sign_in", chatgpt = "signed_in" }: HostOptions = {}) {
+  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, bundled, cc, menu, grokState, chatgptState }) => {
     const w = window as unknown as AiWindow & { __setMenu?: (models: { id: string; provider: string }[]) => Promise<void> };
     const saved = new Map<string, string>();
     const added = new Set<string>();
@@ -261,11 +265,13 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
             case "status":
               return {
                 outcome: "status", keys: true, checkable: canCheck, problem: null,
-                services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: "needs_sign_in" }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
+                services: [{ provider: "chatgpt", state: chatgptState }, { provider: "grok", state: grokState }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
                 saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
                 models: [
                   ...(withModels ? [{ provider: "opencode", key_present: saved.has("opencode"), addable: bundled, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
                   ...(withClaude ? [{ provider: "claude_code", key_present: true, addable: cc, added: [...added].filter((id) => id.startsWith("agent/")) }] : []),
+                  { provider: "grok", key_present: true, addable: [], added: [...added].filter((id) => id.startsWith("grok-sub/")) },
+                  { provider: "chatgpt", key_present: true, addable: [], added: [...added].filter((id) => id.startsWith("chatgpt-codex/")) },
                 ],
               };
             case "list":
@@ -273,7 +279,7 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
             case "save": saved.set(String(request.provider), String(request.key)); return { outcome: "saved", provider: request.provider, last4: String(request.key).slice(-4) };
             case "remove": saved.delete(String(request.provider)); return { outcome: "removed", provider: request.provider };
             case "model": {
-              const prefix = request.provider === "claude_code" ? "agent/" : "opencode/";
+              const prefix = ({ claude_code: "agent/", grok: "grok-sub/", chatgpt: "chatgpt-codex/" } as Record<string, string>)[String(request.provider)] ?? "opencode/";
               // The host's one id rule: the service's prefix, then a letter or digit.
               if (!new RegExp(`^${prefix}[A-Za-z0-9]`).test(String(request.model))) return { outcome: "model_refused", reason: "invalid_id" };
               if (request.on === true) added.add(String(request.model)); else added.delete(String(request.model));
@@ -281,7 +287,7 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
             }
             case "test": {
               // The real host says which key the Test used: the last four of the app's key, or none.
-              const owner = request.model === "chatgpt-codex/gpt-6.2" ? undefined : String(request.model).startsWith("opencode/") ? "opencode" : "openai";
+              const owner = /^(chatgpt-codex|grok-sub)\//.test(String(request.model)) ? undefined : String(request.model).startsWith("opencode/") ? "opencode" : "openai";
               const key = owner === undefined ? undefined : saved.get(owner);
               return { outcome: "tested", result: owner === undefined || owner === "opencode" ? "works" : "key_rejected", provider: owner ?? null, app_key: key !== undefined, last4: key?.slice(-4) ?? null };
             }
@@ -290,14 +296,15 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
         })();
         // The menu a key-less OpenCode has no added model in (the host hides them without a key).
         if (request.action === "model" || request.action === "remove") {
-          const on = [...added].filter((id) => id.startsWith("agent/") || saved.has("opencode"));
-          await w.__setMenu?.([...menu, ...on.map((id) => ({ id, provider: id.startsWith("agent/") ? "claude_code" : "opencode" }))]);
+          const on = [...added].filter((id) => !id.startsWith("opencode/") || saved.has("opencode"));
+          const providerOf = (id: string) => (id.startsWith("agent/") ? "claude_code" : id.startsWith("grok-sub/") ? "grok" : id.startsWith("chatgpt-codex/") ? "chatgpt" : "opencode");
+          await w.__setMenu?.([...menu, ...on.map((id) => ({ id, provider: providerOf(id) }))]);
         }
         w.__aiReplies.push(JSON.stringify(answer));
         return answer;
       },
     };
-  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, bundled: OC_BUNDLED, cc: CC_IDS, menu: KEY_MODELS });
+  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, bundled: OC_BUNDLED, cc: CC_IDS, menu: KEY_MODELS, grokState: grok, chatgptState: chatgpt });
 }
 
 for (const lang of ["en", "th"] as const) {
@@ -315,8 +322,8 @@ for (const lang of ["en", "th"] as const) {
         await page.getByRole("tab", { name: "บริการ AI" }).click();
       }
       const t = lang === "en"
-        ? { signed: "Signed in", notSet: "Not set up", key: "API key for OpenAI API", save: "Save", test: "Test", works: "✓ Works · tested just now", rejected: "✗ The service didn't accept the key.", saved: "Key saved" }
-        : { signed: "เข้าสู่ระบบแล้ว", notSet: "ยังไม่ได้ตั้งค่า", key: "คีย์ API ของ OpenAI API", save: "บันทึก", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", rejected: "✗ บริการไม่รับคีย์นี้", saved: "บันทึกคีย์แล้ว" };
+        ? { signed: "Signed in", notSet: "Not set up", key: "API key for OpenAI API", save: "Save", add: "Add a model", test: "Test", works: "✓ Works · tested just now", rejected: "✗ The service didn't accept the key.", saved: "Key saved" }
+        : { signed: "เข้าสู่ระบบแล้ว", notSet: "ยังไม่ได้ตั้งค่า", key: "คีย์ API ของ OpenAI API", save: "บันทึก", add: "เพิ่มโมเดล", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", rejected: "✗ บริการไม่รับคีย์นี้", saved: "บันทึกคีย์แล้ว" };
       const panel = page.getByRole("tabpanel");
       await expect(panel.getByText(t.signed, { exact: true })).toBeVisible();
       for (const row of await panel.locator("li").all()) await expect(row.locator("span.rounded-full")).toHaveCount(1);
@@ -334,8 +341,11 @@ for (const lang of ["en", "th"] as const) {
       expect(await page.evaluate(() => (window as unknown as AiWindow).__aiReplies.join("\n"))).not.toContain("SECRETVALUE");
       // Test: the result line is a live region; ✓ for ChatGPT, a plain ✗ for the OpenAI key.
       const rows = panel.locator("li");
-      await rows.nth(1).getByRole("button", { name: t.test }).click();
-      await expect(rows.nth(1).getByRole("status")).toHaveText(`${t.works} chatgpt-codex/gpt-6.2`);
+      // ChatGPT is tested from its model's own row, inside "Add a model" (no Test in the card's header).
+      await expect(rows.nth(1).getByRole("button", { name: t.test, exact: true })).toHaveCount(0);
+      await rows.nth(1).getByRole("button", { name: t.add }).click();
+      await rows.nth(1).getByRole("button", { name: `${t.test} chatgpt-codex/gpt-6.2` }).click();
+      await expect(rows.nth(1).getByRole("status").filter({ has: page.locator("code") })).toHaveText(`${t.works} chatgpt-codex/gpt-6.2`);
       await rows.nth(4).getByRole("button", { name: t.test }).click();
       await expect(rows.nth(4).getByRole("status")).toHaveText(`${t.rejected} gpt-6`);
       await expectAxeClean(page, `keys after ${lang} ${width}`);
@@ -345,9 +355,9 @@ for (const lang of ["en", "th"] as const) {
   }
 }
 
-test("OpenCode key card (#482): save shows the last four, Test names the OpenCode model, Remove clears it, axe", async ({ page }) => {
+test("OpenCode key card (#482): save shows the last four, Test names the OpenCode model on its row, Remove clears it, axe", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await installKeyHost(page);
+  await installKeyHost(page, { addable: true });
   await installFakeBridge(page, { models: [...KEY_MODELS, { id: "opencode/deepseek-v4.1-flash", provider: "opencode" }] });
   await page.goto(MANAGED_ROUTE);
   await page.locator('[data-rail="settings"]').click();
@@ -362,7 +372,9 @@ test("OpenCode key card (#482): save shows the last four, Test names the OpenCod
   expect(await page.locator("body").innerHTML()).not.toContain("SECRETVALUE");
   expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "save"))).toEqual([{ action: "save", provider: "opencode", key: KEY }]);
   const saved = panel.locator("li").filter({ hasText: "Key saved" }).filter({ hasText: "OpenCode" });
-  await saved.getByRole("button", { name: "Test OpenCode" }).click();
+  // No Test in the card's header; the model's own row (always visible, not inside the folded "Add a model") has it.
+  await expect(saved.getByRole("button", { name: "Test OpenCode", exact: true })).toHaveCount(0);
+  await saved.getByRole("button", { name: "Test opencode/deepseek-v4.1-flash" }).click();
   await expect(saved.getByRole("status").locator("code")).toHaveText("opencode/deepseek-v4.1-flash");
   expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "test"))).toEqual([{ action: "test", model: "opencode/deepseek-v4.1-flash" }]);
   await expectAxeClean(page, "opencode after");
@@ -401,8 +413,8 @@ for (const lang of ["en", "th"] as const) {
         await page.getByRole("tab", { name: "บริการ AI" }).click();
       }
       const t = lang === "en"
-        ? { key: "API key for OpenCode", save: "Save", add: "Add a model", needKey: "Save your OpenCode key to add its models.", menu: "Model for new tasks", option: "glm-5.3 · OpenCode", test: "Test OpenCode", works: "✓ Works · tested just now" }
-        : { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", needKey: "บันทึกคีย์ OpenCode เพื่อเพิ่มโมเดลของบริการนี้", menu: "โมเดลสำหรับงานใหม่", option: "glm-5.3 · OpenCode", test: "ทดสอบ OpenCode", works: "✓ ใช้ได้ · เพิ่งทดสอบ" };
+        ? { key: "API key for OpenCode", save: "Save", add: "Add a model", needKey: "Save your OpenCode key to add its models.", menu: "Model for new tasks", option: "glm-5.3 · OpenCode", test: "Test opencode/glm-5.3", works: "✓ Works · tested just now" }
+        : { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", needKey: "บันทึกคีย์ OpenCode เพื่อเพิ่มโมเดลของบริการนี้", menu: "โมเดลสำหรับงานใหม่", option: "glm-5.3 · OpenCode", test: "ทดสอบ opencode/glm-5.3", works: "✓ ใช้ได้ · เพิ่งทดสอบ" };
       const panel = page.getByRole("tabpanel");
       // The row by its name, so it is still this row after the field turns into the saved mask.
       const card = panel.locator("li").filter({ has: page.locator("span.font-semibold", { hasText: /^OpenCode$/ }) });
@@ -489,14 +501,11 @@ for (const lang of ["en", "th"] as const) {
         await expect(card.getByRole("switch")).toHaveCount(1);
         await find.fill("");
         await expect(card.getByRole("switch")).toHaveCount(OC_LIVE.length);
-        // Add by id: Test first (nothing is added yet), then Add.
+        // Add by id: no Test in the form (an id is tested from its own row once added).
         const field = card.getByLabel(t.byId);
         await field.fill("opencode/kimi-k3");
-        await card.getByRole("button", { name: `${t.test} opencode/kimi-k3` }).click();
-        await expect(card.getByText(t.works, { exact: true })).toBeVisible();
-        expect(await callsOf(page, "test")).toEqual([{ action: "test", model: "opencode/kimi-k3" }]);
+        await expect(card.getByRole("button", { name: `${t.test} opencode/kimi-k3` })).toHaveCount(0);
         expect(await callsOf(page, "model")).toEqual([]);
-        await expectAxeClean(page, `by id tested ${lang} ${scheme} ${width}`);
         await card.getByRole("button", { name: t.addId, exact: true }).click();
         const kimi = card.getByRole("switch", { name: /^kimi-k3/ });
         await expect(kimi).toBeChecked();
@@ -507,6 +516,11 @@ for (const lang of ["en", "th"] as const) {
         await expect(panel.getByLabel(t.menu).locator("option", { hasText: "kimi-k3 · OpenCode" })).toHaveCount(1);
         expect(await callsOf(page, "model")).toEqual([{ action: "model", provider: "opencode", model: "opencode/kimi-k3", on: true }]);
         expect(await callsOf(page, "list")).toEqual([{ action: "list", provider: "opencode" }]);
+        // Its own row has a Test; the result names the id, and the form's line is not the one that speaks.
+        await card.getByRole("button", { name: `${t.test} opencode/kimi-k3` }).click();
+        await expect(card.getByRole("status").filter({ has: page.locator("code") })).toHaveText(`${t.works} opencode/kimi-k3`);
+        expect(await callsOf(page, "test")).toEqual([{ action: "test", model: "opencode/kimi-k3" }]);
+        await expectAxeClean(page, `by id tested ${lang} ${scheme} ${width}`);
         // Nothing the page sent or got carries the key.
         expect(await page.evaluate(() => JSON.stringify((window as unknown as AiWindow).__aiCalls.filter((c) => c.action !== "save")) + (window as unknown as AiWindow).__aiReplies.join(""))).not.toContain("SECRETVALUE");
         expect(await page.locator("body").innerHTML()).not.toContain("SECRETVALUE");
@@ -625,4 +639,107 @@ test("an older chela: keys still save, Test is hidden and the page says to updat
   await expect(page.getByRole("button", { name: "Test" })).toHaveCount(0);
   await expect(page.getByRole("tabpanel").getByLabel("API key for OpenAI API")).toBeVisible();
   await expectAxeClean(page, "older chela");
+});
+
+// ---- Grok and ChatGPT: "Add a model" by id, and Test on each model's own row (no Test in the card header). Same faked host.
+const SUB_WORDS = {
+  en: { add: "Add a model", byId: "Add by id", addId: "Add", test: "Test", works: "✓ Works · tested just now", noModel: "No Grok model in the menu to test.", needSignin: "Sign in to Grok to add its models.", invalid: "That id can't be used. Check how it starts and its characters.", hint: /^Starts with grok-sub\//, signedIn: "Signed in" },
+  th: { add: "เพิ่มโมเดล", byId: "เพิ่มด้วยรหัสโมเดล", addId: "เพิ่ม", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", noModel: "ไม่มีโมเดลของ Grok ในเมนูให้ทดสอบ", needSignin: "เข้าสู่ระบบ Grok เพื่อเพิ่มโมเดลของบริการนี้", invalid: "ใช้รหัสนี้ไม่ได้ ตรวจดูตัวอักษรที่ขึ้นต้นและอักขระที่ใช้", hint: /^ขึ้นต้นด้วย grok-sub\//, signedIn: "เข้าสู่ระบบแล้ว" },
+} as const;
+const subCard = (page: Page, name: string) => page.getByRole("tabpanel").locator("li").filter({ has: page.locator("span.font-semibold", { hasText: new RegExp(`^${name}$`) }) });
+
+for (const lang of ["en", "th"] as const) {
+  for (const scheme of ["light", "dark"] as const) {
+    for (const [width, height] of [[1280, 800], [960, 640]] as const) {
+      test(`Grok Add a model + Test on the row (${lang} ${scheme} ${width}x${height}): add by id, the menu gets it, Test sits on its row and names the id, axe, 3:1 borders, no sideways scroll`, async ({ page }) => {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.setViewportSize({ width, height });
+        await installKeyHost(page, { grok: "signed_in" });
+        // No Grok model in the menu to begin with.
+        const bridge = await installFakeBridge(page, { models: KEY_MODELS.filter((m) => m.provider !== "grok") });
+        await page.exposeFunction("__setMenu", (models: { id: string; provider: string }[]) => bridge.setModels(models));
+        await page.goto(MANAGED_ROUTE);
+        await openLanguage(page, lang);
+        const t = SUB_WORDS[lang];
+        const card = subCard(page, "Grok");
+        await expect(card.getByText(t.signedIn, { exact: true })).toBeVisible();
+        // Before: a true line, no Test anywhere on the card (not in the header either).
+        await expect(card.getByText(t.noModel)).toBeVisible();
+        await expect(card.getByRole("button", { name: new RegExp(`^${t.test}`) })).toHaveCount(0);
+        await expectAxeClean(page, `grok before ${lang} ${scheme} ${width}`);
+        const open = card.getByRole("button", { name: t.add });
+        await open.click();
+        await expect(open).toHaveAttribute("aria-expanded", "true");
+        await expect(card.getByText(t.hint)).toBeVisible();
+        const field = card.getByLabel(t.byId);
+        await expect(field).toHaveAttribute("placeholder", "grok-sub/model-id");
+        // A typo or another service's id is caught on the page: nothing is sent.
+        await field.fill("chatgpt-codex/gpt-6.2");
+        await field.press("Enter");
+        await expect(field).toHaveAttribute("aria-invalid", "true");
+        await expect(card.getByRole("alert")).toHaveText(t.invalid);
+        expect(await callsOf(page, "model")).toEqual([]);
+        await expectAxeClean(page, `grok invalid ${lang} ${scheme} ${width}`);
+        await field.fill("grok-sub/grok-4.7");
+        await card.getByRole("button", { name: t.addId, exact: true }).click();
+        const sw = card.getByRole("switch", { name: /^grok-4\.7/ });
+        await expect(sw).toBeChecked();
+        expect(await callsOf(page, "model")).toEqual([{ action: "model", provider: "grok", model: "grok-sub/grok-4.7", on: true }]);
+        await expect(card.getByText(t.noModel)).toHaveCount(0);
+        // The row's own Test, named by the model id; the keyboard order is the switch, then its Test.
+        const test = card.getByRole("button", { name: `${t.test} grok-sub/grok-4.7` });
+        await sw.focus();
+        await page.keyboard.press("Tab");
+        await expect(test).toBeFocused();
+        await page.keyboard.press("Enter");
+        const line = card.getByRole("status").filter({ has: page.locator("code") });
+        await expect(line).toHaveText(`${t.works} grok-sub/grok-4.7`);
+        expect(await callsOf(page, "test")).toEqual([{ action: "test", model: "grok-sub/grok-4.7" }]);
+        // No key ever travels: the page sent only the model request and the test.
+        expect(await page.evaluate(() => JSON.stringify((window as unknown as AiWindow).__aiCalls))).not.toMatch(/key|SECRET/i);
+        await expectAxeClean(page, `grok tested ${lang} ${scheme} ${width}`);
+        await noHorizontalScroll(page, `grok ${lang} ${scheme} ${width}`);
+        await expectControlBorderContrast(page, `grok ${lang} ${scheme} ${width}`);
+        const shots = process.env.CHELA_SHOTS_DIR;
+        if (shots !== undefined && width === 1280) await card.screenshot({ path: `${shots}/grok-${lang}-${scheme}.png` });
+      });
+    }
+  }
+}
+
+test("Grok not signed in asks to sign in instead of showing the add form, and ChatGPT has the same control with chatgpt-codex/ ids", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page);
+  const bridge = await installFakeBridge(page, { models: KEY_MODELS });
+  await page.exposeFunction("__setMenu", (models: { id: string; provider: string }[]) => bridge.setModels(models));
+  await page.goto(MANAGED_ROUTE);
+  await openLanguage(page, "en");
+  const grok = subCard(page, "Grok");
+  await expect(grok.getByText(SUB_WORDS.en.needSignin)).toBeVisible();
+  await expect(grok.getByRole("button", { name: SUB_WORDS.en.add })).toHaveCount(0);
+  await expect(grok.getByLabel(SUB_WORDS.en.byId)).toHaveCount(0);
+  const chatgpt = subCard(page, "ChatGPT");
+  await chatgpt.getByRole("button", { name: SUB_WORDS.en.add }).click();
+  await expect(chatgpt.getByLabel(SUB_WORDS.en.byId)).toHaveAttribute("placeholder", "chatgpt-codex/model-id");
+  await chatgpt.getByLabel(SUB_WORDS.en.byId).fill("chatgpt-codex/gpt-6.3");
+  await chatgpt.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(chatgpt.getByRole("switch", { name: /^gpt-6\.3/ })).toBeChecked();
+  await chatgpt.getByRole("button", { name: "Test chatgpt-codex/gpt-6.3" }).click();
+  await expect(chatgpt.getByRole("status").filter({ has: page.locator("code") })).toHaveText(`${SUB_WORDS.en.works} chatgpt-codex/gpt-6.3`);
+  await expectAxeClean(page, "grok signin / chatgpt added");
+});
+
+test("ChatGPT known to be signed out asks to sign in: no model rows, no Test, no add form", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page, { chatgpt: "needs_sign_in" });
+  await installFakeBridge(page, { models: KEY_MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await openLanguage(page, "en");
+  const chatgpt = subCard(page, "ChatGPT");
+  await expect(chatgpt.getByText("Sign in to ChatGPT to add its models.")).toBeVisible();
+  await expect(chatgpt.getByRole("button", { name: /^Test/ })).toHaveCount(0);
+  await expect(chatgpt.getByRole("button", { name: SUB_WORDS.en.add })).toHaveCount(0);
+  await expectAxeClean(page, "chatgpt signed out");
+  const shots = process.env.CHELA_SHOTS_DIR;
+  if (shots !== undefined) await chatgpt.screenshot({ path: `${shots}/chatgpt-en-not-signed-in.png` });
 });

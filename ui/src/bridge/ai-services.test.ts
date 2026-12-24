@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aiStatus, canManageKeys, hostManagesKeys, resetHostCapability, idRule, keyMark, listModels, removeKey, saveKey, setModel, testService } from "./ai-services";
+import { type ModelProvider, aiStatus, canManageKeys, hostManagesKeys, resetHostCapability, idRule, keyMark, listModels, removeKey, saveKey, setModel, testService } from "./ai-services";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; resetHostCapability(); });
@@ -170,6 +170,25 @@ describe("ai-services bridge", () => {
     expect(await aiStatus()).toMatchObject({ models: { opencode: { addable: [], added: [], keyPresent: false }, claude_code: { keyPresent: true } } });
   });
 
+  it("reads Grok and ChatGPT rows (no key, no suggestions) and keeps only ids with their own prefix", async () => {
+    desktop({
+      outcome: "status", keys: true, checkable: true,
+      models: [
+        { provider: "grok", key_present: true, addable: [], added: ["grok-sub/grok-4.7", "chatgpt-codex/gpt-6.2", "grok-sub/a b"] },
+        { provider: "chatgpt", key_present: true, addable: [], added: ["chatgpt-codex/gpt-6.2", "grok-sub/grok-4.7"] },
+      ],
+    });
+    expect(await aiStatus()).toMatchObject({ models: { grok: { addable: [], added: ["grok-sub/grok-4.7"], keyPresent: true }, chatgpt: { addable: [], added: ["chatgpt-codex/gpt-6.2"], keyPresent: true } } });
+  });
+
+  it("sends a Grok or ChatGPT model with its own provider name, and drops ids of another service from the answer", async () => {
+    const invoke = desktop({ outcome: "model_saved", provider: "grok", added: ["grok-sub/grok-4.7", "chatgpt-codex/gpt-6.2"] });
+    expect(await setModel("grok", "grok-sub/grok-4.7", true)).toEqual({ kind: "saved", added: ["grok-sub/grok-4.7"] });
+    expect(invoke.mock.calls).toEqual([["ai_services", { request: { action: "model", provider: "grok", model: "grok-sub/grok-4.7", on: true } }]]);
+    desktop({ outcome: "model_saved", provider: "chatgpt", added: ["chatgpt-codex/gpt-6.2"] });
+    expect(await setModel("chatgpt", "chatgpt-codex/gpt-6.2", true)).toEqual({ kind: "saved", added: ["chatgpt-codex/gpt-6.2"] });
+  });
+
   it("sends a Claude Code model with its own provider name", async () => {
     const invoke = desktop({ outcome: "model_saved", provider: "claude_code", added: ["agent/opus", "opencode/glm-5.3", "a b"] });
     expect(await setModel("claude_code", "agent/opus", true)).toEqual({ kind: "saved", added: ["agent/opus"] });
@@ -227,5 +246,16 @@ describe("ai-services bridge", () => {
     for (const id of ["kimi-k3", "opencode/", "opencode/-x", "opencode/.x", "opencode/a b", "opencode/modèle", "agent/sonnet", `opencode/${"a".repeat(120)}`, ""]) expect(idRule("opencode", id), id).toBe(false);
     expect(idRule("claude_code", "agent/-x")).toBe(false);
     expect(idRule("claude_code", "opencode/x")).toBe(false);
+    // The same cases as `addable_id_shared_cases_with_the_page_rule` in bridge/src/models.rs.
+    const good: [ModelProvider, string][] = [["opencode", "opencode/a"], ["grok", "grok-sub/a.b"], ["chatgpt", "chatgpt-codex/a/b"], ["claude_code", "agent/a:b@c+d-e_f"], ["opencode", "opencode/a/./b"]];
+    const bad: [ModelProvider, string][] = [["opencode", "opencode/a//b"], ["opencode", "opencode/a/../x"], ["opencode", "opencode/a/.."], ["grok", "grok-sub/a//b"], ["grok", "grok-sub/x/../y"], ["chatgpt", "chatgpt-codex/a/.."], ["claude_code", "agent/a//"], ["opencode", "opencode//a"], ["grok", "grok-sub/a b"], ["chatgpt", "chatgpt-codex/-a"]];
+    for (const [provider, id] of good) expect(idRule(provider, id), id).toBe(true);
+    for (const [provider, id] of bad) expect(idRule(provider, id), id).toBe(false);
+    // Grok and ChatGPT: the exact prefix, then a letter or number, then the id characters.
+    expect(idRule("grok", "grok-sub/grok-4.7")).toBe(true);
+    expect(idRule("chatgpt", "chatgpt-codex/gpt-6.2")).toBe(true);
+    expect(idRule("grok", "grok-sub/a_b:c@d+e-f.g/h")).toBe(true);
+    for (const id of ["grok-4.7", "grok-sub/", "grok-sub/-x", "grok-sub/.x", "grok-sub/a b", "grok-sub/modèle", "chatgpt-codex/gpt-6.2", "chela/grok-sub/x", `grok-sub/${"a".repeat(120)}`, ""]) expect(idRule("grok", id), id).toBe(false);
+    for (const id of ["gpt-6.2", "chatgpt-codex/", "chatgpt-codex/@x", "grok-sub/grok-4.7"]) expect(idRule("chatgpt", id), id).toBe(false);
   });
 });

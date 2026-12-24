@@ -13,7 +13,6 @@ use crate::picker;
 use chela_bridge::models::{self, Provider};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{Manager, WebviewWindow};
 
@@ -93,21 +92,25 @@ impl Request {
 }
 
 /// The providers whose card has Add a model (#491). A closed set: the page cannot name another.
-/// The wire names match `models::Provider`'s (`opencode`, `claude_code`).
+/// The wire names match `models::Provider`'s (`opencode`, `claude_code`, `grok`, `chatgpt`).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AddProvider {
     Opencode,
     ClaudeCode,
+    Grok,
+    Chatgpt,
 }
 
 impl AddProvider {
-    const ALL: [Self; 2] = [Self::Opencode, Self::ClaudeCode];
+    const ALL: [Self; 4] = [Self::Opencode, Self::ClaudeCode, Self::Grok, Self::Chatgpt];
 
     fn service(self) -> Provider {
         match self {
             Self::Opencode => Provider::Opencode,
             Self::ClaudeCode => Provider::ClaudeCode,
+            Self::Grok => Provider::Grok,
+            Self::Chatgpt => Provider::Chatgpt,
         }
     }
 }
@@ -302,45 +305,134 @@ fn log_line(action: &'static str, code: &'static str) -> String {
     format!("chela-app: ai_services {action} {code}\n")
 }
 
-/// One probe at a time (status or Test).
-pub(crate) struct Slot<'a>(&'a AtomicBool);
+/// Who holds the probe slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Holder {
+    Idle,
+    /// A status read (`auth status`): short, and not a Test.
+    Status,
+    Test,
+}
 
-impl<'a> Slot<'a> {
-    pub(crate) fn take(flag: &'a AtomicBool) -> Option<Self> {
-        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Slot(flag))
+/// The one probe slot: a status read or a Test, one at a time. A Test never loses to a status read
+/// (it waits for it, event-driven); only a real concurrent Test makes it busy.
+pub(crate) struct ProbeSlot {
+    holder: std::sync::Mutex<Holder>,
+    freed: std::sync::Condvar,
+    /// How many callers are waiting for it now (tests wait on this, never on time).
+    waiting: std::sync::atomic::AtomicUsize,
+}
+
+impl ProbeSlot {
+    pub(crate) const fn new() -> Self {
+        ProbeSlot {
+            holder: std::sync::Mutex::new(Holder::Idle),
+            freed: std::sync::Condvar::new(),
+            waiting: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.waiting.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn test_holds(&self) -> bool {
+        *self.lock() == Holder::Test
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Holder> {
+        self.holder.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
+/// A held probe slot; released (and waiters woken) on drop.
+pub(crate) struct Slot<'a>(&'a ProbeSlot);
+
 impl<'a> Slot<'a> {
-    /// Takes the slot, waiting for a probe in flight to finish. `None` after `limit`, or when
-    /// `cancel` stops it.
-    pub(crate) fn wait(
-        flag: &'a AtomicBool,
+    fn claim(slot: &'a ProbeSlot, holder: Holder) -> Option<Self> {
+        let mut now = slot.lock();
+        (*now == Holder::Idle).then(|| {
+            *now = holder;
+            Slot(slot)
+        })
+    }
+
+    /// A Test's slot, at once: `None` while anything holds it.
+    pub(crate) fn take(slot: &'a ProbeSlot) -> Option<Self> {
+        Self::claim(slot, Holder::Test)
+    }
+
+    /// A status read's slot, at once: `None` while anything holds it.
+    pub(crate) fn take_status(slot: &'a ProbeSlot) -> Option<Self> {
+        Self::claim(slot, Holder::Status)
+    }
+
+    /// Waits until the slot is free (or, for a Test, until it is held by a Test), then takes it as
+    /// `holder`. `None` after `limit`, when `cancel` stops it, or (`only_status`) when a Test holds it.
+    fn wait_as(
+        slot: &'a ProbeSlot,
+        holder: Holder,
+        only_status: bool,
         limit: Duration,
         cancel: &crate::connectors::run::Cancel,
     ) -> Option<Self> {
         let end = std::time::Instant::now() + limit;
-        loop {
-            if let Some(slot) = Self::take(flag) {
-                return Some(slot);
+        let mut now = slot.lock();
+        slot.waiting
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let out = loop {
+            if *now == Holder::Idle {
+                *now = holder;
+                break Some(Slot(slot));
             }
-            if cancel.stopped() || std::time::Instant::now() >= end {
-                return None;
+            if only_status && *now == Holder::Test {
+                break None;
             }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if cancel.stopped() || left.is_zero() {
+                break None;
+            }
+            // Woken by the release; the slice only lets a cancel be seen.
+            now = slot
+                .freed
+                .wait_timeout(now, left.min(Duration::from_millis(250)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        };
+        slot.waiting
+            .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        out
+    }
+
+    /// A status read waiting for a probe in flight (a Test or another read).
+    pub(crate) fn wait(
+        slot: &'a ProbeSlot,
+        limit: Duration,
+        cancel: &crate::connectors::run::Cancel,
+    ) -> Option<Self> {
+        Self::wait_as(slot, Holder::Status, false, limit, cancel)
+    }
+
+    /// A Test waiting for a status read in flight: a read is not a Test, so it never makes the Test
+    /// busy. A Test that holds the slot still does (`None` at once).
+    fn wait_for_status(
+        slot: &'a ProbeSlot,
+        limit: Duration,
+        cancel: &crate::connectors::run::Cancel,
+    ) -> Option<Self> {
+        Self::wait_as(slot, Holder::Test, true, limit, cancel)
     }
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        *self.0.lock() = Holder::Idle;
+        self.0.freed.notify_all();
     }
 }
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
+static RUNNING: ProbeSlot = ProbeSlot::new();
 
 /// Everything a request needs, so tests drive it with a fake chela, a memory store and short waits.
 pub(crate) struct Ctx<'a> {
@@ -349,7 +441,7 @@ pub(crate) struct Ctx<'a> {
     /// What the Keychain move left (see `keys::notice`).
     pub notice: Option<KeyNotice>,
     pub store: &'a dyn SecretStore,
-    pub slot: &'a AtomicBool,
+    pub slot: &'a ProbeSlot,
     /// The resolved chela; `None` when this session has none.
     pub chela: Option<&'a Path>,
     pub in_catalog: &'a dyn Fn(&str) -> bool,
@@ -520,8 +612,9 @@ fn addable_models(ctx: &Ctx<'_>, snapshot: &keys::Snapshot) -> Vec<AddableModels
                 AddProvider::Opencode => {
                     snapshot.has(KeyProvider::Opencode) || (ctx.env_key)(KeyProvider::Opencode)
                 }
-                // No key and no sign-in signal exist for Claude Code: the card is always usable.
-                AddProvider::ClaudeCode => true,
+                // No key exists for the subscription services: the host has no sign-in signal of its own
+                // here, so the page gates Grok and ChatGPT on the status's signed-in state. Not a capability claim.
+                AddProvider::ClaudeCode | AddProvider::Grok | AddProvider::Chatgpt => true,
             };
             // Always a row, even with nothing left to suggest: `added` and the key state still show.
             AddableModels {
@@ -630,7 +723,7 @@ fn status(ctx: &Ctx<'_>, wait: bool) -> Reply {
     let slot = if wait {
         Slot::wait(ctx.slot, ctx.slot_wait, ctx.cancel)
     } else {
-        Slot::take(ctx.slot)
+        Slot::take_status(ctx.slot)
     };
     let Some(slot) = slot else {
         return reply(true, false, None);
@@ -743,14 +836,11 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
     let refused = Reply::Refused {
         reason: KeyError::Invalid,
     };
-    // Claude Code ids are refused first (chela's self-test cannot run them). An OpenCode id that
-    // is not in the menu may be tested before it is added, if it passes the one id rule (#491).
-    let testable = (ctx.in_catalog)(model)
-        || (Provider::for_id(model) == Provider::Opencode
-            && models::addable_id(Provider::Opencode, model));
+    // Claude Code ids are refused first (chela's self-test cannot run them). Only a model that is in
+    // the menu can be tested: the page tests from a model's own row, never an id not yet added.
     if model.len() > keys::REQUEST_MAX
         || Provider::for_id(model) == Provider::ClaudeCode
-        || !testable
+        || !(ctx.in_catalog)(model)
     {
         return refused;
     }
@@ -760,8 +850,16 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
     if !cfg!(unix) || !ctx.keys_on {
         return Reply::Unsupported;
     }
-    let Some(_slot) = Slot::take(ctx.slot) else {
-        return Reply::Busy;
+    // A status read in flight never makes a Test busy: the Test waits for it (a read ends within the
+    // status bound) and then runs. Only another Test is "busy"; a read that outlasts its bound
+    // (or a cancel) is the fixed "couldn't start", never a false "still running".
+    let _slot = match Slot::take(ctx.slot) {
+        Some(slot) => slot,
+        None => match Slot::wait_for_status(ctx.slot, ctx.status_wait, ctx.cancel) {
+            Some(slot) => slot,
+            None if ctx.slot.test_holds() => return Reply::Busy,
+            None => return Reply::Unavailable,
+        },
     };
     if !checkable(chela, ctx.version_wait) {
         return Reply::Unsupported;
@@ -922,7 +1020,7 @@ pub(crate) async fn ai_services(
         let list = |provider: AddProvider| match provider {
             AddProvider::Opencode => live::base_url()
                 .and_then(|base| live::list_cached(&base, || live::key_usable(store.as_ref()))),
-            AddProvider::ClaudeCode => Err(()),
+            AddProvider::ClaudeCode | AddProvider::Grok | AddProvider::Chatgpt => Err(()),
         };
         let ctx = Ctx {
             keys_on: keys::supported(),

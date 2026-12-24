@@ -28,11 +28,18 @@ export type KeyNotice = (typeof KEY_NOTICES)[number];
 export const MODEL_PROBLEMS = ["not_offered", "invalid_id", "full", "not_saved", "not_available"] as const;
 export type ModelProblem = (typeof MODEL_PROBLEMS)[number];
 
-/** The services with an Add a model control (#491): OpenCode (a key) and Claude Code (no key, no listing, no Test). */
-export const MODEL_PROVIDERS = ["opencode", "claude_code"] as const;
+/**
+ * The services with an Add a model control (#491): OpenCode (a key), Claude Code (no key, no listing, no Test), and Grok and ChatGPT
+ * (their subscription sign-in, no key and no listing; a model is added by id and tested on its own row).
+ */
+export const MODEL_PROVIDERS = ["opencode", "claude_code", "grok", "chatgpt"] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
 /** The id prefix that routes a model to its service. */
-export const MODEL_PREFIX: Record<ModelProvider, string> = { opencode: "opencode/", claude_code: "agent/" };
+export const MODEL_PREFIX: Record<ModelProvider, string> = { opencode: "opencode/", claude_code: "agent/", grok: "grok-sub/", chatgpt: "chatgpt-codex/" };
+/** The model services that have no key: ready when the person is signed in (the status says so), else the card asks them to sign in. */
+export const SIGN_IN_PROVIDERS: readonly ModelProvider[] = ["grok", "chatgpt"];
+/** The services whose models are tested one by one, from each model's own row (not from the card's header). */
+export const ROW_TEST_PROVIDERS: readonly Provider[] = ["opencode", "grok", "chatgpt"];
 
 /** `busy`: another check is running. `unavailable`: no chela yet. `unsupported`: this chela is too old for it. `failed`: anything else. */
 export type Refusal = "busy" | "unavailable" | "unsupported" | "failed";
@@ -106,11 +113,12 @@ const modelIds = (value: unknown, provider?: ModelProvider): string[] =>
 
 /**
  * The page's own check of a typed id, before anything is sent: the service's prefix, then a letter or digit, then the id characters,
- * at most 128 bytes. Advisory only: the host applies the same rule (and one more) and decides.
+ * at most 128 bytes, no empty segment (`//`) and no `..` segment. The same rule as the host's `models::addable_id` (the tests run both
+ * sides on the same cases); the host decides.
  */
 export function idRule(provider: ModelProvider, id: string): boolean {
   const prefix = MODEL_PREFIX[provider];
-  return id.startsWith(prefix) && id.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(id.slice(prefix.length));
+  return id.startsWith(prefix) && id.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(id.slice(prefix.length)) && !id.includes("//") && !id.split("/").includes("..");
 }
 const PROVIDERS: readonly Provider[] = ["claude_code", "anthropic", "chatgpt", "openai", "grok", "zai", "deepseek", "opencode"];
 
@@ -136,7 +144,7 @@ export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
   for (const item of Array.isArray(reply.models) ? reply.models : []) {
     const row = item as { provider?: unknown; addable?: unknown; added?: unknown; key_present?: unknown };
     const provider = oneOf(MODEL_PROVIDERS, row?.provider);
-    // The host always sends a row for each of its two services, even with nothing left to suggest.
+    // The host always sends a row for each of its model services (OpenCode, Claude Code, Grok, ChatGPT), even with nothing left to suggest.
     if (provider !== null) models[provider] = { addable: modelIds(row.addable, provider), added: modelIds(row.added, provider), keyPresent: row.key_present === true };
   }
   return {

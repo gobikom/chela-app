@@ -19,10 +19,8 @@ const STATE_TEXT: Record<ServiceState, string> = {
   unknown: "ai.status.unknown",
 };
 
-/** `model`: the model id that was tested; a line is shown only while that is still the card's Test target (#486). `mark`: which key the result is about (see `KeyMark`); `null` for a refusal, which describes no key. */
-export type TestLine = { kind: "running"; model: string; from: TestFrom } | { kind: "done"; model: string; from: TestFrom; result: TestResult | Refusal; mark: string | null };
-/** Which control started a Test: only that control's result region announces it. */
-export type TestFrom = "card" | "form";
+/** `model`: the model id that was tested; a line is shown only under that model's own row. `mark`: which key the result is about (see `KeyMark`); `null` for a refusal, which describes no key. */
+export type TestLine = { kind: "running"; model: string } | { kind: "done"; model: string; result: TestResult | Refusal; mark: string | null };
 /** How a model change ended: it is in the menu now, it already was (the config offers it), or why not. */
 export type ModelOutcome = "saved" | "configured" | ModelProblem;
 
@@ -43,7 +41,7 @@ export type Live = {
   state: (provider: Provider) => ServiceState | "not_checkable";
   save: (provider: KeyProvider, key: string) => Promise<boolean>;
   remove: (provider: KeyProvider) => Promise<boolean>;
-  test: (provider: Provider, model: string, from?: TestFrom) => Promise<void>;
+  test: (provider: Provider, model: string) => Promise<void>;
   /** Turns one model of a service's list on or off in the model menu (#486). `true`: the host saved it. */
   setModel: (provider: ModelProvider, id: string, on: boolean) => Promise<ModelOutcome>;
   /** Why the last change was refused, per card, until that card's next try or edit. */
@@ -61,6 +59,9 @@ export function useAiLive(): Live | null {
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [notice, setNotice] = useState<KeyProblem | null>(null);
   const [testing, setTesting] = useState<Provider | null>(null);
+  // The service states of the last LIVE status. A status that is not live (a probe holds the slot) reports every unsaved service as
+  // Unknown: that is "not asked", not "signed out", so it never replaces a state that is known.
+  const lastLive = useRef<AiStatus["services"] | null>(null);
   const [modelNotice, setModelNotice] = useState<Partial<Record<ModelProvider, ModelProblem>>>({});
   const [lists, setLists] = useState<Partial<Record<ModelProvider, ListState>>>({});
   const asked = useRef(new Set<ModelProvider>());
@@ -80,7 +81,9 @@ export function useAiLive(): Live | null {
       const next = await aiStatus(wait);
       // A late answer (an older refresh, or the tab was closed) is dropped.
       if (!alive.current || mine !== latest.current || typeof next === "string") return null;
-      setStatus(next);
+      if (next.live && next.checkable) lastLive.current = next.services;
+      const keep = !next.live && next.checkable && lastLive.current !== null;
+      setStatus(keep ? { ...next, services: lastLive.current! } : next);
       return next;
     };
     let next = await answer(false);
@@ -167,13 +170,13 @@ export function useAiLive(): Live | null {
     void refresh();
     return "saved";
   }, [refresh, clearModelNotice]);
-  const test = useCallback(async (provider: Provider, model: string, from: TestFrom = "card") => {
+  const test = useCallback(async (provider: Provider, model: string) => {
     setTesting(provider);
-    setLines((all) => ({ ...all, [provider]: { kind: "running", model, from } }));
+    setLines((all) => ({ ...all, [provider]: { kind: "running", model } }));
     const out = await testService(model);
     if (!alive.current) return;
     setTesting(null);
-    setLines((all) => ({ ...all, [provider]: { kind: "done", model, from, result: out.kind === "tested" ? out.result : out.kind, mark: out.kind === "tested" ? out.mark : null } }));
+    setLines((all) => ({ ...all, [provider]: { kind: "done", model, result: out.kind === "tested" ? out.result : out.kind, mark: out.kind === "tested" ? out.mark : null } }));
     await refresh();
   }, [refresh]);
 
@@ -238,7 +241,7 @@ export function TestResultLine({ id, ...props }: TestProps & { id: string }) {
   const { t } = useTranslation();
   // A result belongs to the model it tested: once that model is gone, or the target changed, it is not shown.
   const recorded = props.live.lines[props.provider];
-  const line = recorded !== undefined && recorded.model === props.model && recorded.from === "card" ? recorded : undefined;
+  const line = recorded !== undefined && recorded.model === props.model ? recorded : undefined;
   const reason = reasonOf(props);
   const text = line === undefined ? (reason === null ? "" : t(reason)) : line.kind === "running" ? t("ai.test.running") : t(FAIL[line.result]);
   const tone = line?.kind === "done" ? (line.result === "works" ? "text-ok" : "text-bad") : "text-muted";

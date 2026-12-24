@@ -179,14 +179,18 @@ fn catalog(
 }
 
 /// The providers whose added models are offered now: those with an add list that have a key, and
-/// Claude Code, which has none (it uses the person's Claude Code sign-in; #491). Reads the key
-/// file: call it before taking any lock.
+/// the subscription services (Claude Code, Grok, ChatGPT), which have none (they use the person's
+/// own sign-in, which the page checks before it shows the control; #491). Reads the key file: call
+/// it before taking any lock.
 fn present_providers(key_present: &dyn Fn(Provider) -> bool) -> Vec<Provider> {
     Provider::ALL
         .into_iter()
         .filter(|provider| {
             models::prefix(*provider).is_some()
-                && (*provider == Provider::ClaudeCode || key_present(*provider))
+                && (matches!(
+                    *provider,
+                    Provider::ClaudeCode | Provider::Grok | Provider::Chatgpt
+                ) || key_present(*provider))
         })
         .collect()
 }
