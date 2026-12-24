@@ -1026,7 +1026,6 @@
   "closed.continue_title": "在 chela 中继续",
   "closed.continue_placeholder": "希望 chela 接下来做什么？例如“把我们在写的报告完成”",
   "closed.continue_note": "chela 会参考这段聊天中最近的几条消息。继续时不会完整恢复之前的状态。原聊天仍保留在「之前的聊天」中。",
-  "closed.continue_folder_fallback": "这段聊天开始时所在的文件夹现在无法使用，chela 改用主页的文件夹。请确认显示的文件夹，然后再次点击发送。",
   "chat.imported_note_claude_code": "已附上导入的聊天（Claude Code）",
   "chat.imported_note_codex": "已附上导入的聊天（Codex）",
   "chat.closed_note": "已附上之前的聊天",

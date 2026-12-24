@@ -195,7 +195,6 @@ pub(crate) fn read_open_or_tail(
     mut file: std::fs::File,
     limit: u64,
 ) -> Result<(String, bool), ReadError> {
-    use std::io::{Seek, SeekFrom};
     let limit = limit.min(MAX_BYTES);
     let meta = file.metadata().map_err(|_| ReadError::Failed)?;
     if !meta.is_file() {
@@ -215,6 +214,14 @@ pub(crate) fn read_open_or_tail(
     if len <= MAX_BYTES || limit < MIN_TAIL {
         return Err(ReadError::TooLarge);
     }
+    read_tail(&mut file, len, limit)
+}
+
+/// The last `limit` bytes of a file that was `len` bytes when sampled, cut to whole records (see [`read_open_or_tail`]).
+/// Only a window that was read in full can say the file does not fit: a short read (the file shrank while it was
+/// read) tells nothing about it, so it is `Failed`, never `TooLarge`.
+fn read_tail(file: &mut std::fs::File, len: u64, limit: u64) -> Result<(String, bool), ReadError> {
+    use std::io::{Seek, SeekFrom};
     // One byte before the cut tells whether the cut is on a record boundary.
     let cut = len - limit;
     file.seek(SeekFrom::Start(cut - 1))
@@ -223,6 +230,9 @@ pub(crate) fn read_open_or_tail(
     file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ReadError::Failed)?;
+    if bytes.len() as u64 != limit + 1 {
+        return Err(ReadError::Failed);
+    }
     let start = if bytes.first() == Some(&b'\n') {
         1
     } else {
@@ -742,6 +752,22 @@ mod tests {
         let file = big(100, &[(MAX_BYTES + 91, b"x\n{\"a\":1}\n")]);
         let (text, tail) = read_open_or_tail(file, MIN_TAIL).unwrap();
         assert!(tail && text == "{\"a\":1}\n");
+    }
+
+    #[test]
+    fn a_short_read_of_the_tail_window_is_failed_not_too_large() {
+        // The file was sampled as MAX_BYTES + 100 but is shorter now (truncated while it was read): the window is
+        // not read in full, so nothing is known about the file, and an empty or newline-less result is `Failed`.
+        let len = MAX_BYTES + 100;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"just a few bytes\n").unwrap();
+        assert_eq!(read_tail(&mut file, len, MIN_TAIL), Err(ReadError::Failed));
+        // The same window read in full, with a newline only at its very end, is the too-large case.
+        let mut whole = big(100, &[(MAX_BYTES + 99, b"\n")]);
+        assert_eq!(
+            read_tail(&mut whole, len, MIN_TAIL),
+            Err(ReadError::TooLarge)
+        );
     }
 
     #[test]

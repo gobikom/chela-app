@@ -5,7 +5,8 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 // alone is long. Measured in a real browser against a stub desktop host that lists three stored chats (no file is read). Waits are on the page.
 
 const SHORT = "Fix the login page";
-const LONG_TITLE = "Summarise the quarterly report for the coffee shop and email every customer before this Friday please ".repeat(3).trim();
+// 80 code points (the import cap on a title) that are still wide: about 880px of text against a 716px line.
+const LONG_TITLE = "MW".repeat(40);
 const MEDIUM_FOLDER = "/Users/e2e/Documents/quarterly-reports-for-the-coffee-shop-2026-final";
 const LONG_FOLDER = `/Users/e2e/Documents/${"a-very-long-project-folder-name-".repeat(6)}end`;
 const CHATS = [

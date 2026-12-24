@@ -150,89 +150,6 @@ it("a folder the host does not call ordinary (a link, a dot folder, outside home
   expect(creates(management)[0]!.folder).toBe("~/shop");
 });
 
-it("the prefill stops being ordinary before Send: Home's folder is back, the draft stays, nothing is created, and the next Send uses Home's folder", async () => {
-  vi.mocked(continueFolder).mockResolvedValueOnce("~/Work/shop").mockResolvedValue(null);
-  const { user, management } = setup();
-  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
-  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
-  await user.type(box(), "Next{Enter}");
-  // The host was asked again at Send, said no, and no create went out.
-  await waitFor(() => expect(continueFolder).toHaveBeenCalledTimes(2));
-  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/shop"));
-  expect(creates(management)).toHaveLength(0);
-  expect(box()).toHaveValue("Next");
-  // A polite notice (not an alert) says what changed, in words that match the cause; no Privacy-settings advice.
-  await waitFor(() => expect(document.getElementById("continue-error")).toHaveTextContent(en["closed.continue_folder_fallback"]));
-  expect(document.getElementById("continue-error")).toHaveAttribute("role", "status");
-  expect(screen.queryByRole("alert")).toBeNull();
-  expect(document.getElementById("continue-error")!.textContent).not.toMatch(/Privacy/i);
-  await user.click(screen.getByRole("button", { name: "Send" }));
-  expect(creates(management)).toHaveLength(1);
-  expect(creates(management)[0]!.folder).toBe("~/shop");
-  expect(document.getElementById("continue-error")).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
-});
-
-it("a late re-check of chat A cannot overwrite the folder picked on chat B meanwhile, and sends nothing", async () => {
-  let release: (answer: string | null) => void = () => {};
-  const late = new Promise<string | null>((resolve) => { release = resolve; });
-  const asked = new Map<string, number>();
-  vi.mocked(continueFolder).mockImplementation(async (folder) => {
-    const n = (asked.get(folder) ?? 0) + 1;
-    asked.set(folder, n);
-    if (folder === "/Users/a/Work/shop") return n === 1 ? "~/Work/shop" : late;
-    return folder === "/Users/a/Work/other" ? "~/Work/other" : null;
-  });
-  const { user, management } = setup();
-  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
-  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
-  await user.type(box(), "Next{Enter}");
-  await waitFor(() => expect(asked.get("/Users/a/Work/shop")).toBe(2));
-  // Chat B, while A's check is still out: the person picks Home's folder on it.
-  await backToRow(user);
-  await pickFile(user, jl(turn("user", "Tidy the invoices", { cwd: "/Users/a/Work/other" }), turn("assistant", "Done")));
-  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/other"));
-  await user.click(chip());
-  await user.click(await screen.findByRole("radio", { name: "~/shop" }));
-  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/shop"));
-  await act(async () => { release(null); await late; });
-  // A's answer is dropped: B keeps its own choice, nothing was created.
-  expect(chip()).toHaveAttribute("title", "~/shop");
-  expect(creates(management)).toHaveLength(0);
-  expect(document.getElementById("continue-error")).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
-});
-
-it("when Home's folder is the very folder the re-check refused, nothing is claimed as a fallback and Send into it stays blocked", async () => {
-  // Home's folder (the recent list's first) is "~/shop"; the chat started there and the folder stops being ordinary before Send.
-  vi.mocked(continueFolder).mockResolvedValueOnce("~/shop").mockResolvedValue(null);
-  const { user, management } = setup();
-  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/shop" }), turn("assistant", "Done")));
-  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/shop"));
-  await user.type(box(), "Next{Enter}");
-  const line = () => document.getElementById("continue-error")!;
-  await waitFor(() => expect(line()).toHaveTextContent(en["folder.error.continue_refused"]));
-  expect(line()).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
-  expect(line()).toHaveAttribute("role", "alert");
-  expect(creates(management)).toHaveLength(0);
-  // Pressing Send again does not submit the same path.
-  await user.click(screen.getByRole("button", { name: "Send" }));
-  await waitFor(() => expect(line()).toHaveTextContent(en["folder.error.continue_refused"]));
-  expect(creates(management)).toHaveLength(0);
-  expect(box()).toHaveValue("Next");
-});
-
-it("the fallback line goes away with Back: reopening the chat does not show it again", async () => {
-  vi.mocked(continueFolder).mockResolvedValueOnce("~/Work/shop").mockResolvedValue(null);
-  const { user } = setup();
-  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
-  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
-  await user.type(box(), "Next{Enter}");
-  await waitFor(() => expect(document.getElementById("continue-error")).toHaveTextContent(en["closed.continue_folder_fallback"]));
-  await user.click(screen.getByRole("button", { name: en["closed.back"] }));
-  await user.click(rows()[0]!);
-  await screen.findByRole("heading", { name: en["closed.imported_claude_code"] });
-  expect(document.getElementById("continue-error")).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
-});
-
 it("the header sub-line truncates the title, keeps the folder in view and offers both whole as a tooltip", async () => {
   hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
   const { user } = setup();
@@ -247,15 +164,89 @@ it("the header sub-line truncates the title, keeps the folder in view and offers
   expect(detail.getAttribute("title")!.length).toBeGreaterThan(80);
 });
 
-it("a prefill that is still ordinary at Send is checked again and then used", async () => {
+const sentCreates = (m: FixtureSocket) => m.sent.filter((l) => l.includes('"create"')).map((l) => JSON.parse(l) as Record<string, unknown>);
+const refuse = (m: FixtureSocket, reason: string) => act(() => m.frame({ type: "rejected", reason }));
+const line = () => document.getElementById("continue-error")!;
+
+it("Send with the untouched prefill says so in the create; the page asks the host nothing at Send", async () => {
   hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
   const { user, management } = setup();
   await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
   await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
   await user.type(box(), "Next{Enter}");
   await waitFor(() => expect(creates(management)).toHaveLength(1));
-  expect(continueFolder).toHaveBeenCalledTimes(2);
-  expect(creates(management)[0]!.folder).toBe("~/Work/shop");
+  expect(sentCreates(management)[0]).toMatchObject({ folder: "~/Work/shop", folder_from_chat: true });
+  // Asked once, when the chat was opened (that is what filled the chip).
+  expect(continueFolder).toHaveBeenCalledTimes(1);
+});
+
+it("a folder the person picked, a chat with no folder and Home's own Send do not carry the flag", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.click(chip());
+  await user.click(await screen.findByRole("radio", { name: "~/shop" }));
+  await user.type(box(), "Next{Enter}");
+  await waitFor(() => expect(creates(management)).toHaveLength(1));
+  expect(sentCreates(management)[0]).toMatchObject({ folder: "~/shop" });
+  expect(sentCreates(management)[0]).not.toHaveProperty("folder_from_chat");
+});
+
+it("when the bridge refuses the prefill as not ordinary: an alert next to the box, the draft and the chip stay, nothing else is created; Send again asks again and works once it recovers", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.type(box(), "Next{Enter}");
+  await waitFor(() => expect(creates(management)).toHaveLength(1));
+  refuse(management, "folder_not_ordinary");
+  await waitFor(() => expect(line()).toHaveTextContent(en["folder.error.continue_refused"]));
+  expect(line()).toHaveAttribute("role", "alert");
+  expect(box()).toHaveValue("Next");
+  // The chip is not switched for the person.
+  expect(chip()).toHaveAttribute("title", "~/Work/shop");
+  // No client-side memory: the next Send goes to the bridge again, with the same folder and the flag.
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(creates(management)).toHaveLength(2));
+  expect(sentCreates(management)[1]).toMatchObject({ folder: "~/Work/shop", folder_from_chat: true });
+  act(() => management.frame({ type: "accepted" }));
+});
+
+it("the refusal alert goes away when a folder is picked, and with Back (reopening the chat shows none)", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.type(box(), "Next{Enter}");
+  await waitFor(() => expect(creates(management)).toHaveLength(1));
+  refuse(management, "folder_not_ordinary");
+  await waitFor(() => expect(line()).toHaveTextContent(en["folder.error.continue_refused"]));
+  await user.click(chip());
+  await user.click(await screen.findByRole("radio", { name: "~/shop" }));
+  expect(line()).not.toHaveTextContent(en["folder.error.continue_refused"]);
+  // Again: refuse, then Back and reopen.
+  await user.type(box(), "{Enter}");
+  await waitFor(() => expect(creates(management)).toHaveLength(2));
+  refuse(management, "folder_not_ordinary");
+  await waitFor(() => expect(line()).toHaveTextContent(en["folder.error.continue_refused"]));
+  await user.click(screen.getByRole("button", { name: en["closed.back"] }));
+  await user.click(rows()[0]!);
+  await screen.findByRole("heading", { name: en["closed.imported_claude_code"] });
+  expect(line()).not.toHaveTextContent(en["folder.error.continue_refused"]);
+});
+
+it("pressing Send twice starts one task", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.type(box(), "Next");
+  const send = screen.getByRole("button", { name: "Send" });
+  await user.click(send);
+  await user.click(send);
+  await user.keyboard("{Enter}");
+  expect(creates(management)).toHaveLength(1);
 });
 
 it("a folder name with a backslash is shown whole on macOS (only / separates)", async () => {
@@ -294,22 +285,6 @@ it("a folder the person picks on the chat's page wins over the chat's own", asyn
   expect(chip()).toHaveAttribute("title", "~/shop");
   await user.type(box(), "Next{Enter}");
   expect(creates(management)[0]!.folder).toBe("~/shop");
-});
-
-it("when the bridge still refuses the prefilled folder, the page falls back to Home's folder and says why; the next Send uses it", async () => {
-  hostPrefills({ "/Users/a/Work/gone": "~/Work/gone" });
-  const { user, management } = setup();
-  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/gone" }), turn("assistant", "Done")));
-  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/gone"));
-  await user.type(box(), "Next{Enter}");
-  expect(creates(management)[0]!.folder).toBe("~/Work/gone");
-  act(() => management.frame({ type: "rejected", reason: "folder_missing" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(en["folder.error.missing"]);
-  expect(chip()).toHaveAttribute("title", "~/shop");
-  expect(box()).toHaveValue("Next");
-  await user.click(screen.getByRole("button", { name: "Send" }));
-  expect(creates(management)).toHaveLength(2);
-  expect(creates(management)[1]!.folder).toBe("~/shop");
 });
 
 it("a closed task's page keeps using Home's folder (it keeps only a folder name, not a path)", async () => {

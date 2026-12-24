@@ -455,10 +455,7 @@ fn scan(home: &Path, wanted: &[Source], limits: Limits, walk_over: &dyn Fn() -> 
 
 // ---- title -----------------------------------------------------------------------------------------------
 
-/// JavaScript's `\s` and `trim()` set (not Rust's: U+FEFF is in, U+0085 is out).
-fn js_ws(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
-}
+use folder::js_ws;
 
 /// The wrappers and notices the tools inject into a user turn. Copied from `INJECTED` in
 /// `ui/src/chat/import-chat.ts`; keep the two in step (the shared cases in `testdata/chat-title-cases.json`
@@ -672,29 +669,7 @@ fn cwd_in(record: &Map<String, Value>, source: Source) -> Option<&str> {
 /// (`folder::spoofable`), no empty, `.` or `..` part (so no trailing separator) and not a root.
 /// Mirrored by `cleanFolder` in `ui/src/chat/import-chat.ts`.
 pub(crate) fn clean_folder(raw: &str) -> Option<String> {
-    // Surrounding whitespace is part of a name that is hard to see: such a path is refused, never stored or prefilled.
-    if raw.len() > folder::MAX_FOLDER || folder::spoofable(raw) || raw != raw.trim_matches(js_ws) {
-        return None;
-    }
-    let rest = if cfg!(windows) {
-        let bytes = raw.as_bytes();
-        let drive = bytes.len() > 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'\\' | b'/');
-        drive.then(|| &raw[3..])?
-    } else {
-        raw.strip_prefix('/')
-            .filter(|rest| !rest.starts_with('/'))?
-    };
-    let parts_ok = rest
-        .split(if cfg!(windows) {
-            &['/', '\\'][..]
-        } else {
-            &['/'][..]
-        })
-        .all(|part| !matches!(part, "" | "." | ".."));
-    parts_ok.then(|| raw.to_owned())
+    folder::clean_folder(raw)
 }
 
 /// [`clean_folder`], and it must still be a folder that is not the home folder (a home folder is refused as a
@@ -1443,22 +1418,7 @@ pub(crate) fn continue_folder_in(
     home: &Path,
     policy: &dyn Fn(&Path) -> bool,
 ) -> Option<String> {
-    let text = clean_folder(raw)?;
-    let path = Path::new(&text);
-    let canonical = std::fs::canonicalize(path).ok()?;
-    if canonical != path {
-        return None;
-    }
-    let home = std::fs::canonicalize(home).ok()?;
-    let rest = canonical.strip_prefix(&home).ok()?;
-    let below = rest.to_str().filter(|below| !below.is_empty())?;
-    if below.split('/').any(|part| part.starts_with('.')) {
-        return None;
-    }
-    if !std::fs::metadata(&canonical).ok()?.is_dir() || !policy(&canonical) {
-        return None;
-    }
-    Some(format!("~/{below}"))
+    folder::ordinary_in(raw, home, policy)
 }
 
 /// [`continue_folder_in`] with the bridge's real folder policy (as for a workspace-write task, the strictest), off

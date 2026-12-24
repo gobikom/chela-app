@@ -1026,7 +1026,6 @@
   "closed.continue_title": "ทำต่อใน chela",
   "closed.continue_placeholder": "อยากให้ chela ทำอะไรต่อ เช่น \"ทำรายงานที่ค้างอยู่ให้เสร็จ\"",
   "closed.continue_note": "chela จะอ่านแชทนี้ช่วงล่าสุดเป็นบริบท ไม่ใช่ทำต่อจากจุดเดิมแบบเป๊ะๆ · แชทเดิมยังอยู่ใน แชทก่อนหน้า",
-  "closed.continue_folder_fallback": "โฟลเดอร์ที่แชทนี้เริ่มไว้ใช้ไม่ได้แล้ว chela จึงใช้โฟลเดอร์ของหน้าแรกแทน ตรวจโฟลเดอร์ที่แสดงอยู่ แล้วกดส่งอีกครั้ง",
   "chat.imported_note_claude_code": "แนบแชทที่นำเข้าแล้ว (Claude Code)",
   "chat.imported_note_codex": "แนบแชทที่นำเข้าแล้ว (Codex)",
   "chat.closed_note": "แนบแชทก่อนหน้าแล้ว",

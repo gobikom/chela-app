@@ -58,6 +58,8 @@ pub enum FolderError {
     Busy,
     /// Another account could change the folder or a folder above it ([`exclusive`], #196).
     Shared,
+    /// A folder that came from an imported or closed chat is not an ordinary one any more ([`ordinary_in`]).
+    NotOrdinary,
 }
 
 impl FolderError {
@@ -69,17 +71,19 @@ impl FolderError {
             Self::Unavailable => "folder_unavailable",
             Self::Busy => "folder_busy",
             Self::Shared => "folder_shared",
+            Self::NotOrdinary => "folder_not_ordinary",
         }
     }
 
     /// Every code, for the contract drift guard.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Missing,
         Self::NotAFolder,
         Self::NotAllowed,
         Self::Unavailable,
         Self::Busy,
         Self::Shared,
+        Self::NotOrdinary,
     ];
 }
 
@@ -117,6 +121,86 @@ fn home() -> Option<PathBuf> {
 /// Blocking. Use [`resolve_bounded`] from async code.
 pub fn resolve(raw: &str) -> Result<WorkFolder, FolderError> {
     resolve_in(raw, home().as_deref())
+}
+
+/// JavaScript's `\s` and `trim()` set (not Rust's: U+FEFF is in, U+0085 is out).
+pub fn js_ws(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
+/// A work folder as a chat file recorded it, kept only if it is clean: an absolute local path in this platform's
+/// spelling (macOS and Linux: `/a/b`, only `/` separates, a backslash is an ordinary letter; Windows: `C:\a` or
+/// `C:/a`), of at most [`MAX_FOLDER`] bytes, with no control or format character ([`spoofable`]), no surrounding
+/// whitespace, no empty, `.` or `..` part (so no trailing separator) and not a root. Mirrored by `cleanFolder` in
+/// `ui/src/chat/import-chat.ts`.
+pub fn clean_folder(raw: &str) -> Option<String> {
+    // Surrounding whitespace is part of a name that is hard to see: such a path is refused, never stored or prefilled.
+    if raw.len() > MAX_FOLDER || spoofable(raw) || raw != raw.trim_matches(js_ws) {
+        return None;
+    }
+    let rest = if cfg!(windows) {
+        let bytes = raw.as_bytes();
+        let drive = bytes.len() > 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+        drive.then(|| &raw[3..])?
+    } else {
+        raw.strip_prefix('/')
+            .filter(|rest| !rest.starts_with('/'))?
+    };
+    let parts_ok = rest
+        .split(if cfg!(windows) {
+            &['/', '\\'][..]
+        } else {
+            &['/'][..]
+        })
+        .all(|part| !matches!(part, "" | "." | ".."));
+    parts_ok.then(|| raw.to_owned())
+}
+
+/// The one rule for a folder that comes from a chat (Continue): its display form (`~/Work/shop`), or `None`.
+/// Only an ordinary folder passes, all of: (a) the path is clean ([`clean_folder`]) and already canonical (no link
+/// anywhere in it), (b) it is inside `home` and not `home`, (c) no part of it below `home` starts with a dot
+/// (`~/.ssh`, `~/.config`), (d) it still exists as a folder and (e) `policy` accepts it. The desktop's
+/// `continue_folder` (what the folder chip prefills) and a `create` that says `folder_from_chat` both call this.
+pub fn ordinary_in(raw: &str, home: &Path, policy: &dyn Fn(&Path) -> bool) -> Option<String> {
+    let text = clean_folder(raw)?;
+    let path = Path::new(&text);
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if canonical != path {
+        return None;
+    }
+    let home = std::fs::canonicalize(home).ok()?;
+    let rest = canonical.strip_prefix(&home).ok()?;
+    let below = rest.to_str().filter(|below| !below.is_empty())?;
+    if below.split('/').any(|part| part.starts_with('.')) {
+        return None;
+    }
+    if !std::fs::metadata(&canonical).ok()?.is_dir() || !policy(&canonical) {
+        return None;
+    }
+    Some(format!("~/{below}"))
+}
+
+/// [`resolve`] for a folder that came from a chat: it must also be ordinary ([`ordinary_in`], with the policy of a workspace-write task), else `NotOrdinary`.
+/// Blocking, like [`resolve`]; the check and the folder it returns are one step of one create.
+pub fn resolve_ordinary(raw: &str) -> Result<WorkFolder, FolderError> {
+    resolve_ordinary_in(raw, home().as_deref(), &|folder| {
+        permit(folder, Some(SandboxPreset::WorkspaceWrite)).is_ok()
+    })
+}
+
+pub(crate) fn resolve_ordinary_in(
+    raw: &str,
+    home: Option<&Path>,
+    policy: &dyn Fn(&Path) -> bool,
+) -> Result<WorkFolder, FolderError> {
+    let home = home.ok_or(FolderError::NotOrdinary)?;
+    let expanded = expand(raw, Some(home)).map_err(|_| FolderError::NotOrdinary)?;
+    let text = expanded.to_str().ok_or(FolderError::NotOrdinary)?;
+    ordinary_in(text, home, policy).ok_or(FolderError::NotOrdinary)?;
+    resolve_in(raw, Some(home))
 }
 
 /// One slot of a check counter ([`CHECKS`] in production), released on drop (also when a
@@ -859,6 +943,53 @@ mod tests {
         assert_eq!(FolderError::Unavailable.as_code(), "folder_unavailable");
         assert_eq!(FolderError::Busy.as_code(), "folder_busy");
         assert_eq!(FolderError::Shared.as_code(), "folder_shared");
+        assert_eq!(FolderError::NotOrdinary.as_code(), "folder_not_ordinary");
+    }
+
+    #[test]
+    fn a_folder_from_a_chat_must_be_ordinary_and_the_flag_less_check_is_not_touched() {
+        let home = tempfile::tempdir().unwrap();
+        let home_path = canon(home.path());
+        let shop = home_path.join("Work/shop");
+        fs::create_dir_all(&shop).unwrap();
+        fs::create_dir_all(home_path.join(".ssh")).unwrap();
+        fs::write(home_path.join("file"), b"x").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let allow = |_: &Path| true;
+        let deny = |_: &Path| false;
+        let check = |raw: &str, policy: &dyn Fn(&Path) -> bool| {
+            resolve_ordinary_in(raw, Some(&home_path), policy)
+        };
+        // An ordinary folder (display form or absolute) is accepted and resolves like the normal check.
+        let ok = check("~/Work/shop", &allow).unwrap();
+        assert_eq!(ok, resolve_in("~/Work/shop", Some(&home_path)).unwrap());
+        assert_eq!(check(shop.to_str().unwrap(), &allow).unwrap(), ok);
+        // Not ordinary: refused with the one code, though the normal check would take most of them.
+        let not_ordinary = [
+            "~".to_owned(),
+            "~/.ssh".to_owned(),
+            "~/Work/missing".to_owned(),
+            "~/file".to_owned(),
+            outside.path().to_str().unwrap().to_owned(),
+            format!("{}/Work/../Work/shop", home_path.display()),
+        ];
+        for raw in &not_ordinary {
+            assert_eq!(check(raw, &allow), Err(FolderError::NotOrdinary), "{raw}");
+        }
+        assert!(resolve_in("~/.ssh", Some(&home_path)).is_ok());
+        // The policy (the folder rules of a workspace-write task) is part of the check.
+        assert_eq!(check("~/Work/shop", &deny), Err(FolderError::NotOrdinary));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&shop, home_path.join("link")).unwrap();
+            assert_eq!(check("~/link", &allow), Err(FolderError::NotOrdinary));
+            assert!(resolve_in("~/link", Some(&home_path)).is_ok());
+        }
+        // No home folder known: nothing can be ordinary.
+        assert_eq!(
+            resolve_ordinary_in("/a", None, &allow),
+            Err(FolderError::NotOrdinary)
+        );
     }
 
     #[test]

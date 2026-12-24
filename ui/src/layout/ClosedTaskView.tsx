@@ -69,8 +69,6 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
 export type ContinueStart = {
   folder: string | null; recent: string[]; onFolder: (folder: string) => void;
   full: boolean; connected: boolean; busy: boolean; sending: boolean; error: string | null;
-  /** A fixed i18n key said politely (not an alert): what changed without the person asking, such as the folder going back to Home's. */
-  notice?: string | null;
   modelOpen?: boolean; onModelOpened?: () => void;
 };
 
@@ -83,16 +81,15 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
   const [text, setText] = useState("");
   const reason = useSendReason({ connected: start.connected, full: start.full, busy: start.busy, sending: start.sending, folder: start.folder, text });
   const { error } = start;
-  const notice = error ? null : start.notice ?? null;
   return (
     <section aria-labelledby="continue-title" data-continue className="flex flex-col gap-2">
       <h2 id="continue-title" className="m-0 text-xs font-semibold tracking-[.04em] text-muted">{t("closed.continue_title")}</h2>
       <HomeComposer value={text} onChange={setText} onSend={() => onContinue(text)} reason={reason} folder={start.folder} recent={start.recent}
         onFolder={start.onFolder} busy={start.sending || start.busy} modelOpen={start.modelOpen} onModelOpened={start.onModelOpened}
         inputId={CONTINUE_ID} placeholder={t("closed.continue_placeholder")}
-        folderErrorId={error?.startsWith("folder.error.") || notice ? CONTINUE_ERROR : undefined} />
-      <p id={CONTINUE_ERROR} role={error ? "alert" : "status"} className={error || notice ? "text-sm text-warn" : start.sending ? "text-sm text-muted" : "sr-only"}>
-        {error ? <BreakHints text={t(error)} /> : notice ? <BreakHints text={t(notice)} /> : start.sending ? t("home.sending") : ""}
+        folderErrorId={error?.startsWith("folder.error.") ? CONTINUE_ERROR : undefined} />
+      <p id={CONTINUE_ERROR} role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : start.sending ? "text-sm text-muted" : "sr-only"}>
+        {error ? <BreakHints text={t(error)} /> : start.sending ? t("home.sending") : ""}
       </p>
       <p className="m-0 text-xs leading-[1.45] text-muted" data-continue-note>{t("closed.continue_note")}</p>
     </section>

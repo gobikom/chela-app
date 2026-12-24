@@ -1026,7 +1026,6 @@
   "closed.continue_title": "chela で続ける",
   "closed.continue_placeholder": "次に chela に何を頼みますか？ 例：「作業中のレポートを仕上げて」",
   "closed.continue_note": "chela はこのチャットの直近のやり取りを参考にします。前回とまったく同じ状態から再開するわけではありません。元のチャットは「以前のチャット」に残ります。",
-  "closed.continue_folder_fallback": "このチャットを始めたフォルダは今は使えないため、chela はホームのフォルダを使います。表示されているフォルダを確認して、もう一度送信してください。",
   "chat.imported_note_claude_code": "インポートしたチャットを添付しました（Claude Code）",
   "chat.imported_note_codex": "インポートしたチャットを添付しました（Codex）",
   "chat.closed_note": "以前のチャットを添付しました",

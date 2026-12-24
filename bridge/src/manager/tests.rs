@@ -1215,6 +1215,34 @@ async fn start_option_rules_reject_with_fixed_codes_before_any_submit() {
     }
 }
 
+/// `folder_from_chat` adds the ordinary-folder rule to the create's own folder check, in the same step: a folder that is
+/// not ordinary is refused with `folder_not_ordinary` and nothing reaches the owner; without the flag (or with `false`)
+/// the same folder goes through the normal check only.
+#[tokio::test(start_paused = true)]
+async fn a_create_from_a_chat_needs_an_ordinary_folder_and_one_without_the_flag_is_unchanged() {
+    // A folder that does not exist: the normal check says `folder_missing`; the chat rule says `folder_not_ordinary`.
+    let folder = "~/chela-test-no-such-folder-9f3a";
+    let cases = [
+        (json!({"folder_from_chat":true}), "folder_not_ordinary"),
+        (json!({"folder_from_chat":false}), "folder_missing"),
+        (json!({}), "folder_missing"),
+    ];
+    for (extra, reason) in cases {
+        let (owner, transport) = manager_owner::channel(Snapshot::default());
+        let mut client = Client::start_checked(&transport, host(true), |_| {});
+        assert_eq!(client.next().await, empty());
+        let mut frame = json!({"type":"create","request":ID,"folder":folder});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let reply = create_reply(&mut client, &frame).await;
+        assert_eq!(reply, json!({"type":"rejected","reason":reason}), "{frame}");
+        assert!(owner.try_dispatch().is_none(), "no task for {frame}");
+        owner.close();
+    }
+}
+
 /// A folder check that outlives its timeout is `folder_unavailable`; meanwhile the carrier
 /// keeps delivering snapshots and answers another command with `busy` (AC7).
 #[tokio::test(start_paused = true)]
@@ -1233,6 +1261,7 @@ async fn a_slow_folder_check_times_out_while_the_carrier_keeps_serving() {
     *GATE.lock().unwrap() = Some((started, gate));
     let checks = Checks {
         resolve: slow,
+        resolve_ordinary: slow,
         timeout: Duration::from_millis(300),
         sandbox_choice: true,
     };
@@ -1373,6 +1402,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             sandbox: None,
             confirm_full_access: None,
             model: None,
+            folder_from_chat: None,
         }
     );
     assert_eq!(
@@ -1383,6 +1413,18 @@ fn management_contract_fixtures_match_the_rust_types() {
             sandbox: Some(SandboxPreset::WorkspaceWrite),
             confirm_full_access: None,
             model: None,
+            folder_from_chat: None,
+        }
+    );
+    assert_eq!(
+        decode("management/create_from_chat.json"),
+        WireCommand::Create {
+            request: WireId::from(0x0011_2233_aabb_ccdd),
+            folder: Some("~/Work/shop".into()),
+            sandbox: None,
+            confirm_full_access: None,
+            model: None,
+            folder_from_chat: Some(true),
         }
     );
     let full = decode("management/create_full_access.json");
@@ -1394,6 +1436,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             sandbox: Some(SandboxPreset::DangerFullAccess),
             confirm_full_access: Some(true),
             model: None,
+            folder_from_chat: None,
         }
     );
     assert!(matches!(
@@ -1410,6 +1453,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             sandbox: Some(SandboxPreset::WorkspaceWrite),
             confirm_full_access: None,
             model: Some("chatgpt-codex/gpt-6.2".into()),
+            folder_from_chat: None,
         }
     );
     let Ok(Checked::Folder { model, .. }) = check(with_model, true, &with_models()) else {
