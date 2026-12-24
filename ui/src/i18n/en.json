@@ -1036,6 +1036,7 @@
   "chat.earlier_less": "Show fewer",
   "chat.earlier_new": "New in chela",
   "chat.earlier_hint": "Reference only. chela read the recent part as context. This is not an exact resume.",
+  "chat.earlier_hint_unsure": "Reference only. This is not an exact resume.",
   "chat.earlier_omitted": "Older messages weren't sent to chela.",
   "bots.title": "Bots",
   "bots.new": "New bot",

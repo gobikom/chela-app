@@ -175,7 +175,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const finished = !user && !empty && !(isLast && turn?.running === true);
   return (
     <MessagePrimitive.Root className={`${user ? "mb-4 flex flex-col items-end" : "group mb-4"}`}>
-      {user && note && earlier && <EarlierMessages earlier={earlier} source={note} />}
+      {user && note && earlier && <EarlierMessages earlier={earlier} source={note} status={promptStatus} />}
       {user ? <p className="sr-only">{t(who)}</p> : (
         <AuthorLine pinch={lastReply && turn.running && !turn.waiting} />
       )}

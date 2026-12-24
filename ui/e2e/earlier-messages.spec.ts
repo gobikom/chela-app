@@ -33,8 +33,14 @@ for (const scheme of ["light", "dark"] as const) {
     const items = earlier.locator("[data-earlier-message]");
     await expect(items).toHaveCount(3);
     await expect(items.first()).toContainText("Turn 5 of the trip chat");
-    await expect(earlier.getByRole("separator")).toHaveText("New in chela");
+    await expect(earlier.locator("[data-earlier-divider]")).toHaveText("New in chela");
     await expect(page.getByText("Now book the hotel")).toBeVisible();
+
+    // The list takes a tab stop only when it overflows: not with 3 short messages, yes with all 7 (below).
+    const group = earlier.getByRole("group", { name: "Earlier messages (read only, scrollable)" });
+    await expect(group).not.toHaveAttribute("tabindex", /.*/);
+    await expect(page.getByText("IMPORTED CHAT START")).toHaveCount(0);
+    await expect(page.locator("[data-prompt-note]")).not.toContainText("IMPORTED CHAT");
 
     const toggle = earlier.getByRole("button", { name: "Show 4 earlier messages" });
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -43,6 +49,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(items).toHaveCount(7);
     await expect(earlier.getByRole("button", { name: "Show fewer" })).toBeFocused();
     await expect(earlier.getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
+    await expect(group).toHaveAttribute("tabindex", "0");
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/expanded-${scheme}.png` });
 
     const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"]).analyze();
@@ -50,6 +57,7 @@ for (const scheme of ["light", "dark"] as const) {
 
     await page.keyboard.press("Space");
     await expect(items).toHaveCount(3);
+    await expect(group).not.toHaveAttribute("tabindex", /.*/);
     await expect(earlier.getByRole("button", { name: "Show 4 earlier messages" })).toBeFocused();
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/collapsed-${scheme}.png` });
     const again = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"]).analyze();

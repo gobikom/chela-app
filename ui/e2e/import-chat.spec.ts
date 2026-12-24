@@ -85,6 +85,8 @@ test("EN: Continue in chela starts a new task; the new bubble shows only the typ
   const earlier = page.getByRole("region", { name: "Earlier chat · reference only" });
   await expect(earlier.getByText("It is in the finance folder.")).toBeVisible();
   await expect(earlier.locator("[data-earlier-message]")).toHaveCount(2);
+  await expect(page.getByText("IMPORTED CHAT START")).toHaveCount(0);
+  await expect(page.locator("[data-prompt-note]")).not.toContainText("IMPORTED CHAT");
   // What was sent carries the chat as context; what is shown does not.
   await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt").length).toBe(1);
   const sent = String(bridge.sent.find((f) => f.type === "managed_prompt")!.text);

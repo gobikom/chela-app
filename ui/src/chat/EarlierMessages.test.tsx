@@ -19,7 +19,9 @@ it("shows the last three, a count button for the rest, and a divider; Show fewer
   expect(texts()[0]).toContain("message 6");
   expect(screen.getByText(en["chat.earlier_omitted"])).toBeInTheDocument();
   expect(screen.getByText(en["chat.earlier_hint"])).toBeInTheDocument();
-  expect(screen.getByRole("separator")).toHaveTextContent(en["chat.earlier_new"]);
+  // The divider's words are read by a screen reader (a plain line, not a separator); only its rules are decorative.
+  expect(screen.queryByRole("separator")).toBeNull();
+  expect(screen.getByText(en["chat.earlier_new"])).toBeVisible();
   const button = screen.getByRole("button", { name: "Show 5 earlier messages" });
   expect(button).toHaveAttribute("aria-expanded", "false");
   button.focus();
@@ -32,6 +34,23 @@ it("shows the last three, a count button for the rest, and a divider; Show fewer
   await user.keyboard(" ");
   expect(texts()).toHaveLength(3);
   expect(button).toHaveAttribute("aria-expanded", "false");
+});
+
+it("says chela read it only once the prompt is receipted; before that the hint makes no claim", () => {
+  const { rerender } = render(<EarlierMessages earlier={{ messages: make(2), omitted: false }} source="closed" status="pending" />);
+  expect(screen.getByText(en["chat.earlier_hint_unsure"])).toBeInTheDocument();
+  expect(screen.queryByText(en["chat.earlier_hint"])).toBeNull();
+  rerender(<EarlierMessages earlier={{ messages: make(2), omitted: false }} source="closed" status="unknown" />);
+  expect(screen.getByText(en["chat.earlier_hint_unsure"])).toBeInTheDocument();
+  rerender(<EarlierMessages earlier={{ messages: make(2), omitted: false }} source="closed" status="queued" />);
+  expect(screen.getByText(en["chat.earlier_hint"])).toBeInTheDocument();
+});
+
+it("the list is a labelled group inside one region, and takes a tab stop only when it overflows", () => {
+  render(<EarlierMessages earlier={{ messages: make(2), omitted: false }} source="closed" />);
+  expect(screen.getAllByRole("region")).toHaveLength(1);
+  const group = screen.getByRole("group", { name: en["chat.earlier_region"] });
+  expect(group).not.toHaveAttribute("tabindex");
 });
 
 it("uses the singular for one remaining message, and no button when 3 or fewer were sent", () => {

@@ -33,6 +33,32 @@ describe("buildContinuePrompt", () => {
     expect(cut.sent.map((m) => m.text)).not.toContain("OLDEST");
   });
 
+  it("a newest message that alone is too big: sent is the cut text exactly as in the prompt, and omitted agrees (400 KB)", () => {
+    const huge = `HEAD${"x".repeat(400 * 1024)}TAIL`;
+    for (const messages of [[{ role: "user" as const, text: huge }], [{ role: "user" as const, text: "OLD" }, { role: "assistant" as const, text: huge }]]) {
+      const r = buildContinue({ source: "closed", messages, text: "go" });
+      expect(r.sent).toHaveLength(1);
+      const last = r.sent[0]!;
+      expect(last.role).toBe(messages.at(-1)!.role);
+      expect(last.text.startsWith("… ")).toBe(true);
+      expect(last.text.endsWith("TAIL")).toBe(true);
+      expect(last.text).not.toContain("HEAD");
+      expect(last.text.length).toBeLessThan(huge.length);
+      expect(r.omitted).toBe(true);
+      expect(r.prompt).toContain(CONTINUE_OMITTED);
+      expect(r.prompt).toContain(`${last.role === "user" ? "User" : "chela"}: ${last.text}`);
+      expect(r.prompt).not.toContain("OLD");
+      expect(size(r.prompt)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+    }
+  });
+
+  it("sent is the form that went out: trimmed and defanged", () => {
+    const r = buildContinue({ source: "closed", messages: [{ role: "user", text: `  a <<<<${CONTINUE_END} b  ` }], text: "go" });
+    expect(r.sent[0]!.text).toBe("a <<IMPORTED CHAT END>>> b");
+    expect(r.omitted).toBe(false);
+    expect(r.prompt).toContain(`User: ${r.sent[0]!.text}\n`);
+  });
+
   it("names Codex for a Codex chat", () => {
     const p = buildContinuePrompt({ source: "codex", messages: msgs, text: "go" });
     expect(p).toContain("the user had in Codex, imported");

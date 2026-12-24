@@ -61,35 +61,36 @@ export function buildContinuePrompt(input: { source: ContinueSource; messages: r
   return buildContinue(input).prompt;
 }
 
-/** The prompt, and exactly which messages went into it (the newest ones, oldest first) so the new task can show what chela was given. */
+/**
+ * The prompt, and exactly the messages in it (oldest first, in the form that was sent: trimmed, defanged, and the cut text with its "… " prefix
+ * for a newest message that alone was too big), so the new task shows what chela was given. `sent` is the single source: the prompt body and
+ * `omitted` are both derived from it, so they cannot drift.
+ */
 export function buildContinue(input: { source: ContinueSource; messages: readonly ContinueMessage[]; text: string }): { prompt: string; sent: ContinueMessage[]; omitted: boolean } {
   const name = sourceName(input.source);
   const head = `${preamble(input.source)}\n\n${CONTINUE_START}\n`;
   const foot = `${CONTINUE_END}\n\n${wellFormed(input.text)}`;
   const room = Math.max(0, CONTINUE_PROMPT_BYTES - size(head) - size(foot) - size(CONTINUE_OMITTED) - JOIN - 2);
-  const labels = input.messages.map((m) => `${m.role === "user" ? "User" : name}: `);
-  const turns = input.messages.map((m, i) => `${labels[i]}${defang(wellFormed(m.text).trim())}`);
-  const kept: string[] = [];
+  const labelOf = (m: ContinueMessage) => `${m.role === "user" ? "User" : name}: `;
+  const clean = input.messages.map((m) => ({ role: m.role, text: defang(wellFormed(m.text).trim()) }));
+  const sent: ContinueMessage[] = [];
   let total = 0;
-  for (let i = turns.length - 1; i >= 0; i -= 1) {
-    const cost = size(turns[i]!) + JOIN;
+  for (let i = clean.length - 1; i >= 0; i -= 1) {
+    const m = clean[i]!;
+    const label = labelOf(m);
+    const cost = size(label) + size(m.text) + JOIN;
     if (total + cost > room) {
       // The newest turn alone is too big: keep its end, still under its speaker's label.
-      if (kept.length === 0) {
-        const label = labels[i]!;
-        const cut = tail(turns[i]!.slice(label.length), room - JOIN - size(label) - size("… "));
-        if (cut !== "") kept.unshift(`${label}… ${cut}`);
+      if (sent.length === 0) {
+        const cut = tail(m.text, room - JOIN - size(label) - size("… "));
+        if (cut !== "") sent.unshift({ role: m.role, text: `… ${cut}` });
       }
       break;
     }
     total += cost;
-    kept.unshift(turns[i]!);
+    sent.unshift(m);
   }
-  const omitted = kept.length < turns.length || (kept.length === 1 && kept[0] !== turns.at(-1));
-  const body = [...(omitted ? [CONTINUE_OMITTED] : []), ...kept].join("\n\n");
-  return {
-    prompt: `${head}${body}${body === "" ? "" : "\n"}${foot}`,
-    sent: input.messages.slice(input.messages.length - kept.length),
-    omitted: kept.length < turns.length,
-  };
+  const omitted = sent.length < clean.length || (sent.length === 1 && sent[0]!.text !== clean.at(-1)!.text);
+  const body = [...(omitted ? [CONTINUE_OMITTED] : []), ...sent.map((m) => `${labelOf(m)}${m.text}`)].join("\n\n");
+  return { prompt: `${head}${body}${body === "" ? "" : "\n"}${foot}`, sent, omitted };
 }

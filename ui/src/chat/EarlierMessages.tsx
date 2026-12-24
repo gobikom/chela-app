@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Message, PromptNote } from "../bridge/store";
 
@@ -10,11 +10,25 @@ export const EARLIER_SHOWN = 3;
  * dimmed by colour (never by opacity, so the text keeps its contrast), a button for the rest, and a divider before the new messages.
  * Reference only: it is drawn from what the deck kept in memory for this task, never saved and never logged.
  */
-export function EarlierMessages({ earlier, source }: { earlier: NonNullable<Message["earlier"]>; source: PromptNote }) {
+export function EarlierMessages({ earlier, source, status }: { earlier: NonNullable<Message["earlier"]>; source: PromptNote; status?: Message["promptStatus"] }) {
   const { t } = useTranslation();
+  const { messages, omitted } = earlier;
   const [open, setOpen] = useState(false);
   const listId = useId();
-  const { messages, omitted } = earlier;
+  const box = useRef<HTMLDivElement>(null);
+  // The list takes a tab stop only while it really scrolls (so a keyboard can scroll it); measured on layout changes, never on a timer.
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => setScrolls(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [open, messages.length]);
   if (messages.length === 0) return null;
   const hidden = Math.max(0, messages.length - EARLIER_SHOWN);
   const shown = open ? messages : messages.slice(hidden);
@@ -23,7 +37,7 @@ export function EarlierMessages({ earlier, source }: { earlier: NonNullable<Mess
     <div className="mb-4 w-full self-stretch" data-earlier>
       <section aria-label={t("chat.earlier_label")} className="flex flex-col gap-1.5">
         <p className="m-0 text-13 font-semibold text-muted">{t("chat.earlier_label")}</p>
-        <div id={listId} role="region" tabIndex={0} aria-label={t("chat.earlier_region")} className="max-h-[250px] overflow-y-auto rounded-sm">
+        <div ref={box} id={listId} role="group" tabIndex={scrolls ? 0 : undefined} aria-label={t("chat.earlier_region")} className="max-h-[250px] overflow-y-auto rounded-sm">
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
             {shown.map((m, i) => (
               <li key={`${open ? 0 : hidden}-${i}`} data-earlier-message={m.role} className="flex flex-col gap-px border-0 border-s-2 border-solid border-line-subtle bg-ctl px-3 py-1.5 text-13 text-muted">
@@ -41,11 +55,14 @@ export function EarlierMessages({ earlier, source }: { earlier: NonNullable<Mess
           </div>
         )}
         {omitted && <p className="m-0 text-13 text-muted" data-earlier-omitted>{t("chat.earlier_omitted")}</p>}
-        <p className="m-0 text-13 text-muted">{t("chat.earlier_hint")}</p>
+        {/* Only a prompt chela's host has receipted may say chela read it; before that (or if unsure) the line makes no claim about delivery. */}
+        <p className="m-0 text-13 text-muted" data-earlier-hint>{t(status === "queued" || status === undefined ? "chat.earlier_hint" : "chat.earlier_hint_unsure")}</p>
       </section>
-      <div role="separator" className="mt-3 flex items-center gap-2.5 text-xs text-muted before:h-px before:flex-1 before:bg-line-subtle after:h-px after:flex-1 after:bg-line-subtle">
+      <p className="m-0 mt-3 flex items-center gap-2.5 text-xs text-muted" data-earlier-divider>
+        <span aria-hidden="true" className="h-px flex-1 bg-line-subtle" />
         {t("chat.earlier_new")}
-      </div>
+        <span aria-hidden="true" className="h-px flex-1 bg-line-subtle" />
+      </p>
     </div>
   );
 }
