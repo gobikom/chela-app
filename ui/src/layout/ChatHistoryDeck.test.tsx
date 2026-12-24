@@ -87,7 +87,8 @@ it("Continue on a restored closed chat starts a task with the chat attached and 
   expect(sent).not.toContain("chela: \n");
   expect(sent.endsWith("Do the next part")).toBe(true);
   expect(await screen.findByText(en["chat.closed_note"])).toBeVisible();
-  expect(screen.queryByText("question 1")).toBeNull();
+  // 2C: what was sent shows above the new message as reference only (the text is the chat's own).
+  expect(document.querySelector("[data-earlier]")).toHaveTextContent("question 1");
 });
 
 it("keeps the old hint and sends nothing when the host keeps no history", async () => {

@@ -78,10 +78,46 @@ it("Send starts a new task whose prompt is the chat as context + the request, an
   expect(sent.endsWith("Book the hotel")).toBe(true);
   expect(await screen.findByText("Book the hotel")).toBeVisible();
   expect(screen.getByText(en["chat.imported_note_claude_code"])).toBeVisible();
-  expect(document.body).not.toHaveTextContent(SECRET);
-  expect(document.body).not.toHaveTextContent(USER_SECRET);
+  // #2C: the messages that were sent show above, dimmed, as reference (3 or fewer: all of them, no "Show more").
+  const earlier = document.querySelector("[data-earlier]") as HTMLElement;
+  expect(within(earlier).getByRole("region", { name: en["chat.earlier_label"] })).toBeVisible();
+  expect(earlier.querySelectorAll("[data-earlier-message]")).toHaveLength(3);
+  expect(earlier).toHaveTextContent(SECRET);
+  expect(earlier).toHaveTextContent(USER_SECRET);
+  expect(earlier.querySelector("[data-earlier-toggle]")).toBeNull();
+  expect(earlier.querySelector("[data-earlier-omitted]")).toBeNull();
+  // The prompt's frame never reaches the page: not in the new bubble, its note, or the earlier block.
+  expect(document.body).not.toHaveTextContent("IMPORTED CHAT START");
+  expect(document.querySelector("[data-prompt-note]")).not.toHaveTextContent("IMPORTED CHAT");
   // The imported row stays in Earlier chats.
   expect(document.querySelectorAll("[data-closed-task]")).toHaveLength(0);
+});
+
+// 2C: the earlier block is drawn from what was really sent, not from the whole chat.
+it("an over-budget chat shows exactly the turns that were sent, says older ones were not, and counts the rest", async () => {
+  const big = "x".repeat(10 * 1024);
+  const long = Array.from({ length: 12 }, (_, i) => [i % 2 === 0 ? "user" : "assistant", `turn-${i + 1} ${big}`]);
+  vi.mocked(importChat).mockResolvedValue({ outcome: "picked", text: long.map(([role, text]) => JSON.stringify({ type: role, message: { role, content: [{ type: "text", text }] } })).join("\n") });
+  const { management, snapshot, task, user } = await openImported();
+  await user.type(box(), "Book the hotel{Enter}");
+  act(() => management.frame({ type: "result", operation: "create", id: requestOf(management), disposition: "accepted" }));
+  snapshot([{ task: first, request: requestOf(management), phase: "ready" }]);
+  act(() => task(first).onopen?.());
+  await waitFor(() => expect(task(first).sent.some((l) => l.includes("managed_prompt"))).toBe(true));
+  const sent = (JSON.parse(task(first).sent.find((l) => l.includes("managed_prompt"))!) as { text: string }).text;
+  const turns = (sent.match(/^(User|Claude Code): turn-/gm) ?? []).length;
+  expect(turns).toBeGreaterThan(3);
+  expect(turns).toBeLessThan(12);
+  expect(sent).toContain("(Earlier messages were omitted.)");
+  const earlier = (await waitFor(() => { const el = document.querySelector("[data-earlier]"); expect(el).not.toBeNull(); return el; })) as HTMLElement;
+  // Shown (3) + the button's count = the turns that were sent, and the newest sent turn is the chat's last.
+  expect(earlier.querySelectorAll("[data-earlier-message]")).toHaveLength(3);
+  expect(earlier.querySelector("[data-earlier-toggle]")).toHaveTextContent(`Show ${turns - 3} earlier messages`);
+  expect(earlier.querySelector("[data-earlier-omitted]")).toHaveTextContent(en["chat.earlier_omitted"]);
+  await user.click(earlier.querySelector("[data-earlier-toggle]") as HTMLElement);
+  expect(earlier.querySelectorAll("[data-earlier-message]")).toHaveLength(turns);
+  expect(earlier.querySelector("[data-earlier-message]")).toHaveTextContent(`turn-${12 - turns + 1} `);
+  expect(sent).not.toContain("turn-1 ");
 });
 
 it("an empty message is not sent", async () => {

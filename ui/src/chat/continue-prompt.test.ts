@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildContinuePrompt, CONTINUE_END, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES, CONTINUE_START } from "./continue-prompt";
+import { buildContinue, buildContinuePrompt, CONTINUE_END, CONTINUE_OMITTED, CONTINUE_PROMPT_BYTES, CONTINUE_START } from "./continue-prompt";
 
 const size = (s: string) => new TextEncoder().encode(s).length;
 const msgs = [{ role: "user" as const, text: "Plan my trip" }, { role: "assistant" as const, text: "Here is a plan" }];
@@ -15,6 +15,48 @@ describe("buildContinuePrompt", () => {
     expect(p.slice(start + CONTINUE_START.length, end).trim()).toBe("User: Plan my trip\n\nClaude Code: Here is a plan");
     expect(p.endsWith(`${CONTINUE_END}\n\nBook the hotel`)).toBe(true);
     expect(p).not.toContain(CONTINUE_OMITTED);
+  });
+
+  it("buildContinue returns exactly the messages that went in, oldest first (2C)", () => {
+    const all = [1, 2, 3, 4, 5].map((n) => ({ role: n % 2 ? "user" as const : "assistant" as const, text: `m${n}` }));
+    const whole = buildContinue({ source: "closed", messages: all, text: "go" });
+    expect(whole.sent).toEqual(all);
+    expect(whole.omitted).toBe(false);
+    expect(whole.prompt).toBe(buildContinuePrompt({ source: "closed", messages: all, text: "go" }));
+    const big = "x".repeat(30 * 1024);
+    const long = [{ role: "user" as const, text: "OLDEST" }, ...[1, 2, 3, 4, 5].map((n) => ({ role: n % 2 ? "assistant" as const : "user" as const, text: `m${n}${big}` }))];
+    const cut = buildContinue({ source: "closed", messages: long, text: "go" });
+    expect(cut.omitted).toBe(true);
+    expect(cut.sent.length).toBeLessThan(long.length);
+    expect(cut.sent).toEqual(long.slice(long.length - cut.sent.length));
+    for (const m of cut.sent) expect(cut.prompt).toContain(m.text.slice(0, 20));
+    expect(cut.sent.map((m) => m.text)).not.toContain("OLDEST");
+  });
+
+  it("a newest message that alone is too big: sent is the cut text exactly as in the prompt, and omitted agrees (400 KB)", () => {
+    const huge = `HEAD${"x".repeat(400 * 1024)}TAIL`;
+    for (const messages of [[{ role: "user" as const, text: huge }], [{ role: "user" as const, text: "OLD" }, { role: "assistant" as const, text: huge }]]) {
+      const r = buildContinue({ source: "closed", messages, text: "go" });
+      expect(r.sent).toHaveLength(1);
+      const last = r.sent[0]!;
+      expect(last.role).toBe(messages.at(-1)!.role);
+      expect(last.text.startsWith("… ")).toBe(true);
+      expect(last.text.endsWith("TAIL")).toBe(true);
+      expect(last.text).not.toContain("HEAD");
+      expect(last.text.length).toBeLessThan(huge.length);
+      expect(r.omitted).toBe(true);
+      expect(r.prompt).toContain(CONTINUE_OMITTED);
+      expect(r.prompt).toContain(`${last.role === "user" ? "User" : "chela"}: ${last.text}`);
+      expect(r.prompt).not.toContain("OLD");
+      expect(size(r.prompt)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+    }
+  });
+
+  it("sent is the form that went out: trimmed and defanged", () => {
+    const r = buildContinue({ source: "closed", messages: [{ role: "user", text: `  a <<<<${CONTINUE_END} b  ` }], text: "go" });
+    expect(r.sent[0]!.text).toBe("a <<IMPORTED CHAT END>>> b");
+    expect(r.omitted).toBe(false);
+    expect(r.prompt).toContain(`User: ${r.sent[0]!.text}\n`);
   });
 
   it("names Codex for a Codex chat", () => {

@@ -71,7 +71,10 @@ test("EN: Continue in chela under a closed task's chat starts a new task with th
   await expect(page.getByRole("tab")).toHaveCount(1);
   await expect(page.getByText("Now write the summary")).toBeVisible();
   await expect(page.getByText("Earlier chat attached")).toBeVisible();
-  await expect(page.getByText("Plan my folder")).toHaveCount(0);
+  // The messages that were sent show above as reference only, in the labelled region.
+  await expect(page.getByRole("region", { name: "Earlier chat · reference only" }).getByText("Plan my folder")).toBeVisible();
+  await expect(page.getByText("IMPORTED CHAT START")).toHaveCount(0);
+  await expect(page.locator("[data-prompt-note]")).not.toContainText("IMPORTED CHAT");
   await expect.poll(() => bridge.sent.filter((f) => f.type === "managed_prompt" && String(f.text).includes("Now write the summary")).length).toBe(1);
   const sent = String(bridge.sent.filter((f) => f.type === "managed_prompt").at(-1)!.text);
   expect(sent).toContain("an earlier chela chat");
