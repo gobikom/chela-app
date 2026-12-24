@@ -165,14 +165,30 @@ pub fn clean_folder(raw: &str) -> Option<String> {
 /// (`~/.ssh`, `~/.config`), (d) it still exists as a folder and (e) `policy` accepts it. The desktop's
 /// `continue_folder` (what the folder chip prefills) and a `create` that says `folder_from_chat` both call this.
 pub fn ordinary_in(raw: &str, home: &Path, policy: &dyn Fn(&Path) -> bool) -> Option<String> {
+    ordinary_target(raw, home, policy).map(|(_, display)| display)
+}
+
+/// [`ordinary_in`] as the canonical path that passed and its display form, all in canonical space: `home` is
+/// canonicalized once, a spelling through the unresolved home (a symlinked `$HOME`) is rewritten to it, and what is
+/// left must be canonical as it stands (no link below home).
+fn ordinary_target(
+    raw: &str,
+    home: &Path,
+    policy: &dyn Fn(&Path) -> bool,
+) -> Option<(PathBuf, String)> {
     let text = clean_folder(raw)?;
-    let path = Path::new(&text);
-    let canonical = std::fs::canonicalize(path).ok()?;
+    let canon_home = std::fs::canonicalize(home).ok()?;
+    let given = Path::new(&text);
+    // A spelling through the home as it was given (a symlinked `$HOME`) is the same place as through its canonical form.
+    let path = match given.strip_prefix(home) {
+        Ok(rest) => canon_home.join(rest),
+        Err(_) => given.to_path_buf(),
+    };
+    let canonical = std::fs::canonicalize(&path).ok()?;
     if canonical != path {
         return None;
     }
-    let home = std::fs::canonicalize(home).ok()?;
-    let rest = canonical.strip_prefix(&home).ok()?;
+    let rest = canonical.strip_prefix(&canon_home).ok()?;
     let below = rest.to_str().filter(|below| !below.is_empty())?;
     if below.split('/').any(|part| part.starts_with('.')) {
         return None;
@@ -180,11 +196,13 @@ pub fn ordinary_in(raw: &str, home: &Path, policy: &dyn Fn(&Path) -> bool) -> Op
     if !std::fs::metadata(&canonical).ok()?.is_dir() || !policy(&canonical) {
         return None;
     }
-    Some(format!("~/{below}"))
+    let display = format!("~/{below}");
+    Some((canonical, display))
 }
 
-/// [`resolve`] for a folder that came from a chat: it must also be ordinary ([`ordinary_in`], with the policy of a workspace-write task), else `NotOrdinary`.
-/// Blocking, like [`resolve`]; the check and the folder it returns are one step of one create.
+/// [`resolve`] for a folder that came from a chat: it must also be ordinary ([`ordinary_in`], with the policy of a
+/// workspace-write task), else `NotOrdinary`. Blocking, like [`resolve`]. The folder is canonicalized once: the
+/// `WorkFolder` is built from the very path that passed, never from the raw input a second time.
 pub fn resolve_ordinary(raw: &str) -> Result<WorkFolder, FolderError> {
     resolve_ordinary_in(raw, home().as_deref(), &|folder| {
         permit(folder, Some(SandboxPreset::WorkspaceWrite)).is_ok()
@@ -199,8 +217,8 @@ pub(crate) fn resolve_ordinary_in(
     let home = home.ok_or(FolderError::NotOrdinary)?;
     let expanded = expand(raw, Some(home)).map_err(|_| FolderError::NotOrdinary)?;
     let text = expanded.to_str().ok_or(FolderError::NotOrdinary)?;
-    ordinary_in(text, home, policy).ok_or(FolderError::NotOrdinary)?;
-    resolve_in(raw, Some(home))
+    let (canonical, _) = ordinary_target(text, home, policy).ok_or(FolderError::NotOrdinary)?;
+    finish(canonical, Some(home))
 }
 
 /// One slot of a check counter ([`CHECKS`] in production), released on drop (also when a
@@ -361,6 +379,12 @@ pub(crate) fn resolve_in(raw: &str, home: Option<&Path>) -> Result<WorkFolder, F
         ErrorKind::NotADirectory => FolderError::Missing,
         _ => FolderError::Unavailable,
     })?;
+    finish(canonical, home)
+}
+
+/// What both resolvers do with a canonical path: it must be a readable folder and fit the limits; it becomes the
+/// `WorkFolder` as it stands (no second resolution of any input).
+fn finish(canonical: PathBuf, home: Option<&Path>) -> Result<WorkFolder, FolderError> {
     match std::fs::metadata(&canonical) {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(FolderError::NotAFolder),
@@ -944,6 +968,74 @@ mod tests {
         assert_eq!(FolderError::Busy.as_code(), "folder_busy");
         assert_eq!(FolderError::Shared.as_code(), "folder_shared");
         assert_eq!(FolderError::NotOrdinary.as_code(), "folder_not_ordinary");
+    }
+
+    #[test]
+    fn the_folder_that_passed_is_the_folder_used_even_if_it_is_swapped_in_between() {
+        let home = tempfile::tempdir().unwrap();
+        let home_path = canon(home.path());
+        let shop = home_path.join("Work/shop");
+        fs::create_dir_all(&shop).unwrap();
+        let moved = home_path.join("Work/.shop-moved");
+        // The policy runs after the path was canonicalized and checked: swap the folder for a link there.
+        let swap = |_: &Path| {
+            fs::rename(&shop, &moved).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&moved, &shop).unwrap();
+            true
+        };
+        let folder = resolve_ordinary_in("~/Work/shop", Some(&home_path), &swap).unwrap();
+        // Built from the path that passed, not from the raw input resolved a second time (that would be `.shop-moved`).
+        assert_eq!(folder.path(), shop);
+        assert_eq!(folder.display(), "~/Work/shop");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_reached_through_a_symlink_still_accepts_its_ordinary_folders() {
+        let base = tempfile::tempdir().unwrap();
+        let base_path = canon(base.path());
+        let real = base_path.join("real-home");
+        fs::create_dir_all(real.join("Work/shop")).unwrap();
+        fs::create_dir_all(real.join(".ssh")).unwrap();
+        let linked = base_path.join("linked-home");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let allow = |_: &Path| true;
+        // As the host stores it (through either spelling of home) and as a create names it (`~/..`).
+        // (A spelling through a link that is not the home as given is a link in the path, and is refused.)
+        let cases = [
+            (real.join("Work/shop"), &linked),
+            (real.join("Work/shop"), &real),
+            (linked.join("Work/shop"), &linked),
+        ];
+        for (raw, home) in cases {
+            assert_eq!(
+                ordinary_in(raw.to_str().unwrap(), home, &allow).as_deref(),
+                Some("~/Work/shop"),
+                "{raw:?} under {home:?}"
+            );
+        }
+        assert_eq!(
+            ordinary_in(linked.join("Work/shop").to_str().unwrap(), &real, &allow),
+            None
+        );
+        let folder = resolve_ordinary_in("~/Work/shop", Some(&linked), &allow).unwrap();
+        assert_eq!(folder.path(), real.join("Work/shop"));
+        assert_eq!(folder.display(), "~/Work/shop");
+        // Still refused: a dot folder, home itself, a link below home.
+        assert_eq!(
+            resolve_ordinary_in("~/.ssh", Some(&linked), &allow),
+            Err(FolderError::NotOrdinary)
+        );
+        assert_eq!(
+            resolve_ordinary_in("~", Some(&linked), &allow),
+            Err(FolderError::NotOrdinary)
+        );
+        std::os::unix::fs::symlink(real.join("Work/shop"), real.join("link")).unwrap();
+        assert_eq!(
+            resolve_ordinary_in("~/link", Some(&linked), &allow),
+            Err(FolderError::NotOrdinary)
+        );
     }
 
     #[test]

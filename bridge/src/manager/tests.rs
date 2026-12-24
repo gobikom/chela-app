@@ -1243,6 +1243,19 @@ async fn a_create_from_a_chat_needs_an_ordinary_folder_and_one_without_the_flag_
     }
 }
 
+/// The flag is about the folder: without one, the create would start in the launch folder unchecked, so it is `invalid`.
+#[tokio::test(start_paused = true)]
+async fn folder_from_chat_without_a_folder_is_invalid_and_dispatches_nothing() {
+    let (owner, transport) = manager_owner::channel(Snapshot::default());
+    let mut client = Client::start_checked(&transport, host(true), |_| {});
+    assert_eq!(client.next().await, empty());
+    let frame = json!({"type":"create","request":ID,"folder_from_chat":true});
+    let reply = create_reply(&mut client, &frame).await;
+    assert_eq!(reply, json!({"type":"rejected","reason":"invalid"}));
+    assert!(owner.try_dispatch().is_none());
+    owner.close();
+}
+
 /// A folder check that outlives its timeout is `folder_unavailable`; meanwhile the carrier
 /// keeps delivering snapshots and answers another command with `busy` (AC7).
 #[tokio::test(start_paused = true)]

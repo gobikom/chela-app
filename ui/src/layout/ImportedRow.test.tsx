@@ -236,6 +236,27 @@ it("the refusal alert goes away when a folder is picked, and with Back (reopenin
   expect(line()).not.toHaveTextContent(en["folder.error.continue_refused"]);
 });
 
+it("a refusal that arrives after the person moved to another chat is dropped: nothing shows on that chat and it is not left sending", async () => {
+  hostPrefills({ "/Users/a/Work/shop": "~/Work/shop", "/Users/a/Work/other": "~/Work/other" });
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.type(box(), "Next{Enter}");
+  await waitFor(() => expect(creates(management)).toHaveLength(1));
+  // The reply is still out: open another chat.
+  await backToRow(user);
+  await pickFile(user, jl(turn("user", "Tidy the invoices", { cwd: "/Users/a/Work/other" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/other"));
+  refuse(management, "folder_not_ordinary");
+  // Let the page handle the frame, then look: nothing is said on chat B.
+  await act(async () => { await Promise.resolve(); });
+  expect(line()).not.toHaveTextContent(en["folder.error.continue_refused"]);
+  expect(screen.queryByRole("alert")).toBeNull();
+  // And chat B can send: the refusal did not leave it stuck as "sending".
+  await user.type(box(), "Go{Enter}");
+  await waitFor(() => expect(creates(management)).toHaveLength(2));
+});
+
 it("pressing Send twice starts one task", async () => {
   hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
   const { user, management } = setup();

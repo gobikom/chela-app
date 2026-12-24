@@ -368,6 +368,10 @@ fn check(
     if full && confirm != Some(true) {
         return Err("confirm_required");
     }
+    // A flag about the folder with no folder would start the task in the launch folder, unchecked.
+    if from_chat && folder.is_none() {
+        return Err("invalid");
+    }
     let model = resolve_model(model, catalog)?;
     Ok(match folder {
         None => Checked::Ready(Command::Create {

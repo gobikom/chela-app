@@ -317,6 +317,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   });
   // The request id of the create Home sent: the new task is the row that carries it, never "the next unseen task".
   const homeRequest = useRef<string | null>(null);
+  // The chat a Continue create was sent from (set for the one create in flight), so a late refusal is shown only while that chat is on screen.
+  const pendingContinueRow = useRef<TaskId | null>(null);
+  const continueFrom = useRef<TaskId | null>(null);
+  const viewingNow = useRef<TaskId | null>(null);
   // The tasks list as it was when the bridge accepted Home's create: a later list without the new task releases the wait.
   const acceptedAt = useRef<ManagedTask[] | null>(null);
   const [homeSending, setHomeSending] = useState(false);
@@ -416,6 +420,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     return () => { delete w.__chelaQuitSave; };
   }, [closedInputOf, quitHistory]);
   const [viewing, setViewing] = useState<TaskId | null>(null);
+  viewingNow.current = viewing;
   const homeOn = section === "home" || (section === "tasks" && !current);
   const homeOnRef = useRef(false);
   homeOnRef.current = homeOn;
@@ -442,8 +447,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           sending.current = null;
           sendingBot.current = null;
           setHomeSending(false);
-          setHomeError(key);
+          // A refusal of a Continue send belongs to the chat it was sent from: after the person moved to another chat it is dropped.
+          if (continueFrom.current === null || continueFrom.current === viewingNow.current) setHomeError(key);
         }
+        continueFrom.current = null;
         // Nobody is looking at Home (the person left it, or the Welcome started this create): say it here.
         if (key === MODEL_ERROR && !homeOnRef.current) setModelRefusedClosed(true);
         // The list changed under the choice: fall back to the default model.
@@ -548,7 +555,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         if (startFolders.current.size >= 8) startFolders.current.delete(startFolders.current.keys().next().value as string);
         startFolders.current.set(request, folder);
         follow.current = { request, known: tasksRef.current.map((task) => task.task), from: sectionRef.current };
-        if (home) homeRequest.current = request;
+        if (home) { homeRequest.current = request; continueFrom.current = pendingContinueRow.current; }
       },
       folder,
       ...(fromChat && { folderFromChat: true }),
@@ -979,7 +986,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     // (`folder.error.continue_refused`). A folder the person picked is checked the normal way. The page keeps no answer of its own about the folder.
     const own = chatFolderOf(row);
     const untouched = continueFolder?.row !== row.id && own !== null;
+    pendingContinueRow.current = row.id;
     startFromHome(prompt, { text: request, note: source }, undefined, continueFolderOf(row), untouched);
+    pendingContinueRow.current = null;
   }
   // A definite failure before the receipt (the task failed, is closing, or is gone) turns the held copy into a notice card.
   // It never touches a composer or Home's draft, and it is never resent.
