@@ -243,11 +243,13 @@ type HostOptions = {
   liveIds?: string[];
   /** Grok's sign-in state (default: needs sign-in). The host always sends the Grok and ChatGPT rows: no key, no suggestions. */
   grok?: "signed_in" | "needs_sign_in";
+  /** ChatGPT's sign-in state (default: signed in). */
+  chatgpt?: "signed_in" | "needs_sign_in";
 };
 
 /** `addable`: the host also lists OpenCode's models, and a `model` action changes the menu by calling `window.__setMenu` (exposed by the test) before it answers, like the real host publishes first. */
-async function installKeyHost(page: Page, { checkable = true, addable = false, claude = false, list = "live", liveIds = OC_IDS, grok = "needs_sign_in" }: HostOptions = {}) {
-  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, bundled, cc, menu, grokState }) => {
+async function installKeyHost(page: Page, { checkable = true, addable = false, claude = false, list = "live", liveIds = OC_IDS, grok = "needs_sign_in", chatgpt = "signed_in" }: HostOptions = {}) {
+  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, bundled, cc, menu, grokState, chatgptState }) => {
     const w = window as unknown as AiWindow & { __setMenu?: (models: { id: string; provider: string }[]) => Promise<void> };
     const saved = new Map<string, string>();
     const added = new Set<string>();
@@ -263,7 +265,7 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
             case "status":
               return {
                 outcome: "status", keys: true, checkable: canCheck, problem: null,
-                services: [{ provider: "chatgpt", state: "signed_in" }, { provider: "grok", state: grokState }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
+                services: [{ provider: "chatgpt", state: chatgptState }, { provider: "grok", state: grokState }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
                 saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
                 models: [
                   ...(withModels ? [{ provider: "opencode", key_present: saved.has("opencode"), addable: bundled, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
@@ -302,7 +304,7 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
         return answer;
       },
     };
-  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, bundled: OC_BUNDLED, cc: CC_IDS, menu: KEY_MODELS, grokState: grok });
+  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, bundled: OC_BUNDLED, cc: CC_IDS, menu: KEY_MODELS, grokState: grok, chatgptState: chatgpt });
 }
 
 for (const lang of ["en", "th"] as const) {
@@ -370,8 +372,8 @@ test("OpenCode key card (#482): save shows the last four, Test names the OpenCod
   expect(await page.locator("body").innerHTML()).not.toContain("SECRETVALUE");
   expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "save"))).toEqual([{ action: "save", provider: "opencode", key: KEY }]);
   const saved = panel.locator("li").filter({ hasText: "Key saved" }).filter({ hasText: "OpenCode" });
-  await expect(saved.getByRole("button", { name: /^Test / })).toHaveCount(0);
-  await saved.getByRole("button", { name: "Add a model" }).click();
+  // No Test in the card's header; the model's own row (always visible, not inside the folded "Add a model") has it.
+  await expect(saved.getByRole("button", { name: "Test OpenCode", exact: true })).toHaveCount(0);
   await saved.getByRole("button", { name: "Test opencode/deepseek-v4.1-flash" }).click();
   await expect(saved.getByRole("status").locator("code")).toHaveText("opencode/deepseek-v4.1-flash");
   expect(await page.evaluate(() => (window as unknown as AiWindow).__aiCalls.filter((c) => c.action === "test"))).toEqual([{ action: "test", model: "opencode/deepseek-v4.1-flash" }]);
@@ -725,4 +727,19 @@ test("Grok not signed in asks to sign in instead of showing the add form, and Ch
   await chatgpt.getByRole("button", { name: "Test chatgpt-codex/gpt-6.3" }).click();
   await expect(chatgpt.getByRole("status").filter({ has: page.locator("code") })).toHaveText(`${SUB_WORDS.en.works} chatgpt-codex/gpt-6.3`);
   await expectAxeClean(page, "grok signin / chatgpt added");
+});
+
+test("ChatGPT known to be signed out asks to sign in: no model rows, no Test, no add form", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installKeyHost(page, { chatgpt: "needs_sign_in" });
+  await installFakeBridge(page, { models: KEY_MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await openLanguage(page, "en");
+  const chatgpt = subCard(page, "ChatGPT");
+  await expect(chatgpt.getByText("Sign in to ChatGPT to add its models.")).toBeVisible();
+  await expect(chatgpt.getByRole("button", { name: /^Test/ })).toHaveCount(0);
+  await expect(chatgpt.getByRole("button", { name: SUB_WORDS.en.add })).toHaveCount(0);
+  await expectAxeClean(page, "chatgpt signed out");
+  const shots = process.env.CHELA_SHOTS_DIR;
+  if (shots !== undefined) await chatgpt.screenshot({ path: `${shots}/chatgpt-en-not-signed-in.png` });
 });

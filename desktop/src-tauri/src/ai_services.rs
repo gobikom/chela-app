@@ -748,14 +748,11 @@ fn test(ctx: &Ctx<'_>, model: &str) -> Reply {
     let refused = Reply::Refused {
         reason: KeyError::Invalid,
     };
-    // Claude Code ids are refused first (chela's self-test cannot run them). An OpenCode id that
-    // is not in the menu may be tested before it is added, if it passes the one id rule (#491).
-    let testable = (ctx.in_catalog)(model)
-        || (Provider::for_id(model) == Provider::Opencode
-            && models::addable_id(Provider::Opencode, model));
+    // Claude Code ids are refused first (chela's self-test cannot run them). Only a model that is in
+    // the menu can be tested: the page tests from a model's own row, never an id not yet added.
     if model.len() > keys::REQUEST_MAX
         || Provider::for_id(model) == Provider::ClaudeCode
-        || !testable
+        || !(ctx.in_catalog)(model)
     {
         return refused;
     }

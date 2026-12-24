@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { aiStatus, canManageKeys, hostManagesKeys, resetHostCapability, idRule, keyMark, listModels, removeKey, saveKey, setModel, testService } from "./ai-services";
+import { type ModelProvider, aiStatus, canManageKeys, hostManagesKeys, resetHostCapability, idRule, keyMark, listModels, removeKey, saveKey, setModel, testService } from "./ai-services";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; resetHostCapability(); });
@@ -246,6 +246,11 @@ describe("ai-services bridge", () => {
     for (const id of ["kimi-k3", "opencode/", "opencode/-x", "opencode/.x", "opencode/a b", "opencode/modèle", "agent/sonnet", `opencode/${"a".repeat(120)}`, ""]) expect(idRule("opencode", id), id).toBe(false);
     expect(idRule("claude_code", "agent/-x")).toBe(false);
     expect(idRule("claude_code", "opencode/x")).toBe(false);
+    // The same cases as `addable_id_shared_cases_with_the_page_rule` in bridge/src/models.rs.
+    const good: [ModelProvider, string][] = [["opencode", "opencode/a"], ["grok", "grok-sub/a.b"], ["chatgpt", "chatgpt-codex/a/b"], ["claude_code", "agent/a:b@c+d-e_f"], ["opencode", "opencode/a/./b"]];
+    const bad: [ModelProvider, string][] = [["opencode", "opencode/a//b"], ["opencode", "opencode/a/../x"], ["opencode", "opencode/a/.."], ["grok", "grok-sub/a//b"], ["grok", "grok-sub/x/../y"], ["chatgpt", "chatgpt-codex/a/.."], ["claude_code", "agent/a//"], ["opencode", "opencode//a"], ["grok", "grok-sub/a b"], ["chatgpt", "chatgpt-codex/-a"]];
+    for (const [provider, id] of good) expect(idRule(provider, id), id).toBe(true);
+    for (const [provider, id] of bad) expect(idRule(provider, id), id).toBe(false);
     // Grok and ChatGPT: the exact prefix, then a letter or number, then the id characters.
     expect(idRule("grok", "grok-sub/grok-4.7")).toBe(true);
     expect(idRule("chatgpt", "chatgpt-codex/gpt-6.2")).toBe(true);

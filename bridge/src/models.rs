@@ -395,6 +395,37 @@ mod tests {
         assert!(!addable_id(Grok, "gpt-6.2"));
     }
 
+    /// The same cases run in `ui/src/bridge/ai-services.test.ts` against the page's `idRule`: the
+    /// page and the host refuse and accept exactly the same ids.
+    #[test]
+    fn addable_id_shared_cases_with_the_page_rule() {
+        use Provider::*;
+        assert!(addable_id(Opencode, "opencode/a"), "opencode/a");
+        assert!(addable_id(Grok, "grok-sub/a.b"), "grok-sub/a.b");
+        assert!(
+            addable_id(Chatgpt, "chatgpt-codex/a/b"),
+            "chatgpt-codex/a/b"
+        );
+        assert!(
+            addable_id(ClaudeCode, "agent/a:b@c+d-e_f"),
+            "agent/a:b@c+d-e_f"
+        );
+        assert!(addable_id(Opencode, "opencode/a/./b"), "opencode/a/./b");
+        assert!(!addable_id(Opencode, "opencode/a//b"), "opencode/a//b");
+        assert!(!addable_id(Opencode, "opencode/a/../x"), "opencode/a/../x");
+        assert!(!addable_id(Opencode, "opencode/a/.."), "opencode/a/..");
+        assert!(!addable_id(Grok, "grok-sub/a//b"), "grok-sub/a//b");
+        assert!(!addable_id(Grok, "grok-sub/x/../y"), "grok-sub/x/../y");
+        assert!(
+            !addable_id(Chatgpt, "chatgpt-codex/a/.."),
+            "chatgpt-codex/a/.."
+        );
+        assert!(!addable_id(ClaudeCode, "agent/a//"), "agent/a//");
+        assert!(!addable_id(Opencode, "opencode//a"), "opencode//a");
+        assert!(!addable_id(Grok, "grok-sub/a b"), "grok-sub/a b");
+        assert!(!addable_id(Chatgpt, "chatgpt-codex/-a"), "chatgpt-codex/-a");
+    }
+
     #[test]
     fn addable_id_refuses_a_wrong_or_missing_prefix() {
         use Provider::*;

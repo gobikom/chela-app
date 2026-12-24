@@ -1169,31 +1169,27 @@ fn test_refuses_a_typed_id_that_fails_the_id_rule() {
     assert!(!f.path("test_argv").exists());
 }
 
-/// #491 B6: an OpenCode id that is not in the menu may be tested before it is added, with the
-/// OpenCode key only.
+/// An id that is not in the menu is refused before anything runs: a model is tested from its own
+/// row once it is added, never before (the page has no way to ask for it either).
 #[cfg(unix)]
 #[test]
-fn an_opencode_id_not_in_the_menu_is_tested_with_the_opencode_key() {
+fn an_id_not_in_the_menu_is_refused_and_nothing_runs() {
     let f = Fixture::new().chela("1.56.0", STATUS_JSON, "exit 0");
-    f.save(KeyProvider::Deepseek, "sk-test-deepseek-DD11");
     f.save(KeyProvider::Opencode, "sk-test-opencode-OC42");
-    let reply = f.test("opencode/kimi-k3");
-    assert!(matches!(
-        &reply,
-        Reply::Tested {
-            result: TestResult::Works,
-            provider: Some(KeyProvider::Opencode),
-            app_key: true,
-            ..
-        }
-    ));
-    let env = fs::read_to_string(f.path("test_env")).unwrap();
-    assert!(env.contains("CHELA_MODEL=opencode/kimi-k3"), "{env}");
-    assert!(
-        env.contains("OPENCODE_API_KEY=sk-test-opencode-OC42"),
-        "{env}"
-    );
-    assert!(env.contains("DEEPSEEK_API_KEY=<unset>"), "{env}");
+    for id in [
+        "opencode/kimi-k3",
+        "grok-sub/grok-4.7",
+        "chatgpt-codex/gpt-6.2",
+    ] {
+        assert_eq!(
+            f.test(id),
+            Reply::Refused {
+                reason: KeyError::Invalid
+            },
+            "{id}"
+        );
+    }
+    assert!(!f.path("test_argv").exists());
 }
 
 /// P4 / BC11: one probe at a time. Test is refused as busy; a status request does not need the

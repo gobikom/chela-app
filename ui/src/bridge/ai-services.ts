@@ -113,11 +113,12 @@ const modelIds = (value: unknown, provider?: ModelProvider): string[] =>
 
 /**
  * The page's own check of a typed id, before anything is sent: the service's prefix, then a letter or digit, then the id characters,
- * at most 128 bytes. Advisory only: the host applies the same rule (and one more) and decides.
+ * at most 128 bytes, no empty segment (`//`) and no `..` segment. The same rule as the host's `models::addable_id` (the tests run both
+ * sides on the same cases); the host decides.
  */
 export function idRule(provider: ModelProvider, id: string): boolean {
   const prefix = MODEL_PREFIX[provider];
-  return id.startsWith(prefix) && id.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(id.slice(prefix.length));
+  return id.startsWith(prefix) && id.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(id.slice(prefix.length)) && !id.includes("//") && !id.split("/").includes("..");
 }
 const PROVIDERS: readonly Provider[] = ["claude_code", "anthropic", "chatgpt", "openai", "grok", "zai", "deepseek", "opencode"];
 
@@ -143,7 +144,7 @@ export async function aiStatus(wait = false): Promise<AiStatus | Refusal> {
   for (const item of Array.isArray(reply.models) ? reply.models : []) {
     const row = item as { provider?: unknown; addable?: unknown; added?: unknown; key_present?: unknown };
     const provider = oneOf(MODEL_PROVIDERS, row?.provider);
-    // The host always sends a row for each of its two services, even with nothing left to suggest.
+    // The host always sends a row for each of its model services (OpenCode, Claude Code, Grok, ChatGPT), even with nothing left to suggest.
     if (provider !== null) models[provider] = { addable: modelIds(row.addable, provider), added: modelIds(row.added, provider), keyPresent: row.key_present === true };
   }
   return {

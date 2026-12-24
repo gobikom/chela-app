@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import type { Provider, TurnFailureReason } from "../protocol";
@@ -118,10 +118,12 @@ const isModelProvider = (provider: Provider): provider is ModelProvider => (MODE
 const signInOnly = (provider: ModelProvider): boolean => SIGN_IN_PROVIDERS.includes(provider);
 /**
  * Whether the card's "Add a model" control can be used now: the provider has one and it is ready. OpenCode needs a key (the host's own
- * check), Claude Code none, and Grok and ChatGPT need the person to be signed in (the status says so: nothing is offered on a guess).
+ * check), Claude Code none, and Grok and ChatGPT must not be known to be signed out (the status's last live answer says so).
  */
 const canAddModels = (provider: Provider, live: Live): boolean =>
-  isModelProvider(provider) && live.status.models[provider]?.keyPresent === true && (!signInOnly(provider) || live.state(provider) === "signed_in");
+  isModelProvider(provider) && live.status.models[provider]?.keyPresent === true && (!signInOnly(provider) || !signedOut(live.state(provider)));
+/** Only a positive "not signed in" blocks Grok and ChatGPT: an unknown state (a probe holds the slot, or chela could not tell) never hides a model or its Test. */
+const signedOut = (state: ReturnType<Live["state"]>): boolean => state === "needs_sign_in" || state === "not_set_up";
 /** A card whose models are tested from each model's own row, so its header has no Test. */
 const testsByRow = (provider: Provider): boolean => ROW_TEST_PROVIDERS.includes(provider);
 const isKeyProvider = (provider: Provider): provider is KeyProvider => (KEY_PROVIDERS as readonly string[]).includes(provider);
@@ -281,11 +283,20 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");
   const [badId, setBadId] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  // A switch moves between the visible rows (on) and the folded list (off) when it is turned on or off; focus follows it.
+  const refocus = useRef<{ id: string; from: "rows" | "folded" } | null>(null);
   const body = useId();
   const hint = useId();
   const findId = useId();
   const alertId = useId();
   const row = live.status.models[provider];
+  useEffect(() => {
+    const want = refocus.current;
+    if (want === null || root.current === null) return;
+    const target = [...root.current.querySelectorAll<HTMLElement>("[data-model-switch]")].find((el) => el.dataset.modelSwitch === want.id && el.dataset.zone !== want.from);
+    if (target !== undefined) { target.focus(); refocus.current = null; }
+  });
   if (row === undefined) return null;
   const service = t(`ai.provider.${provider}`);
   // The host's own key check (saved or in its environment): not chela's status, which can be busy or fail.
@@ -296,18 +307,42 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   // Claude Code has no list to fetch: its suggestions come with the status. OpenCode asks the host when the panel opens.
   const state = provider === "opencode" ? live.lists.opencode ?? { kind: "loading" as const } : null;
   const listed = state === null ? row.addable : state.kind === "loading" ? [] : state.models ?? row.addable;
+  const byRow = testsByRow(provider);
+  // A service whose models are tested one by one shows the ones in the menu as rows, always (each with its own Test); the folded
+  // "Add a model" holds only what can still be turned on. Models the config offers are rows without a switch (the host leaves them
+  // out of its lists; a stale list may not).
+  const ownedIds = byRow ? choice.models.filter((m) => m.provider === provider && !row.added.includes(m.id)).map((m) => m.id) : [];
+  const rowIds = byRow ? row.added : [];
   // The ones that are on come first (in the order they were added), then the list in the host's order. An id that is on but not
   // listed (added by id, or no longer offered) stays, so it can be turned off.
-  // Models the config offers are their own rows below, not switches (the host leaves them out of its lists; a stale list may not).
-  const ownedIds = testsByRow(provider) ? choice.models.filter((m) => m.provider === provider && !row.added.includes(m.id)).map((m) => m.id) : [];
   const all = [...row.added, ...listed.filter((id) => !row.added.includes(id) && !ownedIds.includes(id))];
   const query = all.length > FIND_FROM ? find.trim().toLowerCase() : "";
   const matching = query === "" ? all : all.filter((id) => id.toLowerCase().includes(query));
   const shown = matching.slice(0, SHOWN_MAX);
-  const owned = ownedIds;
+  const folded = shown.filter((id) => !rowIds.includes(id));
   const status = state?.kind === "loading" ? t("ai.models.loading", { service }) : state?.kind === "bundled" ? t("ai.models.fallback", { service }) : "";
+  // A pending switch is aria-disabled, not disabled, so focus stays where it is; the guard stops a second activation.
+  const toggle = (id: string, on: boolean, zone: "rows" | "folded") => (
+    <Switch size="sm" label={<span className="[overflow-wrap:anywhere]">{modelLabel(id)}</span>} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
+      data-model-switch={id} data-zone={zone}
+      className={`min-w-0 flex-1 ${live.savingModels.has(id) ? "opacity-60" : ""}`} aria-disabled={live.savingModels.has(id) || undefined} disabled={!on && full}
+      onChange={(next) => { if (live.savingModels.has(id)) return; refocus.current = { id, from: zone }; void live.setModel(provider, id, next); }} />
+  );
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={root} className="flex flex-col gap-2">
+      {(ownedIds.length > 0 || rowIds.length > 0) && (
+        <div className="flex flex-col gap-1">
+          {ownedIds.map((id) => (
+            <ModelRow key={id} provider={provider} live={live} id={id}>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="text-sm text-fg [overflow-wrap:anywhere]">{modelLabel(id)}</span>
+                <span className="text-13 text-muted [overflow-wrap:anywhere]">{id}</span>
+              </span>
+            </ModelRow>
+          ))}
+          {rowIds.map((id) => <ModelRow key={id} provider={provider} live={live} id={id}>{toggle(id, true, "rows")}</ModelRow>)}
+        </div>
+      )}
       <div>
         <Button variant="secondary" size="sm" aria-expanded={open} aria-controls={body}
           onClick={() => { if (!open && provider === "opencode") void live.loadList("opencode"); setOpen(!open); }}>
@@ -318,7 +353,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
       <div id={body} hidden={!open} className="flex flex-col gap-2">
         {open && (
           <>
-            <p id={hint} className="m-0 text-13 text-muted">{provider === "claude_code" ? t("ai.models.hint_claude_code") : t("ai.models.hint", { service })}</p>
+            {(folded.length > 0 || state?.kind === "loading") && <p id={hint} className="m-0 text-13 text-muted">{provider === "claude_code" ? t("ai.models.hint_claude_code") : t("ai.models.hint", { service })}</p>}
             {provider === "opencode" && <p role="status" className="m-0 text-13 text-muted empty:sr-only">{status}</p>}
             {all.length > FIND_FROM && (
               <div className="flex flex-col gap-1">
@@ -326,28 +361,11 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
                 <Field id={findId} type="search" size="sm" dir="ltr" autoComplete="off" spellCheck={false} value={find} className="min-w-[180px] flex-1" onChange={(event) => setFind(event.target.value)} />
               </div>
             )}
-            <div role="group" aria-label={t("ai.models.add")} aria-describedby={hint} className="flex flex-col gap-1">
-              {owned.map((id) => (
-                <ModelRow key={id} provider={provider} live={live} id={id}>
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="text-sm text-fg [overflow-wrap:anywhere]">{modelLabel(id)}</span>
-                    <span className="text-13 text-muted [overflow-wrap:anywhere]">{id}</span>
-                  </span>
-                </ModelRow>
-              ))}
-              {shown.map((id) => {
-                const on = row.added.includes(id);
-                // A pending switch is aria-disabled, not disabled, so focus stays where it is; the guard stops a second activation.
-                const saving = live.savingModels.has(id);
-                return (
-                  <ModelRow key={id} provider={provider} live={live} id={id} testable={on}>
-                    <Switch size="sm" label={<span className="[overflow-wrap:anywhere]">{modelLabel(id)}</span>} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
-                      className={`min-w-0 flex-1 ${saving ? "opacity-60" : ""}`} aria-disabled={saving || undefined} disabled={!on && full}
-                      onChange={(next) => { if (!saving) void live.setModel(provider, id, next); }} />
-                  </ModelRow>
-                );
-              })}
-            </div>
+            {folded.length > 0 && (
+              <div role="group" aria-label={t("ai.models.add")} aria-describedby={hint} className="flex flex-col gap-1">
+                {folded.map((id) => <ModelRow key={id} provider={provider} live={live} id={id} testable={false}>{toggle(id, row.added.includes(id), "folded")}</ModelRow>)}
+              </div>
+            )}
             {matching.length > SHOWN_MAX && <p className="m-0 text-13 text-muted">{t("ai.models.more", { shown: SHOWN_MAX, total: matching.length })}</p>}
             {matching.length === 0 && all.length > 0 && <p className="m-0 text-13 text-muted">{t("ai.models.no_match")}</p>}
             {full && <p className="m-0 text-13 text-muted">{t("ai.models.full", { max: MODEL_LIMIT })}</p>}

@@ -356,6 +356,8 @@ const OC_IDS = ["opencode/deepseek-v4.1-flash", "opencode/glm-5.3", "opencode/gl
 const CC_IDS = ["agent/sonnet", "agent/opus", "agent/haiku"];
 const PREFIX: Record<string, string> = { opencode: "opencode/", claude_code: "agent/", grok: "grok-sub/", chatgpt: "chatgpt-codex/" };
 function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; listIds?: string[]; listGate?: Promise<void>; keyPresent?: boolean; modelGate?: (id: string) => Promise<void>; modelReplyGate?: (id: string) => Promise<void>; preAdded?: string[]; models?: boolean; modelAnswer?: Record<string, unknown>; keys?: boolean; checkable?: boolean; busyAtOpen?: boolean; problem?: string | null; notice?: string | null; services?: Record<string, string>; test?: () => Promise<string>; save?: string; subscriptions?: boolean } = {}) {
+  /** While a Test runs it holds the host's one probe slot, like the real host: a status without `wait` answers not live (unsaved services Unknown), one with `wait` waits for the Test to end. */
+  let testRunning: Promise<void> | null = null;
   const saved = new Map<string, string>();
   const calls: Call[] = [];
   const added = new Set<string>(over.preAdded ?? []);
@@ -366,11 +368,14 @@ function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; 
     switch (request.action) {
       case "status":
         if (hold.status) await hold.status;
+        if (testRunning !== null && request.wait === true) await testRunning;
+        {
+        const notLive = (over.busyAtOpen || testRunning !== null) && request.wait !== true;
         return {
           outcome: "status", keys: over.keys ?? true, checkable: over.checkable ?? true, problem: over.problem ?? null, notice: over.notice ?? null,
           // A Test holds the live check: the first answer is not live, the one that waits for it is.
-          live: !(over.busyAtOpen && request.wait !== true),
-          services: Object.entries(over.services ?? {}).map(([provider, state]) => ({ provider, state })),
+          live: !notLive,
+          services: notLive && testRunning !== null ? [] : Object.entries(over.services ?? {}).map(([provider, state]) => ({ provider, state })),
           saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
           models: [
             ...(over.models ? [{ provider: "opencode", key_present: over.keyPresent ?? saved.has("opencode"), addable: OC_BUNDLED, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
@@ -379,6 +384,7 @@ function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; 
             ...(over.subscriptions ? [{ provider: "grok", key_present: true, addable: [], added: [...added].filter((id) => id.startsWith("grok-sub/")) }, { provider: "chatgpt", key_present: true, addable: [], added: [...added].filter((id) => id.startsWith("chatgpt-codex/")) }] : []),
           ],
         };
+        }
       case "list":
         await over.listGate;
         if (over.list === "refuse") return { outcome: "model_refused", reason: "not_available" };
@@ -406,7 +412,9 @@ function aiHost(over: { claude?: boolean; list?: "live" | "bundled" | "refuse"; 
         const owner = { "claude-sonnet-5": "anthropic", "gpt-6": "openai", "opencode/deepseek-v4.1-flash": "opencode" }[String(request.model)];
         // The key is read when the Test starts, before the child runs, as the real host does.
         const key = owner === undefined ? undefined : saved.get(owner);
-        const result = await (over.test?.() ?? Promise.resolve("works"));
+        let done!: () => void;
+        testRunning = new Promise<void>((resolve) => { done = resolve; });
+        const result = await (over.test?.() ?? Promise.resolve("works")).finally(() => { testRunning = null; done(); });
         return { outcome: "tested", result, provider: owner ?? null, app_key: key !== undefined, last4: key?.slice(-4) ?? null };
       }
       default:
@@ -453,10 +461,9 @@ describe("OpenCode key card (#482)", () => {
     expect(await within(await row("Other services", "OpenCode")).findByText("••••••••a1F4")).toBeVisible();
     expect(host.calls.filter((c) => c.action === "save")).toEqual([{ action: "save", provider: "opencode", key: "sk-oc-SECRETVALUE-a1F4" }]);
     expect(document.body.innerHTML).not.toContain("SECRETVALUE");
-    // No Test in the card's header: the model's own row has it, inside "Add a model".
-    expect(within(await row("Other services", "OpenCode")).queryByRole("button", { name: /^Test / })).toBeNull();
+    // No Test in the card's header: the model's own row has it, always visible (not inside the folded "Add a model").
     const card = await row("Other services", "OpenCode");
-    await openAddModel(u, card, "OpenCode");
+    expect(within(card).queryByRole("button", { name: /^Test (OpenCode|opencode\/glm)/ })).toBeNull();
     await u.click(within(card).getByRole("button", { name: `Test ${OC.id}` }));
     await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: OC.id }]));
   });
@@ -583,10 +590,12 @@ describe("OpenCode key card (#482)", () => {
     // The answers arrive in the other order; both switches end on, with no pending mark.
     gates.get("opencode/glm-5.3-flash")!();
     gates.get("opencode/glm-5.3")!();
-    await waitFor(() => expect(glm).toBeChecked());
-    await waitFor(() => expect(gpt).toBeChecked());
-    expect(glm).not.toHaveAttribute("aria-disabled");
-    expect(gpt).not.toHaveAttribute("aria-disabled");
+    // Turned on, a model moves from the folded list to the rows above it (a new element); the answers decide what shows.
+    const on = (name: string) => within(oc).getByRole("switch", { name });
+    await waitFor(() => expect(on("glm-5.3")).toBeChecked());
+    await waitFor(() => expect(on("glm-5.3-flash")).toBeChecked());
+    expect(on("glm-5.3")).not.toHaveAttribute("aria-disabled");
+    expect(on("glm-5.3-flash")).not.toHaveAttribute("aria-disabled");
   });
   it("a toggle keeps the card: with the follow-up status held, the switches stay visible and focused (#486)", async () => {
     const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" } });
@@ -598,16 +607,16 @@ describe("OpenCode key card (#482)", () => {
     host.hold.status = new Promise<void>((resolve) => { release = resolve; });
     glm.focus();
     await u.keyboard(" ");
-    await waitFor(() => expect(glm).toBeChecked());
-    // The status that follows is still held: the group is still there with its three switches, and focus did not move.
+    const now = () => within(oc).getByRole("switch", { name: "glm-5.3" });
+    await waitFor(() => expect(now()).toBeChecked());
+    // The status that follows is still held: all three switches are there (the one that is on moved up to the rows), and focus followed it.
     expect(within(oc).getAllByRole("switch")).toHaveLength(3);
-    expect(within(oc).getByRole("switch", { name: "glm-5.3" })).toBe(glm);
-    expect(glm).toHaveFocus();
+    await waitFor(() => expect(now()).toHaveFocus());
     release();
     await waitFor(() => expect(host.calls.filter((c) => c.action === "status").length).toBeGreaterThan(1));
     expect(within(oc).getAllByRole("switch")).toHaveLength(3);
-    expect(glm).toBeChecked();
-    expect(glm).toHaveFocus();
+    expect(now()).toBeChecked();
+    expect(now()).toHaveFocus();
   });
   it("two toggles whose answers arrive in the other order end in the right state (#486)", async () => {
     const gates = new Map<string, () => void>();
@@ -623,11 +632,12 @@ describe("OpenCode key card (#482)", () => {
     await u.click(gpt);
     // The host committed glm, then gpt (so its answer for gpt lists both); delivery is reversed.
     await waitFor(() => expect(host.calls.filter((c) => c.action === "model")).toHaveLength(2));
+    const on = (name: string) => within(oc).getByRole("switch", { name });
     gates.get("opencode/glm-5.3-flash")!();
-    await waitFor(() => expect(gpt).toBeChecked());
+    await waitFor(() => expect(on("glm-5.3-flash")).toBeChecked());
     gates.get("opencode/glm-5.3")!(); // the older answer lists only glm
-    await waitFor(() => expect(glm).toBeChecked());
-    expect(gpt).toBeChecked();
+    await waitFor(() => expect(on("glm-5.3")).toBeChecked());
+    expect(on("glm-5.3-flash")).toBeChecked();
     expect(within(oc).getByRole("button", { name: /^Add a model/ })).toBeVisible();
   });
   it("without the desktop host (web page) it is not listed unless the catalog offers it", async () => {
@@ -649,8 +659,10 @@ it("macOS desktop: each row has one live pill, a header Test only on the key car
   }
   expect(within(accounts[0]!).queryByRole("button", { name: /^Test / })).toBeNull();
   for (const r of groupRows("Pay-per-use API keys")) expect(testButton(r)).toBeVisible();
-  // Grok and ChatGPT test each model on its own row: no Test in the header, whatever the sign-in state.
-  expect(within(accounts[1]!).queryByRole("button", { name: /^Test / })).toBeNull();
+  // Grok and ChatGPT test each model on its own row: no Test in the header, whatever the sign-in state. The signed-in ChatGPT
+  // card shows its model's row with Test at once (not folded); the Grok card, known to be signed out, has none.
+  expect(within(accounts[1]!).queryByRole("button", { name: "Test ChatGPT" })).toBeNull();
+  expect(within(accounts[1]!).getByRole("button", { name: `Test ${GPT.id}` })).toBeVisible();
   expect(within(accounts[2]!).queryByRole("button", { name: /^Test / })).toBeNull();
   // Not signed in to Grok, and keyChoice offers no Grok model: its row says there is nothing to test and asks to sign in.
   expect(within(accounts[2]!).getByText("Sign in to Grok to add its models.")).toBeVisible();
@@ -814,10 +826,8 @@ it.each([
 
 it("each Test button names its service (header) or its model id (row), so a list of buttons tells them apart", async () => {
   aiHost({ subscriptions: true, services: { chatgpt: "signed_in" } });
-  const { u } = await openScreen(keyChoice);
-  const chatgpt = await row("Your AI accounts", "ChatGPT");
-  expect(screen.getAllByRole("button", { name: /^Test / }).map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Test Anthropic API", "Test OpenAI API"]);
-  await openAddModel(u, chatgpt, "ChatGPT");
+  await openScreen(keyChoice);
+  await row("Your AI accounts", "ChatGPT");
   const names = screen.getAllByRole("button", { name: /^Test / }).map((b) => b.getAttribute("aria-label") ?? b.textContent);
   expect(names).toEqual([`Test ${GPT.id}`, "Test Anthropic API", "Test OpenAI API"]);
   expect(screen.getAllByRole("button", { name: /^Test / }).every((b) => !b.hasAttribute("aria-label"))).toBe(true);
@@ -984,10 +994,11 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     const find = within(card).getByLabelText("Find a model");
     expect(find).toHaveAttribute("type", "search");
     await u.type(find, "MODEL-0");
-    expect(within(card).getAllByRole("switch")).toHaveLength(9);
+    // The two that are on stay as rows whatever is typed; the find narrows the folded list (8 of 9 left: model-03 is already a row).
+    expect(within(card).getAllByRole("switch")).toHaveLength(10);
     await u.clear(find);
     await u.type(find, "nothing-like-this");
-    expect(within(card).queryByRole("switch")).toBeNull();
+    expect(within(card).getAllByRole("switch")).toHaveLength(2);
     expect(within(card).getByText("No model matches.")).toBeVisible();
   });
 
@@ -1327,6 +1338,74 @@ describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () =
     expect(within(grok).queryByLabelText("Add by id")).toBeNull();
     // The signed-in card beside it still has the control.
     expect(within(await row("Your AI accounts", "ChatGPT")).getByRole("button", { name: /^Add a model\s*ChatGPT/ })).toBeVisible();
+  });
+
+  it("a Test in flight keeps the card: the host answers not live with every service Unknown, and the rows, the Testing line and the form stay (the last live sign-in state is kept)", async () => {
+    let release: (result: string) => void = () => {};
+    const { host, u, card } = await open("ChatGPT", { test: () => new Promise<string>((resolve) => { release = resolve; }) });
+    const test = within(card).getByRole("button", { name: `Test ${GPT.id}` });
+    const line = document.getElementById(test.getAttribute("aria-describedby")!)!;
+    await u.click(test);
+    expect(line).toHaveTextContent("Testing…");
+    // A status read now (adding a model asks for one) is not live: the real host holds the slot for the Test.
+    await openAddModel(u, card, "ChatGPT");
+    await u.type(within(card).getByLabelText("Add by id"), "chatgpt-codex/gpt-6.3{Enter}");
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "model")).toHaveLength(1));
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "status").length).toBeGreaterThan(1));
+    expect(within(card).queryByText("Sign in to ChatGPT to add its models.")).toBeNull();
+    expect(within(card).getByText("Signed in")).toBeVisible();
+    expect(within(card).getByLabelText("Add by id")).toBeVisible();
+    expect(within(card).getByRole("button", { name: `Test ${GPT.id}` })).toBe(test);
+    // Folding and unfolding "Add a model" mid-test does not touch the rows: the line is outside the fold and is the same live region.
+    await u.click(within(card).getByRole("button", { name: /^Add a model/ }));
+    expect(within(card).queryByLabelText("Add by id")).toBeNull();
+    expect(line).toBeInTheDocument();
+    expect(line).toHaveTextContent("Testing…");
+    expect(line).toHaveAttribute("role", "status");
+    await act(async () => release("works"));
+    expect(line).toHaveTextContent("✓ Works · tested just now");
+    expect(line.querySelector("code")).toHaveTextContent(GPT.id);
+  });
+
+  it("a service whose state is persistently Unknown still shows its models and their Test (only a known 'needs sign-in' hides them)", async () => {
+    const host = aiHost({ subscriptions: true, services: {} });
+    await openScreen(keyChoice);
+    const chatgpt = await row("Your AI accounts", "ChatGPT");
+    await within(chatgpt).findByRole("button", { name: `Test ${GPT.id}` });
+    expect(within(chatgpt).queryByText("Sign in to ChatGPT to add its models.")).toBeNull();
+    expect(within(chatgpt).getByRole("button", { name: /^Add a model/ })).toBeVisible();
+    await user().click(within(chatgpt).getByRole("button", { name: `Test ${GPT.id}` }));
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: GPT.id }]));
+    expect(await within(chatgpt).findByText("✓ Works · tested just now")).toBeVisible();
+  });
+
+  it("the model rows are always visible; only the add form and its hint are folded, and the hint is absent when there is nothing to switch on", async () => {
+    const { u, card } = await open("Grok", { preAdded: [GROK.id] }, [...keyChoice.models, GROK]);
+    expect(within(card).getByRole("switch", { name: "grok-4.7" })).toBeChecked();
+    expect(within(card).getByRole("button", { name: `Test ${GROK.id}` })).toBeVisible();
+    expect(within(card).queryByLabelText("Add by id")).toBeNull();
+    await openAddModel(u, card, "Grok");
+    expect(within(card).getByLabelText("Add by id")).toBeVisible();
+    // Grok has no suggestions: nothing to turn on, so no "Turn on the … models" sentence.
+    expect(within(card).queryByText(/^Turn on the Grok models/)).toBeNull();
+  });
+
+  it("a Test pressed right after Add waits for the status read that follows it (no false 'Another test is still running')", async () => {
+    const { host, u, card } = await open("Grok");
+    await openAddModel(u, card, "Grok");
+    let release!: () => void;
+    host.hold.status = new Promise<void>((resolve) => { release = resolve; });
+    await u.type(within(card).getByLabelText("Add by id"), `${GROK.id}{Enter}`);
+    const test = await within(card).findByRole("button", { name: `Test ${GROK.id}` });
+    // The follow-up status holds the host's probe slot: Test is aria-disabled and sends nothing.
+    expect(test).toHaveAttribute("aria-disabled", "true");
+    await u.click(test);
+    expect(host.calls.filter((c) => c.action === "test")).toEqual([]);
+    release();
+    await waitFor(() => expect(test).not.toHaveAttribute("aria-disabled"));
+    await u.click(test);
+    await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: GROK.id }]));
+    expect(within(card).queryByText("Another test is still running.")).toBeNull();
   });
 
   it("without the live status (web page) neither card gets the control or a Test", async () => {
