@@ -10,9 +10,11 @@ import { Checkbox } from "../ui/Checkbox";
 import { Field } from "../ui/Field";
 import { ScrollFade } from "../ui/ScrollFade";
 import { Segmented } from "../ui/Segmented";
+import { Select } from "../ui/Select";
 import { Notice } from "../ui/Notice";
 import { unsafeTitle } from "./drawable";
 import { matches } from "./match";
+import { spoofable } from "../bridge/management";
 import type { ChatImportControl } from "./chat-history";
 
 const P = "settings.history.";
@@ -27,6 +29,11 @@ const FIND_OVER = 20;
 /** How long typing in find must pause before the count is announced; the list itself narrows at once. */
 const ANNOUNCE_MS = 500;
 type Provider = "all" | SourceId;
+/** The folder filter: every folder, the chats without one, or one folder name. */
+type FolderChoice = { kind: "all" } | { kind: "none" } | { kind: "name"; name: string };
+const ALL_FOLDERS: FolderChoice = { kind: "all" };
+const folderKey = (c: FolderChoice) => (c.kind === "name" ? `f:${c.name}` : c.kind);
+const folderOf = (row: FoundChat): string | null => (row.folder !== null && !spoofable(row.folder) ? row.folder : null);
 type Outcome = { kind: "done"; ok: number; total: number; gone: number } | { kind: "retry" } | null;
 type Answer = Awaited<ReturnType<typeof scanSources>>;
 
@@ -52,6 +59,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const [settled, setSettled] = useState("");
   const [announced, setAnnounced] = useState<{ n: number; count: number } | null>(null);
   const [provider, setProvider] = useState<Provider>("all");
+  const [folderChoice, setFolderChoice] = useState<FolderChoice>(ALL_FOLDERS);
   const [refreshing, setRefreshing] = useState(false);
   const alive = useRef(true);
   const latest = useRef(0);
@@ -63,6 +71,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const runButton = useRef<HTMLButtonElement>(null);
   const capId = useId();
   const findId = useId();
+  const folderId = useId();
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
@@ -117,8 +126,21 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const view = both ? provider : "all";
   // Find matches the title the row shows (localized "Untitled chat" included), never a title the row refuses to draw.
   const titleOf = useCallback((row: FoundChat) => (row.title !== null && row.title.trim() !== "" && !unsafeTitle(row.title) ? row.title : t(`${P}untitled`)), [t]);
-  const narrow = useCallback((who: Provider, text: string) => inList.filter((row) => (who === "all" || row.source === who) && (!showFind || matches(text, titleOf(row)))), [inList, showFind, titleOf]);
-  const shown = useMemo(() => narrow(view, query), [narrow, view, query]);
+  // The folders of the listed chats, most chats first (then by name), and whether some chat has none. A chosen folder that no listed chat has any more is "all".
+  const folders = useMemo(() => {
+    const counts = new Map<string, number>();
+    let without = 0;
+    for (const row of inList) { const name = folderOf(row); if (name === null) without += 1; else counts.set(name, (counts.get(name) ?? 0) + 1); }
+    const named = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], i18n.language));
+    return { named, without };
+  }, [inList, i18n.language]);
+  const showFolders = folders.named.length > 0;
+  const folder: FolderChoice = !showFolders ? ALL_FOLDERS
+    : folderChoice.kind === "name" && !folders.named.some(([name]) => name === folderChoice.name) ? ALL_FOLDERS
+    : folderChoice.kind === "none" && folders.without === 0 ? ALL_FOLDERS : folderChoice;
+  const inFolder = (row: FoundChat, pick: FolderChoice) => pick.kind === "all" || (pick.kind === "none" ? folderOf(row) === null : folderOf(row) === pick.name);
+  const narrow = useCallback((who: Provider, text: string, pick: FolderChoice) => inList.filter((row) => (who === "all" || row.source === who) && inFolder(row, pick) && (!showFind || matches(text, titleOf(row)))), [inList, showFind, titleOf]);
+  const shown = useMemo(() => narrow(view, query, folder), [narrow, view, query, folder]);
   const capped = ticked.length >= IMPORT_MAX;
   const evicts = ticked.length > 0 && ticked.length + (importer.saved ?? 0) > CLOSED_LIMIT;
   const foundSources = new Set((scan?.sources ?? []).filter((s) => s.status === "found" && s.count > 0).map((s) => s.source));
@@ -141,9 +163,9 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
 
   useEffect(() => {
     if (query === settled) return;
-    const timer = window.setTimeout(() => { setSettled(query); setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(view, query).length })); }, ANNOUNCE_MS);
+    const timer = window.setTimeout(() => { setSettled(query); setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(view, query, folder).length })); }, ANNOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [query, settled, narrow, view]);
+  }, [query, settled, narrow, view, folder]);
 
   const toggle = (id: number, on: boolean) => setSelected((now) => {
     const next = new Set(now);
@@ -231,7 +253,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                   {ticked.length > 0 && <Button variant="ghost" size="sm" data-import-select-none aria-disabled={importing || undefined} onClick={() => { if (!importing) setSelected(new Set()); }}>{t(`${P}select_none`)}</Button>}
                   {again}
                 </div>
-                {(showFind || both) && (
+                {(showFind || both || showFolders) && (
                   <div role="search" className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     {showFind && (
                       <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -240,8 +262,25 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                           placeholder={t(`${P}find_placeholder`)} onChange={(event) => setQuery(event.target.value)} />
                       </div>
                     )}
+                    {showFolders && (
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <label htmlFor={folderId} className="text-13 text-muted">{t(`${P}folder_label`)}</label>
+                        <Select id={folderId} data-import-folder value={folderKey(folder)} wrapperClassName="min-w-0"
+                          onChange={(event) => {
+                            const key = event.target.value;
+                            const next: FolderChoice = key === "all" ? ALL_FOLDERS : key === "none" ? { kind: "none" } : { kind: "name", name: key.slice(2) };
+                            setFolderChoice(next);
+                            setSettled(query);
+                            setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(view, query, next).length }));
+                          }}>
+                          <option value="all">{t(`${P}folder_all`)}</option>
+                          {folders.named.map(([name, n]) => <option key={name} value={`f:${name}`}>{`${name} (${n})`}</option>)}
+                          {folders.without > 0 && <option value="none">{`${t(`${P}folder_none`)} (${folders.without})`}</option>}
+                        </Select>
+                      </div>
+                    )}
                     {both && (
-                      <Segmented kind="radio" name="history-provider" aria-label={t(`${P}provider_label`)} data-import-provider value={provider} onChange={(next) => { setProvider(next); setSettled(query); setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(next, query).length })); }}
+                      <Segmented kind="radio" name="history-provider" aria-label={t(`${P}provider_label`)} data-import-provider value={provider} onChange={(next) => { setProvider(next); setSettled(query); setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(next, query, folder).length })); }}
                         options={[{ value: "all", label: t(`${P}provider_all`) }, { value: "claude_code", label: NAME.claude_code }, { value: "codex", label: NAME.codex }]} />
                     )}
                   </div>
@@ -259,12 +298,17 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     const blocked = !on && capped;
                     const badge = `import-already-${row.id}`;
                     const title = titleOf(row);
+                    const place = folderOf(row);
                     return (
                       <div key={row.id} data-import-row={row.id} className="flex items-center gap-3 py-2">
                         <Checkbox checked={on} className="min-w-0 flex-1" onChange={(next) => toggle(row.id, next)}
                           aria-disabled={already || blocked || importing || undefined} aria-describedby={already ? badge : blocked ? capId : undefined}
                           label={<span className="block truncate">{title}</span>} />
                         <Badge>{NAME[row.source]}</Badge>
+                        <Badge data-import-folder-chip className="min-w-0 max-w-[150px] shrink" {...(place !== null && { title: `~/…/${place}` })}>
+                          <span className="sr-only">{t(`${P}folder_label`)}: </span>
+                          <bdi className="block truncate">{place ?? t(`${P}folder_none`)}</bdi>
+                        </Badge>
                         <span className="shrink-0 text-13 text-muted">{date.format(new Date(row.modified))}</span>
                         <span className="hidden shrink-0 text-13 text-muted sm:inline">{size(row.bytes)}</span>
                         {already && <Badge id={badge} tone="ok">{t(`${P}already`)}</Badge>}

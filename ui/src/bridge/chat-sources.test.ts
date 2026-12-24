@@ -32,9 +32,16 @@ describe("scanSources", () => {
     expect(await scanSources(["claude_code", "codex"])).toEqual({
       scan: 7, partial: false,
       sources: [{ source: "claude_code", status: "found", count: 1 }, { source: "codex", status: "missing", count: 0 }],
-      rows: [row(1)],
+      rows: [{ ...row(1), folder: null }],
     });
     expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "sources", sources: ["claude_code", "codex"] } });
+  });
+
+  it("keeps a row's folder name when it is text within its cap, else no folder", async () => {
+    desktop(scan({ rows: [row(1, { folder: "shop" }), row(2, { folder: 7 }), row(3, { folder: "" }), row(4, { folder: "x".repeat(256) }), row(5)] }));
+    const got = await scanSources(["claude_code"]);
+    expect(got).not.toBeNull();
+    expect((got as { rows: { folder: string | null }[] }).rows.map((r) => r.folder)).toEqual(["shop", null, null, null, null]);
   });
 
   it("drops a row of the wrong type and any field it does not know", async () => {
@@ -47,7 +54,7 @@ describe("scanSources", () => {
     if (got === null || typeof got === "string") throw new Error("no scan");
     expect(got.rows.map((r) => r.id)).toEqual([1, 9]);
     expect(JSON.stringify(got)).not.toMatch(/jsonl|\/Users/);
-    expect(Object.keys(got.rows[0]!).sort()).toEqual(["bytes", "id", "imported", "modified", "source", "title"]);
+    expect(Object.keys(got.rows[0]!).sort()).toEqual(["bytes", "folder", "id", "imported", "modified", "source", "title"]);
   });
 
   it("says busy, and unavailable for an error, a timeout answer or a wrong shape", async () => {

@@ -191,26 +191,26 @@ describe("ChatImport picker", () => {
     expect(runButton()).toHaveTextContent("Import 1 chat");
   });
 
-  it("caps one import at 10: Select all new ticks 10, the rest are aria-disabled and a warning says why", async () => {
-    const rows = Array.from({ length: 12 }, (_, i) => row(i + 1));
-    const h = host({ rows, src: sources(12) });
+  it("caps one import at 20: Select all new ticks 20, the rest are aria-disabled and a warning says why", async () => {
+    const rows = Array.from({ length: 22 }, (_, i) => row(i + 1));
+    const h = host({ rows, src: sources(22) });
     const user = userEvent.setup();
     show();
     await ready();
     await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
-    expect(checks().filter((box) => box.checked)).toHaveLength(10);
-    expect(document.querySelector("[data-import-cap]")).toHaveTextContent("up to 10 chats");
+    expect(checks().filter((box) => box.checked)).toHaveLength(20);
+    expect(document.querySelector("[data-import-cap]")).toHaveTextContent("up to 20 chats");
     const rest = checks().filter((box) => !box.checked);
     expect(rest).toHaveLength(2);
     expect(rest.every((box) => box.getAttribute("aria-disabled") === "true")).toBe(true);
     await user.click(rest[0]!);
-    expect(runButton()).toHaveTextContent("Import 10 chats");
+    expect(runButton()).toHaveTextContent("Import 20 chats");
     // Unticking one frees the cap again.
     await user.click(checks()[0]!);
     expect(document.querySelector("[data-import-cap]")).toBeNull();
     await user.click(runButton());
-    await waitFor(() => expect(result()).toHaveTextContent("Imported 9 chats."));
-    expect(h.requests.find((r) => r.action === "import_sources")!.ids).toHaveLength(9);
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 19 chats."));
+    expect(h.requests.find((r) => r.action === "import_sources")!.ids).toHaveLength(19);
   });
 
   it("shows a fixed line when the scan fails, and never a path from a hostile host", async () => {
@@ -429,15 +429,15 @@ describe("ChatImport picker", () => {
   });
 
   it("Space on a row blocked by the cap does not tick it", async () => {
-    host({ rows: Array.from({ length: 12 }, (_, i) => row(i + 1)), src: sources(12) });
+    host({ rows: Array.from({ length: 22 }, (_, i) => row(i + 1)), src: sources(22) });
     const user = userEvent.setup();
     show();
     await ready();
     await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
-    const blocked = checks()[11]!;
+    const blocked = checks()[21]!;
     blocked.focus();
     await user.keyboard(" ");
-    expect(runButton()).toHaveTextContent("Import 10 chats");
+    expect(runButton()).toHaveTextContent("Import 20 chats");
     expect(document.querySelector("[data-import-cap]")).toBeVisible();
   });
 
@@ -537,6 +537,81 @@ describe("ChatImport picker", () => {
     await waitFor(() => expect(result()).toHaveTextContent("Imported 1 chat."));
   });
 
+  describe("folder chip and folder filter (#510)", () => {
+    const folders = () => document.querySelector("[data-import-folder]") as HTMLSelectElement | null;
+    const shownIds = () => [...document.querySelectorAll("[data-import-row]")].map((el) => Number(el.getAttribute("data-import-row")));
+    // 1-3 shop, 4-5 docs, 6 without a folder.
+    const placed = () => [1, 2, 3, 4, 5, 6].map((id) => row(id, id <= 3 ? { folder: "shop" } : id <= 5 ? { folder: "docs" } : { folder: null }));
+    const optionTexts = () => [...folders()!.options].map((o) => o.text);
+
+    it("each row shows its folder name in a chip: the literal ~/…/name tooltip, or No folder; the label is read first", async () => {
+      host({ rows: placed(), src: sources(6) });
+      show();
+      await ready();
+      const chips = [...document.querySelectorAll("[data-import-folder-chip]")] as HTMLElement[];
+      expect(chips).toHaveLength(6);
+      expect(chips[0]).toHaveTextContent(`${en["settings.history.folder_label"]}: shop`);
+      expect(chips[0]!.getAttribute("title")).toBe("~/…/shop");
+      expect(chips[5]).toHaveTextContent(en["settings.history.folder_none"]);
+      expect(chips[5]!.hasAttribute("title")).toBe(false);
+    });
+
+    it("the folder select lists All folders, each folder as name (count) by most chats, then No folder; it narrows without changing ticks", async () => {
+      host({ rows: placed(), src: sources(6) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      expect(screen.getByLabelText(en["settings.history.folder_label"])).toBe(folders());
+      expect(optionTexts()).toEqual([en["settings.history.folder_all"], "shop (3)", "docs (2)", `${en["settings.history.folder_none"]} (1)`]);
+      await user.click(checks()[0]!);
+      await user.selectOptions(folders()!, "docs (2)");
+      expect(shownIds()).toEqual([4, 5]);
+      expect(document.querySelector("[data-import-announce]")).toHaveTextContent("2 chats shown");
+      expect(runButton()).toHaveTextContent("Import 1 chat");
+      await user.selectOptions(folders()!, `${en["settings.history.folder_none"]} (1)`);
+      expect(shownIds()).toEqual([6]);
+      await user.selectOptions(folders()!, en["settings.history.folder_all"]);
+      expect(shownIds()).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(checks()[0]!.checked).toBe(true);
+    });
+
+    it("Select all new ticks the visible rows of the chosen folder only, keeping what was already ticked", async () => {
+      host({ rows: placed(), src: sources(6) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.click(checks()[0]!);
+      await user.selectOptions(folders()!, "docs (2)");
+      await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+      expect(runButton()).toHaveTextContent("Import 3 chats");
+      await user.selectOptions(folders()!, en["settings.history.folder_all"]);
+      expect(checks().map((box) => box.checked)).toEqual([true, false, false, true, true, false]);
+    });
+
+    it("no folder select when no chat has a folder, and no No folder option when every chat has one", async () => {
+      host({ rows: [row(1), row(2)], src: sources(2) });
+      show();
+      await ready();
+      expect(folders()).toBeNull();
+      cleanup();
+      host({ rows: [row(1, { folder: "shop" }), row(2, { folder: "docs" })], src: sources(2) });
+      show();
+      await ready();
+      expect(optionTexts()).toEqual([en["settings.history.folder_all"], "docs (1)", "shop (1)"]);
+    });
+
+    it("a folder the unticked source took away falls back to All folders", async () => {
+      host({ rows: [row(1, { folder: "shop" }), row(2, { folder: "docs", source: "codex" })], src: sources(1, 1) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.selectOptions(folders()!, "docs (1)");
+      await user.click(document.querySelector("[data-import-source=codex]") as HTMLElement);
+      expect(folders()!.value).toBe("all");
+      expect(shownIds()).toEqual([1]);
+    });
+  });
+
   describe("find, provider filter and large lists", () => {
     const many = (n: number, mixed = false) => Array.from({ length: n }, (_, i) => row(i + 1, mixed && i % 2 === 1 ? { source: "codex" } : {}));
     const find = () => document.querySelector("[data-import-find]") as HTMLInputElement | null;
@@ -605,12 +680,15 @@ describe("ChatImport picker", () => {
       // ids 3, 13, 23 and 30..39
       expect(shownIds()).toHaveLength(13);
       await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
-      expect(runButton()).toHaveTextContent("Import 10 chats");
-      expect(document.querySelector("[data-import-cap]")).toBeVisible();
+      expect(runButton()).toHaveTextContent("Import 13 chats");
+      expect(document.querySelector("[data-import-cap]")).toBeNull();
       await user.clear(find()!);
       await user.type(find()!, "number 1");
+      await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+      expect(runButton()).toHaveTextContent("Import 20 chats");
+      expect(document.querySelector("[data-import-cap]")).toBeVisible();
       await user.click(checks()[0]!);
-      expect(runButton()).toHaveTextContent("Import 10 chats");
+      expect(runButton()).toHaveTextContent("Import 19 chats");
     });
 
     it("none matching says so and the list comes back when the find is cleared", async () => {

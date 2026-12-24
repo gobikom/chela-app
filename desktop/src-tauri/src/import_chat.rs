@@ -23,7 +23,7 @@ pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// in an import request the file does not fit, and is `TooLarge` (never an empty or token text).
 pub(crate) const MIN_TAIL: u64 = MAX_BYTES / 2;
 /// How many picked paths are remembered for Refresh; the oldest is dropped first.
-pub(crate) const MAX_KEPT: usize = 10;
+pub(crate) const MAX_KEPT: usize = 20;
 
 /// How a pick or a re-read ended. `Cancelled` is not an error: the person closed the dialog.
 #[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
@@ -623,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn at_most_ten_paths_are_kept_and_the_oldest_goes_first() {
+    fn at_most_max_kept_paths_are_kept_and_the_oldest_goes_first() {
         let mut kept = Kept::new();
         let ids: Vec<u32> = (0..MAX_KEPT + 2)
             .map(|n| kept.remember(PathBuf::from(format!("/x/{n}")), None))
@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(kept.get(ids[2]), Some((PathBuf::from("/x/2"), None)));
         assert_eq!(
             kept.get(ids[MAX_KEPT + 1]),
-            Some((PathBuf::from("/x/11"), None))
+            Some((PathBuf::from(format!("/x/{}", MAX_KEPT + 1)), None))
         );
         assert_eq!(kept.get(0), None);
     }

@@ -9,8 +9,8 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 type Scenario = "none" | "one" | "unreadable" | "many" | "large";
 const WORDS = {
-  en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can import up to 10 chats at a time.", ok2: "Imported 2 chats. They're in Recent." },
-  th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 10 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
+  en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can import up to 20 chats at a time.", ok2: "Imported 2 chats. They're in Recent." },
+  th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 20 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
 } as const;
 
 /** The stub host. `scenario` decides what a scan finds; `origins` of stored chats make a row "imported" on the next scan. */
@@ -24,7 +24,7 @@ async function installHost(page: Page, scenario: Scenario) {
       JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Answer to: ${text}` }] } });
     const TITLES = ["Fix the login page on the shop site", "Turn receipts into an expense table", "Rename photos from the Chiang Mai trip", "Draft the monthly sales summary", "Clean up the customer list and remove duplicate names from last year", "Write a thank-you email to a supplier", "Compare two quotations and list the differences", "Notes for Monday's meeting", "Plan the stock count", "Summarise supplier emails", "Translate the price list", "Tidy the invoices folder"];
     let scans = 0;
-    const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : kind === "many" ? 12 : 300;
+    const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : kind === "many" ? 22 : 300;
     const titleOf = (i: number) => TITLES[i] ?? `Large chat ${i + 1}`;
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: { action: string; id?: string; ids?: number[]; entry?: Record<string, unknown> } }) => {
@@ -44,7 +44,7 @@ async function installHost(page: Page, scenario: Scenario) {
           case "continue_folder": return { outcome: "continue_folder", folder: ({ "/Users/e2e/Work/shop": "~/Work/shop", "/Users/e2e/Work/receipts": "~/Work/receipts" } as Record<string, string>)[(args.request as { folder?: string }).folder ?? ""] ?? null };
           case "sources": {
             const have = new Set(load().map((row) => row.origin));
-            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)) }));
+            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)), folder: i % 4 === 3 ? null : i % 4 === 0 ? "shop" : i % 4 === 1 ? "receipts" : "สรุปประชุมประจำสัปดาห์" }));
             const cx = rows.filter((r) => r.source === "codex").length;
             return { outcome: "sources", scan: ++scans, partial: false, rows, sources: [
               { source: "claude_code", status: rows.length - cx > 0 ? "found" : "missing", count: rows.length - cx },
@@ -325,15 +325,37 @@ test("already imported: after a relaunch the rows show Already imported and Sele
   await expect(box(page, "Fix the login page on the shop site")).not.toBeChecked();
 });
 
-test("cap: Select all new ticks 10 of 12, the other two are aria-disabled and the warning says why", async ({ page }) => {
+test("cap: Select all new ticks 20 of 22, the other two are aria-disabled and the warning says why", async ({ page }) => {
   const w = await start(page, "many", { lang: "th", scheme: "dark" });
   await page.getByRole("button", { name: w.selectNew }).click();
-  await expect(page.locator("[data-import-run]")).toHaveText("นำเข้า 10 แชท");
+  await expect(page.locator("[data-import-run]")).toHaveText("นำเข้า 20 แชท");
   await expect(page.locator("[data-import-cap]")).toHaveText(w.cap);
   await expect(page.locator('[data-import-row] input[aria-disabled="true"]')).toHaveCount(2);
   await page.locator("[data-import-cap]").scrollIntoViewIfNeeded();
   await page.screenshot({ path: "e2e/out/picker-cap-th-dark.png" });
   await expectAxeClean(page, "cap");
+});
+
+test("folder: each row has its chip, the select narrows the list, Select all new takes the visible rows only", async ({ page }) => {
+  const w = await start(page, "many", { lang: "en", scheme: "light" });
+  await expect(page.locator("[data-import-folder-chip]").first()).toHaveAttribute("title", "~/…/shop");
+  const select = page.getByLabel("Folder", { exact: true });
+  await expect(select.locator("option")).toHaveText(["All folders", "receipts (6)", "shop (6)", "สรุปประชุมประจำสัปดาห์ (5)", "No folder (5)"]);
+  await select.selectOption({ label: "receipts (6)" });
+  await expect(page.locator("[data-import-row]")).toHaveCount(6);
+  await page.getByRole("button", { name: w.selectNew }).click();
+  await expect(page.locator("[data-import-run]")).toHaveText("Import 6 chats");
+  await page.screenshot({ path: "/private/tmp/claude-1578421445/s/386292041425/scratchpad/shots-1a/picker-folder-en-light.png" });
+  await expectAxeClean(page, "folder");
+});
+
+test("folder: dark Thai screenshot", async ({ page }) => {
+  const w = await start(page, "many", { lang: "th", scheme: "dark" });
+  await page.getByLabel("โฟลเดอร์", { exact: true }).selectOption({ index: 3 });
+  await expect(page.locator("[data-import-row]").first()).toBeVisible();
+  await page.getByRole("button", { name: w.selectNew }).click();
+  await page.screenshot({ path: "/private/tmp/claude-1578421445/s/386292041425/scratchpad/shots-1a/picker-folder-th-dark.png" });
+  await expectAxeClean(page, "folder-th");
 });
 
 for (const lang of ["en", "th"] as const) {

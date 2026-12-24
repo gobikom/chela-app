@@ -60,9 +60,9 @@ const TOTAL_BUDGET: Duration = Duration::from_secs(3);
 const WALK_BUDGET: Duration = Duration::from_secs(2);
 /// How long an import (or a Refresh read) may take before the command gives up on it. A request reads at most
 /// [`IMPORT_MAX`] files of at most 64 MiB each (a larger file is read from its tail), one at a time: at
-/// 10 x 64 MiB that is 640 MiB, which a disk giving even 64 MiB/s reads in 10 s. Reads have no clock inside
+/// 20 x 64 MiB that is 1280 MiB, which a disk giving even 64 MiB/s reads in 20 s. Reads have no clock inside
 /// them (the byte caps are their bound), so this wait, plus [`WAIT_MARGIN`], is the one authority.
-const IMPORT_BUDGET: Duration = Duration::from_secs(10);
+const IMPORT_BUDGET: Duration = Duration::from_secs(20);
 /// The wait of [`import_sources`] and of a Refresh read.
 pub(crate) const IMPORT_WAIT: Duration = IMPORT_BUDGET.saturating_add(WAIT_MARGIN);
 /// How long past [`TOTAL_BUDGET`] the command waits for the scan thread before it gives up on it.
@@ -73,7 +73,7 @@ const HEAD_MAX: u64 = 1024 * 1024;
 const LINE_MAX: usize = 256 * 1024;
 /// The most chats one import request takes (owner decision #492 Q1): more is `too_many` and nothing is read.
 /// Never above what Refresh remembers.
-pub(crate) const IMPORT_MAX: usize = 10;
+pub(crate) const IMPORT_MAX: usize = 20;
 const _: () = assert!(IMPORT_MAX <= crate::import_chat::MAX_KEPT);
 /// The most chat text one import request returns, over all its chats.
 const IMPORT_TEXT_MAX: u64 = crate::import_chat::MAX_BYTES;
@@ -126,6 +126,9 @@ pub(crate) struct Row {
     bytes: u64,
     source: Source,
     imported: bool,
+    /// The last part of the chat's work folder (never the whole path), when it has a usable one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
 }
 
 impl std::fmt::Debug for Row {
@@ -659,6 +662,24 @@ fn cwd_in(record: &Map<String, Value>, source: Source) -> Option<&str> {
             record.get("payload")?.as_object()?.get("cwd")?.as_str()
         }
     }
+}
+
+/// The last part of an already cleaned work folder ([`clean_folder`]): all a row shows of it. A Windows path (a drive or
+/// two backslashes at the start) splits on both separators; elsewhere only `/` does (a backslash is a letter). Mirrors
+/// `basename` in the page.
+fn folder_name(path: &str) -> Option<String> {
+    let bytes = path.as_bytes();
+    let windows = path.starts_with("\\\\")
+        || (bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'));
+    let last = if windows {
+        path.rsplit(['\\', '/']).find(|part| !part.is_empty())
+    } else {
+        path.rsplit('/').find(|part| !part.is_empty())
+    };
+    last.map(str::to_owned)
 }
 
 /// The folder rule: the original text is checked as written, never trimmed, stripped or otherwise changed (a
@@ -1380,6 +1401,7 @@ fn prepare(
             bytes: item.bytes,
             source: item.source,
             imported: imported.contains(&(item.source, item.origin.clone())),
+            folder: item.folder.as_deref().and_then(folder_name),
         })
         .collect();
     let sources = SOURCES
