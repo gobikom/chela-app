@@ -21,7 +21,8 @@ export function EarlierMessages({ earlier, source, status }: { earlier: NonNulla
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const measure = () => setScrolls(el.scrollHeight > el.clientHeight + 1);
+    // A group that has focus keeps its tab stop even if it stops overflowing, so focus is never dropped from under the person.
+    const measure = () => setScrolls((was) => el.scrollHeight > el.clientHeight + 1 || (was && document.activeElement === el));
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -55,8 +56,8 @@ export function EarlierMessages({ earlier, source, status }: { earlier: NonNulla
           </div>
         )}
         {omitted && <p className="m-0 text-13 text-muted" data-earlier-omitted>{t("chat.earlier_omitted")}</p>}
-        {/* Only a prompt chela's host has receipted may say chela read it; before that (or if unsure) the line makes no claim about delivery. */}
-        <p className="m-0 text-13 text-muted" data-earlier-hint>{t(status === "queued" || status === undefined ? "chat.earlier_hint" : "chat.earlier_hint_unsure")}</p>
+        {/* One accurate line once the prompt went out; while the send is pending or unconfirmed the line makes no claim about delivery. */}
+        <p className="m-0 text-13 text-muted" data-earlier-hint>{t(status === "pending" || status === "unknown" ? "chat.earlier_hint_unsure" : "chat.earlier_hint")}</p>
       </section>
       <p className="m-0 mt-3 flex items-center gap-2.5 text-xs text-muted" data-earlier-divider>
         <span aria-hidden="true" className="h-px flex-1 bg-line-subtle" />

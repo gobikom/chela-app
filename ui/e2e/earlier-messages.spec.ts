@@ -37,7 +37,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.getByText("Now book the hotel")).toBeVisible();
 
     // The list takes a tab stop only when it overflows: not with 3 short messages, yes with all 7 (below).
-    const group = earlier.getByRole("group", { name: "Earlier messages (read only, scrollable)" });
+    const group = earlier.getByRole("group", { name: "Earlier messages (read only)" });
     await expect(group).not.toHaveAttribute("tabindex", /.*/);
     await expect(page.getByText("IMPORTED CHAT START")).toHaveCount(0);
     await expect(page.locator("[data-prompt-note]")).not.toContainText("IMPORTED CHAT");

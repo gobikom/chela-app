@@ -1,6 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { act } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { EARLIER_SHOWN, EarlierMessages } from "./EarlierMessages";
@@ -44,6 +45,32 @@ it("says chela read it only once the prompt is receipted; before that the hint m
   expect(screen.getByText(en["chat.earlier_hint_unsure"])).toBeInTheDocument();
   rerender(<EarlierMessages earlier={{ messages: make(2), omitted: false }} source="closed" status="queued" />);
   expect(screen.getByText(en["chat.earlier_hint"])).toBeInTheDocument();
+  expect(en["chat.earlier_hint"]).not.toMatch(/read the recent/);
+});
+
+it("a focused list keeps its tab stop when it stops overflowing; an unfocused one loses it", () => {
+  let callback: () => void = () => {};
+  vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { callback = cb; } observe() {} disconnect() {} });
+  let overflow = true;
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(() => (overflow ? 500 : 100));
+  const clientHeight = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(250);
+  try {
+    render(<EarlierMessages earlier={{ messages: make(5), omitted: false }} source="closed" />);
+    const group = screen.getByRole("group", { name: en["chat.earlier_region"] });
+    expect(group).toHaveAttribute("tabindex", "0");
+    group.focus();
+    overflow = false;
+    act(() => callback());
+    expect(group).toHaveFocus();
+    expect(group).toHaveAttribute("tabindex", "0");
+    group.blur();
+    act(() => callback());
+    expect(group).not.toHaveAttribute("tabindex");
+  } finally {
+    scrollHeight.mockRestore();
+    clientHeight.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("the list is a labelled group inside one region, and takes a tab stop only when it overflows", () => {
