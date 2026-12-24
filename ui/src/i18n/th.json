@@ -1320,5 +1320,8 @@
   "settings.history.find_shown_other": "แสดง {{count}} แชท",
   "settings.history.provider_label": "แสดงแชทจาก",
   "settings.history.provider_all": "ทั้งหมด",
+  "settings.history.folder_label": "โฟลเดอร์",
+  "settings.history.folder_all": "ทุกโฟลเดอร์",
+  "settings.history.folder_none": "ไม่ระบุโฟลเดอร์",
   "settings.history.partial": "อาจมีบางแชทที่ไม่แสดงในรายการ ค้นหาอีกครั้ง"
 }

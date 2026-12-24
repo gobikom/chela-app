@@ -11,14 +11,26 @@ export type SourceId = "claude_code" | "codex";
 export type SourceStatus = "found" | "missing";
 export type SourceState = { source: SourceId; status: SourceStatus; count: number };
 /** One found chat. `title` is host-cleaned text; the page still runs it through `unsafeName` before showing it. */
-export type FoundChat = { id: number; title: string | null; modified: number; bytes: number; source: SourceId; imported: boolean };
+export type FoundChat = { id: number; title: string | null; modified: number; bytes: number; source: SourceId; imported: boolean; folder: string | null };
 export type Scan = { scan: number; partial: boolean; sources: SourceState[]; rows: FoundChat[] };
 
 /** The most chats one import request takes (`IMPORT_MAX` in desktop/src-tauri/src/chat_sources.rs). */
-export const IMPORT_MAX = 10;
+export const IMPORT_MAX = 20;
 const TIME_MAX = 8.64e15;
 const TITLE_MAX = 200;
 const FOLDER_MAX = 1024;
+/** The last part of a work folder, as the host sends it with a scan row. */
+const FOLDER_NAME_MAX = 255;
+// The host's rule for a work folder (`folder::spoofable`): no control and no format character (bidi, zero-width, BOM, tags). Any other
+// space (no-break, ideographic: a Thai or Japanese name) passes there, so it passes here and is drawn as a plain space.
+const FOLDER_REFUSED = /[\p{Cc}\p{Cf}]/u;
+const SPACES = /[\p{Zs}\u2028\u2029]/gu;
+/** A scan row's folder name as shown: text within its cap that the host's rule accepts, spaces normalised; else no folder. */
+function folderName(value: unknown): string | null {
+  if (typeof value !== "string" || value === "" || value.length > FOLDER_NAME_MAX || FOLDER_REFUSED.test(value)) return null;
+  const shown = value.replace(SPACES, " ");
+  return shown.trim() === "" ? null : shown;
+}
 const ORIGIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -37,11 +49,12 @@ async function ask(request: object): Promise<unknown> {
 
 function row(value: unknown): FoundChat | null {
   if (!isRecord(value)) return null;
-  const { id, title, modified, bytes, source, imported } = value;
+  const { id, title, modified, bytes, source, imported, folder } = value;
   if (!whole(id, 1) || !whole(bytes, 0) || !isSource(source) || typeof imported !== "boolean") return null;
   if (typeof modified !== "number" || !Number.isFinite(modified) || modified < 0 || modified > TIME_MAX) return null;
   if (title !== null && (typeof title !== "string" || title.length > TITLE_MAX)) return null;
-  return { id, title, modified, bytes, source, imported };
+  // The folder name is optional and only text: anything else (or over its cap) is no folder, never a refusal.
+  return { id, title, modified, bytes, source, imported, folder: folderName(folder) };
 }
 
 function state(value: unknown): SourceState | null {

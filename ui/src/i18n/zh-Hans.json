@@ -1320,5 +1320,8 @@
   "settings.history.find_shown_other": "显示 {{count}} 个聊天",
   "settings.history.provider_label": "显示来自以下来源的聊天",
   "settings.history.provider_all": "全部",
+  "settings.history.folder_label": "文件夹",
+  "settings.history.folder_all": "所有文件夹",
+  "settings.history.folder_none": "无文件夹",
   "settings.history.partial": "部分聊天可能未列出。请重新检查。"
 }

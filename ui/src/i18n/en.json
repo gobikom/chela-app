@@ -1320,5 +1320,8 @@
   "settings.history.find_shown_other": "{{count}} chats shown",
   "settings.history.provider_label": "Show chats from",
   "settings.history.provider_all": "All",
+  "settings.history.folder_label": "Folder",
+  "settings.history.folder_all": "All folders",
+  "settings.history.folder_none": "No folder",
   "settings.history.partial": "Some chats may not be listed. Check again to look once more."
 }

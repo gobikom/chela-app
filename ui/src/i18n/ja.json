@@ -1320,5 +1320,8 @@
   "settings.history.find_shown_other": "チャットを {{count}} 件表示",
   "settings.history.provider_label": "表示するチャット",
   "settings.history.provider_all": "すべて",
+  "settings.history.folder_label": "フォルダ",
+  "settings.history.folder_all": "すべてのフォルダ",
+  "settings.history.folder_none": "フォルダなし",
   "settings.history.partial": "一覧に表示されていないチャットがある可能性があります。もう一度確認してください。"
 }
