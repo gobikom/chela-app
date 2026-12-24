@@ -424,8 +424,8 @@ describe("ChatImport picker", () => {
     show();
     await ready();
     const box = checks()[0]!;
-    const badge = document.getElementById(box.getAttribute("aria-describedby")!);
-    expect(badge).toHaveTextContent(en["settings.history.already"]);
+    expect(box.getAttribute("aria-describedby")!.split(" ")).toContain("import-already-1");
+    expect(document.getElementById("import-already-1")).toHaveTextContent(en["settings.history.already"]);
   });
 
   it("Space on a row blocked by the cap does not tick it", async () => {
@@ -598,6 +598,67 @@ describe("ChatImport picker", () => {
       show();
       await ready();
       expect(optionTexts()).toEqual([en["settings.history.folder_all"], "docs (1)", "shop (1)"]);
+    });
+
+    it("the chip comes before the app badge, has a folder icon and a pill shape; the row's checkbox is described by it", async () => {
+      host({ rows: placed(), src: sources(6) });
+      show();
+      await ready();
+      const first = document.querySelector("[data-import-row='1']") as HTMLElement;
+      const chip = first.querySelector("[data-import-folder-chip]") as HTMLElement;
+      expect(chip.nextElementSibling).toHaveTextContent("Claude Code");
+      expect(chip.querySelector("svg[aria-hidden=true]")).not.toBeNull();
+      expect(chip.className).toContain("rounded-full");
+      expect(chip.className).toContain("max-w-[150px]");
+      expect(chip.querySelector("bdi")!.getAttribute("dir")).toBe("auto");
+      const box = first.querySelector("input[type=checkbox]") as HTMLInputElement;
+      expect(box.getAttribute("aria-describedby")!.split(" ")).toContain(chip.id);
+      expect(chip.textContent).toBe(`${en["settings.history.folder_label"]}: shop`);
+      expect(chip.querySelector(".sr-only")).not.toBeNull();
+    });
+
+    it("the counts in the select follow the provider filter and find, the order does not move", async () => {
+      host({ rows: [row(1, { folder: "shop" }), row(2, { folder: "shop", source: "codex" }), row(3, { folder: "docs" }), row(4, { folder: "docs" }), row(5, { folder: "docs", source: "codex" })], src: sources(3, 2) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      expect(optionTexts()).toEqual([en["settings.history.folder_all"], "docs (3)", "shop (2)"]);
+      await user.click(within(document.querySelector("[data-import-provider]") as HTMLElement).getByText("Codex"));
+      expect(optionTexts()).toEqual([en["settings.history.folder_all"], "docs (1)", "shop (1)"]);
+      await user.selectOptions(folders()!, "docs (1)");
+      expect(shownIds()).toEqual([5]);
+    });
+
+    it("a name with an ideographic or no-break space shows as a real name, not No folder; control and bidi characters are refused", async () => {
+      host({ rows: [
+        row(1, { folder: "会議\u3000メモ" }), row(2, { folder: "my\u00A0shop" }), row(3, { folder: "evil\u202Efdp.exe" }), row(4, { folder: "zero\u200Bwidth" }),
+      ], src: sources(4) });
+      show();
+      await ready();
+      const chips = [...document.querySelectorAll("[data-import-folder-chip]")] as HTMLElement[];
+      expect(chips[0]).toHaveTextContent("会議 メモ");
+      expect(chips[0]!.getAttribute("title")).toBe("~/…/会議 メモ");
+      expect(chips[1]).toHaveTextContent("my shop");
+      expect(chips[2]).toHaveTextContent(en["settings.history.folder_none"]);
+      expect(chips[3]).toHaveTextContent(en["settings.history.folder_none"]);
+      expect(optionTexts()).toEqual([en["settings.history.folder_all"], "my shop (1)", "会議 メモ (1)", `${en["settings.history.folder_none"]} (2)`]);
+    });
+
+    it("a markup-looking name is text, and folders called all or none stay distinct from the fixed options", async () => {
+      const user = userEvent.setup();
+      host({ rows: [row(1, { folder: "<img src=x onerror=alert(1)>" }), row(2, { folder: "all" }), row(3, { folder: "none" }), row(4)], src: sources(4) });
+      show();
+      await ready();
+      expect(document.querySelector("[data-import-list] img")).toBeNull();
+      expect(screen.getAllByText("<img src=x onerror=alert(1)>").length).toBeGreaterThan(0);
+      await user.selectOptions(folders()!, "all (1)");
+      expect(shownIds()).toEqual([2]);
+      await user.selectOptions(folders()!, "none (1)");
+      expect(shownIds()).toEqual([3]);
+      await user.selectOptions(folders()!, `${en["settings.history.folder_none"]} (1)`);
+      expect(shownIds()).toEqual([4]);
+      await user.selectOptions(folders()!, en["settings.history.folder_all"]);
+      expect(shownIds()).toEqual([1, 2, 3, 4]);
     });
 
     it("a folder the unticked source took away falls back to All folders", async () => {

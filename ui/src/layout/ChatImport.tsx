@@ -14,7 +14,7 @@ import { Select } from "../ui/Select";
 import { Notice } from "../ui/Notice";
 import { unsafeTitle } from "./drawable";
 import { matches } from "./match";
-import { spoofable } from "../bridge/management";
+import { Icon } from "../ui/icons";
 import type { ChatImportControl } from "./chat-history";
 
 const P = "settings.history.";
@@ -33,7 +33,7 @@ type Provider = "all" | SourceId;
 type FolderChoice = { kind: "all" } | { kind: "none" } | { kind: "name"; name: string };
 const ALL_FOLDERS: FolderChoice = { kind: "all" };
 const folderKey = (c: FolderChoice) => (c.kind === "name" ? `f:${c.name}` : c.kind);
-const folderOf = (row: FoundChat): string | null => (row.folder !== null && !spoofable(row.folder) ? row.folder : null);
+const folderOf = (row: FoundChat): string | null => row.folder;
 type Outcome = { kind: "done"; ok: number; total: number; gone: number } | { kind: "retry" } | null;
 type Answer = Awaited<ReturnType<typeof scanSources>>;
 
@@ -126,20 +126,24 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const view = both ? provider : "all";
   // Find matches the title the row shows (localized "Untitled chat" included), never a title the row refuses to draw.
   const titleOf = useCallback((row: FoundChat) => (row.title !== null && row.title.trim() !== "" && !unsafeTitle(row.title) ? row.title : t(`${P}untitled`)), [t]);
-  // The folders of the listed chats, most chats first (then by name), and whether some chat has none. A chosen folder that no listed chat has any more is "all".
+  const inFolder = (row: FoundChat, pick: FolderChoice) => pick.kind === "all" || (pick.kind === "none" ? folderOf(row) === null : folderOf(row) === pick.name);
+  const narrow = useCallback((who: Provider, text: string, pick: FolderChoice) => inList.filter((row) => (who === "all" || row.source === who) && inFolder(row, pick) && (!showFind || matches(text, titleOf(row)))), [inList, showFind, titleOf]);
+  // The folders of the listed chats, most chats first (then by name; the order never changes with the other filters), and whether some chat has none.
+  // The counts are what the select will show with the provider filter and find as they are now. A chosen folder that no listed chat has any more is "all".
   const folders = useMemo(() => {
-    const counts = new Map<string, number>();
+    const totals = new Map<string, number>();
+    let hasNone = false;
+    for (const row of inList) { const name = folderOf(row); if (name === null) hasNone = true; else totals.set(name, (totals.get(name) ?? 0) + 1); }
+    const now = new Map<string, number>();
     let without = 0;
-    for (const row of inList) { const name = folderOf(row); if (name === null) without += 1; else counts.set(name, (counts.get(name) ?? 0) + 1); }
-    const named = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], i18n.language));
-    return { named, without };
-  }, [inList, i18n.language]);
+    for (const row of narrow(view, query, ALL_FOLDERS)) { const name = folderOf(row); if (name === null) without += 1; else now.set(name, (now.get(name) ?? 0) + 1); }
+    const named = [...totals].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], i18n.language)).map(([name]): [string, number] => [name, now.get(name) ?? 0]);
+    return { named, without, hasNone };
+  }, [inList, narrow, view, query, i18n.language]);
   const showFolders = folders.named.length > 0;
   const folder: FolderChoice = !showFolders ? ALL_FOLDERS
     : folderChoice.kind === "name" && !folders.named.some(([name]) => name === folderChoice.name) ? ALL_FOLDERS
-    : folderChoice.kind === "none" && folders.without === 0 ? ALL_FOLDERS : folderChoice;
-  const inFolder = (row: FoundChat, pick: FolderChoice) => pick.kind === "all" || (pick.kind === "none" ? folderOf(row) === null : folderOf(row) === pick.name);
-  const narrow = useCallback((who: Provider, text: string, pick: FolderChoice) => inList.filter((row) => (who === "all" || row.source === who) && inFolder(row, pick) && (!showFind || matches(text, titleOf(row)))), [inList, showFind, titleOf]);
+    : folderChoice.kind === "none" && !folders.hasNone ? ALL_FOLDERS : folderChoice;
   const shown = useMemo(() => narrow(view, query, folder), [narrow, view, query, folder]);
   const capped = ticked.length >= IMPORT_MAX;
   const evicts = ticked.length > 0 && ticked.length + (importer.saved ?? 0) > CLOSED_LIMIT;
@@ -275,7 +279,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                           }}>
                           <option value="all">{t(`${P}folder_all`)}</option>
                           {folders.named.map(([name, n]) => <option key={name} value={`f:${name}`}>{`${name} (${n})`}</option>)}
-                          {folders.without > 0 && <option value="none">{`${t(`${P}folder_none`)} (${folders.without})`}</option>}
+                          {folders.hasNone && <option value="none">{`${t(`${P}folder_none`)} (${folders.without})`}</option>}
                         </Select>
                       </div>
                     )}
@@ -297,18 +301,20 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     const on = selected.has(row.id) && !already;
                     const blocked = !on && capped;
                     const badge = `import-already-${row.id}`;
+                    const chipId = `import-folder-${row.id}`;
                     const title = titleOf(row);
                     const place = folderOf(row);
                     return (
                       <div key={row.id} data-import-row={row.id} className="flex items-center gap-3 py-2">
                         <Checkbox checked={on} className="min-w-0 flex-1" onChange={(next) => toggle(row.id, next)}
-                          aria-disabled={already || blocked || importing || undefined} aria-describedby={already ? badge : blocked ? capId : undefined}
+                          aria-disabled={already || blocked || importing || undefined} aria-describedby={[chipId, already ? badge : blocked ? capId : undefined].filter(Boolean).join(" ")}
                           label={<span className="block truncate">{title}</span>} />
-                        <Badge>{NAME[row.source]}</Badge>
-                        <Badge data-import-folder-chip className="min-w-0 max-w-[150px] shrink" {...(place !== null && { title: `~/…/${place}` })}>
+                        <Badge data-import-folder-chip id={chipId} className="min-w-0 max-w-[150px] shrink" {...(place !== null && { title: `~/…/${place}` })}>
+                          <Icon name="folder" size={12} />
                           <span className="sr-only">{t(`${P}folder_label`)}: </span>
-                          <bdi className="block truncate">{place ?? t(`${P}folder_none`)}</bdi>
+                          <bdi dir="auto" className="block min-w-0 truncate">{place ?? t(`${P}folder_none`)}</bdi>
                         </Badge>
+                        <Badge>{NAME[row.source]}</Badge>
                         <span className="shrink-0 text-13 text-muted">{date.format(new Date(row.modified))}</span>
                         <span className="hidden shrink-0 text-13 text-muted sm:inline">{size(row.bytes)}</span>
                         {already && <Badge id={badge} tone="ok">{t(`${P}already`)}</Badge>}

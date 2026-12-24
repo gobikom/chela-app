@@ -1575,6 +1575,9 @@ fn the_import_wait_is_sized_from_the_byte_caps() {
             <= IMPORT_BUDGET.as_secs()
     );
     assert_eq!(IMPORT_WAIT, IMPORT_BUDGET + WAIT_MARGIN);
+    // A Refresh read is one file: it keeps its own, shorter wait.
+    assert!(crate::import_chat::MAX_BYTES / (64 * 1024 * 1024) <= REFRESH_BUDGET.as_secs());
+    assert_eq!(REFRESH_WAIT, REFRESH_BUDGET + WAIT_MARGIN);
 }
 
 // ---- the request commits, never the worker -------------------------------------------------------------------

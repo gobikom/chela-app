@@ -4,10 +4,11 @@
 //! text, `Debug` output or any stored file), and only regular, non-link files at the fixed
 //! depth and name shape under the two fixed roots are read, within the count, size and time caps. The page
 //! gets fixed metadata only: an opaque id (a small number from the table of the latest scan), a title, a
-//! date, a size, the source and whether the chat is already imported. One more value leaves, by owner decision
-//! (2026-12-24), and only in the import reply of a chat the person ticked, never in the scan: the chat's own work
-//! folder (`cwd` in the session file), checked by [`clean_folder`] and only if it is still a folder. It is the work
-//! folder the person chose, never where the session file is kept, and like the title it is shown on a row and
+//! date, a size, the source, whether the chat is already imported and, for the folder chip and filter (#510), the
+//! last part of its work folder (`folder_name`: a name such as `shop`, never a path). One more value leaves, by owner
+//! decision (2026-12-24), and only in the import reply of a chat the person ticked, never in the scan: the chat's own
+//! whole work folder (`cwd` in the session file), checked by [`clean_folder`] and only if it is still a folder. It is
+//! the work folder the person chose, never where the session file is kept, and like the title it is shown on a row and
 //! never logged. Continue re-checks it when it is used ([`continue_folder`]).
 //!
 //! Links: every ancestor is looked up by path with `symlink_metadata`, and a root, folder or file that is
@@ -58,13 +59,17 @@ pub(crate) const VISIT_MAX: usize = 20_000;
 const TOTAL_BUDGET: Duration = Duration::from_secs(3);
 /// The part of [`TOTAL_BUDGET`] the walk may use; titles get the rest (at least one second).
 const WALK_BUDGET: Duration = Duration::from_secs(2);
-/// How long an import (or a Refresh read) may take before the command gives up on it. A request reads at most
+/// How long an import may take before the command gives up on it. A request reads at most
 /// [`IMPORT_MAX`] files of at most 64 MiB each (a larger file is read from its tail), one at a time: at
 /// 20 x 64 MiB that is 1280 MiB, which a disk giving even 64 MiB/s reads in 20 s. Reads have no clock inside
 /// them (the byte caps are their bound), so this wait, plus [`WAIT_MARGIN`], is the one authority.
 const IMPORT_BUDGET: Duration = Duration::from_secs(20);
-/// The wait of [`import_sources`] and of a Refresh read.
+/// The wait of [`import_sources`].
 pub(crate) const IMPORT_WAIT: Duration = IMPORT_BUDGET.saturating_add(WAIT_MARGIN);
+/// A Refresh read takes one file of at most 64 MiB, which the old 10 s bound still covers.
+const REFRESH_BUDGET: Duration = Duration::from_secs(10);
+/// The wait of a Refresh read.
+pub(crate) const REFRESH_WAIT: Duration = REFRESH_BUDGET.saturating_add(WAIT_MARGIN);
 /// How long past [`TOTAL_BUDGET`] the command waits for the scan thread before it gives up on it.
 const WAIT_MARGIN: Duration = Duration::from_millis(500);
 /// The most bytes of a file read to find its title.

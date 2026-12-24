@@ -44,6 +44,12 @@ describe("scanSources", () => {
     expect((got as { rows: { folder: string | null }[] }).rows.map((r) => r.folder)).toEqual(["shop", null, null, null, null]);
   });
 
+  it("shows a folder name with other spaces as a plain space and refuses control and format characters like the host", async () => {
+    desktop(scan({ rows: [row(1, { folder: "会議\u3000メモ" }), row(2, { folder: "a\u00A0b" }), row(3, { folder: "a\u202Eb" }), row(4, { folder: "a\u0007b" }), row(5, { folder: "\u3000" })] }));
+    const got = await scanSources(["claude_code"]);
+    expect((got as { rows: { folder: string | null }[] }).rows.map((r) => r.folder)).toEqual(["会議 メモ", "a b", null, null, null]);
+  });
+
   it("drops a row of the wrong type and any field it does not know", async () => {
     desktop(scan({ rows: [
       row(1, { path: "/Users/x/.claude/projects/p/a.jsonl", file: "a.jsonl" }),

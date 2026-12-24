@@ -339,13 +339,14 @@ test("cap: Select all new ticks 20 of 22, the other two are aria-disabled and th
 test("folder: each row has its chip, the select narrows the list, Select all new takes the visible rows only", async ({ page }) => {
   const w = await start(page, "many", { lang: "en", scheme: "light" });
   await expect(page.locator("[data-import-folder-chip]").first()).toHaveAttribute("title", "~/…/shop");
+  await expect(page.locator("[data-import-row] input[type=checkbox]").first()).toHaveAccessibleDescription("Folder: shop");
   const select = page.getByLabel("Folder", { exact: true });
   await expect(select.locator("option")).toHaveText(["All folders", "receipts (6)", "shop (6)", "สรุปประชุมประจำสัปดาห์ (5)", "No folder (5)"]);
   await select.selectOption({ label: "receipts (6)" });
   await expect(page.locator("[data-import-row]")).toHaveCount(6);
   await page.getByRole("button", { name: w.selectNew }).click();
   await expect(page.locator("[data-import-run]")).toHaveText("Import 6 chats");
-  await page.screenshot({ path: "/private/tmp/claude-1578421445/s/386292041425/scratchpad/shots-1a/picker-folder-en-light.png" });
+  await page.screenshot({ path: "e2e/out/picker-folder-en-light.png" });
   await expectAxeClean(page, "folder");
 });
 
@@ -354,7 +355,7 @@ test("folder: dark Thai screenshot", async ({ page }) => {
   await page.getByLabel("โฟลเดอร์", { exact: true }).selectOption({ index: 3 });
   await expect(page.locator("[data-import-row]").first()).toBeVisible();
   await page.getByRole("button", { name: w.selectNew }).click();
-  await page.screenshot({ path: "/private/tmp/claude-1578421445/s/386292041425/scratchpad/shots-1a/picker-folder-th-dark.png" });
+  await page.screenshot({ path: "e2e/out/picker-folder-th-dark.png" });
   await expectAxeClean(page, "folder-th");
 });
 

@@ -441,7 +441,7 @@ pub async fn reread_chat(window: WebviewWindow, id: u32) -> Result<Imported, &'s
     // goes through the same bounded authority as a scan or an import (one at a time, a hard wait).
     let read = crate::chat_sources::bounded_with(
         &crate::chat_sources::REGISTRY,
-        crate::chat_sources::IMPORT_WAIT,
+        crate::chat_sources::REFRESH_WAIT,
         move || {
             let read = if found {
                 reread_found(&path, identity)

@@ -21,6 +21,16 @@ const TITLE_MAX = 200;
 const FOLDER_MAX = 1024;
 /** The last part of a work folder, as the host sends it with a scan row. */
 const FOLDER_NAME_MAX = 255;
+// The host's rule for a work folder (`folder::spoofable`): no control and no format character (bidi, zero-width, BOM, tags). Any other
+// space (no-break, ideographic: a Thai or Japanese name) passes there, so it passes here and is drawn as a plain space.
+const FOLDER_REFUSED = /[\p{Cc}\p{Cf}]/u;
+const SPACES = /[\p{Zs}\u2028\u2029]/gu;
+/** A scan row's folder name as shown: text within its cap that the host's rule accepts, spaces normalised; else no folder. */
+function folderName(value: unknown): string | null {
+  if (typeof value !== "string" || value === "" || value.length > FOLDER_NAME_MAX || FOLDER_REFUSED.test(value)) return null;
+  const shown = value.replace(SPACES, " ");
+  return shown.trim() === "" ? null : shown;
+}
 const ORIGIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -44,7 +54,7 @@ function row(value: unknown): FoundChat | null {
   if (typeof modified !== "number" || !Number.isFinite(modified) || modified < 0 || modified > TIME_MAX) return null;
   if (title !== null && (typeof title !== "string" || title.length > TITLE_MAX)) return null;
   // The folder name is optional and only text: anything else (or over its cap) is no folder, never a refusal.
-  return { id, title, modified, bytes, source, imported, folder: typeof folder === "string" && folder !== "" && folder.length <= FOLDER_NAME_MAX ? folder : null };
+  return { id, title, modified, bytes, source, imported, folder: folderName(folder) };
 }
 
 function state(value: unknown): SourceState | null {
