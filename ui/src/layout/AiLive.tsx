@@ -35,8 +35,6 @@ export type Live = {
   notice: KeyProblem | null;
   /** The service being tested right now, if any (the host runs one at a time). */
   testing: Provider | null;
-  /** A status read is in flight: it holds the host's one probe slot, so a Test pressed now would be refused as busy. Test waits for it to settle. */
-  refreshing: boolean;
   /** What each service's Test said, only while it still describes the current key: a result about a key that was replaced, removed or edited elsewhere is not here. */
   lines: Partial<Record<Provider, TestLine>>;
   /** What the pill says: a saved key and chela's report win; a chela too old to report leaves only what this app knows. */
@@ -61,8 +59,6 @@ export function useAiLive(): Live | null {
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [notice, setNotice] = useState<KeyProblem | null>(null);
   const [testing, setTesting] = useState<Provider | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const inflight = useRef(0);
   // The service states of the last LIVE status. A status that is not live (a probe holds the slot) reports every unsaved service as
   // Unknown: that is "not asked", not "signed out", so it never replaces a state that is known.
   const lastLive = useRef<AiStatus["services"] | null>(null);
@@ -81,8 +77,6 @@ export function useAiLive(): Live | null {
 
   const refresh = useCallback(async () => {
     const mine = ++latest.current;
-    inflight.current += 1;
-    setRefreshing(true);
     const answer = async (wait: boolean) => {
       const next = await aiStatus(wait);
       // A late answer (an older refresh, or the tab was closed) is dropped.
@@ -101,8 +95,6 @@ export function useAiLive(): Live | null {
       next = await answer(true);
       if (Date.now() - began < 500) await new Promise((resolve) => setTimeout(resolve, 500));
     }
-    inflight.current -= 1;
-    if (alive.current && inflight.current === 0) setRefreshing(false);
   }, []);
   useEffect(() => {
     if (canManageKeys()) void refresh();
@@ -198,7 +190,7 @@ export function useAiLive(): Live | null {
     if (provider in status.saved) return "key_saved";
     return status.checkable ? (status.services[provider] ?? "unknown") : "not_checkable";
   };
-  return { status, notice, testing, refreshing, lines: current, state, save, remove, test, setModel, modelNotice, clearModelNotice, lists, loadList, savingModels };
+  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, clearModelNotice, lists, loadList, savingModels };
 }
 
 /** A status pill: a Badge, not a button. */
@@ -235,7 +227,7 @@ function reasonOf({ model, hasKey }: TestProps): string | null {
 /** The Test button. `aria-disabled` (not `disabled`) keeps it focusable; the reason is in the line, linked by `describedBy`. */
 export function TestButton({ describedBy, name, ...props }: TestProps & { describedBy: string; name: string }) {
   const { t } = useTranslation();
-  const blocked = reasonOf(props) !== null || props.live.testing !== null || props.live.refreshing;
+  const blocked = reasonOf(props) !== null || props.live.testing !== null;
   return (
     <Button variant="secondary" size="sm" aria-disabled={blocked || undefined} aria-describedby={describedBy}
       onClick={() => { if (!blocked && props.model !== null) void props.live.test(props.provider, props.model); }}>

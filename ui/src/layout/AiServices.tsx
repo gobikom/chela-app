@@ -273,9 +273,12 @@ function ModelRow({ provider, live, id, testable = true, children }: { provider:
 }
 
 /**
- * "Add a model" on the OpenCode, Claude Code, Grok and ChatGPT cards (#486, #491): switches for the models of the service, which apply at once
- * (a Switch, not a checkbox beside a Save), and Add by id for one the list does not show. OpenCode needs a key (the host's own
- * check) and Grok and ChatGPT a sign-in, so without one there is only a line that says so; Claude Code needs none. Only where the live status exists.
+ * The models of a card (#486, #491) on the OpenCode, Claude Code, Grok and ChatGPT cards. For OpenCode, Grok and ChatGPT the models that are
+ * in the menu are always-visible rows (a switch to turn one off, or just its name when the config owns it) each with its own Test; the
+ * folded "Add a model" holds only what can still be turned on: the suggestions, a find field, Add by id and the hint. Claude Code has no
+ * Test, so all its switches are in the fold. Switches apply at once (a Switch, not a checkbox beside a Save). OpenCode needs a key (the
+ * host's own check); Grok and ChatGPT only refuse a known signed-out state; without what is needed there is only a line that says so.
+ * Only where the live status exists.
  */
 function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) {
   const { t } = useTranslation();
@@ -284,8 +287,12 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   const [find, setFind] = useState("");
   const [badId, setBadId] = useState(false);
   const root = useRef<HTMLDivElement>(null);
-  // A switch moves between the visible rows (on) and the folded list (off) when it is turned on or off; focus follows it.
-  const refocus = useRef<{ id: string; from: "rows" | "folded" } | null>(null);
+  // A switch moves between the visible rows (on) and the folded list (off) when it is turned on or off, so the element the person
+  // pressed may be gone once the host answers. Focus is put back only then, and only if it is still where the press left it (or lost):
+  // on the same model's switch in its new place, else the next row's switch, else the "Add a model" button. Never after that.
+  const refocus = useRef<{ id: string; el: HTMLElement; neighbors: string[]; settled: boolean } | null>(null);
+  const [, settle] = useState(0);
+  const addButton = useRef<HTMLButtonElement>(null);
   const body = useId();
   const hint = useId();
   const findId = useId();
@@ -293,9 +300,14 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   const row = live.status.models[provider];
   useEffect(() => {
     const want = refocus.current;
-    if (want === null || root.current === null) return;
-    const target = [...root.current.querySelectorAll<HTMLElement>("[data-model-switch]")].find((el) => el.dataset.modelSwitch === want.id && el.dataset.zone !== want.from);
-    if (target !== undefined) { target.focus(); refocus.current = null; }
+    if (want === null || !want.settled || root.current === null) return;
+    refocus.current = null;
+    const active = document.activeElement;
+    if (active !== want.el && active !== document.body && active !== null) return;
+    if (want.el.isConnected) { if (active !== want.el) want.el.focus(); return; }
+    const switches = [...root.current.querySelectorAll<HTMLElement>("[data-model-switch]")];
+    const target = [want.id, ...want.neighbors].map((id) => switches.find((el) => el.dataset.modelSwitch === id)).find((el) => el !== undefined) ?? addButton.current;
+    target?.focus();
   });
   if (row === undefined) return null;
   const service = t(`ai.provider.${provider}`);
@@ -316,17 +328,29 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   // The ones that are on come first (in the order they were added), then the list in the host's order. An id that is on but not
   // listed (added by id, or no longer offered) stays, so it can be turned off.
   const all = [...row.added, ...listed.filter((id) => !row.added.includes(id) && !ownedIds.includes(id))];
-  const query = all.length > FIND_FROM ? find.trim().toLowerCase() : "";
-  const matching = query === "" ? all : all.filter((id) => id.toLowerCase().includes(query));
-  const shown = matching.slice(0, SHOWN_MAX);
-  const folded = shown.filter((id) => !rowIds.includes(id));
+  // Find, its count and "No model matches" are about the folded list only: the rows above it are always shown.
+  const foldedAll = all.filter((id) => !rowIds.includes(id));
+  const query = foldedAll.length > FIND_FROM ? find.trim().toLowerCase() : "";
+  const matching = query === "" ? foldedAll : foldedAll.filter((id) => id.toLowerCase().includes(query));
+  const folded = matching.slice(0, SHOWN_MAX);
   const status = state?.kind === "loading" ? t("ai.models.loading", { service }) : state?.kind === "bundled" ? t("ai.models.fallback", { service }) : "";
   // A pending switch is aria-disabled, not disabled, so focus stays where it is; the guard stops a second activation.
   const toggle = (id: string, on: boolean, zone: "rows" | "folded") => (
     <Switch size="sm" label={<span className="[overflow-wrap:anywhere]">{modelLabel(id)}</span>} description={<span className="[overflow-wrap:anywhere]">{id}</span>} checked={on}
       data-model-switch={id} data-zone={zone}
       className={`min-w-0 flex-1 ${live.savingModels.has(id) ? "opacity-60" : ""}`} aria-disabled={live.savingModels.has(id) || undefined} disabled={!on && full}
-      onChange={(next) => { if (live.savingModels.has(id)) return; refocus.current = { id, from: zone }; void live.setModel(provider, id, next); }} />
+      onChange={(next) => {
+        if (live.savingModels.has(id)) return;
+        // Only a press on this very switch is followed by a focus move; one made elsewhere (a Test, the field) is left alone.
+        const el = document.activeElement;
+        const mine = el instanceof HTMLElement && el.dataset.modelSwitch === id ? el : null;
+        const at = rowIds.indexOf(id);
+        const near = zone === "rows" ? [...rowIds.slice(at + 1), ...rowIds.slice(0, at).reverse()] : [];
+        const want = mine === null ? null : { id, el: mine, neighbors: near, settled: false };
+        refocus.current = want;
+        // Settled when the host has answered, whatever it said (saved or refused): the focus decision is made once, then dropped.
+        void live.setModel(provider, id, next).then(() => { if (want !== null) { want.settled = true; if (refocus.current === want) settle((n) => n + 1); } });
+      }} />
   );
   return (
     <div ref={root} className="flex flex-col gap-2">
@@ -344,7 +368,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
         </div>
       )}
       <div>
-        <Button variant="secondary" size="sm" aria-expanded={open} aria-controls={body}
+        <Button ref={addButton} variant="secondary" size="sm" aria-expanded={open} aria-controls={body}
           onClick={() => { if (!open && provider === "opencode") void live.loadList("opencode"); setOpen(!open); }}>
           {t("ai.models.add")}<span className="sr-only"> {service}</span>
           <span aria-hidden="true" className={`inline-flex ${open ? "rotate-90" : ""}`}><Icon name="chevron" size={14} /></span>
@@ -355,7 +379,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
           <>
             {(folded.length > 0 || state?.kind === "loading") && <p id={hint} className="m-0 text-13 text-muted">{provider === "claude_code" ? t("ai.models.hint_claude_code") : t("ai.models.hint", { service })}</p>}
             {provider === "opencode" && <p role="status" className="m-0 text-13 text-muted empty:sr-only">{status}</p>}
-            {all.length > FIND_FROM && (
+            {foldedAll.length > FIND_FROM && (
               <div className="flex flex-col gap-1">
                 <label htmlFor={findId} className="text-13 text-fg">{t("ai.models.find")}</label>
                 <Field id={findId} type="search" size="sm" dir="ltr" autoComplete="off" spellCheck={false} value={find} className="min-w-[180px] flex-1" onChange={(event) => setFind(event.target.value)} />
@@ -367,7 +391,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
               </div>
             )}
             {matching.length > SHOWN_MAX && <p className="m-0 text-13 text-muted">{t("ai.models.more", { shown: SHOWN_MAX, total: matching.length })}</p>}
-            {matching.length === 0 && all.length > 0 && <p className="m-0 text-13 text-muted">{t("ai.models.no_match")}</p>}
+            {matching.length === 0 && foldedAll.length > 0 && <p className="m-0 text-13 text-muted">{t("ai.models.no_match")}</p>}
             {full && <p className="m-0 text-13 text-muted">{t("ai.models.full", { max: MODEL_LIMIT })}</p>}
             <ByIdForm provider={provider} live={live} full={full} invalid={problem === "invalid_id"} alertId={problem === null ? null : alertId} onInvalid={setBadId} />
           </>

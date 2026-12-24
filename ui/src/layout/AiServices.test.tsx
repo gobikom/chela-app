@@ -986,20 +986,28 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
   });
 
   it("puts the models that are on first, keeps one that is not listed, and shows a find field only above 8 models", async () => {
-    const { card, u } = await open({ preAdded: ["opencode/mine-x", "opencode/model-03"], listIds: ids(9) });
+    const { card, u } = await open({ preAdded: ["opencode/mine-x", "opencode/model-03"], listIds: ids(10) });
     await within(card).findByRole("switch", { name: "mine-x" });
     const names = within(card).getAllByRole("switch").map((s) => s.closest("div")!.querySelector("label")!.textContent);
     expect(names.slice(0, 2)).toEqual(["mine-x", "model-03"]);
-    expect(names).toHaveLength(10);
+    // The two that are on are rows; the nine others are the folded list, which is what the find field is about (9 > 8).
+    expect(names).toHaveLength(11);
     const find = within(card).getByLabelText("Find a model");
     expect(find).toHaveAttribute("type", "search");
     await u.type(find, "MODEL-0");
-    // The two that are on stay as rows whatever is typed; the find narrows the folded list (8 of 9 left: model-03 is already a row).
+    // The two that are on stay as rows whatever is typed; the find narrows the folded list only (8 of its 9 match).
     expect(within(card).getAllByRole("switch")).toHaveLength(10);
     await u.clear(find);
     await u.type(find, "nothing-like-this");
     expect(within(card).getAllByRole("switch")).toHaveLength(2);
     expect(within(card).getByText("No model matches.")).toBeVisible();
+  });
+
+  it("the find field counts the folded list only: two rows plus eight folded models show none", async () => {
+    const { card } = await open({ preAdded: ["opencode/model-01", "opencode/model-02"], listIds: ids(10) });
+    await within(card).findByRole("switch", { name: "model-03" });
+    expect(within(card).getAllByRole("switch")).toHaveLength(10);
+    expect(within(card).queryByLabelText("Find a model")).toBeNull();
   });
 
   it("shows no find field for 8 models or fewer", async () => {
@@ -1390,22 +1398,62 @@ describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () =
     expect(within(card).queryByText(/^Turn on the Grok models/)).toBeNull();
   });
 
-  it("a Test pressed right after Add waits for the status read that follows it (no false 'Another test is still running')", async () => {
+  it("a Test pressed right after Add is accepted and runs, even while the status read that follows is still in flight (the host, not the page, orders them)", async () => {
     const { host, u, card } = await open("Grok");
     await openAddModel(u, card, "Grok");
-    let release!: () => void;
-    host.hold.status = new Promise<void>((resolve) => { release = resolve; });
+    host.hold.status = new Promise<void>(() => {});
     await u.type(within(card).getByLabelText("Add by id"), `${GROK.id}{Enter}`);
     const test = await within(card).findByRole("button", { name: `Test ${GROK.id}` });
-    // The follow-up status holds the host's probe slot: Test is aria-disabled and sends nothing.
-    expect(test).toHaveAttribute("aria-disabled", "true");
-    await u.click(test);
-    expect(host.calls.filter((c) => c.action === "test")).toEqual([]);
-    release();
-    await waitFor(() => expect(test).not.toHaveAttribute("aria-disabled"));
+    expect(test).not.toHaveAttribute("aria-disabled");
     await u.click(test);
     await waitFor(() => expect(host.calls.filter((c) => c.action === "test")).toEqual([{ action: "test", model: GROK.id }]));
+    expect(await within(card).findByText("✓ Works · tested just now")).toBeVisible();
     expect(within(card).queryByText("Another test is still running.")).toBeNull();
+  });
+
+  it("turning a model off from its row (Grok, nothing left to list) moves focus to the next row, then to Add a model, and is never armed again", async () => {
+    const GROK_B = { id: "grok-sub/grok-4.5", provider: "grok" };
+    const { u, card } = await open("Grok", { preAdded: [GROK.id, GROK_B.id] }, [...keyChoice.models, GROK, GROK_B]);
+    const switchOf = (name: string) => within(card).getByRole("switch", { name });
+    switchOf("grok-4.7").focus();
+    await u.keyboard(" ");
+    // The first row is gone (Grok lists nothing to switch on): focus is on the next row's switch, not on <body>.
+    await waitFor(() => expect(within(card).queryByRole("switch", { name: "grok-4.7" })).toBeNull());
+    expect(switchOf("grok-4.5")).toHaveFocus();
+    // The last one: no row is left, so focus goes to the stable "Add a model" button.
+    await u.keyboard(" ");
+    await waitFor(() => expect(within(card).queryByRole("switch")).toBeNull());
+    const add = within(card).getByRole("button", { name: /^Add a model/ });
+    expect(add).toHaveFocus();
+    // Nothing is armed any more: opening the form leaves focus on the button the person pressed.
+    await u.click(add);
+    expect(add).toHaveFocus();
+    await u.type(within(card).getByLabelText("Add by id"), "grok-sub/grok-4.9");
+    expect(within(card).getByLabelText("Add by id")).toHaveFocus();
+  });
+
+  it("OpenCode with the add form folded: a row turned off lands focus on Add a model, and a focus the person moved elsewhere is respected", async () => {
+    const OC = { id: "opencode/glm-5.3", provider: "opencode" };
+    const host = aiHost({ models: true, keyPresent: true, services: { opencode: "set_outside" }, preAdded: [OC.id] });
+    const { u } = await openScreen(keyChoice);
+    const card = await row("Other services", "OpenCode");
+    const sw = await within(card).findByRole("switch", { name: "glm-5.3" });
+    sw.focus();
+    await u.keyboard(" ");
+    await waitFor(() => expect(within(card).queryByRole("switch", { name: "glm-5.3" })).toBeNull());
+    // Folded: the model moved into the closed list, so focus goes to the stable control.
+    expect(within(card).getByRole("button", { name: /^Add a model/ })).toHaveFocus();
+    // Turn it on again from the open list.
+    await u.click(within(card).getByRole("button", { name: /^Add a model/ }));
+    const folded = await within(card).findByRole("switch", { name: "glm-5.3" });
+    expect(host.calls.filter((c) => c.action === "model")).toHaveLength(1);
+    folded.focus();
+    // Focus moves to the field while the host is answering: it is not pulled back.
+    const field = within(card).getByLabelText("Add by id");
+    await u.keyboard(" ");
+    field.focus();
+    await within(card).findByRole("switch", { name: "glm-5.3", checked: true });
+    expect(field).toHaveFocus();
   });
 
   it("without the live status (web page) neither card gets the control or a Test", async () => {
