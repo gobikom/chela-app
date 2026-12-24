@@ -230,14 +230,21 @@ pub(crate) fn read_open_or_tail(
             .iter()
             .skip(1)
             .position(|b| *b == b'\n')
-            .ok_or(ReadError::Failed)?
+            // One record longer than the whole window: nothing usable fits.
+            .ok_or(ReadError::TooLarge)?
             + 2
     };
     bytes.drain(..start);
     // The buffer was sized for the whole window; what survives may be far less. Give the rest back, so the
     // memory held (and charged to the request) is what the text really needs.
     bytes.shrink_to_fit();
-    Ok((decode(bytes)?, true))
+    let text = decode(bytes)?;
+    // The one authority: a truncated tail that leaves no usable text (the cut fell inside a huge last record, so
+    // the first newline is the file's end) is a chat that does not fit, never a `picked` with an empty text.
+    if text.trim().is_empty() {
+        return Err(ReadError::TooLarge);
+    }
+    Ok((text, true))
 }
 
 /// A found chat read again for Refresh: opened without following a link, and it must be the file that was read.
@@ -738,9 +745,23 @@ mod tests {
     }
 
     #[test]
-    fn a_tail_with_no_newline_in_its_window_fails() {
+    fn a_tail_with_no_newline_in_its_window_is_too_large() {
         let file = big(100, &[]);
-        assert_eq!(read_open_or_tail(file, MAX_BYTES), Err(ReadError::Failed));
+        assert_eq!(read_open_or_tail(file, MAX_BYTES), Err(ReadError::TooLarge));
+    }
+
+    #[test]
+    fn a_tail_that_starts_inside_a_huge_last_record_is_too_large_whatever_the_window() {
+        // The last record is longer than the window and ends with a newline at the file's end: the only newline
+        // in the window is the last byte, so dropping the partial line leaves nothing. Old code: Ok(("", true)).
+        for limit in [MIN_TAIL, MAX_BYTES] {
+            let file = big(100, &[(MAX_BYTES + 99, b"\n")]);
+            assert_eq!(
+                read_open_or_tail(file, limit),
+                Err(ReadError::TooLarge),
+                "limit {limit}"
+            );
+        }
     }
 
     #[test]

@@ -1378,7 +1378,14 @@ fn a_big_chat_that_does_not_fit_what_is_left_of_the_request_is_too_large_not_an_
     file.write_all(b"\n").unwrap();
     let meta = std::fs::symlink_metadata(&path).unwrap();
     let big = found(Source::ClaudeCode, UUID_A.to_owned(), path, &meta);
-    for left in [1, 18 * 1024, crate::import_chat::MIN_TAIL - 1] {
+    // The last two: a window that is allowed, but starts inside a huge last record, so it holds no usable text.
+    for left in [
+        1,
+        18 * 1024,
+        crate::import_chat::MIN_TAIL - 1,
+        crate::import_chat::MIN_TAIL,
+        crate::import_chat::MAX_BYTES,
+    ] {
         let mut room = Room {
             text: left,
             wire: u64::MAX,

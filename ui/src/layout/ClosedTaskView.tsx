@@ -162,11 +162,12 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         </div>
         <div className="flex min-w-0 flex-col">
           <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none">{imported ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code") : t("closed.title", { number: task.number })}</h1>
+          {/* Title first: its shrink weight dwarfs the folder's, so the folder is cut only after the title is down to its minimum. */}
           {imported && (parts.title ?? parts.folder) !== null && (
             <span className="flex min-w-0 text-13 text-muted" data-closed-detail title={[parts.title, parts.folder].filter((part) => part !== null).join(" · ")}>
-              {parts.title !== null && <bdi dir="auto" className="block min-w-0 truncate">{parts.title}</bdi>}
+              {parts.title !== null && <bdi dir="auto" className={`block truncate ${parts.folder !== null ? "min-w-[8ch] shrink-[10000]" : "min-w-0"}`}>{parts.title}</bdi>}
               {parts.title !== null && parts.folder !== null && <span className="shrink-0 whitespace-pre"> · </span>}
-              {parts.folder !== null && <bdi dir="ltr" className={`block min-w-0 truncate ${parts.title !== null ? "max-w-[40%] shrink-0" : ""}`} data-folder>{parts.folder}</bdi>}
+              {parts.folder !== null && <bdi dir="ltr" className={`block truncate ${parts.title !== null ? "min-w-[10ch]" : "min-w-0"}`} data-folder>{parts.folder}</bdi>}
             </span>
           )}
           {!imported && (name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={tabTitle(task.number, folder, name, true)}><bdi dir="auto">{name ?? folder}</bdi></span>}

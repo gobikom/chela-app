@@ -391,6 +391,7 @@
   "folder.error.not_a_folder": "您选的是文件，不是文件夹。请选择一个文件夹。",
   "folder.error.not_allowed": "这个位置不能用作工作文件夹，请选择其他文件夹。",
   "folder.error.unavailable": "chela 应用无法打开这个文件夹。如果您用的是 Mac，请检查「系统设置 › 隐私与安全性 › 文件与文件夹」。",
+  "folder.error.continue_refused": "这个文件夹现在无法使用。请选择其他文件夹，然后再次点击发送。",
   "folder.error.busy": "chela 应用还在检查另一个文件夹，请稍后再试。",
   "folder.error.shared": "这台电脑的其他用户可能有权更改此文件夹或其上级文件夹。请选择只有您能更改的文件夹，例如个人文件夹中的某个文件夹。",
   "folder.error.unconfirmed": "chela 应用无法确认新任务是否已启动。请先查看任务列表；如果没有看到新任务，再试一次。",

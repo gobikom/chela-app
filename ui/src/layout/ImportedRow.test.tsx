@@ -172,6 +172,67 @@ it("the prefill stops being ordinary before Send: Home's folder is back, the dra
   expect(document.getElementById("continue-error")).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
 });
 
+it("a late re-check of chat A cannot overwrite the folder picked on chat B meanwhile, and sends nothing", async () => {
+  let release: (answer: string | null) => void = () => {};
+  const late = new Promise<string | null>((resolve) => { release = resolve; });
+  const asked = new Map<string, number>();
+  vi.mocked(continueFolder).mockImplementation(async (folder) => {
+    const n = (asked.get(folder) ?? 0) + 1;
+    asked.set(folder, n);
+    if (folder === "/Users/a/Work/shop") return n === 1 ? "~/Work/shop" : late;
+    return folder === "/Users/a/Work/other" ? "~/Work/other" : null;
+  });
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.type(box(), "Next{Enter}");
+  await waitFor(() => expect(asked.get("/Users/a/Work/shop")).toBe(2));
+  // Chat B, while A's check is still out: the person picks Home's folder on it.
+  await backToRow(user);
+  await pickFile(user, jl(turn("user", "Tidy the invoices", { cwd: "/Users/a/Work/other" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/other"));
+  await user.click(chip());
+  await user.click(await screen.findByRole("radio", { name: "~/shop" }));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/shop"));
+  await act(async () => { release(null); await late; });
+  // A's answer is dropped: B keeps its own choice, nothing was created.
+  expect(chip()).toHaveAttribute("title", "~/shop");
+  expect(creates(management)).toHaveLength(0);
+  expect(document.getElementById("continue-error")).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
+});
+
+it("when Home's folder is the very folder the re-check refused, nothing is claimed as a fallback and Send into it stays blocked", async () => {
+  // Home's folder (the recent list's first) is "~/shop"; the chat started there and the folder stops being ordinary before Send.
+  vi.mocked(continueFolder).mockResolvedValueOnce("~/shop").mockResolvedValue(null);
+  const { user, management } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/shop"));
+  await user.type(box(), "Next{Enter}");
+  const line = () => document.getElementById("continue-error")!;
+  await waitFor(() => expect(line()).toHaveTextContent(en["folder.error.continue_refused"]));
+  expect(line()).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
+  expect(line()).toHaveAttribute("role", "alert");
+  expect(creates(management)).toHaveLength(0);
+  // Pressing Send again does not submit the same path.
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(line()).toHaveTextContent(en["folder.error.continue_refused"]));
+  expect(creates(management)).toHaveLength(0);
+  expect(box()).toHaveValue("Next");
+});
+
+it("the fallback line goes away with Back: reopening the chat does not show it again", async () => {
+  vi.mocked(continueFolder).mockResolvedValueOnce("~/Work/shop").mockResolvedValue(null);
+  const { user } = setup();
+  await pickFile(user, jl(turn("user", "Fix the login page", { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
+  await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  await user.type(box(), "Next{Enter}");
+  await waitFor(() => expect(document.getElementById("continue-error")).toHaveTextContent(en["closed.continue_folder_fallback"]));
+  await user.click(screen.getByRole("button", { name: en["closed.back"] }));
+  await user.click(rows()[0]!);
+  await screen.findByRole("heading", { name: en["closed.imported_claude_code"] });
+  expect(document.getElementById("continue-error")).not.toHaveTextContent(en["closed.continue_folder_fallback"]);
+});
+
 it("the header sub-line truncates the title, keeps the folder in view and offers both whole as a tooltip", async () => {
   hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
   const { user } = setup();
@@ -181,7 +242,6 @@ it("the header sub-line truncates the title, keeps the folder in view and offers
   const detail = document.querySelector("[data-closed-detail]")!;
   const folder = detail.querySelector("[data-folder]")!;
   expect(folder.textContent).toBe("shop");
-  expect(folder.className).toMatch(/shrink-0/);
   expect(detail.querySelector("bdi")!.className).toMatch(/truncate/);
   expect(detail.getAttribute("title")).toMatch(/ · shop$/);
   expect(detail.getAttribute("title")!.length).toBeGreaterThan(80);
