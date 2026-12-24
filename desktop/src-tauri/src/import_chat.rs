@@ -19,6 +19,9 @@ use tauri_plugin_dialog::DialogExt;
 pub const FAILED: &str = "import_chat_failed";
 /// The largest file read: 64 MiB.
 pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// The narrowest window the tail of a file over [`MAX_BYTES`] is read with: half the cap. With less room left
+/// in an import request the file does not fit, and is `TooLarge` (never an empty or token text).
+pub(crate) const MIN_TAIL: u64 = MAX_BYTES / 2;
 /// How many picked paths are remembered for Refresh; the oldest is dropped first.
 pub(crate) const MAX_KEPT: usize = 10;
 
@@ -192,7 +195,6 @@ pub(crate) fn read_open_or_tail(
     mut file: std::fs::File,
     limit: u64,
 ) -> Result<(String, bool), ReadError> {
-    use std::io::{Seek, SeekFrom};
     let limit = limit.min(MAX_BYTES);
     let meta = file.metadata().map_err(|_| ReadError::Failed)?;
     if !meta.is_file() {
@@ -206,9 +208,20 @@ pub(crate) fn read_open_or_tail(
             .map_err(|_| ReadError::Failed)?;
         return Ok((decode(bytes)?, false));
     }
-    if len <= MAX_BYTES || limit == 0 {
+    // A file over the cap is read from its tail only when the request still has a real window for it. A
+    // narrower window (the earlier chats of the request used the budget) would give an empty or token text
+    // that looks like a success, so the file does not fit: `TooLarge`, the same as a file with no room at all.
+    if len <= MAX_BYTES || limit < MIN_TAIL {
         return Err(ReadError::TooLarge);
     }
+    read_tail(&mut file, len, limit)
+}
+
+/// The last `limit` bytes of a file that was `len` bytes when sampled, cut to whole records (see [`read_open_or_tail`]).
+/// Only a window that was read in full can say the file does not fit: a short read (the file shrank while it was
+/// read) tells nothing about it, so it is `Failed`, never `TooLarge`.
+fn read_tail(file: &mut std::fs::File, len: u64, limit: u64) -> Result<(String, bool), ReadError> {
+    use std::io::{Seek, SeekFrom};
     // One byte before the cut tells whether the cut is on a record boundary.
     let cut = len - limit;
     file.seek(SeekFrom::Start(cut - 1))
@@ -217,6 +230,9 @@ pub(crate) fn read_open_or_tail(
     file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| ReadError::Failed)?;
+    if bytes.len() as u64 != limit + 1 {
+        return Err(ReadError::Failed);
+    }
     let start = if bytes.first() == Some(&b'\n') {
         1
     } else {
@@ -224,14 +240,21 @@ pub(crate) fn read_open_or_tail(
             .iter()
             .skip(1)
             .position(|b| *b == b'\n')
-            .ok_or(ReadError::Failed)?
+            // One record longer than the whole window: nothing usable fits.
+            .ok_or(ReadError::TooLarge)?
             + 2
     };
     bytes.drain(..start);
     // The buffer was sized for the whole window; what survives may be far less. Give the rest back, so the
     // memory held (and charged to the request) is what the text really needs.
     bytes.shrink_to_fit();
-    Ok((decode(bytes)?, true))
+    let text = decode(bytes)?;
+    // The one authority: a truncated tail that leaves no usable text (the cut fell inside a huge last record, so
+    // the first newline is the file's end) is a chat that does not fit, never a `picked` with an empty text.
+    if text.trim().is_empty() {
+        return Err(ReadError::TooLarge);
+    }
+    Ok((text, true))
 }
 
 /// A found chat read again for Refresh: opened without following a link, and it must be the file that was read.
@@ -714,9 +737,57 @@ mod tests {
     }
 
     #[test]
-    fn a_tail_with_no_newline_in_its_window_fails() {
+    fn a_tail_window_narrower_than_the_minimum_is_too_large_never_an_empty_text() {
+        // The last byte is a newline: with a 1-byte window the old code answered Ok(("", true)).
+        let newline_at_end = || big(100, &[(MAX_BYTES + 99, b"\n")]);
+        assert_eq!(
+            read_open_or_tail(newline_at_end(), 1),
+            Err(ReadError::TooLarge)
+        );
+        assert_eq!(
+            read_open_or_tail(newline_at_end(), MIN_TAIL - 1),
+            Err(ReadError::TooLarge)
+        );
+        // At the minimum the tail is still read.
+        let file = big(100, &[(MAX_BYTES + 91, b"x\n{\"a\":1}\n")]);
+        let (text, tail) = read_open_or_tail(file, MIN_TAIL).unwrap();
+        assert!(tail && text == "{\"a\":1}\n");
+    }
+
+    #[test]
+    fn a_short_read_of_the_tail_window_is_failed_not_too_large() {
+        // The file was sampled as MAX_BYTES + 100 but is shorter now (truncated while it was read): the window is
+        // not read in full, so nothing is known about the file, and an empty or newline-less result is `Failed`.
+        let len = MAX_BYTES + 100;
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"just a few bytes\n").unwrap();
+        assert_eq!(read_tail(&mut file, len, MIN_TAIL), Err(ReadError::Failed));
+        // The same window read in full, with a newline only at its very end, is the too-large case.
+        let mut whole = big(100, &[(MAX_BYTES + 99, b"\n")]);
+        assert_eq!(
+            read_tail(&mut whole, len, MIN_TAIL),
+            Err(ReadError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn a_tail_with_no_newline_in_its_window_is_too_large() {
         let file = big(100, &[]);
-        assert_eq!(read_open_or_tail(file, MAX_BYTES), Err(ReadError::Failed));
+        assert_eq!(read_open_or_tail(file, MAX_BYTES), Err(ReadError::TooLarge));
+    }
+
+    #[test]
+    fn a_tail_that_starts_inside_a_huge_last_record_is_too_large_whatever_the_window() {
+        // The last record is longer than the window and ends with a newline at the file's end: the only newline
+        // in the window is the last byte, so dropping the partial line leaves nothing. Old code: Ok(("", true)).
+        for limit in [MIN_TAIL, MAX_BYTES] {
+            let file = big(100, &[(MAX_BYTES + 99, b"\n")]);
+            assert_eq!(
+                read_open_or_tail(file, limit),
+                Err(ReadError::TooLarge),
+                "limit {limit}"
+            );
+        }
     }
 
     #[test]

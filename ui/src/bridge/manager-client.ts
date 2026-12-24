@@ -9,7 +9,7 @@ type Result = Extract<ManagementEvent, { type: "result" }>;
 /** Folder refusals keep their own code so each one can show its own message (`folder.error.*`). */
 export const FOLDER_OUTCOMES = [
   "folder_missing", "folder_not_a_folder", "folder_not_allowed", "folder_unavailable", "folder_busy",
-  "folder_shared",
+  "folder_shared", "folder_not_ordinary",
 ] as const;
 export type FolderOutcome = (typeof FOLDER_OUTCOMES)[number];
 /** `stale` belongs to the two full writes only (a create or close has nothing to be stale against). */
@@ -90,9 +90,13 @@ export type LinkStatus = ManagementState["status"];
 type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "preferenceOutcome" | "botsOutcome">;
 /** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
 /** `onRequest` is called with the create's request id just before it is sent, so the caller can match the task row that carries it (`ManagedTask.request`). */
-export type CreateOptions = { folder: string; sandbox?: SandboxPreset; model?: string; onRequest?: (request: string) => void };
+export type CreateOptions = {
+  folder: string; sandbox?: SandboxPreset; model?: string; onRequest?: (request: string) => void;
+  /** The folder is the untouched prefill of an imported or closed chat (Continue): the bridge also requires it to be an ordinary folder. */
+  folderFromChat?: boolean;
+};
 type Command =
-  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string }
+  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true }
   | { type: "close"; task: TaskId }
   | { type: "bots"; request: string; base: Revision; bots: Bot[] }
   | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"]; sidebar_collapsed: SavedPreferences["sidebarCollapsed"] } & Omit<SavedPreferences, "textSize" | "sidebarCollapsed">);
@@ -381,6 +385,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       type: "create", request,
       ...(options && {
         folder: options.folder,
+        ...(options.folderFromChat && { folder_from_chat: true as const }),
         ...(options.sandbox && { sandbox: options.sandbox }),
         ...(options.model && { model: options.model }),
       }),

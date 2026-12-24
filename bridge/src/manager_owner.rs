@@ -101,6 +101,11 @@ pub enum WireCommand {
         /// A model id; the carrier accepts it only if the snapshot's catalog offers it.
         #[serde(default)]
         model: Option<String>,
+        /// `true`: `folder` is the untouched prefill of an imported or closed chat (Continue). The carrier then
+        /// also requires it to be an ordinary folder ([`crate::folder::ordinary_in`]), else `folder_not_ordinary`
+        /// and no task. Absent or `false`: the normal check only (an older page behaves as before).
+        #[serde(default)]
+        folder_from_chat: Option<bool>,
     },
     Close {
         task: WireId,
@@ -554,6 +559,7 @@ mod tests {
             sandbox: None,
             confirm_full_access: None,
             model: None,
+            folder_from_chat: None,
         }
     }
 
@@ -608,6 +614,7 @@ mod tests {
                 sandbox: Some(SandboxPreset::DangerFullAccess),
                 confirm_full_access: Some(true),
                 model: None,
+                folder_from_chat: None,
             }
         );
         assert_eq!(
@@ -618,6 +625,7 @@ mod tests {
                 sandbox: None,
                 confirm_full_access: None,
                 model: Some("glm-5.2".into()),
+                folder_from_chat: None,
             }
         );
         for bad in [

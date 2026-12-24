@@ -50,7 +50,7 @@ const MAX_WRITE_BUFFER: usize = 32768;
 const MAX_SNAPSHOT_TASKS: usize = 32;
 /// Every `rejected` reason the carrier sends. Closed set, mirrored by the UI
 /// (`REJECTED_REASONS` in ui/src/bridge/management.ts) through a shared fixture.
-pub const REJECTED_REASONS: [&str; 11] = [
+pub const REJECTED_REASONS: [&str; 12] = [
     "invalid",
     "busy",
     FolderError::Missing.as_code(),
@@ -59,6 +59,7 @@ pub const REJECTED_REASONS: [&str; 11] = [
     FolderError::Unavailable.as_code(),
     FolderError::Busy.as_code(),
     FolderError::Shared.as_code(),
+    FolderError::NotOrdinary.as_code(),
     "sandbox_unavailable",
     "confirm_required",
     MODEL_NOT_OFFERED,
@@ -233,6 +234,8 @@ struct Manager {
 #[derive(Clone, Copy)]
 pub(crate) struct Checks {
     pub(crate) resolve: fn(&str) -> Result<WorkFolder, FolderError>,
+    /// The check of a folder that came from a chat (`folder_from_chat`): `resolve` and the ordinary-folder rule in one step.
+    pub(crate) resolve_ordinary: fn(&str) -> Result<WorkFolder, FolderError>,
     pub(crate) timeout: Duration,
     pub(crate) sandbox_choice: bool,
 }
@@ -240,6 +243,7 @@ pub(crate) struct Checks {
 impl Checks {
     pub(crate) const HOST: Self = Self {
         resolve: folder::resolve,
+        resolve_ordinary: folder::resolve_ordinary,
         timeout: folder::CHECK_TIMEOUT,
         sandbox_choice: SANDBOX_CHOICE,
     };
@@ -258,6 +262,7 @@ enum Checked {
     Folder {
         request: WireId,
         raw: String,
+        from_chat: bool,
         sandbox: Option<SandboxPreset>,
         model: Option<ModelId>,
     },
@@ -286,7 +291,7 @@ fn check(
     snapshot: &Snapshot,
 ) -> Result<Checked, &'static str> {
     let catalog = &snapshot.models;
-    let (request, folder, sandbox, confirm, model) = match command {
+    let (request, folder, sandbox, confirm, model, from_chat) = match command {
         WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
         WireCommand::Preferences {
             request,
@@ -343,7 +348,15 @@ fn check(
             sandbox,
             confirm_full_access,
             model,
-        } => (request, folder, sandbox, confirm_full_access, model),
+            folder_from_chat,
+        } => (
+            request,
+            folder,
+            sandbox,
+            confirm_full_access,
+            model,
+            folder_from_chat == Some(true),
+        ),
     };
     let full = sandbox == Some(SandboxPreset::DangerFullAccess);
     if confirm.is_some() && !full {
@@ -354,6 +367,10 @@ fn check(
     }
     if full && confirm != Some(true) {
         return Err("confirm_required");
+    }
+    // A flag about the folder with no folder would start the task in the launch folder, unchecked.
+    if from_chat && folder.is_none() {
+        return Err("invalid");
     }
     let model = resolve_model(model, catalog)?;
     Ok(match folder {
@@ -368,6 +385,7 @@ fn check(
         Some(raw) => Checked::Folder {
             request,
             raw,
+            from_chat,
             sandbox,
             model,
         },
@@ -673,6 +691,7 @@ where
                             Ok(Checked::Folder {
                                 request,
                                 raw,
+                                from_chat,
                                 sandbox,
                                 model,
                             }) => {
@@ -681,7 +700,11 @@ where
                                     raw,
                                     sandbox.or(DEFAULT_SANDBOX),
                                     checks.timeout,
-                                    checks.resolve,
+                                    if from_chat {
+                                        checks.resolve_ordinary
+                                    } else {
+                                        checks.resolve
+                                    },
                                 );
                                 checking = Some(Checking {
                                     request,

@@ -286,8 +286,6 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const [chatFolders, setChatFolders] = useState<Record<TaskId, string | null>>({});
   const asked = useRef(new Set<TaskId>());
   const [continueFolder, setContinueFolder] = useState<{ row: TaskId; folder: string | null } | null>(null);
-  // The chat whose own folder the pending Continue used: if the bridge refuses that folder, the page falls back to Home's.
-  const continueTried = useRef<TaskId | null>(null);
   const [homeError, setHomeError] = useState<string | null>(null);
   // Remove's own line, so its outcome and another line (an edit closed because its bot went) can show together.
   const [removeNotice, setRemoveNotice] = useState<string | null>(null);
@@ -319,6 +317,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   });
   // The request id of the create Home sent: the new task is the row that carries it, never "the next unseen task".
   const homeRequest = useRef<string | null>(null);
+  // The chat a Continue create was sent from (set for the one create in flight), so a late refusal is shown only while that chat is on screen.
+  const pendingContinueRow = useRef<TaskId | null>(null);
+  const continueFrom = useRef<TaskId | null>(null);
+  const viewingNow = useRef<TaskId | null>(null);
   // The tasks list as it was when the bridge accepted Home's create: a later list without the new task releases the wait.
   const acceptedAt = useRef<ManagedTask[] | null>(null);
   const [homeSending, setHomeSending] = useState(false);
@@ -418,6 +420,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     return () => { delete w.__chelaQuitSave; };
   }, [closedInputOf, quitHistory]);
   const [viewing, setViewing] = useState<TaskId | null>(null);
+  viewingNow.current = viewing;
   const homeOn = section === "home" || (section === "tasks" && !current);
   const homeOnRef = useRef(false);
   homeOnRef.current = homeOn;
@@ -444,11 +447,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           sending.current = null;
           sendingBot.current = null;
           setHomeSending(false);
-          setHomeError(key);
-          // The chat's own folder is gone, shared or refused: its page goes back to Home's folder (the reason stays on screen).
-          if (continueTried.current !== null && key.startsWith("folder.error.")) setContinueFolder({ row: continueTried.current, folder: null });
+          // A refusal of a Continue send belongs to the chat it was sent from: after the person moved to another chat it is dropped.
+          if (continueFrom.current === null || continueFrom.current === viewingNow.current) setHomeError(key);
         }
-        continueTried.current = null;
+        continueFrom.current = null;
         // Nobody is looking at Home (the person left it, or the Welcome started this create): say it here.
         if (key === MODEL_ERROR && !homeOnRef.current) setModelRefusedClosed(true);
         // The list changed under the choice: fall back to the default model.
@@ -543,7 +545,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
 
   // Sends a create with the folder plus this session's Safety (or the given one) and model. A bot's task passes the bot:
   // its model goes only while the catalog still offers it and it is not the default; the session's model choice is not used.
-  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }, home = false): boolean {
+  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }, home = false, fromChat = false): boolean {
     const model = bot
       ? (bot.model !== null && bot.model !== modelChoice.defaultModel && modelChoice.models.some((m) => m.id === bot.model) ? bot.model : null)
       : modelChoice.sendId;
@@ -553,9 +555,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         if (startFolders.current.size >= 8) startFolders.current.delete(startFolders.current.keys().next().value as string);
         startFolders.current.set(request, folder);
         follow.current = { request, known: tasksRef.current.map((task) => task.task), from: sectionRef.current };
-        if (home) homeRequest.current = request;
+        if (home) { homeRequest.current = request; continueFrom.current = pendingContinueRow.current; }
       },
       folder,
+      ...(fromChat && { folderFromChat: true }),
       ...(safetyMode === "choose" && { sandbox: sandbox ?? preset }),
       ...(model !== null && { model }),
     }) !== false;
@@ -940,7 +943,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const homeFolder = pickedFolder ?? recent[0] ?? null;
   // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.
   // `target` (a bot's task, #356) brings its own folder, Safety and model; it never touches the session's choices.
-  function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget, folderOverride?: string | null): boolean {
+  function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget, folderOverride?: string | null, folderFromChat = false): boolean {
     const folder = target?.folder ?? folderOverride ?? homeFolder;
     if (text === "" || folder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return false;
     // A bot's task needs the Safety choice (workspace-write); without it a bot cannot start one.
@@ -953,7 +956,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     sendingShown.current = shown;
     sendingBot.current = target?.botId ?? null;
     setHomeSending(true);
-    if (!startIn(folder, target?.sandbox, target, true)) {
+    if (!startIn(folder, target?.sandbox, target, true, folderFromChat)) {
       follow.current = null;
       sending.current = null;
       sendingBot.current = null;
@@ -963,7 +966,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     }
     return true;
   }
-  const sendHome = () => { continueTried.current = null; startFromHome(draft.trim(), undefined, selectedBot ? targetOf(selectedBot) : undefined); };
+  const sendHome = () => { startFromHome(draft.trim(), undefined, selectedBot ? targetOf(selectedBot) : undefined); };
   // The folder an imported chat may prefill: the host looks at the stored path when the chat is opened and answers (in display form, `~/Work/shop`) only
   // for an ordinary folder (no link in it, inside home but not home, no dot folder, still there, accepted by the folder policy). Otherwise it is Home's.
   const chatFolderOf = (row: ClosedTask): string | null => chatFolders[row.id] ?? null;
@@ -971,33 +974,21 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const continueFolderOf = (row: ClosedTask): string | null =>
     (continueFolder?.row === row.id ? continueFolder.folder : chatFolderOf(row)) ?? homeFolder;
   // "Continue in chela" on an Earlier chat (imported #352, or a closed task #509): a new task like Home's, whose first prompt is the chat as context + the request.
-  const continuing = useRef(false);
-  async function sendContinue(row: ClosedTask, typed: string) {
+  function sendContinue(row: ClosedTask, typed: string) {
     const request = typed.trim();
     if (request === "" || row.messages === null || row.unloaded === true) return;
     const source = row.source === "imported-codex" ? "codex" : row.source === "closed" ? "closed" : "claude-code";
     const prompt = buildContinuePrompt({ source, messages: row.messages.filter((m) => m.text.trim() !== ""), text: request });
     // With no room left for the transcript, the request alone can still be too big: start nothing, keep the draft (#507).
     if (promptWireBytes(prompt) > MAX_MANAGED_PROMPT_BYTES) { setHomeError("error.prompt_too_long"); return; }
-    if (continuing.current) return;
-    const folder = continueFolderOf(row);
+    // While the chip still shows the chat's untouched prefill, the create says so (`folderFromChat`) and the bridge checks that the folder is still
+    // an ordinary one in the same step as creating the task. If it is not, nothing starts, the draft stays, the chip stays and the reason is shown
+    // (`folder.error.continue_refused`). A folder the person picked is checked the normal way. The page keeps no answer of its own about the folder.
     const own = chatFolderOf(row);
-    // The folder chip still holds the prefill: the host checks it once more right before the task is created, so what was true when the chat was opened
-    // is not taken on trust. If it is no longer the same ordinary folder, Home's folder is back, the draft stays and nothing is created.
-    if (own !== null && folder === own && row.folder !== null) {
-      continuing.current = true;
-      let now: string | null = null;
-      try { now = await askContinueFolder(row.folder); } finally { continuing.current = false; }
-      if (now !== own) {
-        setChatFolders((all) => ({ ...all, [row.id]: null }));
-        setContinueFolder({ row: row.id, folder: null });
-        setHomeError("folder.error.unavailable");
-        return;
-      }
-    }
-    // The chat's own folder is only "tried" when nobody picked another; a refusal of it falls back (see the create outcome above).
-    continueTried.current = own !== null && folder === own ? row.id : null;
-    startFromHome(prompt, { text: request, note: source }, undefined, folder);
+    const untouched = continueFolder?.row !== row.id && own !== null;
+    pendingContinueRow.current = row.id;
+    startFromHome(prompt, { text: request, note: source }, undefined, continueFolderOf(row), untouched);
+    pendingContinueRow.current = null;
   }
   // A definite failure before the receipt (the task failed, is closing, or is gone) turns the held copy into a notice card.
   // It never touches a composer or Home's draft, and it is never resent.
@@ -1051,6 +1042,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     };
   }));
   const viewedClosed: ClosedTask | null = closedList.find((row) => row.id === viewing) ?? null;
+  // Opening a chat, or leaving it, puts away the line about an earlier Send (a refusal belongs to the screen it was shown on).
+  useEffect(() => { setHomeError(null); }, [viewing]);
   useEffect(() => {
     const row = viewedClosed;
     if (row === null || row.source === "closed" || row.folder === null || asked.current.has(row.id)) return;
