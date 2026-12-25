@@ -67,7 +67,7 @@ function Recent({ flipped }: { flipped: MutableRefObject<boolean> }) {
           <li key={item.id}>
             <NavItem label={item.title} name={item.closed ? t("rail.recent_closed", { title: item.title }) : item.title}
               leading={item.state ? <StatusIcon state={item.state} /> : undefined}
-              current={item.current} wrap data-recent-item={item.id} onActivate={item.open} />
+              current={item.current} title={item.title} data-recent-item={item.id} onActivate={item.open} />
           </li>
         ))}
         {recent.length > RECENT_LIMIT && (

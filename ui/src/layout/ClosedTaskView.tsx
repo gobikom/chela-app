@@ -159,8 +159,9 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
           </Button>
         </div>
         <div className="flex min-w-0 flex-col">
-          {/* #522: an imported chat's heading is its title (wrapping, never cut); the source and the folder move to the line under it. A chat with no safe title keeps the fixed source label as its heading. */}
-          <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none [overflow-wrap:anywhere]">{imported ? (parts.title !== null ? <bdi dir="auto">{parts.title}</bdi> : source) : t("closed.title", { number: task.number })}</h1>
+          {/* #522: an imported chat's heading is its title; the source and the folder move to the line under it. A chat with no safe title keeps the fixed source label as its heading.
+              QA7 M2: the heading is cut at 2 lines (a 3-line title squeezed the transcript at 960x640); the whole title stays its accessible text and its tooltip. */}
+          <h1 id={FIND_ID} ref={heading} tabIndex={-1} {...(imported && parts.title !== null && { title: parts.title })} className="h1 line-clamp-2 outline-none [overflow-wrap:anywhere]">{imported ? (parts.title !== null ? <bdi dir="auto">{parts.title}</bdi> : source) : t("closed.title", { number: task.number })}</h1>
           {/* The source stays whole; the folder is cut first (never below a readable width). */}
           {imported && (parts.title !== null || parts.folder !== null) && (
             <span className="flex min-w-0 text-13 text-muted" data-closed-detail title={[parts.title !== null ? source : null, parts.folder].filter((part) => part !== null).join(" · ")}>

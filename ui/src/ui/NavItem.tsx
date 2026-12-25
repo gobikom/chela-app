@@ -25,6 +25,8 @@ type Props = {
   dot?: boolean;
   /** Let a long label wrap onto more lines instead of being cut with an ellipsis (a Recent task name: its words matter at large text). */
   wrap?: boolean;
+  /** The whole label as a hover tooltip, for a row that cuts a long label with an ellipsis (a Recent chat). The accessible name is unaffected. */
+  title?: string;
   onActivate?: () => void;
   tabIndex?: number;
   onFocus?: () => void;
