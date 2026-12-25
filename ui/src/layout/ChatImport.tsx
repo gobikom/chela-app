@@ -191,7 +191,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
 
   const run = async () => {
     if (!idle || !counted || !scan || !importFoundBatch || ticked.length === 0) return;
-    const ids = ticked.map((row) => row.id);
+    // The batch goes out newest chat first (the chat's own modified date, ties by the title shown), so Home lists them in that order.
+    const ids = [...ticked].sort((a, b) => b.modified - a.modified || titleOf(a).localeCompare(titleOf(b), i18n.language) || a.id - b.id).map((row) => row.id);
     setWorking(true);
     setOutcome(null);
     const answer = await importFoundBatch(scan.scan, ids);
@@ -260,7 +261,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                 {(showFind || both || showFolders) && (
                   <div role="search" className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     {showFind && (
-                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex min-w-[180px] flex-1 flex-col gap-1">
                         <label htmlFor={findId} className="text-13 text-muted">{t(`${P}find_label`)}</label>
                         <Field id={findId} type="text" size="sm" value={query} data-import-find autoComplete="off" spellCheck={false}
                           placeholder={t(`${P}find_placeholder`)} onChange={(event) => setQuery(event.target.value)} />
@@ -269,7 +270,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     {showFolders && (
                       <div className="flex min-w-0 flex-col gap-1">
                         <label htmlFor={folderId} className="text-13 text-muted">{t(`${P}folder_label`)}</label>
-                        <Select id={folderId} data-import-folder value={folderKey(folder)} wrapperClassName="min-w-0"
+                        <Select id={folderId} data-import-folder value={folderKey(folder)} wrapperClassName="min-w-0 max-w-[200px]"
                           onChange={(event) => {
                             const key = event.target.value;
                             const next: FolderChoice = key === "all" ? ALL_FOLDERS : key === "none" ? { kind: "none" } : { kind: "name", name: key.slice(2) };
@@ -278,8 +279,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                             setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(view, query, next).length }));
                           }}>
                           <option value="all">{t(`${P}folder_all`)}</option>
-                          {folders.named.map(([name, n]) => <option key={name} value={`f:${name}`}>{`${name} (${n})`}</option>)}
-                          {folders.hasNone && <option value="none">{`${t(`${P}folder_none`)} (${folders.without})`}</option>}
+                          {folders.named.map(([name, n]) => <option key={name} value={`f:${name}`} disabled={n === 0 && !(folder.kind === "name" && folder.name === name)}>{`${name} (${n})`}</option>)}
+                          {folders.hasNone && <option value="none" disabled={folders.without === 0 && folder.kind !== "none"}>{`${t(`${P}folder_none`)} (${folders.without})`}</option>}
                         </Select>
                       </div>
                     )}
@@ -308,8 +309,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                       <div key={row.id} data-import-row={row.id} className="flex items-center gap-3 py-2">
                         <Checkbox checked={on} className="min-w-0 flex-1" onChange={(next) => toggle(row.id, next)}
                           aria-disabled={already || blocked || importing || undefined} aria-describedby={[chipId, already ? badge : blocked ? capId : undefined].filter(Boolean).join(" ")}
-                          label={<span className="block truncate">{title}</span>} />
-                        <Badge data-import-folder-chip id={chipId} className="min-w-0 max-w-[150px] shrink" {...(place !== null && { title: `~/…/${place}` })}>
+                          label={<span title={title} className="line-clamp-2 [overflow-wrap:anywhere] [&:lang(th)]:leading-[1.6]">{title}</span>} />
+                        <Badge data-import-folder-chip id={chipId} className="min-w-[34px] max-w-[78px] shrink overflow-hidden" {...(place !== null && { title: `~/…/${place}` })}>
                           <Icon name="folder" size={12} />
                           <span className="sr-only">{t(`${P}folder_label`)}: </span>
                           <bdi dir="auto" className="block min-w-0 truncate">{place ?? t(`${P}folder_none`)}</bdi>

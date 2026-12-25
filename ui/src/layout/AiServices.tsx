@@ -14,7 +14,7 @@ import { Field } from "../ui/Field";
 import { Icon } from "../ui/icons";
 import { PROVIDER_LETTER } from "../ui/ProviderTile";
 import { Notice } from "../ui/Notice";
-import { KEY_PROVIDERS, MODEL_PROVIDERS, ROW_TEST_PROVIDERS, SIGN_IN_PROVIDERS, idRule, type KeyProvider, type ModelProvider } from "../bridge/ai-services";
+import { KEY_PROVIDERS, MODEL_PROVIDERS, ROW_TEST_PROVIDERS, SIGN_IN_PROVIDERS, MODEL_PREFIX, idProblem, idRule, type IdProblem, type ModelProblem, type KeyProvider, type ModelProvider } from "../bridge/ai-services";
 import { MODEL_LIMIT } from "../bridge/management";
 import { Switch } from "../ui/Switch";
 import { KeyField, StatusPill, TestButton, TestResultLine, useAiLive, type Live } from "./AiLive";
@@ -150,6 +150,8 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
   // A model just added shows in the host's own list before the next snapshot offers it: that is not "nothing to test".
   const justAdded = rowTests && isModelProvider(provider) && (live?.status.models[provider]?.added.length ?? 0) > 0;
   const noWay = testable && model == null && !justAdded;
+  // The card already says to sign in (its "Add a model" line): a second line about nothing to test would only repeat it (#527).
+  const signInLine = live != null && isModelProvider(provider) && live.status.models[provider] !== undefined && !canAddModels(provider, live) && signInOnly(provider);
   return (
     <li className="px-4 py-3 text-sm">
       <div className="flex min-h-[34px] flex-wrap items-center gap-x-3 gap-y-1">
@@ -173,7 +175,7 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
         <div className="mt-2.5 flex min-w-0 flex-col gap-2 pl-[46px] text-13 text-text2">
           {children}
           {keyed && <KeyField provider={provider} name={t(`ai.provider.${provider}`)} saved={state === "key_saved"} last4={live.status.saved[provider] ?? null} live={live} />}
-          {noWay && <p className="m-0 text-13 text-muted">{t("ai.test.no_way", { service: t(`ai.provider.${provider}`) })}</p>}
+          {noWay && !signInLine && <p className="m-0 text-13 text-muted">{t("ai.test.no_way", { service: t(`ai.provider.${provider}`) })}</p>}
           {testable && !noWay && !rowTests && <TestResultLine id={resultId} provider={provider} live={live} model={model ?? null} hasKey={hasKey} />}
         </div>
       )}
@@ -185,6 +187,9 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
 const SHOWN_MAX = 30;
 /** Above this many models the find field appears. */
 const FIND_FROM = 8;
+/** The id the page refused, as the rule it broke and how long it was (never the id itself). */
+type BadId = { rule: IdProblem | "invalid_id"; count: number };
+
 /** An id is shown to the person as a fixed placeholder, not translated: it is a format. */
 const ID_PLACEHOLDER: Record<ModelProvider, string> = { opencode: "opencode/model-id", claude_code: "agent/model-id", grok: "grok-sub/model-id", chatgpt: "chatgpt-codex/model-id" };
 
@@ -192,7 +197,7 @@ const ID_PLACEHOLDER: Record<ModelProvider, string> = { opencode: "opencode/mode
  * "Add by id": a model the list does not show. The page only checks the id's shape (`idRule`) so a typo is caught at once; the host
  * checks again and decides. A model is tested from its own row once it is added, never from here.
  */
-function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provider: ModelProvider; live: Live; full: boolean; invalid: boolean; alertId: string | null; onInvalid: (invalid: boolean) => void }) {
+function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provider: ModelProvider; live: Live; full: boolean; invalid: boolean; alertId: string | null; onInvalid: (bad: BadId | null) => void }) {
   const { t } = useTranslation();
   const [value, setValue] = useState("");
   const [pending, setPending] = useState(false);
@@ -210,13 +215,18 @@ function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provi
     current.current = next;
     setValue(next);
     setDone(null);
-    if (invalid) onInvalid(false);
+    if (invalid) onInvalid(null);
     live.clearModelNotice(provider);
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (id === "" || pending || full) return;
-    if (!idRule(provider, id)) { onInvalid(true); return; }
+    if (!idRule(provider, id)) {
+      // Only the rule and a count are kept: the id itself is never shown again or logged. A shape the page has no words for (`//`, `..`) keeps the general line.
+      const bad = idProblem(provider, id);
+      onInvalid(bad === null ? { rule: "invalid_id", count: id.length } : bad);
+      return;
+    }
     // Where focus was when the person added: the answer may only put focus back if it is still there.
     const startedFrom = document.activeElement;
     setPending(true);
@@ -285,7 +295,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   const choice = useModelChoice();
   const [open, setOpen] = useState(false);
   const [find, setFind] = useState("");
-  const [badId, setBadId] = useState(false);
+  const [badId, setBadId] = useState<BadId | null>(null);
   const root = useRef<HTMLDivElement>(null);
   // A switch moves between the visible rows (on) and the folded list (off) when it is turned on or off, so the element the person
   // pressed may be gone once the host answers. Focus is put back only then, and only if it is still where the press left it (or lost):
@@ -315,7 +325,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
   if (!canAddModels(provider, live)) return <p className="m-0 text-muted">{t(signInOnly(provider) ? "ai.models.need_signin" : "ai.models.need_key", { service })}</p>;
   const full = choice.models.length >= MODEL_LIMIT;
   const mine = live.modelNotice[provider] ?? null;
-  const problem = badId ? "invalid_id" : mine;
+  const problem: IdProblem | "invalid_id" | ModelProblem | null = badId?.rule ?? mine;
   // Claude Code has no list to fetch: its suggestions come with the status. OpenCode asks the host when the panel opens.
   const state = provider === "opencode" ? live.lists.opencode ?? { kind: "loading" as const } : null;
   const listed = state === null ? row.addable : state.kind === "loading" ? [] : state.models ?? row.addable;
@@ -358,6 +368,8 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
         <div className="flex flex-col gap-1">
           {ownedIds.map((id) => (
             <ModelRow key={id} provider={provider} live={live} id={id}>
+              {/* Where a switch sits on the other rows: names share one left edge (#527). */}
+              <span aria-hidden="true" className="w-9 shrink-0" />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="text-sm text-fg [overflow-wrap:anywhere]">{modelLabel(id)}</span>
                 <span className="text-13 text-muted [overflow-wrap:anywhere]">{id}</span>
@@ -393,11 +405,11 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
             {matching.length > SHOWN_MAX && <p className="m-0 text-13 text-muted">{t("ai.models.more", { shown: SHOWN_MAX, total: matching.length })}</p>}
             {matching.length === 0 && foldedAll.length > 0 && <p className="m-0 text-13 text-muted">{t("ai.models.no_match")}</p>}
             {full && <p className="m-0 text-13 text-muted">{t("ai.models.full", { max: MODEL_LIMIT })}</p>}
-            <ByIdForm provider={provider} live={live} full={full} invalid={problem === "invalid_id"} alertId={problem === null ? null : alertId} onInvalid={setBadId} />
+            <ByIdForm provider={provider} live={live} full={full} invalid={badId !== null || mine === "invalid_id"} alertId={problem === null ? null : alertId} onInvalid={setBadId} />
           </>
         )}
       </div>
-      {problem !== null && <Notice id={alertId} tone="warn" role="alert">{t(`ai.models.problem.${problem}`, { max: MODEL_LIMIT })}</Notice>}
+      {problem !== null && <Notice id={alertId} tone="warn" role="alert">{t(`ai.models.problem.${problem}`, { max: MODEL_LIMIT, prefix: MODEL_PREFIX[provider], count: badId?.count ?? 0 })}</Notice>}
     </div>
   );
 }

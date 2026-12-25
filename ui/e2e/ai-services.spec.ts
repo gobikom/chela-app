@@ -391,7 +391,9 @@ test("a service with no model in the menu and no Add a model control shows a tru
   await page.locator('[data-rail="settings"]').click();
   const panel = page.getByRole("tabpanel");
   const grok = panel.locator("li").filter({ hasText: "Grok" }).first();
-  await expect(grok.getByText("No Grok model in the menu to test.")).toBeVisible();
+  // Not signed in: the card asks to sign in and does not also say there is nothing to test (#527).
+  await expect(grok.getByText("Sign in to Grok to add its models.")).toBeVisible();
+  await expect(grok.getByText("No Grok model in the menu to test.")).toHaveCount(0);
   await expect(grok.getByRole("button", { name: /^Test/ })).toHaveCount(0);
   await expect(grok.getByText("Add a model for this service to test it.")).toHaveCount(0);
   await expectAxeClean(page, "no way to test");
@@ -467,8 +469,8 @@ async function openLanguage(page: Page, lang: "en" | "th") {
   }
 }
 const WORDS = {
-  en: { key: "API key for OpenCode", save: "Save", add: "Add a model", byId: "Add by id", addId: "Add", find: "Find a model", test: "Test", works: "✓ Works · tested just now", menu: "Model for new tasks", fallback: "Couldn't get the current list from OpenCode. Showing the built-in list.", invalid: "That id can't be used. Check how it starts and its characters.", noTest: "Claude Code models can't be tested here. If a model doesn't work, the task says so." },
-  th: { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", byId: "เพิ่มด้วยรหัสโมเดล", addId: "เพิ่ม", find: "ค้นหาโมเดล", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", menu: "โมเดลสำหรับงานใหม่", fallback: "ดึงรายชื่อล่าสุดจาก OpenCode ไม่ได้ จึงแสดงรายชื่อที่มากับแอปแทน", invalid: "ใช้รหัสนี้ไม่ได้ ตรวจดูตัวอักษรที่ขึ้นต้นและอักขระที่ใช้", noTest: "ทดสอบโมเดลของ Claude Code ที่นี่ไม่ได้ ถ้าโมเดลใช้ไม่ได้ งานจะแจ้งให้ทราบ" },
+  en: { key: "API key for OpenCode", save: "Save", add: "Add a model", byId: "Add by id", addId: "Add", find: "Find a model", test: "Test", works: "✓ Works · tested just now", menu: "Model for new tasks", fallback: "Couldn't get the current list from OpenCode. Showing the built-in list.", prefix: (p: string) => `Start the id with ${p}`, first: (p: string) => `After ${p}, start with an English letter or a number.`, noTest: "Claude Code models can't be tested here. If a model doesn't work, the task says so." },
+  th: { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", byId: "เพิ่มด้วยรหัสโมเดล", addId: "เพิ่ม", find: "ค้นหาโมเดล", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", menu: "โมเดลสำหรับงานใหม่", fallback: "ดึงรายชื่อล่าสุดจาก OpenCode ไม่ได้ จึงแสดงรายชื่อที่มากับแอปแทน", prefix: (p: string) => `ให้ขึ้นต้นรหัสด้วย ${p}`, first: (p: string) => `หลัง ${p} ให้เริ่มด้วยตัวอักษรภาษาอังกฤษหรือตัวเลข`, noTest: "ทดสอบโมเดลของ Claude Code ที่นี่ไม่ได้ ถ้าโมเดลใช้ไม่ได้ งานจะแจ้งให้ทราบ" },
 } as const;
 const opencodeCard = (page: Page) => page.getByRole("tabpanel").locator("li").filter({ has: page.locator("span.font-semibold", { hasText: /^OpenCode$/ }) });
 const claudeCard = (page: Page) => page.getByRole("tabpanel").locator("li").filter({ has: page.locator("span.font-semibold", { hasText: /^Claude \(Claude Code\)$/ }) });
@@ -531,7 +533,7 @@ for (const lang of ["en", "th"] as const) {
         await field.fill("kimi-k3");
         await field.press("Enter");
         await expect(field).toHaveAttribute("aria-invalid", "true");
-        await expect(card.getByRole("alert")).toHaveText(t.invalid);
+        await expect(card.getByRole("alert")).toHaveText(t.prefix("opencode/"));
         expect(await callsOf(page, "model")).toHaveLength(1);
         await expectAxeClean(page, `by id invalid ${lang} ${scheme} ${width}`);
         await expectControlBorderContrast(page, `by id invalid ${lang} ${scheme} ${width}`);
@@ -603,7 +605,7 @@ for (const lang of ["en", "th"] as const) {
     await field.fill("agent/-x");
     await field.press("Enter");
     await expect(field).toHaveAttribute("aria-invalid", "true");
-    await expect(card.getByRole("alert")).toHaveText(t.invalid);
+    await expect(card.getByRole("alert")).toHaveText(t.first("agent/"));
     // The OpenCode card is not touched by it.
     expect(await callsOf(page, "list")).toEqual([]);
     expect(await callsOf(page, "model")).toEqual([{ action: "model", provider: "claude_code", model: "agent/opus", on: true }]);
@@ -643,8 +645,8 @@ test("an older chela: keys still save, Test is hidden and the page says to updat
 
 // ---- Grok and ChatGPT: "Add a model" by id, and Test on each model's own row (no Test in the card header). Same faked host.
 const SUB_WORDS = {
-  en: { add: "Add a model", byId: "Add by id", addId: "Add", test: "Test", works: "✓ Works · tested just now", noModel: "No Grok model in the menu to test.", needSignin: "Sign in to Grok to add its models.", invalid: "That id can't be used. Check how it starts and its characters.", hint: /^Starts with grok-sub\//, signedIn: "Signed in" },
-  th: { add: "เพิ่มโมเดล", byId: "เพิ่มด้วยรหัสโมเดล", addId: "เพิ่ม", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", noModel: "ไม่มีโมเดลของ Grok ในเมนูให้ทดสอบ", needSignin: "เข้าสู่ระบบ Grok เพื่อเพิ่มโมเดลของบริการนี้", invalid: "ใช้รหัสนี้ไม่ได้ ตรวจดูตัวอักษรที่ขึ้นต้นและอักขระที่ใช้", hint: /^ขึ้นต้นด้วย grok-sub\//, signedIn: "เข้าสู่ระบบแล้ว" },
+  en: { add: "Add a model", byId: "Add by id", addId: "Add", test: "Test", works: "✓ Works · tested just now", noModel: "No Grok model in the menu to test.", needSignin: "Sign in to Grok to add its models.", prefix: (p: string) => `Start the id with ${p}`, first: (p: string) => `After ${p}, start with an English letter or a number.`, hint: /^Starts with grok-sub\//, signedIn: "Signed in" },
+  th: { add: "เพิ่มโมเดล", byId: "เพิ่มด้วยรหัสโมเดล", addId: "เพิ่ม", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", noModel: "ไม่มีโมเดลของ Grok ในเมนูให้ทดสอบ", needSignin: "เข้าสู่ระบบ Grok เพื่อเพิ่มโมเดลของบริการนี้", prefix: (p: string) => `ให้ขึ้นต้นรหัสด้วย ${p}`, first: (p: string) => `หลัง ${p} ให้เริ่มด้วยตัวอักษรภาษาอังกฤษหรือตัวเลข`, hint: /^ขึ้นต้นด้วย grok-sub\//, signedIn: "เข้าสู่ระบบแล้ว" },
 } as const;
 const subCard = (page: Page, name: string) => page.getByRole("tabpanel").locator("li").filter({ has: page.locator("span.font-semibold", { hasText: new RegExp(`^${name}$`) }) });
 
@@ -677,7 +679,7 @@ for (const lang of ["en", "th"] as const) {
         await field.fill("chatgpt-codex/gpt-6.2");
         await field.press("Enter");
         await expect(field).toHaveAttribute("aria-invalid", "true");
-        await expect(card.getByRole("alert")).toHaveText(t.invalid);
+        await expect(card.getByRole("alert")).toHaveText(t.prefix("grok-sub/"));
         expect(await callsOf(page, "model")).toEqual([]);
         await expectAxeClean(page, `grok invalid ${lang} ${scheme} ${width}`);
         await field.fill("grok-sub/grok-4.7");

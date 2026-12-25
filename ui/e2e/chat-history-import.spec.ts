@@ -392,3 +392,32 @@ for (const lang of ["en", "th"] as const) {
     }
   }
 }
+
+// #527: at the narrowest window the folder chip gives way before the title, a long title wraps to two lines at most with the full title as a tooltip,
+// the folder select is capped at 200px while find keeps 180px, and folders with no chat under the current find are disabled in place.
+for (const scheme of ["light", "dark"] as const) {
+  test(`#527 picker row and filters at 960px (${scheme}): chip shrinks first, title at most 2 lines, select capped, empty folders disabled, axe`, async ({ page }) => {
+    const w = await start(page, "many", { lang: "en", scheme, size: [960, 640] });
+    const long = "Clean up the customer list and remove duplicate names from last year";
+    const label = page.locator("[data-import-row]").filter({ hasText: long }).locator("label span[title]").first();
+    await expect(label).toHaveAttribute("title", long);
+    const lines = await label.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+    expect(lines, "title lines").toBeLessThanOrEqual(2);
+    const chips = await page.locator("[data-import-folder-chip]").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+    for (const width of chips) { expect(width).toBeGreaterThanOrEqual(34); expect(width).toBeLessThanOrEqual(78.5); }
+    const select = page.getByLabel("Folder", { exact: true });
+    expect((await select.boundingBox())!.width).toBeLessThanOrEqual(200.5);
+    expect((await page.locator("[data-import-find]").boundingBox())!.width).toBeGreaterThanOrEqual(179.5);
+    await noHorizontalScroll(page, `row ${scheme}`);
+    await page.locator("[data-import-find]").fill("login");
+    await expect(page.locator("[data-import-row]")).toHaveCount(1);
+    await expect(select.locator("option")).toHaveText(["All folders", "receipts (0)", "shop (1)", "สรุปประชุมประจำสัปดาห์ (0)", "No folder (0)"]);
+    await expect(select.locator("option:disabled")).toHaveText(["receipts (0)", "สรุปประชุมประจำสัปดาห์ (0)", "No folder (0)"]);
+    await page.getByRole("button", { name: w.selectNew }).focus();
+    await expectAxeClean(page, `527 ${scheme}`);
+    const shots = process.env.SHOTS_527;
+    await page.locator("[data-import-find]").fill("");
+    await expect(page.locator("[data-import-row]").first()).toBeVisible();
+    if (shots) await page.locator("[data-import-list]").screenshot({ path: `${shots}/picker-960-${scheme}.png` });
+  });
+}
