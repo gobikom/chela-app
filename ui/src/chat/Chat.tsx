@@ -29,7 +29,7 @@ import { TipButton } from "../ui/Tooltip";
 import { ApprovalCard } from "./ApprovalCard";
 import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
-import { replyNumbers } from "./reply-numbers";
+import { useReplyConverter } from "./reply-numbers";
 import { noteKey } from "./continue-prompt";
 import { EarlierMessages } from "./EarlierMessages";
 import { skillsOffered } from "../layout/screen";
@@ -374,8 +374,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
   // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
   const busy = running || waiting;
-  const numbers = useMemo(() => replyNumbers(shown), [shown]);
-  const convertShown = useCallback((m: Message) => convert(m, numbers.get(m.id) ?? null), [numbers]);
+  const convertShown = useReplyConverter(shown, convert);
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
     isRunning: busy,

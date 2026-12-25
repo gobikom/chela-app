@@ -172,7 +172,7 @@ body:lang(ja) {
 body:lang(zh-Hans) {
   font-size-adjust: 0.49;
 }
-/* A form control's UA \`font\` shorthand resets font-size-adjust to none, and Tailwind's preflight restores every other font property but this one:
+/* A form control's UA `font` shorthand resets font-size-adjust to none, and Tailwind's preflight restores every other font property but this one:
    without this the buttons, fields and selects stay at the unadjusted size beside the adjusted text. */
 button,
 input,
