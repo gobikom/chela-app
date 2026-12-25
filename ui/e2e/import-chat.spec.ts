@@ -29,10 +29,10 @@ test("EN: imports a Claude Code file, opens it read-only and finds text in it", 
   await expect(closed.getByRole("button", { name: /Import/ })).toHaveCount(0);
   await chooseFile(page, { name: "session.jsonl", buffer: Buffer.from(FILE) });
 
-  await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
-  // The title (the first thing typed) also sits under the heading, so the message is looked for in the chat itself.
+  await expect(page.getByRole("heading", { name: "Where is the quarterly report?" })).toBeFocused();
+  // The title (the first thing typed) is the heading (#522) and the source sits under it; the message is looked for in the chat itself.
   const messages = page.locator("[data-closed-message]");
-  await expect(page.locator("[data-closed-detail]")).toHaveText("Where is the quarterly report?");
+  await expect(page.locator("[data-closed-detail]")).toHaveText("Imported from Claude Code");
   await expect(messages.getByText("Where is the quarterly report?")).toBeVisible();
   await expect(page.getByText("It is in the finance folder.")).toBeVisible();
   await expect(page.getByText("TOOL OUTPUT")).toHaveCount(0);
@@ -69,7 +69,7 @@ test("EN: Continue in chela starts a new task; the new bubble shows only the typ
   const bridge = await installFakeBridge(page);
   await page.goto(MANAGED_ROUTE);
   await chooseFile(page, { name: "session.jsonl", buffer: Buffer.from(FILE) });
-  await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Where is the quarterly report?" })).toBeFocused();
 
   const section = page.locator("[data-continue]");
   await expect(section.getByRole("heading", { name: "Continue in chela" })).toBeVisible();
@@ -102,11 +102,11 @@ test("EN: in a long imported chat the Continue box stays in view and the list op
     message: { role: i % 2 ? "assistant" : "user", content: i % 2 ? [{ type: "text", text: `Reply number ${i}` }] : `Question number ${i}` },
   })).map((record) => JSON.stringify(record)).join("\n");
   await chooseFile(page, { name: "long.jsonl", buffer: Buffer.from(long) });
-  await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Question number 0" })).toBeFocused();
 
   // The box is in the window without any scrolling, and so is the heading; only the messages scroll.
   await expect(page.getByRole("textbox", { name: "Message to chela" })).toBeInViewport({ ratio: 1 });
-  await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("heading", { name: "Question number 0" })).toBeInViewport({ ratio: 1 });
   await expect(page.getByText("Reply number 59")).toBeInViewport();
   await expect(page.locator("[data-closed-message]").getByText("Question number 0", { exact: true })).not.toBeInViewport();
   // The prompt-status line never shows a raw key.
@@ -119,7 +119,7 @@ test("EN: the transcript scrolls from the keyboard in a plain-text chat, and the
   // Only user messages: plain text, nothing tabbable inside the list.
   const plain = Array.from({ length: 60 }, (_, i) => JSON.stringify({ type: "user", message: { role: "user", content: `Plain question ${i}` } })).join("\n");
   await chooseFile(page, { name: "plain.jsonl", buffer: Buffer.from(plain) });
-  const heading = page.getByRole("heading", { name: "Imported from Claude Code" });
+  const heading = page.getByRole("heading", { name: "Plain question 0" });
   await expect(heading).toBeFocused();
   const region = page.getByRole("region", { name: "Chat messages (scrollable)" });
   for (let i = 0; i < 10 && !(await region.evaluate((el) => el === document.activeElement)); i += 1) await page.keyboard.press("Tab");
