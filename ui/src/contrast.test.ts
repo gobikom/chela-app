@@ -159,6 +159,7 @@ const CHIPS = [
   "t|warn|bg>warn@tint|warn on bg (strip)",
   "t|accent-t|card>accent@.12|accent badge",
   "t|text2|card>ctl-h|neutral badge",
+  "t|dim|card>ctl-h|inert badge",
   "t|ok|card>ok@tint|ok badge",
   "t|accent-fg|accent|count badge",
   "t|accent-t|bg>accent@.12|accent badge on bg",

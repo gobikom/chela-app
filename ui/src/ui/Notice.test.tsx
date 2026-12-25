@@ -114,6 +114,7 @@ describe("Badge", () => {
     ["warn", "bg-warn/[.12]", "text-warn"],
     ["bad", "bg-bad/[.14]", "text-bad"],
     ["ok", "bg-ok/[.12]", "text-ok"],
+    ["inert", "bg-ctl-h", "text-dim"],
   ] as const)("BD2: %s maps to its two classes", (tone, bg, fg) => {
     render(<Badge tone={tone}>x</Badge>);
     expect(screen.getByText("x")).toHaveClass(bg, fg);
@@ -126,7 +127,7 @@ describe("Badge", () => {
     expect(ref.current).toHaveAttribute("data-offline-chip");
   });
   it("BD4: no transition and no legacy padding or weight", () => {
-    for (const tone of ["neutral", "accent", "warn", "bad", "ok"] as const) {
+    for (const tone of ["neutral", "accent", "warn", "bad", "ok", "inert"] as const) {
       const cls = badgeClasses({ tone });
       expect(cls).not.toMatch(/transition|(?:^| )px-2(?:\.5)?(?= |$)|font-medium/);
     }
