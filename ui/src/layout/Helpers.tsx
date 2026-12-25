@@ -5,7 +5,7 @@ import type { Helper } from "../bridge/store";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
-import { HelperName, progressText } from "../chat/HelperCard";
+import { HelperModel, HelperName, progressText } from "../chat/HelperCard";
 import { STATUS_KEY, clock, helperElapsed } from "../chat/helper-time";
 
 /** At most this many rows are drawn; the rest are counted. */
@@ -30,7 +30,7 @@ function Mark({ status }: { status: Helper["status"] }) {
   if (status === "running") {
     return <span aria-hidden="true" className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-muted border-t-transparent motion-reduce:animate-none" />;
   }
-  const glyph = status === "ok" ? "✓" : status === "error" || status === "timeout" ? "✕" : "•";
+  const glyph = status === "ok" ? "✓" : status === "error" || status === "timeout" ? "✕" : status === "background" ? "…" : "•";
   return <span aria-hidden="true" className="inline-block w-3 shrink-0 text-center text-xs">{glyph}</span>;
 }
 
@@ -53,8 +53,8 @@ export function Helpers() {
   if (helpers.length === 0) return null;
   const rows = ordered(helpers);
   const shown = rows.slice(0, HELPER_ROWS);
-  // A model id is drawn only when it is one this app already knows (offered, or this task's own); any other reads "—".
-  const label = (id: string | null) => (id !== null && (id === taskModel || models.some((m) => m.id === id)) ? modelLabel(id) : "—");
+  // A model this app lists (offered, or this task's own) reads by its name; any other id reads as it was sent; "—" only with no id.
+  const label = (id: string | null) => (id === null ? "—" : id === taskModel || models.some((m) => m.id === id) ? modelLabel(id) : id);
   return (
     <Card as="section" aria-labelledby="helpers-title">
       <h2 id="helpers-title" className="text-sm font-semibold">{t("workspace.helpers.title")}</h2>
@@ -68,7 +68,7 @@ export function Helpers() {
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               <span className="font-medium text-fg"><HelperName helper={h} /></span>
               {" · "}
-              <bdi dir="ltr">{label(h.model)}</bdi>
+              <HelperModel id={h.model} text={label(h.model)} />
               {" · "}
               {t(`workspace.helpers.status.${STATUS_KEY[h.status]}`)}
               {/* chela's own counts, plain text (never a live region): "7 tools · last: search" */}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import { NameList } from "./NameList";
-import { NOTE, SECTION } from "./screen";
+import { NOTE, onClaudeCodeModel, SECTION } from "./screen";
 import { Card } from "../ui/Card";
 import { Disclosure } from "../ui/Disclosure";
 import type { SkillSource } from "../protocol";
@@ -59,7 +59,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
         <p className="font-semibold">
           {count === null ? t("skills.unknown") : count === 0 ? t("skills.count_zero") : t("skills.count", { count })}
         </p>
-        {info?.provider === "claude_code" && <p className="text-muted">{t("skills.agent_model")}</p>}
+        {onClaudeCodeModel(info) && <p className="text-muted">{t("skills.agent_model")}</p>}
       </Card>
       {showNames && (
         <>

@@ -2,12 +2,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import type { AgentSource } from "../protocol";
-import { Badge } from "../ui/Badge";
 import { Card } from "../ui/Card";
 import { Disclosure } from "../ui/Disclosure";
 import { RowButton } from "../ui/RowButton";
 import { AgentDetails } from "./AgentDetails";
-import { NOTE, SECTION } from "./screen";
+import { NOTE, onClaudeCodeModel, SECTION } from "./screen";
 
 /** The groups, in the order shown: chela's own `source` values, nothing guessed. */
 export const AGENT_GROUPS: readonly AgentSource[] = ["project", "user", "built_in"];
@@ -59,7 +58,6 @@ export function Agents() {
                         <bdi dir="ltr" className="min-w-0 break-all font-mono text-xs text-fg">{item.name}</bdi>
                         {item.description && <span id={`${idBase}-${item.name}`} dir="auto" className="truncate text-xs text-muted">{item.description}</span>}
                       </span>
-                      <Badge className="shrink-0">{t(`agents.source_${source}`)}</Badge>
                     </RowButton>
                   </li>
                 ))}
@@ -69,7 +67,7 @@ export function Agents() {
           {list.hidden > 0 && <p className={NOTE}>{t("agents.hidden", { count: list.hidden })}</p>}
         </>
       ) : (
-        <p className="text-sm">{t(info?.provider === "claude_code" ? "agents.agent_model" : "agents.unavailable")}</p>
+        <p className="text-sm">{t(onClaudeCodeModel(info) ? "agents.agent_model" : "agents.unavailable")}</p>
       )}
     </div>
   );

@@ -37,7 +37,7 @@ beforeEach(async () => {
 });
 
 describe("Agents list", () => {
-  it("groups by chela's source with a count, names in bdi dir=ltr, a source badge and the description per row; Built-in starts collapsed", async () => {
+  it("groups by chela's source with a count, names in bdi dir=ltr, the description per row and no source pill; Built-in starts collapsed", async () => {
     taskInfo();
     const { container } = render(<Agents />, { wrapper });
     const heads = screen.getAllByRole("button", { expanded: true }).map((b) => b.textContent?.replace(/Project$|Your agents$/, ""));
@@ -47,11 +47,25 @@ describe("Agents list", () => {
     expect(screen.queryByRole("button", { name: /general-purpose/ })).toBeNull();
     const row = screen.getByRole("button", { name: /code-reviewer/ });
     expect(within(row).getByText("Reviews a change for bugs. Reads only.")).toBeInTheDocument();
-    expect(within(row).getByText(en["agents.source_project"])).toBeInTheDocument();
+    // The group's title already names the source, so the row carries no pill (the details view still names it).
+    expect(within(row).queryByText(en["agents.source_project"])).toBeNull();
     expect(container.querySelector('bdi[dir="ltr"]')?.textContent).toBe("code-reviewer");
     await userEvent.click(builtIn);
     expect(screen.getByRole("button", { name: /general-purpose/ })).toBeInTheDocument();
-    expect(screen.getByText(en["agents.hidden"].replace("{{count}}", "2"))).toBeInTheDocument();
+    expect(screen.getByText(en["agents.hidden_other"].replace("{{count}}", "2"))).toBeInTheDocument();
+    expect(en["agents.hidden_other"]).toContain("names can't be used");
+  });
+  it("one agent that is not shown reads in the singular", () => {
+    taskInfo({ items: [{ name: "general-purpose", source: "built_in", description: "A general helper." }], hidden: 1 });
+    render(<Agents />, { wrapper });
+    expect(screen.getByText(en["agents.hidden_one"])).toBeInTheDocument();
+  });
+  it("the details view still names the source", async () => {
+    taskInfo();
+    render(<Agents />, { wrapper });
+    await userEvent.click(screen.getByRole("button", { name: /code-reviewer/ }));
+    const region = screen.getByRole("region", { name: en["agents.detail_label"] });
+    expect(within(region).getByText(en["agents.source_project"])).toBeInTheDocument();
   });
   it("a description is text, never markup, in the list and in the details", async () => {
     taskInfo();

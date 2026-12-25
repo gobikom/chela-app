@@ -323,6 +323,14 @@ test("already imported: after a relaunch the rows show Already imported and Sele
   await page.getByRole("button", { name: w.selectNew }).click();
   await expect(page.locator("[data-import-run]")).toHaveText("Import 2 chats");
   await expect(box(page, "Fix the login page on the shop site")).not.toBeChecked();
+  // An imported row's box is drawn in the Checkbox's disabled paint (half-strength edge and fill), stays focusable (aria-disabled, not `disabled`) and keeps its name.
+  const imported = box(page, "Fix the login page on the shop site");
+  await expect(imported).toHaveAttribute("aria-disabled", "true");
+  await imported.focus();
+  await expect(imported).toBeFocused();
+  const paint = await imported.evaluate((el) => ({ edge: getComputedStyle(el).borderTopColor, fill: getComputedStyle(el).backgroundColor }));
+  expect(paint.edge).toMatch(/, 0\.5\)$/);
+  expect(paint.fill).toMatch(/, 0\.5\)$/);
 });
 
 test("cap: Select all new ticks 20 of 22, the other two are aria-disabled and the warning says why", async ({ page }) => {

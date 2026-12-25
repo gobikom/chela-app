@@ -96,6 +96,27 @@ describe("the live helper card", () => {
     }
   });
 
+  it("a background helper that is not known to have ended reads 'Working in the background' with a still mark, not Stopped", async () => {
+    vi.useRealTimers();
+    const { container } = render(turn([step("t0", { status: "stopped" })], [helper(0, { status: "background", background: true, endedAt: NOW - 1_000 })], {}, false));
+    await userEvent.setup().click(screen.getByRole("button", { name: /Worked for/ }));
+    const card = screen.getByRole("button", { name: /Explore helper/ });
+    expect(card).toHaveTextContent("Working in the background");
+    expect(card).not.toHaveTextContent("Stopped");
+    expect(container.querySelector(".animate-spin")).toBeNull();
+    expect(container.querySelector("[data-helper-card=background]")).not.toBeNull();
+  });
+
+  it("the details show a model id the app does not list as sent, truncated with the whole id in a tooltip", async () => {
+    vi.useRealTimers();
+    const id = "agent/some-model-the-app-does-not-list-1234567890";
+    render(turn([step("t0")], [helper(0, { model: id })], { model: (m) => (m === null ? "—" : m) }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /Explore helper/ }));
+    const shown = screen.getByText(id);
+    expect(shown).toHaveAttribute("title", id);
+    expect(shown.className).toContain("truncate");
+  });
+
   it("opens in place with Enter, keeps focus on the header and shows Asked, Answer, Model, Time, Tools used and Status", async () => {
     vi.useRealTimers();
     const user = userEvent.setup();

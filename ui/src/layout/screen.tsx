@@ -4,6 +4,12 @@ export const SECTION = "lbl mb-2 mt-8";
 export const NOTE = "mt-2 text-sm text-muted";
 
 /**
+ * The task runs on a Claude Code model: chela's own agents and per-turn skills are not available there (skills come from Claude Code;
+ * chela#536 tracks the engine side). One check for the Agents page, the Skills page and the chat's skill picker, so they cannot drift.
+ */
+export const onClaudeCodeModel = (info: { provider: string } | null | undefined): boolean => info?.provider === "claude_code";
+
+/**
  * Page frame (v6 `.pagewrap` / `.page`): a column that scrolls on its own, a 900px page with the title and its one-line
  * intro, then the page's tabs. The app body never scrolls; this does.
  */

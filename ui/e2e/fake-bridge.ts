@@ -50,6 +50,11 @@ export type FakeBridge = {
   skills: Map<string, { status: "ok"; description: string } | { status: "none" | "unavailable" }>;
   /** A fixed error code: a `managed_prompt` is then only receipted and answered with that `error` (chela refused it, no turn runs). */
   refuse: string | null;
+  /** While true, the refusal (`refuse`) or the skipped repeat (`duplicate`) is not sent until `releaseAnswer()`: the message shows first, then the line, as with a real chela. */
+  holdAnswer: boolean;
+  releaseAnswer: () => void;
+  /** While true, a `managed_prompt` is receipted and answered like chela's repeat check does: `turn_ended` with `duplicate_skipped`, no turn and no reply. */
+  duplicate: boolean;
   /** While true, a `managed_prompt`'s turn is not ended (queued, started, reply text only) until `releaseTurn()`. */
   holdTurn: boolean;
   /** While true, a `managed_prompt`'s turn starts but sends no reply text: the test pushes the frames itself (#467). */
@@ -112,7 +117,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
     skills: new Map(),
-    refuse: null, holdTurn: false, quietTurn: false, releaseTurn: () => {},
+    refuse: null, holdAnswer: false, releaseAnswer: () => {}, duplicate: false, holdTurn: false, quietTurn: false, releaseTurn: () => {},
     holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
     setModels: (next) => {
       base = { ...base, models: next, default_model: next[0]?.id ?? null };
@@ -235,8 +240,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       }
       if (command.type === "managed_prompt") {
         ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
-        if (bridge.refuse !== null) {
-          ws.send(JSON.stringify({ type: "error", code: bridge.refuse }));
+        const answer = bridge.refuse !== null ? { type: "error", code: bridge.refuse } : bridge.duplicate ? { type: "turn_ended", stop_reason: "duplicate_skipped" } : null;
+        if (answer !== null) {
+          if (bridge.holdAnswer) bridge.releaseAnswer = () => { bridge.holdAnswer = false; ws.send(JSON.stringify(answer)); };
+          else ws.send(JSON.stringify(answer));
           return;
         }
         ws.send(JSON.stringify({ type: "turn_started" }));

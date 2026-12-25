@@ -1161,3 +1161,49 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(useStore.getState().taskInfo).toBeNull();
   });
 });
+
+describe("a skipped repeat and the turn summary's owner", () => {
+  it("duplicate_skipped with no turn running sets the fixed error code; the next prompt clears it", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    s.addUser("yes");
+    useStore.getState().apply({ type: "turn_ended", stop_reason: "duplicate_skipped" });
+    expect(useStore.getState().error).toBe("duplicate_skipped");
+    expect(useStore.getState().running).toBe(false);
+    useStore.getState().addUser("yes, please");
+    expect(useStore.getState().error).toBeNull();
+  });
+
+  it("a turn that ends is owned by the latest reply, and a later message does not move it", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    s.addUser("q");
+    useStore.getState().apply({ type: "turn_started" });
+    useStore.getState().apply({ type: "tool_started", id: "a", name: "bash" });
+    useStore.getState().apply({ type: "text", text: "a" });
+    useStore.getState().apply({ type: "turn_ended", stop_reason: "done" });
+    const owner = useStore.getState().messages.find((m) => m.role === "assistant")!.id;
+    expect(useStore.getState().turnOwner).toBe(owner);
+    useStore.getState().addUser("refused");
+    expect(useStore.getState().turnOwner).toBe(owner);
+    useStore.getState().apply({ type: "turn_started" });
+    expect(useStore.getState().turnOwner).toBeNull();
+  });
+
+  it("a background helper becomes background only on a clean end the person did not stop", () => {
+    const run = (stop: boolean, reason: string) => {
+      useStore.setState(useStore.getInitialState(), true);
+      const s = useStore.getState();
+      s.setConnection("open");
+      s.apply({ type: "turn_started" });
+      s.apply({ type: "helper_started", helper: 0, kind: "explore", model: null, background: true });
+      s.apply({ type: "helper_started", helper: 1, kind: "explore", model: null });
+      if (stop) useStore.getState().noteStop();
+      useStore.getState().apply({ type: "turn_ended", stop_reason: reason });
+      return useStore.getState().helpers.map((h) => h.status);
+    };
+    expect(run(false, "done")).toEqual(["background", "stopped"]);
+    expect(run(true, "done")).toEqual(["stopped", "stopped"]);
+    expect(run(false, "interrupted")).toEqual(["stopped", "stopped"]);
+  });
+});

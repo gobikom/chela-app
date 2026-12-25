@@ -20,8 +20,8 @@ const INFO = {
   },
 };
 const WORDS = {
-  en: { skills: "Skills", agents: "Agents", project: /^Project agents/, user: /^Your agents/, builtIn: /^Built-in/, details: "Agent details", back: "Back to agents", hidden: "Not shown: 1" },
-  th: { skills: "สกิล", agents: "เอเจนต์", project: /^เอเจนต์ของโปรเจกต์/, user: /^เอเจนต์ของคุณ/, builtIn: /^ในตัว/, details: "รายละเอียดเอเจนต์", back: "กลับไปที่เอเจนต์", hidden: "ที่ไม่แสดง: 1" },
+  en: { skills: "Skills", agents: "Agents", project: /^Project agents/, user: /^Your agents/, builtIn: /^Built-in/, details: "Agent details", back: "Back to agents", hidden: "1 agent was not shown because its name can't be used." },
+  th: { skills: "สกิล", agents: "เอเจนต์", project: /^เอเจนต์ของโปรเจกต์/, user: /^เอเจนต์ของคุณ/, builtIn: /^ในตัว/, details: "รายละเอียดเอเจนต์", back: "กลับไปที่เอเจนต์", hidden: "มีเอเจนต์ 1 รายการที่ไม่ได้แสดง เพราะใช้ชื่อนั้นไม่ได้" },
 } as const;
 
 for (const lang of ["en", "th"] as const) {

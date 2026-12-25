@@ -35,7 +35,7 @@ describe("Helpers card", () => {
     }
   });
 
-  it("shows running first, newest first, a summary and the model only when known", () => {
+  it("shows running first, newest first, a summary, and a model the app does not list as its own id", () => {
     vi.useFakeTimers();
     const t0 = Date.now();
     render(<Helpers />, { wrapper });
@@ -48,11 +48,46 @@ describe("Helpers card", () => {
     const rows = within(screen.getByRole("region", { name: "Helpers" })).getAllByRole("listitem");
     expect(rows.map((r) => r.textContent)).toEqual([
       "General helper · — · Running0:04",
-      "Copy of this task · — · Running0:04",
+      "Copy of this task · unknown/model-x · Running0:04",
       "✓Explore helper · claude-sonnet-5 · Done1:01",
     ]);
     expect(screen.getByText("2 running")).toBeInTheDocument();
-    expect(screen.queryByText("unknown/model-x", { exact: false })).not.toBeInTheDocument();
+    // An id the app does not list is shown as sent, with the whole id in its tooltip; "—" is only for no id at all.
+    expect(screen.getByText("unknown/model-x")).toHaveAttribute("title", "unknown/model-x");
+    expect(screen.getByText("—")).not.toHaveAttribute("title");
+  });
+
+  it("a background helper whose turn ended cleanly reads 'Working in the background', not 'Stopped'; a plain one still reads Stopped", async () => {
+    const { container } = render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "turn_started" }, 1_000);
+      useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null, background: true }, 1_000);
+      useStore.getState().apply({ type: "helper_started", helper: 1, kind: "general", model: null }, 1_000);
+      useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }, 2_000);
+    });
+    const rows = screen.getAllByRole("listitem");
+    const bg = rows.find((r) => r.textContent?.includes("Explore helper"))!;
+    const plain = rows.find((r) => r.textContent?.includes("General helper"))!;
+    expect(bg).toHaveTextContent("Working in the background");
+    expect(bg).not.toHaveTextContent("Stopped");
+    expect(bg.querySelector(".animate-spin")).toBeNull();
+    expect(bg.querySelector("li > span:first-child")).toHaveAttribute("aria-hidden", "true");
+    expect(plain).toHaveTextContent("Stopped");
+    expect(container.querySelector("[data-helper=background]")).not.toBeNull();
+    await act(async () => { await i18n.changeLanguage("th"); });
+    expect(screen.getByText(/ทำงานอยู่เบื้องหลัง/)).toBeInTheDocument();
+  });
+
+  it("a background helper is still Stopped when the person pressed Stop or the turn did not end cleanly", () => {
+    render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "turn_started" }, 1_000);
+      useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null, background: true }, 1_000);
+      useStore.getState().noteStop();
+      useStore.getState().apply({ type: "turn_ended", stop_reason: "interrupted" }, 2_000);
+    });
+    expect(screen.getByRole("listitem")).toHaveTextContent("Stopped");
+    expect(screen.getByRole("listitem")).not.toHaveTextContent("background");
   });
 
   it("caps the rows and counts the rest", () => {
