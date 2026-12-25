@@ -435,6 +435,33 @@ async fn task_info_carries_checked_skill_names_and_instruction_layers() {
     );
     let older = task_info_for(support::PROCESS_START).await;
     assert!(older.get("skill_list").is_none() && older.get("instructions").is_none());
+    assert!(older.get("agent_list").is_none());
+}
+
+/// chela's agent list crosses as checked data: a bad name or source is only counted, the definition's
+/// path never rides along, and a chela that sends none adds no key.
+#[tokio::test]
+async fn task_info_carries_checked_agents() {
+    use serde_json::json;
+    let listed = task_info_for(concat!(
+        r#"{"type":"process_start","seq":0,"version":"1.56.0","skill_count":0,"mcp_server_count":0,"#,
+        r#""agents":[{"name":"code-reviewer","source":"project","description":"Reads only.","path":"/private-agent"},"#,
+        r#"{"name":"Bad Name","source":"user"},{"name":"x","source":"elsewhere"},"#,
+        r#"{"name":"general","source":"built-in"}]}"#
+    ))
+    .await;
+    assert_eq!(
+        listed["agent_list"],
+        json!({"items":[
+            {"name":"code-reviewer","source":"project","description":"Reads only."},
+            {"name":"general","source":"built_in"}
+        ],"hidden":2})
+    );
+    let text = listed.to_string();
+    assert!(
+        !text.contains("private-") && !text.contains("Bad Name"),
+        "{text}"
+    );
 }
 
 // ---- Staged start (C2a): `prepare` -> `Pending::ready` -> `Startup::activate`. ----
