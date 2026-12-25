@@ -6,6 +6,7 @@ import { Connectors } from "./Connectors";
 import { Page } from "./screen";
 import { Sidebar } from "./Sidebar";
 import { Skills } from "./Skills";
+import { Agents } from "./Agents";
 import type { TabState } from "./TaskStatus";
 import { ModelChoiceProvider } from "./model-choice";
 import { Palette, PaletteProvider } from "./Palette";
@@ -16,6 +17,7 @@ import { SafetyProvider } from "./safety";
 import { Icon } from "../ui/icons";
 import { useOnline } from "./online";
 import { Badge } from "../ui/Badge";
+import { PageTabs, type PageTab } from "../ui/PageTabs";
 import { noticeClasses, NoticeIcon } from "../ui/Notice";
 
 /** The screens the sidebar reaches. `tasks` is the task view itself (the header tabs and the sidebar both lead to it). */
@@ -206,7 +208,16 @@ export function TaskView({ className, panel, children }: {
 function SkillsScreen() {
   const { t } = useTranslation();
   const heading = useHeadingFocus();
-  return <Page title={t("skills.title")} intro={t("skills.intro")} heading={heading}><Skills /></Page>;
+  // Agents sit beside Skills as a second tab of the same screen (the rail has one slot for both).
+  const [tab, setTab] = useState<"skills" | "agents">("skills");
+  const tabs: PageTab<"skills" | "agents">[] = [{ id: "skills", label: t("skills.tab") }, { id: "agents", label: t("agents.tab") }];
+  return (
+    <Page title={t("skills.title")} intro={t("skills.intro")} heading={heading}>
+      <PageTabs group="skills" label={t("agents.tabs_label")} tabs={tabs} active={tab} onChange={setTab}>
+        {tab === "skills" ? <Skills /> : <Agents />}
+      </PageTabs>
+    </Page>
+  );
 }
 
 function ConnectorsScreen() {

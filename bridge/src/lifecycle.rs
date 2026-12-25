@@ -158,6 +158,7 @@ impl TaskInfo {
             skills: counts.skills,
             connectors: counts.connectors,
             skill_list: lists.skills.clone(),
+            agent_list: lists.agents.clone(),
             instructions: lists.instructions.clone(),
             skill_details: Some(true),
         }

@@ -146,6 +146,11 @@ export type UiEvent =
      * counts the rest. Absent when chela sent none (an older chela). The Skills screen shows them only behind SHOW_SKILL_NAMES.
      */
     skill_list?: SkillList;
+    /**
+     * chela's own agents (name, source, the author's one-line description). Third-party text: shown in the window only, kept in
+     * memory for the open chat, never logged or stored. Absent when chela sent none.
+     */
+    agent_list?: AgentList;
     /** chela's instruction layers (#224): fixed kinds and counts, never a path. Absent from an older chela. */
     instructions?: InstructionRow[];
     /** Present (true) only when this bridge answers `skill_info`; an older bridge refuses it, so the UI never sends it then. */
@@ -180,6 +185,17 @@ export type PreviewRefusal = (typeof PREVIEW_REFUSALS)[number];
 export const SKILL_SOURCES = ["project_commands", "project_skills", "other"] as const;
 export type SkillSource = (typeof SKILL_SOURCES)[number];
 export type SkillList = { items: { name: string; source: SkillSource }[]; hidden: number };
+
+/** Where chela found an agent (bridge/src/protocol.rs `AgentSource`). */
+export const AGENT_SOURCES = ["project", "user", "built_in"] as const;
+export type AgentSource = (typeof AGENT_SOURCES)[number];
+export type AgentList = { items: { name: string; source: AgentSource; description?: string }[]; hidden: number };
+/** The most agents kept (bridge/src/start_lists.rs `MAX_AGENTS`). */
+export const MAX_AGENT_NAMES = 200;
+/** The longest agent description the UI keeps, in characters (the bridge cuts at the same number). */
+export const MAX_AGENT_DESCRIPTION = 240;
+/** An agent name the UI will render: `^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$` (the bridge checks the same; the UI checks again). */
+export const agentNameOk = (name: unknown): name is string => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$/.test(name);
 /** The instruction layers chela reports (bridge/src/protocol.rs `InstructionKind`). */
 export const INSTRUCTION_KINDS = ["claude", "codex", "chela", "folder"] as const;
 export type InstructionKind = (typeof INSTRUCTION_KINDS)[number];
@@ -221,7 +237,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -247,7 +263,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", instructions: "instructions?", skill_details: "boolean?",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string" },
   helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
@@ -279,6 +295,31 @@ function readSkillList(value: unknown): SkillList | null {
     if (!skillNameOk(name) || items.length >= MAX_SKILL_NAMES || items.some((i) => i.name === name)) { hidden += 1; continue; }
     const source = SKILL_SOURCES.find((allowed) => allowed === (entry as { source?: unknown }).source) ?? "other";
     items.push({ name, source });
+  }
+  if (items.length === 0 && hidden === 0) return null;
+  return { items, hidden: Math.min(hidden, MAX_TASK_COUNT) };
+}
+
+/** One line of agent description: control and format characters dropped, spaces folded, cut at MAX_AGENT_DESCRIPTION; undefined when empty. */
+const cleanAgentDescription = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const text = [...value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, MAX_AGENT_DESCRIPTION).join("").trim();
+  return text === "" ? undefined : text;
+};
+
+/** The agent list of a `task_info` frame, re-checked: a name that passes `agentNameOk`, a closed source, a cleaned description, a capped count. */
+function readAgentList(value: unknown): AgentList | null {
+  const raw = (value as { items?: unknown; hidden?: unknown } | null | undefined);
+  if (typeof raw !== "object" || raw === null || !Array.isArray(raw.items)) return null;
+  const items: AgentList["items"] = [];
+  let hidden = taskCount(raw.hidden) ?? 0;
+  for (const entry of raw.items) {
+    const row = entry as { name?: unknown; source?: unknown; description?: unknown } | null;
+    const source = AGENT_SOURCES.find((allowed) => allowed === row?.source);
+    const name = row?.name;
+    if (!agentNameOk(name) || !source || items.length >= MAX_AGENT_NAMES || items.some((i) => i.name === name)) { hidden += 1; continue; }
+    const description = cleanAgentDescription(row?.description);
+    items.push({ name, source, ...(description && { description }) });
   }
   if (items.length === 0 && hidden === 0) return null;
   return { items, hidden: Math.min(hidden, MAX_TASK_COUNT) };
@@ -331,7 +372,7 @@ const fieldOk = (value: unknown, field: Field) => {
   // Read by `readSkillList` / `readInstructions` in `classifyInner`, never through this check.
   // `tool-detail` is read by `readToolDetail`: a bad or missing one fails closed to a name-only step.
   // `provider-id` of a `model_switched` is read in `classifyInner` (an odd one reads as "other").
-  if (field === "skill-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?") return true;
+  if (field === "skill-list?" || field === "agent-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?") return true;
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
@@ -424,11 +465,12 @@ function classifyInner(raw: string): Classified {
     // Optional, by presence: an older bridge or chela sends neither, and the key then stays off the event.
     const skillList = readSkillList(record.skill_list);
     const instructions = readInstructions(record.instructions);
+    const agentList = readAgentList(record.agent_list);
     return {
       kind: "known",
       event: {
         type, folder: record.folder, sandbox, model, provider, skills, connectors, confined,
-        ...(skillList && { skill_list: skillList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }),
+        ...(skillList && { skill_list: skillList }), ...(agentList && { agent_list: agentList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }),
       },
     };
   }

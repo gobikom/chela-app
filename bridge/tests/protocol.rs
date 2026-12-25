@@ -621,6 +621,7 @@ fn task_info_matches_its_contract_fixtures() {
         skills: Some(3),
         connectors: Some(0),
         skill_list: None,
+        agent_list: None,
         instructions: None,
         skill_details: None,
     };
@@ -637,6 +638,7 @@ fn task_info_matches_its_contract_fixtures() {
         skills: None,
         connectors: None,
         skill_list: None,
+        agent_list: None,
         instructions: None,
         skill_details: None,
     };
@@ -650,7 +652,8 @@ fn task_info_matches_its_contract_fixtures() {
     );
     // chela's skill names and instruction layers (chela main, #222, #224): present only when reported.
     use chela_bridge::protocol::{
-        InstructionKind, InstructionRow, SkillItem, SkillList, SkillSource,
+        AgentItem, AgentList, AgentSource, InstructionKind, InstructionRow, SkillItem, SkillList,
+        SkillSource,
     };
     let listed = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "~/Downloads".into(),
@@ -672,6 +675,21 @@ fn task_info_matches_its_contract_fixtures() {
                 },
             ],
             hidden: 1,
+        }),
+        agent_list: Some(AgentList {
+            items: vec![
+                AgentItem {
+                    name: "code-reviewer".into(),
+                    source: AgentSource::Project,
+                    description: Some("Reviews a change for bugs.".into()),
+                },
+                AgentItem {
+                    name: "general".into(),
+                    source: AgentSource::BuiltIn,
+                    description: None,
+                },
+            ],
+            hidden: 2,
         }),
         instructions: Some(vec![
             InstructionRow {
@@ -703,6 +721,7 @@ fn task_info_matches_its_contract_fixtures() {
         skills: Some(9999),
         connectors: Some(9999),
         skill_list: None,
+        agent_list: None,
         instructions: None,
         skill_details: None,
     };
