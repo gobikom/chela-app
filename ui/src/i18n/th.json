@@ -518,7 +518,7 @@
   "workspace.changes.unshown_other": "มีชื่อไฟล์ {{count}} รายการที่แสดงอย่างปลอดภัยไม่ได้",
   "workspace.changes.more": "…และอีก {{count}} ไฟล์",
   "skills.title": "สกิล",
-  "agents.agent_model": "กับโมเดล Claude Code เอเจนต์ของ chela ใช้ไม่ได้",
+  "agents.agent_model": "เมื่อใช้โมเดล Claude Code จะใช้เอเจนต์ของ chela ไม่ได้",
   "skills.page_title": "สกิลและเอเจนต์",
   "skills.intro": "วิธีทำงานที่ chela ทำตามได้",
   "skills.this_task": "งานนี้",
