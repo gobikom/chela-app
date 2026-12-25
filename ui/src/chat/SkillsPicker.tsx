@@ -155,7 +155,7 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
             </div>
           )}
           {/* Always mounted while the picker is open: a live region that appears together with its text is often not announced. */}
-          <div role="status" aria-live="polite">
+          <div role="status">
             {flat.length === 0 && <p className="px-2.5 py-2 text-13 text-muted">{t(list === null ? "skills.names_unavailable" : "chat.skills.no_match")}</p>}
           </div>
           <p aria-hidden="true" className="flex gap-3 px-2.5 pb-0.5 pt-1.5 text-11.5 text-muted">

@@ -263,8 +263,9 @@ describe("sign_in_required", () => {
       expect(actions()).not.toContain("status");
       expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
       expect(c.queryByText(/Settings › AI services/)).toBeNull();
-      expect(c.getByText(en["err.sign_in_required.why"])).toBeVisible();
-      expect(c.queryByText(en["err.sign_in_required.why_key"])).toBeNull();
+      // M3 (QA7): the setup-only key step is about the key too, so its cause is the key cause (which never says a key is saved).
+      expect(c.getByText(en["err.sign_in_required.why_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why"])).toBeNull();
     });
     it("M3: the title says key, not sign in, whenever the cause or the fix is about the key (all four languages)", async () => {
       host(true);
@@ -282,6 +283,8 @@ describe("sign_in_required", () => {
       const c = failDeep();
       expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
       expect(c.getByRole("heading", { name: en["err.sign_in_required.title_key"] })).toBeVisible();
+      expect(c.getByText(en["err.sign_in_required.why_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why"])).toBeNull();
     });
     it("M3: a service that signs in (command, or Claude Code's app) keeps the old title, also when keys are on", async () => {
       host(true);
