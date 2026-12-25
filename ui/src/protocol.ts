@@ -151,6 +151,8 @@ export type UiEvent =
     instructions?: InstructionRow[];
     /** Present (true) only when this bridge answers `skill_info`; an older bridge refuses it, so the UI never sends it then. */
     skill_details?: true;
+    /** Present (true) when this chela loads a skill named in a prompt's `skill` (chela >= 1.62.0). Without it the UI sends `/name args` as plain text. */
+    skill_prompts?: true;
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
   | { type: "helper_started"; helper: number; kind: HelperKind; model: string | null }
@@ -248,7 +250,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", instructions: "instructions?", skill_details: "boolean?",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string" },
   helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
@@ -429,7 +431,7 @@ function classifyInner(raw: string): Classified {
       kind: "known",
       event: {
         type, folder: record.folder, sandbox, model, provider, skills, connectors, confined,
-        ...(skillList && { skill_list: skillList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }),
+        ...(skillList && { skill_list: skillList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }), ...(record.skill_prompts === true && { skill_prompts: true as const }),
       },
     };
   }

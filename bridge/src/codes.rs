@@ -50,6 +50,9 @@ const ERROR_CODES: &[&str] = &[
     "usage",
 ];
 
+/// The non-fatal `error.code`s with which chela refuses a prompt's `skill` (chela#65): the prompt was acked, no turn runs.
+pub const SKILL_REFUSALS: &[&str] = &["unknown_skill", "skill_unreadable"];
+
 /// chela's `input_ack.reason` values (chela-transport `RejectReason`, snake_case).
 const ACK_REASONS: &[&str] = &[
     "action_mismatch",

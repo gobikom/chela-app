@@ -623,6 +623,7 @@ fn task_info_matches_its_contract_fixtures() {
         skill_list: None,
         instructions: None,
         skill_details: None,
+        skill_prompts: None,
     };
     assert_eq!(
         serde_json::to_string(&event).unwrap(),
@@ -639,6 +640,7 @@ fn task_info_matches_its_contract_fixtures() {
         skill_list: None,
         instructions: None,
         skill_details: None,
+        skill_prompts: None,
     };
     assert_eq!(
         serde_json::to_string(&none).unwrap(),
@@ -688,6 +690,7 @@ fn task_info_matches_its_contract_fixtures() {
             },
         ]),
         skill_details: Some(true),
+        skill_prompts: None,
     };
     assert_eq!(
         serde_json::to_string(&listed).unwrap(),
@@ -705,6 +708,7 @@ fn task_info_matches_its_contract_fixtures() {
         skill_list: None,
         instructions: None,
         skill_details: None,
+        skill_prompts: None,
     };
     let max = serde_json::to_value(&max).unwrap();
     assert_eq!(

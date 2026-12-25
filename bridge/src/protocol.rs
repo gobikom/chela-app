@@ -513,6 +513,10 @@ pub enum UiEvent {
         /// field (it would refuse the command as `bad_command`), so the UI never sends it then.
         #[serde(skip_serializing_if = "Option::is_none")]
         skill_details: Option<bool>,
+        /// Present (`true`) when this chela loads a skill named in a prompt's `skill` (chela >= 1.62.0). Without it
+        /// the UI sends `/name args` as plain text, which is what the bridge itself does for such a chela.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skill_prompts: Option<bool>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

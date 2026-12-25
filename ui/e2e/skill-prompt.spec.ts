@@ -9,7 +9,7 @@ const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 const SHOTS = process.env.SHOTS_H1;
 const INFO = {
   type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
-  skills: 3, connectors: 0, skill_details: true,
+  skills: 3, connectors: 0, skill_details: true, skill_prompts: true,
   skill_list: { items: [{ name: "format", source: "project_skills" }, { name: "review:quick", source: "project_commands" }, { name: "mystery", source: "other" }], hidden: 0 },
 };
 const LOADED = (name: string) => [
@@ -77,15 +77,33 @@ for (const [lang, scheme] of [["en", "light"], ["en", "dark"], ["th", "light"], 
     await expect(details.getByRole("heading", { name: "format" })).toBeVisible();
     await expect(details.getByText("Formats the <b>staged</b> files, then checks them.")).toBeVisible();
 
-    // A refusal (unknown_skill) is one fixed line, and the message that caused it is still in the thread.
+    // Back on the task: the turn ends and the thread is left as it is.
     await page.locator('[data-rail="tasks"]').click();
     bridge.push({ type: "turn_ended", stop_reason: "done" });
+
+    // A fresh skill prompt that chela refuses (unknown_skill) before any turn: the bubble stays, one fixed line names the skill
+    // the message asked for, there are no steps, and the box is usable again.
     bridge.holdTurn = false;
     bridge.quietTurn = false;
-    bridge.push({ type: "error", code: "unknown_skill" });
-    const note = page.getByRole("status").filter({ hasText: th ? "chela ไม่มีสกิลนั้นในงานนี้" : "chela doesn't have that skill in this task" });
+    bridge.refuse = "unknown_skill";
+    await box.fill("/review:quick now");
+    await box.press("Escape");
+    await box.press("Enter");
+    await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(3);
+    expect(bridge.sent.filter((c) => c.type === "managed_prompt")[2]).toMatchObject({ text: "now", skill: "review:quick" });
+    await expect(page.getByText("/review:quick now", { exact: true })).toBeVisible();
+    const note = page.getByRole("status").filter({ hasText: th ? "chela ไม่มีสกิล review:quick ในงานนี้" : "chela doesn't have the review:quick skill in this task" });
     await expect(note).toBeVisible();
+    // No turn ran: nothing is running, and the earlier turn's summary is still the one step it had.
+    await expect(page.locator('[data-turn-steps="running"]')).toHaveCount(0);
+    await expect(page.locator('[data-turn-steps="done"]')).toHaveCount(1);
+    await expect(page.locator('[data-turn-steps="done"]')).toContainText(th ? "1 ขั้นตอน" : "1 step");
     await shot(page, `unknown-skill-${lang}-${scheme}`);
+    bridge.refuse = null;
+    await box.fill("then a normal message");
+    await box.press("Enter");
+    await expect(page.getByText("then a normal message", { exact: true })).toBeVisible();
+    await expect(note).toHaveCount(0);
   });
 }
 

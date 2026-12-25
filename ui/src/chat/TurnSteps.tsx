@@ -50,33 +50,43 @@ function Kind({ kind }: { kind: ToolKind }) {
 
 /**
  * A "Loaded skill: name" step (chela loaded the skill the message named): a quiet row that opens to the skill's description,
- * read the same way the Skills page reads it, with "Open in Skills". The name and the description are third-party text:
- * the name in `<bdi dir="ltr">`, the description a text node only; neither is logged.
+ * read the same way the Skills page reads it, with "Open in Skills". The name and the description are third-party text: the
+ * label (name included) sits in `<bdi dir="auto">` like every step row, the description is a text node only; neither is logged.
+ *
+ * The details slot is shared with the Skills page, so the row closes only a request it made itself: `ours` is the request
+ * counter right after the row's own ask, and any later ask (the Skills page opening a skill, even the same one) moves it on.
  */
 function LoadedSkillRow({ step, name }: { step: Step; name: string }) {
   const { t } = useTranslation();
   const { show } = useSection();
   const { info, skill, store } = useVisibleTask();
   const [open, setOpen] = useState(false);
-  // The details slot is shared with the Skills page: keep what was read here, so a page that opens another skill does not blank this row.
+  // What was read here, kept so a page that opens another skill does not blank this row.
   const [seen, setSeen] = useState<SkillDetail | null>(null);
-  const handedOver = useRef(false);
+  const ours = useRef<number | null>(null);
   const source = info?.skillList?.items.find((item) => item.name === name)?.source ?? "other";
   const mine = skill?.name === name ? skill : null;
   const detail = mine ?? seen;
   useEffect(() => { if (mine) setSeen(mine); }, [mine]);
-  // Leaving the row (the turn ended and its rows folded away) frees the slot, unless the Skills page took the details over.
-  useEffect(() => () => {
-    if (!handedOver.current && store?.getState().skillDetail?.name === name) store.getState().skillClose();
-  }, [store, name]);
+  const ask = () => {
+    store?.getState().skillAsk(name, source !== "other");
+    return store?.getState().skillSeq ?? null;
+  };
+  const release = () => {
+    const state = store?.getState();
+    if (state && ours.current !== null && state.skillSeq === ours.current && state.skillDetail?.name === name) state.skillClose();
+    ours.current = null;
+  };
+  // Leaving the row (the turn ended and its rows folded away) frees the slot if it still holds this row's own request.
+  useEffect(() => release, []); // eslint-disable-line react-hooks/exhaustive-deps
   const toggle = () => {
-    if (!open) store?.getState().skillAsk(name, source !== "other");
-    else if (store?.getState().skillDetail?.name === name) store.getState().skillClose();
+    if (open) release();
+    else ours.current = ask();
     setOpen(!open);
   };
   const openInSkills = () => {
-    handedOver.current = true;
-    store?.getState().skillAsk(name, source !== "other");
+    ask();
+    ours.current = null; // the Skills page has it now
     show("skills", { focusHeading: true });
   };
   const { label } = stepText(step, t);

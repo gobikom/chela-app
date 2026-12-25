@@ -386,19 +386,20 @@ async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
     );
     prompt(&mut ws_a, "only-a", "reply-A").await;
     prompt(&mut ws_b, "first-b", "reply-B").await;
-    // A skill prompt reaches chela as one framed prompt that carries `skill` (its text may be empty); a plain one carries none.
+    // The fixture is chela 1.50.0, which ignores a prompt's `skill` (it came in 1.62.0): a skill prompt is written as the
+    // text the message box held, `/name args`, with no `skill` member. (The newer side is `prompt_body` in lifecycle.rs.)
     skill_prompt(&mut ws_a, "the args", "deploy", "reply-A").await;
     skill_prompt(&mut ws_a, "", "review:quick", "reply-A").await;
     let frames = received_frames(a_dir.path());
     assert_eq!(frames.len(), 3);
     assert!(frames[0].get("skill").is_none());
     assert_eq!(
-        (frames[1]["text"].as_str(), frames[1]["skill"].as_str()),
-        (Some("the args"), Some("deploy"))
+        (frames[1]["text"].as_str(), frames[1].get("skill")),
+        (Some("/deploy the args"), None)
     );
     assert_eq!(
-        (frames[2]["text"].as_str(), frames[2]["skill"].as_str()),
-        (Some(""), Some("review:quick"))
+        (frames[2]["text"].as_str(), frames[2].get("skill")),
+        (Some("/review:quick"), None)
     );
     // A skill name that fails the check, or a blank prompt without a skill, never reaches chela.
     for bad in [
@@ -443,7 +444,10 @@ async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
         "B's health route did not survive A"
     );
     prompt(&mut ws_b, "after-a-stopped", "reply-B").await;
-    assert_eq!(received(a_dir.path()), ["only-a", "the args", ""]);
+    assert_eq!(
+        received(a_dir.path()),
+        ["only-a", "/deploy the args", "/review:quick"]
+    );
     assert_eq!(received(b_dir.path()), ["first-b", "after-a-stopped"]);
 
     assert_reaped(b_pid, b.stop().await);

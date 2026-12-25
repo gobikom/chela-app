@@ -105,9 +105,6 @@ const MAX_CALL_ID: usize = 256;
 /// The tool name of the step the bridge makes from chela's `skill_loaded` (not a chela tool: the UI reads it as "Loaded skill").
 pub const SKILL_LOADED_STEP: &str = "skill_loaded";
 
-/// Non-fatal chela `error` codes that refuse a prompt's `skill` (chela#65): no turn runs for it.
-const SKILL_REFUSALS: &[&str] = &["unknown_skill", "skill_unreadable"];
-
 /// Non-fatal chela `error` codes that make no Activity row (#476): `goal_nudge` and
 /// `unplanned_edit_warning` are chela kernel notes addressed to the model ("call set_task_goal ...")
 /// emitted on healthy turns once a task runs a few turns without a goal (the app never sets one);
@@ -673,7 +670,7 @@ impl Session {
                 if v["fatal"] == false
                     && v["code"]
                         .as_str()
-                        .is_some_and(|c| SKILL_REFUSALS.contains(&c)) =>
+                        .is_some_and(|c| codes::SKILL_REFUSALS.contains(&c)) =>
             {
                 self.pending_skill = None;
                 out.push(UiEvent::Error {
@@ -1971,6 +1968,23 @@ mod tests {
             ],
         );
         assert!(loaded_step(&next).is_empty(), "{next:?}");
+    }
+
+    #[test]
+    fn a_skipped_duplicate_does_not_leave_its_skill_for_the_next_turn() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"skill_loaded","name":"deploy"}));
+        // chela ended the prompt without a turn of its own (a repeat of the message just sent).
+        s.on_event(&json!({"type":"turn_end","stop_reason":"duplicate_skipped"}));
+        let next = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                call("1", "read_file", "a.txt"),
+            ],
+        );
+        assert!(loaded_step(&next).is_empty(), "{next:?}");
+        assert!(s.view().steps.iter().all(|st| st.name != SKILL_LOADED_STEP));
     }
 
     #[test]

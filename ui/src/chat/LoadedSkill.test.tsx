@@ -116,6 +116,45 @@ describe("Loaded skill step", () => {
     expect(useStore.getState().skillDetail).toMatchObject({ name: "deploy" });
   });
 
+  it("does not close a details view the Skills page opened after this row's own (even for the same skill)", async () => {
+    const u = userEvent.setup();
+    view([loaded("deploy"), loaded("lint")]);
+    await u.click(screen.getByRole("button", { name: "Loaded skill: deploy" }));
+    answer({ status: "ok", description: "Ships it." });
+    // The Skills page opens the same skill afresh.
+    act(() => useStore.getState().skillAsk("deploy"));
+    await u.click(screen.getByRole("button", { name: "Loaded skill: deploy" }));
+    expect(useStore.getState().skillDetail).toMatchObject({ name: "deploy" });
+    // A request of another row stays too, whichever row folds.
+    await u.click(screen.getByRole("button", { name: "Loaded skill: lint" }));
+    act(() => useStore.getState().skillAsk("deploy"));
+    await u.click(screen.getByRole("button", { name: "Loaded skill: lint" }));
+    expect(useStore.getState().skillDetail).toMatchObject({ name: "deploy" });
+  });
+
+  it("opening again after handing over to Skills is a request of the row's own, and closes with it", async () => {
+    const u = userEvent.setup();
+    view([loaded("deploy")]);
+    const row = () => screen.getByRole("button", { name: "Loaded skill: deploy" });
+    await u.click(row());
+    await u.click(screen.getByRole("button", { name: en["chat.step.skill_loaded_open"] }));
+    await u.click(row()); // fold
+    expect(useStore.getState().skillDetail).toMatchObject({ name: "deploy" }); // the Skills page's
+    await u.click(row()); // open again: a new request of its own
+    await u.click(row());
+    expect(useStore.getState().skillDetail).toBeNull();
+  });
+
+  it("keeps what it read when the shared slot moves to another skill", async () => {
+    const u = userEvent.setup();
+    view([loaded("deploy")]);
+    await u.click(screen.getByRole("button", { name: "Loaded skill: deploy" }));
+    answer({ status: "ok", description: "Ships it." });
+    expect(await screen.findByText("Ships it.")).toBeInTheDocument();
+    act(() => useStore.getState().skillAsk("lint"));
+    expect(screen.getByText("Ships it.")).toBeInTheDocument();
+  });
+
   it("an ordinary skill tool call stays a plain 'Used the deploy skill' row", () => {
     view([{ id: "s", name: "skill", detail: { kind: "skill", subject: "deploy" }, status: "ok", startedAt: 1, endedAt: 2 }]);
     expect(screen.getByText("Used the deploy skill")).toBeInTheDocument();

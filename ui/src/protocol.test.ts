@@ -30,6 +30,12 @@ describe("protocol mirror", () => {
     const reply = approvalReply({ approvalNonces: new Map([["a", "n1"]]) }, "a", "once")!;
     expect(Object.keys(reply).filter((k) => k !== "type").sort()).toEqual([...fields].sort());
   });
+  it("keeps task_info.skill_prompts only when it is exactly true", () => {
+    const info = (extra: object) => parseEvent(JSON.stringify({ type: "task_info", folder: "~/w", sandbox: null, model: "m1", provider: "anthropic", skills: null, connectors: null, confined: false, ...extra }));
+    expect(info({ skill_prompts: true })).toMatchObject({ skill_prompts: true });
+    for (const odd of [false, "true", 1, null, {}]) expect(info({ skill_prompts: odd })).not.toHaveProperty("skill_prompts");
+    expect(info({})).not.toHaveProperty("skill_prompts");
+  });
   it("drops frames that are not a known event", () => {
     for (const bad of ["", "nope", "[]", "null", '{"type":"frame"}', '{"text":"x"}']) {
       expect(parseEvent(bad)).toBeNull();

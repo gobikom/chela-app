@@ -323,6 +323,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn managed_prompt_with_a_skill_is_checked_like_a_skill_prompt() {
+        let managed = ControlRoute::Managed(Arc::default());
+        let envelope = |text: &str, skill: serde_json::Value| {
+            serde_json::json!({"type":"managed_prompt","id":7,"text":text,"skill":skill})
+                .to_string()
+        };
+        // A listed-shape name with arguments, and with none (chela's `$ARGUMENTS` may be empty).
+        for text in ["src/app", "", "  "] {
+            match parse_controller_command(&envelope(text, "review:quick".into()), &managed) {
+                Ok((UiCommand::Prompt { text: sent, skill }, Some(id))) => {
+                    assert_eq!(
+                        (sent.as_str(), skill.as_deref(), id.get()),
+                        (text, Some("review:quick"), 7)
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        // No `skill` member is the old frame: blank text is still refused.
+        assert!(matches!(
+            parse_controller_command(r#"{"type":"managed_prompt","id":7,"text":""}"#, &managed),
+            Err("bad_command")
+        ));
+        for bad in ["Bad Name", "", "../x", "a b", &"a".repeat(65)] {
+            assert!(
+                matches!(
+                    parse_controller_command(&envelope("x", bad.into()), &managed),
+                    Err("bad_command")
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            parse_controller_command(&envelope("x", 3.into()), &managed),
+            Err("bad_command")
+        ));
+        // The size limit holds for a skill's arguments too.
+        let over = "a".repeat(crate::protocol::MAX_TEXT + 1);
+        assert!(matches!(
+            parse_controller_command(&envelope(&over, "deploy".into()), &managed),
+            Err("bad_command")
+        ));
+    }
+
     #[tokio::test]
     async fn managed_prompt_receipt_tracks_queue_admission_across_natural_exit() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
