@@ -334,7 +334,7 @@ it("two chats found on this Mac keep their own titles on their rows", async () =
   const closed = createClosedTasks();
   const { result } = renderHook(() => useImportFound(closed, () => {}));
   const batch = await act(async () => result.current.importFoundBatch(1, [1, 2, 3]));
-  expect(batch).toEqual({ added: [1, 2, 3], already: [], failed: 0, gone: 0 });
+  expect(batch).toEqual({ added: [1, 2, 3], already: [], failed: 0, tooLarge: 0, gone: 0 });
   expect(closed.getState().map((row) => [row.source, row.name, row.folder]).sort()).toEqual([
     ["imported-claude-code", "Fix the login page", "/Users/a/shop"], ["imported-claude-code", "Third chat", null], ["imported-codex", "Draft the report", null],
   ]);

@@ -88,9 +88,9 @@ export function ImportChatInline({ notice }: { notice: Notice }) {
 
 /**
  * What a picker batch came to. `added`: scan ids kept now. `already`: scan ids whose chat is already kept (same source and origin), not added again.
- * `failed`: could not be read or parsed. `gone`: no longer the file the scan saw (the list is out of date). A string: nothing was read, retry.
+ * `failed`: could not be read or parsed. `tooLarge`: the host refused it as over the import budget (#523). `gone`: no longer the file the scan saw (the list is out of date). A string: nothing was read, retry.
  */
-export type FoundBatch = { added: number[]; already: number[]; failed: number; gone: number } | "busy" | "unavailable";
+export type FoundBatch = { added: number[]; already: number[]; failed: number; tooLarge: number; gone: number } | "busy" | "unavailable";
 
 /**
  * Bulk import from the desktop's scan (#492). It lives in the deck so a batch finishes, and is kept, even if Settings is left meanwhile. One batch
@@ -107,7 +107,7 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
     try {
       const answer = await importSources(scan, ids);
       if (answer === null || typeof answer === "string") return answer === "busy" ? "busy" : "unavailable";
-      const out = { added: [] as number[], already: [] as number[], failed: 0, gone: 0 };
+      const out = { added: [] as number[], already: [] as number[], failed: 0, tooLarge: 0, gone: 0 };
       // The pairs kept before the first commit. Adding a chat can evict the oldest one, so the live list is no longer the question: this set is, and
       // it grows with the batch.
       const key = (row: string, origin: string | undefined) => `${row}|${origin ?? ""}`;
@@ -117,6 +117,7 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
       const seen = new Set(closedTasks.getState().filter((kept) => kept.origin !== undefined).map((kept) => key(kept.source, kept.origin)));
       for (const item of answer.items) {
         if (item.outcome === "gone") { out.gone += 1; continue; }
+        if (item.outcome === "too_large") { out.tooLarge += 1; continue; }
         if (item.outcome !== "picked") { out.failed += 1; continue; }
         const row = item.source === "codex" ? "imported-codex" : "imported-claude-code";
         if (seen.has(key(row, item.origin))) { out.already.push(item.id); continue; }

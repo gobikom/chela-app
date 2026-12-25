@@ -151,6 +151,25 @@ describe("ChatImport picker", () => {
     expect(kept()).toHaveLength(1);
   });
 
+  // #523: a chat the host refused as over the import budget is said to be too large, not "couldn't be read".
+  const picked = (id: number) => ({ id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false });
+  it.each([
+    ["one", [picked(1), { id: 2, outcome: "too_large" }], "Imported 1 of 2. 1 chat was too large to import."],
+    ["several", [{ id: 1, outcome: "too_large" }, { id: 2, outcome: "too_large" }, picked(3)], "Imported 1 of 3. 2 chats were too large to import."],
+    ["mixed with unreadable", [picked(1), { id: 2, outcome: "too_large" }, { id: 3, outcome: "failed" }], "Imported 1 of 3. Too large to import: 1. Couldn't be read: 1."],
+    ["none readable", [{ id: 1, outcome: "too_large" }, { id: 2, outcome: "too_large" }, { id: 3, outcome: "too_large" }], "Imported 0 of 3. 3 chats were too large to import."],
+  ])("the summary names the reason: %s", async (_name, answers, line) => {
+    host({ rows: answers.map((a) => row(a.id)), items: (ids) => ids.map((id) => answers.find((a) => a.id === id)!) });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    await user.click(runButton());
+    await waitFor(() => expect(result()).toHaveTextContent(line));
+    expect(result()).not.toHaveTextContent(/too large.*couldn't be read.*too large/);
+    if (!line.includes("Couldn't")) expect(result()).not.toHaveTextContent("couldn't be read");
+  });
+
   it("text the app cannot parse counts as unreadable too", async () => {
     host({ items: (ids) => ids.map((id) => ({ id, outcome: "picked", text: "not a chat", import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false })) });
     const user = userEvent.setup();
