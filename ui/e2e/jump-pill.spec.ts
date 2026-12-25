@@ -44,18 +44,25 @@ for (const lang of ["en", "th"] as const) {
       await expect(jump).toBeVisible();
       // The person scrolls to the very end while the pill is still up. The scroll event that hides the pill is delivered at the next frame, so
       // the geometry is read in the same task that sets the position: the pill is still drawn and nothing else has moved.
-      const gap = await page.evaluate((name) => {
+      const read = () => page.evaluate((name) => {
         const log = document.querySelector('[role="log"]') as HTMLElement;
-        const pill = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
-        // The last thing the log holds: its last child that is not an aria-hidden spacer (the last message, with its action row).
-        const content = [...log.children].filter((el) => el.getAttribute("aria-hidden") !== "true").at(-1)!;
-        log.scrollTop = log.scrollHeight;
-        return pill.getBoundingClientRect().top - content.getBoundingClientRect().bottom;
+        const pill = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name);
+        // The last thing the log holds: its last child (the last message, with its action row).
+        const content = log.lastElementChild!.getBoundingClientRect().bottom;
+        return { pillTop: pill?.getBoundingClientRect().top ?? null, content };
       }, w.jump);
-      expect(gap, "the last content ends above the pill").toBeGreaterThan(0);
-      // Following works as before: that scroll puts the log at the latest, so the pill goes.
+      const atEnd = await page.evaluate((name) => {
+        const log = document.querySelector('[role="log"]') as HTMLElement;
+        log.scrollTop = log.scrollHeight;
+        const pill = [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)!;
+        return { pillTop: pill.getBoundingClientRect().top, content: log.lastElementChild!.getBoundingClientRect().bottom };
+      }, w.jump);
+      expect(atEnd.pillTop - atEnd.content, "the last content ends above the pill").toBeGreaterThan(0);
+      // Following works as before: that scroll puts the log at the latest, so the pill goes, and the content does not move when it does.
       await expect(jump).toBeHidden();
       await expect.poll(() => log.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThanOrEqual(1);
+      const after = await read();
+      expect(Math.abs(after.content - atEnd.content), "no scroll jump when the pill hides").toBeLessThanOrEqual(1);
       await expect(page.getByText(w.last)).toBeVisible();
     });
 
@@ -74,6 +81,8 @@ for (const lang of ["en", "th"] as const) {
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/m1-${lang}-${scheme}.png` });
       const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
       expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`), "axe with the pill up").toEqual([]);
+      // The state the shot and axe read is still the one with the pill up.
+      await expect(jump).toBeVisible();
     });
   }
 }

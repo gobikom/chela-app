@@ -332,16 +332,16 @@ test("already imported: after a relaunch the rows show Already imported and Sele
   expect(paint.edge).toMatch(/, 0\.5\)$/);
   expect(paint.fill).toMatch(/, 0\.5\)$/);
   // #M2: an imported row reads inert. What the eye sees is the title TEXT (the span inside the Checkbox's label span, which carries the clamp and
-  // `title=`), the folder chip and the badge text, so those are measured, not the label wrapper or the row (they hold fg for the box and are never painted).
-  // `muted` is read from the date in the same row, which is `text-muted` on every row.
+  // `title=`) and the folder chip, so those are measured, not the label wrapper or the row (they hold fg for the box and are never painted).
+  // `dim` is read from a probe span that carries the token's class.
   const colour = (title: string, part: "title" | "chip") => row(page, title).locator(part === "title" ? "[id$='-label'] > span" : "[data-import-folder-chip]").evaluate((el) => getComputedStyle(el).color);
-  const muted = await row(page, "Fix the login page").locator("span.text-13.text-muted").first().evaluate((el) => getComputedStyle(el).color);
+  const dim = await page.evaluate(() => { const probe = Object.assign(document.createElement("span"), { className: "text-dim" }); document.body.append(probe); const c = getComputedStyle(probe).color; probe.remove(); return c; });
   const pickable = await colour("Turn receipts into an expense table", "title");
-  expect(await colour("Fix the login page", "title"), "imported title is muted").toBe(muted);
-  expect(await colour("Fix the login page", "chip"), "imported folder chip is muted").toBe(muted);
-  expect(pickable, "a pickable title is not muted").not.toBe(muted);
-  expect(await colour("Turn receipts into an expense table", "chip"), "a pickable chip keeps its colour").not.toBe(muted);
-  await expectAxeClean(page, "imported rows muted");
+  expect(await colour("Fix the login page", "title"), "imported title is dim").toBe(dim);
+  expect(await colour("Fix the login page", "chip"), "imported folder chip is dim").toBe(dim);
+  expect(pickable, "a pickable title is not dim").not.toBe(dim);
+  expect(await colour("Turn receipts into an expense table", "chip"), "a pickable chip keeps its colour").not.toBe(dim);
+  await expectAxeClean(page, "imported rows inert");
 });
 
 // #M2: an imported row next to a pickable one, in both languages and themes: axe clean (4.5:1 on the muted title and chip) and, with M12_DIR set, a review shot.

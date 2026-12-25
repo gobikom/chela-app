@@ -148,7 +148,7 @@ function Notices() {
 function Badges() {
   return (
     <Section primitive="Badge">
-      <Row label="tones">{(["neutral", "accent", "warn", "bad", "ok"] as const).map((tone) => <Badge key={tone} tone={tone}>{tone}</Badge>)}</Row>
+      <Row label="tones">{(["neutral", "accent", "warn", "bad", "ok", "inert"] as const).map((tone) => <Badge key={tone} tone={tone}>{tone}</Badge>)}</Row>
     </Section>
   );
 }

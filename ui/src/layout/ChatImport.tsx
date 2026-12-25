@@ -309,8 +309,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                       <div key={row.id} data-import-row={row.id} className="flex items-center gap-3 py-2">
                         <Checkbox checked={on} className="min-w-[120px] flex-[1_1_auto]" onChange={(next) => toggle(row.id, next)}
                           aria-disabled={already || blocked || importing || undefined} aria-describedby={[chipId, already ? badge : blocked ? capId : undefined].filter(Boolean).join(" ")}
-                          label={<span title={title} className={`line-clamp-2 [overflow-wrap:anywhere] [&:lang(th)]:leading-[1.6] ${already ? "text-muted" : ""}`}>{title}</span>} />
-                        <Badge data-import-folder-chip {...(already && { "data-import-inert": "" })} id={chipId} className="min-w-[66px] max-w-[150px] shrink-[1000000] overflow-hidden data-[import-inert]:text-muted" {...(place !== null && { title: `~/…/${place}` })}>
+                          label={<span title={title} className={`line-clamp-2 [overflow-wrap:anywhere] [&:lang(th)]:leading-[1.6] ${already ? "text-dim" : ""}`}>{title}</span>} />
+                        <Badge data-import-folder-chip tone={already ? "inert" : "neutral"} id={chipId} className="min-w-[66px] max-w-[150px] shrink-[1000000] overflow-hidden" {...(place !== null && { title: `~/…/${place}` })}>
                           <Icon name="folder" size={12} />
                           <span className="sr-only">{t(`${P}folder_label`)}: </span>
                           <bdi dir="auto" className="block min-w-0 truncate">{place ?? t(`${P}folder_none`)}</bdi>

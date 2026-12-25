@@ -7,7 +7,6 @@ import {
   useExternalStoreRuntime,
   useAui,
   useAuiState,
-  useThreadViewport,
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
@@ -149,14 +148,12 @@ function MessageText({ text }: { text: string }) {
   );
 }
 
-/** Room under the transcript while "Jump to latest" shows. The pill floats over the bottom 48px of the log (`-top-12` below), so without this the last
- *  line of content scrolls to the very edge and sits under it. The room exists only while the pill does (the pill shows exactly when the log is not at
- *  the latest), so a log that is at the latest has no empty strip. It is the last child of the log, inside the viewport provider. */
-const JUMP_PILL_ROOM = "h-12 shrink-0";
-function JumpPillRoom() {
-  const away = useThreadViewport((s) => !s.isAtBottom);
-  return away ? <div aria-hidden="true" data-jump-room className={JUMP_PILL_ROOM} /> : null;
-}
+/** "Jump to latest" floats over the bottom of the log: its top edge is 48px above the log's bottom (`-top-12`) and it is 32px tall. The log keeps
+ *  permanent room under its content, the pill's 48px reach plus a 16px gap (`pb-16`), so the last content scrolls above the pill whenever it shows.
+ *  Nothing mounts or unmounts as the pill comes and goes, so the content never jumps, and "at the latest" is still the true end of the log.
+ *  Change these two together: the room must stay at least the pill's offset plus a gap. */
+const JUMP_PILL_OFFSET = "-top-12";
+const LOG_ROOM = "pb-16";
 
 /** chela's author line. Its 14px mark is the one chela mark during a turn: it pinches while chela works, and is still while it waits on the person or is done (#481). */
 function AuthorLine({ pinch }: { pinch: boolean }) {
@@ -553,7 +550,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           aria-label={t("chat.log")}
           aria-live="off"
           aria-busy={running}
-          className="flex-1 overflow-y-auto p-4 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2"
+          className={`flex-1 overflow-y-auto px-4 pt-4 ${LOG_ROOM} focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2`}
         >
           <ThreadPrimitive.Empty>
             <div className="flex min-h-full flex-col items-center justify-center py-16 text-center">
@@ -570,12 +567,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           )}
           {standalone && <TurnSteps steps={steps} summary={turnSummary} running={running} since={turnStartedAt} status={null} clean={lastEnd === "clean"} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
-          <JumpPillRoom />
         </ThreadPrimitive.Viewport>
         {/* Following the reply stops when the person scrolls up (assistant-ui follows only from the bottom); this brings them back. */}
         <div className="relative h-0 self-center">
           <ThreadPrimitive.ScrollToBottom asChild>
-            <Button variant="secondary" size="sm" className="absolute -top-12 -translate-x-1/2 shadow-pop disabled:hidden">{t("chat.jump_latest")}</Button>
+            <Button variant="secondary" size="sm" className={`absolute ${JUMP_PILL_OFFSET} -translate-x-1/2 shadow-pop disabled:hidden`}>{t("chat.jump_latest")}</Button>
           </ThreadPrimitive.ScrollToBottom>
         </div>
         <p role="status" className={lostAsk ? statusLine : "sr-only"}>
