@@ -7,6 +7,7 @@ import { Page } from "./screen";
 import { Sidebar } from "./Sidebar";
 import { Skills } from "./Skills";
 import { Agents } from "./Agents";
+import { useVisibleTask } from "../bridge/visible-task";
 import type { TabState } from "./TaskStatus";
 import { ModelChoiceProvider } from "./model-choice";
 import { Palette, PaletteProvider } from "./Palette";
@@ -210,10 +211,11 @@ function SkillsScreen() {
   const heading = useHeadingFocus();
   // Agents sit beside Skills as a second tab of the same screen (the rail has one slot for both).
   const [tab, setTab] = useState<"skills" | "agents">("skills");
+  const { info } = useVisibleTask();
   const tabs: PageTab<"skills" | "agents">[] = [{ id: "skills", label: t("skills.tab") }, { id: "agents", label: t("agents.tab") }];
   return (
-    <Page title={t("skills.title")} intro={t("skills.intro")} heading={heading}>
-      <PageTabs group="skills" label={t("agents.tabs_label")} tabs={tabs} active={tab} onChange={setTab}>
+    <Page title={t("skills.page_title")} heading={heading}>
+      <PageTabs group="skills" label={t("agents.tabs_label")} tabs={tabs} active={tab} onChange={setTab} focusPanel={tab === "agents" && !info?.agentList}>
         {tab === "skills" ? <Skills /> : <Agents />}
       </PageTabs>
     </Page>

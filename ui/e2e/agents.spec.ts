@@ -13,15 +13,15 @@ const INFO = {
       { name: "code-reviewer", source: "project", description: "Reviews a change for bugs and unclear code. Reads only; never edits." },
       { name: "release-notes", source: "project", description: "Writes <b>release</b> notes from the merged pull requests." },
       { name: "my-researcher", source: "user", description: "Looks things up on the web and brings back short, sourced answers." },
-      { name: "general", source: "built_in", description: "A general helper for any task. Can read, search, edit and run commands." },
-      { name: "explore", source: "built_in", description: "A fast, read-only helper that looks through files and returns what it found." },
+      { name: "general-purpose", source: "built_in", description: "A general helper for any task. Can read, search, edit and run commands." },
+      { name: "Explore", source: "built_in", description: "A fast, read-only helper that looks through files and returns what it found." },
     ],
     hidden: 1,
   },
 };
 const WORDS = {
   en: { skills: "Skills", agents: "Agents", project: /^Project agents/, user: /^Your agents/, builtIn: /^Built-in/, details: "Agent details", back: "Back to agents", hidden: "Not shown: 1" },
-  th: { skills: "สกิล", agents: "เอเจนต์", project: /^เอเจนต์ของโปรเจกต์/, user: /^เอเจนต์ของคุณ/, builtIn: /^มาพร้อมแอป/, details: "รายละเอียดเอเจนต์", back: "กลับไปที่เอเจนต์", hidden: "ที่ไม่แสดง: 1" },
+  th: { skills: "สกิล", agents: "เอเจนต์", project: /^เอเจนต์ของโปรเจกต์/, user: /^เอเจนต์ของคุณ/, builtIn: /^ในตัว/, details: "รายละเอียดเอเจนต์", back: "กลับไปที่เอเจนต์", hidden: "ที่ไม่แสดง: 1" },
 } as const;
 
 for (const lang of ["en", "th"] as const) {
@@ -59,9 +59,17 @@ for (const lang of ["en", "th"] as const) {
       await expect(main.locator("b")).toHaveCount(0);
       await expect(main.getByText(w.hidden)).toBeVisible();
       await main.getByRole("button", { name: w.builtIn }).click();
-      await expect(main.locator("bdi:visible")).toHaveText(["code-reviewer", "release-notes", "my-researcher", "general", "explore"]);
+      await expect(main.locator("bdi:visible")).toHaveText(["code-reviewer", "release-notes", "my-researcher", "general-purpose", "Explore"]);
       await axe();
       await shot("list");
+
+      // The description is text in the details too: the literal <b> shows and no element is made.
+      await main.getByRole("button", { name: /^release-notes/ }).click();
+      const notes = page.getByRole("region", { name: w.details });
+      await expect(notes.getByText("Writes <b>release</b> notes from the merged pull requests.")).toBeVisible();
+      await expect(notes.locator("b")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(notes).toHaveCount(0);
 
       // Keyboard: focus the row, Enter opens read-only details; nothing there starts the agent.
       const row = main.getByRole("button", { name: /^code-reviewer/ });
@@ -77,10 +85,10 @@ for (const lang of ["en", "th"] as const) {
       await page.keyboard.press("Escape");
       await expect(details).toHaveCount(0);
       await expect(row).toBeFocused();
-      await main.getByRole("button", { name: /^general/ }).click();
+      await main.getByRole("button", { name: /^general-purpose/ }).click();
       await details.getByRole("button", { name: w.back }).click();
       await expect(details).toHaveCount(0);
-      await expect(main.getByRole("button", { name: /^general/ })).toBeFocused();
+      await expect(main.getByRole("button", { name: /^general-purpose/ })).toBeFocused();
 
       // Switching back to Skills works, and the tab keeps its roving focus.
       await main.getByRole("tab", { name: w.skills }).click();

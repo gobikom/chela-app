@@ -102,6 +102,16 @@ fn agent_source(value: Option<&Value>) -> Option<AgentSource> {
     }
 }
 
+/// Format characters dropped from a description: zero-width space, direction marks and overrides,
+/// invisible operators, deprecated format characters, the soft hyphen and the byte-order mark. The joiners
+/// U+200C and U+200D stay (Thai, Persian and emoji need them). `ui/src/protocol.ts` `HIDDEN_FORMAT` is the same list.
+const HIDDEN_FORMAT: &[char] = &[
+    '\u{00AD}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}',
+    '\u{202C}', '\u{202D}', '\u{202E}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{206A}', '\u{206B}', '\u{206C}', '\u{206D}',
+    '\u{206E}', '\u{206F}', '\u{FEFF}',
+];
+
 /// One line of text: control and format characters dropped, runs of spaces folded, trimmed, cut at
 /// [`MAX_AGENT_DESCRIPTION`] characters. `None` when nothing is left.
 fn clean_description(value: Option<&Value>) -> Option<String> {
@@ -109,7 +119,7 @@ fn clean_description(value: Option<&Value>) -> Option<String> {
         .as_str()?
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !c.is_control() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'))
+        .filter(|c| !c.is_control() && !HIDDEN_FORMAT.contains(c))
         .collect();
     let mut folded = String::new();
     for word in text.split(' ').filter(|w| !w.is_empty()) {
@@ -119,6 +129,7 @@ fn clean_description(value: Option<&Value>) -> Option<String> {
         folded.push_str(word);
     }
     let cut: String = folded.chars().take(MAX_AGENT_DESCRIPTION).collect();
+    let cut = cut.trim_end().to_owned();
     (!cut.is_empty()).then_some(cut)
 }
 
@@ -288,7 +299,7 @@ mod tests {
     fn agent_names_sources_and_descriptions_are_checked() {
         let long = "a".repeat(65);
         let start = json!({"agents":[
-            {"name":"code-reviewer","source":"project","description":"  Reviews\ta change.\n\u{202E}Never edits.  ","path":"/secret"},
+            {"name":"code-reviewer","source":"project","description":"  Reviews\ta change.\n\u{202E}Never edits.\u{200C}\u{200D}  ","path":"/secret"},
             {"name":"My.Agent_2:x","source":"user"},
             {"name":"general","source":"built-in","description":""},
             {"name":"code-reviewer","source":"user"},
@@ -313,7 +324,7 @@ mod tests {
                 (
                     "code-reviewer",
                     AgentSource::Project,
-                    Some("Reviews a change. Never edits.")
+                    Some("Reviews a change. Never edits.\u{200C}\u{200D}")
                 ),
                 ("My.Agent_2:x", AgentSource::User, None),
                 ("general", AgentSource::BuiltIn, None),

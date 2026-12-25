@@ -395,6 +395,8 @@ describe("protocol mirror", () => {
     });
     const long = list({ items: [{ name: "a", source: "user", description: "d".repeat(500) }], hidden: 0 }) as { items: { description: string }[] };
     expect([...long.items[0]!.description]).toHaveLength(240);
+    // Joiners (Thai, emoji) stay; zero-width space and direction marks go: the same list as the bridge's.
+    expect(list({ items: [{ name: "a", source: "user", description: "a\u200Cb\u200D\u200Bc\u200Ed\u00ADe" }], hidden: 0 })).toEqual({ items: [{ name: "a", source: "user", description: "a\u200Cb\u200Dcde" }], hidden: 0 });
     expect(list({ items: [], hidden: 0 })).toBeUndefined();
     expect(list("x")).toBeUndefined();
     const many = Array.from({ length: 205 }, (_, i) => ({ name: `a${i}`, source: "user" }));

@@ -300,10 +300,16 @@ function readSkillList(value: unknown): SkillList | null {
   return { items, hidden: Math.min(hidden, MAX_TASK_COUNT) };
 }
 
-/** One line of agent description: control and format characters dropped, spaces folded, cut at MAX_AGENT_DESCRIPTION; undefined when empty. */
+/**
+ * Format characters dropped from an agent description (the same list as bridge/src/start_lists.rs `HIDDEN_FORMAT`): zero-width space,
+ * direction marks and overrides, invisible operators, deprecated format characters, soft hyphen, byte-order mark. U+200C / U+200D stay.
+ */
+const HIDDEN_FORMAT = /[\u00AD\u061C\u180E\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/g;
+/** One line of agent description: spaces folded, control and hidden format characters dropped, cut at MAX_AGENT_DESCRIPTION; undefined when empty. */
 const cleanAgentDescription = (value: unknown): string | undefined => {
   if (typeof value !== "string") return undefined;
-  const text = [...value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ").replace(/\s+/g, " ").trim()].slice(0, MAX_AGENT_DESCRIPTION).join("").trim();
+  const folded = value.replace(/[\s\u0085]+/g, " ").replace(/\p{Cc}/gu, "").replace(HIDDEN_FORMAT, "").replace(/ {2,}/g, " ").trim();
+  const text = [...folded].slice(0, MAX_AGENT_DESCRIPTION).join("").trim();
   return text === "" ? undefined : text;
 };
 

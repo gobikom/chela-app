@@ -105,7 +105,7 @@ it("the Simplified Chinese Skills chip names the actual destination", async () =
   await u.hover(chip);
   expect(chip.querySelector('[data-tip][data-shown="true"]')).toHaveAttribute("data-label", "打开「技能」");
   await u.click(chip);
-  expect(screen.getByRole("heading", { level: 1, name: "技能" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "技能和智能体" })).toBeVisible();
 });
 
 it("Send is disabled with a reason while the draft is empty, and no folder is a reason too", async () => {

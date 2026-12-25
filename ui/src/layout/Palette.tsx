@@ -175,7 +175,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
     });
     go("go-changes", t("rail.changes"), "diff", "changes files", "changes");
     if (botsSlot) go("go-bots", t("rail.bots"), "bot", "bots", "bots");
-    go("go-skills", t("skills.title"), "sparkle", "skills", "skills");
+    go("go-skills", t("skills.page_title"), "sparkle", "skills", "skills");
     go("go-connectors", t("connectors.title"), "plug", "connectors", "connectors");
     go("go-ai", `${t("settings.title")}${sep}${t("settings.tab.ai")}`, "settings", "settings ai services models", "ai_services");
     go("go-instructions", `${t("settings.title")}${sep}${t("instructions.title")}`, "doc", "settings instructions", "instructions");
