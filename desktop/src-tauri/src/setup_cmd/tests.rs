@@ -881,35 +881,39 @@ fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_rele
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let pidfile = d.join("bg.pid");
-    // Exits at once, but a background process it started keeps the stdout pipe open.
+    // Exits at once, but a background process it started keeps the stdout pipe open. The pid
+    // file is renamed into place, so a reader sees it whole or not at all.
     let held = script(
         d,
         "held",
         &format!(
-            "(exec /bin/sleep 30) &\necho $! > '{}'\necho 'chela 1.50.0'",
-            pidfile.display()
+            "(exec /bin/sleep 30) &\necho $! > '{pid}.tmp'\n/bin/mv '{pid}.tmp' '{pid}'\necho 'chela 1.50.0'",
+            pid = pidfile.display()
         ),
     );
-    let wait = Duration::from_millis(1000);
+    // The wait must outlast the script's own start-up, however loaded the machine: it is the
+    // deadline the product cuts the read at, and a script still starting when it passes has not
+    // yet left the process this test looks for. The bounds below are relative to it, and still
+    // far under the 30 s the background process would hold the pipe.
+    let wait = Duration::from_secs(5);
+    let bound = wait + Duration::from_secs(10);
     let started = Instant::now();
     assert_eq!(check_chela(&held, wait), ChelaStatus::NotRunnable);
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "the read is bounded"
-    );
+    assert!(started.elapsed() < bound, "the read is bounded");
     let pid: libc::pid_t = fs::read_to_string(&pidfile)
-        .unwrap()
+        .expect("the script wrote its pid before the read was cut")
         .trim()
         .parse()
         .unwrap();
-    let killed = (0..300).any(|_| {
-        let done = gone(pid);
-        if !done {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        done
-    });
-    assert!(killed, "the background process was killed with the group");
+    // Killed with the group: waited for by condition, with a hang guard well past any scheduling delay.
+    let hang_guard = Instant::now() + Duration::from_secs(20);
+    while !gone(pid) {
+        assert!(
+            Instant::now() < hang_guard,
+            "the background process was killed with the group"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     // The same chela through a save: refused within the bound, and the form is free again.
     let gate = Gate::default();
@@ -928,7 +932,7 @@ fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_rele
     };
     let started = Instant::now();
     let written = build(req(&held, &work, MODELS[0]), &ctx).map(drop);
-    assert!(started.elapsed() < Duration::from_secs(4));
+    assert!(started.elapsed() < bound);
     assert_eq!(written, Err("chela_not_runnable"));
     assert_eq!(
         settle(&gate, session, prev, written),

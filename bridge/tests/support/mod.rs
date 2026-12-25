@@ -17,6 +17,21 @@ use tokio_tungstenite::{
     tungstenite::{self, Message, client::IntoClientRequest},
 };
 
+/// Orders the forks of this test process against a test that needs a pipe to have no reader but
+/// the one it means. A child is forked holding a copy of every descriptor the process has open
+/// (the close-on-exec flag only acts at its `exec`), so a pipe whose real reader is gone can
+/// still have a live reader: another test's child, between its fork and its exec. A write to
+/// such a pipe succeeds instead of failing with `EPIPE`. Every spawn in a rig holds this shared
+/// (it ends once the child has exec'd and handshaken); [`no_forks_in_flight`] holds it exclusive.
+static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// Held while a test depends on a pipe's readers being exactly the ones it knows about. Taken
+/// after the pipe's reader has closed it: no child forked since can still be holding a copy, and
+/// no new one starts until the guard drops. Hold it only across the one write that must fail.
+pub async fn no_forks_in_flight() -> tokio::sync::RwLockWriteGuard<'static, ()> {
+    FORKS.write().await
+}
+
 pub type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 pub const RECORD: &str = "cat >> \"$REC\"";
 
@@ -170,6 +185,9 @@ pub async fn rig_task_between(
     std::fs::create_dir(&work).unwrap();
     // The bridge keeps canonical folders; the temp dir may sit behind a symlink (/var on macOS).
     let work = work.canonicalize().unwrap();
+    // Every fork of this rig (the exec probe, the bridge's spawn of the fake) is over before the
+    // guard drops: see `FORKS`.
+    let forking = FORKS.read().await;
     let child = fake_chela(dir.path(), &rec, body);
     // chela runs in the task's own folder, `work/` inside the rig's temp dir (`wire::start`
     // refuses a shared folder such as `/tmp` itself, #196). The bridge compares the very
@@ -177,6 +195,7 @@ pub async fn rig_task_between(
     let wire = wire::start_with(&child, &work, "m1", write_timeout)
         .await
         .unwrap();
+    drop(forking);
     between(&work);
     let info = lifecycle::TaskInfo {
         folder: "/tmp".into(),
