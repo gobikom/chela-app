@@ -392,6 +392,16 @@ describe("protocol mirror", () => {
       event: { type: "task_info", folder: "/w", sandbox: null, model: "agent/claude-sonnet-5", provider: "claude_code", ...NO_COUNTS },
     });
   });
+  it("keeps task_info.skills_on_claude_code only when it is exactly true", () => {
+    const info = (extra: object) => parseEvent(JSON.stringify({ type: "task_info", folder: "~/w", sandbox: null, model: "m1", provider: "claude_code", skills: null, connectors: null, confined: false, ...extra }));
+    expect(info({ skills_on_claude_code: true })).toMatchObject({ skills_on_claude_code: true });
+    for (const odd of [false, "true", 1, null, {}]) expect(info({ skills_on_claude_code: odd })).not.toHaveProperty("skills_on_claude_code");
+    expect(info({})).not.toHaveProperty("skills_on_claude_code");
+  });
+  it("reads skills_on_claude_code from the shared fixture", () => {
+    const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_skills_on_claude_code.json"), "utf8").trim();
+    expect(classifyEvent(golden)).toMatchObject({ kind: "known", event: { type: "task_info", skill_prompts: true, skills_on_claude_code: true } });
+  });
   it("reads skill_prompts from the shared fixture", () => {
     const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_skill_prompts.json"), "utf8").trim();
     expect(classifyEvent(golden)).toMatchObject({ kind: "known", event: { type: "task_info", skill_details: true, skill_prompts: true } });

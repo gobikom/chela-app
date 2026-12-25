@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useVisibleTask } from "../bridge/visible-task";
 import { NameList } from "./NameList";
-import { NOTE, onClaudeCodeModel, SECTION } from "./screen";
+import { NOTE, SECTION, skillsOffered } from "./screen";
 import { Card } from "../ui/Card";
 import { Disclosure } from "../ui/Disclosure";
 import type { SkillSource } from "../protocol";
@@ -59,7 +59,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
         <p className="font-semibold">
           {count === null ? t("skills.unknown") : count === 0 ? t("skills.count_zero") : t("skills.count", { count })}
         </p>
-        {onClaudeCodeModel(info) && <p className="text-muted">{t("skills.agent_model")}</p>}
+        {!skillsOffered(info) && <p className="text-muted">{t("skills.agent_model")}</p>}
       </Card>
       {showNames && (
         <>
@@ -81,8 +81,8 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
       )}
       <h2 className={SECTION}>{t("skills.add_title")}</h2>
       <p className="text-sm">{t("skills.add")}</p>
-      {/* On a Claude Code model chela's "/" list is not offered, so "start your message with /" would promise what is not there. */}
-      {!onClaudeCodeModel(info) && (
+      {/* Where chela's "/" list is not offered (Claude Code model, older chela), "start your message with /" would promise what is not there. */}
+      {skillsOffered(info) && (
         <>
           <h2 className={SECTION}>{t("skills.use_title")}</h2>
           <p className="text-sm">{t("skills.use")}</p>

@@ -4,10 +4,18 @@ export const SECTION = "lbl mb-2 mt-8";
 export const NOTE = "mt-2 text-sm text-muted";
 
 /**
- * The task runs on a Claude Code model: chela's own agents and per-turn skills are not available there (skills come from Claude Code;
- * chela#536 tracks the engine side). One check for the Agents page, the Skills page and the chat's skill picker, so they cannot drift.
+ * The task runs on a Claude Code model: chela's own agents are not available there. One check for the Agents page, so it cannot drift.
+ * Skills are a separate question: see [`skillsOffered`].
  */
 export const onClaudeCodeModel = (info: { provider: string } | null | undefined): boolean => info?.provider === "claude_code";
+
+/**
+ * Per-turn skills are not offered on a Claude Code model unless this chela loads them there (chela >= 1.64.0, chela#536; the bridge
+ * says so in `task_info.skills_on_claude_code`). An older or unknown chela keeps them hidden. One check for the Skills page, the framed
+ * skill prompt and the chat's skill picker, so they cannot drift. Any other model: always offered, as before.
+ */
+export const skillsOffered = (info: { provider: string; skillsOnClaudeCode?: true } | null | undefined): boolean =>
+  !onClaudeCodeModel(info) || info?.skillsOnClaudeCode === true;
 
 /**
  * Page frame (v6 `.pagewrap` / `.page`): a column that scrolls on its own, a 900px page with the title and its one-line

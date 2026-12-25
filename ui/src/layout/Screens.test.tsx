@@ -82,6 +82,19 @@ it("Skills shows the Claude Code line only for claude_code", async () => {
   expect(screen.getByText(en["skills.agent_model"])).toBeInTheDocument();
 });
 
+it("Skills on a Claude Code model with a chela that loads skills there (>= 1.64.0): no Claude Code line, and the '/' hint is shown", async () => {
+  await open("Skills", info({ provider: "claude_code", model: "agent/claude-sonnet-5", skills_on_claude_code: true }));
+  expect(screen.queryByText(en["skills.agent_model"])).toBeNull();
+  expect(screen.getByText(en["skills.use"])).toBeInTheDocument();
+  expect(screen.getByText(en["skills.use_title"])).toBeInTheDocument();
+});
+
+it("Skills: the capability is ignored for anything but a true flag (an odd value keeps the Claude Code hold)", async () => {
+  await open("Skills", info({ provider: "claude_code", model: "agent/claude-sonnet-5", skills_on_claude_code: "yes" }));
+  expect(screen.getByText(en["skills.agent_model"])).toBeInTheDocument();
+  expect(screen.queryByText(en["skills.use"])).toBeNull();
+});
+
 it("Skills hides 'Start your message with /' on a Claude Code model and shows it on any other", async () => {
   await open("Skills", info({ provider: "claude_code", model: "agent/claude-sonnet-5" }));
   expect(screen.queryByText(en["skills.use"])).toBeNull();
