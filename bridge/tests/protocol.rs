@@ -630,6 +630,7 @@ fn task_info_matches_its_contract_fixtures() {
         instructions: None,
         skill_details: None,
         skill_prompts: None,
+        skills_on_claude_code: None,
     };
     assert_eq!(
         serde_json::to_string(&event).unwrap(),
@@ -648,6 +649,7 @@ fn task_info_matches_its_contract_fixtures() {
         instructions: None,
         skill_details: None,
         skill_prompts: None,
+        skills_on_claude_code: None,
     };
     assert_eq!(
         serde_json::to_string(&none).unwrap(),
@@ -714,6 +716,7 @@ fn task_info_matches_its_contract_fixtures() {
         ]),
         skill_details: Some(true),
         skill_prompts: None,
+        skills_on_claude_code: None,
     };
     assert_eq!(
         serde_json::to_string(&listed).unwrap(),
@@ -727,6 +730,19 @@ fn task_info_matches_its_contract_fixtures() {
     assert_eq!(
         serde_json::to_string(&with_prompts).unwrap(),
         golden("task_info_skill_prompts.json").trim_end()
+    );
+    // A chela that also loads a skill on a Claude Code model (>= 1.64.0): the same frame plus the second flag.
+    let mut on_claude_code = with_prompts.clone();
+    if let chela_bridge::protocol::UiEvent::TaskInfo {
+        skills_on_claude_code,
+        ..
+    } = &mut on_claude_code
+    {
+        *skills_on_claude_code = Some(true);
+    }
+    assert_eq!(
+        serde_json::to_string(&on_claude_code).unwrap(),
+        golden("task_info_skills_on_claude_code.json").trim_end()
     );
     // The largest count a frame can carry.
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
@@ -742,6 +758,7 @@ fn task_info_matches_its_contract_fixtures() {
         instructions: None,
         skill_details: None,
         skill_prompts: None,
+        skills_on_claude_code: None,
     };
     let max = serde_json::to_value(&max).unwrap();
     assert_eq!(

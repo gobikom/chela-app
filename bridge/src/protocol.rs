@@ -576,6 +576,10 @@ pub enum UiEvent {
         /// the UI sends `/name args` as plain text, which is what the bridge itself does for such a chela.
         #[serde(skip_serializing_if = "Option::is_none")]
         skill_prompts: Option<bool>,
+        /// Present (`true`) when this chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0,
+        /// chela#536). Without it the UI keeps the skill picker and skill prompts off on such a model.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skills_on_claude_code: Option<bool>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

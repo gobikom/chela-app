@@ -162,6 +162,7 @@ impl TaskInfo {
             instructions: lists.instructions.clone(),
             skill_details: Some(true),
             skill_prompts: lists.skill_prompts.then_some(true),
+            skills_on_claude_code: lists.skills_on_claude_code.then_some(true),
         }
     }
 }
@@ -2777,6 +2778,28 @@ mod watch_tests {
             serde_json::to_value(info.event(Counts::default(), &lists))
                 .unwrap()
                 .get("skill_prompts")
+                .cloned()
+        };
+        assert_eq!(flag(true), Some(json!(true)));
+        assert_eq!(flag(false), None);
+    }
+
+    #[test]
+    fn task_info_says_skills_on_claude_code_only_for_a_chela_that_takes_them() {
+        let info = TaskInfo {
+            folder: "~/w".into(),
+            sandbox: None,
+            model: "m1".into(),
+            provider: crate::models::Provider::Anthropic,
+        };
+        let flag = |yes: bool| {
+            let lists = Lists {
+                skills_on_claude_code: yes,
+                ..Lists::default()
+            };
+            serde_json::to_value(info.event(Counts::default(), &lists))
+                .unwrap()
+                .get("skills_on_claude_code")
                 .cloned()
         };
         assert_eq!(flag(true), Some(json!(true)));

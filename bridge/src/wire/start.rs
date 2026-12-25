@@ -174,6 +174,19 @@ pub fn supports_skill_prompts(found: &str) -> bool {
     })
 }
 
+/// The chela versions that load a per-turn skill on a Claude Code model too (gobikom/chela#536, fixed by chela#555 and
+/// chela#563, first tagged v1.64.0). Older ones ignore it there, so the app keeps the skill picker hidden for them.
+pub const SKILLS_ON_CLAUDE_CODE: &str = ">=1.64.0";
+
+/// Whether a `chela --version` number loads a per-turn skill on a Claude Code model ([`SKILLS_ON_CLAUDE_CODE`]).
+pub fn supports_skills_on_claude_code(found: &str) -> bool {
+    Version::parse(found).is_ok_and(|v| {
+        VersionReq::parse(SKILLS_ON_CLAUDE_CODE)
+            .expect("valid SKILLS_ON_CLAUDE_CODE")
+            .matches(&v)
+    })
+}
+
 /// Never repeats chela's `version` text (#200): a parsed version is shown as its three numbers
 /// only (a pre-release or build tag is dropped), anything else as a fixed word.
 fn check_version(start: &Value) -> Result<()> {
@@ -986,6 +999,35 @@ mod tests {
         }
         // Every supported version that has the skill list is at or above the first with skills by name, or is below it on purpose.
         assert!(supports_ai_services("1.56.0") && !supports_skill_prompts("1.56.0"));
+    }
+
+    #[test]
+    fn only_chela_1_64_and_later_takes_a_skill_on_claude_code() {
+        for yes in [
+            "1.64.0",
+            "1.64.1",
+            "1.65.0",
+            "1.99.0+abc",
+            "2.0.0",
+            "1.64.0+unknown",
+        ] {
+            assert!(supports_skills_on_claude_code(yes), "{yes}");
+        }
+        for no in [
+            "1.63.0",
+            "1.63.9",
+            "1.62.0",
+            "1.56.0",
+            "",
+            "x",
+            "1.64",
+            "164",
+            "1.64.0-rc.1",
+        ] {
+            assert!(!supports_skills_on_claude_code(no), "{no}");
+        }
+        // It is never below the version that takes a prompt's `skill` at all.
+        assert!(supports_skill_prompts("1.64.0"));
     }
 
     #[test]
