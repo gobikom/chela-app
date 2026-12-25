@@ -1255,6 +1255,73 @@ mod runs {
         assert!(!argv.contains("SENTINEL"));
     }
 
+    /// #473: a child reaped elsewhere (`Peek::Lost`) may have a recycled pid, so `stop` signals nothing.
+    /// The leader exits at once but leaves a member in its group; the group id stays valid after the
+    /// leader is reaped behind the standard library's back, so a stray `kill(-pgid)` would reach it.
+    /// The member leaves only when this test tells it to, and writes `.left` when it does: any SIGTERM or
+    /// SIGKILL to its group before that kills it first, so the file never appears.
+    #[test]
+    fn stopping_a_child_we_no_longer_own_sends_no_signal() {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("member");
+        let member_script = dir.path().join("member.sh");
+        fs::write(
+            &member_script,
+            "echo > \"$1.ready\"\nwhile [ ! -e \"$1.go\" ]; do sleep 0.01; done\necho > \"$1.left\"\n",
+        )
+        .unwrap();
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg("sh \"$0\" \"$1\" >/dev/null 2>&1 </dev/null & echo $! > \"$1.pid\"")
+            .arg(&member_script)
+            .arg(&base)
+            .process_group(0);
+        let mut child = command.spawn().unwrap();
+        let pid = libc::pid_t::try_from(child.id()).unwrap();
+        // Reaped behind the standard library's back: waitid can no longer see it.
+        let mut status = 0;
+        // SAFETY: waits for our own child by pid.
+        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(matches!(
+            crate::setup_cmd::peek_exit(&mut child),
+            crate::setup_cmd::Peek::Lost
+        ));
+        let member: libc::pid_t = fs::read_to_string(dir.path().join("member.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        // It is running before anything is signalled.
+        let ready = dir.path().join("member.ready");
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while !ready.exists() {
+            assert!(std::time::Instant::now() < end, "member never started");
+            std::thread::yield_now();
+        }
+        run::stop(child);
+        // The member may now leave. Wait for what it does on leaving (an event, capped), or for its death.
+        fs::write(dir.path().join("member.go"), "").unwrap();
+        let left = dir.path().join("member.left");
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        // SAFETY: signal 0 only probes the pid of the member this test started.
+        while !left.exists()
+            && unsafe { libc::kill(member, 0) } == 0
+            && std::time::Instant::now() < end
+        {
+            std::thread::yield_now();
+        }
+        // SAFETY: names only the member this test started (a no-op once it is gone).
+        unsafe {
+            libc::kill(member, libc::SIGKILL);
+        }
+        assert!(
+            left.exists(),
+            "stop signalled a group it no longer owned: the member was killed before it could leave"
+        );
+    }
+
     #[test]
     fn a_runaway_stdout_is_refused_not_buffered_without_limit() {
         let fake = Fake::new();
