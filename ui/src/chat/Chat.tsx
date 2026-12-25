@@ -18,7 +18,7 @@ import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
 import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
-import { useModelChoice } from "../layout/model-choice";
+import { modelLabel, useModelChoice } from "../layout/model-choice";
 import { useOnline } from "../layout/online";
 import { answerable, type Message, type PromptDisplay } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
@@ -38,6 +38,7 @@ import { lexReply, MD_MAX_CHARS } from "./markdown-reply";
 import { ReplyActions } from "./ReplyActions";
 import { ComposerInput, SkillsPickerProvider } from "./SkillsPicker";
 import { TurnSteps } from "./TurnSteps";
+import { HelperAnnouncer, HelpersContext, type HelpersView } from "./HelperCard";
 import { turnStatus, useProgressAnnouncer, type TurnStatusView } from "./turn-status";
 import { usePacedText } from "./usePacedText";
 import type { Step, TurnSummary } from "../bridge/store";
@@ -272,7 +273,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent, steps, phase, turnSummary } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent, steps, phase, turnSummary, helpers, showStepRequest } = useOwner((s) => s);
+  const { models: offered } = useModelChoice();
   const last = messages[messages.length - 1];
   // Only the newest managed prompt is active: a late receipt for an older one just updates its bubble.
   let promptProgress: Message["promptStatus"];
@@ -294,6 +296,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const waitingOnYou = waiting || cards.length > 0;
   const turn = useMemo<Turn>(() => ({ steps, summary: turnSummary, running, since: turnStartedAt, status: turnLine, waiting: waitingOnYou, clean: lastEnd === "clean" }),
     [steps, turnSummary, running, turnStartedAt, turnLine, waitingOnYou, lastEnd]);
+  // The helpers of the turn, for their cards in the steps and the Helpers pane's "Show in chat". A model id is drawn only when this app already knows it.
+  const taskModel = useOwner((s) => s.taskInfo?.model ?? null);
+  const helpersView = useMemo<HelpersView>(() => ({
+    helpers, request: showStepRequest, consume: () => owner.setState({ showStepRequest: null }),
+    model: (id) => (id !== null && (id === taskModel || offered.some((m) => m.id === id)) ? modelLabel(id) : "—"),
+  }), [helpers, showStepRequest, owner, taskModel, offered]);
   // One polite region for progress: the category of the work, throttled; approvals and the turn's end have their own regions.
   const progress = useProgressAnnouncer(turnLine, running ? turnStartedAt : null);
   const preview = useMemo(() => {
@@ -480,6 +488,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   return (
     <AssistantRuntimeProvider runtime={runtime}>
      <TurnContext.Provider value={turn}>
+      <HelpersContext.Provider value={helpersView}>
       <PreviewContext.Provider value={preview}>
       <SkillsPickerProvider composerId={composerId} visible={visible}>
       <DraftKeeper keep={restoreDraft} />
@@ -526,6 +535,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {lostAsk}
         </p>
         <p role="status" className="sr-only" data-turn-progress>{progress}</p>
+        <HelperAnnouncer />
         {/* While the turn runs: how the last ask ended. The store clears it when the turn ends; a Deny then stays as
             the turn's result ("Not done" ✕), never ✓, unless the user's own Stop ended the turn. */}
         <p role="status" className={outcome ? statusLine : "sr-only"}>
@@ -614,6 +624,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       </FindProvider>
       </SkillsPickerProvider>
       </PreviewContext.Provider>
+      </HelpersContext.Provider>
      </TurnContext.Provider>
     </AssistantRuntimeProvider>
   );

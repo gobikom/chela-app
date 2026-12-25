@@ -86,6 +86,8 @@ The claw pinch (the inner finger only; `ChelaMark pinch`, only on the 14px mark 
 (spinner → still ring, ✓ / ✗ / ■, "Worked for Ns · N steps"), and the reply appears a line at a time instead of word by word. Colours are `text2` / `fg`
 and the `bg-accent` fill for the caret; nothing new. Under reduced motion the author line's mark breathes twice (2.4s each, down to opacity .8, which keeps it at 3:1 or more in the light theme) and then rests at full opacity, the one animation the reduce rule lets through.
 
+**Helper card** (`ui/src/chat/HelperCard.tsx`, built only from `Card`, `Disclosure` `variant="row"`, `Button`): an `agent` step that started a helper is a small card in the step list. The header is one button (`aria-expanded`, Enter and Space): mark · kind or listed agent name · the model's one-line description, and under it the plain-text status line "Running · 7 tools · last: search · 0:42" → "Done · 1:13" / "Failed" / "Timed out" / "Stopped" (the state is always words; ✓ ✗ ■ and the spinner are extra, and the spinner stops under reduced motion). The progress and the clock are never a live region: one polite line says only that a helper started or ended. It opens in place to Asked (description, prompt; a long prompt clamps to 4 lines with Show all), Answer (at most 240 px high, a tab stop only when it overflows, Copy) and Model / Time / Tools used / Status. All of it is the model's own text drawn as text nodes. Colours are `text-fg` / `text2` / `muted` / `ok` / `bad`; nothing new.
+
 ## Guardrails (CI fails on these)
 
 - `ui/src/design-guard.test.ts`: outside `ui/src/ui/`, no arbitrary radius (`rounded-[..]`), arbitrary padding (`p*-[..]`), or bracketed hex / `rgb()` colour;

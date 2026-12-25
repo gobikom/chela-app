@@ -39,7 +39,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?" } as const;
+  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -56,6 +56,11 @@ describe("protocol mirror", () => {
     // The optional `detail` of `turn_failed`: the generic cards' fixed class, sent only for them.
     body = body.replace(/^ {4}TurnFailed \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<FailureClass>),/g, "$1: $2,"));
+    // The optional parts of a helper's start (the step it runs for, a listed agent name, what the model asked) and of its progress (elapsed time).
+    body = body.replace(/^ {4}HelperStarted \{[^}]*\},/gm, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<String>|Option<HelperText>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`)));
+    body = body.replace(/^ {4}HelperProgress \{[^}]*\},/gm, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<f64>),/g, "$1: $2,"));
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
     const out: Record<string, Record<string, string>> = {};
     for (const m of body.matchAll(/^ {4}([A-Z]\w*)(?: \{([^}]*)\})?,/gm)) {
@@ -69,7 +74,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error" } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -294,7 +299,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper";
+        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
@@ -303,7 +308,7 @@ describe("protocol mirror", () => {
     const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "tool_started", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
-      "helper_started", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx
+      "helper_started", "helper_progress", "helper_answer", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx
       "changed_files", // item 5, PR 9b: the Changed files section
       "preview", // #214: the preview pane
       "skill_info"]; // D2: the skill details; covered in store.test.ts and Skills.test.tsx
@@ -617,5 +622,46 @@ describe("skill_info frames (D2)", () => {
     { description: "no status" },
   ])("an unreadable frame %j is malformed and still names its request", (extra) => {
     expect(classifyEvent(JSON.stringify({ type: "skill_info", id: "s7", ...extra }))).toMatchObject({ kind: "malformed", previewId: "s7" });
+  });
+});
+
+describe("helper details (owner decision 2026-12-25)", () => {
+  const known = (frame: object) => {
+    const c = classifyEvent(JSON.stringify(frame));
+    return c.kind === "known" ? c.event : c;
+  };
+
+  it("reads a helper start with its step, a listed agent name and the model's own text, and drops anything else it carries", () => {
+    expect(known({ type: "helper_started", helper: 2, kind: "custom", model: "agent/claude-sonnet-5", step: "toolu_1", agent: "code-reviewer", description: "find totals", prompt: "look\nin src", child_agent_id: "ac21_marker", cost_usd: 1 }))
+      .toEqual({ type: "helper_started", helper: 2, kind: "custom", model: "agent/claude-sonnet-5", step: "toolu_1", agent: "code-reviewer", description: "find totals", prompt: "look\nin src" });
+  });
+
+  it("an agent name needs chela's own name rule and a custom kind; odd steps and texts are dropped", () => {
+    const start = (extra: object, kind = "custom") => known({ type: "helper_started", helper: 0, kind, model: "m1", ...extra });
+    for (const agent of ["bad name", "-x", "a".repeat(65), 7, "<b>x</b>", ""]) expect(start({ agent }), String(agent)).toEqual({ type: "helper_started", helper: 0, kind: "custom", model: "m1" });
+    expect(start({ agent: "fine" }, "fork")).toEqual({ type: "helper_started", helper: 0, kind: "fork", model: "m1" });
+    expect(start({ step: "", description: "   ", prompt: 7 })).toEqual({ type: "helper_started", helper: 0, kind: "custom", model: "m1" });
+    expect(start({ step: "x".repeat(257) })).toEqual({ type: "helper_started", helper: 0, kind: "custom", model: "m1" });
+    expect(start({ description: "a\u0007b\u202ec\nd" })).toMatchObject({ description: "abc\nd" });
+    const long = start({ prompt: "p".repeat(30_000) }) as { prompt: string };
+    expect(long.prompt).toHaveLength(20001);
+  });
+
+  it("reads helper progress with a fixed tool kind, a clamped count and a finite time", () => {
+    expect(known({ type: "helper_progress", helper: 1, tools: 7, last: "search", elapsed_secs: 4.2, tool: "bash rm" }))
+      .toEqual({ type: "helper_progress", helper: 1, tools: 7, last: "search", elapsed_secs: 4.2 });
+    expect(known({ type: "helper_progress", helper: 1, tools: 99999, last: "rm -rf", elapsed_secs: -1 }))
+      .toEqual({ type: "helper_progress", helper: 1, tools: 9999, last: "other", elapsed_secs: null });
+    expect(known({ type: "helper_progress", helper: 1, tools: 1, last: "read", elapsed_secs: "9" })).toMatchObject({ elapsed_secs: null });
+    for (const bad of [{ helper: -1, tools: 1 }, { helper: 1.5, tools: 1 }, { helper: 1, tools: -1 }, { helper: 1, tools: "3" }, { helper: 1 }]) {
+      expect(classifyEvent(JSON.stringify({ type: "helper_progress", last: "read", elapsed_secs: 1, ...bad })).kind, JSON.stringify(bad)).toBe("malformed");
+    }
+  });
+
+  it("reads a helper answer as text only; an empty or non-text answer is malformed", () => {
+    expect(known({ type: "helper_answer", helper: 0, text: "Found it.", extra: "x" })).toEqual({ type: "helper_answer", helper: 0, text: "Found it." });
+    for (const text of ["", "   ", 7, null]) expect(classifyEvent(JSON.stringify({ type: "helper_answer", helper: 0, text })).kind, String(text)).toBe("malformed");
+    expect(classifyEvent(JSON.stringify({ type: "helper_answer", helper: -1, text: "x" })).kind).toBe("malformed");
+    expect((known({ type: "helper_answer", helper: 0, text: "a".repeat(60_000) }) as { text: string }).text).toHaveLength(50001);
   });
 });

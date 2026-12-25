@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEvent } from "../protocol";
 import { ACTIVITY_LIMIT, HELPER_LIMIT, STEP_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf } from "./store";
 
@@ -704,7 +704,57 @@ describe("helpers (#344)", () => {
     expect(helpers()[0]).toMatchObject({ status: "running" });
     useStore.getState().apply({ type: "helper_ended", helper: 0, status: "timeout", duration_secs: 61.3 }, 400);
     useStore.getState().apply({ type: "helper_ended", helper: 0, status: "ok", duration_secs: 2 }, 500);
-    expect(helpers()[0]).toEqual({ number: 0, kind: "fork", model: null, status: "timeout", startedAt: 100, endedAt: 400, durationSecs: 61.3 });
+    expect(helpers()[0]).toEqual({
+      number: 0, kind: "fork", model: null, status: "timeout", startedAt: 100, endedAt: 400, durationSecs: 61.3,
+      step: null, agent: null, tools: null, last: null, description: null, prompt: null, answer: null,
+    });
+  });
+
+  it("keeps a helper's progress while it runs, ignores a late report, and keeps its first answer", () => {
+    const apply = useStore.getState().apply;
+    apply({ type: "helper_started", helper: 0, kind: "custom", model: null, step: "t1", agent: "rev", description: "find totals", prompt: "look in src" }, 100);
+    expect(helpers()[0]).toMatchObject({ step: "t1", agent: "rev", description: "find totals", prompt: "look in src", tools: null, last: null, answer: null });
+    apply({ type: "helper_progress", helper: 0, tools: 3, last: "search", elapsed_secs: 4 });
+    apply({ type: "helper_progress", helper: 9, tools: 5, last: "read", elapsed_secs: 4 });
+    expect(helpers()[0]).toMatchObject({ tools: 3, last: "search" });
+    apply({ type: "helper_ended", helper: 0, status: "ok", duration_secs: 5 }, 200);
+    apply({ type: "helper_progress", helper: 0, tools: 8, last: "edit", elapsed_secs: 6 });
+    expect(helpers()[0]).toMatchObject({ tools: 3, last: "search" });
+    apply({ type: "helper_answer", helper: 0, text: "first" });
+    apply({ type: "helper_answer", helper: 0, text: "second" });
+    apply({ type: "helper_answer", helper: 4, text: "nobody" });
+    expect(helpers()[0]!.answer).toBe("first");
+    expect(helpers()).toHaveLength(1);
+  });
+
+  it("a helper's text is never logged and never written to browser storage", () => {
+    const marker = "ac21_marker";
+    const spies = (["log", "info", "warn", "error", "debug"] as const).map((k) => vi.spyOn(console, k).mockImplementation(() => {}));
+    const store = vi.spyOn(Storage.prototype, "setItem");
+    const apply = useStore.getState().apply;
+    apply({ type: "helper_started", helper: 0, kind: "custom", model: null, step: "t1", agent: "rev", description: marker, prompt: marker }, 100);
+    apply({ type: "helper_progress", helper: 0, tools: 1, last: "read", elapsed_secs: 1 });
+    apply({ type: "helper_ended", helper: 0, status: "ok", duration_secs: 1 }, 200);
+    apply({ type: "helper_answer", helper: 0, text: marker });
+    useStore.getState().clearHelperDetails();
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    expect(store).not.toHaveBeenCalled();
+    spies.forEach((spy) => spy.mockRestore());
+    store.mockRestore();
+  });
+
+  it("clearHelperDetails drops the description, prompt and answer of every helper and the pending show request; counts and states stay", () => {
+    const apply = useStore.getState().apply;
+    apply({ type: "helper_started", helper: 0, kind: "fork", model: null, step: "t1", description: "d", prompt: "p" }, 100);
+    apply({ type: "helper_answer", helper: 0, text: "a" });
+    apply({ type: "helper_progress", helper: 0, tools: 2, last: "read", elapsed_secs: 1 });
+    useStore.getState().showStep("t1");
+    expect(useStore.getState().showStepRequest).toEqual({ id: "t1", n: 1 });
+    useStore.getState().showStep("t1");
+    expect(useStore.getState().showStepRequest).toEqual({ id: "t1", n: 2 });
+    useStore.getState().clearHelperDetails();
+    expect(helpers()[0]).toMatchObject({ description: null, prompt: null, answer: null, tools: 2, step: "t1", status: "running" });
+    expect(useStore.getState().showStepRequest).toBeNull();
   });
 
   it("a dangling helper becomes stopped when the turn ends, the agent stops, a new turn starts or the socket drops", () => {

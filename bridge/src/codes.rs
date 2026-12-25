@@ -102,6 +102,7 @@ const EVENT_TYPES: &[&str] = &[
     "session_note",
     "spawn_decision",
     "subagent_end",
+    "subagent_progress",
     "subagent_start",
     "task_end",
     "task_start",

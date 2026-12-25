@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Step, TurnSummary } from "../bridge/store";
 import { Disclosure } from "../ui/Disclosure";
@@ -8,6 +8,7 @@ import { kindOfStep, stepText } from "./tool-labels";
 import { TurnStatus, useSecondClock } from "./Thinking";
 import type { TurnStatusView } from "./turn-status";
 import type { ToolKind } from "../protocol";
+import { HelperCard, HelpersContext, helperOfStep } from "./HelperCard";
 
 /** The glyph of each kind of tool: an icon, or `$` for a command. Decorative: the label says it in words. */
 const KIND_ICON: Record<ToolKind, IconName | "$"> = {
@@ -44,8 +45,14 @@ function Kind({ kind }: { kind: ToolKind }) {
   );
 }
 
-/** One tool call: a plain row. A command row opens to show the command text the bridge sent (bounded, #476); a tool's output never reaches the page. */
-function StepRow({ step }: { step: Step }) {
+/** One tool call: a plain row; an `agent` call that started a helper is its live card instead. A command row opens to show the command text the bridge sent (bounded, #476); a tool's output never reaches the page. */
+function StepRow({ step, now }: { step: Step; now: number }) {
+  const { helpers } = useContext(HelpersContext);
+  const helper = helperOfStep(helpers, step.id);
+  return helper ? <HelperCard step={step} helper={helper} now={now} /> : <PlainStepRow step={step} />;
+}
+
+function PlainStepRow({ step }: { step: Step }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const kind = kindOfStep(step);
@@ -79,8 +86,8 @@ function StepRow({ step }: { step: Step }) {
 }
 
 /** The step rows, oldest first, on a quiet rule at the left (the timeline). Not a live region: the words are read when the person reaches them. */
-function StepList({ steps, label }: { steps: Step[]; label: string }) {
-  return <ul aria-label={label} className="mb-1.5 ms-1.5 flex flex-col gap-0.5 border-s-2 border-line-subtle ps-3">{steps.map((step) => <StepRow key={step.id} step={step} />)}</ul>;
+function StepList({ steps, label, now }: { steps: Step[]; label: string; now: number }) {
+  return <ul aria-label={label} className="mb-1.5 ms-1.5 flex flex-col gap-0.5 border-s-2 border-line-subtle ps-3">{steps.map((step) => <StepRow key={step.id} step={step} now={now} />)}</ul>;
 }
 
 /**
@@ -100,7 +107,8 @@ export function TurnSteps({ steps, summary, running, since, status, clean }: {
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const now = useSecondClock(running && ((status !== null && status.kind !== "waiting") || steps.some((s) => s.status === "running")));
+  const { helpers, request } = useContext(HelpersContext);
+  const now = useSecondClock(running && ((status !== null && status.kind !== "waiting") || steps.some((s) => s.status === "running") || helpers.some((h) => h.status === "running")));
   // Keyboard focus inside the running rows (an expanded command row, say) would be lost when the turn ends and the
   // list is replaced by the collapsed summary: it moves to the summary's button instead.
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -118,11 +126,16 @@ export function TurnSteps({ steps, summary, running, since, status, clean }: {
       summaryRef.current?.focus();
     }
   }, [running]);
+  // "Show in chat" for a helper of a finished turn: its rows sit under the collapsed summary, so that opens first (the card then opens itself).
+  const requested = request !== null && steps.some((s) => s.id === request.id);
+  useEffect(() => {
+    if (requested && !running) setOpen(true);
+  }, [requested, running]);
   if (running) {
     return (
       <div data-turn-steps="running" ref={rowsRef}>
         {status !== null && since !== null && <TurnStatus since={since} now={now} status={status} />}
-        {steps.length > 0 && <StepList steps={steps} label={t("chat.steps_label")} />}
+        {steps.length > 0 && <StepList steps={steps} label={t("chat.steps_label")} now={now} />}
       </div>
     );
   }
@@ -138,7 +151,7 @@ export function TurnSteps({ steps, summary, running, since, status, clean }: {
           </span>
         </span>
       )}>
-        <StepList steps={steps} label={t("chat.steps_label")} />
+        <StepList steps={steps} label={t("chat.steps_label")} now={now} />
       </Disclosure>
     </div>
   );

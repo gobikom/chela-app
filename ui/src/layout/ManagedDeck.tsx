@@ -533,7 +533,12 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     }
     // Forget every task that is no longer listed (a startup failure never reaches `settled`); one waiting for its receipt is still needed.
     for (const id of new Set([...stores.current.keys(), ...meta.current.keys()])) {
-      if (id !== deferredRemoval.current?.task && !tasks.some((task) => task.task === id)) { stores.current.delete(id); meta.current.delete(id); }
+      if (id !== deferredRemoval.current?.task && !tasks.some((task) => task.task === id)) {
+        // The chat is closed: a helper's description, prompt and answer (the model's own text, shown in the window only) go with it.
+        stores.current.get(id)?.getState().clearHelperDetails();
+        stores.current.delete(id);
+        meta.current.delete(id);
+      }
     }
     const closed = closedRows.length;
     setRemoval((event) => ({

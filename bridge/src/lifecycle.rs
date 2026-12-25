@@ -390,6 +390,7 @@ pub fn spawn_with_preview_limits(
             skills: lists.skills.clone(),
             skill_root,
             skill_launch,
+            agents: crate::helper_text::agent_names_from_start(&wire.start),
         },
     ));
     Handle {
@@ -439,6 +440,8 @@ struct Shared {
     /// What the launch folder held for each listed skill when the task started: a description is
     /// read only from a file that is still exactly that one (see `skill_info`).
     skill_launch: Arc<crate::skill_info::Launch>,
+    /// The agent names chela listed in `process_start.agents`: the only custom helper names the page may be told.
+    agents: Vec<String>,
 }
 
 /// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
@@ -825,6 +828,8 @@ async fn drive(
         Some(root) => Session::with_root(root),
         None => Session::default(),
     };
+    let mut session = session;
+    session.set_agent_names(state.agents.clone());
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
     // The open turn (if any) with what it is compared against; the number of the latest turn;
     // and the prompts written whose turn has not started, each with its own baseline bound to
@@ -1283,6 +1288,7 @@ mod tests {
             skills: None,
             skill_root: None,
             skill_launch: Arc::default(),
+            agents: Vec::new(),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1332,6 +1338,7 @@ mod tests {
                 root: root.to_string_lossy().into(),
             }),
             skill_launch: Arc::default(),
+            agents: Vec::new(),
         }
     }
 
@@ -1821,6 +1828,7 @@ mod tests {
             skills: None,
             skill_root: None,
             skill_launch: Arc::default(),
+            agents: Vec::new(),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -2175,6 +2183,7 @@ mod tests {
                 skills: None,
                 skill_root: None,
                 skill_launch: Arc::default(),
+                agents: Vec::new(),
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),

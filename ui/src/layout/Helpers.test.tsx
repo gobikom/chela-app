@@ -94,6 +94,33 @@ describe("Helpers card", () => {
     expect(container.textContent).toContain("Unknown");
   });
 
+  it("shows chela's progress for a running helper as plain text, and a listed agent's own name", () => {
+    const { container } = render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "helper_started", helper: 0, kind: "custom", model: null, agent: "code-reviewer", step: "t0" }, 1_000);
+      useStore.getState().apply({ type: "helper_started", helper: 1, kind: "custom", model: null }, 1_000);
+      useStore.getState().apply({ type: "helper_progress", helper: 0, tools: 7, last: "search", elapsed_secs: 3 });
+    });
+    const rows = screen.getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("Custom helper"); // newest first: helper 1 has no name
+    expect(rows[1]).toHaveTextContent("code-reviewer · — · Running7 tools · last: search");
+    expect(container.querySelector("[aria-live], [role=status]")).toBeNull();
+    end(0, "ok", 4);
+    expect(container.querySelector("[data-helper-progress]")).toBeNull();
+  });
+
+  it("offers Show in chat only while the helper's step is still in the chat, and asks the chat to show it", async () => {
+    render(<Helpers />, { wrapper });
+    act(() => { useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null, step: "t0" }, 1_000); });
+    expect(screen.queryByRole("button", { name: "Show in chat" })).toBeNull();
+    act(() => { useStore.getState().apply({ type: "tool_started", id: "t0", name: "agent", detail: { kind: "agent" } }, 1_000); });
+    const button = screen.getByRole("button", { name: "Show in chat" });
+    act(() => button.click());
+    expect(useStore.getState().showStepRequest).toEqual({ id: "t0", n: 1 });
+    await act(async () => { await i18n.changeLanguage("th"); });
+    expect(screen.getByRole("button", { name: "ดูในแชท" })).toBeInTheDocument();
+  });
+
   it("formats elapsed time as m:ss", () => {
     expect([0, 7.9, 61, 3605, -3].map(clock)).toEqual(["0:00", "0:07", "1:01", "60:05", "0:00"]);
   });
