@@ -161,6 +161,19 @@ pub fn supports_ai_services(found: &str) -> bool {
     })
 }
 
+/// The chela versions whose framed `prompt` takes a `skill` member (chela#65 item 6, first tagged v1.62.0). The skill
+/// list is older (1.56), so a chela between the two lists skills it cannot load by name: it ignores the member.
+pub const SKILL_PROMPTS: &str = ">=1.62.0";
+
+/// Whether a `chela --version` number loads a skill named in a prompt's `skill` ([`SKILL_PROMPTS`]).
+pub fn supports_skill_prompts(found: &str) -> bool {
+    Version::parse(found).is_ok_and(|v| {
+        VersionReq::parse(SKILL_PROMPTS)
+            .expect("valid SKILL_PROMPTS")
+            .matches(&v)
+    })
+}
+
 /// Never repeats chela's `version` text (#200): a parsed version is shown as its three numbers
 /// only (a pre-release or build tag is dropped), anything else as a fixed word.
 fn check_version(start: &Value) -> Result<()> {
@@ -942,6 +955,37 @@ mod tests {
         for not_old in ["1.50.0", "1.99.0", "2.0.0", "3.1.0", "1.2", "", "chela"] {
             assert!(!older_than_supported(not_old), "{not_old}");
         }
+    }
+
+    #[test]
+    fn only_chela_1_62_and_later_takes_a_prompt_skill() {
+        // 1.56 gave the skill list; the `skill` member of a prompt came in 1.62.0, so 1.56 to 1.61 cannot load by name.
+        for yes in [
+            "1.62.0",
+            "1.62.1",
+            "1.63.0",
+            "1.99.0+abc",
+            "1.62.0+build.5",
+            "1.62.0+unknown",
+        ] {
+            assert!(supports_skill_prompts(yes), "{yes}");
+        }
+        for no in [
+            "1.50.0",
+            "1.55.9",
+            "1.56.0",
+            "1.61.0",
+            "1.61.99",
+            "",
+            "x",
+            "1.62",
+            "162",
+            "1.62.0-rc.1",
+        ] {
+            assert!(!supports_skill_prompts(no), "{no}");
+        }
+        // Every supported version that has the skill list is at or above the first with skills by name, or is below it on purpose.
+        assert!(supports_ai_services("1.56.0") && !supports_skill_prompts("1.56.0"));
     }
 
     #[test]

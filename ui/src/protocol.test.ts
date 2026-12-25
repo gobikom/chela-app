@@ -30,6 +30,12 @@ describe("protocol mirror", () => {
     const reply = approvalReply({ approvalNonces: new Map([["a", "n1"]]) }, "a", "once")!;
     expect(Object.keys(reply).filter((k) => k !== "type").sort()).toEqual([...fields].sort());
   });
+  it("keeps task_info.skill_prompts only when it is exactly true", () => {
+    const info = (extra: object) => parseEvent(JSON.stringify({ type: "task_info", folder: "~/w", sandbox: null, model: "m1", provider: "anthropic", skills: null, connectors: null, confined: false, ...extra }));
+    expect(info({ skill_prompts: true })).toMatchObject({ skill_prompts: true });
+    for (const odd of [false, "true", 1, null, {}]) expect(info({ skill_prompts: odd })).not.toHaveProperty("skill_prompts");
+    expect(info({})).not.toHaveProperty("skill_prompts");
+  });
   it("drops frames that are not a known event", () => {
     for (const bad of ["", "nope", "[]", "null", '{"type":"frame"}', '{"text":"x"}']) {
       expect(parseEvent(bad)).toBeNull();
@@ -385,6 +391,13 @@ describe("protocol mirror", () => {
       kind: "known",
       event: { type: "task_info", folder: "/w", sandbox: null, model: "agent/claude-sonnet-5", provider: "claude_code", ...NO_COUNTS },
     });
+  });
+  it("reads skill_prompts from the shared fixture", () => {
+    const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_skill_prompts.json"), "utf8").trim();
+    expect(classifyEvent(golden)).toMatchObject({ kind: "known", event: { type: "task_info", skill_details: true, skill_prompts: true } });
+    const without = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_lists.json"), "utf8").trim();
+    expect(classifyEvent(without)).toMatchObject({ kind: "known" });
+    expect(classifyEvent(without)).not.toMatchObject({ event: { skill_prompts: true } });
   });
   it("re-checks the agent list: bad names and sources are counted, a description is cleaned and cut, markup stays text", () => {
     const frame = (agent_list: unknown) => classifyEvent(JSON.stringify({ type: "task_info", folder: "~/a", sandbox: null, model: "m1", provider: "anthropic", skills: null, connectors: null, agent_list }));

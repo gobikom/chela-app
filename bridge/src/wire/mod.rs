@@ -20,7 +20,7 @@ pub use start::{
     confines, display_version, folder_confined, older_than_supported, resolve_chela, start,
     start_with, supported_version, supports_ai_services, supports_login_grok,
 };
-pub(crate) use start::{Handshake, prepare, supports};
+pub(crate) use start::{Handshake, prepare, supports, supports_skill_prompts};
 
 /// One chela stdout line may not exceed this (B15).
 pub const MAX_LINE: usize = 1 << 20;

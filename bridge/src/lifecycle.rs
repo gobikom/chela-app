@@ -161,6 +161,7 @@ impl TaskInfo {
             agent_list: lists.agents.clone(),
             instructions: lists.instructions.clone(),
             skill_details: Some(true),
+            skill_prompts: lists.skill_prompts.then_some(true),
         }
     }
 }
@@ -396,6 +397,7 @@ pub fn spawn_with_preview_limits(
                 .as_ref()
                 .map(|l| l.items.iter().map(|i| i.name.clone()).collect())
                 .unwrap_or_default(),
+            skill_prompts: lists.skill_prompts,
         },
     ));
     Handle {
@@ -447,6 +449,8 @@ struct Shared {
     skill_launch: Arc<crate::skill_info::Launch>,
     /// The agent names chela listed in `process_start.agents`: the only custom helper names the page may be told.
     agents: Vec<String>,
+    /// chela takes a prompt's `skill` (chela >= 1.62.0). Otherwise the bridge writes `/name args` as the text.
+    skill_prompts: bool,
 }
 
 /// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
@@ -758,6 +762,27 @@ fn claim_before(sent: &mut Vec<Sent>) -> Option<Baseline> {
     if sent.is_empty() { first.before } else { None }
 }
 
+/// What the signed `prompt` frame holds. A skill goes as the `skill` member only for a chela that takes it (>= 1.62.0);
+/// an older one ignores the member, so it gets what the box held, `/name args` (`/name` alone when there are none).
+fn prompt_body(text: String, skill: Option<String>, skill_prompts: bool) -> serde_json::Value {
+    match skill {
+        Some(skill) if skill_prompts => json!({"text": text, "skill": skill}),
+        Some(skill) if text.is_empty() => json!({"text": format!("/{skill}")}),
+        Some(skill) => json!({"text": format!("/{skill} {text}")}),
+        None => json!({"text": text}),
+    }
+}
+
+/// Whether a chela event is the refusal of a prompt's `skill` (`unknown_skill`, `skill_unreadable`): the prompt was
+/// acked accepted, then no turn ran for it.
+fn refuses_skill(event: &serde_json::Value) -> bool {
+    event["type"] == "error"
+        && event["fatal"] == false
+        && event["code"]
+            .as_str()
+            .is_some_and(|c| crate::codes::SKILL_REFUSALS.contains(&c))
+}
+
 /// Whether a chela event ends the turn, as `Session::end_turn` is called for it.
 fn ends_turn(event: &serde_json::Value) -> bool {
     event["type"] == "turn_end" || (event["type"] == "error" && event["fatal"] != false)
@@ -965,6 +990,14 @@ async fn drive(
                         watch.dropped.send_modify(|n| *n += 1);
                     }
                 }
+                // chela refused the skill of the oldest prompt waiting: no turn will start for it (chela#65), so its
+                // baseline goes the way a rejected prompt's does.
+                if refuses_skill(&event) && !sent.is_empty() {
+                    sent.remove(0);
+                    if let Some(watch) = &state.watch {
+                        watch.dropped.send_modify(|n| *n += 1);
+                    }
+                }
                 let uis = session.on_event(&event);
                 // Publish before broadcasting (#467): a socket that attaches between the two reads the new state
                 // (a finished turn is not replayed as a running one) and still gets the event, having subscribed first.
@@ -1053,7 +1086,7 @@ async fn drive(
                 };
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text } => {
+                    UiCommand::Prompt { text, skill } => {
                         // Bound to this frame's id, so only an ack for it can drop its baseline.
                         let id = format!("bridge-prompt-{n}");
                         if let Some(watch) = &state.watch {
@@ -1071,7 +1104,8 @@ async fn drive(
                             };
                             remember(&mut sent, Sent { id: id.clone(), before });
                         }
-                        let result = input.send_claimed(claim, "prompt", Some(&id), json!({"text": text})).await;
+                        let body = prompt_body(text, skill, state.skill_prompts);
+                        let result = input.send_claimed(claim, "prompt", Some(&id), body).await;
                         if result.is_err() {
                             // Never delivered: no turn will start for it.
                             sent.retain(|s| s.id != id);
@@ -1294,6 +1328,7 @@ mod tests {
             skill_root: None,
             skill_launch: Arc::default(),
             agents: Vec::new(),
+            skill_prompts: false,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1344,6 +1379,7 @@ mod tests {
             }),
             skill_launch: Arc::default(),
             agents: Vec::new(),
+            skill_prompts: false,
         }
     }
 
@@ -1834,6 +1870,7 @@ mod tests {
             skill_root: None,
             skill_launch: Arc::default(),
             agents: Vec::new(),
+            skill_prompts: false,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -1844,9 +1881,12 @@ mod tests {
             out,
             state,
         )));
-        send.send(UiCommand::Prompt { text: "go".into() })
-            .await
-            .unwrap();
+        send.send(UiCommand::Prompt {
+            text: "go".into(),
+            skill: None,
+        })
+        .await
+        .unwrap();
         // The walk is stalled far past any wait here (`WALK_WAIT` is 600 s in tests), so these
         // arrive only if the driver does not wait for it: no clock bound is needed.
         for expect in ["started", "text", "ended"] {
@@ -1874,6 +1914,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_skill_drops_the_baseline_of_the_prompt_it_belonged_to() {
+        // The turn never starts, so the prompt's baseline would sit waiting for one; the refusal removes it (the
+        // `dropped` hook counts it like a rejecting ack does) and the next prompt gets a baseline of its own.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let mut state = preview_state(dir.path(), &[], true);
+        let dropped = watch::channel(0u64).0;
+        state.watch = Some(FolderWatch {
+            pin: Arc::new(crate::snapshot::Pin::at(dir.path()).unwrap()),
+            resolved: watch::channel(0).0,
+            compared: watch::channel(0).0,
+            dropped: dropped.clone(),
+            skipped: watch::channel(0).0,
+        });
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let exit = owner.observer();
+        let pipe_script = r#"while IFS= read -r line; do
+            case "$line" in
+              *'"skill":"nope"'*) printf '%s\n' '{"type":"error","fatal":false,"code":"unknown_skill","message":"unknown skill"}' ;;
+              *) printf '%s\n' '{"type":"turn_start"}' '{"type":"turn_end","stop_reason":"end_turn"}' ;;
+            esac
+          done"#;
+        let mut pipe = Command::new("/bin/sh")
+            .args(["-c", pipe_script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = Input::new(
+            pipe.stdin.take().unwrap(),
+            crate::wire::frame::Signer::new([0; 32]),
+            Duration::from_secs(2),
+        );
+        let chela = Events {
+            lines: BufReader::new(pipe.stdout.take().unwrap()),
+            buffered: VecDeque::new(),
+            ended: false,
+        };
+        let (send, commands) = mpsc::channel(4);
+        let (out, mut events) = broadcast::channel(16);
+        state.skill_prompts = true;
+        let _driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            exit,
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        send.send(UiCommand::Prompt {
+            text: "x".into(),
+            skill: Some("nope".into()),
+        })
+        .await
+        .unwrap();
+        let first = timeout(Duration::from_secs(5), async {
+            loop {
+                if let UiEvent::Error { code, .. } = events.recv().await.unwrap() {
+                    break code;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(first, "unknown_skill");
+        timeout(
+            Duration::from_secs(5),
+            dropped.subscribe().wait_for(|n| *n >= 1),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(*dropped.borrow(), 1);
+        // A turn that follows starts clean: the next prompt runs and the count does not move again.
+        send.send(UiCommand::Prompt {
+            text: "again".into(),
+            skill: None,
+        })
+        .await
+        .unwrap();
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if matches!(events.recv().await.unwrap(), UiEvent::TurnEnded { .. }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(*dropped.borrow(), 1);
+    }
+
+    #[tokio::test]
     async fn retired_owner_refuses_queued_command_before_touching_live_pipe() {
         for explicit in [true, false] {
             let (owner, supervisor) = pair(Policy::default()).unwrap();
@@ -1897,6 +2033,7 @@ mod tests {
             )));
             let prompt = || UiCommand::Prompt {
                 text: "fixture".into(),
+                skill: None,
             };
             send.send(prompt()).await.unwrap();
             let receive = |mut events: broadcast::Receiver<UiEvent>| async move {
@@ -2189,6 +2326,7 @@ mod tests {
                 skill_root: None,
                 skill_launch: Arc::default(),
                 agents: Vec::new(),
+                skill_prompts: false,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -2591,6 +2729,80 @@ mod watch_tests {
         assert!(claim_before(&mut two).is_none());
         assert_eq!(two.len(), 1);
         assert!(claim_before(&mut Vec::new()).is_none());
+    }
+
+    #[test]
+    fn a_skill_goes_as_the_skill_member_only_to_a_chela_that_takes_it() {
+        let body = |text: &str, skill: Option<&str>, yes: bool| {
+            prompt_body(text.into(), skill.map(Into::into), yes)
+        };
+        // chela >= 1.62.0: the member, with the arguments (possibly empty) as the text.
+        assert_eq!(
+            body("src/app", Some("format"), true),
+            json!({"text":"src/app","skill":"format"})
+        );
+        assert_eq!(
+            body("", Some("format"), true),
+            json!({"text":"","skill":"format"})
+        );
+        // 1.56 to 1.61 would ignore the member: it gets the text the message box held, exactly as before.
+        assert_eq!(
+            body("src/app", Some("format"), false),
+            json!({"text":"/format src/app"})
+        );
+        assert_eq!(body("", Some("format"), false), json!({"text":"/format"}));
+        assert_eq!(
+            body("a\nb", Some("pr:x"), false),
+            json!({"text":"/pr:x a\nb"})
+        );
+        // A plain prompt is the same for both.
+        for yes in [true, false] {
+            assert_eq!(body("hi", None, yes), json!({"text":"hi"}));
+        }
+    }
+
+    #[test]
+    fn task_info_says_skill_prompts_only_for_a_chela_that_takes_them() {
+        let info = TaskInfo {
+            folder: "~/w".into(),
+            sandbox: None,
+            model: "m1".into(),
+            provider: crate::models::Provider::Anthropic,
+        };
+        let flag = |yes: bool| {
+            let lists = Lists {
+                skill_prompts: yes,
+                ..Lists::default()
+            };
+            serde_json::to_value(info.event(Counts::default(), &lists))
+                .unwrap()
+                .get("skill_prompts")
+                .cloned()
+        };
+        assert_eq!(flag(true), Some(json!(true)));
+        assert_eq!(flag(false), None);
+    }
+
+    #[test]
+    fn only_the_two_non_fatal_skill_errors_refuse_a_skill() {
+        assert!(refuses_skill(
+            &json!({"type":"error","fatal":false,"code":"unknown_skill"})
+        ));
+        assert!(refuses_skill(
+            &json!({"type":"error","fatal":false,"code":"skill_unreadable"})
+        ));
+        assert!(!refuses_skill(
+            &json!({"type":"error","fatal":true,"code":"unknown_skill"})
+        ));
+        assert!(!refuses_skill(
+            &json!({"type":"error","code":"unknown_skill"})
+        ));
+        assert!(!refuses_skill(
+            &json!({"type":"error","fatal":false,"code":"usage"})
+        ));
+        assert!(!refuses_skill(
+            &json!({"type":"skill_loaded","name":"deploy"})
+        ));
     }
 
     #[test]

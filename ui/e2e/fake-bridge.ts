@@ -48,6 +48,8 @@ export type FakeBridge = {
   releasePreviews: () => void;
   /** What a `skill_info` command is answered with, by skill name; a name not in the map is answered `none`. */
   skills: Map<string, { status: "ok"; description: string } | { status: "none" | "unavailable" }>;
+  /** A fixed error code: a `managed_prompt` is then only receipted and answered with that `error` (chela refused it, no turn runs). */
+  refuse: string | null;
   /** While true, a `managed_prompt`'s turn is not ended (queued, started, reply text only) until `releaseTurn()`. */
   holdTurn: boolean;
   /** While true, a `managed_prompt`'s turn starts but sends no reply text: the test pushes the frames itself (#467). */
@@ -110,7 +112,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
     skills: new Map(),
-    holdTurn: false, quietTurn: false, releaseTurn: () => {},
+    refuse: null, holdTurn: false, quietTurn: false, releaseTurn: () => {},
     holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
     setModels: (next) => {
       base = { ...base, models: next, default_model: next[0]?.id ?? null };
@@ -233,6 +235,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       }
       if (command.type === "managed_prompt") {
         ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
+        if (bridge.refuse !== null) {
+          ws.send(JSON.stringify({ type: "error", code: bridge.refuse }));
+          return;
+        }
         ws.send(JSON.stringify({ type: "turn_started" }));
         if (!bridge.quietTurn) ws.send(JSON.stringify({ type: "text", text: reply }));
         const end = () => ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));

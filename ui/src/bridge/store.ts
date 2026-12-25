@@ -238,7 +238,7 @@ export type State = {
   skillDetail: SkillDetail | null;
   /** The one `skill_info` request not yet answered: its own id and the name it is for. The client sends it once. */
   skillOut: { id: string; name: string } | null;
-  /** Counts the skill requests made on this store, so each gets an id of its own (`s1`, `s2`, ...). */
+  /** Counts the skill asks made on this store, answered or not (`skillAsk` moves it on every time), so each request gets an id of its own (`s1`, `s2`, ...) and an asker can tell its own ask from a later one. */
   skillSeq: number;
   /**
    * The folder (the bridge's display form, home as `~`) and sandbox preset this task was started with, from its
@@ -255,7 +255,9 @@ export type State = {
     /** chela's agents for this task: third-party text, in memory for the open chat only, never logged or stored. */
     agentList?: AgentList;
     /** This bridge answers `skill_info` (an older one does not and is never asked). */
-    skillDetails?: true } | null;
+    skillDetails?: true;
+    /** This chela loads a skill named in a prompt's `skill` (chela >= 1.62.0); otherwise a skill message goes as plain `/name args` text. */
+    skillPrompts?: true } | null;
   /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
   stopped: StopReason | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -511,11 +513,13 @@ export function createTaskStore(): TaskStore {
       ...(s.previewNext === path && { previewNext: null }),
     })),
     skillAsk: (name, read = true) => set((s) => {
-      if (!read) return { skillDetail: { name, status: "none" }, skillOut: null };
+      // Every ask, whatever it comes to, moves the counter on: it is the one token a caller reads right after its own ask to
+      // tell later, from the counter alone, whether the details slot still holds that ask (the Skills page may have asked since).
+      const skillSeq = s.skillSeq + 1;
+      if (!read) return { skillDetail: { name, status: "none" }, skillOut: null, skillSeq };
       // An older bridge would refuse the command: never send it, say unavailable.
-      if (!s.taskInfo?.skillDetails) return { skillDetail: { name, status: "unavailable" }, skillOut: null };
-      const id = `s${s.skillSeq + 1}`;
-      return { skillDetail: { name, status: "loading" }, skillOut: { id, name }, skillSeq: s.skillSeq + 1 };
+      if (!s.taskInfo?.skillDetails) return { skillDetail: { name, status: "unavailable" }, skillOut: null, skillSeq };
+      return { skillDetail: { name, status: "loading" }, skillOut: { id: `s${skillSeq}`, name }, skillSeq };
     }),
     skillClose: () => set({ skillDetail: null, skillOut: null }),
     skillFailed: (id) => set((s) => (s.skillOut?.id === id ? { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" } } : {})),
@@ -708,7 +712,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }) } };
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }) } };
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
             // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,

@@ -27,9 +27,9 @@ const SKILLS = {
   ],
   hidden: 0,
 };
-const taskInfo = (skillList: typeof SKILLS | null = SKILLS) => apply({
+const taskInfo = (skillList: typeof SKILLS | null = SKILLS, skillPrompts = true) => apply({
   type: "task_info", folder: "~/shop", sandbox: null, model: "gpt-6.2-sol", provider: "chatgpt", skills: 4, connectors: 0, confined: true,
-  ...(skillList && { skill_list: skillList }),
+  ...(skillList && { skill_list: skillList }), ...(skillPrompts && { skill_prompts: true as const }),
 });
 const reduceMotion = (reduce: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({
   matches: reduce && query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false,
@@ -320,6 +320,128 @@ describe("skill list", () => {
     await u.type(box(), "/rev");
     const marks = within(screen.getByRole("listbox")).getAllByText("rev", { selector: "mark" });
     expect(marks.length).toBe(3);
+  });
+});
+
+describe("a skill chosen or typed is sent as a skill", () => {
+  const chat = (c: { send: typeof client.send; retry: typeof client.retry; sendPrompt?: (text: string, display?: { text: string }, skill?: string) => boolean | "too_long" } = client) => render(<Chat client={c} bar={<SkillsChip />} />, { wrapper });
+  const box = () => screen.getByLabelText("Message to chela") as HTMLTextAreaElement;
+  const sent = () => client.send.mock.calls.map((call) => (call as unknown[])[0]);
+
+  it("the picker's choice goes out as the skill field, not as /name text, and the bubble shows what was typed", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.click(screen.getByRole("button", { name: /^Skills/ }));
+    await u.click(screen.getByRole("option", { name: "/review" }));
+    expect(box()).toHaveValue("/review ");
+    await u.type(box(), "the login page");
+    await u.keyboard("{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "the login page", skill: "review" }]);
+    expect(useStore.getState().messages.at(-1)).toMatchObject({ role: "user", text: "/review the login page" });
+  });
+
+  it("a skill with nothing after it is sent with empty text (chela's $ARGUMENTS)", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "/plan");
+    // The list is open for a bare "/word": the first Enter picks, the second sends.
+    await u.keyboard("{Enter}");
+    expect(box()).toHaveValue("/plan ");
+    await u.keyboard("{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "", skill: "plan" }]);
+  });
+
+  it("a hand-typed /name of a listed skill takes the same path, with the rest as its arguments", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "/pr-review 123 and then\nsome more");
+    await u.keyboard("{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "123 and then\nsome more", skill: "pr-review" }]);
+  });
+
+  it("anything that is not exactly a listed skill goes as plain text", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    for (const text of ["/zzz now", "/Review", "/rev", "please run /review", "//review"]) {
+      await u.type(box(), text);
+      await u.keyboard("{Escape}{Enter}");
+    }
+    expect(sent()).toEqual([
+      { type: "prompt", text: "/zzz now" }, { type: "prompt", text: "/Review" }, { type: "prompt", text: "/rev" },
+      { type: "prompt", text: "please run /review" }, { type: "prompt", text: "//review" },
+    ]);
+  });
+
+  it("an older chela that listed no skills: /name is plain text", async () => {
+    const u = userEvent.setup();
+    taskInfo(null);
+    chat();
+    await u.type(box(), "/review now");
+    await u.keyboard("{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "/review now" }]);
+  });
+
+  it("a chela that lists skills but is older than 1.62.0 (no skill_prompts) gets /name as plain text", async () => {
+    const u = userEvent.setup();
+    taskInfo(SKILLS, false);
+    chat();
+    await u.type(box(), "/review the login page");
+    await u.keyboard("{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "/review the login page" }]);
+    await u.type(box(), "/plan");
+    await u.keyboard("{Enter}{Enter}");
+    expect(sent().at(-1)).toEqual({ type: "prompt", text: "/plan" });
+  });
+
+  it("a managed task passes the skill to its client, and the bubble text to show", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    const sendPrompt = vi.fn(() => true as const);
+    chat({ send: client.send, retry: client.retry, sendPrompt });
+    await u.type(box(), "/review the login page");
+    await u.keyboard("{Enter}");
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith("the login page", { text: "/review the login page" }, "review");
+    sendPrompt.mockClear();
+    await u.type(box(), "hello");
+    await u.keyboard("{Enter}");
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith("hello", undefined, undefined);
+  });
+
+  it("Retry after a refused send sends the skill again", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    client.send.mockReturnValueOnce(false);
+    chat();
+    await u.type(box(), "/review once more");
+    await u.keyboard("{Enter}");
+    expect(await screen.findByText(en["chat.send_failed"])).toBeInTheDocument();
+    await u.click(screen.getByRole("button", { name: en["chat.retry"] }));
+    expect(sent()).toEqual([{ type: "prompt", text: "once more", skill: "review" }, { type: "prompt", text: "once more", skill: "review" }]);
+  });
+
+  it("a refusal names the skill the message asked for, and nothing from chela", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "/review now");
+    await u.keyboard("{Enter}");
+    apply({ type: "error", code: "unknown_skill" });
+    expect(screen.getByText("chela doesn't have the review skill in this task, so your message wasn't sent.")).toHaveAttribute("role", "status");
+    apply({ type: "error", code: "skill_unreadable" });
+    expect(screen.getByText("chela couldn't read the file of the review skill, so your message wasn't sent.")).toBeInTheDocument();
+  });
+
+  it("a refusal from chela is one fixed line, with no chela text", () => {
+    taskInfo();
+    chat();
+    apply({ type: "error", code: "unknown_skill" });
+    expect(screen.getByText(en["error.unknown_skill_unnamed"])).toHaveAttribute("role", "status");
+    apply({ type: "error", code: "skill_unreadable" });
+    expect(screen.getByText(en["error.skill_unreadable_unnamed"])).toBeInTheDocument();
   });
 });
 

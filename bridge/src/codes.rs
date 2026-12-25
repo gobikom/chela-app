@@ -41,12 +41,17 @@ const ERROR_CODES: &[&str] = &[
     "server_error",
     "share_unknown",
     "signal_thread_dead",
+    "skill_unreadable",
     "token_expired",
     "turn_error",
     "turn_failed",
+    "unknown_skill",
     "unplanned_edit_warning",
     "usage",
 ];
+
+/// The non-fatal `error.code`s with which chela refuses a prompt's `skill` (chela#65): the prompt was acked, no turn runs.
+pub const SKILL_REFUSALS: &[&str] = &["unknown_skill", "skill_unreadable"];
 
 /// chela's `input_ack.reason` values (chela-transport `RejectReason`, snake_case).
 const ACK_REASONS: &[&str] = &[
@@ -100,6 +105,7 @@ const EVENT_TYPES: &[&str] = &[
     "provider_usage",
     "read_file_result",
     "session_note",
+    "skill_loaded",
     "spawn_decision",
     "subagent_end",
     "subagent_progress",

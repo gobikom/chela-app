@@ -27,6 +27,9 @@ pub(crate) struct Lists {
     pub(crate) skills: Option<SkillList>,
     pub(crate) agents: Option<AgentList>,
     pub(crate) instructions: Option<Vec<InstructionRow>>,
+    /// This chela loads a skill named in a prompt's `skill` (from its `process_start.version`); false when
+    /// the version is missing, odd or older. Only a yes/no leaves `process_start`, never the version text.
+    pub(crate) skill_prompts: bool,
 }
 
 /// `^[a-z0-9][a-z0-9:_-]{0,63}$`
@@ -197,6 +200,9 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
         skills: skills(start),
         agents: agents(start),
         instructions: instructions(start),
+        skill_prompts: start["version"]
+            .as_str()
+            .is_some_and(crate::wire::supports_skill_prompts),
     }
 }
 
@@ -204,6 +210,24 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn skill_prompts_follow_the_start_version_and_only_a_yes_no_is_kept() {
+        let at =
+            |v: Value| lists_from_start(&json!({"type":"process_start","version":v})).skill_prompts;
+        assert!(at(json!("1.62.0")));
+        assert!(at(json!("1.70.0")));
+        for v in [
+            json!("1.61.0"),
+            json!("1.56.0"),
+            json!("junk"),
+            json!(162),
+            json!(null),
+        ] {
+            assert!(!at(v.clone()), "{v}");
+        }
+        assert!(!lists_from_start(&json!({"type":"process_start"})).skill_prompts);
+    }
 
     #[test]
     fn an_older_chela_gives_nothing() {

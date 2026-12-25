@@ -43,8 +43,9 @@ export function filterSkills(items: readonly Entry[], query: string): { source: 
 
 /**
  * The searchable skill list of a task chat (#467), opened by the "/ Skills" chip or by typing `/` at the start of an empty message.
- * One list for both: arrows move, Enter puts `/name ` in the message box, Escape closes. It never navigates and never runs a skill:
- * chela's model decides to use it. Skill names are third-party text (rule #21): text nodes only, never logged.
+ * One list for both: arrows move, Enter puts `/name ` in the message box, Escape closes. It never navigates. Choosing only fills the box:
+ * on Send, a message that starts with `/name` of a listed skill goes to chela as a skill prompt (chat/skill-prompt.ts), whether the
+ * name came from here or was typed by hand. Skill names are third-party text (rule #21): text nodes only, never logged.
  * Zero matches: the list says so and Enter is a normal send, so a typed `/command` chela knows still goes out.
  */
 export function SkillsPickerProvider({ composerId, visible = true, children }: { composerId: string; /** This task's chat is the one on screen: a hidden task's picker is closed and cannot open. */ visible?: boolean; children: ReactNode }) {
