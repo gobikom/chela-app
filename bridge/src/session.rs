@@ -74,6 +74,9 @@ pub struct Session {
     /// Steps dropped at the cap, and how many of those failed (totals only; see `TurnView::earlier`).
     earlier: (u32, u32),
     active: bool,
+    /// #484: the phase chela last reported in this turn (closed value), kept for a socket attaching mid-turn. Cleared
+    /// where the page clears "Planning…": the next tool step, hidden call, reply text or delta, and the turn's start and end.
+    phase: Option<crate::protocol::TurnPhase>,
     /// #190: this running turn hit chela's run-wide bash denial (policy_block), consumed by its turn_error.
     commands_blocked: bool,
     gone: bool,
@@ -268,6 +271,7 @@ impl Session {
             steps: self.steps.clone(),
             earlier: self.earlier,
             model: self.model.clone(),
+            phase: self.phase,
         }
     }
 
@@ -278,6 +282,7 @@ impl Session {
 
     /// Keeps `step` for a socket that attaches mid-turn, dropping the oldest at the cap (counted in `earlier`).
     fn record_step(&mut self, step: crate::turn_view::StepView) {
+        self.phase = None;
         if self.steps.len() >= crate::turn_view::MAX_STEPS {
             let gone = self.steps.remove(0);
             self.earlier.0 = self.earlier.0.saturating_add(1);
@@ -466,6 +471,7 @@ impl Session {
         self.forget_agent_calls();
         self.pending_skill = None;
         self.active = false;
+        self.phase = None;
         self.commands_blocked = false;
         self.gone = true;
         out.push(UiEvent::AgentStopped { reason });
@@ -481,6 +487,7 @@ impl Session {
         match kind {
             "task_start" | "turn_start" if !self.active => {
                 self.active = true;
+                self.phase = None;
                 self.steps.clear();
                 self.quiet_ids.clear();
                 self.earlier = (0, 0);
@@ -507,18 +514,24 @@ impl Session {
                 }
             }
             "thinking" => out.push(UiEvent::Thinking { text: s(v, "text") }),
-            "message" => out.push(UiEvent::Text { text: s(v, "text") }),
+            "message" => {
+                self.phase = None;
+                out.push(UiEvent::Text { text: s(v, "text") });
+            }
             // #467: a preview of the reply being written; only inside a turn.
-            "message_delta" if self.active => out.push(UiEvent::TextDelta { text: s(v, "text") }),
+            "message_delta" if self.active => {
+                self.phase = None;
+                out.push(UiEvent::TextDelta { text: s(v, "text") });
+            }
             "message_delta_reset" if self.active => out.push(UiEvent::TextDeltaReset),
             "message_delta" | "message_delta_reset" => {}
             // chela's validated phase report (`report_phase`, bare or `mcp__chela__`-prefixed, #481): only a
             // closed value crosses, never chela's text. Outside a turn it is not shown.
             "phase_change" if self.active => {
                 if let Some(to) = v["to"].as_str() {
-                    out.push(UiEvent::TurnPhase {
-                        phase: crate::tool_detail::phase(to),
-                    });
+                    let phase = crate::tool_detail::phase(to);
+                    self.phase = Some(phase);
+                    out.push(UiEvent::TurnPhase { phase });
                 }
             }
             "phase_change" => {}
@@ -541,6 +554,7 @@ impl Session {
                     }
                     // The page drops reply deltas after the authoritative text until the next tool
                     // call; a hidden call still opens the next segment of the reply.
+                    self.phase = None;
                     out.push(UiEvent::ReplyContinues);
                     return out;
                 }
@@ -685,6 +699,7 @@ impl Session {
                 self.forget_agent_calls();
                 self.pending_skill = None;
                 self.active = false;
+                self.phase = None;
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnEnded {
                     stop_reason: stop_reason(v["stop_reason"].as_str()),
@@ -769,6 +784,7 @@ impl Session {
                 self.forget_agent_calls();
                 self.pending_skill = None;
                 self.active = false;
+                self.phase = None;
                 self.commands_blocked = false;
                 // A fixed code only: the UI may show it (#200).
                 out.push(UiEvent::Error {
@@ -1512,6 +1528,72 @@ mod tests {
                 r#"{"type":"turn_phase","phase":"plan"}"#
             );
         }
+    }
+
+    /// #484: the running turn keeps chela's phase (closed value) and drops it at the boundaries where the page does.
+    #[test]
+    fn the_view_keeps_the_phase_until_the_page_would_clear_it() {
+        use crate::protocol::TurnPhase;
+        let planning = json!({"type":"phase_change","to":"planning","label":"SYNTHETIC_TOKEN"});
+        let phase_of = |s: &Session| {
+            let replay = s.view().replay();
+            match replay.last() {
+                Some(UiEvent::TurnPhase { phase }) => Some(*phase),
+                _ => None,
+            }
+        };
+        let mut s = Session::default();
+        feed(&mut s, &[json!({"type":"turn_start"}), planning.clone()]);
+        assert_eq!(phase_of(&s), Some(TurnPhase::Plan));
+        feed(
+            &mut s,
+            &[json!({"type":"phase_change","to":"SYNTHETIC_TOKEN"})],
+        );
+        assert_eq!(
+            phase_of(&s),
+            Some(TurnPhase::Other),
+            "another phase replaces it"
+        );
+        for (name, ends) in [
+            (
+                "a tool step",
+                json!({"type":"tool_call","id":"a","name":"read_file","input":"{}"}),
+            ),
+            (
+                "a hidden call",
+                json!({"type":"tool_call","id":"h","name":"report_phase","input":"{}"}),
+            ),
+            ("reply text", json!({"type":"message","text":"x"})),
+            ("a reply delta", json!({"type":"message_delta","text":"x"})),
+        ] {
+            feed(&mut s, std::slice::from_ref(&planning));
+            assert_eq!(phase_of(&s), Some(TurnPhase::Plan), "{name}");
+            feed(&mut s, &[ends]);
+            assert_eq!(phase_of(&s), None, "{name} clears it");
+        }
+        // A result, a thinking note or a preview reset does not.
+        feed(
+            &mut s,
+            &[
+                planning.clone(),
+                json!({"type":"tool_result","id":"a","output":"","is_error":false}),
+                json!({"type":"thinking","text":"x"}),
+                json!({"type":"message_delta_reset"}),
+            ],
+        );
+        assert_eq!(phase_of(&s), Some(TurnPhase::Plan));
+        feed(&mut s, &[json!({"type":"turn_end","stop_reason":"done"})]);
+        feed(&mut s, &[json!({"type":"turn_start"})]);
+        assert_eq!(phase_of(&s), None, "a new turn starts with none");
+        // Outside a turn a report is not kept.
+        feed(
+            &mut s,
+            &[json!({"type":"turn_end","stop_reason":"done"}), planning],
+        );
+        feed(&mut s, &[json!({"type":"turn_start"})]);
+        assert_eq!(phase_of(&s), None);
+        let text = format!("{:?}", s.view());
+        assert!(!text.contains("SYNTHETIC_TOKEN"));
     }
 
     /// B-P2: whatever chela names its phase, only the closed value reaches the frame (#21); a
