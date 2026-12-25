@@ -1254,7 +1254,7 @@
   "ai.models.no_test_claude_code": "ทดสอบโมเดลของ Claude Code ที่นี่ไม่ได้ ถ้าโมเดลใช้ไม่ได้ งานจะแจ้งให้ทราบ",
   "ai.models.problem.invalid_id": "ใช้รหัสนี้ไม่ได้ ตรวจดูตัวอักษรที่ขึ้นต้นและอักขระที่ใช้",
   "ai.models.problem.id_prefix": "ให้ขึ้นต้นรหัสด้วย {{prefix}}",
-  "ai.models.problem.id_chars": "ใช้ได้เฉพาะตัวอักษรภาษาอังกฤษ ตัวเลข และ . _ : / @ + -",
+  "ai.models.problem.id_chars": "ใช้ได้เฉพาะตัวอักษรภาษาอังกฤษ ตัวเลข และสัญลักษณ์เหล่านี้: . _ : / @ + -",
   "ai.models.problem.id_first": "หลัง {{prefix}} ให้เริ่มด้วยตัวอักษรภาษาอังกฤษหรือตัวเลข",
   "ai.models.problem.id_length": "ใช้ได้ไม่เกิน 128 ตัวอักษร รหัสนี้มี {{count}} ตัว",
   "ai.models.problem.id_path": "ห้ามใช้ // หรือ .. ในรหัส",

@@ -405,9 +405,9 @@ for (const scheme of ["light", "dark"] as const) {
     expect(lines, "title lines").toBeLessThanOrEqual(2);
     const chips = await page.locator("[data-import-folder-chip]").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
     for (const width of chips) { expect(width).toBeGreaterThanOrEqual(65.5); expect(width).toBeLessThanOrEqual(150.5); }
-    // The title keeps at least 40% of its row.
-    const share = await page.locator("[data-import-row]").first().evaluate((r) => (r.querySelector("label")!.getBoundingClientRect().width) / r.getBoundingClientRect().width);
-    expect(share).toBeGreaterThanOrEqual(0.39);
+    // The title keeps at least 120px.
+    const titleWidths = await page.locator("[data-import-row] label").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+    for (const width of titleWidths) expect(width).toBeGreaterThanOrEqual(119.5);
     const select = page.getByLabel("Folder", { exact: true });
     expect((await select.boundingBox())!.width).toBeLessThanOrEqual(200.5);
     expect((await page.locator("[data-import-find]").boundingBox())!.width).toBeGreaterThanOrEqual(179.5);
@@ -479,6 +479,29 @@ for (const scheme of ["light", "dark"] as const) {
       await select.selectOption({ index: 0 });
       const shots = process.env.SHOTS_527;
       if (shots) await page.locator("[data-import-list]").screenshot({ path: `${shots}/picker-longfolder-${width}-${scheme}.png` });
+    });
+  }
+}
+
+// #527 (R2): rows that also carry the "Already imported" badge still fit at the narrow widths: nothing is cut and the list never scrolls sideways.
+for (const lang of ["en", "th"] as const) {
+  for (const width of [960, 1100]) {
+    test(`#527 already-imported rows do not overflow (${lang} ${width}px)`, async ({ page }) => {
+      const w = await start(page, "longfolder", { lang, scheme: "light", size: [width, 800] });
+      await page.getByRole("button", { name: w.selectNew }).click();
+      await page.locator("[data-import-run]").click();
+      await expect(page.locator("[data-import-result]")).toContainText(lang === "en" ? "Imported 20 chats" : "20");
+      await relaunch(page, lang);
+      await expect(page.getByText(w.already, { exact: true }).first()).toBeVisible();
+      const rows = await page.locator("[data-import-row]").evaluateAll((els) => els.map((el) => {
+        const badge = [...el.querySelectorAll("span")].find((x) => x.children.length === 0 && x.className.includes("text-ok"));
+        return { over: el.scrollWidth - el.clientWidth, badgeCut: badge ? badge.scrollWidth - badge.clientWidth : null, has: !!badge };
+      }));
+      expect(rows.filter((r) => r.has).length, "rows carry the badge").toBeGreaterThanOrEqual(15);
+      for (const r of rows) { expect(r.over).toBeLessThanOrEqual(0); if (r.badgeCut !== null) expect(r.badgeCut).toBeLessThanOrEqual(0); }
+      const scroller = await page.locator("[data-import-scroll]").evaluate((el) => el.scrollWidth - el.clientWidth);
+      expect(scroller, "list scrolls sideways").toBeLessThanOrEqual(0);
+      await noHorizontalScroll(page, `already ${lang} ${width}`);
     });
   }
 }

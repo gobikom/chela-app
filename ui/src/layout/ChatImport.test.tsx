@@ -612,7 +612,7 @@ describe("ChatImport picker", () => {
       // #527: the chip gives way before the title: it shrinks down to the icon and a few letters.
       expect(chip.className).toContain("max-w-[150px]");
       // The title keeps a real share of the row, so when space runs out the chip's shrink takes the squeeze first.
-      expect(first.querySelector("label")!.className).toContain("min-w-[40%]");
+      expect(first.querySelector("label")!.className).toContain("min-w-[120px]");
       expect(chip.className).toContain("min-w-[66px]");
       expect(chip.className).toContain("shrink");
       expect(chip.querySelector("bdi")!.getAttribute("dir")).toBe("auto");

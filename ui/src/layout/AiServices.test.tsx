@@ -1280,7 +1280,7 @@ describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () =
     const exact: Record<string, string> = {
       "chatgpt-codex/gpt-6.2": "Start the id with grok-sub/.", "grok-sub/": "After grok-sub/, start with an English letter or a number.",
       "grok-sub/-x": "After grok-sub/, start with an English letter or a number.", "grok-4.7": "Start the id with grok-sub/.",
-      "grok-sub/a b": "Use only English letters, numbers and . _ : / @ + -.",
+      "grok-sub/a b": "Use only English letters, numbers and these symbols: . _ : / @ + -",
     };
     for (const [bad, line] of Object.entries(exact)) {
       await u.clear(field);
@@ -1300,8 +1300,8 @@ describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () =
       ["grok-4.7", "Start the id with grok-sub/."],
       ["chatgpt-codex/gpt-6.2", "Start the id with grok-sub/."],
       // Prefix is right but a character is not allowed, even though the first character after the slash is also wrong: characters come first.
-      ["grok-sub/-x y", "Use only English letters, numbers and . _ : / @ + -."],
-      ["grok-sub/modèle", "Use only English letters, numbers and . _ : / @ + -."],
+      ["grok-sub/-x y", "Use only English letters, numbers and these symbols: . _ : / @ + -"],
+      ["grok-sub/modèle", "Use only English letters, numbers and these symbols: . _ : / @ + -"],
       ["grok-sub/-x", "After grok-sub/, start with an English letter or a number."],
       ["grok-sub/", "After grok-sub/, start with an English letter or a number."],
       [`grok-sub/${"a".repeat(120)}`, "Use 128 characters or fewer. This id has 129."],

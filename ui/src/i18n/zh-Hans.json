@@ -1254,7 +1254,7 @@
   "ai.models.no_test_claude_code": "Claude Code 的模型无法在这里测试。如果某个模型无法使用，任务中会提示。",
   "ai.models.problem.invalid_id": "无法使用该 ID。请检查开头和所用字符。",
   "ai.models.problem.id_prefix": "ID 须以 {{prefix}} 开头。",
-  "ai.models.problem.id_chars": "只能使用英文字母、数字和 . _ : / @ + -。",
+  "ai.models.problem.id_chars": "只能使用英文字母、数字和以下符号：. _ : / @ + -",
   "ai.models.problem.id_first": "{{prefix}} 之后须以英文字母或数字开头。",
   "ai.models.problem.id_length": "请使用不超过 128 个字符。该 ID 有 {{count}} 个字符。",
   "ai.models.problem.id_path": "ID 中不能包含 // 或 ..。",

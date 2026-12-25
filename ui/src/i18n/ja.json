@@ -1254,7 +1254,7 @@
   "ai.models.no_test_claude_code": "Claude Code のモデルはここではテストできません。使えないモデルの場合は、タスクでお知らせします。",
   "ai.models.problem.invalid_id": "この ID は使えません。始まりの文字と使っている文字を確認してください。",
   "ai.models.problem.id_prefix": "ID は {{prefix}} で始めてください。",
-  "ai.models.problem.id_chars": "使える文字は半角の英字、数字、. _ : / @ + - のみです。",
+  "ai.models.problem.id_chars": "使える文字は半角の英字、数字、次の記号のみです：. _ : / @ + -",
   "ai.models.problem.id_first": "{{prefix}} の後は、半角の英字か数字で始めてください。",
   "ai.models.problem.id_length": "128 文字以内にしてください。この ID は {{count}} 文字です。",
   "ai.models.problem.id_path": "ID に // や .. は使えません。",

@@ -778,7 +778,7 @@ for (const scheme of ["light", "dark"] as const) {
     const field = card.getByLabel(t.byId);
     const cases: [string, string, string][] = [
       ["prefix", "grok-4.7", "Start the id with grok-sub/."],
-      ["chars", "grok-sub/modèle", "Use only English letters, numbers and . _ : / @ + -."],
+      ["chars", "grok-sub/modèle", "Use only English letters, numbers and these symbols: . _ : / @ + -"],
       ["first", "grok-sub/-x", "After grok-sub/, start with an English letter or a number."],
       ["length", `grok-sub/${"a".repeat(120)}`, "Use 128 characters or fewer. This id has 129."],
     ];
