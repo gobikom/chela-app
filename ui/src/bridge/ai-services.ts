@@ -122,7 +122,7 @@ export function idRule(provider: ModelProvider, id: string): boolean {
 }
 
 /** The rule an id breaks, first one found: its prefix, its characters, its first character after the prefix, its length. Only the words depend on it; the host decides. */
-export const ID_PROBLEMS = ["id_prefix", "id_chars", "id_first", "id_length"] as const;
+export const ID_PROBLEMS = ["id_prefix", "id_chars", "id_first", "id_length", "id_path"] as const;
 export type IdProblem = (typeof ID_PROBLEMS)[number];
 export function idProblem(provider: ModelProvider, id: string): { rule: IdProblem; count: number } | null {
   const prefix = MODEL_PREFIX[provider];
@@ -131,6 +131,7 @@ export function idProblem(provider: ModelProvider, id: string): { rule: IdProble
   if (!/^[A-Za-z0-9._:/@+-]*$/.test(id)) return { rule: "id_chars", count };
   if (!/^[A-Za-z0-9]/.test(id.slice(prefix.length))) return { rule: "id_first", count };
   if (count > 128) return { rule: "id_length", count };
+  if (id.includes("//") || id.split("/").includes("..")) return { rule: "id_path", count };
   return null;
 }
 const PROVIDERS: readonly Provider[] = ["claude_code", "anthropic", "chatgpt", "openai", "grok", "zai", "deepseek", "opencode"];

@@ -222,7 +222,7 @@ function ByIdForm({ provider, live, full, invalid, alertId, onInvalid }: { provi
     event.preventDefault();
     if (id === "" || pending || full) return;
     if (!idRule(provider, id)) {
-      // Only the rule and a count are kept: the id itself is never shown again or logged. A shape the page has no words for (`//`, `..`) keeps the general line.
+      // Only the rule and a count are kept: the id itself is never shown again or logged. `//` and `..` have their own line; the general line is only for the host's refusals.
       const bad = idProblem(provider, id);
       onInvalid(bad === null ? { rule: "invalid_id", count: id.length } : bad);
       return;

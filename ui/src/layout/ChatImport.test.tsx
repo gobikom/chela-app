@@ -626,7 +626,8 @@ describe("ChatImport picker", () => {
       host({ rows: Array.from({ length: 21 }, (_, i) => row(i + 1, { folder: i === 0 ? "a-very-long-quarterly-sales-meeting-summary-2026" : "shop" })), src: sources(21) });
       show();
       await ready();
-      expect(folders()!.parentElement!.className).toContain("max-w-[200px]");
+      expect(folders()!.className).toContain("max-w-[200px]");
+      expect(folders()!.className).toContain("text-ellipsis");
       expect(document.querySelector("[data-import-find]")!.parentElement!.className).toContain("min-w-[180px]");
     });
 
@@ -658,6 +659,20 @@ describe("ChatImport picker", () => {
       await user.click(within(document.querySelector("[data-import-provider]") as HTMLElement).getByText("Codex"));
       expect(folders()!.value).toBe("f:shop");
       expect(states()).toEqual([`${en["settings.history.folder_all"]}:on`, "docs (2):on", "shop (0):on", `${en["settings.history.folder_none"]} (0):off`]);
+    });
+
+    it("#527: No folder stays enabled when it is the chosen one and its count drops to 0", async () => {
+      host({ rows: [row(1, { folder: "shop" }), row(2, { folder: "docs", source: "codex" }), row(3, { folder: null })], src: sources(2, 1) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.selectOptions(folders()!, `${en["settings.history.folder_none"]} (1)`);
+      await user.click(within(document.querySelector("[data-import-provider]") as HTMLElement).getByText("Codex"));
+      expect(folders()!.value).toBe("none");
+      const none = [...folders()!.options].find((o) => o.value === "none")!;
+      expect(none.text).toBe(`${en["settings.history.folder_none"]} (0)`);
+      expect(none.disabled).toBe(false);
+      expect([...folders()!.options].filter((o) => o.disabled).map((o) => o.text)).toEqual(["shop (0)"]);
     });
 
     it("#527: chats imported together reach the list newest first by their own date, ties by title, whatever order they were ticked in", async () => {

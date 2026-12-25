@@ -1257,6 +1257,7 @@
   "ai.models.problem.id_chars": "使える文字は半角の英字、数字、. _ : / @ + - のみです。",
   "ai.models.problem.id_first": "{{prefix}} の後は、半角の英字か数字で始めてください。",
   "ai.models.problem.id_length": "128 文字以内にしてください。この ID は {{count}} 文字です。",
+  "ai.models.problem.id_path": "ID に // や .. は使えません。",
   "ai.key.problem.store_failed": "キーを保存できませんでした。もう一度お試しください。",
   "ai.key.problem.store_unreadable": "chela アプリは保存したキーを読み取れませんでした。キーをもう一度保存すると置き換えられます。",
   "ai.key.notice.keychain_move_failed": "以前のバージョンが Mac のキーチェーンに保存したキーを移せませんでした。キーをもう一度貼り付けて保存してください。",

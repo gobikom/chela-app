@@ -1033,7 +1033,7 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     expect(field).not.toHaveAttribute("aria-invalid");
     await u.type(field, "kimi-k3{Enter}");
     expect(field).toHaveAttribute("aria-invalid", "true");
-    expect(within(card).getByRole("alert")).toHaveTextContent("Start the id with opencode/");
+    expect(within(card).getByRole("alert")).toHaveTextContent(/^Start the id with opencode\/\.$/);
     expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
     // Typing again clears the mark.
     await u.type(field, "x");
@@ -1277,11 +1277,16 @@ describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () =
     const { host, u, card } = await open("Grok");
     await openAddModel(u, card, "Grok");
     const field = within(card).getByLabelText("Add by id");
-    for (const bad of ["chatgpt-codex/gpt-6.2", "grok-sub/", "grok-sub/-x", "grok-4.7", "grok-sub/a b"]) {
+    const exact: Record<string, string> = {
+      "chatgpt-codex/gpt-6.2": "Start the id with grok-sub/.", "grok-sub/": "After grok-sub/, start with an English letter or a number.",
+      "grok-sub/-x": "After grok-sub/, start with an English letter or a number.", "grok-4.7": "Start the id with grok-sub/.",
+      "grok-sub/a b": "Use only English letters, numbers and . _ : / @ + -.",
+    };
+    for (const [bad, line] of Object.entries(exact)) {
       await u.clear(field);
       await u.type(field, bad);
       await u.click(within(card).getByRole("button", { name: "Add" }));
-      expect(await within(card).findByRole("alert")).toHaveTextContent(/^(Start the id with grok-sub\/|After grok-sub\/, start with|Use only English letters)/);
+      expect((await within(card).findByRole("alert")).textContent).toBe(line);
       expect(field).toHaveAttribute("aria-invalid", "true");
     }
     expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
@@ -1292,11 +1297,11 @@ describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () =
     await openAddModel(u, card, "Grok");
     const field = within(card).getByLabelText("Add by id");
     const cases: [string, string][] = [
-      ["grok-4.7", "Start the id with grok-sub/"],
-      ["chatgpt-codex/gpt-6.2", "Start the id with grok-sub/"],
+      ["grok-4.7", "Start the id with grok-sub/."],
+      ["chatgpt-codex/gpt-6.2", "Start the id with grok-sub/."],
       // Prefix is right but a character is not allowed, even though the first character after the slash is also wrong: characters come first.
-      ["grok-sub/-x y", "Use only English letters, numbers and . _ : / @ + -"],
-      ["grok-sub/modèle", "Use only English letters, numbers and . _ : / @ + -"],
+      ["grok-sub/-x y", "Use only English letters, numbers and . _ : / @ + -."],
+      ["grok-sub/modèle", "Use only English letters, numbers and . _ : / @ + -."],
       ["grok-sub/-x", "After grok-sub/, start with an English letter or a number."],
       ["grok-sub/", "After grok-sub/, start with an English letter or a number."],
       [`grok-sub/${"a".repeat(120)}`, "Use 128 characters or fewer. This id has 129."],
@@ -1306,20 +1311,23 @@ describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () =
       await u.type(field, bad);
       await u.click(within(card).getByRole("button", { name: "Add" }));
       const alert = await within(card).findByRole("alert");
-      expect(alert).toHaveTextContent(line);
+      expect(alert.textContent).toBe(line);
       expect(alert.textContent).not.toContain("modèle");
       expect(alert.textContent).not.toContain("-x");
     }
     expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
   });
 
-  it("#527: a shape only the full check knows (an empty segment) keeps the general line", async () => {
+  it("#527: an empty or .. segment has its own line; the general line is only for the host's refusal", async () => {
     const { u, card } = await open("Grok");
     await openAddModel(u, card, "Grok");
     const field = within(card).getByLabelText("Add by id");
-    await u.type(field, "grok-sub/a//b");
-    await u.click(within(card).getByRole("button", { name: "Add" }));
-    expect(await within(card).findByRole("alert")).toHaveTextContent("That id can't be used.");
+    for (const bad of ["grok-sub/a//b", "grok-sub/a/../b"]) {
+      await u.clear(field);
+      await u.type(field, bad);
+      await u.click(within(card).getByRole("button", { name: "Add" }));
+      expect((await within(card).findByRole("alert")).textContent).toBe("Don't use // or .. in the id.");
+    }
   });
 
   it("#527: every hint ends by saying the id is at most 128 characters", () => {

@@ -469,7 +469,7 @@ async function openLanguage(page: Page, lang: "en" | "th") {
   }
 }
 const WORDS = {
-  en: { key: "API key for OpenCode", save: "Save", add: "Add a model", byId: "Add by id", addId: "Add", find: "Find a model", test: "Test", works: "✓ Works · tested just now", menu: "Model for new tasks", fallback: "Couldn't get the current list from OpenCode. Showing the built-in list.", prefix: (p: string) => `Start the id with ${p}`, first: (p: string) => `After ${p}, start with an English letter or a number.`, noTest: "Claude Code models can't be tested here. If a model doesn't work, the task says so." },
+  en: { key: "API key for OpenCode", save: "Save", add: "Add a model", byId: "Add by id", addId: "Add", find: "Find a model", test: "Test", works: "✓ Works · tested just now", menu: "Model for new tasks", fallback: "Couldn't get the current list from OpenCode. Showing the built-in list.", prefix: (p: string) => `Start the id with ${p}.`, first: (p: string) => `After ${p}, start with an English letter or a number.`, noTest: "Claude Code models can't be tested here. If a model doesn't work, the task says so." },
   th: { key: "คีย์ API ของ OpenCode", save: "บันทึก", add: "เพิ่มโมเดล", byId: "เพิ่มด้วยรหัสโมเดล", addId: "เพิ่ม", find: "ค้นหาโมเดล", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", menu: "โมเดลสำหรับงานใหม่", fallback: "ดึงรายชื่อล่าสุดจาก OpenCode ไม่ได้ จึงแสดงรายชื่อที่มากับแอปแทน", prefix: (p: string) => `ให้ขึ้นต้นรหัสด้วย ${p}`, first: (p: string) => `หลัง ${p} ให้เริ่มด้วยตัวอักษรภาษาอังกฤษหรือตัวเลข`, noTest: "ทดสอบโมเดลของ Claude Code ที่นี่ไม่ได้ ถ้าโมเดลใช้ไม่ได้ งานจะแจ้งให้ทราบ" },
 } as const;
 const opencodeCard = (page: Page) => page.getByRole("tabpanel").locator("li").filter({ has: page.locator("span.font-semibold", { hasText: /^OpenCode$/ }) });
@@ -645,7 +645,7 @@ test("an older chela: keys still save, Test is hidden and the page says to updat
 
 // ---- Grok and ChatGPT: "Add a model" by id, and Test on each model's own row (no Test in the card header). Same faked host.
 const SUB_WORDS = {
-  en: { add: "Add a model", byId: "Add by id", addId: "Add", test: "Test", works: "✓ Works · tested just now", noModel: "No Grok model in the menu to test.", needSignin: "Sign in to Grok to add its models.", prefix: (p: string) => `Start the id with ${p}`, first: (p: string) => `After ${p}, start with an English letter or a number.`, hint: /^Starts with grok-sub\//, signedIn: "Signed in" },
+  en: { add: "Add a model", byId: "Add by id", addId: "Add", test: "Test", works: "✓ Works · tested just now", noModel: "No Grok model in the menu to test.", needSignin: "Sign in to Grok to add its models.", prefix: (p: string) => `Start the id with ${p}.`, first: (p: string) => `After ${p}, start with an English letter or a number.`, hint: /^Starts with grok-sub\//, signedIn: "Signed in" },
   th: { add: "เพิ่มโมเดล", byId: "เพิ่มด้วยรหัสโมเดล", addId: "เพิ่ม", test: "ทดสอบ", works: "✓ ใช้ได้ · เพิ่งทดสอบ", noModel: "ไม่มีโมเดลของ Grok ในเมนูให้ทดสอบ", needSignin: "เข้าสู่ระบบ Grok เพื่อเพิ่มโมเดลของบริการนี้", prefix: (p: string) => `ให้ขึ้นต้นรหัสด้วย ${p}`, first: (p: string) => `หลัง ${p} ให้เริ่มด้วยตัวอักษรภาษาอังกฤษหรือตัวเลข`, hint: /^ขึ้นต้นด้วย grok-sub\//, signedIn: "เข้าสู่ระบบแล้ว" },
 } as const;
 const subCard = (page: Page, name: string) => page.getByRole("tabpanel").locator("li").filter({ has: page.locator("span.font-semibold", { hasText: new RegExp(`^${name}$`) }) });
@@ -777,8 +777,8 @@ for (const scheme of ["light", "dark"] as const) {
     await card.getByRole("button", { name: t.add }).click();
     const field = card.getByLabel(t.byId);
     const cases: [string, string, string][] = [
-      ["prefix", "grok-4.7", "Start the id with grok-sub/"],
-      ["chars", "grok-sub/modèle", "Use only English letters, numbers and . _ : / @ + -"],
+      ["prefix", "grok-4.7", "Start the id with grok-sub/."],
+      ["chars", "grok-sub/modèle", "Use only English letters, numbers and . _ : / @ + -."],
       ["first", "grok-sub/-x", "After grok-sub/, start with an English letter or a number."],
       ["length", `grok-sub/${"a".repeat(120)}`, "Use 128 characters or fewer. This id has 129."],
     ];
