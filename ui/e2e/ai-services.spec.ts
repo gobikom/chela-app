@@ -745,3 +745,61 @@ test("ChatGPT known to be signed out asks to sign in: no model rows, no Test, no
   const shots = process.env.CHELA_SHOTS_DIR;
   if (shots !== undefined) await chatgpt.screenshot({ path: `${shots}/chatgpt-en-not-signed-in.png` });
 });
+
+// #527 screenshots (light + dark): 3.1 signed-out Grok, 3.2 each of the four id messages, 3.3 aligned rows. Only taken when CHELA_SHOTS_DIR is set.
+for (const scheme of ["light", "dark"] as const) {
+  test(`#527 AI services card shots (${scheme}): signed-out Grok, the four id messages, aligned rows`, async ({ page }) => {
+    const shots = process.env.CHELA_SHOTS_DIR;
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await installKeyHost(page);
+    await installFakeBridge(page, { models: KEY_MODELS });
+    await page.goto(MANAGED_ROUTE);
+    await openLanguage(page, "en");
+    const signedOut = subCard(page, "Grok");
+    await expect(signedOut.getByText("Sign in to Grok to add its models.")).toBeVisible();
+    await expect(signedOut.getByText(SUB_WORDS.en.noModel)).toHaveCount(0);
+    if (shots) await signedOut.screenshot({ path: `${shots}/ai-3.1-signed-out-grok-${scheme}.png` });
+    await expectAxeClean(page, `527 signed out ${scheme}`);
+  });
+
+  test(`#527 AI services card shots (${scheme}): id messages and row alignment`, async ({ page }) => {
+    const shots = process.env.CHELA_SHOTS_DIR;
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await installKeyHost(page, { grok: "signed_in" });
+    const bridge = await installFakeBridge(page, { models: KEY_MODELS });
+    await page.exposeFunction("__setMenu", (models: { id: string; provider: string }[]) => bridge.setModels(models));
+    await page.goto(MANAGED_ROUTE);
+    await openLanguage(page, "en");
+    const t = SUB_WORDS.en;
+    const card = subCard(page, "Grok");
+    await card.getByRole("button", { name: t.add }).click();
+    const field = card.getByLabel(t.byId);
+    const cases: [string, string, string][] = [
+      ["prefix", "grok-4.7", "Start the id with grok-sub/"],
+      ["chars", "grok-sub/modèle", "Use only English letters, numbers and . _ : / @ + -"],
+      ["first", "grok-sub/-x", "After grok-sub/, start with an English letter or a number."],
+      ["length", `grok-sub/${"a".repeat(120)}`, "Use 128 characters or fewer. This id has 129."],
+    ];
+    for (const [name, id, line] of cases) {
+      await field.fill(id);
+      await field.press("Enter");
+      await expect(card.getByRole("alert")).toHaveText(line);
+      expect(await card.getByRole("alert").innerHTML()).not.toContain("modèle");
+      await expectAxeClean(page, `527 ${name} ${scheme}`);
+      if (shots) await card.screenshot({ path: `${shots}/ai-3.2-id-${name}-${scheme}.png` });
+    }
+    expect(await callsOf(page, "model")).toEqual([]);
+    await field.fill("grok-sub/grok-5");
+    await card.getByRole("button", { name: t.addId, exact: true }).click();
+    await expect(card.getByRole("switch", { name: /^grok-5/ })).toBeChecked();
+    // The owned row (no switch) and the switch row share one left edge for their names.
+    const lefts = await card.evaluate((el) => {
+      const left = (text: string) => { const n = [...el.querySelectorAll("span")].find((s) => s.children.length === 0 && s.textContent === text)!; return n.getBoundingClientRect().left; };
+      return [left("grok-sub/grok-4.7"), left("grok-sub/grok-5")];
+    });
+    expect(Math.abs(lefts[0]! - lefts[1]!)).toBeLessThanOrEqual(1);
+    if (shots) await card.screenshot({ path: `${shots}/ai-3.3-aligned-${scheme}.png` });
+  });
+}

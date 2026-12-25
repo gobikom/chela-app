@@ -307,10 +307,10 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     const place = folderOf(row);
                     return (
                       <div key={row.id} data-import-row={row.id} className="flex items-center gap-3 py-2">
-                        <Checkbox checked={on} className="min-w-0 flex-1" onChange={(next) => toggle(row.id, next)}
+                        <Checkbox checked={on} className="min-w-[40%] flex-1" onChange={(next) => toggle(row.id, next)}
                           aria-disabled={already || blocked || importing || undefined} aria-describedby={[chipId, already ? badge : blocked ? capId : undefined].filter(Boolean).join(" ")}
                           label={<span title={title} className="line-clamp-2 [overflow-wrap:anywhere] [&:lang(th)]:leading-[1.6]">{title}</span>} />
-                        <Badge data-import-folder-chip id={chipId} className="min-w-[34px] max-w-[78px] shrink overflow-hidden" {...(place !== null && { title: `~/…/${place}` })}>
+                        <Badge data-import-folder-chip id={chipId} className="min-w-[34px] max-w-[150px] shrink overflow-hidden" {...(place !== null && { title: `~/…/${place}` })}>
                           <Icon name="folder" size={12} />
                           <span className="sr-only">{t(`${P}folder_label`)}: </span>
                           <bdi dir="auto" className="block min-w-0 truncate">{place ?? t(`${P}folder_none`)}</bdi>

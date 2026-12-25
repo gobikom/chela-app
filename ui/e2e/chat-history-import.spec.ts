@@ -404,7 +404,11 @@ for (const scheme of ["light", "dark"] as const) {
     const lines = await label.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
     expect(lines, "title lines").toBeLessThanOrEqual(2);
     const chips = await page.locator("[data-import-folder-chip]").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
-    for (const width of chips) { expect(width).toBeGreaterThanOrEqual(34); expect(width).toBeLessThanOrEqual(78.5); }
+    for (const width of chips) { expect(width).toBeGreaterThanOrEqual(34); expect(width).toBeLessThanOrEqual(150.5); }
+    // Narrow: the long Thai folder name is squeezed below its 150px cap, and the title keeps at least 40% of its row.
+    expect(Math.min(...chips)).toBeLessThan(100);
+    const share = await page.locator("[data-import-row]").first().evaluate((r) => (r.querySelector("label")!.getBoundingClientRect().width) / r.getBoundingClientRect().width);
+    expect(share).toBeGreaterThanOrEqual(0.39);
     const select = page.getByLabel("Folder", { exact: true });
     expect((await select.boundingBox())!.width).toBeLessThanOrEqual(200.5);
     expect((await page.locator("[data-import-find]").boundingBox())!.width).toBeGreaterThanOrEqual(179.5);
@@ -419,5 +423,19 @@ for (const scheme of ["light", "dark"] as const) {
     await page.locator("[data-import-find]").fill("");
     await expect(page.locator("[data-import-row]").first()).toBeVisible();
     if (shots) await page.locator("[data-import-list]").screenshot({ path: `${shots}/picker-960-${scheme}.png` });
+  });
+}
+
+// #527: at a wide window the chip keeps up to 150px as before; the squeeze only takes it when space runs out.
+for (const scheme of ["light", "dark"] as const) {
+  test(`#527 picker row at 1400px (${scheme}): the folder chip keeps its full width`, async ({ page }) => {
+    await start(page, "many", { lang: "en", scheme, size: [1400, 900] });
+    const row = page.locator("[data-import-row]").filter({ hasText: "Clean up the customer list" });
+    const names = await page.locator("[data-import-folder-chip]").evaluateAll((els) => els.map((el) => ({ box: el.getBoundingClientRect().width, need: (el.firstElementChild!.getBoundingClientRect().width) + (el.querySelector("bdi")!.scrollWidth) + 24 })));
+    // A chip is never cut while the title has room: its text fits (scrollWidth is not wider than what is shown), or it sits at the 150px cap.
+    for (const c of names) expect(c.box >= 149.5 || c.need <= c.box + 1).toBe(true);
+    await expect(row).toBeVisible();
+    const shots = process.env.SHOTS_527;
+    if (shots) await page.locator("[data-import-list]").screenshot({ path: `${shots}/picker-1400-${scheme}.png` });
   });
 }

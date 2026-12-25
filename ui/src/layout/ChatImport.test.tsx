@@ -610,7 +610,9 @@ describe("ChatImport picker", () => {
       expect(chip.querySelector("svg[aria-hidden=true]")).not.toBeNull();
       expect(chip.className).toContain("rounded-full");
       // #527: the chip gives way before the title: it shrinks down to the icon and a few letters.
-      expect(chip.className).toContain("max-w-[78px]");
+      expect(chip.className).toContain("max-w-[150px]");
+      // The title keeps a real share of the row, so when space runs out the chip's shrink takes the squeeze first.
+      expect(first.querySelector("label")!.className).toContain("min-w-[40%]");
       expect(chip.className).toContain("min-w-[34px]");
       expect(chip.className).toContain("shrink");
       expect(chip.querySelector("bdi")!.getAttribute("dir")).toBe("auto");
