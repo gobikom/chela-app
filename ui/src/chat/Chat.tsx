@@ -435,7 +435,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const note =
     !interactive || stopped !== null ? null
       : connection !== "open" ? (reconnecting ? null : t(`status.${connection}`))
-        : error && error !== "send_failed" ? t(`error.${error}`, { code: error, name: lastSkill.current ?? "…", defaultValue: t("error.unknown", { code: error }) }) : null;
+        : error && error !== "send_failed" ? t(`error.${error}${(error === "unknown_skill" || error === "skill_unreadable") && lastSkill.current === null ? "_unnamed" : ""}`, { code: error, name: lastSkill.current ?? "", defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
   const statusLine = "px-4 pb-1 text-sm text-muted";
   // No card: either a reconnect lost the ask, or its id is one the app must never answer (#200).

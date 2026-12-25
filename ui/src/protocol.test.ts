@@ -387,6 +387,13 @@ describe("protocol mirror", () => {
       event: { type: "task_info", folder: "/w", sandbox: null, model: "agent/claude-sonnet-5", provider: "claude_code", ...NO_COUNTS },
     });
   });
+  it("reads skill_prompts from the shared fixture", () => {
+    const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_skill_prompts.json"), "utf8").trim();
+    expect(classifyEvent(golden)).toMatchObject({ kind: "known", event: { type: "task_info", skill_details: true, skill_prompts: true } });
+    const without = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_lists.json"), "utf8").trim();
+    expect(classifyEvent(without)).toMatchObject({ kind: "known" });
+    expect(classifyEvent(without)).not.toMatchObject({ event: { skill_prompts: true } });
+  });
   it("reads chela's skill names and instruction layers from the shared fixture, only when present (#222, #224)", () => {
     const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_lists.json"), "utf8").trim();
     expect(classifyEvent(golden)).toEqual({

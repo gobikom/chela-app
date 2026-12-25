@@ -430,9 +430,9 @@ describe("a skill chosen or typed is sent as a skill", () => {
     taskInfo();
     chat();
     apply({ type: "error", code: "unknown_skill" });
-    expect(screen.getByText(en["error.unknown_skill"].replace("{{name}}", "…"))).toHaveAttribute("role", "status");
+    expect(screen.getByText(en["error.unknown_skill_unnamed"])).toHaveAttribute("role", "status");
     apply({ type: "error", code: "skill_unreadable" });
-    expect(screen.getByText(en["error.skill_unreadable"].replace("{{name}}", "…"))).toBeInTheDocument();
+    expect(screen.getByText(en["error.skill_unreadable_unnamed"])).toBeInTheDocument();
   });
 });
 

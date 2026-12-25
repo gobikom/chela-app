@@ -230,7 +230,7 @@ export type State = {
   skillDetail: SkillDetail | null;
   /** The one `skill_info` request not yet answered: its own id and the name it is for. The client sends it once. */
   skillOut: { id: string; name: string } | null;
-  /** Counts the skill requests made on this store, so each gets an id of its own (`s1`, `s2`, ...). */
+  /** Counts the skill asks made on this store, answered or not (`skillAsk` moves it on every time), so each request gets an id of its own (`s1`, `s2`, ...) and an asker can tell its own ask from a later one. */
   skillSeq: number;
   /**
    * The folder (the bridge's display form, home as `~`) and sandbox preset this task was started with, from its
@@ -492,11 +492,13 @@ export function createTaskStore(): TaskStore {
       ...(s.previewNext === path && { previewNext: null }),
     })),
     skillAsk: (name, read = true) => set((s) => {
-      if (!read) return { skillDetail: { name, status: "none" }, skillOut: null };
+      // Every ask, whatever it comes to, moves the counter on: it is the one token a caller reads right after its own ask to
+      // tell later, from the counter alone, whether the details slot still holds that ask (the Skills page may have asked since).
+      const skillSeq = s.skillSeq + 1;
+      if (!read) return { skillDetail: { name, status: "none" }, skillOut: null, skillSeq };
       // An older bridge would refuse the command: never send it, say unavailable.
-      if (!s.taskInfo?.skillDetails) return { skillDetail: { name, status: "unavailable" }, skillOut: null };
-      const id = `s${s.skillSeq + 1}`;
-      return { skillDetail: { name, status: "loading" }, skillOut: { id, name }, skillSeq: s.skillSeq + 1 };
+      if (!s.taskInfo?.skillDetails) return { skillDetail: { name, status: "unavailable" }, skillOut: null, skillSeq };
+      return { skillDetail: { name, status: "loading" }, skillOut: { id: `s${skillSeq}`, name }, skillSeq };
     }),
     skillClose: () => set({ skillDetail: null, skillOut: null }),
     skillFailed: (id) => set((s) => (s.skillOut?.id === id ? { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" } } : {})),

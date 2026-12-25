@@ -491,6 +491,8 @@
   "error.bad_command": "メッセージを送信できませんでした。",
   "error.unknown_skill": "このタスクに「{{name}}」スキルはありません。メッセージは送信されませんでした。",
   "error.skill_unreadable": "chela が「{{name}}」スキルのファイルを読み込めませんでした。メッセージは送信されませんでした。",
+  "error.unknown_skill_unnamed": "このタスクに、そのスキルはありません。メッセージは送信されませんでした。",
+  "error.skill_unreadable_unnamed": "chela がそのスキルのファイルを読み込めませんでした。メッセージは送信されませんでした。",
   "error.unknown": "問題が発生しました（{{code}}）。",
   "status.no_token": "ターミナルに表示されたリンクから chela を開いてください。",
   "error.send_failed": "メッセージを送信できませんでした。もう一度お試しください。",

@@ -696,6 +696,15 @@ fn task_info_matches_its_contract_fixtures() {
         serde_json::to_string(&listed).unwrap(),
         golden("task_info_lists.json").trim_end()
     );
+    // A chela that takes a prompt's `skill` (>= 1.62.0): the same frame plus the flag.
+    let mut with_prompts = listed.clone();
+    if let chela_bridge::protocol::UiEvent::TaskInfo { skill_prompts, .. } = &mut with_prompts {
+        *skill_prompts = Some(true);
+    }
+    assert_eq!(
+        serde_json::to_string(&with_prompts).unwrap(),
+        golden("task_info_skill_prompts.json").trim_end()
+    );
     // The largest count a frame can carry.
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "/w".into(),

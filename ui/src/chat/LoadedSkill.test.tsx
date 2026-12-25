@@ -18,8 +18,8 @@ const loaded = (subject: string, over: Partial<Step> = {}): Step => ({ id: `skil
 const answer = (body: object) => apply({ type: "skill_info", id: useStore.getState().skillOut!.id, ...body } as never);
 
 function Where() {
-  const { section } = useSection();
-  return <p data-testid="where">{section}</p>;
+  const { section, show } = useSection();
+  return <><p data-testid="where">{section}</p><button type="button" onClick={() => show("skills")}>rail skills</button><button type="button" onClick={() => show("tasks")}>rail tasks</button></>;
 }
 const view = (steps: Step[], running = true) => render(
   <AppShell><TaskOwner store={useStore}>
@@ -138,6 +138,7 @@ describe("Loaded skill step", () => {
     const row = () => screen.getByRole("button", { name: "Loaded skill: deploy" });
     await u.click(row());
     await u.click(screen.getByRole("button", { name: en["chat.step.skill_loaded_open"] }));
+    await u.click(screen.getByRole("button", { name: "rail tasks" })); // back on the task
     await u.click(row()); // fold
     expect(useStore.getState().skillDetail).toMatchObject({ name: "deploy" }); // the Skills page's
     await u.click(row()); // open again: a new request of its own
@@ -153,6 +154,57 @@ describe("Loaded skill step", () => {
     expect(await screen.findByText("Ships it.")).toBeInTheDocument();
     act(() => useStore.getState().skillAsk("lint"));
     expect(screen.getByText("Ships it.")).toBeInTheDocument();
+  });
+
+  describe("a skill from another source (no file to read: the ask is not sent, but it is still an ask)", () => {
+    const fold = (steps: Step[]) => (
+      <AppShell><TaskOwner store={useStore}>
+        <TurnSteps steps={steps} summary={{ seconds: 2, steps: steps.length, failed: 0 }} running={false} since={null} status={null} clean />
+        <Where />
+      </TaskOwner></AppShell>
+    );
+
+    it("its own ask is closed on fold and when the turn ends", async () => {
+      const u = userEvent.setup();
+      const steps = [loaded("plan")];
+      view(steps);
+      await u.click(screen.getByRole("button", { name: "Loaded skill: plan" }));
+      expect(useStore.getState().skillDetail).toMatchObject({ name: "plan", status: "none" });
+      await u.click(screen.getByRole("button", { name: "Loaded skill: plan" }));
+      expect(useStore.getState().skillDetail).toBeNull();
+      await u.click(screen.getByRole("button", { name: "Loaded skill: plan" }));
+      expect(useStore.getState().skillDetail).not.toBeNull();
+    });
+
+    it("never closes the same skill's view the Skills page opened after it, on fold or on turn end", async () => {
+      const u = userEvent.setup();
+      const steps = [loaded("plan")];
+      const { rerender } = view(steps);
+      await u.click(screen.getByRole("button", { name: "Loaded skill: plan" }));
+      act(() => useStore.getState().skillAsk("plan", false)); // the Skills page opens the same skill
+      await u.click(screen.getByRole("button", { name: "Loaded skill: plan" }));
+      expect(useStore.getState().skillDetail).toMatchObject({ name: "plan" });
+      await u.click(screen.getByRole("button", { name: "Loaded skill: plan" }));
+      act(() => useStore.getState().skillAsk("plan", false));
+      rerender(fold(steps)); // the turn ended: the open row folds away
+      expect(useStore.getState().skillDetail).toMatchObject({ name: "plan" });
+    });
+  });
+
+  it("when another screen is up, the row folding away leaves the slot alone even if the row opened it", async () => {
+    const u = userEvent.setup();
+    const steps = [loaded("deploy")];
+    const { rerender } = view(steps);
+    await u.click(screen.getByRole("button", { name: "Loaded skill: deploy" }));
+    await u.click(screen.getByRole("button", { name: "rail skills" }));
+    expect(screen.getByTestId("where")).toHaveTextContent("skills");
+    rerender(
+      <AppShell><TaskOwner store={useStore}>
+        <TurnSteps steps={steps} summary={{ seconds: 2, steps: 1, failed: 0 }} running={false} since={null} status={null} clean />
+        <Where />
+      </TaskOwner></AppShell>,
+    );
+    expect(useStore.getState().skillDetail).toMatchObject({ name: "deploy" });
   });
 
   it("an ordinary skill tool call stays a plain 'Used the deploy skill' row", () => {

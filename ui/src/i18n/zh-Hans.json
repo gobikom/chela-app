@@ -491,6 +491,8 @@
   "error.bad_command": "无法发送这条消息。",
   "error.unknown_skill": "此任务中没有技能 {{name}}，消息未发送。",
   "error.skill_unreadable": "chela 无法读取技能 {{name}} 的文件，消息未发送。",
+  "error.unknown_skill_unnamed": "此任务中没有该技能，消息未发送。",
+  "error.skill_unreadable_unnamed": "chela 无法读取该技能的文件，消息未发送。",
   "error.unknown": "出现了问题（{{code}}）。",
   "status.no_token": "请用终端中显示的链接打开 chela。",
   "error.send_failed": "这条消息未能发送，请重试。",

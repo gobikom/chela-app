@@ -960,7 +960,14 @@ mod tests {
     #[test]
     fn only_chela_1_62_and_later_takes_a_prompt_skill() {
         // 1.56 gave the skill list; the `skill` member of a prompt came in 1.62.0, so 1.56 to 1.61 cannot load by name.
-        for yes in ["1.62.0", "1.62.1", "1.63.0", "1.99.0+abc", "1.62.0+build.5"] {
+        for yes in [
+            "1.62.0",
+            "1.62.1",
+            "1.63.0",
+            "1.99.0+abc",
+            "1.62.0+build.5",
+            "1.62.0+unknown",
+        ] {
             assert!(supports_skill_prompts(yes), "{yes}");
         }
         for no in [

@@ -58,8 +58,10 @@ function Kind({ kind }: { kind: ToolKind }) {
  */
 function LoadedSkillRow({ step, name }: { step: Step; name: string }) {
   const { t } = useTranslation();
-  const { show } = useSection();
+  const { show, section } = useSection();
   const { info, skill, store } = useVisibleTask();
+  const shown = useRef(section);
+  shown.current = section;
   const [open, setOpen] = useState(false);
   // What was read here, kept so a page that opens another skill does not blank this row.
   const [seen, setSeen] = useState<SkillDetail | null>(null);
@@ -74,7 +76,8 @@ function LoadedSkillRow({ step, name }: { step: Step; name: string }) {
   };
   const release = () => {
     const state = store?.getState();
-    if (state && ours.current !== null && state.skillSeq === ours.current && state.skillDetail?.name === name) state.skillClose();
+    // Not while another screen is up: the Skills page may be showing this very request (opened from the rail), and it is theirs now.
+    if (state && shown.current === "tasks" && ours.current !== null && state.skillSeq === ours.current && state.skillDetail?.name === name) state.skillClose();
     ours.current = null;
   };
   // Leaving the row (the turn ended and its rows folded away) frees the slot if it still holds this row's own request.

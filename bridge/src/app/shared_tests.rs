@@ -460,6 +460,47 @@ async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
     Ok(())
 }
 
+/// A chela that reports version 1.62.0 gets the prompt's `skill` as its own member and `task_info` says so (the other
+/// fixtures, 1.50.0, get `/name args` as text and no flag: see `exercise_shared_listener`).
+#[tokio::test]
+async fn a_chela_that_takes_skill_prompts_gets_the_member_and_task_info_says_so() {
+    let mut private = tempfile::Builder::new();
+    private.permissions(Permissions::from_mode(0o700));
+    let dir = private.tempdir().unwrap();
+    let listener = server::bind("127.0.0.1", 0).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (listener, _alive) = tracked(tokio::net::TcpListener::from_std(listener).unwrap());
+    let token = auth::new_token().unwrap();
+    let (driver, router, pid) = child(dir.path(), "N", auth::Guard::new(token.clone(), port)).await;
+    let router = axum::Router::new().nest("/n", router);
+    let mut serving = Serving::new(tokio::spawn(
+        async move { axum::serve(listener, router).await },
+    ));
+    let mut ws = connect(port, &token, "n").await.unwrap();
+    assert_eq!(next_frame(&mut ws).await["type"], "approval_status");
+    let info = next_frame(&mut ws).await;
+    assert_eq!(info["type"], "task_info");
+    assert_eq!(info["skill_prompts"], json!(true));
+    skill_prompt(&mut ws, "the args", "deploy", "reply-N").await;
+    skill_prompt(&mut ws, "", "review:quick", "reply-N").await;
+    prompt(&mut ws, "plain", "reply-N").await;
+    let frames = received_frames(dir.path());
+    assert_eq!(frames.len(), 3);
+    assert_eq!(
+        (frames[0]["text"].as_str(), frames[0]["skill"].as_str()),
+        (Some("the args"), Some("deploy"))
+    );
+    assert_eq!(
+        (frames[1]["text"].as_str(), frames[1]["skill"].as_str()),
+        (Some(""), Some("review:quick"))
+    );
+    assert_eq!(frames[2]["text"], "plain");
+    assert!(frames[2].get("skill").is_none());
+    assert_reaped(pid, driver.stop().await);
+    closed(&mut ws).await;
+    serving.stop().await;
+}
+
 #[tokio::test]
 async fn stopping_a_driver_preserves_listener_and_other_driver() {
     exercise_shared_listener(false).await.unwrap();
