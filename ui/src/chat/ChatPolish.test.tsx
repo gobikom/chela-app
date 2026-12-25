@@ -339,6 +339,15 @@ describe("skill list", () => {
     chat();
     await u.type(box(), "/zzz");
     expect(screen.getByText(en["chat.skills.no_match"])).toBeVisible();
+    // M1: the words are in a polite status region (not a role-less <p>), there is no empty listbox, and the box points at nothing missing.
+    expect(within(screen.getByRole("dialog", { name: "Skills" })).getByRole("status")).toHaveTextContent(en["chat.skills.no_match"]);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box()).not.toHaveAttribute("aria-controls");
+    expect(box()).not.toHaveAttribute("aria-activedescendant");
+    // The arrow / insert hints go; the Escape hint stays.
+    expect(screen.queryByText(en["chat.skills.hint_choose"])).toBeNull();
+    expect(screen.queryByText(en["chat.skills.hint_insert"])).toBeNull();
+    expect(screen.getByText(en["chat.skills.hint_close"])).toBeInTheDocument();
     await u.keyboard("{Enter}");
     expect(client.send).toHaveBeenCalledWith({ type: "prompt", text: "/zzz" });
   });
@@ -369,6 +378,33 @@ describe("skill list", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(box()).toHaveFocus();
     expect(client.send).not.toHaveBeenCalled();
+  });
+
+  it("M1: from the chip, typing a word with no match keeps the status region, drops the listbox and the footer hints, and Enter inserts nothing", async () => {
+    const u = userEvent.setup();
+    taskInfo();
+    chat();
+    await u.type(box(), "do this");
+    await u.click(screen.getByRole("button", { name: /^Skills/ }));
+    const search = screen.getByRole("combobox", { name: en["chat.skills.search"] });
+    expect(search).toHaveAttribute("aria-controls");
+    expect(within(screen.getByRole("dialog", { name: "Skills" })).getByRole("status")).toBeEmptyDOMElement();
+    await u.type(search, "zzz");
+    expect(within(screen.getByRole("dialog", { name: "Skills" })).getByRole("status")).toHaveTextContent(en["chat.skills.no_match"]);
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(search).not.toHaveAttribute("aria-controls");
+    expect(search).toHaveAttribute("aria-expanded", "false");
+    expect(search).not.toHaveAttribute("aria-activedescendant");
+    expect(screen.queryByText(en["chat.skills.hint_choose"])).toBeNull();
+    await u.keyboard("{Enter}");
+    expect(box()).toHaveValue("do this");
+    expect(client.send).not.toHaveBeenCalled();
+    // Back to a match: the list and the hints return, the status clears.
+    await u.clear(search);
+    await u.type(search, "plan");
+    expect(screen.getByRole("listbox", { name: "Skills" })).toBeInTheDocument();
+    expect(within(screen.getByRole("dialog", { name: "Skills" })).getByRole("status")).toBeEmptyDOMElement();
+    expect(screen.getByText(en["chat.skills.hint_choose"])).toBeInTheDocument();
   });
 
   it("clicking a skill inserts it; Escape in the chip's search closes it and returns to the chip", async () => {

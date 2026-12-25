@@ -1001,6 +1001,8 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     await u.type(find, "nothing-like-this");
     expect(within(card).getAllByRole("switch")).toHaveLength(2);
     expect(within(card).getByText("No model matches.")).toBeVisible();
+    // M1: the words are in a polite status region.
+    expect(within(card).getByText("No model matches.")).toHaveAttribute("role", "status");
   });
 
   it("the find field counts the folded list only: two rows plus eight folded models show none", async () => {

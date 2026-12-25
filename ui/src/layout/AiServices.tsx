@@ -403,7 +403,7 @@ function AddModels({ provider, live }: { provider: ModelProvider; live: Live }) 
               </div>
             )}
             {matching.length > SHOWN_MAX && <p className="m-0 text-13 text-muted">{t("ai.models.more", { shown: SHOWN_MAX, total: matching.length })}</p>}
-            {matching.length === 0 && foldedAll.length > 0 && <p className="m-0 text-13 text-muted">{t("ai.models.no_match")}</p>}
+            {foldedAll.length > 0 && <p role="status" className="m-0 text-13 text-muted empty:sr-only">{matching.length === 0 ? t("ai.models.no_match") : null}</p>}
             {full && <p className="m-0 text-13 text-muted">{t("ai.models.full", { max: MODEL_LIMIT })}</p>}
             <ByIdForm provider={provider} live={live} full={full} invalid={badId !== null || mine === "invalid_id"} alertId={problem === null ? null : alertId} onInvalid={setBadId} />
           </>
