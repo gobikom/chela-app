@@ -880,40 +880,22 @@ fn gone(pid: libc::pid_t) -> bool {
 fn a_child_that_leaves_stdout_open_is_bounded_its_group_killed_and_the_gate_released() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    let pidfile = d.join("bg.pid");
-    // Exits at once, but a background process it started keeps the stdout pipe open. The pid
-    // file is renamed into place, so a reader sees it whole or not at all.
-    let held = script(
-        d,
-        "held",
-        &format!(
-            "(exec /bin/sleep 30) &\necho $! > '{pid}.tmp'\n/bin/mv '{pid}.tmp' '{pid}'\necho 'chela 1.50.0'",
-            pid = pidfile.display()
-        ),
-    );
-    // The wait must outlast the script's own start-up, however loaded the machine: it is the
-    // deadline the product cuts the read at, and a script still starting when it passes has not
-    // yet left the process this test looks for. The bounds below are relative to it, and still
-    // far under the 30 s the background process would hold the pipe.
-    let wait = Duration::from_secs(5);
-    let bound = wait + Duration::from_secs(10);
+    // Exits at once, but a background process it started keeps the stdout pipe open. The holder
+    // lives 300 s, far past every bound below, so it can only be gone because the group was killed.
+    let (held, pidfile) = holder(d, "held", 0);
+    let wait = Duration::from_millis(1000);
+    let bound = Duration::from_secs(60);
     let started = Instant::now();
-    assert_eq!(check_chela(&held, wait), ChelaStatus::NotRunnable);
+    // The cleanup seam blocks until the leader has exited, and the script records the holder's pid
+    // before it prints, so the pid file provably exists before the group is killed.
+    let seen = pidfile.clone();
+    let out = version_output_with(&held, wait, |pid| assert_leader_unreaped(&seen, pid));
+    assert_eq!(out, None);
     assert!(started.elapsed() < bound, "the read is bounded");
-    let pid: libc::pid_t = fs::read_to_string(&pidfile)
-        .expect("the script wrote its pid before the read was cut")
-        .trim()
-        .parse()
-        .unwrap();
-    // Killed with the group: waited for by condition, with a hang guard well past any scheduling delay.
-    let hang_guard = Instant::now() + Duration::from_secs(20);
-    while !gone(pid) {
-        assert!(
-            Instant::now() < hang_guard,
-            "the background process was killed with the group"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        gone_soon(read_pid(&pidfile)),
+        "the background process was killed with the group"
+    );
 
     // The same chela through a save: refused within the bound, and the form is free again.
     let gate = Gate::default();
@@ -1002,7 +984,7 @@ fn gone_soon(pid: libc::pid_t) -> bool {
 fn holder(dir: &Path, name: &str, code: i32) -> (PathBuf, PathBuf) {
     let pidfile = dir.join(format!("{name}.pid"));
     let body = format!(
-        "sleep 30 & echo $! > '{}'; echo 'chela 1.60.0'; exit {code}",
+        "sleep 300 & echo $! > '{}'; echo 'chela 1.60.0'; exit {code}",
         pidfile.display()
     );
     (script(dir, name, &body), pidfile)

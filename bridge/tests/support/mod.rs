@@ -23,11 +23,13 @@ use tokio_tungstenite::{
 /// still have a live reader: another test's child, between its fork and its exec. A write to
 /// such a pipe succeeds instead of failing with `EPIPE`. Every spawn in a rig holds this shared
 /// (it ends once the child has exec'd and handshaken); [`no_forks_in_flight`] holds it exclusive.
+/// A binary that uses [`no_forks_in_flight`] must start every child through the rig (`rig_task_between`);
+/// a fork made any other way is not ordered by this gate.
 static FORKS: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 /// Held while a test depends on a pipe's readers being exactly the ones it knows about. Taken
 /// after the pipe's reader has closed it: no child forked since can still be holding a copy, and
-/// no new one starts until the guard drops. Hold it only across the one write that must fail.
+/// no new rig spawn starts until the guard drops. Hold it only across the one write that must fail.
 pub async fn no_forks_in_flight() -> tokio::sync::RwLockWriteGuard<'static, ()> {
     FORKS.write().await
 }
