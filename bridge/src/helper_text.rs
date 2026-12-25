@@ -33,13 +33,55 @@ impl std::fmt::Debug for HelperText {
     }
 }
 
+/// Whether a character may stay in a helper's text: newline, tab, and any character that is not a control,
+/// a format character (bidi marks, zero-width spaces) or a line/paragraph separator, except the joiners
+/// U+200C / U+200D that Thai, Persian and emoji text needs. The page applies the same rule.
+fn keep(c: char) -> bool {
+    match c {
+        '\n' | '\t' | '\u{200C}' | '\u{200D}' => true,
+        '\u{2028}' | '\u{2029}' | '\u{FEFF}' => false,
+        // Cf: soft hyphen, Arabic number signs, bidi controls, zero-width space/word joiner, invisible operators, tag characters.
+        '\u{00AD}'
+        | '\u{061C}'
+        | '\u{06DD}'
+        | '\u{070F}'
+        | '\u{180E}'
+        | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}'
+        | '\u{E0001}'
+        | '\u{E0020}'..='\u{E007F}' => false,
+        _ => !c.is_control(),
+    }
+}
+
+/// A custom agent's name, only ever one chela listed itself. `Debug` hides it.
+#[derive(Serialize, Clone, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct AgentName(String);
+
+impl std::fmt::Debug for AgentName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentName(..)")
+    }
+}
+
+impl AgentName {
+    pub fn new(name: &str) -> Self {
+        Self(name.to_owned())
+    }
+
+    #[cfg(test)]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl HelperText {
     /// `raw` cleaned and cut to `max` characters; nothing when it is empty after cleaning.
     pub fn new(raw: &str, max: usize) -> Option<Self> {
-        let clean: String = raw
-            .chars()
-            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-            .collect();
+        let clean: String = raw.chars().filter(|c| keep(*c)).collect();
         if clean.trim().is_empty() {
             return None;
         }
@@ -63,8 +105,6 @@ impl HelperText {
 pub struct AgentCall {
     pub description: Option<HelperText>,
     pub prompt: Option<HelperText>,
-    /// chela's raw `subagent_type`: only ever compared with the agent names it listed itself.
-    pub subagent_type: Option<String>,
     /// The call runs in the background: its result is an acknowledgement, not an answer.
     pub background: bool,
 }
@@ -92,21 +132,33 @@ impl AgentCall {
         Self {
             description: text("description", DESCRIPTION_MAX),
             prompt: text("prompt", PROMPT_MAX),
-            subagent_type: map
-                .get("subagent_type")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
             background: map.get("run_in_background") == Some(&Value::Bool(true)),
         }
     }
 }
 
-/// The final answer of a finished helper: its `agent` call's result text.
+/// The final answer of a finished helper, from its `agent` call's result. chela's result starts with a header
+/// line `[subagent <name> · <model> · log <path>]`, then optional `[warning: …]` lines, then the answer. The
+/// header and the warnings carry a log path, a raw model and name and read errors, so they are cut off and never
+/// sent. Fails closed: a result whose first line is not that header, or whose warning line is not whole on one
+/// line, gives no answer at all.
 pub fn answer(output: &str) -> Option<HelperText> {
     if output.len() > RAW_MAX {
         return None;
     }
-    HelperText::new(output, ANSWER_MAX)
+    let (header, mut rest) = output.split_once('\n').unwrap_or((output, ""));
+    let header = header.trim_end();
+    if !(header.starts_with("[subagent ") && header.ends_with(']')) {
+        return None;
+    }
+    while let Some(line) = rest.strip_prefix("[warning:") {
+        let (first, tail) = line.split_once('\n').unwrap_or((line, ""));
+        if !first.trim_end().ends_with(']') {
+            return None;
+        }
+        rest = tail;
+    }
+    HelperText::new(rest, ANSWER_MAX)
 }
 
 /// `^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$`: chela's own rule for an agent name it lists.
@@ -158,6 +210,39 @@ mod tests {
     }
 
     #[test]
+    fn the_answer_loses_chelas_header_and_warnings_and_fails_closed() {
+        const REAL: &str = "[subagent ac21_name · ac21_model · log /ac21_log/child.jsonl]\n[warning: tools not available to this subagent and dropped: web]\n[warning: the subagent's result was truncated]\nFound 5 TODOs.\n- a.ts:1";
+        assert_eq!(answer(REAL).unwrap().as_str(), "Found 5 TODOs.\n- a.ts:1");
+        let plain = "[subagent rev · m1]\nDone.";
+        assert_eq!(answer(plain).unwrap().as_str(), "Done.");
+        // Not the header, a warning that is not whole on one line, a header with nothing after it: no answer.
+        assert!(answer("Found it.").is_none());
+        assert!(answer("  [subagent rev · m1]\nDone.").is_none());
+        assert!(answer("[subagent rev · m1\nDone.").is_none());
+        assert!(answer("[subagent rev · m1]\n[warning: a path /ac21_log\nwraps]\nDone.").is_none());
+        assert!(answer("[subagent rev · m1]").is_none());
+        assert!(answer("[subagent rev · m1]\n[warning: x]\n  \n").is_none());
+        // A line that merely looks like a warning inside the answer stays.
+        assert_eq!(
+            answer("[subagent rev · m1]\nDone.\n[warning: kept]")
+                .unwrap()
+                .as_str(),
+            "Done.\n[warning: kept]"
+        );
+        let all = answer(REAL).unwrap();
+        for marker in ["ac21_name", "ac21_model", "ac21_log"] {
+            assert!(!all.as_str().contains(marker));
+        }
+    }
+
+    #[test]
+    fn joiners_stay_and_bidi_and_zero_width_marks_go() {
+        let t =
+            HelperText::new("ก\u{200D}ข\u{200C}ค\u{202E}x\u{200B}y\u{2028}z\u{FEFF}", 50).unwrap();
+        assert_eq!(t.as_str(), "ก\u{200D}ข\u{200C}คxyz");
+    }
+
+    #[test]
     fn an_agent_call_is_read_from_its_input() {
         let input =
             json!({"subagent_type":"rev","description":"d","prompt":"p","run_in_background":true})
@@ -165,7 +250,6 @@ mod tests {
         let call = AgentCall::from_input(&input);
         assert_eq!(call.description.unwrap().as_str(), "d");
         assert_eq!(call.prompt.unwrap().as_str(), "p");
-        assert_eq!(call.subagent_type.as_deref(), Some("rev"));
         assert!(call.background);
         let bad = AgentCall::from_input("not json");
         assert!(bad.description.is_none() && bad.prompt.is_none() && !bad.background);

@@ -1,5 +1,5 @@
 use crate::{
-    helper_text::HelperText,
+    helper_text::{AgentName, HelperText},
     models::Provider,
     tool_detail::{CommandText, ToolDetail},
     wire::SandboxPreset,
@@ -560,7 +560,11 @@ pub enum UiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         step: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
+        agent: Option<AgentName>,
+        /// `true` only for a helper the model started in the background: its answer goes back to chela,
+        /// not to the page, so the card says so instead of waiting for one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         description: Option<HelperText>,
         #[serde(skip_serializing_if = "Option::is_none")]

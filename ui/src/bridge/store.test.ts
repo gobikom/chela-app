@@ -706,7 +706,7 @@ describe("helpers (#344)", () => {
     useStore.getState().apply({ type: "helper_ended", helper: 0, status: "ok", duration_secs: 2 }, 500);
     expect(helpers()[0]).toEqual({
       number: 0, kind: "fork", model: null, status: "timeout", startedAt: 100, endedAt: 400, durationSecs: 61.3,
-      step: null, agent: null, tools: null, last: null, description: null, prompt: null, answer: null,
+      step: null, agent: null, tools: null, last: null, description: null, prompt: null, answer: null, background: false,
     });
   });
 
@@ -755,6 +755,30 @@ describe("helpers (#344)", () => {
     useStore.getState().clearHelperDetails();
     expect(helpers()[0]).toMatchObject({ description: null, prompt: null, answer: null, tools: 2, step: "t1", status: "running" });
     expect(useStore.getState().showStepRequest).toBeNull();
+  });
+
+  it("a helper stopped by a drop of the socket is settled by its real end in the same turn, but one of an earlier turn is not", () => {
+    const apply = useStore.getState().apply;
+    apply({ type: "turn_started" }, 50);
+    started(0, 100);
+    useStore.getState().setConnection("closed");
+    expect(helpers()[0]!.status).toBe("stopped");
+    // The reattached socket replays the turn that was running: the same turn, so the helper's real end still counts.
+    useStore.getState().setConnection("open");
+    apply({ type: "turn_started" }, 400);
+    apply({ type: "helper_ended", helper: 0, status: "ok", duration_secs: 3 }, 500);
+    expect(helpers()[0]).toMatchObject({ status: "ok", endedAt: 500, durationSecs: 3 });
+  });
+
+  it("a new turn drops the text and step of the earlier turn's helpers; a resumed turn keeps them", () => {
+    const apply = useStore.getState().apply;
+    apply({ type: "turn_started" }, 50);
+    apply({ type: "helper_started", helper: 0, kind: "fork", model: null, step: "t1", description: "d", prompt: "p", background: true }, 100);
+    apply({ type: "helper_answer", helper: 0, text: "a" });
+    expect(helpers()[0]).toMatchObject({ background: true, description: "d" });
+    apply({ type: "turn_ended", stop_reason: "done" }, 200);
+    apply({ type: "turn_started" }, 300);
+    expect(helpers()[0]).toMatchObject({ step: null, description: null, prompt: null, answer: null });
   });
 
   it("a dangling helper becomes stopped when the turn ends, the agent stops, a new turn starts or the socket drops", () => {

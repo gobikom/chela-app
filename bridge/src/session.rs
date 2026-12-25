@@ -2,7 +2,7 @@
 use crate::{
     changes::{ChangeSet, ChangedFiles},
     codes,
-    helper_text::AgentCall,
+    helper_text::{AgentCall, AgentName},
     protocol::{ActivityCategory, HelperKind, HelperStatus, HelperTool, StopReason, UiEvent},
 };
 use serde_json::{Value, json};
@@ -511,7 +511,11 @@ impl Session {
                 if self.quiet_ids.remove(&id) {
                     return out; // #476: bookkeeping, nothing to show
                 }
-                self.agent_calls.remove(&id);
+                // A background call's result only acknowledges it: its text stays for the helper's start, which
+                // may come after it (it goes with the turn).
+                if self.agent_calls.get(&id).is_none_or(|a| !a.background) {
+                    self.agent_calls.remove(&id);
+                }
                 // A finished helper's answer is its `agent` call's result: only a result that did not fail
                 // and is not a background call's acknowledgement.
                 if let Some((helper, background)) = self.agent_results.remove(&id)
@@ -738,6 +742,8 @@ impl Session {
         let kind = helper_kind(&v["subagent_type"]);
         // Joined to its `agent` tool step by chela's call id (the tool call's own id, already sent in
         // `tool_started`); a start with no such call (a fork) has no step.
+        // A fan-out member's call id is its call's id plus `#<item>`: the page gets neither a card nor text
+        // for it (the call's result is one summary of all items, not an answer of this helper).
         let asked = self.agent_calls.remove(call);
         let step = asked.is_some().then(|| call.to_owned());
         let background = asked.as_ref().is_some_and(|a| a.background);
@@ -750,7 +756,7 @@ impl Session {
             .then(|| v["subagent_type"].as_str())
             .flatten()
             .filter(|n| self.agent_names.iter().any(|known| known == n))
-            .map(str::to_owned);
+            .map(AgentName::new);
         let asked = asked.unwrap_or_default();
         out.push(UiEvent::HelperStarted {
             helper,
@@ -758,6 +764,7 @@ impl Session {
             model: crate::models::shown(v["model"].as_str().unwrap_or_default()),
             step,
             agent,
+            background: background.then_some(true),
             description: asked.description,
             prompt: asked.prompt,
         });
@@ -1135,6 +1142,7 @@ mod tests {
             model: "m1".into(),
             step: None,
             agent: None,
+            background: None,
             description: None,
             prompt: None,
         }));
@@ -1864,6 +1872,7 @@ mod tests {
                         model: "agent/claude-sonnet-5".into(),
                         step: None,
                         agent: None,
+                        background: None,
                         description: None,
                         prompt: None,
                     },
@@ -1882,6 +1891,7 @@ mod tests {
                 model: String::new(),
                 step: None,
                 agent: None,
+                background: None,
                 description: None,
                 prompt: None,
             }
@@ -2001,6 +2011,13 @@ mod tests {
         json!({"type":"tool_result","id":id,"output":output,"is_error":is_error})
     }
 
+    /// chela's `agent` result as it really is: a header with the agent name, model and child log path, a warning line, then the answer.
+    fn real(answer: &str) -> String {
+        format!(
+            "[subagent ac21_header_name · ac21_header_model · log /ac21_header_log/child.jsonl]\n[warning: tools not available to this subagent and dropped: web]\n{answer}"
+        )
+    }
+
     fn progress(call: &str, tools: Value, last: Value, secs: Value) -> Value {
         json!({"type":"subagent_progress","call_id":call,"state":"running","tools":tools,"last_tool_kind":last,"elapsed_secs":secs})
     }
@@ -2025,11 +2042,11 @@ mod tests {
         };
         assert_eq!((*helper, *kind), (0, HelperKind::Custom));
         assert_eq!(step.as_deref(), Some("t1"));
-        assert_eq!(agent.as_deref(), Some("code-reviewer"));
+        assert_eq!(agent.as_ref().map(|a| a.as_str()), Some("code-reviewer"));
         assert_eq!(description.as_ref().unwrap().as_str(), "find totals");
         assert_eq!(prompt.as_ref().unwrap().as_str(), "look in src");
         s.on_event(&end("t1", json!("ok")));
-        let result = s.on_event(&agent_result("t1", "Found it.", false));
+        let result = s.on_event(&agent_result("t1", &real("Found it."), false));
         let UiEvent::HelperAnswer { helper, text } = &result[0] else {
             panic!("{result:?}")
         };
@@ -2037,7 +2054,7 @@ mod tests {
         assert!(matches!(result[1], UiEvent::ToolFinished { .. }));
         // The answer is sent once.
         assert!(
-            !s.on_event(&agent_result("t1", "again", false))
+            !s.on_event(&agent_result("t1", &real("again"), false))
                 .iter()
                 .any(|e| matches!(e, UiEvent::HelperAnswer { .. }))
         );
@@ -2188,7 +2205,7 @@ mod tests {
                     json!({"type":"subagent_start","call_id":"t","subagent_type":"rev","model":"m1","child_agent_id":MARKER}),
                     json!({"type":"subagent_progress","call_id":"t","state":MARKER,"tools":3,"last_tool_kind":MARKER,"elapsed_secs":2.0}),
                     json!({"type":"subagent_end","call_id":"t","status":"ok","duration_secs":3.0,"cost_usd":MARKER,"child_log":MARKER}),
-                    json!({"type":"tool_result","id":"t","output":MARKER,"is_error":false}),
+                    json!({"type":"tool_result","id":"t","output":real(MARKER),"is_error":false}),
                     json!({"type":"subagent_start","call_id":MARKER,"subagent_type":MARKER}),
                 ],
             );
@@ -2220,6 +2237,121 @@ mod tests {
             }
         }
         assert_eq!(carriers, 3);
+        // chela's header (agent name, model, log path) never crosses, in any frame.
+        assert!(!serde_json::to_string(&out).unwrap().contains("ac21_header"));
         assert!(s.agent_calls.is_empty() && s.agent_results.is_empty());
+    }
+
+    #[test]
+    fn an_answer_without_chelas_header_is_not_sent() {
+        let mut s = in_turn();
+        s.on_event(&agent_call("t", "fork", json!({})));
+        s.on_event(&start("t", json!("fork")));
+        s.on_event(&end("t", json!("ok")));
+        let out = s.on_event(&agent_result("t", "just text, no header", false));
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, UiEvent::HelperAnswer { .. }))
+        );
+    }
+
+    #[test]
+    fn a_background_call_keeps_its_text_past_its_acknowledgement_and_says_so() {
+        let mut s = in_turn();
+        s.on_event(&agent_call("b", "fork", json!({"run_in_background":true})));
+        // The acknowledgement comes before the start.
+        let ack = s.on_event(&agent_result("b", "started helper b", false));
+        assert!(
+            !ack.iter()
+                .any(|e| matches!(e, UiEvent::HelperAnswer { .. }))
+        );
+        let UiEvent::HelperStarted {
+            step,
+            background,
+            description,
+            prompt,
+            ..
+        } = &s.on_event(&start("b", json!("fork")))[0]
+        else {
+            panic!()
+        };
+        assert_eq!(step.as_deref(), Some("b"));
+        assert_eq!(*background, Some(true));
+        assert_eq!(description.as_ref().unwrap().as_str(), "find totals");
+        assert_eq!(prompt.as_ref().unwrap().as_str(), "look in src");
+        // A foreground call says nothing about the background.
+        s.on_event(&agent_call("f", "fork", json!({})));
+        let UiEvent::HelperStarted { background, .. } = &s.on_event(&start("f", json!("fork")))[0]
+        else {
+            panic!()
+        };
+        assert!(background.is_none());
+        // A later result of the background call still sends no answer.
+        assert!(
+            !s.on_event(&agent_result("b", &real("late"), false))
+                .iter()
+                .any(|e| matches!(e, UiEvent::HelperAnswer { .. }))
+        );
+    }
+
+    #[test]
+    fn a_fan_out_member_has_no_step_text_or_answer() {
+        let mut s = in_turn();
+        s.on_event(&agent_call("fan", "fork", json!({})));
+        let UiEvent::HelperStarted {
+            step,
+            description,
+            prompt,
+            ..
+        } = &s.on_event(&start("fan#0", json!("fork")))[0]
+        else {
+            panic!()
+        };
+        assert!(step.is_none() && description.is_none() && prompt.is_none());
+        s.on_event(&end("fan#0", json!("ok")));
+        assert!(
+            !s.on_event(&agent_result("fan", &real("summary of all"), false))
+                .iter()
+                .any(|e| matches!(e, UiEvent::HelperAnswer { .. }))
+        );
+        assert!(s.agent_calls.is_empty());
+    }
+
+    #[test]
+    fn held_agent_text_is_dropped_by_a_result_a_stop_and_a_fatal_error() {
+        let mut s = in_turn();
+        s.on_event(&agent_call("r", "fork", json!({})));
+        s.on_event(&agent_result("r", "refused", true));
+        assert!(s.agent_calls.is_empty());
+        for stop in [true, false] {
+            let mut s = in_turn();
+            s.on_event(&agent_call("x", "fork", json!({})));
+            s.on_event(&agent_call("y", "fork", json!({})));
+            s.on_event(&start("y", json!("fork")));
+            s.on_event(&progress("y", json!(1), json!("read"), json!(1)));
+            assert!(
+                !s.agent_calls.is_empty()
+                    && !s.agent_results.is_empty()
+                    && !s.progress_sent.is_empty()
+            );
+            if stop {
+                s.stop(StopReason::ChelaEnded);
+            } else {
+                s.on_event(&json!({"type":"error","code":"x","fatal":true,"message":"m"}));
+            }
+            assert!(
+                s.agent_calls.is_empty()
+                    && s.agent_results.is_empty()
+                    && s.progress_sent.is_empty(),
+                "stop={stop}"
+            );
+        }
+        // The end of a helper drops its progress memory.
+        let mut s = in_turn();
+        s.on_event(&start("p", json!("fork")));
+        s.on_event(&progress("p", json!(1), json!("read"), json!(1)));
+        assert_eq!(s.progress_sent.len(), 1);
+        s.on_event(&end("p", json!("ok")));
+        assert!(s.progress_sent.is_empty());
     }
 }

@@ -1203,6 +1203,7 @@
   "chat.helper.answer_pending": "No answer yet. It appears here when the helper finishes.",
   "chat.helper.answer_none": "No answer: the helper did not finish.",
   "chat.helper.answer_empty": "The helper didn't send back an answer.",
+  "chat.helper.answer_background": "Runs in the background. Its answer goes back to chela, not here.",
   "chat.helper.show_all": "Show all",
   "chat.helper.show_less": "Show less",
   "chat.helper.copy": "Copy",

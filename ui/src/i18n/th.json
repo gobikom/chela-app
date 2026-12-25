@@ -1203,6 +1203,7 @@
   "chat.helper.answer_pending": "ยังไม่มีคำตอบ จะแสดงที่นี่เมื่อผู้ช่วยทำเสร็จ",
   "chat.helper.answer_none": "ไม่มีคำตอบ: ผู้ช่วยทำไม่เสร็จ",
   "chat.helper.answer_empty": "ผู้ช่วยไม่ได้ส่งคำตอบกลับมา",
+  "chat.helper.answer_background": "ทำงานเบื้องหลัง คำตอบจะส่งกลับไปที่ chela ไม่แสดงที่นี่",
   "chat.helper.show_all": "แสดงทั้งหมด",
   "chat.helper.show_less": "แสดงน้อยลง",
   "chat.helper.copy": "คัดลอก",

@@ -10,7 +10,7 @@ const NOW = 1_000_000;
 const step = (id: string, over: Partial<Step> = {}): Step => ({ id, name: "agent", detail: { kind: "agent" }, status: "running", startedAt: NOW - 42_000, endedAt: null, ...over });
 const helper = (number: number, over: Partial<Helper> = {}): Helper => ({
   number, kind: "explore", model: "agent/claude-sonnet-5", status: "running", startedAt: NOW - 42_000, endedAt: null, durationSecs: null,
-  step: `t${number}`, agent: null, tools: null, last: null, description: "Find where totals are calculated", prompt: "Look in src/checkout.", answer: null, ...over,
+  step: `t${number}`, agent: null, tools: null, last: null, description: "Find where totals are calculated", prompt: "Look in src/checkout.", answer: null, background: false, ...over,
 });
 const view = (helpers: Helper[], over: Partial<HelpersView> = {}): HelpersView => ({ helpers, request: null, consume: () => {}, model: (id) => (id === null ? "—" : id.replace("agent/", "")), ...over });
 const turn = (steps: Step[], helpers: Helper[], over: Partial<HelpersView> = {}, running = true) => (
@@ -56,8 +56,35 @@ describe("the live helper card", () => {
     ]));
     const cards = document.querySelectorAll("[data-helper-card]");
     expect([...cards].map((c) => c.getAttribute("data-helper-card"))).toEqual(["running", "running", "ok"]);
-    expect(screen.getAllByRole("button", { name: /Running/ })).toHaveLength(2);
-    expect(screen.getByRole("button", { name: /Done · 1:13/ })).toBeInTheDocument();
+    // The name of a card is its kind and description only; the state and the clock are its description, so a ticking clock never renames it.
+    const first = screen.getAllByRole("button", { name: /Explore helper/ })[0]!;
+    expect(first).not.toHaveAccessibleName(/Running|0:/);
+    expect(first).toHaveAccessibleDescription(/^Running/);
+    const lines = [...document.querySelectorAll("[data-helper-line]")].map((l) => l.textContent);
+    expect(lines.filter((l) => /^Running/.test(l ?? ""))).toHaveLength(2);
+    expect(lines[2]).toMatch(/^Done · 1:13/);
+  });
+
+  it("shows the background copy, not 'pending', for a background helper", async () => {
+    vi.useRealTimers();
+    render(turn([step("t0")], [helper(0, { background: true })]));
+    screen.getByRole("button", { name: /Explore helper/ }).focus();
+    await userEvent.setup().keyboard("{Enter}");
+    expect(screen.getByText("Runs in the background. Its answer goes back to chela, not here.")).toBeInTheDocument();
+  });
+
+  it("shows an answer whenever there is one, even when the helper did not end ok", async () => {
+    vi.useRealTimers();
+    render(turn([step("t0", { status: "ok", endedAt: NOW })], [helper(0, { status: "timeout", answer: "Partial result." })]));
+    screen.getByRole("button", { name: /Explore helper/ }).focus();
+    await userEvent.setup().keyboard("{Enter}");
+    expect(screen.getByText("Partial result.")).toBeInTheDocument();
+  });
+
+  it("matches the newest helper when a step id was reused", () => {
+    render(turn([step("t0")], [helper(0, { step: "t0", description: "Old one", answer: null }), helper(1, { step: "t0", description: "New one" })]));
+    expect(screen.getByRole("button", { name: /New one/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Old one/ })).toBeNull();
   });
 
   it("every end state is said in words, not by colour alone", () => {
@@ -132,7 +159,8 @@ describe("the live helper card", () => {
   it("a short prompt has no Show all", async () => {
     vi.useRealTimers();
     render(turn([step("t0")], [helper(0)]));
-    await userEvent.setup().click(screen.getByRole("button", { name: /Explore helper/ }));
+    screen.getByRole("button", { name: /Explore helper/ }).focus();
+    await userEvent.setup().keyboard("{Enter}");
     expect(screen.queryByRole("button", { name: /Show/ })).toBeNull();
   });
 

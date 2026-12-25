@@ -302,6 +302,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     helpers, request: showStepRequest, consume: () => owner.setState({ showStepRequest: null }),
     model: (id) => (id !== null && (id === taskModel || offered.some((m) => m.id === id)) ? modelLabel(id) : "—"),
   }), [helpers, showStepRequest, owner, taskModel, offered]);
+  // A "Show in chat" nobody has consumed (the chat was not on screen) is dropped when the chat is left, so it does not fire on a later visit.
+  useEffect(() => {
+    if (!visible) owner.setState({ showStepRequest: null });
+  }, [visible, owner]);
   // One polite region for progress: the category of the work, throttled; approvals and the turn's end have their own regions.
   const progress = useProgressAnnouncer(turnLine, running ? turnStartedAt : null);
   const preview = useMemo(() => {

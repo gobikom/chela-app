@@ -39,7 +39,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?" } as const;
+  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -58,7 +58,7 @@ describe("protocol mirror", () => {
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<FailureClass>),/g, "$1: $2,"));
     // The optional parts of a helper's start (the step it runs for, a listed agent name, what the model asked) and of its progress (elapsed time).
     body = body.replace(/^ {4}HelperStarted \{[^}]*\},/gm, (block) =>
-      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<String>|Option<HelperText>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`)));
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<String>|Option<AgentName>|Option<HelperText>|Option<bool>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`)));
     body = body.replace(/^ {4}HelperProgress \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<f64>),/g, "$1: $2,"));
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
@@ -660,8 +660,15 @@ describe("helper details (owner decision 2026-12-25)", () => {
 
   it("reads a helper answer as text only; an empty or non-text answer is malformed", () => {
     expect(known({ type: "helper_answer", helper: 0, text: "Found it.", extra: "x" })).toEqual({ type: "helper_answer", helper: 0, text: "Found it." });
-    for (const text of ["", "   ", 7, null]) expect(classifyEvent(JSON.stringify({ type: "helper_answer", helper: 0, text })).kind, String(text)).toBe("malformed");
+    for (const text of [7, null]) expect(classifyEvent(JSON.stringify({ type: "helper_answer", helper: 0, text })).kind, String(text)).toBe("malformed");
+    // Empty after cleaning is no answer, not a broken frame.
+    for (const text of ["", "   ", "\u202e\u200b"]) expect(classifyEvent(JSON.stringify({ type: "helper_answer", helper: 0, text })).kind, String(text)).toBe("unknown-type");
     expect(classifyEvent(JSON.stringify({ type: "helper_answer", helper: -1, text: "x" })).kind).toBe("malformed");
     expect((known({ type: "helper_answer", helper: 0, text: "a".repeat(60_000) }) as { text: string }).text).toHaveLength(50001);
+    // Joiners stay, bidi and zero-width marks go, and the cut never splits a pair of surrogates.
+    expect((known({ type: "helper_answer", helper: 0, text: "ก\u200dข\u200cค\u202ex\u200by" }) as { text: string }).text).toBe("ก\u200dข\u200cคxy");
+    const emoji = (known({ type: "helper_answer", helper: 0, text: "😀".repeat(50_002) }) as { text: string }).text;
+    expect(Array.from(emoji)).toHaveLength(50001);
+    expect(emoji.endsWith("😀")).toBe(true);
   });
 });

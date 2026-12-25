@@ -8,7 +8,7 @@ import { kindOfStep, stepText } from "./tool-labels";
 import { TurnStatus, useSecondClock } from "./Thinking";
 import type { TurnStatusView } from "./turn-status";
 import type { ToolKind } from "../protocol";
-import { HelperCard, HelpersContext, helperOfStep } from "./HelperCard";
+import { ExpandedContext, HelperCard, HelpersContext, helperOfStep } from "./HelperCard";
 
 /** The glyph of each kind of tool: an icon, or `$` for a command. Decorative: the label says it in words. */
 const KIND_ICON: Record<ToolKind, IconName | "$"> = {
@@ -108,6 +108,8 @@ export function TurnSteps({ steps, summary, running, since, status, clean }: {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const { helpers, request } = useContext(HelpersContext);
+  // The steps whose helper card the person has open: kept here so a card they were reading stays open when the turn ends and the rows are redrawn under the summary.
+  const expanded = useRef(new Set<string>()).current;
   const now = useSecondClock(running && ((status !== null && status.kind !== "waiting") || steps.some((s) => s.status === "running") || helpers.some((h) => h.status === "running")));
   // Keyboard focus inside the running rows (an expanded command row, say) would be lost when the turn ends and the
   // list is replaced by the collapsed summary: it moves to the summary's button instead.
@@ -121,11 +123,12 @@ export function TurnSteps({ steps, summary, running, since, status, clean }: {
   }
   wasRunning.current = running;
   useEffect(() => {
+    if (!running && expanded.size > 0) setOpen(true);
     if (!running && focusSummary.current) {
       focusSummary.current = false;
       summaryRef.current?.focus();
     }
-  }, [running]);
+  }, [running, expanded]);
   // "Show in chat" for a helper of a finished turn: its rows sit under the collapsed summary, so that opens first (the card then opens itself).
   const requested = request !== null && steps.some((s) => s.id === request.id);
   useEffect(() => {
@@ -135,7 +138,7 @@ export function TurnSteps({ steps, summary, running, since, status, clean }: {
     return (
       <div data-turn-steps="running" ref={rowsRef}>
         {status !== null && since !== null && <TurnStatus since={since} now={now} status={status} />}
-        {steps.length > 0 && <StepList steps={steps} label={t("chat.steps_label")} now={now} />}
+        {steps.length > 0 && <ExpandedContext.Provider value={expanded}><StepList steps={steps} label={t("chat.steps_label")} now={now} /></ExpandedContext.Provider>}
       </div>
     );
   }
@@ -151,7 +154,7 @@ export function TurnSteps({ steps, summary, running, since, status, clean }: {
           </span>
         </span>
       )}>
-        <StepList steps={steps} label={t("chat.steps_label")} now={now} />
+        <ExpandedContext.Provider value={expanded}><StepList steps={steps} label={t("chat.steps_label")} now={now} /></ExpandedContext.Provider>
       </Disclosure>
     </div>
   );

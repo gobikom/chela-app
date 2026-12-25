@@ -173,6 +173,8 @@ export type UiEvent =
     step?: string;
     /** A custom agent's name, only when chela itself listed it. */
     agent?: string;
+    /** The model started this helper in the background: its answer goes back to chela, not to the page. */
+    background?: true;
     /** What the model asked: for the person's screen only (see MAX_HELPER_DESCRIPTION). */
     description?: string; prompt?: string;
   }
@@ -278,7 +280,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
     skills: "count|null", connectors: "count|null", skill_list: "skill-list?", instructions: "instructions?", skill_details: "boolean?",
   },
-  helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", description: "helper-text?", prompt: "helper-text?" },
+  helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", background: "boolean?", description: "helper-text?", prompt: "helper-text?" },
   helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
   helper_answer: { helper: "count", text: "string" },
   helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
@@ -351,12 +353,17 @@ function readToolDetail(value: unknown): ToolDetail | undefined {
 /** The longest `helper_started.step` the UI accepts: a chela call id (the bridge keeps at most 256 bytes). */
 const MAX_HELPER_STEP_ID = 256;
 
-/** A helper's description, prompt or answer: text with no control characters but newline and tab, cut to `max` characters; undefined when it is not text or empty. */
+/**
+ * A helper's description, prompt or answer: text with no control or format characters (bidi marks, zero-width spaces) and no line or paragraph
+ * separator, except newline, tab and the joiners U+200C / U+200D that Thai and emoji text need (the bridge's rule, bridge/src/helper_text.rs `keep`);
+ * cut to `max` characters counted as code points, so a pair of surrogates is never split; undefined when it is not text or is empty.
+ */
 function readHelperText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string") return undefined;
-  const clean = value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => (c === "\n" || c === "\t" ? c : ""));
+  const clean = value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => (c === "\n" || c === "\t" || c === "\u200C" || c === "\u200D" ? c : ""));
   if (clean.trim().length === 0) return undefined;
-  return clean.length > max ? clean.slice(0, max) : clean;
+  const points = Array.from(clean);
+  return points.length > max ? points.slice(0, max).join("") : clean;
 }
 
 /** A `tool_started.command`: 1..MAX_COMMAND_TEXT characters, no control characters but newline and tab; else undefined (the row just does not open). */
@@ -487,7 +494,7 @@ function classifyInner(raw: string): Classified {
         kind: "known",
         event: {
           type, helper: record.helper, kind, model: modelIdOk(record.model) ? record.model : null,
-          ...(step !== undefined && { step }), ...(agent !== undefined && { agent }), ...(description !== undefined && { description }), ...(prompt !== undefined && { prompt }),
+          ...(step !== undefined && { step }), ...(agent !== undefined && { agent }), ...(record.background === true && { background: true as const }), ...(description !== undefined && { description }), ...(prompt !== undefined && { prompt }),
         },
       };
     }
@@ -505,8 +512,10 @@ function classifyInner(raw: string): Classified {
   }
   if (type === "helper_answer") {
     if (typeof record.helper !== "number" || !Number.isSafeInteger(record.helper) || record.helper < 0) return { kind: "malformed", cause: "helper_answer.helper" };
+    if (typeof record.text !== "string") return { kind: "malformed", cause: "helper_answer.text" };
+    // Nothing left after cleaning: there is no answer to show, which is not a broken frame.
     const text = readHelperText(record.text, MAX_HELPER_ANSWER);
-    return text === undefined ? { kind: "malformed", cause: "helper_answer.text" } : { kind: "known", event: { type, helper: record.helper, text } };
+    return text === undefined ? { kind: "unknown-type" } : { kind: "known", event: { type, helper: record.helper, text } };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.

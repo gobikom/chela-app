@@ -98,7 +98,7 @@ export type Helper = {
   status: "running" | "stopped" | HelperStatus;
   startedAt: number; endedAt: number | null; durationSecs: number | null;
   step: string | null; agent: string | null;
-  tools: number | null; last: HelperTool | null;
+  background: boolean; tools: number | null; last: HelperTool | null;
   description: string | null; prompt: string | null; answer: string | null;
 };
 
@@ -553,7 +553,10 @@ export function createTaskStore(): TaskStore {
               stopSent: false,
               stoppedByYou: false,
               error: null,
-              helpers: stopHelpers(s.helpers, now),
+              // A new turn's steps are new: an earlier turn's helpers lose their text and their step (nothing joins them to a card any more).
+              // A turn replayed to a reattached socket is the same turn, so its helpers keep both.
+              helpers: resumed !== null ? stopHelpers(s.helpers, now) : stopHelpers(s.helpers, now).map((h) => (h.step === null && h.description === null && h.prompt === null && h.answer === null ? h : { ...h, step: null, description: null, prompt: null, answer: null })),
+              showStepRequest: null,
               // The reply keeps its incomplete mark when it is continued: text said during the outage is not recovered.
               messages: resumed ? s.messages : [...base, { id: nextId(), role: "assistant", text: "" }],
             };
@@ -648,7 +651,7 @@ export function createTaskStore(): TaskStore {
             return !s.running || s.helpers.some((h) => h.number === event.helper) ? {} : {
               helpers: [...s.helpers, {
                 number: event.helper, kind: event.kind, model: event.model, status: "running" as const, startedAt: now, endedAt: null, durationSecs: null,
-                step: event.step ?? null, agent: event.agent ?? null, tools: null, last: null,
+                step: event.step ?? null, agent: event.agent ?? null, background: event.background === true, tools: null, last: null,
                 description: event.description ?? null, prompt: event.prompt ?? null, answer: null,
               }].slice(-HELPER_LIMIT),
             };
@@ -663,8 +666,9 @@ export function createTaskStore(): TaskStore {
               helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, answer: event.text } : h)),
             } : {};
           case "helper_ended":
-            // Only a running helper ends; an unknown, stopped or already ended one is ignored.
-            return s.helpers.some((h) => h.number === event.helper && h.status === "running") ? {
+            // Only a running helper ends (or a stopped one of the running turn, started after it began); an unknown or already ended one is ignored.
+            // A helper `stopped` by a drop of the socket or lost events, while this turn still runs, is settled by its real end.
+            return s.helpers.some((h) => h.number === event.helper && (h.status === "running" || (h.status === "stopped" && s.running && (s.resumed || (s.turnStartedAt !== null && h.startedAt >= s.turnStartedAt))))) ? {
               helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, status: event.status, endedAt: now, durationSecs: event.duration_secs } : h)),
             } : {};
           case "approval_status":

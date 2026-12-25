@@ -171,6 +171,10 @@ for (const lang of ["en", "th"] as const) {
       bridge.push({ type: "turn_ended", stop_reason: "done" });
       const summary = page.getByRole("button", { name: t.worked });
       await expect(summary).toBeVisible();
+      // A card the person had open is still open, under the summary, which opened for it.
+      await expect(list).toBeVisible();
+      await expect(general).toHaveAttribute("aria-expanded", "true");
+      await summary.click();
       await expect(list).toHaveCount(0);
       await row.getByRole("button", { name: t.showInChat }).click();
       await expect(page.getByRole("list", { name: t.steps })).toBeVisible();
