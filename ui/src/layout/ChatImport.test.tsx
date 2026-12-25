@@ -613,7 +613,7 @@ describe("ChatImport picker", () => {
       expect(chip.className).toContain("max-w-[150px]");
       // The title keeps a real share of the row, so when space runs out the chip's shrink takes the squeeze first.
       expect(first.querySelector("label")!.className).toContain("min-w-[40%]");
-      expect(chip.className).toContain("min-w-[34px]");
+      expect(chip.className).toContain("min-w-[66px]");
       expect(chip.className).toContain("shrink");
       expect(chip.querySelector("bdi")!.getAttribute("dir")).toBe("auto");
       const box = first.querySelector("input[type=checkbox]") as HTMLInputElement;

@@ -310,7 +310,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                         <Checkbox checked={on} className="min-w-[40%] flex-[1_1_auto]" onChange={(next) => toggle(row.id, next)}
                           aria-disabled={already || blocked || importing || undefined} aria-describedby={[chipId, already ? badge : blocked ? capId : undefined].filter(Boolean).join(" ")}
                           label={<span title={title} className="line-clamp-2 [overflow-wrap:anywhere] [&:lang(th)]:leading-[1.6]">{title}</span>} />
-                        <Badge data-import-folder-chip id={chipId} className="min-w-[34px] max-w-[150px] shrink-[1000000] overflow-hidden" {...(place !== null && { title: `~/…/${place}` })}>
+                        <Badge data-import-folder-chip id={chipId} className="min-w-[66px] max-w-[150px] shrink-[1000000] overflow-hidden" {...(place !== null && { title: `~/…/${place}` })}>
                           <Icon name="folder" size={12} />
                           <span className="sr-only">{t(`${P}folder_label`)}: </span>
                           <bdi dir="auto" className="block min-w-0 max-w-[114px] truncate">{place ?? t(`${P}folder_none`)}</bdi>

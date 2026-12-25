@@ -404,7 +404,7 @@ for (const scheme of ["light", "dark"] as const) {
     const lines = await label.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
     expect(lines, "title lines").toBeLessThanOrEqual(2);
     const chips = await page.locator("[data-import-folder-chip]").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
-    for (const width of chips) { expect(width).toBeGreaterThanOrEqual(34); expect(width).toBeLessThanOrEqual(150.5); }
+    for (const width of chips) { expect(width).toBeGreaterThanOrEqual(65.5); expect(width).toBeLessThanOrEqual(150.5); }
     // The title keeps at least 40% of its row.
     const share = await page.locator("[data-import-row]").first().evaluate((r) => (r.querySelector("label")!.getBoundingClientRect().width) / r.getBoundingClientRect().width);
     expect(share).toBeGreaterThanOrEqual(0.39);
@@ -454,10 +454,10 @@ for (const lang of ["en", "th"] as const) {
       await expect(page.locator("[data-import-row]").first()).toBeVisible();
       const rows = await rowGeometry(page);
       const squeezed = rows.filter((r) => r.lines >= 2 || r.clipped);
-      const roomy = rows.filter((r) => r.chip > 40);
-      for (const r of squeezed) expect(r.chip, `a wrapped title leaves the chip at its minimum (${r.text})`).toBeLessThanOrEqual(40);
+      const roomy = rows.filter((r) => r.chip > 67);
+      for (const r of squeezed) expect(r.chip, `a wrapped title leaves the chip at its minimum (${r.text})`).toBeLessThanOrEqual(67);
       for (const r of roomy) { expect(r.lines, `a chip wider than its minimum leaves the title on one line (${r.text})`).toBe(1); expect(r.clipped).toBe(false); }
-      for (const r of rows) { expect(r.chip).toBeGreaterThanOrEqual(33.5); expect(r.chip).toBeLessThanOrEqual(150.5); }
+      for (const r of rows) { expect(r.chip).toBeGreaterThanOrEqual(65.5); expect(r.chip).toBeLessThanOrEqual(150.5); }
       if (width === 960) expect(squeezed.length, "at 960 some title wraps").toBeGreaterThan(0);
       if (width === 1400) expect(Math.max(...rows.map((r) => r.chip)), "at 1400 the long folder keeps its 150px").toBeGreaterThanOrEqual(149.5);
       expect(roomy.length, "some chip has room").toBeGreaterThan(0);
