@@ -27,8 +27,8 @@ const SKILLS = {
   ],
   hidden: 0,
 };
-const taskInfo = (skillList: typeof SKILLS | null = SKILLS, skillPrompts = true) => apply({
-  type: "task_info", folder: "~/shop", sandbox: null, model: "gpt-6.2-sol", provider: "chatgpt", skills: 4, connectors: 0, confined: true,
+const taskInfo = (skillList: typeof SKILLS | null = SKILLS, skillPrompts = true, provider: "chatgpt" | "claude_code" = "chatgpt") => apply({
+  type: "task_info", folder: "~/shop", sandbox: null, model: provider === "claude_code" ? "claude-sonnet-5" : "gpt-6.2-sol", provider, skills: 4, connectors: 0, confined: true,
   ...(skillList && { skill_list: skillList }), ...(skillPrompts && { skill_prompts: true as const }),
 });
 const reduceMotion = (reduce: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({
@@ -118,12 +118,83 @@ describe("tool steps in the chat", () => {
     expect(screen.getByRole("listitem")).toHaveTextContent("Read sales.xlsx");
   });
 
+  it("after a refused message the earlier turn's summary stays under its own reply, never under the refused bubble", () => {
+    render(<Chat client={client} />, { wrapper });
+    useStore.getState().addUser("first question");
+    start();
+    apply({ type: "tool_started", id: "a", name: "read_file", detail: { kind: "read", subject: "sales.xlsx" } });
+    apply({ type: "tool_finished", id: "a", ok: true, code: "ok" });
+    apply({ type: "text", text: "First answer." });
+    end();
+    const reply = screen.getByText("First answer.");
+    const before = screen.getByRole("button", { name: /Worked for/ });
+    expect(before.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The next message is refused before any turn: its bubble is added, then chela's error arrives.
+    act(() => { useStore.getState().addUser("/nope refused"); });
+    apply({ type: "error", code: "unknown_skill" });
+    const refused = screen.getByText("/nope refused");
+    const summaries = screen.getAllByRole("button", { name: /Worked for/ });
+    expect(summaries).toHaveLength(1);
+    // Still above its own reply, and before the refused bubble.
+    expect(summaries[0]!.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(summaries[0]!.compareDocumentPosition(refused) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(reply.compareDocumentPosition(refused) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("a summary with no reply drawn for it still shows once, under the last message", () => {
+    render(<Chat client={client} />, { wrapper });
+    useStore.getState().addUser("hello");
+    start();
+    apply({ type: "earlier_steps", steps: 5, failed: 0 });
+    end();
+    act(() => { useStore.getState().addUser("another"); });
+    expect(screen.getAllByRole("button", { name: /Worked for/ })).toHaveLength(1);
+  });
+
   it("a turn with steps and no text still shows its bubble when the turn ends", () => {
     render(<Chat client={client} />, { wrapper });
     start();
     apply({ type: "tool_started", id: "a", name: "bash" });
     apply({ type: "turn_ended", stop_reason: "done" });
     expect(screen.getByRole("button", { name: /Worked for/ })).toBeInTheDocument();
+  });
+});
+
+describe("a repeated message that chela skips", () => {
+  it("says so in one fixed line after the bubble, and the next message clears it", () => {
+    render(<Chat client={client} />, { wrapper });
+    act(() => { useStore.getState().addUser("yes"); });
+    apply({ type: "turn_ended", stop_reason: "duplicate_skipped" });
+    const line = screen.getByText(en["error.duplicate_skipped"]);
+    expect(line).toHaveAttribute("role", "status");
+    expect(screen.getByText("yes").compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // No reply bubble and no "incomplete" mark: nothing ran.
+    expect(screen.queryByText(en["chat.incomplete_empty"])).toBeNull();
+    act(() => { useStore.getState().addUser("yes, please"); });
+    expect(screen.queryByText(en["error.duplicate_skipped"])).toBeNull();
+  });
+});
+
+describe("a helper's model in the real card", () => {
+  it("reads by name when the app lists it, as sent when it does not, and a dash only with no id", async () => {
+    const u = userEvent.setup();
+    render(<Chat client={client} />, { wrapper });
+    taskInfo();
+    start();
+    const helper = (n: number, model: string | null) => {
+      apply({ type: "tool_started", id: `a${n}`, name: "agent", detail: { kind: "agent" } });
+      apply({ type: "helper_started", helper: n, kind: "explore", model, step: `a${n}`, description: `Helper ${n}` });
+    };
+    helper(0, "gpt-6.2-sol");
+    helper(1, "agent/not-listed-model-7");
+    helper(2, null);
+    end();
+    await u.click(screen.getByRole("button", { name: /Worked for/ }));
+    for (const card of screen.getAllByRole("button", { name: /Explore helper/ })) await u.click(card);
+    const rows = screen.getAllByText("Model").map((el) => el.nextElementSibling as HTMLElement);
+    expect(rows.map((r) => r.textContent)).toEqual(["gpt-6.2-sol", "agent/not-listed-model-7", "—"]);
+    expect(rows[1]!.querySelector("[data-helper-model]")).toHaveAttribute("title", "agent/not-listed-model-7");
+    expect(rows[2]!.querySelector("[data-helper-model]")).not.toHaveAttribute("title");
   });
 });
 
@@ -339,6 +410,58 @@ describe("a skill chosen or typed is sent as a skill", () => {
     await u.keyboard("{Enter}");
     expect(sent()).toEqual([{ type: "prompt", text: "the login page", skill: "review" }]);
     expect(useStore.getState().messages.at(-1)).toMatchObject({ role: "user", text: "/review the login page" });
+  });
+
+  it("on a Claude Code model, / opens no picker and no skill is sent: the text goes as typed", async () => {
+    const u = userEvent.setup();
+    taskInfo(SKILLS, true, "claude_code");
+    chat();
+    await u.type(box(), "/");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.type(box(), "review the login page");
+    await u.keyboard("{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "/review the login page" }]);
+    // The chip is not a picker there: it does not open a list or claim to.
+    await u.click(screen.getByRole("button", { name: /^Skills/ }));
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Skills/ })).not.toHaveAttribute("aria-haspopup");
+  });
+
+  it("switching the model flips it: Claude Code to another model offers the picker, and back takes it away", async () => {
+    const u = userEvent.setup();
+    taskInfo(SKILLS, true, "claude_code");
+    chat();
+    await u.type(box(), "/");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.clear(box());
+    apply({ type: "model_switched", model: "gpt-6.2-sol", provider: "chatgpt" });
+    await u.type(box(), "/");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    await u.keyboard("{Escape}");
+    await u.clear(box());
+    await u.type(box(), "/review now");
+    await u.keyboard("{Escape}{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "now", skill: "review" }]);
+    client.send.mockClear();
+    apply({ type: "model_switched", model: "claude-sonnet-5", provider: "claude_code" });
+    await u.type(box(), "/review again");
+    await u.keyboard("{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "/review again" }]);
+  });
+
+  it("a '/' already in the box when the model flips back to a picker model does not open the list by itself, and typing again does", async () => {
+    const u = userEvent.setup();
+    taskInfo(SKILLS, true, "claude_code");
+    chat();
+    await u.type(box(), "/");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    apply({ type: "model_switched", model: "gpt-6.2-sol", provider: "chatgpt" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.type(box(), "r");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.clear(box());
+    await u.type(box(), "/");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
   });
 
   it("a skill with nothing after it is sent with empty text (chela's $ARGUMENTS)", async () => {

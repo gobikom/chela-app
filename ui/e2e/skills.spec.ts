@@ -49,7 +49,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(panel.getByRole("button", { name: /^Project commands/ })).toHaveAttribute("aria-expanded", "true");
     await expect(panel.getByRole("button", { name: /^Other source/ })).toHaveAttribute("aria-expanded", "false");
     await expect(panel.locator("bdi:visible")).toHaveText(["format", "write-tests", "review:quick", "lint"]);
-    await expect(panel.getByText("Not shown: 1")).toBeVisible();
+    await expect(panel.getByText("1 skill was not shown because its name can't be used, or the list is too long.")).toBeVisible();
     await axe();
 
     // Keyboard: focus the row, Enter opens the details, the description is plain text.

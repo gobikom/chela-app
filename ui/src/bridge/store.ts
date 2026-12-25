@@ -95,17 +95,21 @@ export const HELPER_LIMIT = 200;
  */
 export type Helper = {
   number: number; kind: HelperKind; model: string | null;
-  status: "running" | "stopped" | HelperStatus;
+  /** `background`: a background helper (`run_in_background`) whose turn ended cleanly. An ended state that claims nothing live: the bridge drops its helpers at turn end, so nobody can say whether it still works. */
+  status: "running" | "stopped" | "background" | HelperStatus;
   startedAt: number; endedAt: number | null; durationSecs: number | null;
   step: string | null; agent: string | null;
   background: boolean; tools: number | null; last: HelperTool | null;
   description: string | null; prompt: string | null; answer: string | null;
 };
 
-/** Every helper still running becomes `stopped` (no change, and the same array, when none runs). */
-function stopHelpers(helpers: Helper[], now: number): Helper[] {
+/**
+ * Every helper still running becomes `stopped` (no change, and the same array, when none runs). With `cleanEnd` (the turn ended
+ * normally) a background helper becomes `background` instead: it was never told to stop, so it is not shown as stopped.
+ */
+function stopHelpers(helpers: Helper[], now: number, cleanEnd = false): Helper[] {
   return helpers.some((h) => h.status === "running")
-    ? helpers.map((h) => (h.status === "running" ? { ...h, status: "stopped" as const, endedAt: now } : h))
+    ? helpers.map((h) => (h.status === "running" ? { ...h, status: cleanEnd && h.background ? "background" as const : "stopped" as const, endedAt: now } : h))
     : helpers;
 }
 
@@ -168,6 +172,11 @@ export type State = {
   /** The socket dropped while a turn ran: the turn that a reattached socket replays continues that reply. */
   dropped: boolean;
   turnSummary: TurnSummary | null;
+  /**
+   * The reply the last ended turn belongs to (the latest assistant message when it ended), so its "Worked for ..." summary stays under
+   * it when later messages (a refused prompt, a skipped repeat) follow with no turn of their own. Null while a turn runs or before one ended.
+   */
+  turnOwner: string | null;
   /** Why the last turn ended; null while a turn runs or before the first one. Set only by endTurn. */
   lastEnd: "clean" | "interrupted" | "failed" | null;
   /** Reason the bridge gave for the running or last turn's failure; set only by `turn_failed` while running, reset by `turn_started`. */
@@ -367,6 +376,7 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
   const failed = s.failure !== null;
   return {
     running: false,
+    turnOwner: [...s.messages].reverse().find((m) => m.role === "assistant")?.id ?? null,
     turnStartedAt: null,
     steps,
     phase: null,
@@ -422,6 +432,7 @@ export function createTaskStore(): TaskStore {
     resumed: false,
     dropped: false,
     turnSummary: null,
+    turnOwner: null,
     lastEnd: null,
     failure: null,
     failureDetail: null,
@@ -547,6 +558,7 @@ export function createTaskStore(): TaskStore {
               resumed: resumed !== null,
               dropped: false,
               turnSummary: null,
+              turnOwner: null,
               lastEnd: null,
               failure: null,
               failureDetail: null,
@@ -617,7 +629,8 @@ export function createTaskStore(): TaskStore {
             // The model and its provider change together, so the tile never shows the old service beside the new model.
             return s.taskInfo ? { taskInfo: { ...s.taskInfo, model: event.model, provider: event.provider } } : {};
           case "turn_ended":
-            return { ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now), helpers: stopHelpers(s.helpers, now) };
+            // chela skipped a prompt that repeats the one just sent: no turn ran, so the person is told by one fixed line (the refusal line's place), never by chela's text.
+            return { ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now), helpers: stopHelpers(s.helpers, now, CLEAN.has(event.stop_reason) && s.failure === null && !s.stopSent), ...(event.stop_reason === "duplicate_skipped" && { error: "duplicate_skipped" }) };
           case "turn_failed":
             // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
             return s.running
@@ -674,7 +687,7 @@ export function createTaskStore(): TaskStore {
           case "helper_ended":
             // Only a running helper ends (or a stopped one of the running turn, started after it began); an unknown or already ended one is ignored.
             // A helper `stopped` by a drop of the socket or lost events, while this turn still runs, is settled by its real end.
-            return s.helpers.some((h) => h.number === event.helper && (h.status === "running" || (h.status === "stopped" && s.running && (s.resumed || (s.turnStartedAt !== null && h.startedAt >= s.turnStartedAt))))) ? {
+            return s.helpers.some((h) => h.number === event.helper && (h.status === "running" || h.status === "background" || (h.status === "stopped" && s.running && (s.resumed || (s.turnStartedAt !== null && h.startedAt >= s.turnStartedAt))))) ? {
               helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, status: event.status, endedAt: now, durationSecs: event.duration_secs } : h)),
             } : {};
           case "approval_status":

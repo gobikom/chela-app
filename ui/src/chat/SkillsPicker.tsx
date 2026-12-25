@@ -1,8 +1,9 @@
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
-import { createContext, Fragment, useContext, useEffect, useId, useMemo, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { GROUPS } from "../layout/Skills";
+import { onClaudeCodeModel } from "../layout/screen";
 import type { SkillSource } from "../protocol";
 import { Field } from "../ui/Field";
 import { Popover } from "../ui/Popover";
@@ -53,6 +54,9 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
   const aui = useAui();
   const text = useAuiState((s) => s.composer.text);
   const list = useOwner((s) => s.taskInfo?.skillList ?? null);
+  // On a Claude Code model chela ignores a per-turn skill (chela#536), so the picker is not offered: no list on "/", and the Skills chip
+  // goes to the Skills page as on Home. It follows the task's current model.
+  const offered = !useOwner((s) => onClaudeCodeModel(s.taskInfo));
   const listId = useId();
   const [chip, setChip] = useState<HTMLElement | null>(null);
   const [typed, setTyped] = useState("");
@@ -63,12 +67,20 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
   // The draft that was in the box when the chat hid: a `/` draft does not reopen the list on return, only typing again does.
   const [hiddenDraft, setHiddenDraft] = useState<string | null>(null);
   useEffect(() => { if (hiddenDraft !== null && text !== hiddenDraft) setHiddenDraft(null); }, [text, hiddenDraft]);
-  const slash = visible && chip === null && slashQuery !== null && !dismissed && hiddenDraft !== text && list !== null && list.items.length > 0;
-  const open = visible && (chip !== null || slash);
+  const slash = offered && visible && chip === null && slashQuery !== null && !dismissed && hiddenDraft !== text && list !== null && list.items.length > 0;
+  const open = offered && visible && (chip !== null || slash);
   // Task panels stay mounted when hidden: the picker closes with the chat, so it never sits over another task or edits a hidden draft.
   useEffect(() => {
     if (!visible) { setChip(null); setTyped(""); setHiddenDraft(aui.composer().getState().text); }
   }, [visible, aui]);
+  // The model changed to a Claude Code one while the list was open from the chip: it closes and does not come back by itself.
+  // When it is offered again (the model changed back), a "/" already in the box does not open the list by itself.
+  const wasOffered = useRef(offered);
+  useEffect(() => {
+    if (!offered) { setChip(null); setTyped(""); }
+    else if (!wasOffered.current && slashQuery !== null) setDismissed(true);
+    wasOffered.current = offered;
+  }, [offered, slashQuery]);
   const query = chip !== null ? typed : slashQuery ?? "";
   const groups = useMemo(() => filterSkills(list?.items ?? [], query), [list, query]);
   const flat = useMemo(() => groups.flatMap((g) => g.names), [groups]);
@@ -113,7 +125,7 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
   const anchor = chip ?? (slash ? document.getElementById(composerId) : null);
 
   return (
-    <PickerContext.Provider value={value}>
+    <PickerContext.Provider value={offered ? value : null}>
       {children}
       {open && (
         // Popover puts focus back on its anchor when it closes itself (Escape), which is the chip or the message box.

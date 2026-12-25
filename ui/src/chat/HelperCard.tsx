@@ -12,7 +12,7 @@ import { STATUS_KEY, clock, helperElapsed } from "./helper-time";
 /**
  * What the chat knows about this task's helpers, from the task's store (Chat fills it). `request` is "Show in chat" from the Helpers
  * pane: the card of that step opens and takes focus, then `consume` clears it. `model` says how a model id reads (an id the
- * app does not know reads "—"). Without a provider (a bare TurnSteps) no step has a helper, so every step is a plain row.
+ * app does not list reads as the id itself; "—" is for no id at all). Without a provider (a bare TurnSteps) no step has a helper, so every step is a plain row.
  */
 export type HelpersView = {
   helpers: Helper[];
@@ -24,6 +24,14 @@ export const HelpersContext = createContext<HelpersView>({ helpers: [], request:
 
 /** The helper a step belongs to (the step's id is the one the bridge sent as `helper_started.step`); the newest if an id was ever reused. */
 export const helperOfStep = (helpers: Helper[], stepId: string): Helper | undefined => [...helpers].reverse().find((h) => h.step === stepId);
+
+/**
+ * A helper's model as text: how this app names it, or the id as chela sent it when the app does not list it ("—" only with no id).
+ * One line that truncates, with the whole id in `title` (the repo's way to show what is cut off).
+ */
+export function HelperModel({ id, text }: { id: string | null; text: string }) {
+  return <bdi dir="ltr" data-helper-model title={id ?? undefined} className="inline-block max-w-[14rem] truncate align-bottom">{text}</bdi>;
+}
 
 /** The steps whose card is open, kept by `TurnSteps` across the end of the turn (the rows are redrawn then, under the summary). */
 export const ExpandedContext = createContext<Set<string> | null>(null);
@@ -59,7 +67,8 @@ function Mark({ status }: { status: Helper["status"] }) {
   if (status === "running") {
     return <span aria-hidden="true" className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-muted border-t-transparent motion-reduce:animate-none" />;
   }
-  const [glyph, tone] = status === "ok" ? ["✓", "text-ok"] : status === "error" || status === "timeout" ? ["✗", "text-bad"] : ["■", "text-text2"];
+  // A background helper is neither running here nor stopped: a still, neutral mark (no spinner).
+  const [glyph, tone] = status === "ok" ? ["✓", "text-ok"] : status === "error" || status === "timeout" ? ["✗", "text-bad"] : status === "background" ? ["→", "text-text2"] : ["■", "text-text2"];
   return <span aria-hidden="true" className={`w-3.5 shrink-0 text-center ${tone}`}>{glyph}</span>;
 }
 
@@ -180,7 +189,7 @@ export function HelperCard({ step, helper, now }: { step: Step; helper: Helper; 
             <Answer helper={helper} stepRunning={step.status === "running"} />
             <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-13">
               <dt className="text-muted">{t("chat.helper.model")}</dt>
-              <dd className="m-0 text-fg"><bdi dir="ltr">{model(helper.model)}</bdi></dd>
+              <dd className="m-0 min-w-0 text-fg"><HelperModel id={helper.model} text={model(helper.model)} /></dd>
               <dt className="text-muted">{t("chat.helper.time")}</dt>
               <dd className="m-0 tabular-nums text-fg">{clock(helperElapsed(helper, now))}</dd>
               <dt className="text-muted">{t("chat.helper.tools_used")}</dt>

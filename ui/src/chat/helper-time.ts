@@ -8,7 +8,7 @@ export function clock(seconds: number): string {
 
 /** The i18n word of each helper status (`workspace.helpers.status.<word>`). */
 export const STATUS_KEY = {
-  running: "running", ok: "done", error: "failed", timeout: "timed_out", interrupted: "stopped", stopped: "stopped", other: "unknown",
+  running: "running", ok: "done", error: "failed", timeout: "timed_out", interrupted: "stopped", stopped: "stopped", background: "background", other: "unknown",
 } as const satisfies Record<Helper["status"], string>;
 
 /** How long a helper ran (or has run): the UI's own clock while it runs, chela's figure when it sent one, else the clock between start and end. */

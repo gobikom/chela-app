@@ -31,6 +31,7 @@ import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
 import { noteKey } from "./continue-prompt";
 import { EarlierMessages } from "./EarlierMessages";
+import { onClaudeCodeModel } from "../layout/screen";
 import { promptFor } from "./skill-prompt";
 import { FindProvider, useFind } from "./FindBar";
 import { findMarkClass, findMatches } from "./find-text";
@@ -47,7 +48,7 @@ import type { Step, TurnSummary } from "../bridge/store";
 const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
 
 /** The running or last turn, for the last reply (#467): its tool steps, the status line to show (#481) and whether chela waits on the person. */
-type Turn = { steps: Step[]; summary: TurnSummary | null; running: boolean; since: number | null; status: TurnStatusView | null; waiting: boolean; clean: boolean };
+type Turn = { owner: string | null; steps: Step[]; summary: TurnSummary | null; running: boolean; since: number | null; status: TurnStatusView | null; waiting: boolean; clean: boolean };
 const TurnContext = createContext<Turn | null>(null);
 /** The reply being written: the message it belongs to and what chela has sent of it so far (a preview, never the reply itself). */
 const PreviewContext = createContext<{ id: string; text: string } | null>(null);
@@ -173,7 +174,9 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const turn = useContext(TurnContext);
   const user = who === "chat.you";
   // The turn's steps sit above the text of the last reply; the copy row waits until that reply is whole.
-  const lastReply = !user && isLast && turn !== null;
+  // After the turn ended, the summary stays with the reply it belongs to, even when a later message (a refused prompt) follows it.
+  const id = useAuiState((s) => s.message.id);
+  const lastReply = !user && turn !== null && (turn.running || turn.owner === null ? isLast : id === turn.owner);
   const finished = !user && !empty && !(isLast && turn?.running === true);
   return (
     <MessagePrimitive.Root className={`${user ? "mb-4 flex flex-col items-end" : "group mb-4"}`}>
@@ -214,7 +217,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
  */
 function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void): boolean | "too_long" {
   const info = owner.getState().taskInfo;
-  const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true);
+  const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true && !onClaudeCodeModel(info));
   onSkill(skill ?? null);
   if (client.sendPrompt) return client.sendPrompt(text, skill === undefined ? undefined : { text: typed }, skill);
   const sent = client.send({ type: "prompt", text, ...(skill !== undefined && { skill }) });
@@ -287,7 +290,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
-  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent, steps, phase, turnSummary, helpers, showStepRequest } = useOwner((s) => s);
+  const { messages, running, turnStartedAt, lastEnd, failure, stopped, error, connection, pendingApprovals, approvalStatus, asks, approvalOutcome, denied, stoppedByYou, answering, stopSent, steps, phase, turnSummary, turnOwner, helpers, showStepRequest } = useOwner((s) => s);
   const { models: offered } = useModelChoice();
   const last = messages[messages.length - 1];
   // Only the newest managed prompt is active: a late receipt for an older one just updates its bubble.
@@ -308,13 +311,13 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // without text (then it is marked incomplete and stays visible, so the end is never invisible).
   const shown = last && last.role === "assistant" && last.text === "" && last.preview === undefined && !last.incomplete && !running && steps.length === 0 ? messages.slice(0, -1) : messages;
   const waitingOnYou = waiting || cards.length > 0;
-  const turn = useMemo<Turn>(() => ({ steps, summary: turnSummary, running, since: turnStartedAt, status: turnLine, waiting: waitingOnYou, clean: lastEnd === "clean" }),
-    [steps, turnSummary, running, turnStartedAt, turnLine, waitingOnYou, lastEnd]);
-  // The helpers of the turn, for their cards in the steps and the Helpers pane's "Show in chat". A model id is drawn only when this app already knows it.
+  const turn = useMemo<Turn>(() => ({ owner: turnOwner, steps, summary: turnSummary, running, since: turnStartedAt, status: turnLine, waiting: waitingOnYou, clean: lastEnd === "clean" }),
+    [turnOwner, steps, turnSummary, running, turnStartedAt, turnLine, waitingOnYou, lastEnd]);
+  // The helpers of the turn, for their cards in the steps and the Helpers pane's "Show in chat". A model this app lists reads by its name; any other id reads as sent.
   const taskModel = useOwner((s) => s.taskInfo?.model ?? null);
   const helpersView = useMemo<HelpersView>(() => ({
     helpers, request: showStepRequest, consume: () => owner.setState({ showStepRequest: null }),
-    model: (id) => (id !== null && (id === taskModel || offered.some((m) => m.id === id)) ? modelLabel(id) : "—"),
+    model: (id) => (id === null ? "—" : id === taskModel || offered.some((m) => m.id === id) ? modelLabel(id) : id),
   }), [helpers, showStepRequest, owner, taskModel, offered]);
   // A "Show in chat" nobody has consumed (the chat was not on screen) is dropped when the chat is left, so it does not fire on a later visit.
   useEffect(() => {
@@ -329,8 +332,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     }
     return null;
   }, [messages]);
-  // The last message is the person's own (a prompt queued mid-turn): the turn has no reply to sit above, so its steps stand alone.
-  const standalone = last?.role === "user" && (running || (turnSummary?.steps ?? 0) > 0);
+  // The last message is the person's own: while a turn runs (a prompt queued mid-turn) its steps stand alone, and so does an ended turn's summary when no reply of its own is drawn.
+  const standalone = last?.role === "user" && (running || ((turnSummary?.steps ?? 0) > 0 && !shown.some((m) => m.id === turnOwner)));
 
   const [toast, setToast] = useState<CopyResult | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -449,6 +452,20 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       : connection !== "open" ? (reconnecting ? null : t(`status.${connection}`))
         : error && error !== "send_failed" ? t(`error.${error}${(error === "unknown_skill" || error === "skill_unreadable") && lastSkill.current === null ? "_unnamed" : ""}`, { code: error, name: lastSkill.current ?? "", defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
+  const noteLine = useRef<HTMLParagraphElement>(null);
+  // A line that appears under the log (a refused skill, a skipped repeat) takes its height from the log. When the person was at the bottom,
+  // the view stays there, so the message just sent and the line are both whole (at a small window the bubble would be cut in half).
+  const noteShown = useRef(false);
+  useLayoutEffect(() => {
+    const view = conversation.current;
+    const line = noteLine.current;
+    // Only when the line goes from hidden to shown: a change of its words is not a new line.
+    const appeared = !!note && !noteShown.current;
+    noteShown.current = !!note;
+    if (!appeared || !view || !line) return;
+    const gap = view.scrollHeight - view.scrollTop - view.clientHeight;
+    if (gap > 0 && gap <= line.offsetHeight + 32) view.scrollTop = view.scrollHeight;
+  }, [note]);
   const statusLine = "px-4 pb-1 text-sm text-muted";
   // No card: either a reconnect lost the ask, or its id is one the app must never answer (#200).
   const lostAsk = waiting && cards.length === 0
@@ -577,7 +594,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </div>
         <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => setFailedPrompt(null)} onSkill={(name) => { lastSkill.current = name; }} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
-        <p role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
+        <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
           {note}
         </p>
         {interactive && connection === "failed" && stopped === null && (
