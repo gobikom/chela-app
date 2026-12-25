@@ -29,6 +29,7 @@ import { TipButton } from "../ui/Tooltip";
 import { ApprovalCard } from "./ApprovalCard";
 import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
+import { replyNumbers } from "./reply-numbers";
 import { noteKey } from "./continue-prompt";
 import { EarlierMessages } from "./EarlierMessages";
 import { onClaudeCodeModel } from "../layout/screen";
@@ -62,11 +63,11 @@ function StreamingText({ received }: { received: string }) {
   return <>{shown}<span aria-hidden="true" className="chela-caret ms-0.5 inline-block h-[1em] w-[7px] bg-accent align-text-bottom motion-reduce:hidden" /></>;
 }
 
-const convert = (m: Message): ThreadMessageLike => ({
+const convert = (m: Message, replyNumber: number | null = null): ThreadMessageLike => ({
   id: m.id,
   role: m.role,
   content: [{ type: "text", text: m.text }],
-  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, failureDetail: m.failureDetail, note: m.note, earlier: m.earlier } },
+  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, failureDetail: m.failureDetail, note: m.note, earlier: m.earlier, replyNumber } },
 });
 
 const textOf = (message: Pick<AppendMessage, "content">) =>
@@ -168,6 +169,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
   const failureDetail = useAuiState((s) => s.message.metadata.custom?.failureDetail as Message["failureDetail"]);
+  const replyNumber = useAuiState((s) => (s.message.metadata.custom?.replyNumber as number | null | undefined) ?? null);
   const note = useAuiState((s) => s.message.metadata.custom?.note as Message["note"]);
   const earlier = useAuiState((s) => s.message.metadata.custom?.earlier as Message["earlier"]);
   const { newTask } = useSection();
@@ -199,7 +201,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         </CopyResultContext.Provider>
       </div>
       {failure ? (
-        <ErrorCard reason={failure} detail={failureDetail ?? null} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
+        <ErrorCard reason={failure} detail={failureDetail ?? null} replyNumber={replyNumber} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(note))}</p>}
@@ -372,11 +374,13 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
   // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
   const busy = running || waiting;
+  const numbers = useMemo(() => replyNumbers(shown), [shown]);
+  const convertShown = useCallback((m: Message) => convert(m, numbers.get(m.id) ?? null), [numbers]);
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
     isRunning: busy,
     isDisabled: stopped !== null || connection !== "open",
-    convertMessage: convert,
+    convertMessage: convertShown,
     onNew: async (message) => {
       const raw = textOf(message);
       const text = raw.trim();

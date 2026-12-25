@@ -14,7 +14,7 @@ import { CopyCommand } from "../ui/CopyCommand";
  * claim about the folder or about when a limit resets (the app cannot know), signs nobody in, and replays nothing:
  * "send your message again" means the person sends it.
  */
-export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTask, startingReason = null, managed = true }: {
+export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTask, startingReason = null, managed = true, replyNumber = null }: {
   reason: TurnFailureReason;
   /** The fixed class the bridge gave a generic failure (`unknown`, `claude_code_failed`): shown as "Details: <class>" so it can be reported. Never text from chela. */
   detail?: FailureClass | null;
@@ -28,9 +28,13 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
   startingReason?: string | null;
   /** A managed task (it can be closed and a new one started); false on the single-task page. */
   managed?: boolean;
+  /** Set when the chat holds several cards of this reason (#518): the card's landmark name then carries the number of the reply it belongs to, so no two are named alike. */
+  replyNumber?: number | null;
 }) {
   const { t } = useTranslation();
   const id = useId();
+  // The one per-window capability answer (never a status probe): where the host keeps the key itself, the key wording is the app's own.
+  const hostKeys = useHostKeys();
   const named = provider !== null && provider !== "other";
   const service = named ? t(`ai.provider.${provider}`) : t("err.service_generic");
   const command = provider === null ? undefined : LOGIN_COMMAND[provider];
@@ -41,8 +45,11 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
   // itself keeps the key (desktop, a service it stores a key for) the step is the app's own field; elsewhere it is chela's setup.
   const KEY_PROVIDERS: Provider[] = ["anthropic", "openai", "zai", "deepseek", "opencode"];
   const appKey = signIn && command === undefined && provider !== null && (APP_KEY_PROVIDERS as readonly string[]).includes(provider);
+  // #518: for a service whose key this app keeps, the cause is about the key, not about signing in. It does not say a key is saved: the card never asks.
+  const keyed = appKey && hostKeys;
   const fix = signIn
-    ? t(command !== undefined ? "err.sign_in_required.fix_command"
+    ? keyed ? t("err.sign_in_required.fix_app_key", { settings: t("settings.title"), ai: t("settings.tab.ai") })
+    : t(command !== undefined ? "err.sign_in_required.fix_command"
       : provider === "claude_code" ? "err.sign_in_required.fix_app"
         : provider !== null && KEY_PROVIDERS.includes(provider) ? "err.sign_in_required.fix_key" : "err.sign_in_required.fix_unknown", { service })
     : reason === "usage_limit" ? t(canSwitch ? "err.usage_limit.fix" : "err.usage_limit.fix_wait")
@@ -51,16 +58,17 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
           : reason === "context_too_long" || reason === "claude_code_failed" ? t(managed ? `err.${reason}.fix` : `err.${reason}.fix_single`)
           : t(`err.${reason}.fix`);
   return (
-    <Notice as="section" tone="bad" data-error-card={reason} aria-labelledby={`${id}-t`} className="mt-2" icon={signIn ? "lock" : "alert"}
+    <Notice as="section" tone="bad" data-error-card={reason} className="mt-2" icon={signIn ? "lock" : "alert"}
+      {...(replyNumber !== null ? { "aria-label": t("err.card_named", { title: t(`err.${reason}.title`), number: replyNumber }) } : { "aria-labelledby": `${id}-t` })}
       title={<h3 id={`${id}-t`} className="m-0 text-15.5 font-semibold">{t(`err.${reason}.title`)}</h3>}>
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.what")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(`err.${reason}.what`, { service })}</dd>
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.why")}</dt>
-        <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(`err.${reason}.why`)}</dd>
+        <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(keyed ? "err.sign_in_required.why_key" : `err.${reason}.why`)}</dd>
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.fix")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">
-          {appKey ? <KeyFix fallback={fix} /> : <span>{fix}</span>}
+          <span>{fix}</span>
           {signIn && command !== undefined && (
             <span className="mt-2 flex flex-col gap-1.5">
               <span className="text-muted">{t("ai.signin.terminal")}</span>
@@ -86,16 +94,6 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
       )}
     </Notice>
   );
-}
-
-/**
- * The sign-in step for a service the app keeps a key for: "add your key in Settings" only when the host says it manages keys
- * (the host's capability answer, asked once per window and never a status probe); while that is unknown, or false, the setup wording stays.
- */
-function KeyFix({ fallback }: { fallback: string }) {
-  const { t } = useTranslation();
-  const keys = useHostKeys();
-  return <span>{keys ? t("err.sign_in_required.fix_app_key", { settings: t("settings.title"), ai: t("settings.tab.ai") }) : fallback}</span>;
 }
 
 /** Where another service is set up: the app's own Settings › AI services when the host manages keys, chela's setup otherwise. */
