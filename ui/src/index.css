@@ -153,6 +153,34 @@ body {
   font-weight: 600;
 }
 
+/* #493: the same apparent text size in every language. The base size and --text-scale stay; each non-Latin language gets a `font-size-adjust` (a plain
+   number = the x-height as a fraction of the size, which WebKit has had since Safari 16.4; an older WebView ignores it and shows the unadjusted text).
+   It is applied per font actually used, so a Latin word inside a Thai, Japanese or Chinese line is held to the same x-height as the script around it.
+   Measured at 1000px on macOS (Latin x-height / ideograph height, em): SF Pro 0.449 / n.a.; Sukhumvit Set 0.483; Hiragino Sans 0.550 / 0.837; PingFang SC 0.517 / 0.825.
+   Left alone, kana and Han ideographs draw about 25% taller than the Latin caps beside them (0.66) and Thai about 8% taller than English. The values pull each
+   face down by about 5%: a first try at the full Latin x-height (0.46-0.48) made Japanese text 18% smaller and too small at Small, so these are the largest
+   corrections that kept the text comfortable. English is unchanged. */
+:lang(th) body,
+body:lang(th) {
+  font-size-adjust: 0.47;
+}
+:lang(ja) body,
+body:lang(ja) {
+  font-size-adjust: 0.52;
+}
+:lang(zh-Hans) body,
+body:lang(zh-Hans) {
+  font-size-adjust: 0.49;
+}
+/* A form control's UA \`font\` shorthand resets font-size-adjust to none, and Tailwind's preflight restores every other font property but this one:
+   without this the buttons, fields and selects stay at the unadjusted size beside the adjusted text. */
+button,
+input,
+textarea,
+select {
+  font-size-adjust: inherit;
+}
+
 /* Thai: v6 stack (IBM Plex Sans Thai first) and looser leading; letter-spacing pulls vowels and tone marks away from their consonants. */
 :lang(th) body,
 body:lang(th) {
