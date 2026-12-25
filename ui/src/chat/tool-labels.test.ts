@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import i18n, { OFFERED, resources } from "../i18n";
 import { TOOL_KINDS } from "../protocol";
 import type { Step } from "../bridge/store";
-import { STEP_KEYS, kindOfStep, stepText } from "./tool-labels";
+import { STEP_KEYS, kindOfStep, loadedSkillOf, stepText } from "./tool-labels";
 
 const t = i18n.t.bind(i18n);
 
@@ -56,6 +56,19 @@ describe("tool labels (#467)", () => {
     expect(text("bash", { kind: "command" }, "error", { code: "blocked" })).toBe("Command failed · blocked by Safety");
   });
 
+  it("reads the app's own skill_loaded step as one fixed sentence, only for a plain skill name", async () => {
+    await i18n.changeLanguage("en");
+    const loaded = (subject: unknown, status: "ok" | "stopped" = "ok", kind = "skill") => ({ name: "skill_loaded", status, detail: { kind, subject } as never });
+    expect(loadedSkillOf(loaded("deploy"))).toBe("deploy");
+    expect(stepText(loaded("deploy"), t)).toMatchObject({ kind: "skill", label: "Loaded skill: deploy", subject: "deploy" });
+    expect(stepText(loaded("deploy", "stopped"), t).label).toBe("Stopped: Loaded skill: deploy");
+    // Not a plain name, another kind, a chela tool of the same name without the bridge's detail: an ordinary step.
+    for (const step of [loaded("Bad Name"), loaded("../x"), loaded(undefined), loaded("deploy", "ok", "read"), { name: "skill_loaded", status: "ok" as const }, { name: "skill", status: "ok" as const, detail: { kind: "skill" as const, subject: "deploy" } }]) {
+      expect(loadedSkillOf(step as never)).toBeNull();
+    }
+    expect(stepText({ name: "skill", status: "ok", detail: { kind: "skill", subject: "deploy" } }, t).label).toBe("Used the deploy skill");
+  });
+
   it("puts a subject in as text, whatever it holds", async () => {
     await i18n.changeLanguage("en");
     const subject = "<img src=x onerror=1> {{subject}} $&";
@@ -65,7 +78,7 @@ describe("tool labels (#467)", () => {
   it.each(OFFERED)("has every step key in %s, with the subject slot where English has it", (lang) => {
     const strings = resources[lang].translation as Record<string, string>;
     const english = resources.en.translation as Record<string, string>;
-    expect(STEP_KEYS.length).toBe(1 + 1 + 7 * 3 * 2 + 3 * 3 + 6 + 2 + 5);
+    expect(STEP_KEYS.length).toBe(1 + 1 + 1 + 7 * 3 * 2 + 3 * 3 + 6 + 2 + 5);
     for (const key of STEP_KEYS) {
       expect(strings[key], key).toBeTruthy();
       expect(strings[key]!.includes("{{subject}}"), key).toBe(english[key]!.includes("{{subject}}"));

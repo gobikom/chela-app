@@ -3,6 +3,7 @@ use crate::{
     changes::{ChangeSet, ChangedFiles},
     codes,
     protocol::{ActivityCategory, HelperKind, HelperStatus, StopReason, UiEvent},
+    tool_detail::{ToolDetail, ToolKind},
 };
 use serde_json::{Value, json};
 use std::{
@@ -89,12 +90,20 @@ pub struct Session {
     helpers: BTreeMap<String, u32>,
     /// The next helper number (per session, never reused).
     next_helper: u32,
+    /// chela's `skill_loaded` comes before its turn's `turn_start`: the checked name waits here and becomes the
+    /// turn's first step when the turn starts. Never kept past the turn it was for.
+    pending_skill: Option<String>,
+    /// Counts the "loaded skill" steps of this session, so each has an id of its own.
+    next_skill_step: u32,
 }
 
 /// How many helpers one turn may have open at once; further starts are ignored (memory bound).
 pub const MAX_OPEN_HELPERS: usize = 256;
 /// Longest chela call id the bridge keeps, in bytes.
 const MAX_CALL_ID: usize = 256;
+
+/// The tool name of the step the bridge makes from chela's `skill_loaded` (not a chela tool: the UI reads it as "Loaded skill").
+pub const SKILL_LOADED_STEP: &str = "skill_loaded";
 
 /// Non-fatal chela `error` codes that make no Activity row (#476): `goal_nudge` and
 /// `unplanned_edit_warning` are chela kernel notes addressed to the model ("call set_task_goal ...")
@@ -237,6 +246,51 @@ impl Session {
         }
     }
 
+    /// Keeps `step` for a socket that attaches mid-turn, dropping the oldest at the cap (counted in `earlier`).
+    fn record_step(&mut self, step: crate::turn_view::StepView) {
+        if self.steps.len() >= crate::turn_view::MAX_STEPS {
+            let gone = self.steps.remove(0);
+            self.earlier.0 = self.earlier.0.saturating_add(1);
+            if matches!(gone.done, Some((false, _, _))) {
+                self.earlier.1 = self.earlier.1.saturating_add(1);
+            }
+        }
+        self.steps.push(step);
+    }
+
+    /// The step "Loaded skill: name" of the running turn: a finished step of kind `skill` named
+    /// [`SKILL_LOADED_STEP`]. `name` already passed the skill-name check.
+    fn skill_step(&mut self, name: String, out: &mut Vec<UiEvent>) {
+        self.next_skill_step = self.next_skill_step.saturating_add(1);
+        let id = format!("{SKILL_LOADED_STEP}-{}", self.next_skill_step);
+        let detail = ToolDetail {
+            kind: ToolKind::Skill,
+            subject: Some(name),
+            count: None,
+            added: None,
+            removed: None,
+        };
+        self.record_step(crate::turn_view::StepView {
+            id: id.clone(),
+            name: SKILL_LOADED_STEP.to_owned(),
+            detail: detail.clone(),
+            command: None,
+            done: Some((true, "ok".to_owned(), None)),
+        });
+        out.push(UiEvent::ToolStarted {
+            id: id.clone(),
+            name: SKILL_LOADED_STEP.to_owned(),
+            detail,
+            command: None,
+        });
+        out.push(UiEvent::ToolFinished {
+            id,
+            ok: true,
+            code: "ok".to_owned(),
+            exit: None,
+        });
+    }
+
     fn finish_step(&mut self, id: &str, ok: bool, code: &str, exit: Option<u8>) {
         if let Some(step) = self.steps.iter_mut().rev().find(|s| s.id == id) {
             // The first outcome stands: chela follows a `policy_block` with an error result for the same call.
@@ -373,6 +427,7 @@ impl Session {
         self.auto_denials.clear();
         self.changes.end_turn();
         self.helpers.clear();
+        self.pending_skill = None;
         self.active = false;
         self.commands_blocked = false;
         self.gone = true;
@@ -394,8 +449,25 @@ impl Session {
                 self.earlier = (0, 0);
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnStarted);
+                if let Some(name) = self.pending_skill.take() {
+                    self.skill_step(name, &mut out);
+                }
             }
             "task_start" | "turn_start" => {}
+            // chela#65: a framed prompt's `skill` was resolved. Only the name crosses, and only a plain one
+            // (the same check as the Skills list); chela's own text never does.
+            "skill_loaded" => {
+                if let Some(name) = v["name"]
+                    .as_str()
+                    .filter(|n| crate::start_lists::name_ok(n))
+                {
+                    if self.active {
+                        self.skill_step(name.to_owned(), &mut out);
+                    } else {
+                        self.pending_skill = Some(name.to_owned());
+                    }
+                }
+            }
             "thinking" => out.push(UiEvent::Thinking { text: s(v, "text") }),
             "message" => out.push(UiEvent::Text { text: s(v, "text") }),
             // #467: a preview of the reply being written; only inside a turn.
@@ -437,14 +509,7 @@ impl Session {
                 // #467: only a bounded display summary of the input crosses, never the input.
                 let detail = crate::tool_detail::detail(&name, input);
                 let command = crate::tool_detail::command_text(&name, input);
-                if self.steps.len() >= crate::turn_view::MAX_STEPS {
-                    let gone = self.steps.remove(0);
-                    self.earlier.0 = self.earlier.0.saturating_add(1);
-                    if matches!(gone.done, Some((false, _, _))) {
-                        self.earlier.1 = self.earlier.1.saturating_add(1);
-                    }
-                }
-                self.steps.push(crate::turn_view::StepView {
+                self.record_step(crate::turn_view::StepView {
                     id: id.clone(),
                     name: name.clone(),
                     detail: detail.clone(),
@@ -558,6 +623,7 @@ impl Session {
                 self.clear_pending("turn ended", &mut out);
                 self.changes.end_turn();
                 self.helpers.clear(); // the UI marks a helper still running as stopped
+                self.pending_skill = None;
                 self.active = false;
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnEnded {
@@ -598,6 +664,20 @@ impl Session {
                     category: ActivityCategory::SandboxUnavailable,
                 });
             }
+            // chela#65: the prompt's skill was refused before any event, so no turn runs for it. Only the fixed code
+            // crosses (the UI knows which message it sent); chela's message names the skill and never leaves here.
+            "error"
+                if v["fatal"] == false
+                    && v["code"]
+                        .as_str()
+                        .is_some_and(|c| codes::SKILL_REFUSALS.contains(&c)) =>
+            {
+                self.pending_skill = None;
+                out.push(UiEvent::Error {
+                    code: codes::error_code(v["code"].as_str()).to_owned(),
+                    id: None,
+                });
+            }
             // #476: notes addressed to the model, or transient provider diagnostics: nothing the
             // person can act on, and a real failure still arrives as turn_error. Only the fixed
             // code is logged, at debug level.
@@ -626,6 +706,7 @@ impl Session {
                 }
                 self.changes.end_turn();
                 self.helpers.clear();
+                self.pending_skill = None;
                 self.active = false;
                 self.commands_blocked = false;
                 // A fixed code only: the UI may show it (#200).
@@ -1833,5 +1914,155 @@ mod tests {
         s.on_event(&start("a", json!("fork")));
         s.on_event(&json!({"type":"turn_end","stop_reason":"done"}));
         assert!(s.on_event(&end("a", json!("ok"))).is_empty());
+    }
+
+    fn loaded_step(out: &[UiEvent]) -> Vec<&UiEvent> {
+        out.iter()
+            .filter(|e| matches!(e, UiEvent::ToolStarted { name, .. } if name == SKILL_LOADED_STEP))
+            .collect()
+    }
+
+    #[test]
+    fn skill_loaded_becomes_the_first_step_of_the_turn_that_follows() {
+        let mut s = Session::default();
+        // It arrives before the turn starts: nothing yet, the name waits for the turn.
+        assert!(
+            s.on_event(&json!({"type":"skill_loaded","name":"deploy"}))
+                .is_empty()
+        );
+        let out = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                call("1", "read_file", "a.txt"),
+            ],
+        );
+        assert!(matches!(out[0], UiEvent::TurnStarted));
+        let UiEvent::ToolStarted {
+            id,
+            name,
+            detail,
+            command,
+        } = &out[1]
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(name, SKILL_LOADED_STEP);
+        assert_eq!(detail.kind, ToolKind::Skill);
+        assert_eq!(detail.subject.as_deref(), Some("deploy"));
+        assert!(command.is_none());
+        assert!(matches!(&out[2], UiEvent::ToolFinished { id: done, ok: true, .. } if done == id));
+        // The call after it is a step of its own, and a socket attaching mid-turn sees both.
+        assert!(matches!(&out[3], UiEvent::ToolStarted { name, .. } if name == "read_file"));
+        let replay = s.view().replay();
+        assert!(
+            matches!(&replay[1], UiEvent::ToolStarted { name, .. } if name == SKILL_LOADED_STEP)
+        );
+        assert!(matches!(&replay[2], UiEvent::ToolFinished { ok: true, .. }));
+        // It is for that turn only.
+        let next = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_end","stop_reason":"done"}),
+                json!({"type":"turn_start"}),
+            ],
+        );
+        assert!(loaded_step(&next).is_empty(), "{next:?}");
+    }
+
+    #[test]
+    fn a_skipped_duplicate_does_not_leave_its_skill_for_the_next_turn() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"skill_loaded","name":"deploy"}));
+        // chela ended the prompt without a turn of its own (a repeat of the message just sent).
+        s.on_event(&json!({"type":"turn_end","stop_reason":"duplicate_skipped"}));
+        let next = feed(
+            &mut s,
+            &[
+                json!({"type":"turn_start"}),
+                call("1", "read_file", "a.txt"),
+            ],
+        );
+        assert!(loaded_step(&next).is_empty(), "{next:?}");
+        assert!(s.view().steps.iter().all(|st| st.name != SKILL_LOADED_STEP));
+    }
+
+    #[test]
+    fn skill_loaded_inside_a_running_turn_is_a_step_at_once() {
+        let mut s = in_turn();
+        let out = s.on_event(&json!({"type":"skill_loaded","name":"review:quick"}));
+        assert_eq!(loaded_step(&out).len(), 1, "{out:?}");
+        // Another one is another step with an id of its own.
+        let again = s.on_event(&json!({"type":"skill_loaded","name":"review:quick"}));
+        let (UiEvent::ToolStarted { id: a, .. }, UiEvent::ToolStarted { id: b, .. }) =
+            (&out[0], &again[0])
+        else {
+            panic!()
+        };
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn only_a_plain_skill_name_is_shown() {
+        const MARKER: &str = "ac21_marker /Users/someone";
+        for name in [
+            json!(MARKER),
+            json!("Upper"),
+            json!(""),
+            json!("../x"),
+            json!(null),
+            json!(7),
+            json!("a".repeat(65)),
+        ] {
+            let mut s = Session::default();
+            assert!(
+                s.on_event(&json!({"type":"skill_loaded","name":name}))
+                    .is_empty()
+            );
+            let out = s.on_event(&json!({"type":"turn_start"}));
+            assert_eq!(out, [UiEvent::TurnStarted], "{name}");
+        }
+        assert!(
+            Session::default()
+                .on_event(&json!({"type":"skill_loaded"}))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_refused_skill_is_one_fixed_error_and_never_chelas_message() {
+        const MARKER: &str = "ac21_marker_skill";
+        for code in ["unknown_skill", "skill_unreadable"] {
+            let mut s = Session::default();
+            s.on_event(&json!({"type":"skill_loaded","name":"deploy"}));
+            let out = s.on_event(&json!({"type":"error","fatal":false,"code":code,"message":format!("unknown skill `{MARKER}`")}));
+            assert_eq!(
+                out,
+                [UiEvent::Error {
+                    code: code.into(),
+                    id: None
+                }]
+            );
+            assert!(!format!("{out:?}").contains(MARKER));
+            // No turn, no step: the name that waited is gone.
+            assert_eq!(
+                s.on_event(&json!({"type":"turn_start"})),
+                [UiEvent::TurnStarted]
+            );
+        }
+        // A fatal one with such a code is an ordinary fatal error (its code is on the known list).
+        let mut s = in_turn();
+        let out = s.on_event(&json!({"type":"error","fatal":true,"code":"unknown_skill"}));
+        assert!(out.iter().any(|e| matches!(e, UiEvent::TurnEnded { .. })));
+    }
+
+    #[test]
+    fn skill_events_and_codes_are_on_the_known_lists() {
+        assert_eq!(codes::event_type(Some("skill_loaded")), "skill_loaded");
+        assert_eq!(codes::error_code(Some("unknown_skill")), "unknown_skill");
+        assert_eq!(
+            codes::error_code(Some("skill_unreadable")),
+            "skill_unreadable"
+        );
     }
 }

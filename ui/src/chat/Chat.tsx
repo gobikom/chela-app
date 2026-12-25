@@ -31,6 +31,7 @@ import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
 import { noteKey } from "./continue-prompt";
 import { EarlierMessages } from "./EarlierMessages";
+import { promptFor } from "./skill-prompt";
 import { FindProvider, useFind } from "./FindBar";
 import { findMarkClass, findMatches } from "./find-text";
 import { Markdown } from "./Markdown";
@@ -205,16 +206,29 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
  * composer's Send (open socket, no turn running, online, no prompt awaiting its receipt): while one fails, Retry is disabled.
  * An alert is announced as it appears.
  */
-function SendFailed({ held, canRetry, client, onSent }: { held: string | null; canRetry: boolean; client: Pick<Client, "send" | "sendPrompt">; onSent: () => void }) {
+/**
+ * Sends what the person typed. A message that starts with `/name` of a skill chela listed for this task goes as a skill prompt
+ * (the name in `skill`, the rest as its arguments); any other goes as typed. The bubble shows what was typed either way.
+ * Returns what the client returned; the bubble is added here when the client does not add it itself.
+ */
+function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void): boolean | "too_long" {
+  const info = owner.getState().taskInfo;
+  const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true);
+  onSkill(skill ?? null);
+  if (client.sendPrompt) return client.sendPrompt(text, skill === undefined ? undefined : { text: typed }, skill);
+  const sent = client.send({ type: "prompt", text, ...(skill !== undefined && { skill }) });
+  if (sent === true) owner.getState().addUser(typed);
+  return sent;
+}
+
+function SendFailed({ held, canRetry, client, onSent, onSkill }: { held: string | null; canRetry: boolean; client: Pick<Client, "send" | "sendPrompt">; onSent: () => void; onSkill: (name: string | null) => void }) {
   const { t } = useTranslation();
   const aui = useAui();
   const owner = useOwnerStore();
   if (held === null) return null;
   const retry = () => {
     if (!canRetry) return;
-    const sent = client.sendPrompt ? client.sendPrompt(held) : client.send({ type: "prompt", text: held });
-    if (sent !== true) return;
-    if (!client.sendPrompt) owner.getState().addUser(held);
+    if (sendTyped(client, owner, held, onSkill) !== true) return;
     onSent();
     if (aui.composer().getState().text.trim() === held.trim()) aui.composer().setText("");
   };
@@ -325,6 +339,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} beginCopy={beginCopy} />,
   }), [taskScoped, beginCopy]);
   const restoreDraft = useRef<((text: string) => void) | null>(null);
+  // The listed skill the last message named, for the refusal line ("chela doesn't have the X skill"). A name chela listed: allowed on screen, never logged.
+  const lastSkill = useRef<string | null>(null);
   // The text of the last prompt the socket refused, for "Retry". Held here only: never in the store, never logged (rule #21).
   const [failedPrompt, setFailedPrompt] = useState<string | null>(null);
   // The browser says there is no network: Send is refused (with its reason) and Enter keeps the draft. Stop still works.
@@ -348,7 +364,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error("offline");
       }
-      const sent = client.sendPrompt ? client.sendPrompt(text) : client.send({ type: "prompt", text });
+      const sent = sendTyped(client, owner, text, (name) => { lastSkill.current = name; });
       if (sent !== true) {
         const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
         setFailedPrompt(reason === "send_failed" ? text : null);
@@ -357,7 +373,6 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error(reason);
       }
-      if (!client.sendPrompt) owner.getState().addUser(text);
       setFailedPrompt(null);
     },
     onCancel: async () => {
@@ -420,7 +435,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const note =
     !interactive || stopped !== null ? null
       : connection !== "open" ? (reconnecting ? null : t(`status.${connection}`))
-        : error && error !== "send_failed" ? t(`error.${error}`, { code: error, defaultValue: t("error.unknown", { code: error }) }) : null;
+        : error && error !== "send_failed" ? t(`error.${error}${(error === "unknown_skill" || error === "skill_unreadable") && lastSkill.current === null ? "_unnamed" : ""}`, { code: error, name: lastSkill.current ?? "", defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
   const statusLine = "px-4 pb-1 text-sm text-muted";
   // No card: either a reconnect lost the ask, or its id is one the app must never answer (#200).
@@ -546,7 +561,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             <Notice shape="strip" tone="warn" title={t("status.reconnecting")}>{t("status.reconnecting_body")}</Notice>
           )}
         </div>
-        <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => setFailedPrompt(null)} />
+        <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => setFailedPrompt(null)} onSkill={(name) => { lastSkill.current = name; }} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
           {note}

@@ -629,6 +629,7 @@ fn task_info_matches_its_contract_fixtures() {
         agent_list: None,
         instructions: None,
         skill_details: None,
+        skill_prompts: None,
     };
     assert_eq!(
         serde_json::to_string(&event).unwrap(),
@@ -646,6 +647,7 @@ fn task_info_matches_its_contract_fixtures() {
         agent_list: None,
         instructions: None,
         skill_details: None,
+        skill_prompts: None,
     };
     assert_eq!(
         serde_json::to_string(&none).unwrap(),
@@ -711,10 +713,20 @@ fn task_info_matches_its_contract_fixtures() {
             },
         ]),
         skill_details: Some(true),
+        skill_prompts: None,
     };
     assert_eq!(
         serde_json::to_string(&listed).unwrap(),
         golden("task_info_lists.json").trim_end()
+    );
+    // A chela that takes a prompt's `skill` (>= 1.62.0): the same frame plus the flag.
+    let mut with_prompts = listed.clone();
+    if let chela_bridge::protocol::UiEvent::TaskInfo { skill_prompts, .. } = &mut with_prompts {
+        *skill_prompts = Some(true);
+    }
+    assert_eq!(
+        serde_json::to_string(&with_prompts).unwrap(),
+        golden("task_info_skill_prompts.json").trim_end()
     );
     // The largest count a frame can carry.
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
@@ -729,6 +741,7 @@ fn task_info_matches_its_contract_fixtures() {
         agent_list: None,
         instructions: None,
         skill_details: None,
+        skill_prompts: None,
     };
     let max = serde_json::to_value(&max).unwrap();
     assert_eq!(

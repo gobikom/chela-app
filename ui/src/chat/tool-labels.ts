@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import type { Step } from "../bridge/store";
-import { TOOL_KINDS, type FailureCode, type ToolKind } from "../protocol";
+import { TOOL_KINDS, skillNameOk, type FailureCode, type ToolKind } from "../protocol";
 
 /** The tool kinds whose label can name what they act on: a file name, a host, a connector or skill name, a program. Free text (a pattern, a command line) is never a subject. The bridge sends no subject for the others. */
 const SUBJECT_KINDS = new Set<ToolKind>(["read", "edit", "web", "web_search", "connector", "skill", "command"]);
@@ -24,6 +24,15 @@ export function kindOfStep(step: Pick<Step, "name" | "detail">): ToolKind {
   return step.name.startsWith("mcp__") ? "connector" : "other";
 }
 
+/** The name of the step the bridge makes from chela's `skill_loaded` (bridge/src/session.rs `SKILL_LOADED_STEP`). Not a chela tool. */
+export const SKILL_LOADED_STEP = "skill_loaded";
+
+/** The name of the skill a "Loaded skill" step is for, or null when this is not one (or its name is not one we draw). */
+export function loadedSkillOf(step: Pick<Step, "name" | "detail">): string | null {
+  const subject = step.detail?.subject;
+  return step.name === SKILL_LOADED_STEP && step.detail?.kind === "skill" && skillNameOk(subject) ? subject : null;
+}
+
 /** The glyph of a kind (decorative, `aria-hidden`). */
 export const KIND_GLYPH: Record<ToolKind, string> = {
   search: "⌕", read: "📄", edit: "✎", command: "⌘", web: "⌕", web_search: "⌕", connector: "⧉", skill: "✦", agent: "☺", other: "⚙",
@@ -42,6 +51,12 @@ const WRAPPED: readonly FailureCode[] = ["timeout", "interrupted", "blocked", "s
  */
 export function stepText(step: Pick<Step, "name" | "detail" | "status"> & Partial<Pick<Step, "reason">>, t: TFunction): StepText {
   const kind = kindOfStep(step);
+  // The step the app makes from chela's `skill_loaded`: one fixed sentence (a skill does not "run" or "fail" as a tool call does).
+  const loaded = loadedSkillOf(step);
+  if (loaded !== null) {
+    const words = t("chat.step.skill_loaded", { subject: loaded });
+    return { kind, label: step.status === "stopped" ? t("chat.step.stopped", { step: words }) : words, subject: loaded };
+  }
   // A stopped step never finished: it keeps its running words, prefixed "Stopped:" (the row also carries a ■).
   const state = step.status === "ok" || step.status === "unknown" ? "done" : step.status === "error" ? "failed" : "running";
   const subject = SUBJECT_KINDS.has(kind) ? step.detail?.subject : undefined;
@@ -58,7 +73,7 @@ export function stepText(step: Pick<Step, "name" | "detail" | "status"> & Partia
 
 /** Every key `stepText` can ask for, for the i18n tests (plural keys by their `_one` / `_other` forms). */
 export const STEP_KEYS: string[] = [
-  "chat.step.stopped", "chat.step.unknown",
+  "chat.step.stopped", "chat.step.unknown", "chat.step.skill_loaded",
   ...TOOL_KINDS.flatMap((kind) =>
     STATES.flatMap((state) => (SUBJECT_KINDS.has(kind) ? [`chat.step.${kind}.${state}`, `chat.step.${kind}.${state}_with`] : [`chat.step.${kind}.${state}`]))),
   ...STATES.flatMap((state) => [`chat.step.read.${state}_count_one`, `chat.step.read.${state}_count_other`]),

@@ -7,7 +7,7 @@ use crate::{
     error,
     lifecycle::{Handle, SANDBOX_NOTICE},
     preview::Refusal,
-    protocol::{ActivityCategory, MAX_TEXT, UiCommand, UiEvent, parse_command, valid_prompt},
+    protocol::{ActivityCategory, MAX_TEXT, UiCommand, UiEvent, parse_command, valid_skill_prompt},
 };
 use axum::{
     Router,
@@ -393,6 +393,8 @@ enum ManagedCommand {
     ManagedPrompt {
         id: std::num::NonZeroU32,
         text: String,
+        #[serde(default)]
+        skill: Option<String>,
     },
 }
 
@@ -401,10 +403,10 @@ fn parse_controller_command(
     route: &ControlRoute,
 ) -> std::result::Result<(UiCommand, Option<std::num::NonZeroU32>), &'static str> {
     if route.managed()
-        && let Ok(ManagedCommand::ManagedPrompt { id, text }) = serde_json::from_str(raw)
+        && let Ok(ManagedCommand::ManagedPrompt { id, text, skill }) = serde_json::from_str(raw)
     {
-        return valid_prompt(&text)
-            .then_some((UiCommand::Prompt { text }, Some(id)))
+        return valid_skill_prompt(&text, skill.as_deref())
+            .then_some((UiCommand::Prompt { text, skill }, Some(id)))
             .ok_or("bad_command");
     }
     parse_command(raw).map(|command| (command, None))

@@ -4,7 +4,11 @@ import type { Step, TurnSummary } from "../bridge/store";
 import { Disclosure } from "../ui/Disclosure";
 import { Badge } from "../ui/Badge";
 import { Icon, type IconName } from "../ui/icons";
-import { kindOfStep, stepText } from "./tool-labels";
+import { useSection } from "../layout/AppShell";
+import { useVisibleTask } from "../bridge/visible-task";
+import type { SkillDetail } from "../bridge/store";
+import { Button } from "../ui/Button";
+import { kindOfStep, loadedSkillOf, stepText } from "./tool-labels";
 import { TurnStatus, useSecondClock } from "./Thinking";
 import type { TurnStatusView } from "./turn-status";
 import type { ToolKind } from "../protocol";
@@ -44,8 +48,83 @@ function Kind({ kind }: { kind: ToolKind }) {
   );
 }
 
+/**
+ * A "Loaded skill: name" step (chela loaded the skill the message named): a quiet row that opens to the skill's description,
+ * read the same way the Skills page reads it, with "Open in Skills". The name and the description are third-party text: the
+ * label (name included) sits in `<bdi dir="auto">` like every step row, the description is a text node only; neither is logged.
+ *
+ * The details slot is shared with the Skills page, so the row closes only a request it made itself: `ours` is the request
+ * counter right after the row's own ask, and any later ask (the Skills page opening a skill, even the same one) moves it on.
+ */
+function LoadedSkillRow({ step, name }: { step: Step; name: string }) {
+  const { t } = useTranslation();
+  const { show, section } = useSection();
+  const { info, skill, store } = useVisibleTask();
+  const shown = useRef(section);
+  shown.current = section;
+  const [open, setOpen] = useState(false);
+  // What was read here, kept so a page that opens another skill does not blank this row.
+  const [seen, setSeen] = useState<SkillDetail | null>(null);
+  const ours = useRef<number | null>(null);
+  const source = info?.skillList?.items.find((item) => item.name === name)?.source ?? "other";
+  const mine = skill?.name === name ? skill : null;
+  const detail = mine ?? seen;
+  useEffect(() => { if (mine) setSeen(mine); }, [mine]);
+  const ask = () => {
+    store?.getState().skillAsk(name, source !== "other");
+    return store?.getState().skillSeq ?? null;
+  };
+  const release = () => {
+    const state = store?.getState();
+    // Not while another screen is up: the Skills page may be showing this very request (opened from the rail), and it is theirs now.
+    if (state && shown.current === "tasks" && ours.current !== null && state.skillSeq === ours.current && state.skillDetail?.name === name) state.skillClose();
+    ours.current = null;
+  };
+  // Leaving the row (the turn ended and its rows folded away) frees the slot if it still holds this row's own request.
+  useEffect(() => release, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggle = () => {
+    if (open) release();
+    else ours.current = ask();
+    setOpen(!open);
+  };
+  const openInSkills = () => {
+    ask();
+    ours.current = null; // the Skills page has it now
+    show("skills", { focusHeading: true });
+  };
+  const { label } = stepText(step, t);
+  const body = source === "other" ? <p>{t("skills.desc_other")}</p>
+    : detail === null || detail.status === "loading" ? <p className="text-muted">{t("skills.desc_loading")}</p>
+      : detail.status === "ok" ? <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{detail.description}</p>
+        : detail.status === "none" ? <p>{t("skills.desc_none")}</p>
+          : <p>{t("chat.step.skill_loaded_unavailable")}</p>;
+  return (
+    <li data-step={step.status} data-loaded-skill={name} className="list-none">
+      <Disclosure variant="row" open={open} onToggle={toggle} label={(
+        <>
+          <State status={step.status} />
+          <Kind kind="skill" />
+          <bdi dir="auto" className="min-w-0 truncate">{label}</bdi>
+        </>
+      )}>
+        <div className="mb-1.5 ms-9 mt-0.5 rounded-xl border border-card-line bg-card px-3 py-2.5 text-13 text-fg">
+          <Badge>{t(`skills.source_${source}`)}</Badge>
+          <div className="mt-1.5" role="status">{body}</div>
+          {detail?.status === "ok" && <p className="mt-1.5 text-xs text-muted">{t("skills.desc_note")}</p>}
+          <Button variant="secondary" size="sm" className="mt-2" onClick={openInSkills}>{t("chat.step.skill_loaded_open")}</Button>
+        </div>
+      </Disclosure>
+    </li>
+  );
+}
+
 /** One tool call: a plain row. A command row opens to show the command text the bridge sent (bounded, #476); a tool's output never reaches the page. */
 function StepRow({ step }: { step: Step }) {
+  const loaded = loadedSkillOf(step);
+  return loaded === null ? <PlainStepRow step={step} /> : <LoadedSkillRow step={step} name={loaded} />;
+}
+
+function PlainStepRow({ step }: { step: Step }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const kind = kindOfStep(step);
