@@ -1,6 +1,6 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { act } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
@@ -71,6 +71,38 @@ it("a focused list keeps its tab stop when it stops overflowing; an unfocused on
     clientHeight.mockRestore();
     vi.unstubAllGlobals();
   }
+});
+
+it("#527: the list shows ScrollFade's bottom cue while more is below, ending on the chat surface, and keeps its group role", () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const scrollHeight = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(500);
+  const clientHeight = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(250);
+  try {
+    render(<EarlierMessages earlier={{ messages: make(5), omitted: false }} source="closed" />);
+    const group = screen.getByRole("group", { name: en["chat.earlier_region"] });
+    const fade = group.querySelector("[data-scroll-fade]") as HTMLElement;
+    expect(fade).not.toBeNull();
+    expect(fade).not.toHaveAttribute("hidden");
+    expect(fade).toHaveAttribute("aria-hidden", "true");
+    expect(fade.className).toContain("to-bg");
+    expect(fade.className).not.toContain("to-raised");
+    // At the end of the list the cue is gone, and the group still has its tab stop while it overflows.
+    Object.defineProperty(group, "scrollTop", { configurable: true, value: 250 });
+    fireEvent.scroll(group);
+    expect(fade).toHaveAttribute("hidden");
+    expect(group).toHaveAttribute("tabindex", "0");
+  } finally {
+    scrollHeight.mockRestore();
+    clientHeight.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("#527: a list that fits has no cue and no tab stop", () => {
+  render(<EarlierMessages earlier={{ messages: make(2), omitted: false }} source="closed" />);
+  const group = screen.getByRole("group", { name: en["chat.earlier_region"] });
+  expect(group.querySelector("[data-scroll-fade]")).toHaveAttribute("hidden");
+  expect(group).not.toHaveAttribute("tabindex");
 });
 
 it("the list is a labelled group inside one region, and takes a tab stop only when it overflows", () => {

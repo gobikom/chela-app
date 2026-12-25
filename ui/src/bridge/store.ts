@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -244,6 +244,8 @@ export type State = {
     confined: boolean;
     /** chela's skill names and instruction layers for this task (#222, #224); absent when chela sent none. */
     skillList?: SkillList; instructions?: InstructionRow[];
+    /** chela's agents for this task: third-party text, in memory for the open chat only, never logged or stored. */
+    agentList?: AgentList;
     /** This bridge answers `skill_info` (an older one does not and is never asked). */
     skillDetails?: true;
     /** This chela loads a skill named in a prompt's `skill` (chela >= 1.62.0); otherwise a skill message goes as plain `/name args` text. */
@@ -673,7 +675,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }) } };
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }) } };
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
             // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,

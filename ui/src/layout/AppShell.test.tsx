@@ -298,7 +298,7 @@ it.each(["click", "{Enter}", "{ }"])("opens Settings with %s and the task view r
   // Toggling the current screen is not a way back; the header tab is. Here, Skills replaces Settings.
   await user.click(screen.getByRole("button", { name: "Skills" }));
   expect(current()).toEqual([screen.getByRole("button", { name: "Skills" })]);
-  expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "Skills and agents" })).toBeVisible();
   expect(draft).toHaveValue("kept");
 });
 

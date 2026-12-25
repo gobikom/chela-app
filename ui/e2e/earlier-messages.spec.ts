@@ -39,6 +39,7 @@ for (const scheme of ["light", "dark"] as const) {
     // The list takes a tab stop only when it overflows: not with 3 short messages, yes with all 7 (below).
     const group = earlier.getByRole("group", { name: "Earlier messages (read only)" });
     await expect(group).not.toHaveAttribute("tabindex", /.*/);
+    await expect(group.locator("[data-scroll-fade]")).toBeHidden();
     await expect(page.getByText("IMPORTED CHAT START")).toHaveCount(0);
     await expect(page.locator("[data-prompt-note]")).not.toContainText("IMPORTED CHAT");
 
@@ -50,6 +51,16 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(earlier.getByRole("button", { name: "Show fewer" })).toBeFocused();
     await expect(earlier.getByRole("button", { name: "Show fewer" })).toHaveAttribute("aria-expanded", "true");
     await expect(group).toHaveAttribute("tabindex", "0");
+    // #527: the box shows ScrollFade's bottom cue while more is below, and drops it at the end; it never takes a click or a tab stop of its own.
+    const fade = group.locator("[data-scroll-fade]");
+    await expect(fade).toBeVisible();
+    await expect(fade).toHaveAttribute("aria-hidden", "true");
+    expect(await fade.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/fade-${scheme}.png` });
+    await group.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await expect(fade).toBeHidden();
+    await group.evaluate((el) => { el.scrollTop = 0; });
+    await expect(fade).toBeVisible();
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/expanded-${scheme}.png` });
 
     const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"]).analyze();

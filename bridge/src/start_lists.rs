@@ -5,17 +5,27 @@
 //! content or any other string in the frame is never read, kept or logged (rule #21).
 use crate::{
     lifecycle::MAX_COUNT,
-    protocol::{InstructionKind, InstructionRow, SkillItem, SkillList, SkillSource},
+    protocol::{
+        AgentItem, AgentList, AgentSource, InstructionKind, InstructionRow, SkillItem, SkillList,
+        SkillSource,
+    },
 };
 use serde_json::Value;
 
 /// The most skill names kept; the rest count as hidden.
 pub const MAX_SKILLS: usize = 200;
 
+/// The most agents kept; the rest count as hidden (chela itself lists at most 200).
+pub const MAX_AGENTS: usize = 200;
+
+/// The most characters of an agent description kept (chela cuts at 200 and may add a marker).
+const MAX_AGENT_DESCRIPTION: usize = 240;
+
 /// What `process_start` listed beyond the counts. Only [`lists_from_start`] makes one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Lists {
     pub(crate) skills: Option<SkillList>,
+    pub(crate) agents: Option<AgentList>,
     pub(crate) instructions: Option<Vec<InstructionRow>>,
     /// This chela loads a skill named in a prompt's `skill` (from its `process_start.version`); false when
     /// the version is missing, odd or older. Only a yes/no leaves `process_start`, never the version text.
@@ -30,6 +40,16 @@ pub(crate) fn name_ok(name: &str) -> bool {
         && bytes[1..]
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b":_-".contains(b))
+}
+
+/// `^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$` (chela's own rule for an agent name).
+pub(crate) fn agent_name_ok(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(b))
 }
 
 fn source_of(value: Option<&Value>) -> SkillSource {
@@ -76,6 +96,75 @@ fn skills(start: &Value) -> Option<SkillList> {
     })
 }
 
+fn agent_source(value: Option<&Value>) -> Option<AgentSource> {
+    match value.and_then(Value::as_str)? {
+        "project" => Some(AgentSource::Project),
+        "user" => Some(AgentSource::User),
+        "built-in" => Some(AgentSource::BuiltIn),
+        _ => None,
+    }
+}
+
+/// Format characters dropped from a description: zero-width space, direction marks and overrides,
+/// invisible operators, deprecated format characters, the soft hyphen and the byte-order mark. The joiners
+/// U+200C and U+200D stay (Thai, Persian and emoji need them). `ui/src/protocol.ts` `HIDDEN_FORMAT` is the same list.
+const HIDDEN_FORMAT: &[char] = &[
+    '\u{00AD}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}',
+    '\u{202C}', '\u{202D}', '\u{202E}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{206A}', '\u{206B}', '\u{206C}', '\u{206D}',
+    '\u{206E}', '\u{206F}', '\u{FEFF}',
+];
+
+/// One line of text: control and format characters dropped, runs of spaces folded, trimmed, cut at
+/// [`MAX_AGENT_DESCRIPTION`] characters. `None` when nothing is left.
+fn clean_description(value: Option<&Value>) -> Option<String> {
+    let text: String = value?
+        .as_str()?
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control() && !HIDDEN_FORMAT.contains(c))
+        .collect();
+    let mut folded = String::new();
+    for word in text.split(' ').filter(|w| !w.is_empty()) {
+        if !folded.is_empty() {
+            folded.push(' ');
+        }
+        folded.push_str(word);
+    }
+    let cut: String = folded.chars().take(MAX_AGENT_DESCRIPTION).collect();
+    let cut = cut.trim_end().to_owned();
+    (!cut.is_empty()).then_some(cut)
+}
+
+fn agents(start: &Value) -> Option<AgentList> {
+    let entries = start.get("agents")?.as_array()?;
+    let mut items: Vec<AgentItem> = Vec::new();
+    let mut hidden = 0usize;
+    for entry in entries {
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| agent_name_ok(name));
+        let source = agent_source(entry.get("source"));
+        match (name, source) {
+            (Some(name), Some(source))
+                if items.len() < MAX_AGENTS && !items.iter().any(|i| i.name == name) =>
+            {
+                items.push(AgentItem {
+                    name: name.to_owned(),
+                    source,
+                    description: clean_description(entry.get("description")),
+                });
+            }
+            _ => hidden += 1,
+        }
+    }
+    (!items.is_empty() || hidden > 0).then(|| AgentList {
+        items,
+        hidden: u16::try_from(hidden.min(usize::from(MAX_COUNT))).unwrap_or(MAX_COUNT),
+    })
+}
+
 fn instructions(start: &Value) -> Option<Vec<InstructionRow>> {
     let entries = start.get("instructions")?.as_array()?;
     let mut rows: Vec<InstructionRow> = Vec::new();
@@ -109,6 +198,7 @@ fn instructions(start: &Value) -> Option<Vec<InstructionRow>> {
 pub(crate) fn lists_from_start(start: &Value) -> Lists {
     Lists {
         skills: skills(start),
+        agents: agents(start),
         instructions: instructions(start),
         skill_prompts: start["version"]
             .as_str()
@@ -226,6 +316,78 @@ mod tests {
         assert_eq!(
             text,
             r#"{"items":[{"name":"a","source":"project_skills"}],"hidden":0}[{"kind":"folder","loaded":true,"file_count":1}]"#
+        );
+    }
+
+    #[test]
+    fn agent_names_sources_and_descriptions_are_checked() {
+        let long = "a".repeat(65);
+        let start = json!({"agents":[
+            {"name":"code-reviewer","source":"project","description":"  Reviews\ta change.\n\u{202E}Never edits.\u{200C}\u{200D}  ","path":"/secret"},
+            {"name":"My.Agent_2:x","source":"user"},
+            {"name":"general","source":"built-in","description":""},
+            {"name":"code-reviewer","source":"user"},
+            {"name":"odd","source":"somewhere"},
+            {"name":"-lead","source":"project"},
+            {"name":"has space","source":"project"},
+            {"name":"../etc","source":"project"},
+            {"name":"ünï","source":"project"},
+            {"name": long, "source":"project"},
+            {"source":"project"},
+            {"name":7,"source":"project"},
+        ]});
+        let list = lists_from_start(&start).agents.unwrap();
+        let got: Vec<_> = list
+            .items
+            .iter()
+            .map(|i| (i.name.as_str(), i.source, i.description.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "code-reviewer",
+                    AgentSource::Project,
+                    Some("Reviews a change. Never edits.\u{200C}\u{200D}")
+                ),
+                ("My.Agent_2:x", AgentSource::User, None),
+                ("general", AgentSource::BuiltIn, None),
+            ]
+        );
+        assert_eq!(list.hidden, 9);
+        let text = serde_json::to_string(&list).unwrap();
+        assert!(
+            !text.contains("secret") && !text.contains('\u{202E}'),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn agents_are_capped_and_descriptions_cut() {
+        let many: Vec<_> = (0..MAX_AGENTS + 5)
+            .map(|i| json!({"name": format!("a{i}"), "source": "project", "description": "d".repeat(500)}))
+            .collect();
+        let list = lists_from_start(&json!({ "agents": many })).agents.unwrap();
+        assert_eq!((list.items.len(), list.hidden), (MAX_AGENTS, 5));
+        assert_eq!(
+            list.items[0]
+                .description
+                .as_deref()
+                .map(|d| d.chars().count()),
+            Some(MAX_AGENT_DESCRIPTION)
+        );
+        assert_eq!(lists_from_start(&json!({"agents":[]})).agents, None);
+        assert_eq!(lists_from_start(&json!({"agents":"x"})).agents, None);
+    }
+
+    #[test]
+    fn an_agent_description_never_reaches_debug_output() {
+        let start = json!({"agents":[{"name":"a","source":"user","description":"secret words"}]});
+        let lists = lists_from_start(&start);
+        let shown = format!("{lists:?}");
+        assert!(
+            !shown.contains("secret words") && !shown.contains("\"a\""),
+            "{shown}"
         );
     }
 }

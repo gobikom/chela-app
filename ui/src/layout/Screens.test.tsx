@@ -64,7 +64,7 @@ it.each([
   [null, "chela didn't report its skills for this task."],
 ])("Skills count %s", async (skills, text) => {
   await open("Skills", info({ skills }));
-  expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "Skills and agents" })).toBeVisible();
   expect(screen.getByText(text)).toBeInTheDocument();
   expect(screen.queryByText(en["skills.agent_model"])).toBeNull();
   // Names are on, and a task whose chela sent none says so.
@@ -159,7 +159,7 @@ it.each(["Skills", "Instructions", "Connectors"])("%s has no toggle, textarea or
   expect(scope.textContent).not.toMatch(/Running|\bOff\b/);
 });
 
-it.each([["Skills", "สกิล"], ["Instructions", "คำสั่งประจำ"], ["Connectors", "การเชื่อมต่อ"]])("%s renders in Thai", async (name, title) => {
+it.each([["Skills", "สกิลและเอเจนต์"], ["Instructions", "คำสั่งประจำ"], ["Connectors", "การเชื่อมต่อ"]])("%s renders in Thai", async (name, title) => {
   await i18n.changeLanguage("th");
   await open(i18n.t(name === "Instructions" ? "settings.tab.instructions" : `${name.toLowerCase()}.title`));
   expect(screen.getByRole(name === "Instructions" ? "tab" : "heading", { name: title })).toBeVisible();

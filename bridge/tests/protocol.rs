@@ -4,8 +4,8 @@ mod support;
 use serde_json::json;
 use std::time::Duration;
 use support::{
-    RECORD, Rig, Ws, ask, attach_when_free, err, frame_until, next, next_any, next_until, rig,
-    rig_with, send,
+    RECORD, Rig, Ws, ask, attach_when_free, err, frame_until, next, next_any, next_until,
+    no_forks_in_flight, rig, rig_with, send,
 };
 use tokio::time::Instant;
 
@@ -218,8 +218,13 @@ async fn a_failed_write_is_terminal() {
     let asked = ask(&mut ws, r#"{"type":"interrupt"}"#).await;
     assert_eq!(asked["type"], "approval_asked");
     let nonce = asked["nonce"].as_str().unwrap().to_owned();
-    // The write fails (EPIPE): the UI is told once, then the agent is stopped for good.
+    // The write fails (EPIPE): the UI is told once, then the agent is stopped for good. The fake
+    // closed its stdin before it asked, but a child another test forked a moment ago can still
+    // hold a copy of the pipe until its exec, and a write to it would then succeed and nothing
+    // would ever follow: no test forks while this one writes.
+    let writing = no_forks_in_flight().await;
     assert_eq!(ask(&mut ws, &once(&nonce)).await, err("write_failed"));
+    drop(writing);
     // B1: the pending approval is resolved before the stop, so no card stays answerable.
     let resolved = next(&mut ws).await;
     assert_eq!(resolved["type"], "approval_resolved");
@@ -621,6 +626,7 @@ fn task_info_matches_its_contract_fixtures() {
         skills: Some(3),
         connectors: Some(0),
         skill_list: None,
+        agent_list: None,
         instructions: None,
         skill_details: None,
         skill_prompts: None,
@@ -638,6 +644,7 @@ fn task_info_matches_its_contract_fixtures() {
         skills: None,
         connectors: None,
         skill_list: None,
+        agent_list: None,
         instructions: None,
         skill_details: None,
         skill_prompts: None,
@@ -652,7 +659,8 @@ fn task_info_matches_its_contract_fixtures() {
     );
     // chela's skill names and instruction layers (chela main, #222, #224): present only when reported.
     use chela_bridge::protocol::{
-        InstructionKind, InstructionRow, SkillItem, SkillList, SkillSource,
+        AgentItem, AgentList, AgentSource, InstructionKind, InstructionRow, SkillItem, SkillList,
+        SkillSource,
     };
     let listed = chela_bridge::protocol::UiEvent::TaskInfo {
         folder: "~/Downloads".into(),
@@ -674,6 +682,21 @@ fn task_info_matches_its_contract_fixtures() {
                 },
             ],
             hidden: 1,
+        }),
+        agent_list: Some(AgentList {
+            items: vec![
+                AgentItem {
+                    name: "code-reviewer".into(),
+                    source: AgentSource::Project,
+                    description: Some("Reviews a change for bugs.".into()),
+                },
+                AgentItem {
+                    name: "general".into(),
+                    source: AgentSource::BuiltIn,
+                    description: None,
+                },
+            ],
+            hidden: 2,
         }),
         instructions: Some(vec![
             InstructionRow {
@@ -715,6 +738,7 @@ fn task_info_matches_its_contract_fixtures() {
         skills: Some(9999),
         connectors: Some(9999),
         skill_list: None,
+        agent_list: None,
         instructions: None,
         skill_details: None,
         skill_prompts: None,

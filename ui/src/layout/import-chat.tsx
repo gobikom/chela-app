@@ -111,6 +111,9 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
       // The pairs kept before the first commit. Adding a chat can evict the oldest one, so the live list is no longer the question: this set is, and
       // it grows with the batch.
       const key = (row: string, origin: string | undefined) => `${row}|${origin ?? ""}`;
+      // The batch arrives newest chat first (the picker sorts by the chat's own date). Home orders by the time a row was kept, which would be the same
+      // millisecond for all of them, so each kept chat gets a stamp one millisecond older than the one before: Home lists them in the batch's order.
+      const base = Date.now();
       const seen = new Set(closedTasks.getState().filter((kept) => kept.origin !== undefined).map((kept) => key(kept.source, kept.origin)));
       for (const item of answer.items) {
         if (item.outcome === "gone") { out.gone += 1; continue; }
@@ -126,7 +129,7 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
           // stands in when the scan ran out of time before it got to this chat. The folder is the host's alone.
           name: item.title ?? chat.title, folder: item.folder,
           // Only the end of a very large file was read: older messages are not shown, whatever the parser kept.
-          truncated: chat.truncated || item.tail, importId: item.importId, origin: item.origin,
+          truncated: chat.truncated || item.tail, importId: item.importId, origin: item.origin, importedAt: base - out.added.length,
         }));
         seen.add(key(row, item.origin));
         out.added.push(item.id);

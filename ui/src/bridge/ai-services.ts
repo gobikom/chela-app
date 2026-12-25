@@ -120,6 +120,20 @@ export function idRule(provider: ModelProvider, id: string): boolean {
   const prefix = MODEL_PREFIX[provider];
   return id.startsWith(prefix) && id.length <= 128 && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]*$/.test(id.slice(prefix.length)) && !id.includes("//") && !id.split("/").includes("..");
 }
+
+/** The rule an id breaks, first one found: its prefix, its characters, its first character after the prefix, its length. Only the words depend on it; the host decides. */
+export const ID_PROBLEMS = ["id_prefix", "id_chars", "id_first", "id_length", "id_path"] as const;
+export type IdProblem = (typeof ID_PROBLEMS)[number];
+export function idProblem(provider: ModelProvider, id: string): { rule: IdProblem; count: number } | null {
+  const prefix = MODEL_PREFIX[provider];
+  const count = id.length;
+  if (!id.startsWith(prefix)) return { rule: "id_prefix", count };
+  if (!/^[A-Za-z0-9._:/@+-]*$/.test(id)) return { rule: "id_chars", count };
+  if (!/^[A-Za-z0-9]/.test(id.slice(prefix.length))) return { rule: "id_first", count };
+  if (count > 128) return { rule: "id_length", count };
+  if (id.includes("//") || id.split("/").includes("..")) return { rule: "id_path", count };
+  return null;
+}
 const PROVIDERS: readonly Provider[] = ["claude_code", "anthropic", "chatgpt", "openai", "grok", "zai", "deepseek", "opencode"];
 
 /** Reads the status, or the refusal when the host did not answer one (no host, a refusal, or a reply of another shape). */
