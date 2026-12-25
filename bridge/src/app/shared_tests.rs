@@ -481,6 +481,8 @@ async fn a_chela_that_takes_skill_prompts_gets_the_member_and_task_info_says_so(
     let info = next_frame(&mut ws).await;
     assert_eq!(info["type"], "task_info");
     assert_eq!(info["skill_prompts"], json!(true));
+    // 1.62.0 takes a prompt's skill but not on a Claude Code model (that is 1.64.0): no flag.
+    assert!(info.get("skills_on_claude_code").is_none());
     skill_prompt(&mut ws, "the args", "deploy", "reply-N").await;
     skill_prompt(&mut ws, "", "review:quick", "reply-N").await;
     prompt(&mut ws, "plain", "reply-N").await;

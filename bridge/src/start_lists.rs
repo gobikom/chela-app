@@ -30,6 +30,8 @@ pub(crate) struct Lists {
     /// This chela loads a skill named in a prompt's `skill` (from its `process_start.version`); false when
     /// the version is missing, odd or older. Only a yes/no leaves `process_start`, never the version text.
     pub(crate) skill_prompts: bool,
+    /// This chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0, chela#536); same rule as above.
+    pub(crate) skills_on_claude_code: bool,
 }
 
 /// `^[a-z0-9][a-z0-9:_-]{0,63}$`
@@ -203,6 +205,9 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
         skill_prompts: start["version"]
             .as_str()
             .is_some_and(crate::wire::supports_skill_prompts),
+        skills_on_claude_code: start["version"]
+            .as_str()
+            .is_some_and(crate::wire::supports_skills_on_claude_code),
     }
 }
 
@@ -227,6 +232,26 @@ mod tests {
             assert!(!at(v.clone()), "{v}");
         }
         assert!(!lists_from_start(&json!({"type":"process_start"})).skill_prompts);
+    }
+
+    #[test]
+    fn skills_on_claude_code_follow_the_start_version() {
+        let at = |v: Value| {
+            lists_from_start(&json!({"type":"process_start","version":v})).skills_on_claude_code
+        };
+        assert!(at(json!("1.64.0")));
+        assert!(at(json!("1.70.0")));
+        for v in [
+            json!("1.63.9"),
+            json!("1.63.0"),
+            json!("1.62.0"),
+            json!("junk"),
+            json!(164),
+            json!(null),
+        ] {
+            assert!(!at(v.clone()), "{v}");
+        }
+        assert!(!lists_from_start(&json!({"type":"process_start"})).skills_on_claude_code);
     }
 
     #[test]

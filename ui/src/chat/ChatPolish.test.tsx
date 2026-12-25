@@ -27,9 +27,10 @@ const SKILLS = {
   ],
   hidden: 0,
 };
-const taskInfo = (skillList: typeof SKILLS | null = SKILLS, skillPrompts = true, provider: "chatgpt" | "claude_code" = "chatgpt") => apply({
+const taskInfo = (skillList: typeof SKILLS | null = SKILLS, skillPrompts = true, provider: "chatgpt" | "claude_code" = "chatgpt", skillsOnClaudeCode = false) => apply({
   type: "task_info", folder: "~/shop", sandbox: null, model: provider === "claude_code" ? "claude-sonnet-5" : "gpt-6.2-sol", provider, skills: 4, connectors: 0, confined: true,
   ...(skillList && { skill_list: skillList }), ...(skillPrompts && { skill_prompts: true as const }),
+  ...(skillsOnClaudeCode && { skills_on_claude_code: true as const }),
 });
 const reduceMotion = (reduce: boolean) => vi.stubGlobal("matchMedia", (query: string) => ({
   matches: reduce && query.includes("reduce"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, onchange: null, dispatchEvent: () => false,
@@ -425,6 +426,32 @@ describe("a skill chosen or typed is sent as a skill", () => {
     await u.click(screen.getByRole("button", { name: /^Skills/ }));
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(screen.getByRole("button", { name: /^Skills/ })).not.toHaveAttribute("aria-haspopup");
+  });
+
+  it("on a Claude Code model with a chela that loads skills there (>= 1.64.0), / opens the picker and the skill is sent as a skill", async () => {
+    const u = userEvent.setup();
+    taskInfo(SKILLS, true, "claude_code", true);
+    chat();
+    await u.type(box(), "/");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+    await u.keyboard("{Escape}");
+    await u.clear(box());
+    await u.type(box(), "/review the login page");
+    await u.keyboard("{Escape}{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "the login page", skill: "review" }]);
+    expect(useStore.getState().messages.at(-1)).toMatchObject({ role: "user", text: "/review the login page" });
+    // The chip is a picker there, as on any other model.
+    await u.click(screen.getByRole("button", { name: /^Skills/ }));
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+  });
+
+  it("the capability only lifts the Claude Code hold: a chela without skill_prompts still gets plain text", async () => {
+    const u = userEvent.setup();
+    taskInfo(SKILLS, false, "claude_code", true);
+    chat();
+    await u.type(box(), "/review now");
+    await u.keyboard("{Escape}{Enter}");
+    expect(sent()).toEqual([{ type: "prompt", text: "/review now" }]);
   });
 
   it("switching the model flips it: Claude Code to another model offers the picker, and back takes it away", async () => {

@@ -32,7 +32,7 @@ import { ErrorCard } from "./ErrorCard";
 import { replyNumbers } from "./reply-numbers";
 import { noteKey } from "./continue-prompt";
 import { EarlierMessages } from "./EarlierMessages";
-import { onClaudeCodeModel } from "../layout/screen";
+import { skillsOffered } from "../layout/screen";
 import { promptFor } from "./skill-prompt";
 import { FindProvider, useFind } from "./FindBar";
 import { findMarkClass, findMatches } from "./find-text";
@@ -226,7 +226,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
  */
 function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void): boolean | "too_long" {
   const info = owner.getState().taskInfo;
-  const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true && !onClaudeCodeModel(info));
+  const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info));
   onSkill(skill ?? null);
   if (client.sendPrompt) return client.sendPrompt(text, skill === undefined ? undefined : { text: typed }, skill);
   const sent = client.send({ type: "prompt", text, ...(skill !== undefined && { skill }) });

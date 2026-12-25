@@ -3,7 +3,7 @@ import { createContext, Fragment, useContext, useEffect, useId, useMemo, useRef,
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { GROUPS } from "../layout/Skills";
-import { onClaudeCodeModel } from "../layout/screen";
+import { skillsOffered } from "../layout/screen";
 import type { SkillSource } from "../protocol";
 import { Field } from "../ui/Field";
 import { Popover } from "../ui/Popover";
@@ -54,9 +54,9 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
   const aui = useAui();
   const text = useAuiState((s) => s.composer.text);
   const list = useOwner((s) => s.taskInfo?.skillList ?? null);
-  // On a Claude Code model chela ignores a per-turn skill (chela#536), so the picker is not offered: no list on "/", and the Skills chip
-  // goes to the Skills page as on Home. It follows the task's current model.
-  const offered = !useOwner((s) => onClaudeCodeModel(s.taskInfo));
+  // On a Claude Code model an older chela ignores a per-turn skill (chela#536, fixed in 1.64.0), so the picker is not offered: no list on "/",
+  // and the Skills chip goes to the Skills page as on Home. It follows the task's current model.
+  const offered = useOwner((s) => skillsOffered(s.taskInfo));
   const listId = useId();
   const [chip, setChip] = useState<HTMLElement | null>(null);
   const [typed, setTyped] = useState("");

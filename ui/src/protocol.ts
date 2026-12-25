@@ -173,6 +173,8 @@ export type UiEvent =
     skill_details?: true;
     /** Present (true) when this chela loads a skill named in a prompt's `skill` (chela >= 1.62.0). Without it the UI sends `/name args` as plain text. */
     skill_prompts?: true;
+    /** Present (true) when this chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0, chela#536). Without it the picker stays off there. */
+    skills_on_claude_code?: true;
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
   | {
@@ -295,7 +297,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", background: "boolean?", description: "helper-text?", prompt: "helper-text?" },
   helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
@@ -526,7 +528,7 @@ function classifyInner(raw: string): Classified {
       kind: "known",
       event: {
         type, folder: record.folder, sandbox, model, provider, skills, connectors, confined,
-        ...(skillList && { skill_list: skillList }), ...(agentList && { agent_list: agentList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }), ...(record.skill_prompts === true && { skill_prompts: true as const }),
+        ...(skillList && { skill_list: skillList }), ...(agentList && { agent_list: agentList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }), ...(record.skill_prompts === true && { skill_prompts: true as const }), ...(record.skills_on_claude_code === true && { skills_on_claude_code: true as const }),
       },
     };
   }
