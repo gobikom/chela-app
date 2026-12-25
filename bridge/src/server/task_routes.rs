@@ -359,7 +359,8 @@ mod tests {
         assert_eq!(
             task.received.try_recv(),
             Ok(UiCommand::Prompt {
-                text: "live".into()
+                text: "live".into(),
+                skill: None,
             })
         );
 
@@ -552,7 +553,8 @@ mod tests {
         assert_eq!(
             task.received.try_recv(),
             Ok(UiCommand::Prompt {
-                text: "live".into()
+                text: "live".into(),
+                skill: None,
             })
         );
         server.abort();
@@ -765,6 +767,7 @@ mod tests {
         let controller = &controller;
         let queued = UiCommand::Prompt {
             text: "already queued".into(),
+            skill: None,
         };
         let capacity = controller.commands.max_capacity();
         for _ in 0..capacity {
@@ -993,7 +996,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             timeout(LIMIT, b.received.recv()).await.unwrap(),
-            Some(UiCommand::Prompt { text }) if text == "only B"
+            Some(UiCommand::Prompt { text, .. }) if text == "only B"
         ));
         assert!(
             a.controller

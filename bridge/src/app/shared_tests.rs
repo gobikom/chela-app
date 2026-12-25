@@ -127,16 +127,38 @@ async fn closed(ws: &mut Socket) {
     }).await.expect("stopped controller disconnects within deadline");
 }
 
-fn received(dir: &Path) -> Vec<String> {
+fn received_frames(dir: &Path) -> Vec<Value> {
     std::fs::read_to_string(dir.join("received"))
         .unwrap()
         .lines()
         .map(|line| {
             let frame: Value = serde_json::from_str(line).unwrap();
             assert_eq!(frame["type"], "prompt");
-            frame["text"].as_str().unwrap().to_owned()
+            frame
         })
         .collect()
+}
+
+fn received(dir: &Path) -> Vec<String> {
+    received_frames(dir)
+        .iter()
+        .map(|frame| frame["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A prompt that names a skill (chela#65): `text` is its arguments and may be empty.
+async fn skill_prompt(ws: &mut Socket, text: &str, skill: &str, reply: &str) {
+    timeout(
+        LIMIT,
+        ws.send(Message::text(
+            json!({"type":"prompt", "text":text, "skill":skill}).to_string(),
+        )),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    receive(ws, json!({"type":"text", "text":reply})).await;
+    receive(ws, json!({"type":"turn_ended", "stop_reason":"done"})).await;
 }
 
 /// Delegates to the real listener. Its token lets a test see that the serve task dropped
@@ -364,6 +386,30 @@ async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
     );
     prompt(&mut ws_a, "only-a", "reply-A").await;
     prompt(&mut ws_b, "first-b", "reply-B").await;
+    // A skill prompt reaches chela as one framed prompt that carries `skill` (its text may be empty); a plain one carries none.
+    skill_prompt(&mut ws_a, "the args", "deploy", "reply-A").await;
+    skill_prompt(&mut ws_a, "", "review:quick", "reply-A").await;
+    let frames = received_frames(a_dir.path());
+    assert_eq!(frames.len(), 3);
+    assert!(frames[0].get("skill").is_none());
+    assert_eq!(
+        (frames[1]["text"].as_str(), frames[1]["skill"].as_str()),
+        (Some("the args"), Some("deploy"))
+    );
+    assert_eq!(
+        (frames[2]["text"].as_str(), frames[2]["skill"].as_str()),
+        (Some(""), Some("review:quick"))
+    );
+    // A skill name that fails the check, or a blank prompt without a skill, never reaches chela.
+    for bad in [
+        r#"{"type":"prompt","text":"x","skill":"Bad Name"}"#,
+        r#"{"type":"prompt","text":" ","skill":null}"#,
+        r#"{"type":"prompt","text":"","skill":""}"#,
+    ] {
+        ws_a.send(Message::text(bad)).await?;
+        receive(&mut ws_a, json!({"type":"error","code":"bad_command"})).await;
+    }
+    assert_eq!(received_frames(a_dir.path()).len(), 3);
 
     a.request_stop();
     if lose_listener_on_a_stop {
@@ -397,7 +443,7 @@ async fn exercise_shared_listener(lose_listener_on_a_stop: bool) -> Result<()> {
         "B's health route did not survive A"
     );
     prompt(&mut ws_b, "after-a-stopped", "reply-B").await;
-    assert_eq!(received(a_dir.path()), ["only-a"]);
+    assert_eq!(received(a_dir.path()), ["only-a", "the args", ""]);
     assert_eq!(received(b_dir.path()), ["first-b", "after-a-stopped"]);
 
     assert_reaped(b_pid, b.stop().await);

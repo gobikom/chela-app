@@ -45,7 +45,20 @@ pub fn valid_preview_id(id: &str) -> bool {
 
 pub(crate) fn valid_prompt(text: &str) -> bool {
     // The raw length is never more than the escaped one, so it bounds the work before the escape is measured.
-    !text.trim().is_empty() && text.len() <= MAX_TEXT && escaped_len(text) <= MAX_TEXT
+    !text.trim().is_empty() && fits(text)
+}
+
+fn fits(text: &str) -> bool {
+    text.len() <= MAX_TEXT && escaped_len(text) <= MAX_TEXT
+}
+
+/// A prompt as the UI sends it: without `skill`, `text` must not be blank. With `skill` (a name that passes the
+/// skill-name check) `text` is the skill's arguments and may be empty (chela#65: `$ARGUMENTS`).
+pub(crate) fn valid_skill_prompt(text: &str, skill: Option<&str>) -> bool {
+    match skill {
+        None => valid_prompt(text),
+        Some(name) => crate::start_lists::name_ok(name) && fits(text),
+    }
 }
 
 /// UI -> bridge commands. Closed set; `deny_unknown_fields` rejects extras (B5).
@@ -55,6 +68,9 @@ pub(crate) fn valid_prompt(text: &str) -> bool {
 pub enum UiCommand {
     Prompt {
         text: String,
+        /// A skill the prompt names (a listed name): chela loads it for this turn and `text` becomes its arguments.
+        #[serde(default)]
+        skill: Option<String>,
     },
     /// `nonce`: the card nonce of the `approval_asked` this answers (#251). A reply whose nonce
     /// is not that of the card pending for `id` is refused with `stale_approval`.
@@ -85,7 +101,9 @@ pub enum UiCommand {
 pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
     let command: UiCommand = serde_json::from_str(raw).map_err(|_| "bad_command")?;
     match &command {
-        UiCommand::Prompt { text } if !valid_prompt(text) => Err("bad_command"),
+        UiCommand::Prompt { text, skill } if !valid_skill_prompt(text, skill.as_deref()) => {
+            Err("bad_command")
+        }
         UiCommand::ApprovalReply { id, nonce, .. } if id.trim().is_empty() || nonce.is_empty() => {
             Err("bad_command")
         }
@@ -598,6 +616,47 @@ mod tests {
         ] {
             assert_eq!(parse_command(bad), Err("bad_command"), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_prompt_may_name_a_skill_and_then_its_text_may_be_empty() {
+        assert_eq!(
+            parse_command(r#"{"type":"prompt","text":"hi"}"#),
+            Ok(UiCommand::Prompt {
+                text: "hi".into(),
+                skill: None
+            })
+        );
+        assert_eq!(
+            parse_command(r#"{"type":"prompt","text":"fix it","skill":"review:quick"}"#),
+            Ok(UiCommand::Prompt {
+                text: "fix it".into(),
+                skill: Some("review:quick".into())
+            })
+        );
+        // The arguments of a skill may be blank (chela's `$ARGUMENTS`); a plain prompt may not.
+        for blank in ["", " ", "\n"] {
+            let raw =
+                serde_json::json!({"type":"prompt","text":blank,"skill":"deploy"}).to_string();
+            assert!(parse_command(&raw).is_ok(), "{raw}");
+            let raw = serde_json::json!({"type":"prompt","text":blank}).to_string();
+            assert_eq!(parse_command(&raw), Err("bad_command"), "{raw}");
+        }
+        for bad in [
+            r#"{"type":"prompt","text":"x","skill":""}"#,
+            r#"{"type":"prompt","text":"x","skill":"Upper"}"#,
+            r#"{"type":"prompt","text":"x","skill":"a b"}"#,
+            r#"{"type":"prompt","text":"x","skill":"../x"}"#,
+            r#"{"type":"prompt","text":"x","skill":3}"#,
+            r#"{"type":"prompt","text":"x","skill":"a","extra":1}"#,
+        ] {
+            assert_eq!(parse_command(bad), Err("bad_command"), "{bad}");
+        }
+        // The size limit holds for the arguments of a skill too.
+        let long =
+            serde_json::json!({"type":"prompt","text":"a".repeat(MAX_TEXT + 1),"skill":"deploy"})
+                .to_string();
+        assert_eq!(parse_command(&long), Err("bad_command"));
     }
 
     #[test]

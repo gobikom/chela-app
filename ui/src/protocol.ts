@@ -1,7 +1,8 @@
 // Mirror of bridge/src/protocol.rs (UiCommand / UiEvent). The bridge has no ts-rs export yet;
 // protocol.test.ts fails when a variant name, field name or field type here and in the Rust file drift apart.
 export type UiCommand =
-  | { type: "prompt"; text: string }
+  /** `skill`: a name from `task_info.skill_list`; chela loads that skill for this turn and `text` becomes its arguments (it may then be empty). */
+  | { type: "prompt"; text: string; skill?: string }
   /** `nonce`: the card nonce of the `approval_asked` this answers (#251); any other is refused with `stale_approval`. */
   | { type: "approval_reply"; id: string; nonce: string; decision: string }
   | { type: "interrupt" }
@@ -60,7 +61,7 @@ export const APPROVAL_CANCELLED = "approval_cancelled";
 export const APPROVAL_AUTO_DENY_CODES = ["no_readable_action", "malformed_approval", "duplicate_approval", "approval_limit", "approval_unavailable"] as const;
 export type ApprovalAutoDenyCode = (typeof APPROVAL_AUTO_DENY_CODES)[number];
 /** chela's fatal `error.code` values as the bridge forwards them (bridge/src/codes.rs `ERROR_CODES`), plus its `missing`. */
-export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocked", "compact_hook_failed", "compact_interrupted", "compact_noop", "compact_transcript_unavailable", "context_exhausted", "credits_exhausted", "delivery_watchdog_panicked", "delivery_watchdog_spawn_failed", "goal_nudge", "interrupt_token_unavailable", "mcp_init_failed", "memory_mcp_init_failed", "other", "panic", "policy_capability_denied", "policy_waived", "post_compact_context_added", "post_compact_hook_failed", "prompt", "provider_auth", "provider_init", "provider_warning", "result_path", "retry_failed", "sandbox_confinement_downgraded", "sandbox_gh_conflict", "sandbox_unavailable", "server_error", "share_unknown", "signal_thread_dead", "token_expired", "turn_error", "turn_failed", "unplanned_edit_warning", "usage", "missing"] as const;
+export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocked", "compact_hook_failed", "compact_interrupted", "compact_noop", "compact_transcript_unavailable", "context_exhausted", "credits_exhausted", "delivery_watchdog_panicked", "delivery_watchdog_spawn_failed", "goal_nudge", "interrupt_token_unavailable", "mcp_init_failed", "memory_mcp_init_failed", "other", "panic", "policy_capability_denied", "policy_waived", "post_compact_context_added", "post_compact_hook_failed", "prompt", "provider_auth", "provider_init", "provider_warning", "result_path", "retry_failed", "sandbox_confinement_downgraded", "sandbox_gh_conflict", "sandbox_unavailable", "server_error", "share_unknown", "signal_thread_dead", "skill_unreadable", "token_expired", "turn_error", "turn_failed", "unknown_skill", "unplanned_edit_warning", "usage", "missing"] as const;
 /**
  * The `error.code` values this UI keeps (#200). Anything else, such as an older bridge's raw chela code, reads as
  * `unknown`, so no upstream text reaches `error.unknown`'s `{{code}}`.

@@ -750,6 +750,17 @@ fn claim_before(sent: &mut Vec<Sent>) -> Option<Baseline> {
     if sent.is_empty() { first.before } else { None }
 }
 
+/// Whether a chela event is the refusal of a prompt's `skill` (`unknown_skill`, `skill_unreadable`): the prompt was
+/// acked accepted, then no turn ran for it.
+fn refuses_skill(event: &serde_json::Value) -> bool {
+    event["type"] == "error"
+        && event["fatal"] == false
+        && matches!(
+            event["code"].as_str(),
+            Some("unknown_skill" | "skill_unreadable")
+        )
+}
+
 /// Whether a chela event ends the turn, as `Session::end_turn` is called for it.
 fn ends_turn(event: &serde_json::Value) -> bool {
     event["type"] == "turn_end" || (event["type"] == "error" && event["fatal"] != false)
@@ -955,6 +966,14 @@ async fn drive(
                         watch.dropped.send_modify(|n| *n += 1);
                     }
                 }
+                // chela refused the skill of the oldest prompt waiting: no turn will start for it (chela#65), so its
+                // baseline goes the way a rejected prompt's does.
+                if refuses_skill(&event) && !sent.is_empty() {
+                    sent.remove(0);
+                    if let Some(watch) = &state.watch {
+                        watch.dropped.send_modify(|n| *n += 1);
+                    }
+                }
                 let uis = session.on_event(&event);
                 // Publish before broadcasting (#467): a socket that attaches between the two reads the new state
                 // (a finished turn is not replayed as a running one) and still gets the event, having subscribed first.
@@ -1043,7 +1062,7 @@ async fn drive(
                 };
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text } => {
+                    UiCommand::Prompt { text, skill } => {
                         // Bound to this frame's id, so only an ack for it can drop its baseline.
                         let id = format!("bridge-prompt-{n}");
                         if let Some(watch) = &state.watch {
@@ -1061,7 +1080,11 @@ async fn drive(
                             };
                             remember(&mut sent, Sent { id: id.clone(), before });
                         }
-                        let result = input.send_claimed(claim, "prompt", Some(&id), json!({"text": text})).await;
+                        let body = match skill {
+                            Some(skill) => json!({"text": text, "skill": skill}),
+                            None => json!({"text": text}),
+                        };
+                        let result = input.send_claimed(claim, "prompt", Some(&id), body).await;
                         if result.is_err() {
                             // Never delivered: no turn will start for it.
                             sent.retain(|s| s.id != id);
@@ -1831,9 +1854,12 @@ mod tests {
             out,
             state,
         )));
-        send.send(UiCommand::Prompt { text: "go".into() })
-            .await
-            .unwrap();
+        send.send(UiCommand::Prompt {
+            text: "go".into(),
+            skill: None,
+        })
+        .await
+        .unwrap();
         // The walk is stalled far past any wait here (`WALK_WAIT` is 600 s in tests), so these
         // arrive only if the driver does not wait for it: no clock bound is needed.
         for expect in ["started", "text", "ended"] {
@@ -1884,6 +1910,7 @@ mod tests {
             )));
             let prompt = || UiCommand::Prompt {
                 text: "fixture".into(),
+                skill: None,
             };
             send.send(prompt()).await.unwrap();
             let receive = |mut events: broadcast::Receiver<UiEvent>| async move {
@@ -2577,6 +2604,28 @@ mod watch_tests {
         assert!(claim_before(&mut two).is_none());
         assert_eq!(two.len(), 1);
         assert!(claim_before(&mut Vec::new()).is_none());
+    }
+
+    #[test]
+    fn only_the_two_non_fatal_skill_errors_refuse_a_skill() {
+        assert!(refuses_skill(
+            &json!({"type":"error","fatal":false,"code":"unknown_skill"})
+        ));
+        assert!(refuses_skill(
+            &json!({"type":"error","fatal":false,"code":"skill_unreadable"})
+        ));
+        assert!(!refuses_skill(
+            &json!({"type":"error","fatal":true,"code":"unknown_skill"})
+        ));
+        assert!(!refuses_skill(
+            &json!({"type":"error","code":"unknown_skill"})
+        ));
+        assert!(!refuses_skill(
+            &json!({"type":"error","fatal":false,"code":"usage"})
+        ));
+        assert!(!refuses_skill(
+            &json!({"type":"skill_loaded","name":"deploy"})
+        ));
     }
 
     #[test]

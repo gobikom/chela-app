@@ -29,7 +29,8 @@ export type Client = {
   send: (command: UiCommand) => boolean;
   /** Managed only. Records an attempt and waits for a Bridge queue receipt. */
   /** `display`: what the bubble shows when it differs from what is sent (an imported chat is sent as context, never drawn). */
-  sendPrompt?: (text: string, display?: PromptDisplay) => boolean | "too_long";
+  /** `skill`: the name of a listed skill to load for this turn; `text` is then its arguments (may be empty). */
+  sendPrompt?: (text: string, display?: PromptDisplay, skill?: string) => boolean | "too_long";
   /** Dial again after the connection gave up (`failed`); a no-op while a socket or retry timer is live. */
   retry: () => void;
   /** Retire the client but let an already-open socket deliver its final frames. */
@@ -290,13 +291,13 @@ export function connect({
   };
   dial();
 
-  const sendPrompt = (raw: string, display?: PromptDisplay): boolean | "too_long" => {
+  const sendPrompt = (raw: string, display?: PromptDisplay, skill?: string): boolean | "too_long" => {
     const text = wellFormed(raw);
     if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {
-      ws.send(JSON.stringify({ type: "managed_prompt", id, text }));
+      ws.send(JSON.stringify({ type: "managed_prompt", id, text, ...(skill !== undefined && { skill }) }));
     } catch {
       return false;
     }

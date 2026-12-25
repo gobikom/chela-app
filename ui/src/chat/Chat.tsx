@@ -31,6 +31,7 @@ import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
 import { noteKey } from "./continue-prompt";
 import { EarlierMessages } from "./EarlierMessages";
+import { promptFor } from "./skill-prompt";
 import { FindProvider, useFind } from "./FindBar";
 import { findMarkClass, findMatches } from "./find-text";
 import { Markdown } from "./Markdown";
@@ -205,6 +206,19 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
  * composer's Send (open socket, no turn running, online, no prompt awaiting its receipt): while one fails, Retry is disabled.
  * An alert is announced as it appears.
  */
+/**
+ * Sends what the person typed. A message that starts with `/name` of a skill chela listed for this task goes as a skill prompt
+ * (the name in `skill`, the rest as its arguments); any other goes as typed. The bubble shows what was typed either way.
+ * Returns what the client returned; the bubble is added here when the client does not add it itself.
+ */
+function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string): boolean | "too_long" {
+  const { text, skill } = promptFor(typed, owner.getState().taskInfo?.skillList ?? null);
+  if (client.sendPrompt) return client.sendPrompt(text, skill === undefined ? undefined : { text: typed }, skill);
+  const sent = client.send({ type: "prompt", text, ...(skill !== undefined && { skill }) });
+  if (sent === true) owner.getState().addUser(typed);
+  return sent;
+}
+
 function SendFailed({ held, canRetry, client, onSent }: { held: string | null; canRetry: boolean; client: Pick<Client, "send" | "sendPrompt">; onSent: () => void }) {
   const { t } = useTranslation();
   const aui = useAui();
@@ -212,9 +226,7 @@ function SendFailed({ held, canRetry, client, onSent }: { held: string | null; c
   if (held === null) return null;
   const retry = () => {
     if (!canRetry) return;
-    const sent = client.sendPrompt ? client.sendPrompt(held) : client.send({ type: "prompt", text: held });
-    if (sent !== true) return;
-    if (!client.sendPrompt) owner.getState().addUser(held);
+    if (sendTyped(client, owner, held) !== true) return;
     onSent();
     if (aui.composer().getState().text.trim() === held.trim()) aui.composer().setText("");
   };
@@ -348,7 +360,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error("offline");
       }
-      const sent = client.sendPrompt ? client.sendPrompt(text) : client.send({ type: "prompt", text });
+      const sent = sendTyped(client, owner, text);
       if (sent !== true) {
         const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
         setFailedPrompt(reason === "send_failed" ? text : null);
@@ -357,7 +369,6 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error(reason);
       }
-      if (!client.sendPrompt) owner.getState().addUser(text);
       setFailedPrompt(null);
     },
     onCancel: async () => {
