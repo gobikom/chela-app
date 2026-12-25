@@ -121,9 +121,9 @@ function LoadedSkillRow({ step, name }: { step: Step; name: string }) {
 
 /** One tool call: a plain row; an `agent` call that started a helper is its live card instead. A command row opens to show the command text the bridge sent (bounded, #476); a tool's output never reaches the page. */
 function StepRow({ step, now }: { step: Step; now: number }) {
+  const { helpers } = useContext(HelpersContext);
   const loaded = loadedSkillOf(step);
   if (loaded !== null) return <LoadedSkillRow step={step} name={loaded} />;
-  const { helpers } = useContext(HelpersContext);
   const helper = helperOfStep(helpers, step.id);
   return helper ? <HelperCard step={step} helper={helper} now={now} /> : <PlainStepRow step={step} />;
 }
