@@ -1,5 +1,5 @@
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
-import { createContext, Fragment, useContext, useEffect, useId, useMemo, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentProps, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { GROUPS } from "../layout/Skills";
@@ -74,7 +74,13 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
     if (!visible) { setChip(null); setTyped(""); setHiddenDraft(aui.composer().getState().text); }
   }, [visible, aui]);
   // The model changed to a Claude Code one while the list was open from the chip: it closes and does not come back by itself.
-  useEffect(() => { if (!offered) { setChip(null); setTyped(""); } }, [offered]);
+  // When it is offered again (the model changed back), a "/" already in the box does not open the list by itself.
+  const wasOffered = useRef(offered);
+  useEffect(() => {
+    if (!offered) { setChip(null); setTyped(""); }
+    else if (!wasOffered.current && slashQuery !== null) setDismissed(true);
+    wasOffered.current = offered;
+  }, [offered, slashQuery]);
   const query = chip !== null ? typed : slashQuery ?? "";
   const groups = useMemo(() => filterSkills(list?.items ?? [], query), [list, query]);
   const flat = useMemo(() => groups.flatMap((g) => g.names), [groups]);

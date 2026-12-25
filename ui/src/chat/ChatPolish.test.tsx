@@ -175,6 +175,29 @@ describe("a repeated message that chela skips", () => {
   });
 });
 
+describe("a helper's model in the real card", () => {
+  it("reads by name when the app lists it, as sent when it does not, and a dash only with no id", async () => {
+    const u = userEvent.setup();
+    render(<Chat client={client} />, { wrapper });
+    taskInfo();
+    start();
+    const helper = (n: number, model: string | null) => {
+      apply({ type: "tool_started", id: `a${n}`, name: "agent", detail: { kind: "agent" } });
+      apply({ type: "helper_started", helper: n, kind: "explore", model, step: `a${n}`, description: `Helper ${n}` });
+    };
+    helper(0, "gpt-6.2-sol");
+    helper(1, "agent/not-listed-model-7");
+    helper(2, null);
+    end();
+    await u.click(screen.getByRole("button", { name: /Worked for/ }));
+    for (const card of screen.getAllByRole("button", { name: /Explore helper/ })) await u.click(card);
+    const rows = screen.getAllByText("Model").map((el) => el.nextElementSibling as HTMLElement);
+    expect(rows.map((r) => r.textContent)).toEqual(["gpt-6.2-sol", "agent/not-listed-model-7", "—"]);
+    expect(rows[1]!.querySelector("[data-helper-model]")).toHaveAttribute("title", "agent/not-listed-model-7");
+    expect(rows[2]!.querySelector("[data-helper-model]")).not.toHaveAttribute("title");
+  });
+});
+
 describe("Copy row", () => {
   it("is out until the reply is finished, then copies the authoritative reply only", async () => {
     const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
@@ -424,6 +447,21 @@ describe("a skill chosen or typed is sent as a skill", () => {
     await u.type(box(), "/review again");
     await u.keyboard("{Enter}");
     expect(sent()).toEqual([{ type: "prompt", text: "/review again" }]);
+  });
+
+  it("a '/' already in the box when the model flips back to a picker model does not open the list by itself, and typing again does", async () => {
+    const u = userEvent.setup();
+    taskInfo(SKILLS, true, "claude_code");
+    chat();
+    await u.type(box(), "/");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    apply({ type: "model_switched", model: "gpt-6.2-sol", provider: "chatgpt" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.type(box(), "r");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await u.clear(box());
+    await u.type(box(), "/");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
   });
 
   it("a skill with nothing after it is sent with empty text (chela's $ARGUMENTS)", async () => {

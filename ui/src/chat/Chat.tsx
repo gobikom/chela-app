@@ -455,10 +455,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const noteLine = useRef<HTMLParagraphElement>(null);
   // A line that appears under the log (a refused skill, a skipped repeat) takes its height from the log. When the person was at the bottom,
   // the view stays there, so the message just sent and the line are both whole (at a small window the bubble would be cut in half).
+  const noteShown = useRef(false);
   useLayoutEffect(() => {
     const view = conversation.current;
     const line = noteLine.current;
-    if (!note || !view || !line) return;
+    // Only when the line goes from hidden to shown: a change of its words is not a new line.
+    const appeared = !!note && !noteShown.current;
+    noteShown.current = !!note;
+    if (!appeared || !view || !line) return;
     const gap = view.scrollHeight - view.scrollTop - view.clientHeight;
     if (gap > 0 && gap <= line.offsetHeight + 32) view.scrollTop = view.scrollHeight;
   }, [note]);

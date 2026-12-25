@@ -30,7 +30,7 @@ function Mark({ status }: { status: Helper["status"] }) {
   if (status === "running") {
     return <span aria-hidden="true" className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-muted border-t-transparent motion-reduce:animate-none" />;
   }
-  const glyph = status === "ok" ? "✓" : status === "error" || status === "timeout" ? "✕" : status === "background" ? "…" : "•";
+  const glyph = status === "ok" ? "✓" : status === "error" || status === "timeout" ? "✕" : status === "background" ? "→" : "•";
   return <span aria-hidden="true" className="inline-block w-3 shrink-0 text-center text-xs">{glyph}</span>;
 }
 

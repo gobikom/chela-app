@@ -95,7 +95,7 @@ export const HELPER_LIMIT = 200;
  */
 export type Helper = {
   number: number; kind: HelperKind; model: string | null;
-  /** `background`: a background helper (`run_in_background`) when its turn ended cleanly: chela sent no end for it, so it may still be working. */
+  /** `background`: a background helper (`run_in_background`) whose turn ended cleanly. An ended state that claims nothing live: the bridge drops its helpers at turn end, so nobody can say whether it still works. */
   status: "running" | "stopped" | "background" | HelperStatus;
   startedAt: number; endedAt: number | null; durationSecs: number | null;
   step: string | null; agent: string | null;
@@ -687,7 +687,7 @@ export function createTaskStore(): TaskStore {
           case "helper_ended":
             // Only a running helper ends (or a stopped one of the running turn, started after it began); an unknown or already ended one is ignored.
             // A helper `stopped` by a drop of the socket or lost events, while this turn still runs, is settled by its real end.
-            return s.helpers.some((h) => h.number === event.helper && (h.status === "running" || (h.status === "stopped" && s.running && (s.resumed || (s.turnStartedAt !== null && h.startedAt >= s.turnStartedAt))))) ? {
+            return s.helpers.some((h) => h.number === event.helper && (h.status === "running" || h.status === "background" || (h.status === "stopped" && s.running && (s.resumed || (s.turnStartedAt !== null && h.startedAt >= s.turnStartedAt))))) ? {
               helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, status: event.status, endedAt: now, durationSecs: event.duration_secs } : h)),
             } : {};
           case "approval_status":

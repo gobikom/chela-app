@@ -68,7 +68,7 @@ function Mark({ status }: { status: Helper["status"] }) {
     return <span aria-hidden="true" className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-muted border-t-transparent motion-reduce:animate-none" />;
   }
   // A background helper is neither running here nor stopped: a still, neutral mark (no spinner).
-  const [glyph, tone] = status === "ok" ? ["✓", "text-ok"] : status === "error" || status === "timeout" ? ["✗", "text-bad"] : status === "background" ? ["…", "text-text2"] : ["■", "text-text2"];
+  const [glyph, tone] = status === "ok" ? ["✓", "text-ok"] : status === "error" || status === "timeout" ? ["✗", "text-bad"] : status === "background" ? ["→", "text-text2"] : ["■", "text-text2"];
   return <span aria-hidden="true" className={`w-3.5 shrink-0 text-center ${tone}`}>{glyph}</span>;
 }
 

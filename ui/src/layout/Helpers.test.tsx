@@ -57,7 +57,7 @@ describe("Helpers card", () => {
     expect(screen.getByText("—")).not.toHaveAttribute("title");
   });
 
-  it("a background helper whose turn ended cleanly reads 'Working in the background', not 'Stopped'; a plain one still reads Stopped", async () => {
+  it("a background helper whose turn ended cleanly reads 'Moved to the background', not 'Stopped', and counts as ended; a plain one still reads Stopped", async () => {
     const { container } = render(<Helpers />, { wrapper });
     act(() => {
       useStore.getState().apply({ type: "turn_started" }, 1_000);
@@ -68,14 +68,44 @@ describe("Helpers card", () => {
     const rows = screen.getAllByRole("listitem");
     const bg = rows.find((r) => r.textContent?.includes("Explore helper"))!;
     const plain = rows.find((r) => r.textContent?.includes("General helper"))!;
-    expect(bg).toHaveTextContent("Working in the background");
+    expect(bg).toHaveTextContent("Moved to the background");
     expect(bg).not.toHaveTextContent("Stopped");
     expect(bg.querySelector(".animate-spin")).toBeNull();
     expect(bg.querySelector("li > span:first-child")).toHaveAttribute("aria-hidden", "true");
+    // Its own neutral mark: not the stopped dot, not a spinner.
+    expect(bg.querySelector("li > span:first-child")!.textContent).toBe("→");
+    expect(plain.querySelector("li > span:first-child")!.textContent).toBe("•");
+    // Ended: the header does not count it as running, and it is ranked with the ended ones.
+    expect(screen.getByText("None running")).toBeInTheDocument();
     expect(plain).toHaveTextContent("Stopped");
     expect(container.querySelector("[data-helper=background]")).not.toBeNull();
     await act(async () => { await i18n.changeLanguage("th"); });
-    expect(screen.getByText(/ทำงานอยู่เบื้องหลัง/)).toBeInTheDocument();
+    expect(screen.getByText(/ย้ายไปทำเบื้องหลังแล้ว/)).toBeInTheDocument();
+  });
+
+  it("a turn that failed gives Stopped, not background, even when its end says done", () => {
+    render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "turn_started" }, 1_000);
+      useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null, background: true }, 1_000);
+      useStore.getState().apply({ type: "turn_failed", reason: "unknown" } as never, 1_500);
+      useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }, 2_000);
+    });
+    expect(screen.getByRole("listitem")).toHaveTextContent("Stopped");
+  });
+
+  it("a later helper_ended settles a background helper, and nothing else changes it", () => {
+    render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "turn_started" }, 1_000);
+      useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null, background: true }, 1_000);
+      useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }, 2_000);
+      useStore.getState().apply({ type: "helper_progress", helper: 0, tools: 3, last: "read", elapsed_secs: 9 });
+    });
+    expect(screen.getByRole("listitem")).toHaveTextContent("Moved to the background");
+    expect(screen.getByRole("listitem")).not.toHaveTextContent("3 tools");
+    end(0, "ok", 7);
+    expect(screen.getByRole("listitem")).toHaveTextContent("Done");
   });
 
   it("a background helper is still Stopped when the person pressed Stop or the turn did not end cleanly", () => {

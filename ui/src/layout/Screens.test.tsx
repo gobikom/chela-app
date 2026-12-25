@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -80,6 +80,15 @@ it("Skills with no task info says it was not reported", async () => {
 it("Skills shows the Claude Code line only for claude_code", async () => {
   await open("Skills", info({ provider: "claude_code", model: "agent/claude-sonnet-5" }));
   expect(screen.getByText(en["skills.agent_model"])).toBeInTheDocument();
+});
+
+it("Skills hides 'Start your message with /' on a Claude Code model and shows it on any other", async () => {
+  await open("Skills", info({ provider: "claude_code", model: "agent/claude-sonnet-5" }));
+  expect(screen.queryByText(en["skills.use"])).toBeNull();
+  expect(screen.queryByText(en["skills.use_title"])).toBeNull();
+  cleanup();
+  await open("Skills", info({}));
+  expect(screen.getByText(en["skills.use"])).toBeInTheDocument();
 });
 
 it.each([

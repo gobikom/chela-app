@@ -331,6 +331,9 @@ test("already imported: after a relaunch the rows show Already imported and Sele
   const paint = await imported.evaluate((el) => ({ edge: getComputedStyle(el).borderTopColor, fill: getComputedStyle(el).backgroundColor }));
   expect(paint.edge).toMatch(/, 0\.5\)$/);
   expect(paint.fill).toMatch(/, 0\.5\)$/);
+  // The title of an imported row is muted next to a row that can still be picked, and still readable (axe checks the 4.5:1 contrast in the picker specs).
+  const colourOf = (title: string) => row(page, title).locator("[id$='-label']").evaluate((el) => getComputedStyle(el).color);
+  expect(await colourOf("Fix the login page")).not.toBe(await colourOf("Turn receipts into an expense table"));
 });
 
 test("cap: Select all new ticks 20 of 22, the other two are aria-disabled and the warning says why", async ({ page }) => {

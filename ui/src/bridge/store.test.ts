@@ -1205,5 +1205,14 @@ describe("a skipped repeat and the turn summary's owner", () => {
     expect(run(false, "done")).toEqual(["background", "stopped"]);
     expect(run(true, "done")).toEqual(["stopped", "stopped"]);
     expect(run(false, "interrupted")).toEqual(["stopped", "stopped"]);
+    // A failed turn is never a clean end, even when its stop reason says done.
+    useStore.setState(useStore.getInitialState(), true);
+    const f = useStore.getState();
+    f.setConnection("open");
+    f.apply({ type: "turn_started" });
+    f.apply({ type: "helper_started", helper: 0, kind: "explore", model: null, background: true });
+    f.apply({ type: "turn_failed", reason: "unknown" });
+    f.apply({ type: "turn_ended", stop_reason: "done" });
+    expect(useStore.getState().helpers.map((h) => h.status)).toEqual(["stopped"]);
   });
 });

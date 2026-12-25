@@ -81,8 +81,13 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
       )}
       <h2 className={SECTION}>{t("skills.add_title")}</h2>
       <p className="text-sm">{t("skills.add")}</p>
-      <h2 className={SECTION}>{t("skills.use_title")}</h2>
-      <p className="text-sm">{t("skills.use")}</p>
+      {/* On a Claude Code model chela's "/" list is not offered, so "start your message with /" would promise what is not there. */}
+      {!onClaudeCodeModel(info) && (
+        <>
+          <h2 className={SECTION}>{t("skills.use_title")}</h2>
+          <p className="text-sm">{t("skills.use")}</p>
+        </>
+      )}
       <p className={NOTE}>{t("skills.builtin")}</p>
       {!showNames && <p className={NOTE}>{t("skills.names_hidden")}</p>}
     </div>

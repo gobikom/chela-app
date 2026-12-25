@@ -10,7 +10,7 @@ const INFO = {
   skills: 2, connectors: 0, skill_details: true, skill_prompts: true,
   skill_list: { items: [{ name: "format", source: "project_skills" }, { name: "review:quick", source: "project_commands" }], hidden: 0 },
 };
-const LONG_REPLY = Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1} of a long reply that fills the log so that it scrolls.`).join("\n\n");
+const LONG_REPLY = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} of a long reply that fills the log so that it scrolls.`).join("\n\n");
 
 async function startTask(page: Page, options: { reply?: string; lang?: "en" | "th"; width?: number; height?: number; scheme?: "light" | "dark" } = {}) {
   const { lang = "en", width = 1280, height = 900, scheme = "light" } = options;
@@ -93,10 +93,11 @@ test("a skill refusal keeps the earlier turn's 'Worked for' summary under its ow
   expect(await y(reply)).toBeLessThan(await y(refused));
 });
 
-for (const [lang, refusal] of [["en", "chela doesn't have the review:quick skill in this task"], ["th", "chela ไม่มีสกิล review:quick ในงานนี้"]] as const) {
+for (const [lang, refusal] of [["en", "chela doesn't have the review:quick skill in this task"]] as const) {
+  // English only: its refusal line wraps to two lines at this width, which is what cuts the bubble; the Thai line is one line and never did.
   test(`${lang}: at 960x640 a refusal line keeps the just-sent message whole and the view at the latest`, async ({ page }) => {
     const { bridge, box } = await startTask(page, { reply: LONG_REPLY, lang, width: 960, height: 640 });
-    await expect(page.getByText("Paragraph 14 of a long reply", { exact: false })).toBeVisible();
+    await expect(page.getByText("Paragraph 30 of a long reply", { exact: false })).toBeVisible();
     // As with a real chela, the message shows first and the refusal line comes after it, when the view is already at the latest.
     bridge.refuse = "unknown_skill";
     bridge.holdAnswer = true;
@@ -129,6 +130,6 @@ for (const [lang, refusal] of [["en", "chela doesn't have the review:quick skill
     expect(geo).toBeDefined();
     expect(geo!.bubble[0]).toBeGreaterThanOrEqual(geo!.log[0]);
     expect(geo!.bubble[1]).toBeLessThanOrEqual(geo!.log[1]);
-    await expect(page.getByRole("button", { name: lang === "th" ? "ไปที่ล่าสุด" : "Jump to latest" })).toBeHidden();
+    await expect(page.getByRole("button", { name: "Jump to latest" })).toBeHidden();
   });
 }
