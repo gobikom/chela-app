@@ -7,6 +7,7 @@ import {
   useExternalStoreRuntime,
   useAui,
   useAuiState,
+  useThreadViewport,
   type AppendMessage,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
@@ -146,6 +147,15 @@ function MessageText({ text }: { text: string }) {
       {streaming}
     </p>
   );
+}
+
+/** Room under the transcript while "Jump to latest" shows. The pill floats over the bottom 48px of the log (`-top-12` below), so without this the last
+ *  line of content scrolls to the very edge and sits under it. The room exists only while the pill does (the pill shows exactly when the log is not at
+ *  the latest), so a log that is at the latest has no empty strip. It is the last child of the log, inside the viewport provider. */
+const JUMP_PILL_ROOM = "h-12 shrink-0";
+function JumpPillRoom() {
+  const away = useThreadViewport((s) => !s.isAtBottom);
+  return away ? <div aria-hidden="true" data-jump-room className={JUMP_PILL_ROOM} /> : null;
 }
 
 /** chela's author line. Its 14px mark is the one chela mark during a turn: it pinches while chela works, and is still while it waits on the person or is done (#481). */
@@ -560,6 +570,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           )}
           {standalone && <TurnSteps steps={steps} summary={turnSummary} running={running} since={turnStartedAt} status={null} clean={lastEnd === "clean"} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
+          <JumpPillRoom />
         </ThreadPrimitive.Viewport>
         {/* Following the reply stops when the person scrolls up (assistant-ui follows only from the bottom); this brings them back. */}
         <div className="relative h-0 self-center">

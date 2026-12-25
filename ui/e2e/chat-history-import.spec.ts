@@ -331,10 +331,35 @@ test("already imported: after a relaunch the rows show Already imported and Sele
   const paint = await imported.evaluate((el) => ({ edge: getComputedStyle(el).borderTopColor, fill: getComputedStyle(el).backgroundColor }));
   expect(paint.edge).toMatch(/, 0\.5\)$/);
   expect(paint.fill).toMatch(/, 0\.5\)$/);
-  // The title of an imported row is muted next to a row that can still be picked, and still readable (axe checks the 4.5:1 contrast in the picker specs).
-  const colourOf = (title: string) => row(page, title).locator("[id$='-label']").evaluate((el) => getComputedStyle(el).color);
-  expect(await colourOf("Fix the login page")).not.toBe(await colourOf("Turn receipts into an expense table"));
+  // #M2: an imported row reads inert. What the eye sees is the title TEXT (the span inside the Checkbox's label span, which carries the clamp and
+  // `title=`), the folder chip and the badge text, so those are measured, not the label wrapper or the row (they hold fg for the box and are never painted).
+  // `muted` is read from the date in the same row, which is `text-muted` on every row.
+  const colour = (title: string, part: "title" | "chip") => row(page, title).locator(part === "title" ? "[id$='-label'] > span" : "[data-import-folder-chip]").evaluate((el) => getComputedStyle(el).color);
+  const muted = await row(page, "Fix the login page").locator("span.text-13.text-muted").first().evaluate((el) => getComputedStyle(el).color);
+  const pickable = await colour("Turn receipts into an expense table", "title");
+  expect(await colour("Fix the login page", "title"), "imported title is muted").toBe(muted);
+  expect(await colour("Fix the login page", "chip"), "imported folder chip is muted").toBe(muted);
+  expect(pickable, "a pickable title is not muted").not.toBe(muted);
+  expect(await colour("Turn receipts into an expense table", "chip"), "a pickable chip keeps its colour").not.toBe(muted);
+  await expectAxeClean(page, "imported rows muted");
 });
+
+// #M2: an imported row next to a pickable one, in both languages and themes: axe clean (4.5:1 on the muted title and chip) and, with M12_DIR set, a review shot.
+for (const lang of ["en", "th"] as const) {
+  for (const scheme of ["light", "dark"] as const) {
+    test(`imported rows read inert next to pickable ones (${lang} ${scheme})`, async ({ page }) => {
+      const w = await start(page, "one", { lang, scheme });
+      await box(page, "Fix the login page on the shop site").check();
+      await page.locator("[data-import-run]").click();
+      await expect(page.locator("[data-import-result]")).toBeVisible();
+      await relaunch(page, lang);
+      await expect(row(page, "Fix the login page").getByText(w.already)).toBeVisible();
+      await page.locator("[data-import-row]").first().scrollIntoViewIfNeeded();
+      if (process.env.M12_DIR) await page.screenshot({ path: `${process.env.M12_DIR}/m2-${lang}-${scheme}.png` });
+      await expectAxeClean(page, `imported rows ${lang} ${scheme}`);
+    });
+  }
+}
 
 test("cap: Select all new ticks 20 of 22, the other two are aria-disabled and the warning says why", async ({ page }) => {
   const w = await start(page, "many", { lang: "th", scheme: "dark" });
