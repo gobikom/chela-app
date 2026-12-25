@@ -606,16 +606,14 @@ impl Session {
                 // A shell result is a success only when a clean exit was parsed, a failure only when a
                 // nonzero exit or a stop was; a result chela cut or this parser does not know is
                 // `unknown` (not ok-marked, not failed).
-                let (ok, code, exit) = if ok {
-                    match crate::tool_detail::shell_outcome(name, output) {
+                // chela#408: its typed `status` is read when it sent a usable one; an older chela's
+                // result is read from its text, as before.
+                let (ok, code, exit) =
+                    match crate::tool_detail::result_outcome(name, output, !ok, v.get("status")) {
                         crate::tool_detail::Outcome::Clean => (true, "ok", None),
                         crate::tool_detail::Outcome::Failed(f) => (false, f.code(), f.exit()),
                         crate::tool_detail::Outcome::Unknown => (true, "unknown", None),
-                    }
-                } else {
-                    let f = crate::tool_detail::failure(name, output);
-                    (false, f.code(), f.exit())
-                };
+                    };
                 self.finish_step(&id, ok, code, exit);
                 out.push(UiEvent::ToolFinished {
                     id,

@@ -263,9 +263,9 @@ describe("protocol mirror", () => {
     const rs = readFileSync(resolve(process.cwd(), "../bridge/src/tool_detail.rs"), "utf8");
     const body = rs.split("pub fn code(self)")[1]!.split("\n    }\n")[0]!;
     const sent = [...body.matchAll(/=> "([a-z_]+)"/g)].map((m) => m[1]!);
-    expect(sent.length).toBe(6);
+    expect(sent.length).toBe(7);
     for (const code of sent) expect(FAILURE_CODES, code).toContain(code);
-    for (const code of FAILURE_CODES.filter((c) => c !== "ok" && c !== "unknown" && c !== "blocked")) expect(sent, code).toContain(code);
+    for (const code of FAILURE_CODES.filter((c) => c !== "ok" && c !== "unknown")) expect(sent, code).toContain(code);
   });
 
   it("reads a read_files count and rejects an odd one", () => {
