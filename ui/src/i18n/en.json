@@ -947,6 +947,7 @@
   "err.more_services_app": "To use another AI service, add its key in {{settings}} › {{ai}}.",
   "err.new_task": "Start a new task with another AI service",
   "err.sign_in_required.title": "You need to sign in again",
+  "err.sign_in_required.title_key": "Check the key for this AI service",
   "err.sign_in_required.what": "chela couldn't send your message to {{service}}.",
   "err.sign_in_required.why": "The AI service needs you to sign in.",
   "err.sign_in_required.why_key": "The service didn't accept the key, or no key is saved for it yet.",
