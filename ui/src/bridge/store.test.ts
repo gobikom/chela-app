@@ -940,6 +940,14 @@ describe("streamed reply and tool steps (#467)", () => {
       apply({ type: "turn_phase", phase: "plan" });
       expect(phase()).toBe("plan");
     });
+    it("a reattach replay (the turn, its steps, then the phase) keeps the phase after the steps (#484)", () => {
+      apply({ type: "turn_started" });
+      apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command" } });
+      apply({ type: "tool_finished", id: "a", ok: true, code: "ok" });
+      apply({ type: "turn_phase", phase: "plan" });
+      expect(phase()).toBe("plan");
+      expect(useStore.getState().steps).toHaveLength(1);
+    });
     it("a new turn starts with none", () => {
       apply({ type: "turn_started" });
       apply({ type: "turn_phase", phase: "plan" });

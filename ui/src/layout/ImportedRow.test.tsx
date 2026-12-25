@@ -56,7 +56,7 @@ async function pickFile(user: ReturnType<typeof userEvent.setup>, text: string) 
   await user.click(await screen.findByRole("button", { name: "Settings" }));
   await user.click(await screen.findByRole("tab", { name: en["settings.tab.history"] }));
   await user.click(await screen.findByRole("button", { name: en["settings.history.import_file"] }));
-  await screen.findByRole("heading", { name: en["closed.imported_claude_code"] });
+  await waitFor(() => expect(document.querySelector("[data-closed-view] h1")).not.toBeNull());
 }
 async function backToRow(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole("button", { name: en["closed.back"] }));
@@ -66,9 +66,11 @@ async function backToRow(user: ReturnType<typeof userEvent.setup>) {
 it("an imported file's row shows its title and folder like a closed task, with its source in a chip", async () => {
   const { user } = setup();
   await pickFile(user, jl(turn("user", "Fix the login page\nand the footer", { cwd: "/Users/a/Downloads" }), turn("assistant", "Done")));
-  // The page: the fixed heading, then the title and the folder under it.
+  // The page (#522): the chat's title is the heading; the source and the folder are under it.
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Fix the login page");
   const detail = document.querySelector("[data-closed-detail]") as HTMLElement;
-  expect(detail).toHaveTextContent("Fix the login page · Downloads");
+  expect(detail).toHaveTextContent(`${en["closed.imported_claude_code"]} · Downloads`);
+  expect(detail).not.toHaveTextContent("Fix the login page");
   const [row] = await backToRow(user);
   expect(row).toHaveTextContent("Fix the login page · Downloads");
   expect(row!.querySelector("[data-task-name]")).toHaveTextContent("Fix the login page");
@@ -150,18 +152,29 @@ it("a folder the host does not call ordinary (a link, a dot folder, outside home
   expect(creates(management)[0]!.folder).toBe("~/shop");
 });
 
-it("the header sub-line truncates the title, keeps the folder in view and offers both whole as a tooltip", async () => {
+it("the heading is the whole title (wrapping, not cut); the sub-line keeps the source whole, cuts only the folder and offers both whole as a tooltip (#522)", async () => {
   hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
   const { user } = setup();
   const long = "Fix the login page ".repeat(20).trim();
   await pickFile(user, jl(turn("user", long, { cwd: "/Users/a/Work/shop" }), turn("assistant", "Done")));
   await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
+  const heading = screen.getByRole("heading", { level: 1 });
+  expect(heading.textContent!.length).toBeGreaterThan(70);
+  expect(heading.className).not.toMatch(/truncate|line-clamp/);
   const detail = document.querySelector("[data-closed-detail]")!;
-  const folder = detail.querySelector("[data-folder]")!;
-  expect(folder.textContent).toBe("shop");
-  expect(detail.querySelector("bdi")!.className).toMatch(/truncate/);
-  expect(detail.getAttribute("title")).toMatch(/ · shop$/);
-  expect(detail.getAttribute("title")!.length).toBeGreaterThan(80);
+  expect(detail.querySelector("[data-folder]")!.textContent).toBe("shop");
+  expect(detail.querySelector("[data-folder]")!.className).toMatch(/truncate/);
+  expect(detail.querySelector("[data-closed-source-line]")!.className).toMatch(/shrink-0/);
+  expect(detail.getAttribute("title")).toBe(`${en["closed.imported_claude_code"]} · shop`);
+});
+
+it("a chat with a folder but no safe title keeps the source as its heading and the folder alone under it (#522)", async () => {
+  const { user } = setup();
+  await pickFile(user, jl(turn("assistant", "Hello", { cwd: "/Users/a/Work/shop" })));
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(en["closed.imported_claude_code"]);
+  const detail = document.querySelector("[data-closed-detail]")!;
+  expect(detail).toHaveTextContent(/^shop$/);
+  expect(detail.querySelector("[data-closed-source-line]")).toBeNull();
 });
 
 const sentCreates = (m: FixtureSocket) => m.sent.filter((l) => l.includes('"create"')).map((l) => JSON.parse(l) as Record<string, unknown>);
@@ -232,7 +245,7 @@ it("the refusal alert goes away when a folder is picked, and with Back (reopenin
   await waitFor(() => expect(line()).toHaveTextContent(en["folder.error.continue_refused"]));
   await user.click(screen.getByRole("button", { name: en["closed.back"] }));
   await user.click(rows()[0]!);
-  await screen.findByRole("heading", { name: en["closed.imported_claude_code"] });
+  await waitFor(() => expect(document.querySelector("[data-closed-view] h1")).not.toBeNull());
   expect(line()).not.toHaveTextContent(en["folder.error.continue_refused"]);
 });
 
@@ -334,7 +347,7 @@ it("two chats found on this Mac keep their own titles on their rows", async () =
   const closed = createClosedTasks();
   const { result } = renderHook(() => useImportFound(closed, () => {}));
   const batch = await act(async () => result.current.importFoundBatch(1, [1, 2, 3]));
-  expect(batch).toEqual({ added: [1, 2, 3], already: [], failed: 0, gone: 0 });
+  expect(batch).toEqual({ added: [1, 2, 3], already: [], failed: 0, tooLarge: 0, gone: 0 });
   expect(closed.getState().map((row) => [row.source, row.name, row.folder]).sort()).toEqual([
     ["imported-claude-code", "Fix the login page", "/Users/a/shop"], ["imported-claude-code", "Third chat", null], ["imported-codex", "Draft the report", null],
   ]);

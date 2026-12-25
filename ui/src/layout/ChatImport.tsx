@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { desktopInvoke } from "../bridge/desktop";
 import { IMPORT_MAX, scanSources, type FoundChat, type Scan, type SourceId } from "../bridge/chat-sources";
@@ -34,7 +35,16 @@ type FolderChoice = { kind: "all" } | { kind: "none" } | { kind: "name"; name: s
 const ALL_FOLDERS: FolderChoice = { kind: "all" };
 const folderKey = (c: FolderChoice) => (c.kind === "name" ? `f:${c.name}` : c.kind);
 const folderOf = (row: FoundChat): string | null => row.folder;
-type Outcome = { kind: "done"; ok: number; total: number; gone: number } | { kind: "retry" } | null;
+type Outcome = { kind: "done"; ok: number; total: number; large: number; gone: number } | { kind: "retry" } | null;
+
+/** The line after a batch. A chat the host refused as too large is said so (#523); the rest of the misses read "couldn't be read". Two reasons get one count each. */
+function summary(done: { ok: number; total: number; large: number }, t: TFunction): string {
+  if (done.ok === done.total) return t(`${P}imported`, { count: done.ok });
+  const unread = done.total - done.ok - done.large;
+  if (done.large === 0) return t(`${P}imported_partial`, { count: unread, ok: done.ok, total: done.total });
+  if (unread <= 0) return t(`${P}imported_large`, { count: done.large, ok: done.ok, total: done.total });
+  return t(`${P}imported_mixed`, { large: done.large, unread, ok: done.ok, total: done.total });
+}
 type Answer = Awaited<ReturnType<typeof scanSources>>;
 
 /**
@@ -204,7 +214,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     setSelected(new Set());
     const total = ids.length - answer.already.length;
     // Every ticked chat was already kept: say so (a fixed line), the rows now read Already imported.
-    setOutcome({ kind: "done", ok: answer.added.length, total, gone: answer.gone });
+    setOutcome({ kind: "done", ok: answer.added.length, total, large: answer.tooLarge, gone: answer.gone });
     // The Import button is disabled now (nothing is ticked): the result is where attention goes, but only if the person did not move on.
     requestAnimationFrame(() => { if (document.activeElement === runButton.current) resultLine.current?.focus(); });
   };
@@ -348,8 +358,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
         className={outcome === null ? "sr-only" : outcome.kind === "retry" || outcome.ok < outcome.total ? "m-0 text-13 text-warn" : "m-0 text-13 text-muted"}>
         {outcome === null ? "" : outcome.kind === "retry" ? t(`${P}import_retry`)
           : outcome.total === 0 ? t(`${P}already`)
-          : (outcome.ok === outcome.total ? t(`${P}imported`, { count: outcome.ok }) : t(`${P}imported_partial`, { count: outcome.total - outcome.ok, ok: outcome.ok, total: outcome.total }))
-            + (outcome.gone > 0 ? ` ${t(`${P}stale`)}` : "")}
+          : summary(outcome, t) + (outcome.gone > 0 ? ` ${t(`${P}stale`)}` : "")}
       </p>
       {children}
     </>

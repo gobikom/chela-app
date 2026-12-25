@@ -45,7 +45,7 @@ async function openImported() {
   await user.click(await screen.findByRole("button", { name: "Settings" }));
   await user.click(await screen.findByRole("tab", { name: en["settings.tab.history"] }));
   await user.click(await screen.findByRole("button", { name: en["settings.history.import_file"] }));
-  await screen.findByRole("heading", { name: en["closed.imported_claude_code"] });
+  await waitFor(() => expect(document.querySelector("[data-closed-view] h1")).not.toBeNull());
   return { ...ctx, user };
 }
 const box = () => screen.getByRole("textbox", { name: "Message to chela" });

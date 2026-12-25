@@ -208,7 +208,7 @@ const HISTORY_KEYS = [
   "settings.history.select_new", "settings.history.select_none", "settings.history.already", "settings.history.selected_one",
   "settings.history.selected_other", "settings.history.import_none", "settings.history.import_button_one", "settings.history.import_button_other",
   "settings.history.imported_one", "settings.history.imported_other", "settings.history.imported_partial_one",
-  "settings.history.imported_partial_other", "settings.history.untitled", "settings.history.looking", "settings.history.unavailable",
+  "settings.history.imported_partial_other", "settings.history.imported_large_one", "settings.history.imported_large_other", "settings.history.imported_mixed", "settings.history.untitled", "settings.history.looking", "settings.history.unavailable",
   "settings.history.empty_title", "settings.history.empty_body", "settings.history.empty_none", "settings.history.again", "settings.history.stale", "settings.history.import_retry", "settings.history.evict", "settings.history.find_label", "settings.history.find_placeholder", "settings.history.find_none", "settings.history.find_shown_one", "settings.history.find_shown_other", "settings.history.provider_label", "settings.history.provider_all", "settings.history.folder_label", "settings.history.folder_all", "settings.history.folder_none", "settings.history.partial", "settings.history.cap",
 ] as const;
 

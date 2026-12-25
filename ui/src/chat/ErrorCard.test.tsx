@@ -13,6 +13,7 @@ import { TURN_FAILURE_REASONS, type TurnFailureReason } from "../protocol";
 import { FixtureSocket } from "../test/fixture-socket";
 import { ErrorCard } from "./ErrorCard";
 import { resetHostCapability } from "../bridge/ai-services";
+import { a11yViolations } from "../test/axe";
 
 const first = "0000000000000001";
 const CLAUDE = { id: "agent/claude-sonnet-5", provider: "claude_code" };
@@ -233,6 +234,23 @@ describe("sign_in_required", () => {
       expect(th["settings.title"]).toBe("ตั้งค่า");
       expect(c.queryByText(en["err.sign_in_required.fix_key"])).toBeNull();
     });
+    it("flag true: the cause is about the key, not about signing in (#518), in all four languages", async () => {
+      host(true);
+      const c = failDeep();
+      expect(await c.findByText(en["err.sign_in_required.why_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why"])).toBeNull();
+      for (const text of [en, th, ja, zh]) expect(text["err.sign_in_required.why_key"]).not.toBe(text["err.sign_in_required.why"]);
+    });
+    it("a service with a sign-in command keeps the sign-in cause even when keys are on (#518)", async () => {
+      host(true);
+      const { task } = managed();
+      act(() => task.frame(info("chatgpt")));
+      fail(task, "sign_in_required");
+      const c = within(card("sign_in_required"));
+      await waitFor(() => expect(invoke).toHaveBeenCalled());
+      expect(c.getByText(en["err.sign_in_required.why"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why_key"])).toBeNull();
+    });
     it("flag false: the setup wording stays", async () => {
       host(false);
       const c = failDeep();
@@ -241,6 +259,8 @@ describe("sign_in_required", () => {
       expect(actions()).not.toContain("status");
       expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
       expect(c.queryByText(/Settings › AI services/)).toBeNull();
+      expect(c.getByText(en["err.sign_in_required.why"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why_key"])).toBeNull();
     });
     it("flag unknown (the host has not answered): the setup wording stays", () => {
       host("never");
@@ -262,6 +282,44 @@ describe("sign_in_required", () => {
     act(() => task.frame(info("other", "x/unlisted")));
     fail(task, "sign_in_required");
     expect(within(card("sign_in_required")).getByText("chela couldn't send your message to the AI service.")).toBeVisible();
+  });
+});
+
+describe("several cards of one kind in one chat (#518)", () => {
+  const regions = () => screen.getAllByRole("region").filter((r) => r.hasAttribute("data-error-card"));
+  it.each(["en", "th", "ja", "zh-Hans"])("(%s) each card has its own landmark name, still starting with the card's title, and axe finds no landmark-unique", async (lang) => {
+    await i18n.changeLanguage(lang);
+    const { task } = managed();
+    act(() => task.frame(info("grok", GROK.id)));
+    for (let i = 0; i < 3; i += 1) fail(task, "sign_in_required");
+    fail(task, "network");
+    const title = i18n.t("err.sign_in_required.title");
+    const names = regions().map((r) => r.getAttribute("aria-label") ?? document.getElementById(r.getAttribute("aria-labelledby")!)!.textContent);
+    expect(names).toHaveLength(4);
+    expect(new Set(names).size).toBe(4);
+    // The visible heading is the start of the name (label in name).
+    for (const name of names.slice(0, 3)) expect(name!.startsWith(title)).toBe(true);
+    expect(names[0]).toBe(i18n.t("err.card_named", { title, number: 1 }));
+    expect(names[2]).toBe(i18n.t("err.card_named", { title, number: 3 }));
+    // A reason that appears once keeps its plain name.
+    expect(names[3]).toBe(i18n.t("err.network.title"));
+    const { failing } = await a11yViolations(document.body);
+    expect(failing.filter((f) => f.id === "landmark-unique")).toEqual([]);
+  });
+  it("one card keeps the plain name (the heading names it)", () => {
+    const { task } = managed();
+    act(() => task.frame(info("grok", GROK.id)));
+    fail(task, "sign_in_required");
+    expect(card("sign_in_required")).toHaveAttribute("aria-labelledby");
+    expect(card("sign_in_required")).not.toHaveAttribute("aria-label");
+  });
+  it("the number counts replies, so a turn between two failures moves it", () => {
+    const { task } = managed();
+    act(() => task.frame(info("grok", GROK.id)));
+    fail(task, "sign_in_required");
+    act(() => { for (const frame of [{ type: "turn_started" }, { type: "text", text: "fine" }, { type: "turn_ended", stop_reason: "done" }]) task.frame(frame); });
+    fail(task, "sign_in_required");
+    expect(regions().map((r) => r.getAttribute("aria-label"))).toEqual([i18n.t("err.card_named", { title: i18n.t("err.sign_in_required.title"), number: 1 }), i18n.t("err.card_named", { title: i18n.t("err.sign_in_required.title"), number: 3 })]);
   });
 });
 

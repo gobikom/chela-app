@@ -1,11 +1,11 @@
 //! What a socket that attaches mid-turn is told (#467): chela's running turn as the events a
 //! socket would have seen, replayed from this record. It holds the steps so far (a tool's name,
 //! its allowlisted detail and, once finished, a fixed result code and count), never any text of the
-//! reply, and the model the task switched to. Everything in it already crossed to the UI once, so
+//! reply, the model the task switched to and the phase chela last reported (a closed value). Everything in it already crossed to the UI once, so
 //! replaying it adds nothing new (rule #21 as for the live events).
 use crate::{
     models::Provider,
-    protocol::UiEvent,
+    protocol::{TurnPhase, UiEvent},
     tool_detail::{CommandText, ToolDetail},
 };
 
@@ -31,6 +31,8 @@ pub struct TurnView {
     pub earlier: (u32, u32),
     /// The model the task switched to and its provider (chela `model_switch`).
     pub model: Option<(String, Provider)>,
+    /// The phase chela last reported in this running turn (#484), so a reattached page still says "Planning…".
+    pub phase: Option<TurnPhase>,
 }
 
 impl TurnView {
@@ -62,6 +64,10 @@ impl TurnView {
                     exit: *exit,
                 });
             }
+        }
+        // After the steps: a step clears the phase, so it is the last thing the page is told.
+        if let Some(phase) = self.phase {
+            out.push(UiEvent::TurnPhase { phase });
         }
         out
     }

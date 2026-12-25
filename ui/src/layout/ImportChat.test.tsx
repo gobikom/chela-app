@@ -60,7 +60,9 @@ it("a picked file becomes a row 'Imported from Claude Code' and its read-only vi
   const user = await home();
   await pickFile(user);
   const view = await waitFor(() => { const v = document.querySelector("[data-closed-view]") as HTMLElement; expect(v).not.toBeNull(); return v; });
-  expect(within(view).getByRole("heading", { name: en["closed.imported_claude_code"] })).toBeInTheDocument();
+  // #522: the heading is the chat's title; the source is named on the line under it.
+  expect(within(view).getByRole("heading", { level: 1, name: "Plan my trip" })).toBeInTheDocument();
+  expect(view.querySelector("[data-closed-detail]")).toHaveTextContent(en["closed.imported_claude_code"]);
   expect(await chatText("Plan my trip")).toBeVisible();
   expect(within(view).getByText("a plan").tagName).toBe("STRONG");
   expect(view.querySelector("[data-closed-truncated]")).toBeNull();
@@ -81,7 +83,8 @@ it("a Codex file says Codex", async () => {
   vi.mocked(importChat).mockResolvedValue(picked(text));
   const user = await home();
   await pickFile(user);
-  expect(await screen.findByRole("heading", { name: en["closed.imported_codex"] })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 1, name: "hello codex" })).toBeInTheDocument();
+  expect(document.querySelector("[data-closed-detail]")).toHaveTextContent(en["closed.imported_codex"]);
   // No import id (web): no Refresh.
   expect(screen.queryByRole("button", { name: en["closed.refresh"] })).toBeNull();
 });

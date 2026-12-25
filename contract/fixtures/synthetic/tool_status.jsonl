@@ -1,0 +1,36 @@
+{"type":"turn_start"}
+{"type":"tool_call","id":"t1","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t1","output":"rendered text that says nothing the parser knows","is_error":false,"status":{"code":"ok"}}
+{"type":"tool_call","id":"t2","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t2","output":"rendered text that says nothing the parser knows","is_error":false,"status":{"code":"exit","exit":2}}
+{"type":"tool_call","id":"t3","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t3","output":"rendered text that says nothing the parser knows","is_error":false,"status":{"code":"signal","signal":9}}
+{"type":"tool_call","id":"t4","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t4","output":"rendered text that says nothing the parser knows","is_error":true,"status":{"code":"timeout"}}
+{"type":"tool_call","id":"t5","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t5","output":"rendered text that says nothing the parser knows","is_error":true,"status":{"code":"interrupted"}}
+{"type":"tool_call","id":"t6","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t6","output":"rendered text that says nothing the parser knows","is_error":true,"status":{"code":"blocked"}}
+{"type":"tool_call","id":"t7","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t7","output":"rendered text that says nothing the parser knows","is_error":true,"status":{"code":"error"}}
+{"type":"tool_call","id":"t8","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t8","output":"rendered text that says nothing the parser knows","is_error":true,"status":{"code":"exit","exit":999}}
+{"type":"tool_call","id":"t9","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t9","output":"rendered text that says nothing the parser knows","is_error":true,"status":{"code":"ok"}}
+{"type":"tool_call","id":"t10","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t10","output":"rendered text that says nothing the parser knows","is_error":false,"status":{"code":"somethingnew"}}
+{"type":"tool_call","id":"t11","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t11","output":"rendered text that says nothing the parser knows","is_error":false,"status":"ok"}
+{"type":"tool_call","id":"t12","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"t12","output":"rendered text that says nothing the parser knows","is_error":false,"status":{"code":"exit","exit":0}}
+{"type":"tool_call","id":"o1","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"o1","output":"{\"stdout\": \"\", \"stderr\": \"\", \"interrupted\": false, \"returnCodeInterpretation\": \"exit_code:3\"}","is_error":false}
+{"type":"tool_call","id":"o2","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"o2","output":"{\"stdout\": \"\", \"stderr\": \"\", \"interrupted\": false}","is_error":false}
+{"type":"tool_call","id":"o3","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"o3","output":"rendered text that says nothing the parser knows","is_error":false}
+{"type":"tool_call","id":"o4","name":"bash","input":"{\"command\": \"make\"}"}
+{"type":"tool_result","id":"o4","output":"rendered text that says nothing the parser knows","is_error":true}
+{"type":"tool_call","id":"r1","name":"read_file","input":"{}"}
+{"type":"tool_result","id":"r1","output":"body","is_error":false,"status":{"code":"ok"}}
+{"type":"turn_end","stop_reason":"done"}

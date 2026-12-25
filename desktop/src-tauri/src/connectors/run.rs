@@ -124,26 +124,35 @@ fn term_group(child: &std::process::Child) {
     if let Ok(pgid) = libc::pid_t::try_from(child.id())
         && pgid > 1
     {
-        // SAFETY: plain syscall naming this run's own process group, whose leader is not yet reaped.
+        // SAFETY: plain syscall naming this run's own process group, whose leader is not yet reaped (checked by the caller).
         unsafe {
             libc::kill(-pgid, libc::SIGTERM);
         }
     }
 }
 
-/// SIGTERM, a grace for chela's own cleanup, then SIGKILL, then a bounded reap. The leader is never reaped before the signals.
+/// SIGTERM, a grace for chela's own cleanup, then SIGKILL, then a bounded reap. Ownership is
+/// checked immediately before EVERY signal: only while the leader is unreaped (still running, or
+/// exited and not yet waited for) does its pid stay ours. When `waitid` cannot see the child
+/// (`Lost`) someone else may have reaped it and the pid may be reused, so nothing more is signalled.
 #[cfg(unix)]
 pub(crate) fn stop(mut child: std::process::Child) {
-    term_group(&child);
-    let until = Instant::now() + TERM_GRACE;
-    while Instant::now() < until {
-        match peek_exit(&mut child) {
-            Peek::Running => std::thread::sleep(Duration::from_millis(10)),
-            _ => break,
+    let owned = |child: &mut std::process::Child| !matches!(peek_exit(child), Peek::Lost);
+    if owned(&mut child) {
+        term_group(&child);
+        let until = Instant::now() + TERM_GRACE;
+        while Instant::now() < until {
+            match peek_exit(&mut child) {
+                Peek::Running => std::thread::sleep(Duration::from_millis(10)),
+                Peek::Exited(_) | Peek::Lost => break,
+            }
+        }
+        if owned(&mut child) {
+            kill_group(&child);
+            // `Child::kill` knows if this handle already reaped the child.
+            let _ = child.kill();
         }
     }
-    kill_group(&child);
-    let _ = child.kill();
     reap_bounded(child);
 }
 

@@ -141,6 +141,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
   const name = task.name !== null && !unsafeName(task.name) ? task.name : null;
   const imported = task.source !== "closed";
   const parts = importedParts(task);
+  const source = t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code");
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
   return (
     <FindProvider rootRef={root} composerId={FIND_ID} visible={task.messages !== null && load === undefined} messageIds={load === undefined ? task.messages?.map((m) => m.id) ?? [] : []}>
@@ -158,11 +159,12 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
           </Button>
         </div>
         <div className="flex min-w-0 flex-col">
-          <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none">{imported ? t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code") : t("closed.title", { number: task.number })}</h1>
-          {/* Title first: its shrink weight dwarfs the folder's, so the folder is cut only after the title is down to its minimum. */}
-          {imported && (parts.title ?? parts.folder) !== null && (
-            <span className="flex min-w-0 text-13 text-muted" data-closed-detail title={[parts.title, parts.folder].filter((part) => part !== null).join(" · ")}>
-              {parts.title !== null && <bdi dir="auto" className={`block truncate ${parts.folder !== null ? "min-w-[8ch] shrink-[10000]" : "min-w-0"}`}>{parts.title}</bdi>}
+          {/* #522: an imported chat's heading is its title (wrapping, never cut); the source and the folder move to the line under it. A chat with no safe title keeps the fixed source label as its heading. */}
+          <h1 id={FIND_ID} ref={heading} tabIndex={-1} className="h1 outline-none [overflow-wrap:anywhere]">{imported ? (parts.title !== null ? <bdi dir="auto">{parts.title}</bdi> : source) : t("closed.title", { number: task.number })}</h1>
+          {/* The source stays whole; the folder is cut first (never below a readable width). */}
+          {imported && (parts.title !== null || parts.folder !== null) && (
+            <span className="flex min-w-0 text-13 text-muted" data-closed-detail title={[parts.title !== null ? source : null, parts.folder].filter((part) => part !== null).join(" · ")}>
+              {parts.title !== null && <span className="shrink-0 whitespace-nowrap" data-closed-source-line>{source}</span>}
               {parts.title !== null && parts.folder !== null && <span className="shrink-0 whitespace-pre"> · </span>}
               {parts.folder !== null && <bdi dir="ltr" className={`block truncate ${parts.title !== null ? "min-w-[10ch]" : "min-w-0"}`} data-folder>{parts.folder}</bdi>}
             </span>

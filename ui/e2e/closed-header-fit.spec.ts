@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
-// The sub-line under an imported chat's heading (title · folder): the title gives way first, the folder keeps its place and shrinks only when it
-// alone is long. Measured in a real browser against a stub desktop host that lists three stored chats (no file is read). Waits are on the page.
+// #522: an imported chat's heading is its title (it wraps, never cut); the line under it is the source and the folder: the source stays whole,
+// the folder shrinks only when it alone is long. Measured in a real browser against a stub desktop host that lists three stored chats (no file is
+// read). Waits are on the page.
 
 const SHORT = "Fix the login page";
 // 80 code points (the import cap on a title) that are still wide: about 880px of text against a 716px line.
@@ -48,32 +49,42 @@ async function open(page: Page, index: number) {
 const measure = (page: Page) => page.locator("[data-closed-detail]").evaluate((line) => {
   const box = line.getBoundingClientRect();
   const part = (el: Element) => ({ w: el.getBoundingClientRect().width, right: el.getBoundingClientRect().right, clipped: el.scrollWidth > el.clientWidth + 1 });
-  return { box: box.right, title: part(line.querySelector("bdi:not([data-folder])")!), folder: part(line.querySelector("[data-folder]")!), tip: line.getAttribute("title") };
+  const heading = document.querySelector("[data-closed-view] h1")!;
+  const h = heading.getBoundingClientRect();
+  return {
+    box: box.right, source: part(line.querySelector("[data-closed-source-line]")!), folder: part(line.querySelector("[data-folder]")!), tip: line.getAttribute("title"),
+    heading: { text: heading.textContent, clipped: heading.scrollWidth > heading.clientWidth + 1, right: h.right, lines: Math.round(h.height / parseFloat(getComputedStyle(heading).lineHeight)), parent: heading.parentElement!.getBoundingClientRect().right },
+  };
 });
 
-test("a short title and a medium folder both show whole", async ({ page }) => {
+test("a short title is the heading and the medium folder shows whole under it with the source", async ({ page }) => {
   await open(page, 0);
   const m = await measure(page);
-  expect(m.title.clipped).toBe(false);
+  expect(m.heading.text).toBe(SHORT);
+  expect(m.source.clipped).toBe(false);
   expect(m.folder.clipped).toBe(false);
   expect(m.folder.right).toBeLessThanOrEqual(m.box + 1);
+  expect(m.tip).toBe(`Imported from Claude Code · ${MEDIUM_FOLDER.split("/").pop()}`);
 });
 
-test("a long title is clipped first; the medium folder stays whole and in view", async ({ page }) => {
+test("a long title wraps in the heading, whole; the source and the medium folder stay whole and in view", async ({ page }) => {
   await open(page, 1);
   const m = await measure(page);
-  expect(m.title.clipped).toBe(true);
+  expect(m.heading.text).toBe(LONG_TITLE);
+  expect(m.heading.clipped).toBe(false);
+  expect(m.heading.right).toBeLessThanOrEqual(m.heading.parent + 1);
+  expect(m.heading.lines).toBeGreaterThan(1);
+  expect(m.source.clipped).toBe(false);
   expect(m.folder.clipped).toBe(false);
   expect(m.folder.right).toBeLessThanOrEqual(m.box + 1);
-  expect(m.tip).toContain(LONG_TITLE);
 });
 
-test("a long title and a long folder are both clipped, the folder still in view with a readable width", async ({ page }) => {
+test("a long title and a long folder: the heading wraps, the source stays whole and only the folder is clipped, in view with a readable width", async ({ page }) => {
   await open(page, 2);
   const m = await measure(page);
-  expect(m.title.clipped).toBe(true);
+  expect(m.heading.clipped).toBe(false);
+  expect(m.source.clipped).toBe(false);
   expect(m.folder.clipped).toBe(true);
   expect(m.folder.right).toBeLessThanOrEqual(m.box + 1);
   expect(m.folder.w).toBeGreaterThan(80);
-  expect(m.title.w).toBeGreaterThan(40);
 });

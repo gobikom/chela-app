@@ -304,6 +304,7 @@ pub enum Failure {
     Interrupted,
     Signal,
     OutputLimit,
+    Blocked,
 }
 
 impl Failure {
@@ -315,6 +316,7 @@ impl Failure {
             Self::Interrupted => "interrupted",
             Self::Signal => "signal",
             Self::OutputLimit => "output_limit",
+            Self::Blocked => "blocked",
         }
     }
 
@@ -353,7 +355,7 @@ pub enum Outcome {
 /// exited nonzero as a normal result). A step is a success only when a clean exit is positively parsed and a
 /// failure only when a nonzero exit or a stop is: no guess in either direction. Any other tool is `Clean`.
 ///
-/// This reads chela's rendered output text. TODO(chela#394): replace it with the typed result chela will send.
+/// This is the fallback for a chela that sends no typed `status` (before chela#408): see [`result_outcome`].
 pub fn shell_outcome(name: &str, output: &str) -> Outcome {
     if name != "bash" {
         return Outcome::Clean;
@@ -396,6 +398,48 @@ pub fn shell_outcome(name: &str, output: &str) -> Outcome {
             Some(n) => Outcome::Failed(Failure::Exit(n)),
             None => Outcome::Unknown,
         },
+    }
+}
+
+/// The outcome of a `tool_result`: chela's typed `status` when it sent a usable one (chela#408), else the
+/// text fallback an older chela needs. `status` is the event's `status` value as received.
+pub fn result_outcome(name: &str, output: &str, is_error: bool, status: Option<&Value>) -> Outcome {
+    if let Some(outcome) = status.and_then(|status| typed_outcome(status, is_error)) {
+        return outcome;
+    }
+    if is_error {
+        Outcome::Failed(failure(name, output))
+    } else {
+        shell_outcome(name, output)
+    }
+}
+
+/// What chela's typed `status` (`{code}`, `exit` and `signal` add an integer) says, read only through its
+/// fixed words and one bounded integer. `None` (use the text fallback) for anything it does not positively
+/// say: a shape or word this reader does not know, an exit outside 1..=255, `error` (chela also uses it for
+/// an incomplete capture, which the fallback reads as unknown and not as failed) and an `ok` that
+/// contradicts `is_error`.
+fn typed_outcome(status: &Value, is_error: bool) -> Option<Outcome> {
+    let Value::Object(map) = status else {
+        return None;
+    };
+    let Some(Value::String(code)) = map.get("code") else {
+        return None;
+    };
+    match code.as_str() {
+        "ok" if !is_error => Some(Outcome::Clean),
+        "exit" => {
+            let n = map.get("exit")?.as_i64()?;
+            u8::try_from(n)
+                .ok()
+                .filter(|n| *n != 0)
+                .map(|n| Outcome::Failed(Failure::Exit(n)))
+        }
+        "signal" => Some(Outcome::Failed(Failure::Signal)),
+        "timeout" => Some(Outcome::Failed(Failure::Timeout)),
+        "interrupted" => Some(Outcome::Failed(Failure::Interrupted)),
+        "blocked" => Some(Outcome::Failed(Failure::Blocked)),
+        _ => None,
     }
 }
 
@@ -625,6 +669,69 @@ mod tests {
         // A result cut for being over the budget is not read, even when it still names a clean exit.
         let truncated = json!({"stdout":"x","stderr":"","interrupted":false,"returnCodeInterpretation":null,"outputTruncated":true}).to_string();
         assert_eq!(o(truncated), Outcome::Unknown);
+    }
+
+    /// chela#408: the typed `status` decides when it is usable; an older chela (no field) is read from its text.
+    #[test]
+    fn a_typed_status_is_read_and_the_text_is_the_fallback() {
+        let plain = "text no parser knows";
+        let typed =
+            |is_error: bool, status: Value| result_outcome("bash", plain, is_error, Some(&status));
+        assert_eq!(typed(false, json!({"code": "ok"})), Outcome::Clean);
+        assert_eq!(
+            typed(false, json!({"code": "exit", "exit": 2})),
+            Outcome::Failed(Failure::Exit(2))
+        );
+        for (code, want) in [
+            ("signal", Failure::Signal),
+            ("timeout", Failure::Timeout),
+            ("interrupted", Failure::Interrupted),
+            ("blocked", Failure::Blocked),
+        ] {
+            assert_eq!(
+                typed(true, json!({"code": code, "signal": 9})),
+                Outcome::Failed(want),
+                "{code}"
+            );
+        }
+        // `error`, an unknown word, a bad shape, an exit out of range or a contradiction: the text decides.
+        for (is_error, status) in [
+            (true, json!({"code": "error"})),
+            (false, json!({"code": "error"})),
+            (false, json!({"code": "newword"})),
+            (false, json!("ok")),
+            (false, json!({"code": 1})),
+            (false, json!({"code": "exit"})),
+            (false, json!({"code": "exit", "exit": 0})),
+            (false, json!({"code": "exit", "exit": 256})),
+            (false, json!({"code": "exit", "exit": -1})),
+            (false, json!({"code": "exit", "exit": "2"})),
+            (true, json!({"code": "ok"})),
+        ] {
+            let want = if is_error {
+                Outcome::Failed(Failure::Error)
+            } else {
+                Outcome::Unknown
+            };
+            assert_eq!(typed(is_error, status.clone()), want, "{status}");
+        }
+        // An older chela: no field, so the output text is read exactly as before.
+        let text = json!({"stdout": "", "stderr": "", "interrupted": false, "returnCodeInterpretation": "exit_code:3"})
+            .to_string();
+        assert_eq!(
+            result_outcome("bash", &text, false, None),
+            Outcome::Failed(Failure::Exit(3))
+        );
+        assert_eq!(result_outcome("bash", plain, false, None), Outcome::Unknown);
+        assert_eq!(
+            result_outcome("bash", plain, true, None),
+            Outcome::Failed(Failure::Error)
+        );
+        // The typed field wins over a text that disagrees with it.
+        assert_eq!(
+            result_outcome("bash", &text, false, Some(&json!({"code": "timeout"}))),
+            Outcome::Failed(Failure::Timeout)
+        );
     }
 
     /// Output over chela's 50,000-character bash budget, cut the way `chela-context/src/render.rs`

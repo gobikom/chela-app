@@ -15,7 +15,7 @@ async function continueChat(page: Page) {
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Choose a file instead…" }).click();
   await (await chooser).setFiles({ name: "session.jsonl", buffer: Buffer.from(FILE), mimeType: "application/json" });
-  await expect(page.getByRole("heading", { name: "Imported from Claude Code" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Turn 1 of the trip chat" })).toBeFocused();
   const section = page.locator("[data-continue]");
   await section.getByRole("textbox", { name: "Message to chela" }).fill("Now book the hotel");
   await section.getByRole("button", { name: "Send" }).click();

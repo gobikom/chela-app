@@ -108,3 +108,63 @@ async fn a_socket_attaching_after_the_turn_ended_is_not_replayed_a_running_turn(
     assert!(!types.contains(&"turn_started"), "{types:?}");
     assert!(!types.contains(&"tool_started"), "{types:?}");
 }
+
+const PHASE: [&str; 2] = [
+    r#"{"type":"tool_call","id":"p","name":"report_phase","input":"{\"phase\":\"planning\"}"}"#,
+    r#"{"type":"phase_change","to":"planning","step":1,"total":2,"label":"SYNTHETIC_TOKEN"}"#,
+];
+
+/// #484: a page that reconnects while chela is planning is told the phase, after the steps, as a closed value.
+#[tokio::test]
+async fn a_socket_attaching_while_chela_plans_is_told_the_phase_after_the_steps() {
+    let rig = rig(&lines(&PHASE)).await;
+    let mut first = rig.connect().await;
+    send(&mut first, PROMPT).await;
+    until(&mut first, "turn_phase").await;
+    drop(first);
+    let mut second = attach_when_free(&rig).await;
+    let attach = until(&mut second, "changed_files").await;
+    let types: Vec<&str> = attach.iter().filter_map(|f| f["type"].as_str()).collect();
+    let phases: Vec<&Value> = attach
+        .iter()
+        .filter(|f| f["type"] == "turn_phase")
+        .collect();
+    assert_eq!(phases.len(), 1, "{types:?}");
+    assert_eq!(phases[0]["phase"], "plan");
+    let last_step = types.iter().rposition(|t| *t == "tool_started").unwrap();
+    let phase = types.iter().position(|t| *t == "turn_phase").unwrap();
+    assert!(last_step < phase, "{types:?}");
+    assert!(
+        !serde_json::to_string(&attach)
+            .unwrap()
+            .contains("SYNTHETIC_TOKEN")
+    );
+}
+
+/// #484: the phase ends where the page ends it: the reply text, and the next tool step.
+#[tokio::test]
+async fn a_socket_attaching_after_the_phase_ended_is_not_told_it() {
+    for (after, wait_for) in [
+        (r#"{"type":"message","text":"done"}"#, "text"),
+        (
+            r#"{"type":"tool_call","id":"c","name":"read_file","input":"{}"}"#,
+            "tool_started",
+        ),
+    ] {
+        let mut extra = PHASE.to_vec();
+        extra.push(after);
+        let rig = rig(&lines(&extra)).await;
+        let mut first = rig.connect().await;
+        send(&mut first, PROMPT).await;
+        until(&mut first, "turn_phase").await;
+        // The frame that ends the phase has crossed, so the session already holds the new state.
+        until(&mut first, wait_for).await;
+        drop(first);
+        let mut second = attach_when_free(&rig).await;
+        let attach = until(&mut second, "changed_files").await;
+        assert!(
+            !attach.iter().any(|f| f["type"] == "turn_phase"),
+            "{wait_for}: {attach:?}"
+        );
+    }
+}
