@@ -190,6 +190,15 @@ describe("skill list", () => {
     expect(screen.getByRole("listbox", { name: "Skills" })).toBeInTheDocument();
   });
 
+  it("leaving the chat drops a pending Show in chat, so it does not fire on a later visit", () => {
+    const view = render(<Chat client={client} visible />, { wrapper });
+    // No card of that step is on screen, so nothing consumes the request while the chat is shown.
+    act(() => useStore.getState().showStep("no-such-step"));
+    expect(useStore.getState().showStepRequest).toEqual({ id: "no-such-step", n: 1 });
+    view.rerender(<Chat client={client} visible={false} />);
+    expect(useStore.getState().showStepRequest).toBeNull();
+  });
+
   it.each([{ name: "isComposing", init: { isComposing: true } }, { name: "keyCode 229", init: { keyCode: 229 } }])("Enter that confirms an input-method choice ($name) neither inserts a skill nor sends", async ({ init }) => {
     const u = userEvent.setup();
     taskInfo();

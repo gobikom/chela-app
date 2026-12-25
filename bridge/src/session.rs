@@ -512,8 +512,8 @@ impl Session {
                     return out; // #476: bookkeeping, nothing to show
                 }
                 // A background call's result only acknowledges it: its text stays for the helper's start, which
-                // may come after it (it goes with the turn).
-                if self.agent_calls.get(&id).is_none_or(|a| !a.background) {
+                // may come after it (it goes with the turn). A refused call (`!ok`) never starts a helper: nothing to keep.
+                if !ok || self.agent_calls.get(&id).is_none_or(|a| !a.background) {
                     self.agent_calls.remove(&id);
                 }
                 // A finished helper's answer is its `agent` call's result: only a result that did not fail
@@ -2292,6 +2292,20 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, UiEvent::HelperAnswer { .. }))
         );
+    }
+
+    #[test]
+    fn a_refused_background_call_leaves_nothing_kept() {
+        let mut s = in_turn();
+        s.on_event(&agent_call("b", "fork", json!({"run_in_background":true})));
+        assert!(!s.agent_calls.is_empty());
+        // The call is refused: no helper will ever start, so its held text goes at once.
+        s.on_event(&agent_result("b", "refused", true));
+        assert!(s.agent_calls.is_empty());
+        // A background call that was accepted keeps its text past the acknowledgement.
+        s.on_event(&agent_call("c", "fork", json!({"run_in_background":true})));
+        s.on_event(&agent_result("c", "started helper c", false));
+        assert!(!s.agent_calls.is_empty());
     }
 
     #[test]

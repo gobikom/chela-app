@@ -347,6 +347,45 @@ pub struct SkillList {
     pub hidden: u16,
 }
 
+/// Where chela found an agent definition (`process_start.agents[].source`): a closed set. A source
+/// outside it is not listed at all (the entry counts as hidden).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSource {
+    /// A file in the task's work folder (chela's `project`).
+    Project,
+    /// A file in the person's own agents folder (chela's `user`).
+    User,
+    /// An agent chela ships with (chela's `built-in`).
+    BuiltIn,
+}
+
+/// One agent whose name passed the check. `description` is the author's own first line, cleaned and
+/// cut; it is shown in the app window only and never logged, so `Debug` leaves it out (rule #21).
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct AgentItem {
+    pub name: String,
+    pub source: AgentSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl std::fmt::Debug for AgentItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentItem")
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The agents chela reported. `hidden` counts the entries that were not shown (a name or source that
+/// failed the check, a repeat, or past the cap).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentList {
+    pub items: Vec<AgentItem>,
+    pub hidden: u16,
+}
+
 /// The instruction layers chela can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -502,6 +541,11 @@ pub enum UiEvent {
         /// [`crate::start_lists::MAX_SKILLS`]. Absent when chela did not report any.
         #[serde(skip_serializing_if = "Option::is_none")]
         skill_list: Option<SkillList>,
+        /// chela's own agent list (name, source, the author's one-line description): checked and
+        /// capped like the skills, shown in the app window only and never logged. Absent when
+        /// chela did not report any (an older chela, or no `agent` tool).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent_list: Option<AgentList>,
         /// The instruction layers chela reported as loaded or not: fixed kinds and counts, never a
         /// path or content. Absent when chela did not report them.
         #[serde(skip_serializing_if = "Option::is_none")]

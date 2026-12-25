@@ -38,10 +38,15 @@ it("Settings: one h1, five page tabs with Instructions after AI services, arrows
   expect(tabs.map((t) => t.getAttribute("tabindex"))).toEqual(["0", "-1", "-1", "-1", "-1", "-1"]);
 });
 
-it("Skills and Connectors are screens of their own, each with one h1 and no page tabs", async () => {
+it("Skills has a Skills and an Agents tab; Connectors is a screen of its own with one h1 and no page tabs", async () => {
   const user = await open("Skills");
-  expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Skills"]);
-  expect(screen.queryByRole("tab")).toBeNull();
+  expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Skills and agents"]);
+  const tabs = screen.getAllByRole("tab");
+  expect(tabs.map((t) => t.textContent)).toEqual(["Skills", "Agents"]);
+  expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+  await user.click(tabs[1]!);
+  expect(tabs[1]).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("tabpanel", { name: "Agents" })).toHaveTextContent("No agent list for this task.");
   await user.click(within(screen.getByRole("navigation", { name: "App sections" })).getByRole("button", { name: "Connectors" }));
   expect(screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent)).toEqual(["Connectors"]);
   expect(screen.getByText("chela mcp list")).toBeInTheDocument();
@@ -74,7 +79,7 @@ it("switching screens keeps Settings' own tab", async () => {
   const user = await open("Settings");
   await user.click(screen.getByRole("tab", { name: "About" }));
   await user.click(within(screen.getByRole("navigation", { name: "App sections" })).getByRole("button", { name: "Skills" }));
-  expect(screen.getByRole("heading", { level: 1, name: "Skills" })).toBeVisible();
+  expect(screen.getByRole("heading", { level: 1, name: "Skills and agents" })).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Settings" }));
   expect(screen.getByRole("tab", { name: "About" })).toHaveAttribute("aria-selected", "true");
 });

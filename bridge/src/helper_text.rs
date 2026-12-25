@@ -18,8 +18,6 @@ pub const PROMPT_MAX: usize = 20_000;
 pub const ANSWER_MAX: usize = 50_000;
 /// A tool input or output longer than this (bytes) is not parsed or kept.
 const RAW_MAX: usize = 1024 * 1024;
-/// The most agent names kept from `process_start.agents` (chela lists at most 200).
-const MAX_AGENTS: usize = 200;
 
 /// Text of a helper, for the UI only: control characters other than newline and tab removed, cut to
 /// a bound. Its `Debug` hides the text so no `{:?}` of an event can put it in a log.
@@ -140,54 +138,35 @@ impl AgentCall {
 /// The final answer of a finished helper, from its `agent` call's result. chela's result starts with a header
 /// line `[subagent <name> · <model> · log <path>]`, then optional `[warning: …]` lines, then the answer. The
 /// header and the warnings carry a log path, a raw model and name and read errors, so they are cut off and never
-/// sent. Fails closed: a result whose first line is not that header, or whose warning line is not whole on one
-/// line, gives no answer at all.
+/// sent. Fails closed: a result whose first line lacks the `[subagent <name> · ` prefix and the closing `]`
+/// gives no answer at all.
 pub fn answer(output: &str) -> Option<HelperText> {
     if output.len() > RAW_MAX {
         return None;
     }
     let (header, mut rest) = output.split_once('\n').unwrap_or((output, ""));
-    let header = header.trim_end();
-    if !(header.starts_with("[subagent ") && header.ends_with(']')) {
+    if !header_ok(header.trim_end()) {
         return None;
     }
-    while let Some(line) = rest.strip_prefix("[warning:") {
-        let (first, tail) = line.split_once('\n').unwrap_or((line, ""));
-        if !first.trim_end().ends_with(']') {
-            return None;
-        }
-        rest = tail;
+    // chela's real fallback warnings end with more text after the `]` (`(no cause recorded)`, a path and a
+    // read error), so every line that opens a warning is dropped, whatever it ends with.
+    while rest.trim_start().starts_with("[warning:") {
+        rest = rest.split_once('\n').map_or("", |(_, tail)| tail);
     }
     HelperText::new(rest, ANSWER_MAX)
 }
 
-/// `^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$`: chela's own rule for an agent name it lists.
-pub fn agent_name_ok(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    (1..=64).contains(&bytes.len())
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || b":._-".contains(b))
-}
-
-/// The agent names in chela's `process_start.agents` that pass [`agent_name_ok`], at most
-/// [`MAX_AGENTS`], without repeats. Only names are read: no description, source or anything else.
-pub fn agent_names_from_start(start: &Value) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    let Some(entries) = start.get("agents").and_then(Value::as_array) else {
-        return names;
+/// `[subagent <name> · <rest>]`: the prefix, a name that passes chela's own rule, the ` · ` separator, the closing `]`.
+fn header_ok(header: &str) -> bool {
+    let Some(inner) = header
+        .strip_prefix("[subagent ")
+        .and_then(|h| h.strip_suffix(']'))
+    else {
+        return false;
     };
-    for entry in entries {
-        if let Some(name) = entry.get("name").and_then(Value::as_str)
-            && agent_name_ok(name)
-            && names.len() < MAX_AGENTS
-            && !names.iter().any(|n| n == name)
-        {
-            names.push(name.to_owned());
-        }
-    }
-    names
+    inner
+        .split_once(" · ")
+        .is_some_and(|(name, _)| crate::start_lists::agent_name_ok(name))
 }
 
 #[cfg(test)]
@@ -215,11 +194,13 @@ mod tests {
         assert_eq!(answer(REAL).unwrap().as_str(), "Found 5 TODOs.\n- a.ts:1");
         let plain = "[subagent rev · m1]\nDone.";
         assert_eq!(answer(plain).unwrap().as_str(), "Done.");
-        // Not the header, a warning that is not whole on one line, a header with nothing after it: no answer.
+        // Not the header, a header without the name and separator, nothing after the header: no answer.
         assert!(answer("Found it.").is_none());
         assert!(answer("  [subagent rev · m1]\nDone.").is_none());
         assert!(answer("[subagent rev · m1\nDone.").is_none());
-        assert!(answer("[subagent rev · m1]\n[warning: a path /ac21_log\nwraps]\nDone.").is_none());
+        assert!(answer("[subagent rev m1]\nDone.").is_none());
+        assert!(answer("[subagent bad name · m1]\nDone.").is_none());
+        assert!(answer("[subagent  · m1]\nDone.").is_none());
         assert!(answer("[subagent rev · m1]").is_none());
         assert!(answer("[subagent rev · m1]\n[warning: x]\n  \n").is_none());
         // A line that merely looks like a warning inside the answer stays.
@@ -229,6 +210,24 @@ mod tests {
                 .as_str(),
             "Done.\n[warning: kept]"
         );
+        // chela's real fallback warnings carry text after the `]`; they go, the answer stays, no path leaks.
+        for warning in [
+            "[warning: the subagent gave no final text, showing the summary] (no cause recorded)",
+            "[warning: the subagent gave no final text, showing the summary] (subagent full-text not saved to /ac21_dir/full.txt: ac21_err)",
+        ] {
+            let out = format!(
+                "[subagent rev · m1 · log /ac21_log/c.jsonl]\n{warning}\nDone.\nSecond line."
+            );
+            let got = answer(&out).unwrap();
+            assert_eq!(got.as_str(), "Done.\nSecond line.");
+            for marker in ["ac21_dir", "ac21_err", "ac21_log", "warning"] {
+                assert!(!got.as_str().contains(marker));
+            }
+        }
+        // Several warning lines in a row all go.
+        let two = answer("[subagent rev · m1]\n[warning: a] (b)\n[warning: c] (d)\nAnswer\nmore")
+            .unwrap();
+        assert_eq!(two.as_str(), "Answer\nmore");
         let all = answer(REAL).unwrap();
         for marker in ["ac21_name", "ac21_model", "ac21_log"] {
             assert!(!all.as_str().contains(marker));
@@ -257,21 +256,5 @@ mod tests {
             format!("{:?}", AgentCall::from_input(&input)),
             "AgentCall(..)"
         );
-    }
-
-    #[test]
-    fn agent_names_pass_chelas_rule_only() {
-        let start = json!({"agents":[
-            {"name":"code-reviewer","description":"x","source":"project"},
-            {"name":"code-reviewer"},
-            {"name":"bad name"},
-            {"name":"-x"},
-            {"name":"Explore"},
-            {"name":7},
-            {"description":"no name"}
-        ]});
-        assert_eq!(agent_names_from_start(&start), ["code-reviewer", "Explore"]);
-        assert!(agent_names_from_start(&json!({})).is_empty());
-        assert!(!agent_name_ok(&"a".repeat(65)));
     }
 }

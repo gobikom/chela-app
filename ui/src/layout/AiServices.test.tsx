@@ -664,9 +664,9 @@ it("macOS desktop: each row has one live pill, a header Test only on the key car
   expect(within(accounts[1]!).queryByRole("button", { name: "Test ChatGPT" })).toBeNull();
   expect(within(accounts[1]!).getByRole("button", { name: `Test ${GPT.id}` })).toBeVisible();
   expect(within(accounts[2]!).queryByRole("button", { name: /^Test / })).toBeNull();
-  // Not signed in to Grok, and keyChoice offers no Grok model: its row says there is nothing to test and asks to sign in.
+  // Not signed in to Grok, and keyChoice offers no Grok model: its row asks to sign in and does not also say there is nothing to test (#527).
   expect(within(accounts[2]!).getByText("Sign in to Grok to add its models.")).toBeVisible();
-  expect(within(accounts[2]!).getByText("No Grok model in the menu to test.")).toBeVisible();
+  expect(within(accounts[2]!).queryByText("No Grok model in the menu to test.")).toBeNull();
   expect(screen.getByText("Test sends one tiny request to the service. It may use a very small part of your plan or credit.")).toBeVisible();
   expect(screen.getByText(/chela app can't check usage\./)).toBeVisible();
   expect(screen.queryByText("API keys are set up in chela itself, outside this app.")).toBeNull();
@@ -1033,7 +1033,7 @@ describe("Add a model: live list, Add by id and the Claude Code card (#491)", ()
     expect(field).not.toHaveAttribute("aria-invalid");
     await u.type(field, "kimi-k3{Enter}");
     expect(field).toHaveAttribute("aria-invalid", "true");
-    expect(within(card).getByRole("alert")).toHaveTextContent("That id can't be used. Check how it starts and its characters.");
+    expect(within(card).getByRole("alert")).toHaveTextContent(/^Start the id with opencode\/\.$/);
     expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
     // Typing again clears the mark.
     await u.type(field, "x");
@@ -1277,14 +1277,74 @@ describe("Grok and ChatGPT: Add a model by id, and Test on each model row", () =
     const { host, u, card } = await open("Grok");
     await openAddModel(u, card, "Grok");
     const field = within(card).getByLabelText("Add by id");
-    for (const bad of ["chatgpt-codex/gpt-6.2", "grok-sub/", "grok-sub/-x", "grok-4.7", "grok-sub/a b"]) {
+    const exact: Record<string, string> = {
+      "chatgpt-codex/gpt-6.2": "Start the id with grok-sub/.", "grok-sub/": "After grok-sub/, start with an English letter or a number.",
+      "grok-sub/-x": "After grok-sub/, start with an English letter or a number.", "grok-4.7": "Start the id with grok-sub/.",
+      "grok-sub/a b": "Use only English letters, numbers and these symbols: . _ : / @ + -",
+    };
+    for (const [bad, line] of Object.entries(exact)) {
       await u.clear(field);
       await u.type(field, bad);
       await u.click(within(card).getByRole("button", { name: "Add" }));
-      expect(await within(card).findByRole("alert")).toHaveTextContent("That id can't be used.");
+      expect((await within(card).findByRole("alert")).textContent).toBe(line);
       expect(field).toHaveAttribute("aria-invalid", "true");
     }
     expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
+  });
+
+  it("#527: a bad id is answered with the first rule it breaks (prefix, characters, first character, length), and never echoed", async () => {
+    const { host, u, card } = await open("Grok");
+    await openAddModel(u, card, "Grok");
+    const field = within(card).getByLabelText("Add by id");
+    const cases: [string, string][] = [
+      ["grok-4.7", "Start the id with grok-sub/."],
+      ["chatgpt-codex/gpt-6.2", "Start the id with grok-sub/."],
+      // Prefix is right but a character is not allowed, even though the first character after the slash is also wrong: characters come first.
+      ["grok-sub/-x y", "Use only English letters, numbers and these symbols: . _ : / @ + -"],
+      ["grok-sub/modèle", "Use only English letters, numbers and these symbols: . _ : / @ + -"],
+      ["grok-sub/-x", "After grok-sub/, start with an English letter or a number."],
+      ["grok-sub/", "After grok-sub/, start with an English letter or a number."],
+      [`grok-sub/${"a".repeat(120)}`, "Use 128 characters or fewer. This id has 129."],
+    ];
+    for (const [bad, line] of cases) {
+      await u.clear(field);
+      await u.type(field, bad);
+      await u.click(within(card).getByRole("button", { name: "Add" }));
+      const alert = await within(card).findByRole("alert");
+      expect(alert.textContent).toBe(line);
+      expect(alert.textContent).not.toContain("modèle");
+      expect(alert.textContent).not.toContain("-x");
+    }
+    expect(host.calls.filter((c) => c.action === "model")).toEqual([]);
+  });
+
+  it("#527: an empty or .. segment has its own line; the general line is only for the host's refusal", async () => {
+    const { u, card } = await open("Grok");
+    await openAddModel(u, card, "Grok");
+    const field = within(card).getByLabelText("Add by id");
+    for (const bad of ["grok-sub/a//b", "grok-sub/a/../b"]) {
+      await u.clear(field);
+      await u.type(field, bad);
+      await u.click(within(card).getByRole("button", { name: "Add" }));
+      expect((await within(card).findByRole("alert")).textContent).toBe("Don't use // or .. in the id.");
+    }
+  });
+
+  it("#527: every hint ends by saying the id is at most 128 characters", () => {
+    for (const p of ["opencode", "claude_code", "grok", "chatgpt"]) expect(i18n.t(`ai.models.id_hint.${p}`)).toMatch(/Up to 128 characters\.$/);
+  });
+
+  it("#527: a model the config owns has a hidden 36 px spacer where a switch sits, so its name starts at the same edge", async () => {
+    const { card } = await open("ChatGPT");
+    // The owned row's id line is the one whose name block has no switch before it.
+    const name = within(card).getAllByText(GPT.id).find((el) => el.parentElement?.parentElement?.querySelector("[role=switch]") == null)!;
+    const body = name.parentElement!;
+    const spacer = body.previousElementSibling as HTMLElement;
+    expect(spacer).toHaveAttribute("aria-hidden", "true");
+    expect(spacer.className).toContain("w-9");
+    expect(spacer.textContent).toBe("");
+    expect(spacer.tabIndex).toBe(-1);
+    expect(spacer.parentElement).toBe(body.parentElement);
   });
 
   it("adding an id sends one closed request, turns the switch on, and the new row has its own Test", async () => {

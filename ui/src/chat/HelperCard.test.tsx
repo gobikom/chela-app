@@ -136,7 +136,7 @@ describe("the live helper card", () => {
     rerender(turn([step("t0", { status: "error" })], [helper(0, { status: "error" })]));
     expect(screen.getByText("No answer: the helper did not finish.")).toBeInTheDocument();
     rerender(turn([step("t0", { status: "ok" })], [helper(0, { status: "ok" })]));
-    expect(screen.getByText("The helper didn't send back an answer.")).toBeInTheDocument();
+    expect(screen.getByText("No answer to show.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
   });
 

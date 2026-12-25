@@ -39,7 +39,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?" } as const;
+  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -49,7 +49,7 @@ describe("protocol mirror", () => {
     // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
     // The same attribute on the two optional lists of `TaskInfo` (#222, #224): sent only when chela reported them.
     body = body.replace(/^ {4}TaskInfo \{[^}]*\},/gm, (block) =>
-      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<Vec<InstructionRow>>|Option<bool>),/g, "$1: $2,"));
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<AgentList>|Option<Vec<InstructionRow>>|Option<bool>),/g, "$1: $2,"));
     // The optional `command` of `tool_started` and `exit` of `tool_finished` (#476): sent only for a shell command / an exit failure.
     body = body.replace(/^ {4}(?:ToolStarted|ToolFinished) \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<CommandText>|Option<u8>),/g, "$1: $2,"));
@@ -74,7 +74,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "agent-list?": { items: [{ name: "a", source: "user" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error" } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -386,6 +386,27 @@ describe("protocol mirror", () => {
       event: { type: "task_info", folder: "/w", sandbox: null, model: "agent/claude-sonnet-5", provider: "claude_code", ...NO_COUNTS },
     });
   });
+  it("re-checks the agent list: bad names and sources are counted, a description is cleaned and cut, markup stays text", () => {
+    const frame = (agent_list: unknown) => classifyEvent(JSON.stringify({ type: "task_info", folder: "~/a", sandbox: null, model: "m1", provider: "anthropic", skills: null, connectors: null, agent_list }));
+    const list = (agent_list: unknown) => (frame(agent_list) as { event: { agent_list?: unknown } }).event.agent_list;
+    expect(list({ items: [
+      { name: "My.Agent_2", source: "user", description: "  Reads\n\u202Eonly   <b>x</b>  " },
+      { name: "My.Agent_2", source: "project" },
+      { name: "a b", source: "project" }, { name: "../x", source: "project" }, { name: "ok", source: "elsewhere" }, { name: 7, source: "user" },
+      { name: "plain", source: "built_in", description: 5 },
+    ], hidden: 1 })).toEqual({
+      items: [{ name: "My.Agent_2", source: "user", description: "Reads only <b>x</b>" }, { name: "plain", source: "built_in" }],
+      hidden: 6,
+    });
+    const long = list({ items: [{ name: "a", source: "user", description: "d".repeat(500) }], hidden: 0 }) as { items: { description: string }[] };
+    expect([...long.items[0]!.description]).toHaveLength(240);
+    // Joiners (Thai, emoji) stay; zero-width space and direction marks go: the same list as the bridge's.
+    expect(list({ items: [{ name: "a", source: "user", description: "a\u200Cb\u200D\u200Bc\u200Ed\u00ADe" }], hidden: 0 })).toEqual({ items: [{ name: "a", source: "user", description: "a\u200Cb\u200Dcde" }], hidden: 0 });
+    expect(list({ items: [], hidden: 0 })).toBeUndefined();
+    expect(list("x")).toBeUndefined();
+    const many = Array.from({ length: 205 }, (_, i) => ({ name: `a${i}`, source: "user" }));
+    expect(list({ items: many, hidden: 0 })).toMatchObject({ hidden: 5 });
+  });
   it("reads chela's skill names and instruction layers from the shared fixture, only when present (#222, #224)", () => {
     const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_lists.json"), "utf8").trim();
     expect(classifyEvent(golden)).toEqual({
@@ -394,6 +415,7 @@ describe("protocol mirror", () => {
         type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
         skills: 3, connectors: 0, confined: true,
         skill_list: { items: [{ name: "review:quick", source: "project_commands" }, { name: "format", source: "project_skills" }], hidden: 1 },
+        agent_list: { items: [{ name: "code-reviewer", source: "project", description: "Reviews a change for bugs." }, { name: "general", source: "built_in" }], hidden: 2 },
         instructions: [{ kind: "claude", loaded: true, file_count: 1, deduplicated: false }, { kind: "codex", loaded: false, file_count: 0, deduplicated: true }],
         skill_details: true,
       },
@@ -401,6 +423,7 @@ describe("protocol mirror", () => {
     // An older bridge or chela: neither key is on the event.
     const plain = classifyEvent(readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info.json"), "utf8")) as { event: object };
     expect(plain.event).not.toHaveProperty("skill_list");
+    expect(plain.event).not.toHaveProperty("agent_list");
     expect(plain.event).not.toHaveProperty("skill_details");
     expect(plain.event).not.toHaveProperty("instructions");
   });

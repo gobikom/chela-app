@@ -158,6 +158,7 @@ impl TaskInfo {
             skills: counts.skills,
             connectors: counts.connectors,
             skill_list: lists.skills.clone(),
+            agent_list: lists.agents.clone(),
             instructions: lists.instructions.clone(),
             skill_details: Some(true),
         }
@@ -390,7 +391,11 @@ pub fn spawn_with_preview_limits(
             skills: lists.skills.clone(),
             skill_root,
             skill_launch,
-            agents: crate::helper_text::agent_names_from_start(&wire.start),
+            agents: lists
+                .agents
+                .as_ref()
+                .map(|l| l.items.iter().map(|i| i.name.clone()).collect())
+                .unwrap_or_default(),
         },
     ));
     Handle {

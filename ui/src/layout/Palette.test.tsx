@@ -216,7 +216,7 @@ describe("content", () => {
     await userEvent.setup().click(searchButton());
     expect(names()).toEqual([
       "Task 1 · DownloadsWorking", "Task 2 · ShopDone",
-      "New task", "Changes", "Skills", "Connectors",
+      "New task", "Changes", "Skills and agents", "Connectors",
       "Settings › AI services", "Settings › Instructions", "Settings", "Settings › Safety", "Settings › Language & display", "Settings › Chat history", "Settings › About",
       "New task in another folder…", "เปลี่ยนภาษาเป็นไทย", "Theme: Dark", "Theme: Light", "Theme: SystemCurrent", expect.stringMatching(/^Keyboard shortcuts/),
     ]);
@@ -232,7 +232,8 @@ describe("content", () => {
   it("omits Attach, Agents, MCP and technical details, and omits Model while there is no choice to make", async () => {
     shell();
     await userEvent.setup().click(searchButton());
-    const all = names().join("|");
+    // The "Skills and agents" screen is the one place agents are named; no other entry is about agents.
+    const all = names().filter((name) => name !== "Skills and agents").join("|");
     for (const word of [/attach/i, /agent/i, /mcp/i, /technical/i, /model/i]) expect(all).not.toMatch(word);
   });
 

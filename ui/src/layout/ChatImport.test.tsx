@@ -609,12 +609,89 @@ describe("ChatImport picker", () => {
       expect(chip.nextElementSibling).toHaveTextContent("Claude Code");
       expect(chip.querySelector("svg[aria-hidden=true]")).not.toBeNull();
       expect(chip.className).toContain("rounded-full");
+      // #527: the chip gives way before the title: it shrinks down to the icon and a few letters.
       expect(chip.className).toContain("max-w-[150px]");
+      // The title keeps a real share of the row, so when space runs out the chip's shrink takes the squeeze first.
+      expect(first.querySelector("label")!.className).toContain("min-w-[120px]");
+      expect(chip.className).toContain("min-w-[66px]");
+      expect(chip.className).toContain("shrink");
       expect(chip.querySelector("bdi")!.getAttribute("dir")).toBe("auto");
       const box = first.querySelector("input[type=checkbox]") as HTMLInputElement;
       expect(box.getAttribute("aria-describedby")!.split(" ")).toContain(chip.id);
       expect(chip.textContent).toBe(`${en["settings.history.folder_label"]}: shop`);
       expect(chip.querySelector(".sr-only")).not.toBeNull();
+    });
+
+    it("#527: the folder select is capped at 200px; find keeps at least 180px", async () => {
+      host({ rows: Array.from({ length: 21 }, (_, i) => row(i + 1, { folder: i === 0 ? "a-very-long-quarterly-sales-meeting-summary-2026" : "shop" })), src: sources(21) });
+      show();
+      await ready();
+      expect(folders()!.className).toContain("max-w-[200px]");
+      expect(folders()!.className).toContain("text-ellipsis");
+      expect(document.querySelector("[data-import-find]")!.parentElement!.className).toContain("min-w-[180px]");
+    });
+
+    it("#527: a row title wraps to two lines at most, carries the full title as a tooltip, and the name of the checkbox is unchanged", async () => {
+      const long = "Plan the Q1 invoice follow-up emails for overdue customers and also the reminders";
+      host({ rows: [row(1, { title: long, folder: "shop" }), row(2)], src: sources(2) });
+      show();
+      await ready();
+      const label = screen.getByText(long);
+      expect(label).toHaveAttribute("title", long);
+      expect(label.className).toContain("line-clamp-2");
+      expect(label.className).not.toContain("truncate");
+      expect(checks()[0]).toHaveAccessibleName(long);
+    });
+
+    it("#527: folders with no chat under the current filter stay in place but are disabled; the chosen one stays enabled", async () => {
+      host({ rows: [row(1, { folder: "shop" }), row(2, { folder: "docs", source: "codex" }), row(3, { folder: "docs", source: "codex" }), row(4, { folder: null })], src: sources(2, 2) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      const states = () => [...folders()!.options].map((o) => `${o.text}:${o.disabled ? "off" : "on"}`);
+      expect(states()).toEqual([`${en["settings.history.folder_all"]}:on`, "docs (2):on", "shop (1):on", `${en["settings.history.folder_none"]} (1):on`]);
+      await user.click(within(document.querySelector("[data-import-provider]") as HTMLElement).getByText("Codex"));
+      // The order does not move; the ones with no chat now are dimmed, including No folder.
+      expect(states()).toEqual([`${en["settings.history.folder_all"]}:on`, "docs (2):on", "shop (0):off", `${en["settings.history.folder_none"]} (0):off`]);
+      // A chosen folder keeps being selectable even when its count drops to 0.
+      await user.click(within(document.querySelector("[data-import-provider]") as HTMLElement).getByText("Claude Code"));
+      await user.selectOptions(folders()!, "shop (1)");
+      await user.click(within(document.querySelector("[data-import-provider]") as HTMLElement).getByText("Codex"));
+      expect(folders()!.value).toBe("f:shop");
+      expect(states()).toEqual([`${en["settings.history.folder_all"]}:on`, "docs (2):on", "shop (0):on", `${en["settings.history.folder_none"]} (0):off`]);
+    });
+
+    it("#527: No folder stays enabled when it is the chosen one and its count drops to 0", async () => {
+      host({ rows: [row(1, { folder: "shop" }), row(2, { folder: "docs", source: "codex" }), row(3, { folder: null })], src: sources(2, 1) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await user.selectOptions(folders()!, `${en["settings.history.folder_none"]} (1)`);
+      await user.click(within(document.querySelector("[data-import-provider]") as HTMLElement).getByText("Codex"));
+      expect(folders()!.value).toBe("none");
+      const none = [...folders()!.options].find((o) => o.value === "none")!;
+      expect(none.text).toBe(`${en["settings.history.folder_none"]} (0)`);
+      expect(none.disabled).toBe(false);
+      expect([...folders()!.options].filter((o) => o.disabled).map((o) => o.text)).toEqual(["shop (0)"]);
+    });
+
+    it("#527: chats imported together reach the list newest first by their own date, ties by title, whatever order they were ticked in", async () => {
+      const titles: Record<number, string> = { 1: "Zeta", 2: "Beta", 3: "Gamma", 4: "Alpha" };
+      const dates: Record<number, number> = { 1: 1766000000000, 2: 1766300000000, 3: 1766100000000, 4: 1766300000000 };
+      const h = host({
+        rows: [1, 2, 3, 4].map((id) => row(id, { title: titles[id], modified: dates[id] })), src: sources(4),
+        items: (ids) => ids.map((id) => ({ id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false, title: titles[id], folder: null })),
+      });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      // Ticked in an order that is not the date order.
+      for (const box of [...checks()].reverse()) await user.click(box);
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent("Imported 4 chats."));
+      expect(h.requests.find((r) => r.action === "import_sources")!.ids).toEqual([4, 2, 3, 1]);
+      expect(kept().map((task) => task.name)).toEqual(["Alpha", "Beta", "Gamma", "Zeta"]);
+      expect(new Set(kept().map((task) => task.closedAt)).size).toBe(4);
     });
 
     it("the counts in the select follow the provider filter and find, the order does not move", async () => {
