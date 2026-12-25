@@ -1,5 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -86,12 +86,20 @@ export const HELPER_LIMIT = 200;
 /**
  * One chela helper (sub-agent) of this task. `number` is the bridge's own counter. `status` is `running` until the
  * bridge reports the end, or `stopped` when the turn, the agent or the connection ended first. Times are the UI's own
- * clock (`startedAt`, `endedAt`); `durationSecs` is chela's figure when it sent one. Nothing else of the helper is kept.
+ * clock (`startedAt`, `endedAt`); `durationSecs` is chela's figure when it sent one.
+ *
+ * Details (owner decision 2026-12-25): `step` joins the helper to its `agent` tool step; `agent` is a custom agent's name chela
+ * itself listed; `tools` / `last` are chela's latest progress; `description`, `prompt` and `answer` are the model's own text.
+ * All of it is untrusted text for the person's screen only (a text node, never markup), is never logged or written anywhere,
+ * lives only as long as the open chat, and is dropped by `clearHelperDetails` when the chat closes.
  */
 export type Helper = {
   number: number; kind: HelperKind; model: string | null;
   status: "running" | "stopped" | HelperStatus;
   startedAt: number; endedAt: number | null; durationSecs: number | null;
+  step: string | null; agent: string | null;
+  background: boolean; tools: number | null; last: HelperTool | null;
+  description: string | null; prompt: string | null; answer: string | null;
 };
 
 /** Every helper still running becomes `stopped` (no change, and the same array, when none runs). */
@@ -259,6 +267,11 @@ export type State = {
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
+  /** "Show in chat" on a helper (or any step id): the chat opens that step's card and focuses it. `n` changes on every request, so asking twice works. */
+  showStepRequest: { id: string; n: number } | null;
+  showStep: (id: string) => void;
+  /** Drops every helper's description, prompt and answer (the chat closed). The rows themselves stay as counts and states. */
+  clearHelperDetails: () => void;
   /**
    * The user picked `path`: it shows as loading. Returns the id of the request to send now when none is in flight, or
    * null when one is, and this pick waits (replacing any earlier waiting pick) until `previewDue` hands it out.
@@ -423,6 +436,7 @@ export function createTaskStore(): TaskStore {
     approvalStatus: null,
     changes: null,
     helpers: [],
+    showStepRequest: null,
     preview: null,
     previewOut: null,
     previewNext: null,
@@ -464,6 +478,11 @@ export function createTaskStore(): TaskStore {
         : message),
     })),
     fail: (code) => set({ error: code }),
+    showStep: (id) => set((s) => ({ showStepRequest: { id, n: (s.showStepRequest?.n ?? 0) + 1 } })),
+    clearHelperDetails: () => set((s) => ({
+      helpers: s.helpers.map((h) => ({ ...h, description: null, prompt: null, answer: null })),
+      showStepRequest: null,
+    })),
     previewAsk: (path) => {
       const { previewOut, previewSeq } = get();
       if (previewOut !== null) {
@@ -540,7 +559,10 @@ export function createTaskStore(): TaskStore {
               stopSent: false,
               stoppedByYou: false,
               error: null,
-              helpers: stopHelpers(s.helpers, now),
+              // A new turn's steps are new: an earlier turn's helpers lose their text and their step (nothing joins them to a card any more).
+              // A turn replayed to a reattached socket is the same turn, so its helpers keep both.
+              helpers: resumed !== null ? stopHelpers(s.helpers, now) : stopHelpers(s.helpers, now).map((h) => (h.step === null && h.description === null && h.prompt === null && h.answer === null ? h : { ...h, step: null, description: null, prompt: null, answer: null })),
+              showStepRequest: null,
               // The reply keeps its incomplete mark when it is continued: text said during the outage is not recovered.
               messages: resumed ? s.messages : [...base, { id: nextId(), role: "assistant", text: "" }],
             };
@@ -633,11 +655,26 @@ export function createTaskStore(): TaskStore {
           case "helper_started":
             // A number already known, or a start outside a turn, is ignored (the bridge never repeats one).
             return !s.running || s.helpers.some((h) => h.number === event.helper) ? {} : {
-              helpers: [...s.helpers, { number: event.helper, kind: event.kind, model: event.model, status: "running" as const, startedAt: now, endedAt: null, durationSecs: null }].slice(-HELPER_LIMIT),
+              helpers: [...s.helpers, {
+                number: event.helper, kind: event.kind, model: event.model, status: "running" as const, startedAt: now, endedAt: null, durationSecs: null,
+                step: event.step ?? null, agent: event.agent ?? null, background: event.background === true, tools: null, last: null,
+                description: event.description ?? null, prompt: event.prompt ?? null, answer: null,
+              }].slice(-HELPER_LIMIT),
             };
-          case "helper_ended":
-            // Only a running helper ends; an unknown, stopped or already ended one is ignored.
+          case "helper_progress":
+            // Only a running helper has progress; a late report for one that ended is ignored.
             return s.helpers.some((h) => h.number === event.helper && h.status === "running") ? {
+              helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, tools: event.tools, last: event.last } : h)),
+            } : {};
+          case "helper_answer":
+            // The answer of a helper this task knows; the first one stands.
+            return s.helpers.some((h) => h.number === event.helper && h.answer === null) ? {
+              helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, answer: event.text } : h)),
+            } : {};
+          case "helper_ended":
+            // Only a running helper ends (or a stopped one of the running turn, started after it began); an unknown or already ended one is ignored.
+            // A helper `stopped` by a drop of the socket or lost events, while this turn still runs, is settled by its real end.
+            return s.helpers.some((h) => h.number === event.helper && (h.status === "running" || (h.status === "stopped" && s.running && (s.resumed || (s.turnStartedAt !== null && h.startedAt >= s.turnStartedAt))))) ? {
               helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, status: event.status, endedAt: now, durationSecs: event.duration_secs } : h)),
             } : {};
           case "approval_status":

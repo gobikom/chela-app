@@ -15,6 +15,8 @@ type Props = {
   className?: string;
   /** `group` (default): a bold header above a body. `row`: a plain list row (a step) that opens to show its body; the chevron sits at the end. */
   variant?: "group" | "row";
+  /** The id of an element whose text describes the button (its `aria-describedby`): for a changing line that must not be part of the button's name. */
+  describedBy?: string;
 };
 
 // A collapsible group: a full-width header button (`aria-expanded`, `aria-controls`) with a chevron that turns 90 degrees when open, the label
@@ -24,14 +26,14 @@ const HEAD = `flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start t
 const ROW_HEAD = `flex min-h-7 w-full items-center gap-2 rounded-md px-1 text-start text-13 text-text2 hover:bg-ctl-h hover:text-fg ${FOCUS_INSET}`;
 
 export const Disclosure = forwardRef<HTMLButtonElement, Props>(function Disclosure(
-  { label, count, open, onToggle, children, className = "", variant = "group" },
+  { label, count, open, onToggle, children, className = "", variant = "group", describedBy },
   ref,
 ) {
   const body = useId();
   if (variant === "row") {
     return (
       <section className={className}>
-        <button ref={ref} type="button" aria-expanded={open} aria-controls={body} onClick={onToggle} className={ROW_HEAD}>
+        <button ref={ref} type="button" aria-expanded={open} aria-controls={body} aria-describedby={describedBy} onClick={onToggle} className={ROW_HEAD}>
           <span className="flex min-w-0 flex-1 items-center gap-2">{label}</span>
           {count !== undefined && <Badge>{count}</Badge>}
           <span aria-hidden="true" className={`inline-flex shrink-0 ${open ? "rotate-90" : ""}`}><Icon name="chevron" size={14} /></span>
@@ -42,7 +44,7 @@ export const Disclosure = forwardRef<HTMLButtonElement, Props>(function Disclosu
   }
   return (
     <section className={className}>
-      <button ref={ref} type="button" aria-expanded={open} aria-controls={body} onClick={onToggle} className={`${HEAD} mb-1.5`}>
+      <button ref={ref} type="button" aria-expanded={open} aria-controls={body} aria-describedby={describedBy} onClick={onToggle} className={`${HEAD} mb-1.5`}>
         <span aria-hidden="true" className={`inline-flex shrink-0 ${open ? "rotate-90" : ""}`}><Icon name="chevron" size={14} /></span>
         <span className="min-w-0 flex-1">{label}</span>
         {count !== undefined && <Badge>{count}</Badge>}

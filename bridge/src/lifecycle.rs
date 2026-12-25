@@ -392,6 +392,11 @@ pub fn spawn_with_preview_limits(
             skills: lists.skills.clone(),
             skill_root,
             skill_launch,
+            agents: lists
+                .agents
+                .as_ref()
+                .map(|l| l.items.iter().map(|i| i.name.clone()).collect())
+                .unwrap_or_default(),
             skill_prompts: lists.skill_prompts,
         },
     ));
@@ -442,6 +447,8 @@ struct Shared {
     /// What the launch folder held for each listed skill when the task started: a description is
     /// read only from a file that is still exactly that one (see `skill_info`).
     skill_launch: Arc<crate::skill_info::Launch>,
+    /// The agent names chela listed in `process_start.agents`: the only custom helper names the page may be told.
+    agents: Vec<String>,
     /// chela takes a prompt's `skill` (chela >= 1.62.0). Otherwise the bridge writes `/name args` as the text.
     skill_prompts: bool,
 }
@@ -851,6 +858,8 @@ async fn drive(
         Some(root) => Session::with_root(root),
         None => Session::default(),
     };
+    let mut session = session;
+    session.set_agent_names(state.agents.clone());
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
     // The open turn (if any) with what it is compared against; the number of the latest turn;
     // and the prompts written whose turn has not started, each with its own baseline bound to
@@ -1318,6 +1327,7 @@ mod tests {
             skills: None,
             skill_root: None,
             skill_launch: Arc::default(),
+            agents: Vec::new(),
             skill_prompts: false,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
@@ -1368,6 +1378,7 @@ mod tests {
                 root: root.to_string_lossy().into(),
             }),
             skill_launch: Arc::default(),
+            agents: Vec::new(),
             skill_prompts: false,
         }
     }
@@ -1858,6 +1869,7 @@ mod tests {
             skills: None,
             skill_root: None,
             skill_launch: Arc::default(),
+            agents: Vec::new(),
             skill_prompts: false,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
@@ -2313,6 +2325,7 @@ mod tests {
                 skills: None,
                 skill_root: None,
                 skill_launch: Arc::default(),
+                agents: Vec::new(),
                 skill_prompts: false,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(

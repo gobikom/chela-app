@@ -1,0 +1,15 @@
+{"type":"turn_start"}
+{"type":"tool_call","id":"toolu_10","name":"agent","input":"{\"subagent_type\":\"Explore\",\"description\":\"Find where totals are calculated\",\"prompt\":\"Look in src/checkout. Do not edit any file.\"}"}
+{"type":"subagent_start","call_id":"toolu_10","subagent_type":"Explore","model":"agent/claude-sonnet-5","child_agent_id":"ac21_marker"}
+{"type":"subagent_progress","call_id":"toolu_10","state":"running","tools":3,"last_tool_kind":"search","elapsed_secs":4.2}
+{"type":"subagent_progress","call_id":"toolu_10","state":"running","tools":3,"last_tool_kind":"search","elapsed_secs":4.6}
+{"type":"subagent_progress","call_id":"toolu_10","state":"running","tools":7,"last_tool_kind":"ac21_marker","elapsed_secs":6.1}
+{"type":"subagent_progress","call_id":"toolu_unknown","state":"running","tools":1,"last_tool_kind":"read","elapsed_secs":1.0}
+{"type":"subagent_end","call_id":"toolu_10","status":"ok","duration_secs":7.4,"cost_usd":0.04,"child_log":"/ac21_marker/log"}
+{"type":"subagent_progress","call_id":"toolu_10","state":"running","tools":8,"last_tool_kind":"read","elapsed_secs":8.0}
+{"type":"tool_result","id":"toolu_10","output":"[subagent ac21_marker · ac21_marker/model · log /ac21_marker/child.jsonl]\n[warning: tools not available to this subagent and dropped: web]\nTotals are computed in total.ts (computeTotal).","is_error":false}
+{"type":"tool_call","id":"toolu_11","name":"agent","input":"{\"subagent_type\":\"unlisted-agent\",\"description\":\"d\",\"prompt\":\"p\"}"}
+{"type":"subagent_start","call_id":"toolu_11","subagent_type":"unlisted-agent","model":"agent/claude-sonnet-5","child_agent_id":"ac21_marker"}
+{"type":"subagent_end","call_id":"toolu_11","status":"error","duration_secs":1.0}
+{"type":"tool_result","id":"toolu_11","output":"the helper failed","is_error":true}
+{"type":"turn_end","stop_reason":"done"}

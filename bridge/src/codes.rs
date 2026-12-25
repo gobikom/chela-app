@@ -108,6 +108,7 @@ const EVENT_TYPES: &[&str] = &[
     "skill_loaded",
     "spawn_decision",
     "subagent_end",
+    "subagent_progress",
     "subagent_start",
     "task_end",
     "task_start",

@@ -11,6 +11,14 @@ import { SafetyModeProvider } from "./safety";
 import { ManagedApp } from "../ManagedApp";
 import { SHOW_APPROVAL_DETAILS } from "../chat/approval-details";
 import { FixtureSocket } from "../test/fixture-socket";
+import type { TaskStore } from "../bridge/store";
+
+// Every task store the deck makes, so a test can look at one after its task is gone.
+const made = vi.hoisted(() => [] as unknown[]);
+vi.mock("../bridge/store", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../bridge/store")>();
+  return { ...real, createTaskStore: () => { const store = real.createTaskStore(); made.push(store); return store; } };
+});
 
 /** "+" opens Home; pick a folder (no recents in these snapshots), type a message and press Send. */
 const startTask = (user: ReturnType<typeof userEvent.setup>, folder = "~/project") =>
@@ -201,7 +209,11 @@ it("keeps two live clients and drafts independent across selection and closes an
     b.frame({ type: "turn_started" });
     b.frame({ type: "text", text: "partial B" });
     b.frame({ type: "approval_status", waiting: true });
+    b.frame({ type: "helper_started", helper: 0, kind: "fork", model: null, step: "t1", description: "private description", prompt: "private prompt" });
+    b.frame({ type: "helper_answer", helper: 0, text: "private answer" });
   });
+  const helperStore = (made as TaskStore[]).find((store) => store.getState().helpers.length > 0)!;
+  expect(helperStore.getState().helpers[0]).toMatchObject({ description: "private description", answer: "private answer" });
   expect(await active().findByText("partial B")).toBeVisible();
   await user.click(tab);
   expect(active().getByRole("textbox")).toHaveValue("draft A");
@@ -228,6 +240,8 @@ it("keeps two live clients and drafts independent across selection and closes an
   }
   view.rerender(<ManagedDeck {...props} tasks={snapshot.tasks.slice(0, 1)} />);
   expect(b.closed).toBe(true);
+  // The chat is closed: the helper's text is gone from memory, its counts and state stay.
+  expect(helperStore.getState().helpers[0]).toMatchObject({ description: null, prompt: null, answer: null, number: 0 });
   expect(a.closed).toBe(false);
   act(() => b.frame({ type: "text", text: "closed task" }));
   expect(active().queryByText("closed task")).toBeNull();

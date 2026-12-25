@@ -3,16 +3,15 @@ import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import type { Helper } from "../bridge/store";
 import { modelLabel, useModelChoice } from "./model-choice";
+import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
+import { HelperName, progressText } from "../chat/HelperCard";
+import { STATUS_KEY, clock, helperElapsed } from "../chat/helper-time";
 
 /** At most this many rows are drawn; the rest are counted. */
 export const HELPER_ROWS = 12;
 
-/** Elapsed seconds as m:ss ("0:07", "1:01", "61:05"). */
-export function clock(seconds: number): string {
-  const whole = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-}
+export { clock };
 
 /** The UI clock, ticking once per second only while `active`. It feeds plain text, never a live region. */
 function useNow(active: boolean): number {
@@ -25,10 +24,6 @@ function useNow(active: boolean): number {
   }, [active]);
   return now;
 }
-
-const STATUS_KEY = {
-  running: "running", ok: "done", error: "failed", timeout: "timed_out", interrupted: "stopped", stopped: "stopped", other: "unknown",
-} as const satisfies Record<Helper["status"], string>;
 
 /** A decorative mark; the status is always said in words beside it. */
 function Mark({ status }: { status: Helper["status"] }) {
@@ -50,6 +45,8 @@ export function Helpers() {
   const { t } = useTranslation();
   const helpers = useOwner((s) => s.helpers);
   const taskModel = useOwner((s) => s.taskInfo?.model ?? null);
+  const steps = useOwner((s) => s.steps);
+  const showStep = useOwner((s) => s.showStep);
   const { models } = useModelChoice();
   const running = helpers.filter((h) => h.status === "running").length;
   const now = useNow(running > 0);
@@ -58,8 +55,6 @@ export function Helpers() {
   const shown = rows.slice(0, HELPER_ROWS);
   // A model id is drawn only when it is one this app already knows (offered, or this task's own); any other reads "—".
   const label = (id: string | null) => (id !== null && (id === taskModel || models.some((m) => m.id === id)) ? modelLabel(id) : "—");
-  const elapsed = (h: Helper) =>
-    h.status === "running" ? (now - h.startedAt) / 1000 : (h.durationSecs ?? ((h.endedAt ?? h.startedAt) - h.startedAt) / 1000);
   return (
     <Card as="section" aria-labelledby="helpers-title">
       <h2 id="helpers-title" className="text-sm font-semibold">{t("workspace.helpers.title")}</h2>
@@ -71,13 +66,19 @@ export function Helpers() {
           <li key={h.number} data-helper={h.status} className="flex items-center gap-2">
             <Mark status={h.status} />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-              <span className="font-medium text-fg">{t(`workspace.helpers.kind.${h.kind}`)}</span>
+              <span className="font-medium text-fg"><HelperName helper={h} /></span>
               {" · "}
               <bdi dir="ltr">{label(h.model)}</bdi>
               {" · "}
               {t(`workspace.helpers.status.${STATUS_KEY[h.status]}`)}
+              {/* chela's own counts, plain text (never a live region): "7 tools · last: search" */}
+              {h.status === "running" && progressText(h, t) !== null && <span data-helper-progress className="block text-xs">{progressText(h, t)}</span>}
+              {/* The card of the helper's step, while that step is still in the chat. */}
+              {h.step !== null && steps.some((st) => st.id === h.step) && (
+                <span className="mt-0.5 block"><Button variant="ghost" size="sm" className="-ms-2" onClick={() => showStep(h.step!)}>{t("workspace.helpers.show_in_chat")}</Button></span>
+              )}
             </span>
-            <span className="shrink-0 tabular-nums">{clock(elapsed(h))}</span>
+            <span className="shrink-0 tabular-nums">{clock(helperElapsed(h, now))}</span>
           </li>
         ))}
       </ul>

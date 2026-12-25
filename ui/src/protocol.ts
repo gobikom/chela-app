@@ -23,6 +23,21 @@ export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
 /** What kind of helper chela started (bridge/src/protocol.rs `HelperKind`): fixed codes, never chela's own type text (#21). */
 export const HELPER_KINDS = ["general", "explore", "fork", "custom", "other"] as const;
 export type HelperKind = (typeof HELPER_KINDS)[number];
+/** The kind of tool a helper used last (bridge/src/protocol.rs `HelperTool`): fixed codes, never a tool name or argument. */
+export const HELPER_TOOLS = ["read", "search", "edit", "command", "web", "connector", "other"] as const;
+export type HelperTool = (typeof HELPER_TOOLS)[number];
+/** The longest tool count a helper progress report carries (bridge/src/lifecycle.rs `MAX_COUNT`). */
+export const MAX_HELPER_TOOLS = 9999;
+/**
+ * The most characters of a helper's description, prompt and answer the page keeps (bridge/src/helper_text.rs; one more than the
+ * bridge's bound, for its cut marker). All three are the model's own text, for the person's screen only: drawn as text nodes,
+ * never logged, never stored beyond the open chat (owner decision 2026-12-25).
+ */
+export const MAX_HELPER_DESCRIPTION = 301;
+export const MAX_HELPER_PROMPT = 20001;
+export const MAX_HELPER_ANSWER = 50001;
+/** A custom agent name the UI will render: chela's own list rule `^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$` (the bridge checks the same). */
+export const agentNameOk = (name: unknown): name is string => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$/.test(name);
 /** How a helper ended (bridge/src/protocol.rs `HelperStatus`). The UI adds `stopped` (the turn or agent ended first) in its store. */
 export const HELPER_STATUSES = ["ok", "error", "timeout", "interrupted", "other"] as const;
 export type HelperStatus = (typeof HELPER_STATUSES)[number];
@@ -160,7 +175,21 @@ export type UiEvent =
     skill_prompts?: true;
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
-  | { type: "helper_started"; helper: number; kind: HelperKind; model: string | null }
+  | {
+    type: "helper_started"; helper: number; kind: HelperKind; model: string | null;
+    /** The id of the `agent` tool step this helper runs for (an id `tool_started` already sent); absent when none was seen. */
+    step?: string;
+    /** A custom agent's name, only when chela itself listed it. */
+    agent?: string;
+    /** The model started this helper in the background: its answer goes back to chela, not to the page. */
+    background?: true;
+    /** What the model asked: for the person's screen only (see MAX_HELPER_DESCRIPTION). */
+    description?: string; prompt?: string;
+  }
+  /** A running helper's counts (chela's, at most one per 2 s): a tool count, the kind of the last tool and chela's elapsed seconds. */
+  | { type: "helper_progress"; helper: number; tools: number; last: HelperTool; elapsed_secs: number | null }
+  /** The final answer of a helper that finished, for the person's screen only. */
+  | { type: "helper_answer"; helper: number; text: string }
   | { type: "helper_ended"; helper: number; status: HelperStatus; duration_secs: number | null }
   | { type: "changed_files"; files: string[]; more: number; outside: number; unshown: number; unlisted: boolean }
   /**
@@ -197,8 +226,6 @@ export type AgentList = { items: { name: string; source: AgentSource; descriptio
 export const MAX_AGENT_NAMES = 200;
 /** The longest agent description the UI keeps, in characters (the bridge cuts at the same number). */
 export const MAX_AGENT_DESCRIPTION = 240;
-/** An agent name the UI will render: `^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$` (the bridge checks the same; the UI checks again). */
-export const agentNameOk = (name: unknown): name is string => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$/.test(name);
 /** The instruction layers chela reports (bridge/src/protocol.rs `InstructionKind`). */
 export const INSTRUCTION_KINDS = ["claude", "codex", "chela", "folder"] as const;
 export type InstructionKind = (typeof INSTRUCTION_KINDS)[number];
@@ -231,6 +258,8 @@ export const EVENT_TYPES = [
   "approval_status",
   "task_info",
   "helper_started",
+  "helper_progress",
+  "helper_answer",
   "helper_ended",
   "changed_files",
   "preview",
@@ -240,7 +269,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -268,7 +297,9 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
     skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?",
   },
-  helper_started: { helper: "count", kind: "helper-kind", model: "string" },
+  helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", background: "boolean?", description: "helper-text?", prompt: "helper-text?" },
+  helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
+  helper_answer: { helper: "count", text: "string" },
   helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
@@ -367,6 +398,22 @@ function readToolDetail(value: unknown): ToolDetail | undefined {
   };
 }
 
+/** The longest `helper_started.step` the UI accepts: a chela call id (the bridge keeps at most 256 bytes). */
+const MAX_HELPER_STEP_ID = 256;
+
+/**
+ * A helper's description, prompt or answer: text with no control or format characters (bidi marks, zero-width spaces) and no line or paragraph
+ * separator, except newline, tab and the joiners U+200C / U+200D that Thai and emoji text need (the bridge's rule, bridge/src/helper_text.rs `keep`);
+ * cut to `max` characters counted as code points, so a pair of surrogates is never split; undefined when it is not text or is empty.
+ */
+function readHelperText(value: unknown, max: number): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const clean = value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, (c) => (c === "\n" || c === "\t" || c === "\u200C" || c === "\u200D" ? c : ""));
+  if (clean.trim().length === 0) return undefined;
+  const points = Array.from(clean);
+  return points.length > max ? points.slice(0, max).join("") : clean;
+}
+
 /** A `tool_started.command`: 1..MAX_COMMAND_TEXT characters, no control characters but newline and tab; else undefined (the row just does not open). */
 function readCommand(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length === 0 || [...value].length > MAX_COMMAND_TEXT || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value.replace(/[\n\t]/g, ""))) return undefined;
@@ -381,7 +428,7 @@ const fieldOk = (value: unknown, field: Field) => {
   // Read by `readSkillList` / `readInstructions` in `classifyInner`, never through this check.
   // `tool-detail` is read by `readToolDetail`: a bad or missing one fails closed to a name-only step.
   // `provider-id` of a `model_switched` is read in `classifyInner` (an odd one reads as "other").
-  if (field === "skill-list?" || field === "agent-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?") return true;
+  if (field === "skill-list?" || field === "agent-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?" || field === "helper-tool" || field === "helper-text?") return true;
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
@@ -489,11 +536,35 @@ function classifyInner(raw: string): Classified {
     if (typeof record.helper !== "number" || !Number.isSafeInteger(record.helper) || record.helper < 0) return { kind: "malformed", cause: `${type}.helper` };
     if (type === "helper_started") {
       const kind = HELPER_KINDS.find((allowed) => allowed === record.kind) ?? "other";
-      return { kind: "known", event: { type, helper: record.helper, kind, model: modelIdOk(record.model) ? record.model : null } };
+      const step = typeof record.step === "string" && record.step.length > 0 && record.step.length <= MAX_HELPER_STEP_ID ? record.step : undefined;
+      const agent = kind === "custom" && agentNameOk(record.agent) ? record.agent : undefined;
+      const description = readHelperText(record.description, MAX_HELPER_DESCRIPTION), prompt = readHelperText(record.prompt, MAX_HELPER_PROMPT);
+      return {
+        kind: "known",
+        event: {
+          type, helper: record.helper, kind, model: modelIdOk(record.model) ? record.model : null,
+          ...(step !== undefined && { step }), ...(agent !== undefined && { agent }), ...(record.background === true && { background: true as const }), ...(description !== undefined && { description }), ...(prompt !== undefined && { prompt }),
+        },
+      };
     }
     const status = HELPER_STATUSES.find((allowed) => allowed === record.status) ?? "other";
     const d = record.duration_secs;
     return { kind: "known", event: { type, helper: record.helper, status, duration_secs: typeof d === "number" && Number.isFinite(d) && d >= 0 ? d : null } };
+  }
+  // A helper's running counts: the count and the id must be numbers, the last tool kind is projected to the fixed set, the elapsed time only when finite.
+  if (type === "helper_progress") {
+    if (typeof record.helper !== "number" || !Number.isSafeInteger(record.helper) || record.helper < 0) return { kind: "malformed", cause: "helper_progress.helper" };
+    if (typeof record.tools !== "number" || !Number.isSafeInteger(record.tools) || record.tools < 0) return { kind: "malformed", cause: "helper_progress.tools" };
+    const last = HELPER_TOOLS.find((allowed) => allowed === record.last) ?? "other";
+    const e = record.elapsed_secs;
+    return { kind: "known", event: { type, helper: record.helper, tools: Math.min(record.tools, MAX_HELPER_TOOLS), last, elapsed_secs: typeof e === "number" && Number.isFinite(e) && e >= 0 ? e : null } };
+  }
+  if (type === "helper_answer") {
+    if (typeof record.helper !== "number" || !Number.isSafeInteger(record.helper) || record.helper < 0) return { kind: "malformed", cause: "helper_answer.helper" };
+    if (typeof record.text !== "string") return { kind: "malformed", cause: "helper_answer.text" };
+    // Nothing left after cleaning: there is no answer to show, which is not a broken frame.
+    const text = readHelperText(record.text, MAX_HELPER_ANSWER);
+    return text === undefined ? { kind: "unknown-type" } : { kind: "known", event: { type, helper: record.helper, text } };
   }
   const shape = SHAPE[type as UiEvent["type"]];
   // The cause names a field from the static SHAPE table, never any part of the frame.

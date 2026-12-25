@@ -1,4 +1,5 @@
 use crate::{
+    helper_text::{AgentName, HelperText},
     models::Provider,
     tool_detail::{CommandText, ToolDetail},
     wire::SandboxPreset,
@@ -158,6 +159,20 @@ pub enum HelperKind {
     Explore,
     Fork,
     Custom,
+    Other,
+}
+
+/// The kind of tool a helper used last, from a closed set (chela's `last_tool_kind`); never a tool
+/// name, argument or path. Anything else is `Other`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperTool {
+    Read,
+    Search,
+    Edit,
+    Command,
+    Web,
+    Connector,
     Other,
 }
 
@@ -599,10 +614,43 @@ pub enum UiEvent {
     },
     /// A chela helper (sub-agent) started. `helper` is the bridge's own per-session counter (chela's
     /// call id never crosses). `model` passes the same id rule as `task_info.model` (empty: none).
+    /// `step`: the id of the `agent` tool step (an id `tool_started` already sent) this helper runs
+    /// for, so the page can join them; absent when no such step was seen. `agent`: the name of a
+    /// custom agent, only when it is exactly a name chela itself listed in `process_start.agents`.
+    /// `description` / `prompt`: the model's own text from the `agent` call, for the person's screen
+    /// only (see `helper_text`); never logged (their `Debug` is hidden).
     HelperStarted {
         helper: u32,
         kind: HelperKind,
         model: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentName>,
+        /// `true` only for a helper the model started in the background: its answer goes back to chela,
+        /// not to the page, so the card says so instead of waiting for one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<HelperText>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt: Option<HelperText>,
+    },
+    /// A running helper's counts (chela's `subagent_progress`, at most one per 2 s): `tools` is
+    /// clamped to 9999, `last` is a fixed kind and `elapsed_secs` chela's own finite, non-negative
+    /// figure. Never sent for a helper that is not running.
+    HelperProgress {
+        helper: u32,
+        tools: u16,
+        last: HelperTool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        elapsed_secs: Option<f64>,
+    },
+    /// The final answer of a helper that finished (its `agent` call's result), for the person's
+    /// screen only. Sent only for a call that did not fail and did not run in the background.
+    HelperAnswer {
+        helper: u32,
+        text: HelperText,
     },
     /// A helper ended. `duration_secs` is chela's own figure when it is a finite, non-negative number.
     /// Cost, log path and agent id are never sent (#21).
