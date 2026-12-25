@@ -7,7 +7,7 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 // chat texts are small inline Claude Code lines; no real chat folder is read. Every wait is on what the page shows, never on time.
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
-type Scenario = "none" | "one" | "unreadable" | "many" | "large";
+type Scenario = "none" | "one" | "unreadable" | "many" | "large" | "longfolder";
 const WORDS = {
   en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can import up to 20 chats at a time.", ok2: "Imported 2 chats. They're in Recent." },
   th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 20 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
@@ -24,8 +24,8 @@ async function installHost(page: Page, scenario: Scenario) {
       JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Answer to: ${text}` }] } });
     const TITLES = ["Fix the login page on the shop site", "Turn receipts into an expense table", "Rename photos from the Chiang Mai trip", "Draft the monthly sales summary", "Clean up the customer list and remove duplicate names from last year", "Write a thank-you email to a supplier", "Compare two quotations and list the differences", "Notes for Monday's meeting", "Plan the stock count", "Summarise supplier emails", "Translate the price list", "Tidy the invoices folder"];
     let scans = 0;
-    const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : kind === "many" ? 22 : 300;
-    const titleOf = (i: number) => TITLES[i] ?? `Large chat ${i + 1}`;
+    const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : kind === "many" || kind === "longfolder" ? 22 : 300;
+    const titleOf = (i: number) => (kind === "longfolder" && i === 12 ? "Go through every supplier invoice from the last quarter and list the ones paid late, paid in part or still overdue" : TITLES[i] ?? `Large chat ${i + 1}`);
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: { action: string; id?: string; ids?: number[]; entry?: Record<string, unknown> } }) => {
         if (command !== "chat_history" || !args?.request) throw "unavailable";
@@ -44,7 +44,7 @@ async function installHost(page: Page, scenario: Scenario) {
           case "continue_folder": return { outcome: "continue_folder", folder: ({ "/Users/e2e/Work/shop": "~/Work/shop", "/Users/e2e/Work/receipts": "~/Work/receipts" } as Record<string, string>)[(args.request as { folder?: string }).folder ?? ""] ?? null };
           case "sources": {
             const have = new Set(load().map((row) => row.origin));
-            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)), folder: i % 4 === 3 ? null : i % 4 === 0 ? "shop" : i % 4 === 1 ? "receipts" : "สรุปประชุมประจำสัปดาห์" }));
+            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)), folder: i % 4 === 3 ? null : i % 4 === 0 ? "shop" : i % 4 === 1 ? "receipts" : kind === "longfolder" ? "สรุปประชุมฝ่ายขายประจำไตรมาส-2026" : "สรุปประชุมประจำสัปดาห์" }));
             const cx = rows.filter((r) => r.source === "codex").length;
             return { outcome: "sources", scan: ++scans, partial: false, rows, sources: [
               { source: "claude_code", status: rows.length - cx > 0 ? "found" : "missing", count: rows.length - cx },
@@ -390,5 +390,118 @@ for (const lang of ["en", "th"] as const) {
         if (width === 1280) await page.screenshot({ path: `e2e/out/picker-find-${lang}-${scheme}.png` });
       });
     }
+  }
+}
+
+// #527: at the narrowest window the folder chip gives way before the title, a long title wraps to two lines at most with the full title as a tooltip,
+// the folder select is capped at 200px while find keeps 180px, and folders with no chat under the current find are disabled in place.
+for (const scheme of ["light", "dark"] as const) {
+  test(`#527 picker row and filters at 960px (${scheme}): chip shrinks first, title at most 2 lines, select capped, empty folders disabled, axe`, async ({ page }) => {
+    const w = await start(page, "many", { lang: "en", scheme, size: [960, 640] });
+    const long = "Clean up the customer list and remove duplicate names from last year";
+    const label = page.locator("[data-import-row]").filter({ hasText: long }).locator("label span[title]").first();
+    await expect(label).toHaveAttribute("title", long);
+    const lines = await label.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+    expect(lines, "title lines").toBeLessThanOrEqual(2);
+    const chips = await page.locator("[data-import-folder-chip]").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+    for (const width of chips) { expect(width).toBeGreaterThanOrEqual(65.5); expect(width).toBeLessThanOrEqual(150.5); }
+    // The title keeps at least 120px.
+    const titleWidths = await page.locator("[data-import-row] label").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+    for (const width of titleWidths) expect(width).toBeGreaterThanOrEqual(119.5);
+    const select = page.getByLabel("Folder", { exact: true });
+    expect((await select.boundingBox())!.width).toBeLessThanOrEqual(200.5);
+    expect((await page.locator("[data-import-find]").boundingBox())!.width).toBeGreaterThanOrEqual(179.5);
+    await noHorizontalScroll(page, `row ${scheme}`);
+    await page.locator("[data-import-find]").fill("login");
+    await expect(page.locator("[data-import-row]")).toHaveCount(1);
+    await expect(select.locator("option")).toHaveText(["All folders", "receipts (0)", "shop (1)", "สรุปประชุมประจำสัปดาห์ (0)", "No folder (0)"]);
+    await expect(select.locator("option:disabled")).toHaveText(["receipts (0)", "สรุปประชุมประจำสัปดาห์ (0)", "No folder (0)"]);
+    await page.getByRole("button", { name: w.selectNew }).focus();
+    await expectAxeClean(page, `527 ${scheme}`);
+    const shots = process.env.SHOTS_527;
+    await page.locator("[data-import-find]").fill("");
+    await expect(page.locator("[data-import-row]").first()).toBeVisible();
+    if (shots) await page.locator("[data-import-list]").screenshot({ path: `${shots}/picker-960-${scheme}.png` });
+  });
+}
+
+// #527: at a wide window the chip keeps up to 150px as before; the squeeze only takes it when space runs out.
+for (const scheme of ["light", "dark"] as const) {
+  test(`#527 picker at 1400px (${scheme}): the list shows and is captured`, async ({ page }) => {
+    await start(page, "many", { lang: "en", scheme, size: [1400, 900] });
+    const row = page.locator("[data-import-row]").filter({ hasText: "Clean up the customer list" });
+    await expect(row).toBeVisible();
+    const shots = process.env.SHOTS_527;
+    if (shots) await page.locator("[data-import-list]").screenshot({ path: `${shots}/picker-1400-${scheme}.png` });
+  });
+}
+
+/** Geometry of every row: its chip width and how many lines its title takes. */
+const rowGeometry = (page: Page) => page.locator("[data-import-row]").evaluateAll((rows) => rows.map((r) => {
+  const title = r.querySelector("label span[title]") as HTMLElement;
+  const chip = r.querySelector("[data-import-folder-chip]") as HTMLElement;
+  const lines = Math.round(title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight));
+  const clipped = title.scrollHeight > title.clientHeight + 1;
+  return { chip: chip.getBoundingClientRect().width, lines, clipped, text: (r.querySelector("bdi") as HTMLElement).textContent };
+}));
+
+// #527 (R1 I1/I2): the chip is squeezed before the title loses room. On a row whose title wraps or is clipped the chip is already at its
+// minimum; on a row whose chip is wider than the minimum the title is on one line. At every width, in both languages.
+for (const lang of ["en", "th"] as const) {
+  for (const width of [960, 1100, 1400]) {
+    test(`#527 chip shrinks before the title (${lang} ${width}px)`, async ({ page }) => {
+      await start(page, "longfolder", { lang, scheme: "light", size: [width, 800] });
+      await expect(page.locator("[data-import-row]").first()).toBeVisible();
+      const rows = await rowGeometry(page);
+      const squeezed = rows.filter((r) => r.lines >= 2 || r.clipped);
+      const roomy = rows.filter((r) => r.chip > 67);
+      for (const r of squeezed) expect(r.chip, `a wrapped title leaves the chip at its minimum (${r.text})`).toBeLessThanOrEqual(67);
+      for (const r of roomy) { expect(r.lines, `a chip wider than its minimum leaves the title on one line (${r.text})`).toBe(1); expect(r.clipped).toBe(false); }
+      for (const r of rows) { expect(r.chip).toBeGreaterThanOrEqual(65.5); expect(r.chip).toBeLessThanOrEqual(150.5); }
+      if (width === 960) expect(squeezed.length, "at 960 some title wraps").toBeGreaterThan(0);
+      if (width === 1400) expect(Math.max(...rows.map((r) => r.chip)), "at 1400 the long folder keeps its 150px").toBeGreaterThanOrEqual(149.5);
+      expect(roomy.length, "some chip has room").toBeGreaterThan(0);
+    });
+  }
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  for (const width of [960, 1400]) {
+    test(`#527 long folder: the select ends in an ellipsis and the list keeps its shape (${scheme} ${width}px)`, async ({ page }) => {
+      await start(page, "longfolder", { lang: "en", scheme, size: [width, 800] });
+      const select = page.getByLabel("Folder", { exact: true });
+      await select.selectOption({ index: 3 });
+      await expect(select.locator("option:checked")).toHaveText(/สรุปประชุมฝ่ายขายประจำไตรมาส-2026 \(5\)/);
+      expect((await select.boundingBox())!.width).toBeLessThanOrEqual(200.5);
+      expect(await select.evaluate((el) => { const c = getComputedStyle(el); return [c.textOverflow, c.whiteSpace]; })).toEqual(["ellipsis", "nowrap"]);
+      await noHorizontalScroll(page, `long folder ${scheme} ${width}`);
+      await expectAxeClean(page, `long folder ${scheme} ${width}`);
+      await select.selectOption({ index: 0 });
+      const shots = process.env.SHOTS_527;
+      if (shots) await page.locator("[data-import-list]").screenshot({ path: `${shots}/picker-longfolder-${width}-${scheme}.png` });
+    });
+  }
+}
+
+// #527 (R2): rows that also carry the "Already imported" badge still fit at the narrow widths: nothing is cut and the list never scrolls sideways.
+for (const lang of ["en", "th"] as const) {
+  for (const width of [960, 1100]) {
+    test(`#527 already-imported rows do not overflow (${lang} ${width}px)`, async ({ page }) => {
+      const w = await start(page, "longfolder", { lang, scheme: "light", size: [width, 800] });
+      await page.getByRole("button", { name: w.selectNew }).click();
+      await page.locator("[data-import-run]").click();
+      await expect(page.locator("[data-import-result]")).toContainText(lang === "en" ? "Imported 20 chats" : "20");
+      await relaunch(page, lang);
+      await expect(page.getByText(w.already, { exact: true }).first()).toBeVisible();
+      const rows = await page.locator("[data-import-row]").evaluateAll((els) => els.map((el) => {
+        const badge = [...el.querySelectorAll("span")].find((x) => x.children.length === 0 && x.className.includes("text-ok"));
+        return { over: el.scrollWidth - el.clientWidth, badgeCut: badge ? badge.scrollWidth - badge.clientWidth : null, has: !!badge };
+      }));
+      expect(rows.filter((r) => r.has).length, "rows carry the badge").toBeGreaterThanOrEqual(15);
+      for (const r of rows) { expect(r.over).toBeLessThanOrEqual(0); if (r.badgeCut !== null) expect(r.badgeCut).toBeLessThanOrEqual(0); }
+      const scroller = await page.locator("[data-import-scroll]").evaluate((el) => el.scrollWidth - el.clientWidth);
+      expect(scroller, "list scrolls sideways").toBeLessThanOrEqual(0);
+      await noHorizontalScroll(page, `already ${lang} ${width}`);
+    });
   }
 }

@@ -63,3 +63,12 @@ it("#421: content growing below without a viewport resize updates the fade (the 
   expect(fade()).not.toHaveAttribute("hidden");
   vi.unstubAllGlobals();
 });
+
+it("#527: the fade ends on the raised surface by default and on the page surface with to=\"bg\"; scrollRef is the scroller", () => {
+  const ref = { current: null as HTMLDivElement | null };
+  const { rerender } = render(<ScrollFade data-testid="s"><p>row</p></ScrollFade>);
+  expect(document.querySelector("[data-scroll-fade]")!.className).toContain("to-raised");
+  rerender(<ScrollFade data-testid="s" to="bg" scrollRef={ref}><p>row</p></ScrollFade>);
+  expect(document.querySelector("[data-scroll-fade]")!.className).toContain("to-bg");
+  expect(ref.current).toBe(screen.getByTestId("s"));
+});

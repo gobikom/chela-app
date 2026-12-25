@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Message, PromptNote } from "../bridge/store";
+import { ScrollFade } from "../ui/ScrollFade";
 
 /** How many of the earlier messages show before the person asks for more. */
 export const EARLIER_SHOWN = 3;
@@ -38,7 +39,7 @@ export function EarlierMessages({ earlier, source, status }: { earlier: NonNulla
     <div className="mb-4 w-full self-stretch" data-earlier>
       <section aria-label={t("chat.earlier_label")} className="flex flex-col gap-1.5">
         <p className="m-0 text-13 font-semibold text-muted">{t("chat.earlier_label")}</p>
-        <div ref={box} id={listId} role="group" tabIndex={scrolls ? 0 : undefined} aria-label={t("chat.earlier_region")} className="max-h-[250px] overflow-y-auto rounded-sm">
+        <ScrollFade to="bg" scrollRef={box} id={listId} role="group" tabIndex={scrolls ? 0 : undefined} aria-label={t("chat.earlier_region")} className="max-h-[250px] rounded-sm">
           <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
             {shown.map((m, i) => (
               <li key={`${open ? 0 : hidden}-${i}`} data-earlier-message={m.role} className="flex flex-col gap-px border-0 border-s-2 border-solid border-line-subtle bg-ctl px-3 py-1.5 text-13 text-muted">
@@ -47,7 +48,7 @@ export function EarlierMessages({ earlier, source, status }: { earlier: NonNulla
               </li>
             ))}
           </ul>
-        </div>
+        </ScrollFade>
         {hidden > 0 && (
           <div>
             <button type="button" className="rounded-sm px-1 text-13 text-text2 underline hover:text-fg" aria-expanded={open} aria-controls={listId} data-earlier-toggle onClick={() => setOpen((v) => !v)}>
