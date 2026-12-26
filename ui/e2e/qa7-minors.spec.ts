@@ -6,7 +6,8 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 // A stub desktop host (`__TAURI_INTERNALS__.invoke`) lists and imports three chats with long titles; no real chat folder is read. Every wait is on what the page shows.
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 const LONG_EN = "Go through every supplier invoice from the last quarter and list the ones paid late, paid in part or still overdue, then draft a polite reminder for each supplier";
-const LONG_TH = "สรุปยอดขายประจำเดือนและรายการสินค้าที่ขายดีที่สุดสำหรับร้านค้าออนไลน์ของฉันในไตรมาสที่ผ่านมาพร้อมเปรียบเทียบกับปีก่อนและแนวโน้มของลูกค้าประจำ";
+// Long enough to need more than two lines with any Thai font (CI's Linux fonts are narrower than the Mac's), and within the 200-character title limit.
+const LONG_TH = "สรุปยอดขายประจำเดือนและรายการสินค้าที่ขายดีที่สุดสำหรับร้านค้าออนไลน์ของฉันในไตรมาสที่ผ่านมาพร้อมเปรียบเทียบกับปีก่อนและแนวโน้มของลูกค้าประจำ แล้วเขียนสรุปให้ทีมขายพร้อมข้อเสนอแนะ";
 
 async function installHost(page: Page, titles: [string, string, string]) {
   await page.addInitScript((names) => {
