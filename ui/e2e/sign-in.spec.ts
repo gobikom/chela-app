@@ -340,5 +340,8 @@ test("#543 a final service failure does not say to try again, and its only butto
   await expect(dialog.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
   await expect(dialog).not.toContainText(/try again/i);
+  // #545: "Use Terminal instead" comes with the command and Copy.
+  await expect(dialog.getByText("chela login codex")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /copy/i })).toBeVisible();
   await expectAxeClean(page, "final service failure");
 });

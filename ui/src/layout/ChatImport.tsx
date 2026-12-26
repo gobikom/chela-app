@@ -222,6 +222,12 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     hadCancel.current = cancelShown;
   });
   // Until the stored chats are counted the warning above could miss an eviction: no batch starts (#511).
+  // One Cancel for the import, in the list (beside the count) and, back on the tab mid-import (#545), under the progress line.
+  const cancelButtonEl = (
+    <Button ref={cancelButton} variant="secondary" size="sm" data-import-cancel aria-disabled={!cancelLive || undefined}
+      onFocus={() => { cancelFocused.current = true; }} onBlur={(event) => { if (event.currentTarget.isConnected) cancelFocused.current = false; }}
+      onClick={() => { if (cancelLive) importer.cancel?.(); }}>{t(`${P}cancel`)}</Button>
+  );
   const counted = importer.ready !== false;
   const idle = !importing && !refreshing;
   // The live region below is mounted (empty) from the start, so a change in it is announced: first that the saved chats are
@@ -298,6 +304,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
       <p className="m-0 text-13 text-muted">{t(`${P}find_intro`)}</p>
       {/* While an import (begun by an earlier picker) is running there is no scan yet: say how far it is instead. */}
       {phase === "looking" && <p role="status" data-import-looking className="m-0 text-13 text-muted">{progress !== null && importer.batching === true ? t(`${P}${progress.stopping ? "stopping" : "progress"}`, { done: progress.done, total: progress.total }) : t(`${P}looking`)}</p>}
+      {phase === "looking" && progress !== null && importer.batching === true && canCancel && <div>{cancelButtonEl}</div>}
       {phase === "unavailable" && (
         <Notice tone="warn" shape="strip" role="status" data-import-unavailable
           action={<Button variant="secondary" size="sm" data-import-again aria-disabled={!idle || undefined} onClick={recheck}>{t(`${P}again`)}</Button>}>
@@ -416,11 +423,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     {!counted && <span data-import-counting aria-hidden="true">{t(`${P}counting`)}</span>}
                     {evicts && <span data-import-evict>{t(`${P}evict`, { max: CLOSED_LIMIT })}</span>}
                   </div>
-                  {progress !== null && canCancel && (
-                    <Button ref={cancelButton} variant="secondary" size="sm" data-import-cancel aria-disabled={!cancelLive || undefined}
-                      onFocus={() => { cancelFocused.current = true; }} onBlur={(event) => { if (event.currentTarget.isConnected) cancelFocused.current = false; }}
-                      onClick={() => { if (cancelLive) importer.cancel?.(); }}>{t(`${P}cancel`)}</Button>
-                  )}
+                  {progress !== null && canCancel && cancelButtonEl}
                   <Button ref={runButton} variant="primary" size="sm" data-import-run disabled={!counted || undefined} aria-disabled={ticked.length === 0 || !idle || !counted || undefined}
                     onClick={() => void run()}>
                     {ticked.length === 0 ? t(`${P}import_none`) : t(`${P}import_button`, { count: ticked.length })}
