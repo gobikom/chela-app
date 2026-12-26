@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { desktopInvoke } from "../bridge/desktop";
@@ -17,6 +17,7 @@ import { unsafeTitle } from "./drawable";
 import { matches } from "./match";
 import { Icon } from "../ui/icons";
 import type { ChatImportControl } from "./chat-history";
+import type { FoundResult } from "./import-chat";
 
 const P = "settings.history.";
 const HEADING = "m-0 text-xs font-semibold uppercase tracking-[.04em] text-muted";
@@ -35,7 +36,18 @@ type FolderChoice = { kind: "all" } | { kind: "none" } | { kind: "name"; name: s
 const ALL_FOLDERS: FolderChoice = { kind: "all" };
 const folderKey = (c: FolderChoice) => (c.kind === "name" ? `f:${c.name}` : c.kind);
 const folderOf = (row: FoundChat): string | null => row.folder;
-type Outcome = { kind: "done"; ok: number; total: number; large: number; gone: number } | { kind: "stopped"; why: "cancelled" | "interrupted"; ok: number; total: number; failed: number; large: number; gone: number } | { kind: "retry" } | null;
+/** `carried`: a picker opened after the import began reports it: the ticks of the scan it was started from are not here, so it cannot say the rest are still selected. */
+type Outcome = { kind: "done"; ok: number; total: number; large: number; gone: number } | { kind: "stopped"; why: "cancelled" | "interrupted"; ok: number; total: number; failed: number; large: number; gone: number; carried?: true } | { kind: "retry" } | null;
+type Ended = Awaited<ReturnType<NonNullable<ChatImportControl["importFoundBatch"]>>>;
+/** What an import came to, as the line under the list. `asked`: how many chats were sent. */
+function outcomeOf(answer: Ended, asked: number, carried: boolean): Exclude<Outcome, null> {
+  if (typeof answer === "string") return { kind: "retry" };
+  const total = asked - answer.already.length;
+  if (answer.cancelled || answer.interrupted) {
+    return { kind: "stopped", why: answer.cancelled ? "cancelled" : "interrupted", ok: answer.added.length, total, failed: answer.failed, large: answer.tooLarge, gone: answer.gone, ...(carried && { carried: true as const }) };
+  }
+  return { kind: "done", ok: answer.added.length, total, large: answer.tooLarge, gone: answer.gone };
+}
 
 /** The line after a batch. A chat the host refused as too large is said so (#523); the rest of the misses read "couldn't be read". Two reasons get one count each. */
 function summary(done: { ok: number; total: number; large: number }, t: TFunction): string {
@@ -46,12 +58,12 @@ function summary(done: { ok: number; total: number; large: number }, t: TFunctio
   return t(`${P}imported_mixed`, { large: done.large, unread, ok: done.ok, total: done.total });
 }
 /** The line after an import that stopped early: how far it got, what was missed in the batches that were read, and that the rest are still ticked. */
-function stopped(done: { why: "cancelled" | "interrupted"; ok: number; total: number; failed: number; large: number }, t: TFunction): string {
+function stopped(done: { why: "cancelled" | "interrupted"; ok: number; total: number; failed: number; large: number; carried?: true }, t: TFunction): string {
   return [
     t(`${P}${done.why}`, { ok: done.ok, total: done.total }),
     done.failed > 0 && t(`${P}miss_failed`, { count: done.failed }),
     done.large > 0 && t(`${P}miss_large`, { count: done.large }),
-    t(`${P}not_sent`),
+    done.carried !== true && t(`${P}not_sent`),
   ].filter(Boolean).join(" ");
 }
 type Answer = Awaited<ReturnType<typeof scanSources>>;
@@ -86,6 +98,14 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const inflight = useRef<Promise<Answer> | null>(null);
   const seenKey = useRef(rescanKey);
   const wasBatching = useRef(importer.batching === true);
+  // This picker opened while an import (started by an earlier one) was running: it reports that import's end (#541).
+  const inherited = useRef(importer.batching === true);
+  // A scan asked for during an import waits for its end: a scan in between would renumber the chats the import is still sending.
+  const deferred = useRef<false | "plain" | "fresh">(false);
+  const batchingNow = useRef(importer.batching === true);
+  batchingNow.current = importer.batching === true;
+  const hadCancel = useRef(false);
+  const cancelFocused = useRef(false);
   const resultLine = useRef<HTMLParagraphElement>(null);
   const runButton = useRef<HTMLButtonElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -110,6 +130,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   }, []);
 
   const look = useCallback(async (fresh = false) => {
+    if (batchingNow.current) { deferred.current = fresh || deferred.current === "fresh" ? "fresh" : "plain"; return; }
     const mine = ++latest.current;
     // With a list on screen it stays (and the last result line with it) until the new one replaces rows and scan token together.
     if (listed.current) setRefreshing(true); else setPhase("looking");
@@ -130,12 +151,29 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   useEffect(() => {
     if (rescanKey !== seenKey.current) { seenKey.current = rescanKey; if (offered) void look(true); }
   }, [rescanKey, offered, look]);
-  // A batch that was running when the tab opened made the first scan answer busy: look again once it is over.
+  // The deck keeps how the last import ended until a picker shows it: one opened after it finished reports it at once; one opened during it, when it ends.
+  const adopt = useCallback((found: FoundResult | null | undefined) => {
+    if (!found) return;
+    setOutcome(outcomeOf(found.answer, found.asked, true));
+    importer.ackResult?.();
+  }, [importer]);
+  const opened = useRef(importer.result ?? null);
+  const reportedAtOpen = useRef(false);
+  useEffect(() => {
+    if (reportedAtOpen.current || inherited.current) return;
+    reportedAtOpen.current = true;
+    adopt(opened.current);
+  }, [adopt]);
+  // An import that was running when the tab opened has no scan yet (it waited): scan once it is over, so the list says which chats are kept now.
+  // A scan that came back busy (a request was in flight) is looked at again too.
   useEffect(() => {
     const now = importer.batching === true;
-    if (wasBatching.current && !now && phase === "unavailable" && offered) void look();
+    if (wasBatching.current && !now) {
+      if (offered && (deferred.current !== false || phase === "unavailable")) { const fresh = deferred.current === "fresh"; deferred.current = false; void look(fresh); }
+      if (inherited.current) { inherited.current = false; adopt(importer.result); }
+    }
     wasBatching.current = now;
-  }, [importer.batching, phase, offered, look]);
+  }, [importer.batching, importer.result, phase, offered, look, adopt]);
 
   // `inList`: the rows of the ticked sources. The selection lives here, so find and the provider filter only narrow what is drawn.
   const inList = useMemo(() => (scan?.rows ?? []).filter((row) => enabled.has(row.source)), [scan, enabled]);
@@ -175,6 +213,14 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   // Cancel stays in place for the whole of a multi-batch import (so focus on it is never lost); it only acts while another batch is still to come.
   const canCancel = progress !== null && progress.total > IMPORT_BATCH;
   const cancelLive = progress !== null && !progress.stopping && progress.done + IMPORT_BATCH < progress.total;
+  // The import ends and Cancel goes with it. If focus was on it, it goes to the result line here, in the same commit: the deck's own fallback (to New task)
+  // only acts when focus has nowhere to be, and it runs after this (#541).
+  const cancelShown = progress !== null && canCancel;
+  useLayoutEffect(() => {
+    if (hadCancel.current && !cancelShown && cancelFocused.current && (document.activeElement === document.body || !document.activeElement)) resultLine.current?.focus();
+    if (!cancelShown) cancelFocused.current = false;
+    hadCancel.current = cancelShown;
+  });
   // Until the stored chats are counted the warning above could miss an eviction: no batch starts (#511).
   const counted = importer.ready !== false;
   const idle = !importing && !refreshing;
@@ -224,18 +270,15 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     // Whatever this component does next, the deck has already kept every chat that was read.
     if (!alive.current) return;
     setWorking(false);
-    if (typeof answer === "string") { setOutcome({ kind: "retry" }); return; }
+    if (typeof answer === "string") { setOutcome({ kind: "retry" }); importer.ackResult?.(); return; }
     setDone((now) => new Set([...now, ...answer.added, ...answer.already]));
-    const total = ids.length - answer.already.length;
-    if (answer.cancelled || answer.interrupted) {
-      // Stopped (by the person, or because the host could not answer): the chats not read stay ticked, so the person can carry on.
-      setSelected(new Set(answer.unread));
-      setOutcome({ kind: "stopped", why: answer.cancelled ? "cancelled" : "interrupted", ok: answer.added.length, total, failed: answer.failed, large: answer.tooLarge, gone: answer.gone });
-    } else {
-      setSelected(new Set());
-      // Every ticked chat was already kept: say so (a fixed line), the rows now read Already imported.
-      setOutcome({ kind: "done", ok: answer.added.length, total, large: answer.tooLarge, gone: answer.gone });
-    }
+    // Stopped (by the person, or because the host could not answer): the chats not read stay ticked, so the person can carry on.
+    if (answer.cancelled || answer.interrupted) setSelected(new Set(answer.unread));
+    else setSelected(new Set());
+    // Every ticked chat may have been kept already: that is said too (a fixed line), the rows now read Already imported.
+    setOutcome(outcomeOf(answer, ids.length, false));
+    // This picker reported it: the deck need not keep it for another one.
+    importer.ackResult?.();
     // The Import and Cancel buttons are disabled or gone now: the result is where attention goes, but only if the person did not move on.
     requestAnimationFrame(() => {
       const at = document.activeElement;
@@ -251,7 +294,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   return (
     <>
       <p className="m-0 text-13 text-muted">{t(`${P}find_intro`)}</p>
-      {phase === "looking" && <p role="status" data-import-looking className="m-0 text-13 text-muted">{t(`${P}looking`)}</p>}
+      {/* While an import (begun by an earlier picker) is running there is no scan yet: say how far it is instead. */}
+      {phase === "looking" && <p role="status" data-import-looking className="m-0 text-13 text-muted">{progress !== null && importer.batching === true ? t(`${P}${progress.stopping ? "stopping" : "progress"}`, { done: progress.done, total: progress.total }) : t(`${P}looking`)}</p>}
       {phase === "unavailable" && (
         <Notice tone="warn" shape="strip" role="status" data-import-unavailable
           action={<Button variant="secondary" size="sm" data-import-again aria-disabled={!idle || undefined} onClick={() => { if (idle) void look(); }}>{t(`${P}again`)}</Button>}>
@@ -372,6 +416,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                   </div>
                   {progress !== null && canCancel && (
                     <Button ref={cancelButton} variant="secondary" size="sm" data-import-cancel aria-disabled={!cancelLive || undefined}
+                      onFocus={() => { cancelFocused.current = true; }} onBlur={(event) => { if (event.currentTarget.isConnected) cancelFocused.current = false; }}
                       onClick={() => { if (cancelLive) importer.cancel?.(); }}>{t(`${P}cancel`)}</Button>
                   )}
                   <Button ref={runButton} variant="primary" size="sm" data-import-run disabled={!counted || undefined} aria-disabled={ticked.length === 0 || !idle || !counted || undefined}

@@ -94,6 +94,9 @@ export function ImportChatInline({ notice }: { notice: Notice }) {
  */
 export type FoundBatch = { added: number[]; already: number[]; failed: number; tooLarge: number; gone: number; cancelled: boolean; interrupted: boolean; unread: number[] } | "busy" | "unavailable";
 
+/** What the last import came to, kept by the deck until a picker has shown it: `asked` is how many chats were sent. */
+export type FoundResult = { answer: FoundBatch; asked: number };
+
 /** Where an import is: `done` of `total` ticked chats are handled; `stopping`: Cancel was pressed and the batch in flight is the last. */
 export type ImportProgress = { done: number; total: number; stopping: boolean } | null;
 
@@ -107,6 +110,9 @@ export type ImportProgress = { done: number; total: number; stopping: boolean } 
 export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) => void) {
   const [batching, setBatching] = useState(false);
   const [progress, setProgress] = useState<ImportProgress>(null);
+  // The end of the last import, for a picker opened after it started (the person left the tab mid-import, #541). The deck keeps it, not the picker.
+  const [result, setResult] = useState<FoundResult | null>(null);
+  const ackResult = useCallback(() => setResult(null), []);
   const running = useRef(false);
   const stopAsked = useRef(false);
   const cancel = useCallback(() => {
@@ -120,7 +126,9 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
     running.current = true;
     stopAsked.current = false;
     setBatching(true);
+    setResult(null);
     setProgress({ done: 0, total: ids.length, stopping: false });
+    let ended: FoundBatch | null = null;
     try {
       const out = { added: [] as number[], already: [] as number[], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] as number[] };
       // The pairs kept before the first commit. Adding a chat can evict the oldest one, so the live list is no longer the question: this set is, and
@@ -136,7 +144,7 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
         const answer = await importSources(scan, batch);
         if (answer === null || typeof answer === "string") {
           // Nothing of the import was read yet: the person can simply try again.
-          if (from === 0) return answer === "busy" ? "busy" : "unavailable";
+          if (from === 0) return (ended = answer === "busy" ? "busy" : "unavailable");
           // Later on, the chats kept so far stay. The host may still be finishing a slow batch, so asking again at once would only be told busy and
           // wrongly count the rest as unreadable: stop here and leave this batch and the ones not sent ticked, to try again.
           out.interrupted = true;
@@ -168,13 +176,14 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
         setProgress({ done: next, total: ids.length, stopping: stopAsked.current });
         if (stopAsked.current && next < ids.length) { out.cancelled = true; out.unread = ids.slice(next); break; }
       }
-      return out;
+      return (ended = out);
     } finally {
       running.current = false;
       stopAsked.current = false;
       setBatching(false);
       setProgress(null);
+      if (ended !== null) setResult({ answer: ended, asked: ids.length });
     }
   }, [closedTasks, persist]);
-  return { importFoundBatch, batching, progress, cancel };
+  return { importFoundBatch, batching, progress, cancel, result, ackResult };
 }

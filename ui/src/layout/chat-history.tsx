@@ -10,7 +10,7 @@ import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { TITLE_CHARS } from "../chat/import-chat";
 import { unsafeName } from "./drawable";
-import type { FoundBatch, ImportNotice, ImportProgress } from "./import-chat";
+import type { FoundBatch, FoundResult, ImportNotice, ImportProgress } from "./import-chat";
 
 /**
  * Chat history between launches (#483). The desktop keeps Earlier chats in a user-only folder on this computer; this hook is the page's
@@ -41,6 +41,9 @@ export type ChatImportControl = {
   /** How far the running import is (the deck owns it, so a reopened picker shows it too), and the way to stop it after the batch in flight. */
   progress?: ImportProgress;
   cancel?: () => void;
+  /** How the last import ended, until a picker has shown it (#541): a picker opened mid-import or after it shows the result the one that started it could not. */
+  result?: FoundResult | null;
+  ackResult?: () => void;
   /** How many chats are kept now (closed tasks and imported chats), against `CLOSED_LIMIT`. */
   saved?: number;
   /** The first answer about the stored chats is in, so `saved` counts them all. Absent: nothing to wait for. */
