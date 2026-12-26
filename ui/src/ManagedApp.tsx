@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { desktopInvoke } from "./bridge/desktop";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
+import { restoreToken } from "./bridge/session-token";
 import { AppShell, TaskView, useSidebarMemory } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
 import { ModelCatalogProvider } from "./layout/model-choice";
@@ -15,17 +17,45 @@ import { Button } from "./ui/Button";
 type Props = {
   token: string | null;
   open?: (url: string, protocols: string[]) => WebSocket;
+  /** Where a page without a token asks for one (the desktop host). Tests only. */
+  restore?: () => Promise<string | null>;
 };
 type Manager = ReturnType<typeof connectManager>;
 const inline = (outcome: string) => outcome.startsWith("folder_") || outcome === "model_not_offered";
 
-export function ManagedApp({ token, open }: Props) {
+type Session = { kind: "asking" } | { kind: "none" } | { kind: "token"; token: string };
+
+/**
+ * The token the session uses. A reloaded desktop page has none (it was removed from the address bar, #487): it asks the host once, and the answer
+ * lives in this component's memory only. Plain web never asks. `asking`: the first answer is not in yet.
+ */
+function useSession(given: string | null, restore: () => Promise<string | null>): Session {
+  const asks = given === null && desktopInvoke() !== undefined;
+  const [restored, setRestored] = useState<{ token: string | null } | null>(null);
+  useEffect(() => {
+    if (!asks) return;
+    let live = true;
+    void restore().then((token) => { if (live) setRestored({ token }); });
+    return () => { live = false; };
+  }, [asks, restore]);
+  if (given !== null) return { kind: "token", token: given };
+  if (!asks) return { kind: "none" };
+  if (restored === null) return { kind: "asking" };
+  return restored.token === null ? { kind: "none" } : { kind: "token", token: restored.token };
+}
+
+export function ManagedApp({ token: given, open, restore = restoreToken }: Props) {
   const { t } = useTranslation();
+  const session = useSession(given, restore);
   return (
-    <AppShell palette={token ? null : undefined}>
-      {token ? <ManagedSession key={token} token={token} open={open} />
+    <AppShell palette={session.kind === "token" ? null : undefined}>
+      {session.kind === "token" ? <ManagedSession key={session.token} token={session.token} open={open} />
         : <>
-          <TaskView><p className="p-4 text-sm text-warn">{t("status.no_token")}</p></TaskView>
+          <TaskView>
+            {session.kind === "asking"
+              ? <p role="status" className="p-4 text-sm text-muted">{t("tabs.manager.connecting")}</p>
+              : <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}
+          </TaskView>
         </>}
     </AppShell>
   );
