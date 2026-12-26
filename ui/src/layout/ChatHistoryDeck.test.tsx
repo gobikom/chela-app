@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, getHistory, listHistory, putHistory, quitReady, removeHistory, type StoredChat, type StoredSummary } from "../bridge/chat-history";
+import { clearHistory, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, putHistory, quitReady, removeHistory, type StoredChat, type StoredSummary } from "../bridge/chat-history";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -11,7 +11,7 @@ import { FixtureSocket } from "../test/fixture-socket";
 
 vi.mock("../bridge/chat-history", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../bridge/chat-history")>()),
-  listHistory: vi.fn(), getHistory: vi.fn(), putHistory: vi.fn(), removeHistory: vi.fn(), clearHistory: vi.fn(), dismissHistoryNotice: vi.fn(), quitReady: vi.fn(),
+  listHistory: vi.fn(), getHistory: vi.fn(), putHistory: vi.fn(), removeHistory: vi.fn(), clearHistory: vi.fn(), dismissHistoryNotice: vi.fn(), quitReady: vi.fn(), labelHistory: vi.fn(), dismissRestored: vi.fn(),
 }));
 
 const first = "0000000000000001";
@@ -25,7 +25,7 @@ const stored = (n: number, extra: Partial<StoredChat> = {}): StoredChat => ({
 const summaryOf = (c: StoredChat): StoredSummary => { const { messages, ...rest } = c; return { ...rest, messageCount: messages.length }; };
 /** The host's list (no text) and its one-chat read, from whole chats. */
 function host(chats: StoredChat[], notice: "none" | "set_aside" | "not_kept" = "none") {
-  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice, entries: chats.map(summaryOf) });
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice, entries: chats.map(summaryOf), restored: chats.filter((c) => c.recovered === true).map((c) => c.id) });
   vi.mocked(getHistory).mockImplementation(async (id) => chats.find((c) => c.id === id) ?? "failed");
 }
 
@@ -36,6 +36,8 @@ beforeEach(async () => {
   vi.mocked(clearHistory).mockResolvedValue({ cleared: true, generation: 1 });
   vi.mocked(dismissHistoryNotice).mockResolvedValue(undefined);
   vi.mocked(quitReady).mockResolvedValue(undefined);
+  vi.mocked(labelHistory).mockResolvedValue(undefined);
+  vi.mocked(dismissRestored).mockResolvedValue(undefined);
 });
 afterEach(() => { cleanup(); vi.resetAllMocks(); });
 
@@ -255,4 +257,140 @@ it("a chat the desktop cannot read says so, keeps Remove, and Try again reads it
   expect(await within(view).findByText("answer 2")).toBeVisible();
   expect(view.querySelector("[data-closed-load-failed]")).toBeNull();
   expect(getHistory).toHaveBeenCalledTimes(2);
+});
+
+// #488: chats that were still open when the app closed come back as Earlier chats; the page says so once, in neutral words.
+/** A banner button's name is "View" and then the chat it opens. */
+const OPEN_ROW = new RegExp(`^${en["home.closed.open"]}\\b`);
+const banner = () => document.querySelector("[data-recover-banner]") as HTMLElement | null;
+const restoredChats = () => [
+  stored(1, { number: 2, name: "Invoices", recovered: true, closedAt: Date.now() - 60_000 }),
+  stored(2, { number: 1, name: "Weekly report", recovered: true, closedAt: Date.now() - 120_000 }),
+  stored(3, { closedAt: Date.now() - 600_000 }),
+];
+
+it("a launch that restored chats shows one info banner on Home that counts them, lists each with View, and says what is not kept", async () => {
+  host(restoredChats());
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  const box = banner()!;
+  expect(box).toHaveAttribute("data-notice", "info");
+  expect(within(box).getByText(en["recover.banner_title_other"].replace("{{count}}", "2"))).toBeVisible();
+  expect(within(box).getByText(en["recover.banner_body"])).toBeVisible();
+  // One line per restored chat (never the one that was closed normally), each with its own View and a "Last active" time.
+  expect(within(box).getAllByRole("button", { name: OPEN_ROW })).toHaveLength(2);
+  // Each View has a name of its own: the visible word first, then the chat it opens.
+  expect(within(box).getByRole("button", { name: /^View.*Task 2.*Invoices/ })).toBeVisible();
+  expect(within(box).getByRole("button", { name: /^View.*Task 1.*Weekly report/ })).toBeVisible();
+  expect(box).toHaveTextContent("Task 2 · Invoices");
+  expect(box).toHaveTextContent(/Last active .*\d/);
+  expect(box).not.toHaveTextContent("proj3");
+  // The wording is neutral: the app may have been quit, not only crashed.
+  expect(box.textContent).not.toMatch(/unexpected|crash/i);
+  // The announcement is the always-mounted status region's, not a region that appears already filled.
+  expect(document.querySelector("[data-history-status]")).toHaveTextContent(en["recover.banner_title_other"].replace("{{count}}", "2"));
+  expect(box.querySelector("[role=status]")).toBeNull();
+  // The rows say so too, on their own line and with "Last active" instead of "Closed".
+  const notes = Array.from(document.querySelectorAll("[data-recovered-note]"));
+  expect(notes.map((n) => n.textContent)).toEqual([en["recover.row_note"], en["recover.row_note"]]);
+  expect(rows()[0]).toHaveTextContent(/Last active/);
+  expect(rows()[2]).toHaveTextContent(/Closed /);
+  expect(rows()[2]).not.toHaveTextContent(en["recover.row_note"]);
+  // It takes no focus and is not a dialog.
+  expect(box.closest("[role=dialog]")).toBeNull();
+  expect(document.activeElement).not.toBe(within(box).getAllByRole("button")[0]);
+});
+
+it("View opens the restored chat read-only with its own notice, and its line leaves the banner; the last line takes the banner with it", async () => {
+  host(restoredChats());
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  await userEvent.click(within(banner()!).getAllByRole("button", { name: OPEN_ROW })[0]!);
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  expect(await within(view).findByText("answer 1")).toBeVisible();
+  const notice = view.querySelector("[data-recover-chat-notice]") as HTMLElement;
+  expect(notice).toHaveAttribute("data-notice", "info");
+  expect(notice).toHaveTextContent(en["recover.chat_title"]);
+  expect(notice).toHaveTextContent(en["recover.chat_body"]);
+  expect(notice).toHaveTextContent(en["recover.chat_files"]);
+  // The heading takes focus when the view opens, as for every closed chat; the notice does not steal it.
+  expect(document.activeElement).toBe(view.querySelector("h1"));
+  // The desktop is told, so a reload does not bring the line back; the count is not read out again.
+  expect(dismissRestored).toHaveBeenCalledWith(hex(1));
+  expect(document.querySelector("[data-history-status]")).toHaveTextContent(en["recover.banner_title_other"].replace("{{count}}", "2"));
+  await userEvent.click(view.querySelector("[data-closed-back]") as HTMLElement);
+  await waitFor(() => expect(banner()).not.toBeNull());
+  expect(within(banner()!).getByText(en["recover.banner_title_one"].replace("{{count}}", "1"))).toBeVisible();
+  expect(within(banner()!).getAllByRole("button", { name: OPEN_ROW })).toHaveLength(1);
+  await userEvent.click(within(banner()!).getByRole("button", { name: OPEN_ROW }));
+  await userEvent.click(document.querySelector("[data-closed-back]") as HTMLElement);
+  await waitFor(() => expect(document.querySelector("[data-home]")).not.toBeNull());
+  expect(banner()).toBeNull();
+  // A chat closed normally has no such notice.
+  await userEvent.click(rows()[2]!);
+  expect(document.querySelector("[data-recover-chat-notice]")).toBeNull();
+});
+
+it("Dismiss hides the banner for this launch, tells the host once, keeps the row notes and puts focus on Earlier chats", async () => {
+  host(restoredChats());
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  await userEvent.click(within(banner()!).getByRole("button", { name: en["history.dismiss"] }));
+  expect(banner()).toBeNull();
+  expect(dismissRestored).toHaveBeenCalledTimes(1);
+  expect(document.querySelectorAll("[data-recovered-note]")).toHaveLength(2);
+  expect(document.activeElement).toBe(document.getElementById("closed-tasks-title"));
+  expect(document.querySelector("[data-history-status]")).toHaveTextContent("");
+  // The set-aside line is a different thing: Dismiss on the banner never touched it.
+  expect(dismissHistoryNotice).not.toHaveBeenCalled();
+});
+
+it("a restored chat the page never numbered is called by its name, or just Chat", async () => {
+  host([stored(1, { number: 0, name: "Invoices", recovered: true }), stored(2, { number: 0, name: null, folder: null, recovered: true })]);
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  expect(rows()[0]).toHaveTextContent("Invoices");
+  expect(rows()[0]).not.toHaveTextContent("Task 0");
+  expect(rows()[1]).toHaveTextContent(en["closed.recovered_untitled"]);
+  expect(rows()[1]).not.toHaveTextContent("Task 0");
+  await userEvent.click(rows()[1]!);
+  expect(document.querySelector("[data-closed-view] h1")).toHaveTextContent(en["closed.recovered_untitled"]);
+});
+
+it("says it in Thai too: neutral title, row note and in-chat notice", async () => {
+  await i18n.changeLanguage("th");
+  host(restoredChats());
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  expect(within(banner()!).getByText(th["recover.banner_title_other"].replace("{{count}}", "2"))).toBeVisible();
+  expect(document.querySelector("[data-recovered-note]")).toHaveTextContent(th["recover.row_note"]);
+  await userEvent.click(within(banner()!).getAllByRole("button", { name: new RegExp(`^${th["home.closed.open"]}`) })[0]!);
+  expect(await screen.findByText(th["recover.chat_title"])).toBeVisible();
+  expect(screen.getByText(th["recover.chat_body"])).toBeVisible();
+});
+
+it("a launch that restored nothing shows no banner and no row note", async () => {
+  host([stored(1), stored(2)]);
+  app();
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  expect(banner()).toBeNull();
+  expect(document.querySelector("[data-recovered-note]")).toBeNull();
+});
+
+it("an open task is saved under the id the desktop made for its safety copy, and the desktop is told its number and name", async () => {
+  host([], "none");
+  const { management, sockets } = app([initial]);
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  const historyId = hex(0xabc);
+  act(() => { task.onopen?.(); task.frame({ type: "task_info", folder: "~/shop", sandbox: null, confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null, history_id: historyId }); });
+  await waitFor(() => expect(labelHistory).toHaveBeenCalledWith(historyId, 1, null));
+  act(() => { task.frame({ type: "turn_started" }); task.frame({ type: "text", text: "All done" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
+  await screen.findByText("All done");
+  await userEvent.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
+  act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(putHistory).mock.calls[0]![0]).toMatchObject({ id: historyId, source: "closed" });
+  // A second `task_info` (a reconnect) does not repeat the label.
+  expect(vi.mocked(labelHistory).mock.calls.filter(([id]) => id === historyId)).toHaveLength(1);
 });

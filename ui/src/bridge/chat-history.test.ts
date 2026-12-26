@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, getHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
+import { clearHistory, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -77,7 +77,7 @@ describe("chat-history bridge", () => {
 
   it("reads an unknown notice as none and an unknown put answer as not saved", async () => {
     desktop({ outcome: "ok", notice: "whatever", entries: [] });
-    expect(await listHistory()).toEqual({ entries: [], notice: "none", generation: 0 });
+    expect(await listHistory()).toEqual({ entries: [], notice: "none", generation: 0, restored: [] });
     desktop({ outcome: "banana" });
     expect(await putHistory(entry(1), 0)).toBe("not_saved");
     desktop({ outcome: "stale" });
@@ -139,5 +139,25 @@ describe("origin of an imported chat (#492)", () => {
     await putHistory(stored(5, { source: "imported-codex", number: 0, origin }) as unknown as HistoryEntry, 0);
     const request = (invoke.mock.calls[0]![1] as { request: { entry: { origin?: string } } }).request;
     expect(request.entry.origin).toBe(origin);
+  });
+
+  // #488: the restored chats of this launch, and the two small requests that go with them.
+  it("lists the restored chats still kept, reads a recovered mark only on a closed chat, and sends label and dismiss_restored as closed requests", async () => {
+    const summary = (n: number, extra: object = {}) => ({ ...stored(n), messages: undefined, messageCount: 2, ...extra });
+    desktop({ outcome: "ok", notice: "none", generation: 3, entries: [summary(1, { recovered: true }), summary(2, { source: "imported-codex", number: 0, origin: "0b1f3a52-0000-4000-8000-000000000001", recovered: true })], restored: [id(1), id(2), id(9), 7, "x"] });
+    const listed = await listHistory();
+    if (listed === null || listed === "unavailable") throw new Error("not listed");
+    // A restored id counts only while its chat is in the list; an imported row never carries the mark.
+    expect(listed.restored).toEqual([id(1), id(2)]);
+    expect(listed.entries.map((entry) => entry.recovered)).toEqual([true, undefined]);
+    desktop({ outcome: "ok", notice: "none", entries: [] });
+    expect((await listHistory() as { restored: string[] }).restored).toEqual([]);
+    const invoke = desktop({ outcome: "saved" });
+    await labelHistory(id(1), 2, "Name");
+    await labelHistory(id(1), 3, null);
+    await dismissRestored();
+    await dismissRestored(id(2));
+    const sent = invoke.mock.calls.map(([, args]) => (args as { request: unknown }).request);
+    expect(sent).toEqual([{ action: "label", id: id(1), number: 2, name: "Name" }, { action: "label", id: id(1), number: 3, name: null }, { action: "dismiss_restored" }, { action: "dismiss_restored", id: id(2) }]);
   });
 });

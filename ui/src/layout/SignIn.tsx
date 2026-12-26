@@ -332,6 +332,8 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
     }
   }
   const title = `${ids}-title`;
+  // After "not running" / "already saving" the old busy line is replaced by the new one, not stacked under it (#545).
+  const replacesBusy = phase.kind === "failed" && phase.reason === "busy" && (aside === "gone" || aside === "saving");
   const reasonKey = phase.kind === "failed" ? failureKey(phase.reason, phase.retryable) : null;
   const spelled = phase.kind === "device" ? spell(phase.code, t("ai.login.spelled.dash")) : "";
   // The one live region: mounted with the dialog and empty, then its words change with the step, so every change is announced.
@@ -343,7 +345,8 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
     : phase.kind === "failed" && reasonKey !== null ? `${t(reasonKey, { service })}${phase.nothingSaved ? ` ${t("ai.login.failed.nothing_saved")}` : ""}`
     : "";
   const asideWords = aside === null ? null : t(`ai.login.busy_${aside}`);
-  const words = asideWords === null ? base : aside === "stopping" ? asideWords : `${base} ${asideWords}`;
+  // Only what is new is announced: the busy sentence was read when it appeared (#545).
+  const words = asideWords === null ? base : asideWords;
   const [said, setSaid] = useState("");
   useEffect(() => setSaid(words), [words]);
   const copyLabel = copy === "copied" ? "ai.login.device.copied" : copy === "failed" ? "ai.login.device.copy_failed" : "ai.login.device.copy";
@@ -383,7 +386,7 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
 
         {phase.kind === "success" && <Notice tone="ok">{t(source === "chat" ? "ai.login.success_chat" : "ai.login.success", { service })}</Notice>}
 
-        {phase.kind === "failed" && reasonKey !== null && (
+        {phase.kind === "failed" && reasonKey !== null && !replacesBusy && (
           <Notice tone={unsure ? "warn" : "bad"}>
             <span>{t(reasonKey, { service })}</span>
             {phase.nothingSaved && <span className="text-text2">{t("ai.login.failed.nothing_saved")}</span>}
@@ -392,7 +395,7 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
 
         {asideWords !== null && <p className="m-0 text-13.5 text-text2" data-sign-in-aside={aside}>{asideWords}</p>}
 
-        {phase.kind === "terminal" && command !== undefined && (
+        {(phase.kind === "terminal" || (phase.kind === "failed" && phase.reason === "service" && !phase.retryable)) && command !== undefined && (
           <div className="flex flex-col gap-2 text-13.5 text-text2">
             <p className="m-0">{t("ai.signin.device_steps")}</p>
             <div><CopyCommand command={command} /></div>

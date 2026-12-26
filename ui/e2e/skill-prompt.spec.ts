@@ -127,5 +127,6 @@ test("a typed /name that is not a listed skill goes as plain text", async ({ pag
   await box.press("Escape");
   await box.press("Enter");
   await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(3);
-  expect(bridge.sent.filter((c) => c.type === "managed_prompt")[2]).toEqual({ type: "managed_prompt", id: 3, text: "", skill: "review:quick" });
+  // The saved copy keeps what the person typed, even though the wire text is empty.
+  expect(bridge.sent.filter((c) => c.type === "managed_prompt")[2]).toEqual({ type: "managed_prompt", id: 3, text: "", skill: "review:quick", shown: { text: "/review:quick" } });
 });

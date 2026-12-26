@@ -5,8 +5,9 @@
 //! atomically) and never to logs, `Debug` output, error texts, `preferences.json`, `config.json`, the project
 //! folder or any other file.
 //!
-//! Chats are kept when a task closes, when a chat is imported or refreshed, and at Quit (see `quit`); a chat that is
-//! still open is never written, so a crash loses chats still open. One self-describing file per chat; the folder is the index. A write stages the file in the same folder
+//! Chats are kept when a task closes, when a chat is imported or refreshed, and at Quit (see `quit`). A chat that is
+//! still open is also journaled as it goes (`journal`, #488: `open-<32hex>.jsonl`, the same folder, owner and rules) and
+//! restored at the next launch if the app went away without saving it. One self-describing file per chat; the folder is the index. A write stages the file in the same folder
 //! (owner-only before it is named), syncs it and renames it over the old one, so a reader sees the old or the
 //! new whole file. A file that is a link, a pipe, a folder, oversized, not exactly the expected shape or whose
 //! id differs from its name is renamed `*.json.bad` (rename never follows a link) and noted once. Every failure
@@ -24,6 +25,7 @@ use tauri::{Manager, WebviewWindow};
 use tempfile::NamedTempFile;
 
 pub(crate) mod command;
+pub(crate) mod journal;
 pub(crate) mod quit;
 
 const DIR_NAME: &str = "chat-history";
@@ -110,6 +112,9 @@ pub(crate) struct Entry {
     /// later scan can tell it is already imported. A 36-byte lowercase uuid; never on a closed chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<String>,
+    /// Restored from the open-chat journal after the app went away without saving it (#488); a closed chat only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    recovered: bool,
 }
 
 /// One chat as the list reports it: everything but the transcript (#511). The page asks for one transcript with
@@ -129,6 +134,8 @@ pub(crate) struct Summary {
     message_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     origin: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    recovered: bool,
 }
 
 impl Entry {
@@ -146,6 +153,7 @@ impl Entry {
             too_long: self.too_long,
             message_count: self.messages.len(),
             origin: self.origin.clone(),
+            recovered: self.recovered,
         }
     }
 
@@ -232,7 +240,8 @@ fn check(entry: &Entry) -> Result<(), HistoryError> {
         && text <= TEXT_MAX
         && (!entry.too_long || entry.messages.is_empty())
         && imported_ok
-        && origin_ok;
+        && origin_ok
+        && (!entry.recovered || entry.source == Source::Closed);
     ok.then_some(()).ok_or(HistoryError::Invalid)
 }
 
@@ -287,6 +296,8 @@ pub(crate) struct State {
     generation: u64,
     /// Every chat file seen or written: lets a put evict without reading the other chats.
     index: Option<BTreeMap<String, Meta>>,
+    /// Chats restored at this launch from the open-chat journal (#488), in memory only: the page says so once.
+    restored: Vec<String>,
 }
 
 impl State {
@@ -296,6 +307,7 @@ impl State {
             notice: None,
             generation: 0,
             index: None,
+            restored: Vec::new(),
         }
     }
 
@@ -309,6 +321,24 @@ impl State {
 
     pub(crate) fn dismiss(&mut self) {
         self.notice = None;
+    }
+
+    /// The page has told the person about the restored chats (or they chose to hide it): not said again this launch.
+    pub(crate) fn dismiss_restored(&mut self, id: Option<&str>) {
+        match id {
+            Some(id) => self.restored.retain(|r| r != id),
+            None => self.restored.clear(),
+        }
+    }
+
+    /// The restored chats that are still kept (a later write can evict one).
+    pub(crate) fn restored(&self) -> Vec<String> {
+        let index = self.index.as_ref();
+        self.restored
+            .iter()
+            .filter(|id| index.is_some_and(|i| i.contains_key(*id)))
+            .cloned()
+            .collect()
     }
 }
 
@@ -327,6 +357,31 @@ pub(crate) fn supported() -> bool {
 
 fn offered(folder_known: bool) -> bool {
     cfg!(target_os = "macos") && folder_known
+}
+
+/// Startup (#488): restores the chats a dead process left open, then starts journaling this run's. Recovery only runs
+/// where this process holds the profile lock, and before the first task can start.
+pub(crate) fn begin(dir: PathBuf, lock_held: bool) {
+    if !supported() {
+        return;
+    }
+    let done = match HISTORY.lock() {
+        Ok(mut st) => recover_if_held(&mut st, &dir, lock_held),
+        Err(_) => journal::Recovery::default(),
+    };
+    if done.failed > 0 {
+        crate::stop_log::warning("chela-app: chat journal failed (recover)\n".into());
+    }
+    journal::start(dir);
+}
+
+/// The recovery step of [`begin`]: without the profile lock another process may own the folder, so nothing is read.
+fn recover_if_held(st: &mut State, dir: &Path, lock_held: bool) -> journal::Recovery {
+    if lock_held {
+        Store::new(dir.to_path_buf()).recover(st)
+    } else {
+        journal::Recovery::default()
+    }
 }
 
 pub(crate) fn root() -> Option<&'static Path> {
@@ -481,7 +536,7 @@ impl Store {
             .filter(|e| {
                 e.file_name()
                     .to_str()
-                    .is_some_and(|n| bad_id_of(n).is_some())
+                    .is_some_and(|n| bad_id_of(n).is_some() || journal::bad_id_of(n).is_some())
             })
             .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
             .collect();
@@ -579,6 +634,9 @@ impl Store {
             );
         }
         self.evict(st);
+        // The chat file is written and named first; only then does its open-chat journal go (a crash between the
+        // two leaves both, and recovery lets the chat file win).
+        self.drop_journal(&entry.id);
         Ok(())
     }
 
@@ -611,7 +669,11 @@ impl Store {
         }
         if self.ready(false)? {
             let bad = self.dir().join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
-            for path in [self.path(id), bad] {
+            let open = self.dir().join(format!("open-{id}.jsonl"));
+            let open_bad = self.dir().join(format!("open-{id}.jsonl.bad"));
+            // The journal first: a removed chat must not come back from its safety copy.
+            journal::forget(id);
+            for path in [self.path(id), bad, open, open_bad] {
                 Self::remove_entry(&path).map_err(|_| HistoryError::NotRemoved)?;
             }
         }
@@ -629,6 +691,10 @@ impl Store {
     pub(crate) fn clear(&self, st: &mut State) -> Result<(), HistoryError> {
         st.generation += 1;
         st.notice = None;
+        st.restored.clear();
+        // The writer stops every live journal and deletes the journal files, in order, so a task that starts during Clear gets a
+        // fresh journal that no walk touches. Without a writer there is nothing live and the walk below deletes them.
+        let purged = journal::stop_all();
         let known: Vec<String> = st.index.iter().flat_map(|i| i.keys().cloned()).collect();
         st.index = None;
         if !self.ready(false)? {
@@ -636,7 +702,16 @@ impl Store {
             return Ok(());
         }
         let entries = std::fs::read_dir(self.dir()).map_err(|_| HistoryError::Unavailable)?;
-        self.clear_walk(st, known, entries.map(|e| e.map(|e| e.file_name())))
+        let mut walked = self.clear_walk(
+            st,
+            known,
+            entries.map(|e| e.map(|e| e.file_name())),
+            purged.is_none(),
+        );
+        if purged == Some(false) {
+            walked = Err(HistoryError::NotSaved);
+        }
+        walked
     }
 
     /// The walk of [`Self::clear`] over the names it was given (an `Err` is a folder entry that could not be read).
@@ -645,6 +720,7 @@ impl Store {
         st: &mut State,
         known: Vec<String>,
         names: impl Iterator<Item = io::Result<std::ffi::OsString>>,
+        journals: bool,
     ) -> Result<(), HistoryError> {
         let dir = self.dir();
         let mut seen: BTreeSet<String> = known.into_iter().collect();
@@ -657,6 +733,12 @@ impl Store {
             let Some(name) = name.to_str() else { continue };
             if let Some(id) = id_of(name).or_else(|| bad_id_of(name)) {
                 seen.insert(id.to_owned());
+                complete &= Self::remove_entry(&dir.join(name)).is_ok();
+            } else if journals
+                && journal::id_of(name)
+                    .or_else(|| journal::bad_id_of(name))
+                    .is_some()
+            {
                 complete &= Self::remove_entry(&dir.join(name)).is_ok();
             } else if name.starts_with(STAGED_PREFIX) && name.ends_with(STAGED_SUFFIX) {
                 complete &= std::fs::remove_file(dir.join(name)).is_ok();

@@ -15,7 +15,7 @@ import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
 import { useSendReason } from "./send-reason";
-import { FOCUS_INSET } from "../ui/Button";
+import { Button, FOCUS_INSET } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Checkbox } from "../ui/Checkbox";
 import { Field } from "../ui/Field";
@@ -76,6 +76,9 @@ export type HomeProps = {
   historyKept?: boolean;
   historyNotices?: HistoryNotices;
   onDismissHistoryNotice?: () => void;
+  /** Chats the desktop restored at this launch that the banner still lists (#488); none → no banner. View opens one through `onOpenClosed`. */
+  restored?: readonly ClosedTask[];
+  onDismissRestored?: () => void;
   /** The stored bots (#356): only to name the bot chosen for the next task (the list is the Bots screen); null when the host has none. */
   bots?: Bot[] | null;
   selectedBotId?: string | null;
@@ -90,7 +93,7 @@ const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-t
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, restored = [], onDismissRestored, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
@@ -104,6 +107,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
     <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-home>
       <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10">
         <h1 className="text-center text-28 font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
+        {restored.length > 0 && onOpenClosed && onDismissRestored && <RestoredBanner chats={restored} onOpen={onOpenClosed} onDismiss={onDismissRestored} />}
         {notSent.map(({ task, text, written }) => (
           <NotSentCard key={task} id={`home-notsent-${task}`} text={text} written={written} boxEmpty={draft === ""}
             onPut={() => onPutNotSent(task)} onDismiss={() => onDismissNotSent(task)} />
@@ -250,6 +254,47 @@ function shown(format: Intl.DateTimeFormat, ms: number): string {
   return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? format.format(ms) : "";
 }
 
+/**
+ * What a closed row is called: "Task 2 · name", or the name or folder alone for a chat restored with no number (#488: the page's label never
+ * reached the desktop), or the fixed word "Chat" when it has neither. A name and a folder come from the computer and get the usual safe drawing.
+ */
+function ClosedWords({ task }: { task: ClosedTask }) {
+  const { t } = useTranslation();
+  const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
+  const name = task.name && !unsafeName(task.name) ? task.name : null;
+  const numbered = task.number > 0;
+  const prefix = numbered ? <span className="shrink-0">{t("tabs.named", { number: task.number })}{name !== null || folder !== null ? " · " : ""}</span> : null;
+  if (name !== null) return <>{prefix}<bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>;
+  if (folder !== null) return <>{prefix}<bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>;
+  return <>{numbered ? t("tabs.named", { number: task.number }) : t("closed.recovered_untitled")}</>;
+}
+
+/**
+ * Chats that were still open when the app closed, now kept as Earlier chats (#488). An info notice under the title, never a dialog: it takes no
+ * focus and needs no answer. Its announcement is `ChatHistoryStatus`'s (always mounted); View opens one chat read-only and its line leaves.
+ */
+function RestoredBanner({ chats, onOpen, onDismiss }: { chats: readonly ClosedTask[]; onOpen: (id: TaskId) => void; onDismiss: () => void }) {
+  const { t, i18n } = useTranslation();
+  const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
+  return (
+    <Notice data-recover-banner as="section" tone="info" icon="info" aria-labelledby="recover-banner-title"
+      title={<span id="recover-banner-title">{t("recover.banner_title", { count: chats.length })}</span>}
+      action={<Button variant="secondary" size="sm" data-recover-dismiss onClick={onDismiss}>{t("history.dismiss")}</Button>}>
+      <p className="m-0 text-text2">{t("recover.banner_body")}</p>
+      <ul className="m-0 mt-1 flex list-none flex-col gap-1.5 p-0">
+        {chats.map((task) => (
+          <li key={task.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <span id={`recover-words-${task.id}`} className="flex min-w-0 flex-1 whitespace-pre text-13 font-medium"><ClosedWords task={task} /></span>
+            <span className="shrink-0 whitespace-nowrap text-13 text-text2">{t("recover.last_active", { time: shown(time, task.closedAt) })}</span>
+            {/* "View" then the chat's own words, so each button has a name of its own (the visible word comes first). */}
+            <Button id={`recover-open-${task.id}`} aria-labelledby={`recover-open-${task.id} recover-words-${task.id}`} variant="secondary" size="sm" data-recover-open={task.id} onClick={() => onOpen(task.id)}>{t("home.closed.open")}</Button>
+          </li>
+        ))}
+      </ul>
+    </Notice>
+  );
+}
+
 function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { tasks: readonly ClosedTask[]; onOpen?: (id: TaskId) => void; kept: boolean; notices?: HistoryNotices; onDismissNotice?: () => void }) {
   const { t, i18n } = useTranslation();
   const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
@@ -262,20 +307,20 @@ function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { ta
       <p className="m-0 text-xs leading-[1.45] text-muted" data-home-history-soon>{t(kept ? "home.history.kept" : "home.history.soon", { max: CLOSED_LIMIT })}</p>
       {tasks.length > 0 && onOpen && <Card as="ul" variant="list" className="m-0 flex list-none flex-col">
         {tasks.map((task) => {
-          const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
-          const name = task.name && !unsafeName(task.name) ? task.name : null;
           return (
             <li key={task.id} className="flex min-w-0 items-center">
               <button type="button" data-closed-task={task.id} onClick={() => onOpen(task.id)}
                 className={`${ROW} flex-wrap gap-y-1`}>
                 {/* The words come first and keep at least 12rem; the source, time and Open wrap below them when the row is narrow (large Thai text). */}
-                <span className="flex min-w-[12rem] flex-1 whitespace-pre text-14 font-medium">
-                  {task.source !== "closed" ? <ImportedLabel task={task} />
-                    : name !== null ? <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>
-                    : folder === null ? t("tabs.named", { number: task.number }) : <><span className="shrink-0">{t("tabs.named", { number: task.number })} · </span><bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>}
+                <span className="flex min-w-[12rem] flex-1 flex-col">
+                  <span className="flex min-w-0 whitespace-pre text-14 font-medium">
+                    {task.source !== "closed" ? <ImportedLabel task={task} /> : <ClosedWords task={task} />}
+                  </span>
+                  {/* A restored chat says so on its own line (#488); the wording is neutral: the app may have been quit, not only crashed. */}
+                  {task.recovered === true && <span className="text-xs text-muted" data-recovered-note>{t("recover.row_note")}</span>}
                 </span>
                 {task.source !== "closed" && importedParts(task).title !== null && <Badge tone="neutral" className="shrink-0" data-closed-source>{t(task.source === "imported-codex" ? "chat.codex" : "chat.claude_code")}</Badge>}
-                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: shown(time, task.closedAt) })}</span>
+                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.recovered === true ? "recover.last_active" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: shown(time, task.closedAt) })}</span>
                 {task.unsaved && <Badge tone="warn" className="shrink-0">{t("closed.unsaved")}</Badge>}
                 <Badge tone="accent" className="shrink-0">{t("home.closed.open")}</Badge>
               </button>

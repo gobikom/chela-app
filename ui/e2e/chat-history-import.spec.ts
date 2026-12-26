@@ -618,6 +618,9 @@ test("#541 leaving the tab mid-import and coming back: progress while it runs, t
   // No list yet (a scan now would renumber the chats still being sent): the import's own progress.
   await expect(page.locator("[data-import-looking]")).toHaveText("Importing 20 of 50…");
   await expect(page.locator("[data-import-list]")).toHaveCount(0);
+  // #545: the import can be stopped from here.
+  await expect(page.locator("[data-import-cancel]")).toBeVisible();
+  await expectAxeClean(page, "returned mid-import");
   await page.evaluate(() => (window as unknown as { __release2?: () => void }).__release2?.());
   await expect(page.locator("[data-import-result]")).toHaveText("Imported 50 chats. They're in Recent.");
   await expect(page.locator("[data-import-row]").filter({ hasText: w.already })).toHaveCount(50);

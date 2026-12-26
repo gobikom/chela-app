@@ -440,6 +440,50 @@ describe("failures", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
+  it.each([
+    ["unknown", "That sign-in isn’t running any more. Try again."],
+    ["too_late", "The other sign-in is already saving. Wait a moment, then try again."],
+    ["refused", "Couldn’t stop the other sign-in. Wait about a minute and try again."],
+  ] as const)("a %s answer is announced alone, without reading the busy sentence again (#545)", async (answer, words) => {
+    const u = await mount({ runningElsewhere: true, cancelOpen: answer });
+    await u.click(screen.getByRole("button", { name: "Opener" }));
+    await findText(BUSY);
+    await u.click(screen.getByRole("button", { name: REPLACE }));
+    await findText(words);
+    expect(document.querySelector("[data-sign-in-live]")!.textContent).toBe(words);
+  });
+
+  it.each([
+    ["unknown", "That sign-in isn’t running any more. Try again."],
+    ["too_late", "The other sign-in is already saving. Wait a moment, then try again."],
+  ] as const)("a %s answer replaces the busy line instead of stacking under it (#545)", async (answer, words) => {
+    const u = await mount({ runningElsewhere: true, cancelOpen: answer });
+    await u.click(screen.getByRole("button", { name: "Opener" }));
+    await findText(BUSY);
+    await u.click(screen.getByRole("button", { name: REPLACE }));
+    await findText(words);
+    expect(within(dialog()).queryByText(BUSY)).toBeNull();
+    expect(dialog().textContent).not.toContain("Finish or cancel it");
+  });
+
+  it("a final service failure shows the Terminal command with Copy, like the other Terminal fallback (#545)", async () => {
+    const u = await mount();
+    await openDevice(u);
+    act(() => host.push({ type: "failed", reason: "service", retryable: false }, true));
+    expect(await findText(FINAL_SERVICE)).toBeInTheDocument();
+    expect(within(dialog()).getByText("chela login codex")).toBeInTheDocument();
+    expect(within(dialog()).getByRole("button", { name: /copy/i })).toBeInTheDocument();
+    // A retryable service failure keeps Try again and does not show the command.
+  });
+
+  it("a retryable service failure does not show the Terminal command (#545)", async () => {
+    const u = await mount();
+    await openDevice(u);
+    act(() => host.push({ type: "failed", reason: "service", retryable: true }, true));
+    await findText(REASON_WORDS.service);
+    expect(within(dialog()).queryByText("chela login codex")).toBeNull();
+  });
+
   it("only a busy end offers the host-side cancel", async () => {
     const u = await mount();
     await openDevice(u);

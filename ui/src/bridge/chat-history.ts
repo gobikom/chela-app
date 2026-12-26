@@ -26,14 +26,19 @@ export type HistoryEntry = {
   messages: StoredMessage[];
   /** Imported chats found by the desktop (#492): the session id from the source chat's file name (a uuid), so a later scan can mark it imported. Never a path. */
   origin?: string;
+  /** Kept from the safety copy of a chat that was still open when the app closed (#488). Only the desktop sets it. */
+  recovered?: true;
 };
 /** What the desktop returns for one chat it is asked for: the same chat it was given. */
 export type StoredChat = HistoryEntry;
 /** What the desktop lists (#511): every chat without its messages; one transcript is read with `getHistory` when the chat is opened. */
 export type StoredSummary = Omit<HistoryEntry, "messages"> & { messageCount: number };
 export type HistoryNotice = "none" | "set_aside" | "not_kept";
-/** `generation`: the host's write generation; every write carries the one the page last saw (a Clear bumps it). */
-export type HistoryListing = { entries: StoredSummary[]; notice: HistoryNotice; generation: number };
+/**
+ * `generation`: the host's write generation; every write carries the one the page last saw (a Clear bumps it).
+ * `restored`: ids of the chats the desktop restored at this launch from the safety copy of open chats (#488) that are still kept.
+ */
+export type HistoryListing = { entries: StoredSummary[]; notice: HistoryNotice; generation: number; restored?: string[] };
 
 const ID = /^[0-9a-f]{32}$/;
 const ORIGIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -64,7 +69,7 @@ function message(value: unknown): StoredMessage | null {
 
 function chat(value: unknown): StoredChat | null {
   if (!isRecord(value)) return null;
-  const { id, source, number, name, folder, closedAt, truncated, tooLong, messages, origin } = value;
+  const { id, source, number, name, folder, closedAt, truncated, tooLong, messages, origin, recovered } = value;
   if (typeof id !== "string" || !ID.test(id) || typeof source !== "string" || !SOURCES.includes(source)) return null;
   if (!Array.isArray(messages)) return null;
   if (typeof number !== "number" || typeof closedAt !== "number" || !Number.isFinite(closedAt) || closedAt < 0 || closedAt > TIME_MAX) return null;
@@ -77,15 +82,17 @@ function chat(value: unknown): StoredChat | null {
     truncated: truncated === true, tooLong: tooLong === true, messages: parsed as StoredMessage[],
     // Only an imported chat has one, and only in the uuid shape.
     ...(source !== "closed" && typeof origin === "string" && ORIGIN.test(origin) && { origin }),
+    // Only a closed chat can have been restored.
+    ...(source === "closed" && recovered === true && { recovered: true as const }),
   };
 }
 
 function summary(value: unknown): StoredSummary | null {
   const parsed = chat(isRecord(value) ? { ...value, messages: [] } : value);
   if (parsed === null || !isRecord(value)) return null;
-  const { version, id, source, number, name, folder, closedAt, truncated, tooLong, origin } = parsed;
+  const { version, id, source, number, name, folder, closedAt, truncated, tooLong, origin, recovered } = parsed;
   const count = value.messageCount;
-  return { version, id, source, number, name, folder, closedAt, truncated, tooLong, ...(origin !== undefined && { origin }), messageCount: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : 0 };
+  return { version, id, source, number, name, folder, closedAt, truncated, tooLong, ...(origin !== undefined && { origin }), ...(recovered && { recovered }), messageCount: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : 0 };
 }
 
 async function ask(request: object): Promise<unknown> {
@@ -115,7 +122,8 @@ export async function listHistory(): Promise<HistoryListing | "unavailable" | nu
   const entries = answer.entries.map(summary).filter((entry): entry is StoredSummary => entry !== null);
   const notice = typeof answer.notice === "string" && NOTICES.includes(answer.notice) ? (answer.notice as HistoryNotice) : "none";
   const generation = typeof answer.generation === "number" && Number.isSafeInteger(answer.generation) ? answer.generation : 0;
-  return { entries, notice, generation };
+  const restored = Array.isArray(answer.restored) ? answer.restored.filter((id): id is string => typeof id === "string" && ID.test(id) && entries.some((entry) => entry.id === id)) : [];
+  return { entries, notice, generation, restored };
 }
 
 /** Reads one stored chat whole, for the page to open it (#511). Anything but a chat of exactly the expected shape is `failed`. */
@@ -152,6 +160,19 @@ export async function clearHistory(): Promise<{ cleared: boolean; generation?: n
 /** Ends the "set aside" notice for this session. */
 export async function dismissHistoryNotice(): Promise<void> {
   await ask({ action: "dismiss_notice" });
+}
+
+/**
+ * Tells the host the name and number of an open task, for its safety copy (#488). Best effort and fire and forget: no chat text goes through it,
+ * and a failure only means the restored chat has an older (or no) name.
+ */
+export async function labelHistory(id: string, number: number, name: string | null): Promise<void> {
+  await ask({ action: "label", id, number, name });
+}
+
+/** The person has been told about the restored chats (or hid the line), or opened one (`id`): the host does not offer them again this launch. */
+export async function dismissRestored(id?: string): Promise<void> {
+  await ask({ action: "dismiss_restored", ...(id !== undefined && { id }) });
 }
 
 /** Tells the host the page has written its chats for Quit (or gave up): the app may go on quitting. Fire and forget. */

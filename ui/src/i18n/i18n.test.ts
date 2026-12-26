@@ -199,6 +199,7 @@ describe("i18n", () => {
 // placeholders. The key list is spelled out so a key dropped from one catalogue, or added to English only, fails here by name.
 const HISTORY_KEYS = [
   "home.history.kept", "closed.unsaved", "closed.remove_failed", "closed.loading", "closed.load_failed", "closed.load_retry", "settings.history.counting", "settings.history.import_ready",
+  "recover.banner_title_one", "recover.banner_title_other", "recover.banner_body", "recover.row_note", "recover.last_active", "recover.chat_title", "recover.chat_body", "recover.chat_files", "closed.recovered_untitled",
   "history.save_failed", "history.unavailable", "history.set_aside", "history.not_kept", "history.dismiss",
   "settings.history", "settings.history_hint", "settings.history_clear", "settings.history_clear_title", "settings.history_clear_confirm",
   "settings.history_clear_yes", "settings.history_clear_no", "settings.history_cleared", "settings.history_clear_failed",
@@ -233,7 +234,7 @@ describe("chat history strings (#483)", () => {
     }
   });
   it("lists every English key under settings.history* / history.* in HISTORY_KEYS (a new one must be added here)", () => {
-    const inEnglish = Object.keys(en).filter((key) => /^(history\.|settings\.history|home\.history\.kept|closed\.(unsaved|remove_failed|loading|load_failed|load_retry))/.test(key));
+    const inEnglish = Object.keys(en).filter((key) => /^(history\.|settings\.history|home\.history\.kept|recover\.|closed\.(unsaved|remove_failed|loading|load_failed|load_retry|recovered_untitled))/.test(key));
     expect(inEnglish.sort()).toEqual([...HISTORY_KEYS].sort());
   });
   it("fails the whole-catalogue check if any locale misses any English key or adds one", () => {

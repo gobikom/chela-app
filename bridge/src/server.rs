@@ -395,6 +395,9 @@ enum ManagedCommand {
         text: String,
         #[serde(default)]
         skill: Option<String>,
+        /// What the bubble shows when it differs from `text` (#488); for the host's journal only.
+        #[serde(default)]
+        shown: Option<crate::journal::Shown>,
     },
 }
 
@@ -403,11 +406,19 @@ fn parse_controller_command(
     route: &ControlRoute,
 ) -> std::result::Result<(UiCommand, Option<std::num::NonZeroU32>), &'static str> {
     if route.managed()
-        && let Ok(ManagedCommand::ManagedPrompt { id, text, skill }) = serde_json::from_str(raw)
+        && let Ok(ManagedCommand::ManagedPrompt {
+            id,
+            text,
+            skill,
+            shown,
+        }) = serde_json::from_str(raw)
     {
-        return valid_skill_prompt(&text, skill.as_deref())
-            .then_some((UiCommand::Prompt { text, skill }, Some(id)))
-            .ok_or("bad_command");
+        return (valid_skill_prompt(&text, skill.as_deref())
+            && shown
+                .as_ref()
+                .is_none_or(|s| s.text.len() <= crate::journal::SHOWN_MAX))
+        .then_some((UiCommand::Prompt { text, skill, shown }, Some(id)))
+        .ok_or("bad_command");
     }
     parse_command(raw).map(|command| (command, None))
 }

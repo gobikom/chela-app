@@ -1,6 +1,9 @@
 //! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
 //! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
-use super::{Entry, HistoryError, Notice, State, Store, Summary, quit};
+use super::{
+    Entry, HistoryError, NAME_MAX, NUMBER_MAX, Notice, State, Store, Summary, journal, quit,
+    valid_id,
+};
 use crate::chat_sources::{Item, Row, Source, SourceState};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +25,18 @@ pub(crate) enum Request {
     },
     Clear {},
     DismissNotice {},
+    /// The page has told the person about the chats restored at this launch (#488); not said again. With an `id`, only that
+    /// chat leaves the list (the person opened it); without, all of them.
+    DismissRestored {
+        #[serde(default)]
+        id: Option<String>,
+    },
+    /// The page names or renumbers an open task, for its safety copy (#488). Best effort; no chat text.
+    Label {
+        id: String,
+        number: u32,
+        name: Option<String>,
+    },
     /// The page has closed every open task and its chats are written (or it gave up): Quit may go on.
     QuitReady {},
     /// Find the chats Claude Code and Codex keep on this Mac (#492). Answered before the store lock is taken.
@@ -48,6 +63,8 @@ impl std::fmt::Debug for Request {
             Self::Get { .. } => "Request::Get",
             Self::Clear { .. } => "Request::Clear",
             Self::DismissNotice { .. } => "Request::DismissNotice",
+            Self::DismissRestored { .. } => "Request::DismissRestored",
+            Self::Label { .. } => "Request::Label",
             Self::QuitReady { .. } => "Request::QuitReady",
             Self::Sources { .. } => "Request::Sources",
             Self::ImportSources { .. } => "Request::ImportSources",
@@ -65,6 +82,8 @@ impl Request {
             Self::Get { .. } => "get",
             Self::Clear { .. } => "clear",
             Self::DismissNotice { .. } => "dismiss_notice",
+            Self::DismissRestored { .. } => "dismiss_restored",
+            Self::Label { .. } => "label",
             Self::QuitReady { .. } => "quit_ready",
             Self::Sources { .. } => "sources",
             Self::ImportSources { .. } => "import_sources",
@@ -82,6 +101,8 @@ pub(crate) enum Reply {
         entries: Vec<Summary>,
         notice: &'static str,
         generation: u64,
+        /// Ids of the chats restored at this launch from the open-chat journal that are still kept (#488).
+        restored: Vec<String>,
     },
     /// One stored chat with its messages (answer to `get`). No text ever reaches a log or `Debug`.
     Chat {
@@ -223,6 +244,7 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
                 entries: listing.entries.iter().map(Entry::summary).collect(),
                 notice: Notice::word(st.notice()),
                 generation: st.generation(),
+                restored: st.restored(),
             },
             Err(e) => failed(e),
         },
@@ -254,6 +276,23 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
         Request::DismissNotice { .. } => {
             st.dismiss();
             Reply::Dismissed
+        }
+        Request::DismissRestored { id } => {
+            if id.as_deref().is_some_and(|id| !valid_id(id)) {
+                return Reply::Invalid;
+            }
+            st.dismiss_restored(id.as_deref());
+            Reply::Dismissed
+        }
+        Request::Label { id, number, name } => {
+            if !valid_id(&id)
+                || number > NUMBER_MAX
+                || name.as_ref().is_some_and(|n| n.len() > NAME_MAX)
+            {
+                return Reply::Invalid;
+            }
+            journal::label(&id, number, name);
+            Reply::Saved
         }
         // Dispatched before the store lock is taken (see `chat_history()`); never reaches here.
         Request::Sources { .. }

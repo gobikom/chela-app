@@ -72,6 +72,10 @@ pub enum UiCommand {
         /// A skill the prompt names (a listed name): chela loads it for this turn and `text` becomes its arguments.
         #[serde(default)]
         skill: Option<String>,
+        /// What the person sees of this prompt when it differs from `text` (#488), for the host's open-chat
+        /// journal only; chela never gets it. Only the managed envelope can set it.
+        #[serde(skip)]
+        shown: Option<crate::journal::Shown>,
     },
     /// `nonce`: the card nonce of the `approval_asked` this answers (#251). A reply whose nonce
     /// is not that of the card pending for `id` is refused with `stale_approval`.
@@ -102,7 +106,7 @@ pub enum UiCommand {
 pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
     let command: UiCommand = serde_json::from_str(raw).map_err(|_| "bad_command")?;
     match &command {
-        UiCommand::Prompt { text, skill } if !valid_skill_prompt(text, skill.as_deref()) => {
+        UiCommand::Prompt { text, skill, .. } if !valid_skill_prompt(text, skill.as_deref()) => {
             Err("bad_command")
         }
         UiCommand::ApprovalReply { id, nonce, .. } if id.trim().is_empty() || nonce.is_empty() => {
@@ -580,6 +584,10 @@ pub enum UiEvent {
         /// chela#536). Without it the UI keeps the skill picker and skill prompts off on such a model.
         #[serde(skip_serializing_if = "Option::is_none")]
         skills_on_claude_code: Option<bool>,
+        /// Present when the host keeps a safety copy of this open chat (#488): the 32-hex id the chat is kept
+        /// under when the task closes, so the saved chat and the copy are one. Never changes for a task.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        history_id: Option<String>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most
@@ -723,6 +731,7 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"type":"prompt","text":"hi"}"#),
             Ok(UiCommand::Prompt {
+                shown: None,
                 text: "hi".into(),
                 skill: None
             })
@@ -730,6 +739,7 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"type":"prompt","text":"fix it","skill":"review:quick"}"#),
             Ok(UiCommand::Prompt {
+                shown: None,
                 text: "fix it".into(),
                 skill: Some("review:quick".into())
             })
@@ -757,6 +767,13 @@ mod tests {
             serde_json::json!({"type":"prompt","text":"a".repeat(MAX_TEXT + 1),"skill":"deploy"})
                 .to_string();
         assert_eq!(parse_command(&long), Err("bad_command"));
+    }
+
+    /// #488: `shown` belongs to the managed envelope; a plain `prompt` that carries one is refused like any unknown field.
+    #[test]
+    fn a_plain_prompt_cannot_carry_shown() {
+        let raw = r#"{"type":"prompt","text":"hi","shown":{"text":"x"}}"#;
+        assert_eq!(parse_command(raw), Err("bad_command"));
     }
 
     #[test]

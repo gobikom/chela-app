@@ -177,6 +177,12 @@ pub fn run() {
             // Where the API-key file lives (#476): the app's per-user data folder. No path is logged.
             if let Ok(dir) = app.path().app_data_dir() {
                 chat_history::init(dir.clone());
+                // Chats a dead process left open are restored first, only while this process holds the profile
+                // lock (#488); the journal of this run starts after, so a live journal is never mistaken for one.
+                chat_history::begin(
+                    dir.clone(),
+                    app.try_state::<profile_lock::ProfileLock>().is_some(),
+                );
                 keys::init(dir);
             }
             // Cmd+Q and the app menu's Quit go through the Quit save instead of `terminate:` (#483).

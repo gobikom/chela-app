@@ -34,6 +34,8 @@ export type ClosedTask = {
   historyId?: string;
   /** The desktop could not write this chat; it stays in memory until the app closes (#483). */
   unsaved?: true;
+  /** Kept from the safety copy of a chat that was still open when the app closed (#488): the row and the chat say so. */
+  recovered?: true;
 };
 
 const encoder = new TextEncoder();
@@ -52,7 +54,7 @@ function bytes(messages: readonly { text: string }[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "truncated" | "unsaved" | "unloaded"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "truncated" | "unsaved" | "unloaded" | "recovered"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;

@@ -1121,6 +1121,28 @@ describe("ChatImport picker", () => {
         expect(result().textContent).not.toMatch(/still selected/);
       });
 
+      it("back on the tab mid-import there is a Cancel under the progress line, and it stops the import (#545)", async () => {
+        const second = gate();
+        host({ rows: rowsOf(45), src: sources(45), hold: (n) => (n === 2 ? second.wait : undefined) });
+        const user = userEvent.setup();
+        show();
+        await ready();
+        await pickAll(user);
+        await user.click(runButton());
+        await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 45…"));
+        await user.click(document.querySelector("[data-toggle]")!);
+        await user.click(document.querySelector("[data-toggle]")!);
+        expect(await screen.findByText("Importing 20 of 45…")).toBeVisible();
+        expect(document.querySelector("[data-import-list]")).toBeNull();
+        const cancel = document.querySelector("[data-import-cancel]") as HTMLElement;
+        expect(cancel).toBeVisible();
+        expect(cancel).not.toHaveAttribute("aria-disabled");
+        await user.click(cancel);
+        expect(await screen.findByText(/Stopping after the current set… 20 of 45 done\./)).toBeVisible();
+        await act(async () => { second.open(); });
+        await waitFor(() => expect(result()).toHaveTextContent("Stopped. Imported 40 of 45."));
+      });
+
       it("Check again drops an import result the deck still holds, so an old line never sits under the fresh list", async () => {
         host({ rows: rowsOf(2), src: sources(2) });
         const ackResult = vi.fn();
