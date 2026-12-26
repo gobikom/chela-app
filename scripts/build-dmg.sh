@@ -19,7 +19,7 @@ if [[ "$(uname -m)" != "arm64" ]]; then
   exit 1
 fi
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 tauri_dir="$root/desktop/src-tauri"
 bundle_dir="$tauri_dir/target/release/bundle"
 
@@ -71,7 +71,7 @@ cleanup_dmg_leftovers() {
   shopt -s nullglob
   for work in "$bundle_dir"/dmg-work.*; do
     if [[ -d "$work" && "$(own_dmg_images)" != *" $work/"* ]]; then
-      rm -rf "$work"
+      rm -rfx "$work" || true
     fi
   done
   shopt -u nullglob
@@ -102,10 +102,15 @@ cleanup_fallback() {
       fallback_dev=""
     else
       echo "build-dmg.sh: warning: could not detach $fallback_dev; the next run will detach it" >&2
+      # Forget the device number (it may be reused by another image) and keep the folder: the next
+      # run's cleanup_dmg_leftovers finds the image by its file, never by this number.
+      fallback_dev=""
+      fallback_work=""
     fi
   fi
-  if [[ -z "$fallback_dev" && -n "$fallback_work" ]]; then
-    rm -rf "$fallback_work"
+  if [[ -n "$fallback_work" ]]; then
+    # -x: never cross into a mounted volume. Never fail the trap (the exit status stays as it was).
+    rm -rfx "$fallback_work" || true
     fallback_work=""
   fi
 }
@@ -126,12 +131,14 @@ make_dmg_fallback() {
   version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
   name="chela-app_${version}_aarch64.dmg"
   mkdir -p "$bundle_dir"
-  work="$(mktemp -d "$bundle_dir/dmg-work.XXXXXX")"
+  work="$(mktemp -d "$bundle_dir/dmg-work.XXXXXX")" || return 1
   fallback_work="$work"
   size_mb=$(($(du -sk "$app" | cut -f1) / 1024 + 20))
-  mkdir "$work/mnt"
-  if hdiutil create -quiet -size "${size_mb}m" -fs HFS+ -volname chela-app -type UDIF     -layout NONE "$work/rw.dmg" &&
-    attach="$(hdiutil attach -nobrowse -noautoopen -noverify -readwrite       -mountpoint "$work/mnt" "$work/rw.dmg")"; then
+  mkdir "$work/mnt" || return 1
+  if hdiutil create -quiet -size "${size_mb}m" -fs HFS+ -volname chela-app -type UDIF \
+    -layout NONE "$work/rw.dmg" &&
+    attach="$(hdiutil attach -nobrowse -noautoopen -noverify -readwrite \
+      -mountpoint "$work/mnt" "$work/rw.dmg")"; then
     # The first /dev/diskN token of the attach output is the device this run attached.
     fallback_dev="$(printf '%s\n' "$attach" | awk '/^\/dev\/disk/ { print $1; exit }')"
     if ditto "$app" "$work/mnt/${app##*/}" && ln -s /Applications "$work/mnt/Applications"; then
