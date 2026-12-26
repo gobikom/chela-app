@@ -25,8 +25,12 @@ pub(crate) enum Request {
     },
     Clear {},
     DismissNotice {},
-    /// The page has told the person about the chats restored at this launch (#488); not said again.
-    DismissRestored {},
+    /// The page has told the person about the chats restored at this launch (#488); not said again. With an `id`, only that
+    /// chat leaves the list (the person opened it); without, all of them.
+    DismissRestored {
+        #[serde(default)]
+        id: Option<String>,
+    },
     /// The page names or renumbers an open task, for its safety copy (#488). Best effort; no chat text.
     Label {
         id: String,
@@ -273,8 +277,11 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
             st.dismiss();
             Reply::Dismissed
         }
-        Request::DismissRestored { .. } => {
-            st.dismiss_restored();
+        Request::DismissRestored { id } => {
+            if id.as_deref().is_some_and(|id| !valid_id(id)) {
+                return Reply::Invalid;
+            }
+            st.dismiss_restored(id.as_deref());
             Reply::Dismissed
         }
         Request::Label { id, number, name } => {

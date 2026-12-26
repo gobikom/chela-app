@@ -653,17 +653,151 @@ fn clear_stops_live_journals_so_nothing_is_written_after_it() {
     let (_tmp, store) = tmp();
     let mut writer = core(&store);
     write_chat(&mut writer, 1);
-    writer.apply(Cmd::StopAll);
+    let (done, answer) = std::sync::mpsc::channel();
+    writer.apply(Cmd::StopAll(done));
+    // The writer let go of the file itself (not only the walk deleting it) and removed every journal file.
+    assert!(writer.live.is_empty(), "StopAll closes every live journal");
+    assert_eq!(answer.recv(), Ok(true));
+    assert!(!journal_path(&store, 1).exists());
     assert_eq!(put(&mut writer, 1, reply("after clear", 9), false), None);
-    let mut st = State::new();
-    store.clear(&mut st).unwrap();
     assert!(
         !journal_path(&store, 1).exists(),
         "no journal is created or revived after Clear"
     );
-    // A task that opens after the Clear journals again, under its own id.
+    // A task that starts during Clear, after the writer's part and before the store's walk, keeps its journal: the walk
+    // leaves journal names to the writer.
     assert_eq!(open(&mut writer, 4), None);
+    let mut st = State::new();
+    let walk = std::fs::read_dir(store.dir())
+        .unwrap()
+        .map(|e| e.map(|e| e.file_name()));
+    store.clear_walk(&mut st, Vec::new(), walk, false).unwrap();
     assert!(journal_path(&store, 4).exists());
+    assert_eq!(
+        put(&mut writer, 4, user("typed during clear", 5), true),
+        None
+    );
+    assert!(
+        std::fs::read_to_string(journal_path(&store, 4))
+            .unwrap()
+            .contains("typed during clear")
+    );
+}
+
+/// Every journal stops being written the moment a task closes, so the writer's open files do not grow with the number of
+/// tasks that have ended; a journal with no text is not left behind, one with text stays for recovery.
+#[test]
+fn an_ended_task_closes_its_file_and_an_empty_journal_is_removed() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    for n in 1..=300 {
+        assert_eq!(open(&mut writer, n), None);
+        writer.apply(Cmd::Close { id: id(n) });
+        assert!(writer.live.len() <= 1, "files do not pile up");
+    }
+    assert!(writer.live.is_empty());
+    assert!(
+        (1..=300).all(|n| !journal_path(&store, n).exists()),
+        "an empty journal is removed"
+    );
+    // One with a prompt stays, is closed, and comes back at the next launch.
+    write_chat(&mut writer, 301);
+    writer.apply(Cmd::Close { id: id(301) });
+    assert!(writer.live.is_empty() && journal_path(&store, 301).exists());
+    assert_eq!(put(&mut writer, 301, reply("after close", 9), false), None);
+    assert!(
+        !std::fs::read_to_string(journal_path(&store, 301))
+            .unwrap()
+            .contains("after close")
+    );
+    drop(writer);
+    recover(&store);
+    assert_eq!(kept(&store, 301).name.as_deref(), Some("Invoices"));
+    // A label alone is not text: the journal goes.
+    let mut writer = core(&store);
+    assert_eq!(open(&mut writer, 302), None);
+    assert_eq!(put(&mut writer, 302, label(3, Some("n"), 2), false), None);
+    writer.apply(Cmd::Close { id: id(302) });
+    assert!(!journal_path(&store, 302).exists());
+}
+
+/// The records that must reach the disk before the next one: the file's name, the prompt and a turn's end (a reply's text
+/// may wait for the next sync).
+#[derive(Clone, Default)]
+struct Spy(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+impl Disk for Spy {
+    fn create(&mut self, path: &Path) -> io::Result<File> {
+        self.0.lock().unwrap().push("create");
+        RealDisk.create(path)
+    }
+    fn append(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        let kind = if bytes.starts_with(br#"{"k":"user""#)
+            || bytes.windows(10).any(|w| w == br#""k":"user""#)
+        {
+            "append user"
+        } else if bytes.windows(10).any(|w| w == br#""k":"turn""#) {
+            "append turn"
+        } else if bytes.windows(11).any(|w| w == br#""k":"reply""#) {
+            "append reply"
+        } else {
+            "append"
+        };
+        self.0.lock().unwrap().push(kind);
+        RealDisk.append(file, bytes)
+    }
+    fn sync(&mut self, file: &File) -> io::Result<()> {
+        self.0.lock().unwrap().push("sync");
+        RealDisk.sync(file)
+    }
+    fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
+        self.0.lock().unwrap().push("sync dir");
+        RealDisk.sync_dir(dir)
+    }
+}
+
+#[test]
+fn the_name_the_prompt_and_a_turns_end_are_synced_and_a_reply_is_not() {
+    use chela_bridge::journal::{Task, TurnEnd};
+    let (_tmp, store) = tmp();
+    let spy = Spy::default();
+    let mut writer = Core::new(Store::new(store.data.clone()), spy.clone());
+    let (tx, rx) = sync_channel(16);
+    let dead = Arc::new(AtomicBool::new(false));
+    let task = TaskJournal {
+        id: id(1),
+        dead: dead.clone(),
+        tx,
+    };
+    assert_eq!(
+        writer.apply(Cmd::Open {
+            id: id(1),
+            folder: None,
+            dead
+        }),
+        None
+    );
+    task.user("q", None);
+    task.reply("a");
+    task.turn(TurnEnd::Clean);
+    while let Ok(cmd) = rx.try_recv() {
+        writer.apply(cmd);
+    }
+    let seen = spy.0.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        [
+            "create",
+            "append",
+            "sync",
+            "sync dir", // the header, then the new name
+            "append user",
+            "sync",
+            "append reply",
+            "append turn",
+            "sync",
+        ]
+    );
 }
 
 #[test]
@@ -721,16 +855,16 @@ fn without_the_profile_lock_nothing_is_recovered() {
     write_chat(&mut writer, 1);
     drop(writer);
     // `Unavailable` / `Busy`: another process may own these journals, so a launch without the lock reads none.
+    // A local state: the process-wide one is shared by every test and must not learn this folder.
+    let mut st = State::new();
     assert_eq!(
-        super::super::recover_if_held(&store.data, false),
+        super::super::recover_if_held(&mut st, &store.data, false),
         Recovery::default()
     );
     assert!(journal_path(&store, 1).exists());
-    let done = super::super::recover_if_held(&store.data, true);
+    let done = super::super::recover_if_held(&mut st, &store.data, true);
     assert_eq!(done.restored, 1);
     assert!(!journal_path(&store, 1).exists());
-    // The process-wide state is shared by every test: leave it as it was.
-    super::super::HISTORY.lock().unwrap().dismiss_restored();
 }
 
 #[test]
@@ -844,6 +978,64 @@ fn label_and_dismiss_restored_are_closed_requests_and_the_list_names_the_restore
         Reply::Ok {
             restored, entries, ..
         } => assert_eq!((restored.len(), entries.len()), (0, 1)),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A journal whose replay makes more messages than a chat may hold (a prompt and its reply are two messages, the journal
+/// counts only prompts) is "too long to keep", the same row a capped journal gets, not an unreadable file.
+#[test]
+fn a_replay_with_more_messages_than_a_chat_may_hold_is_too_long_not_unreadable() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    assert_eq!(open(&mut writer, 1), None);
+    for n in 0..=(MESSAGES_MAX / 2) as i64 {
+        for l in [user("q", n), reply("a", n), turn(End::Clean, n)] {
+            assert_eq!(put(&mut writer, 1, l, false), None);
+        }
+    }
+    drop(writer);
+    let (_st, done) = recover(&store);
+    assert_eq!(
+        done,
+        Recovery {
+            restored: 1,
+            failed: 0
+        }
+    );
+    let chat = kept(&store, 1);
+    assert!(chat.messages.is_empty() && chat.too_long);
+    assert!(!journal_path(&store, 1).exists());
+}
+
+/// Opening one restored chat takes only it off the list; the list stays right across a reload of the page.
+#[test]
+fn dismissing_one_restored_chat_leaves_the_others_listed() {
+    use super::super::command::{Reply, decode, handle};
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    write_chat(&mut writer, 1);
+    write_chat(&mut writer, 2);
+    drop(writer);
+    let mut st = State::new();
+    store.recover(&mut st);
+    let ask = |st: &mut State, value: serde_json::Value| handle(&store, st, decode(value).unwrap());
+    assert!(matches!(
+        ask(
+            &mut st,
+            serde_json::json!({"action": "dismiss_restored", "id": id(1)})
+        ),
+        Reply::Dismissed
+    ));
+    assert!(matches!(
+        ask(
+            &mut st,
+            serde_json::json!({"action": "dismiss_restored", "id": "../x"})
+        ),
+        Reply::Invalid
+    ));
+    match ask(&mut st, serde_json::json!({"action": "list"})) {
+        Reply::Ok { restored, .. } => assert_eq!(restored, vec![id(2)]),
         other => panic!("{other:?}"),
     }
 }

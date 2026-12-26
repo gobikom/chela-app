@@ -60,6 +60,8 @@ pub trait Task: Send + Sync {
     fn user(&self, text: &str, note: Option<Note>);
     fn reply(&self, text: &str);
     fn turn(&self, end: TurnEnd);
+    /// The task's driver ended: nothing more will be written. The host closes its file, and drops it if it holds no text.
+    fn close(&self);
 }
 
 static SINK: OnceLock<Arc<dyn Sink>> = OnceLock::new();
@@ -97,6 +99,11 @@ impl Journal {
 
     pub(crate) fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The driver ended (every way out of `drive()`): the host may close this task's file.
+    pub(crate) fn close(&self) {
+        self.task.close();
     }
 
     /// The prompt chela was just sent: what the person sees of it.
@@ -162,6 +169,9 @@ mod tests {
         }
         fn turn(&self, end: TurnEnd) {
             self.0.0.lock().unwrap().push(format!("turn:{end:?}"));
+        }
+        fn close(&self) {
+            self.0.0.lock().unwrap().push("close".into());
         }
     }
     struct Host(Arc<Log>);

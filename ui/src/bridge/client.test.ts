@@ -107,6 +107,24 @@ describe("connect", () => {
     client.close();
   });
 
+  it("a full-size Continue prompt still carries the shown copy, so the saved chat holds the typed words and never the attached chat (#488)", () => {
+    const { sockets, client } = harness(true);
+    sockets[0]!.onopen!();
+    const sent = "x".repeat(MAX_MANAGED_PROMPT_BYTES);
+    expect(client.sendPrompt?.(sent, { text: "now fix the tests", note: "claude-code" })).toBe(true);
+    const frame = JSON.parse(sockets[0]!.sent[0]!);
+    expect(frame.shown).toEqual({ text: "now fix the tests", note: "claude-code" });
+    expect(frame.text).toBe(sent);
+    // One prompt's budget of typed words is the most the bridge takes as the copy; more is left out, never truncated.
+    sockets[0]!.onmessage!({ data: JSON.stringify({ type: "managed_prompt_queued", id: 1 }) });
+    expect(client.sendPrompt?.("y", { text: "z".repeat(MAX_MANAGED_PROMPT_BYTES), note: "codex" })).toBe(true);
+    expect(JSON.parse(sockets[0]!.sent[1]!).shown.text).toHaveLength(MAX_MANAGED_PROMPT_BYTES);
+    sockets[0]!.onmessage!({ data: JSON.stringify({ type: "managed_prompt_queued", id: 2 }) });
+    expect(client.sendPrompt?.("y", { text: "z".repeat(MAX_MANAGED_PROMPT_BYTES + 1) })).toBe(true);
+    expect("shown" in JSON.parse(sockets[0]!.sent[2]!)).toBe(false);
+    client.close();
+  });
+
   it("accepts a managed prompt of exactly the limit, counted as JSON-escaped bytes, and refuses one byte more (#507)", () => {
     const { sockets, client } = harness(true);
     sockets[0]!.onopen!();

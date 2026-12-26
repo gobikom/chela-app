@@ -836,6 +836,17 @@ async fn supervise(
     }
 }
 
+/// Closes the task's journal when the driver ends, whichever way it ends.
+struct CloseJournal(Option<Arc<crate::journal::Journal>>);
+
+impl Drop for CloseJournal {
+    fn drop(&mut self) {
+        if let Some(journal) = &self.0 {
+            journal.close();
+        }
+    }
+}
+
 async fn drive(
     owner: Weak<Owner>,
     exit: Observer,
@@ -845,6 +856,8 @@ async fn drive(
     out: broadcast::Sender<UiEvent>,
     state: Shared,
 ) {
+    // Every way out of the driver tells the host its journal is finished (#488), so it holds no file for an ended task.
+    let _journal_closed = CloseJournal(state.journal.clone());
     // Gone only once the `Handle` dropped it, which already stopped chela.
     let stop = |cause| {
         if let Some(owner) = owner.upgrade() {
@@ -1950,6 +1963,9 @@ mod tests {
             fn turn(&self, end: TurnEnd) {
                 self.0.lock().unwrap().push(format!("turn:{end:?}"));
             }
+            fn close(&self) {
+                self.0.lock().unwrap().push("close".into());
+            }
         }
         struct Host(Arc<Mutex<Vec<String>>>);
         impl Sink for Host {
@@ -2003,7 +2019,119 @@ mod tests {
                 "turn:Clean"
             ]
         );
+        // The driver ending closes the journal, however it ends (here: aborted); nothing is written after it.
+        let mut driver = driver;
+        driver.0.abort();
+        let _ = (&mut driver.0).await;
+        assert_eq!(
+            log.lock().unwrap().last().map(String::as_str),
+            Some("close")
+        );
         drop((send, driver, pipe));
+    }
+
+    /// #488: a prompt that never reached chela is not the person's chat: it is journaled only once written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prompt_that_could_not_be_written_is_not_journaled() {
+        use crate::journal::{Journal, Note, Shown, Sink, Task, TurnEnd};
+        use std::sync::Mutex;
+        struct Spy(Arc<Mutex<Vec<String>>>);
+        impl Task for Spy {
+            fn user(&self, text: &str, _: Option<Note>) {
+                self.0.lock().unwrap().push(format!("user:{text}"));
+            }
+            fn reply(&self, text: &str) {
+                self.0.lock().unwrap().push(format!("reply:{text}"));
+            }
+            fn turn(&self, end: TurnEnd) {
+                self.0.lock().unwrap().push(format!("turn:{end:?}"));
+            }
+            fn close(&self) {
+                self.0.lock().unwrap().push("close".into());
+            }
+        }
+        struct Host(Arc<Mutex<Vec<String>>>);
+        impl Sink for Host {
+            fn open(&self, _folder: &str) -> Option<(String, Box<dyn Task>)> {
+                Some(("c".repeat(32), Box::new(Spy(self.0.clone()))))
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = preview_state(dir.path(), &[], false);
+        state.journal = Journal::with(&Host(log.clone()), "~/w");
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        // chela closes its input at once but stays up, so the write fails and the output is still open.
+        let mut pipe = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"exec 0<&-; printf '%s\n' '{"type":"turn_start"}'; while :; do sleep 1; done"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = Input::new(
+            pipe.stdin.take().unwrap(),
+            crate::wire::frame::Signer::new([0; 32]),
+            Duration::from_secs(2),
+        );
+        let chela = Events {
+            lines: BufReader::new(pipe.stdout.take().unwrap()),
+            buffered: VecDeque::new(),
+            ended: false,
+        };
+        let (send, commands) = mpsc::channel(1);
+        let (out, mut events) = broadcast::channel(8);
+        let driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        // Its first event says the input is already closed.
+        loop {
+            let event = timeout(Duration::from_secs(30), events.recv())
+                .await
+                .expect("chela never spoke")
+                .unwrap();
+            if matches!(event, UiEvent::TurnStarted) {
+                break;
+            }
+        }
+        send.send(UiCommand::Prompt {
+            text: "never delivered".into(),
+            skill: None,
+            shown: Some(Shown {
+                text: "never delivered".into(),
+                note: None,
+            }),
+        })
+        .await
+        .unwrap();
+        loop {
+            let event = timeout(Duration::from_secs(30), events.recv())
+                .await
+                .expect("the stop never came")
+                .unwrap();
+            if matches!(event, UiEvent::AgentStopped { .. }) {
+                break;
+            }
+        }
+        // The commands closing ends the driver, and that closes the journal.
+        drop(send);
+        let mut driver = driver;
+        let _ = timeout(Duration::from_secs(30), &mut driver.0)
+            .await
+            .expect("the driver never ended");
+        assert_eq!(*log.lock().unwrap(), ["close"]);
+        drop(pipe);
     }
 
     #[tokio::test]

@@ -207,10 +207,14 @@ enum Cmd {
     Forget {
         id: String,
     },
-    /// Clear: every journal stops (its file is deleted by the walk).
-    StopAll,
-    /// Test and shutdown barrier: answered once everything before it is applied.
-    Barrier(std::sync::mpsc::Sender<()>),
+    /// The task's driver ended: close its file; one that holds no text is deleted (nothing to restore), one with text stays
+    /// for recovery until the page saves the chat.
+    Close {
+        id: String,
+    },
+    /// Clear: every journal stops, then every journal file is deleted, in this order on the writer thread, so a task that
+    /// starts later gets a fresh journal that nothing deletes. Answers whether every file is gone.
+    StopAll(std::sync::mpsc::Sender<bool>),
 }
 
 struct Live {
@@ -272,16 +276,45 @@ impl<D: Disk> Core<D> {
                 let _ = std::fs::remove_file(self.path(&id));
                 None
             }
-            Cmd::StopAll => {
-                self.stopped
-                    .extend(std::mem::take(&mut self.live).into_keys());
+            Cmd::Close { id } => {
+                if let Some(live) = self.live.remove(&id)
+                    && live.text == 0
+                    && live.messages == 0
+                {
+                    drop(live);
+                    let _ = std::fs::remove_file(self.path(&id));
+                }
                 None
             }
-            Cmd::Barrier(done) => {
-                let _ = done.send(());
+            Cmd::StopAll(done) => {
+                self.stopped
+                    .extend(std::mem::take(&mut self.live).into_keys());
+                let _ = done.send(self.purge());
                 None
             }
         }
+    }
+
+    /// Deletes every journal file and set-aside journal in the folder. `false`: one could not be (or the folder could not be read).
+    fn purge(&self) -> bool {
+        let Ok(names) = std::fs::read_dir(&self.dir) else {
+            // No folder, no journals.
+            return !self.dir.exists();
+        };
+        let mut complete = true;
+        for name in names {
+            let Ok(name) = name else {
+                complete = false;
+                continue;
+            };
+            let name = name.file_name();
+            if let Some(name) = name.to_str()
+                && (id_of(name).or_else(|| bad_id_of(name))).is_some()
+            {
+                complete &= Store::remove_entry(&self.dir.join(name)).is_ok();
+            }
+        }
+        complete
     }
 
     fn open(
@@ -416,14 +449,13 @@ pub(super) fn forget(id: &str) {
     }
 }
 
-/// Clear: every live journal stops.
-pub(super) fn stop_all() {
-    if let Some(writer) = WRITER.get() {
-        let (done, wait) = std::sync::mpsc::channel();
-        if writer.tx.send(Cmd::StopAll).is_ok() && writer.tx.send(Cmd::Barrier(done)).is_ok() {
-            let _ = wait.recv();
-        }
-    }
+/// Clear: every live journal stops and every journal file is deleted, by the writer, in that order. `None`: no writer is
+/// running (nothing is live, so the caller's own walk deletes the files); `Some(false)`: a file could not be deleted.
+pub(super) fn stop_all() -> Option<bool> {
+    let writer = WRITER.get()?;
+    let (done, wait) = std::sync::mpsc::channel();
+    writer.tx.send(Cmd::StopAll(done)).ok()?;
+    wait.recv().ok()
 }
 
 /// The page names or renumbers a task. Best effort; the last one wins.
@@ -503,6 +535,22 @@ impl TaskJournal {
 }
 
 impl hook::Task for TaskJournal {
+    fn close(&self) {
+        let cmd = Cmd::Close {
+            id: self.id.clone(),
+        };
+        // Not droppable (a lost close leaves a file open until exit), and not worth blocking the driver for: a full queue
+        // is waited out on a thread of its own.
+        if let Err(std::sync::mpsc::TrySendError::Full(cmd)) = self.tx.try_send(cmd) {
+            let tx = self.tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("chat-journal-close".into())
+                .spawn(move || {
+                    let _ = tx.send(cmd);
+                });
+        }
+    }
+
     fn user(&self, text: &str, note: Option<hook::Note>) {
         let mut line = Line::new(Kind::User, now_ms());
         line.text = Some(text.to_owned());
@@ -618,6 +666,11 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
     // A turn that never ended (the app went away mid-reply) reads as incomplete.
     if turn_open && !out.too_long {
         mark_incomplete(&mut out.messages, reply_open);
+    }
+    // What the replay makes of the records can be more messages than a chat may hold (a prompt and its reply are two): that is
+    // "too long to keep", the same row a capped journal gets, not an unreadable file.
+    if out.messages.len() > MESSAGES_MAX {
+        out.too_long = true;
     }
     if out.too_long {
         out.messages.clear();

@@ -156,7 +156,8 @@ describe("origin of an imported chat (#492)", () => {
     await labelHistory(id(1), 2, "Name");
     await labelHistory(id(1), 3, null);
     await dismissRestored();
+    await dismissRestored(id(2));
     const sent = invoke.mock.calls.map(([, args]) => (args as { request: unknown }).request);
-    expect(sent).toEqual([{ action: "label", id: id(1), number: 2, name: "Name" }, { action: "label", id: id(1), number: 3, name: null }, { action: "dismiss_restored" }]);
+    expect(sent).toEqual([{ action: "label", id: id(1), number: 2, name: "Name" }, { action: "label", id: id(1), number: 3, name: null }, { action: "dismiss_restored" }, { action: "dismiss_restored", id: id(2) }]);
   });
 });

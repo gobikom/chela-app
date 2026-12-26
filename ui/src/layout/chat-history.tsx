@@ -117,6 +117,8 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   // The chats the desktop restored at this launch (#488) that the Home banner still lists, by history id.
   const [restoredIds, setRestoredIds] = useState<readonly string[]>([]);
+  // How many there were when the list arrived: what the status line says for as long as any line is left, so opening one does not read the count out again.
+  const [restoredAtLaunch, setRestoredAtLaunch] = useState(0);
   const rows = useClosedTasks(closedTasks);
   const restored = useMemo(() => rows.filter((row) => row.historyId !== undefined && restoredIds.includes(row.historyId)), [rows, restoredIds]);
   const labelled = useRef(new Map<string, string>());
@@ -193,6 +195,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
       generation.current = result.generation;
       setHostNotice(result.notice);
       setRestoredIds(result.restored ?? []);
+      setRestoredAtLaunch((result.restored ?? []).length);
       closedTasks.load(result.entries.map(rowOf));
       setMode("kept");
       listed.current?.done();
@@ -280,8 +283,12 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   /** The person opened one of the restored chats: its line leaves the banner. */
   const viewedRestored = useCallback((row: ClosedTask) => {
     const historyId = row.historyId;
-    if (historyId !== undefined) setRestoredIds((now) => now.includes(historyId) ? now.filter((id) => id !== historyId) : now);
-  }, []);
+    if (historyId === undefined) return;
+    if (!restoredIds.includes(historyId)) return;
+    // The desktop is told too, so a reload of the page does not bring the line back.
+    void dismissRestored(historyId);
+    setRestoredIds((now) => now.filter((id) => id !== historyId));
+  }, [restoredIds]);
 
   /** Tells the desktop an open task's number and name, for its safety copy (#488). Only when they changed; best effort. */
   const label = useCallback((historyId: string, number: number, name: string | null) => {
@@ -305,8 +312,8 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   }, [closeTask, flush]);
 
   const notices = useMemo<HistoryNotices>(() => ({
-    setAside: hostNotice === "set_aside", notKept: hostNotice === "not_kept", unavailable: mode === "unavailable", saveFailed: failed.size > 0, restored: restored.length,
-  }), [hostNotice, mode, failed, restored.length]);
+    setAside: hostNotice === "set_aside", notKept: hostNotice === "not_kept", unavailable: mode === "unavailable", saveFailed: failed.size > 0, restored: restored.length > 0 ? restoredAtLaunch : 0,
+  }), [hostNotice, mode, failed, restored.length, restoredAtLaunch]);
   const kept = mode === "kept";
   const control = useMemo<ChatHistoryControl>(() => ({ kept, clear }), [kept, clear]);
   const ready = mode !== "pending";

@@ -170,9 +170,9 @@ export async function labelHistory(id: string, number: number, name: string | nu
   await ask({ action: "label", id, number, name });
 }
 
-/** The person has been told about the restored chats (or hid the line): the host does not offer them again this launch. */
-export async function dismissRestored(): Promise<void> {
-  await ask({ action: "dismiss_restored" });
+/** The person has been told about the restored chats (or hid the line), or opened one (`id`): the host does not offer them again this launch. */
+export async function dismissRestored(id?: string): Promise<void> {
+  await ask({ action: "dismiss_restored", ...(id !== undefined && { id }) });
 }
 
 /** Tells the host the page has written its chats for Quit (or gave up): the app may go on quitting. Fire and forget. */

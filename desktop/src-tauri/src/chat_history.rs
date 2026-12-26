@@ -324,8 +324,11 @@ impl State {
     }
 
     /// The page has told the person about the restored chats (or they chose to hide it): not said again this launch.
-    pub(crate) fn dismiss_restored(&mut self) {
-        self.restored.clear();
+    pub(crate) fn dismiss_restored(&mut self, id: Option<&str>) {
+        match id {
+            Some(id) => self.restored.retain(|r| r != id),
+            None => self.restored.clear(),
+        }
     }
 
     /// The restored chats that are still kept (a later write can evict one).
@@ -362,17 +365,22 @@ pub(crate) fn begin(dir: PathBuf, lock_held: bool) {
     if !supported() {
         return;
     }
-    if recover_if_held(&dir, lock_held).failed > 0 {
+    let done = match HISTORY.lock() {
+        Ok(mut st) => recover_if_held(&mut st, &dir, lock_held),
+        Err(_) => journal::Recovery::default(),
+    };
+    if done.failed > 0 {
         crate::stop_log::warning("chela-app: chat journal failed (recover)\n".into());
     }
     journal::start(dir);
 }
 
 /// The recovery step of [`begin`]: without the profile lock another process may own the folder, so nothing is read.
-fn recover_if_held(dir: &Path, lock_held: bool) -> journal::Recovery {
-    match HISTORY.lock() {
-        Ok(mut st) if lock_held => Store::new(dir.to_path_buf()).recover(&mut st),
-        _ => journal::Recovery::default(),
+fn recover_if_held(st: &mut State, dir: &Path, lock_held: bool) -> journal::Recovery {
+    if lock_held {
+        Store::new(dir.to_path_buf()).recover(st)
+    } else {
+        journal::Recovery::default()
     }
 }
 
@@ -684,8 +692,9 @@ impl Store {
         st.generation += 1;
         st.notice = None;
         st.restored.clear();
-        // Live journals stop first, so nothing is appended to (or created beside) what the walk deletes.
-        journal::stop_all();
+        // The writer stops every live journal and deletes the journal files, in order, so a task that starts during Clear gets a
+        // fresh journal that no walk touches. Without a writer there is nothing live and the walk below deletes them.
+        let purged = journal::stop_all();
         let known: Vec<String> = st.index.iter().flat_map(|i| i.keys().cloned()).collect();
         st.index = None;
         if !self.ready(false)? {
@@ -693,7 +702,16 @@ impl Store {
             return Ok(());
         }
         let entries = std::fs::read_dir(self.dir()).map_err(|_| HistoryError::Unavailable)?;
-        self.clear_walk(st, known, entries.map(|e| e.map(|e| e.file_name())))
+        let mut walked = self.clear_walk(
+            st,
+            known,
+            entries.map(|e| e.map(|e| e.file_name())),
+            purged.is_none(),
+        );
+        if purged == Some(false) {
+            walked = Err(HistoryError::NotSaved);
+        }
+        walked
     }
 
     /// The walk of [`Self::clear`] over the names it was given (an `Err` is a folder entry that could not be read).
@@ -702,6 +720,7 @@ impl Store {
         st: &mut State,
         known: Vec<String>,
         names: impl Iterator<Item = io::Result<std::ffi::OsString>>,
+        journals: bool,
     ) -> Result<(), HistoryError> {
         let dir = self.dir();
         let mut seen: BTreeSet<String> = known.into_iter().collect();
@@ -715,9 +734,10 @@ impl Store {
             if let Some(id) = id_of(name).or_else(|| bad_id_of(name)) {
                 seen.insert(id.to_owned());
                 complete &= Self::remove_entry(&dir.join(name)).is_ok();
-            } else if journal::id_of(name)
-                .or_else(|| journal::bad_id_of(name))
-                .is_some()
+            } else if journals
+                && journal::id_of(name)
+                    .or_else(|| journal::bad_id_of(name))
+                    .is_some()
             {
                 complete &= Self::remove_entry(&dir.join(name)).is_ok();
             } else if name.starts_with(STAGED_PREFIX) && name.ends_with(STAGED_SUFFIX) {

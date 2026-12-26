@@ -260,6 +260,8 @@ it("a chat the desktop cannot read says so, keeps Remove, and Try again reads it
 });
 
 // #488: chats that were still open when the app closed come back as Earlier chats; the page says so once, in neutral words.
+/** A banner button's name is "View" and then the chat it opens. */
+const OPEN_ROW = new RegExp(`^${en["home.closed.open"]}\\b`);
 const banner = () => document.querySelector("[data-recover-banner]") as HTMLElement | null;
 const restoredChats = () => [
   stored(1, { number: 2, name: "Invoices", recovered: true, closedAt: Date.now() - 60_000 }),
@@ -276,7 +278,10 @@ it("a launch that restored chats shows one info banner on Home that counts them,
   expect(within(box).getByText(en["recover.banner_title_other"].replace("{{count}}", "2"))).toBeVisible();
   expect(within(box).getByText(en["recover.banner_body"])).toBeVisible();
   // One line per restored chat (never the one that was closed normally), each with its own View and a "Last active" time.
-  expect(within(box).getAllByRole("button", { name: en["home.closed.open"] })).toHaveLength(2);
+  expect(within(box).getAllByRole("button", { name: OPEN_ROW })).toHaveLength(2);
+  // Each View has a name of its own: the visible word first, then the chat it opens.
+  expect(within(box).getByRole("button", { name: /^View.*Task 2.*Invoices/ })).toBeVisible();
+  expect(within(box).getByRole("button", { name: /^View.*Task 1.*Weekly report/ })).toBeVisible();
   expect(box).toHaveTextContent("Task 2 · Invoices");
   expect(box).toHaveTextContent(/Last active .*\d/);
   expect(box).not.toHaveTextContent("proj3");
@@ -300,7 +305,7 @@ it("View opens the restored chat read-only with its own notice, and its line lea
   host(restoredChats());
   app();
   await waitFor(() => expect(banner()).not.toBeNull());
-  await userEvent.click(within(banner()!).getAllByRole("button", { name: en["home.closed.open"] })[0]!);
+  await userEvent.click(within(banner()!).getAllByRole("button", { name: OPEN_ROW })[0]!);
   const view = document.querySelector("[data-closed-view]") as HTMLElement;
   expect(await within(view).findByText("answer 1")).toBeVisible();
   const notice = view.querySelector("[data-recover-chat-notice]") as HTMLElement;
@@ -310,11 +315,14 @@ it("View opens the restored chat read-only with its own notice, and its line lea
   expect(notice).toHaveTextContent(en["recover.chat_files"]);
   // The heading takes focus when the view opens, as for every closed chat; the notice does not steal it.
   expect(document.activeElement).toBe(view.querySelector("h1"));
+  // The desktop is told, so a reload does not bring the line back; the count is not read out again.
+  expect(dismissRestored).toHaveBeenCalledWith(hex(1));
+  expect(document.querySelector("[data-history-status]")).toHaveTextContent(en["recover.banner_title_other"].replace("{{count}}", "2"));
   await userEvent.click(view.querySelector("[data-closed-back]") as HTMLElement);
   await waitFor(() => expect(banner()).not.toBeNull());
   expect(within(banner()!).getByText(en["recover.banner_title_one"].replace("{{count}}", "1"))).toBeVisible();
-  expect(within(banner()!).getAllByRole("button", { name: en["home.closed.open"] })).toHaveLength(1);
-  await userEvent.click(within(banner()!).getByRole("button", { name: en["home.closed.open"] }));
+  expect(within(banner()!).getAllByRole("button", { name: OPEN_ROW })).toHaveLength(1);
+  await userEvent.click(within(banner()!).getByRole("button", { name: OPEN_ROW }));
   await userEvent.click(document.querySelector("[data-closed-back]") as HTMLElement);
   await waitFor(() => expect(document.querySelector("[data-home]")).not.toBeNull());
   expect(banner()).toBeNull();
@@ -356,7 +364,7 @@ it("says it in Thai too: neutral title, row note and in-chat notice", async () =
   await waitFor(() => expect(banner()).not.toBeNull());
   expect(within(banner()!).getByText(th["recover.banner_title_other"].replace("{{count}}", "2"))).toBeVisible();
   expect(document.querySelector("[data-recovered-note]")).toHaveTextContent(th["recover.row_note"]);
-  await userEvent.click(within(banner()!).getAllByRole("button", { name: th["home.closed.open"] })[0]!);
+  await userEvent.click(within(banner()!).getAllByRole("button", { name: new RegExp(`^${th["home.closed.open"]}`) })[0]!);
   expect(await screen.findByText(th["recover.chat_title"])).toBeVisible();
   expect(screen.getByText(th["recover.chat_body"])).toBeVisible();
 });

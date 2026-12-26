@@ -78,13 +78,14 @@ for (const lang of ["en", "th"] as const) {
 
       // One line left; Dismiss hides the banner, tells the desktop, keeps the notes and puts focus on Earlier chats.
       await expect(banner).toContainText(t["recover.banner_title_one"]!.replace("{{count}}", "1"));
-      await expect(page.locator("[data-history-status]")).toContainText(t["recover.banner_title_one"]!.replace("{{count}}", "1"));
+      // Opening one does not read the count out again: the status line keeps saying what it said at launch.
+      await expect(page.locator("[data-history-status]")).toContainText(t["recover.banner_title_other"]!.replace("{{count}}", "2"));
       await banner.locator("[data-recover-dismiss]").click();
       await expect(banner).toHaveCount(0);
       await expect(page.locator("#closed-tasks-title")).toBeFocused();
       await expect(page.locator("[data-recovered-note]")).toHaveCount(2);
       await expect(page.locator("[data-history-status]")).toHaveText("");
-      expect(await page.evaluate(() => (window as unknown as Window).__historyCalls.filter((a) => a === "dismiss_restored").length)).toBe(1);
+      expect(await page.evaluate(() => (window as unknown as Window).__historyCalls.filter((a) => a === "dismiss_restored").length)).toBe(2); // one for the chat that was viewed, one for Dismiss
       await axe();
     });
   }

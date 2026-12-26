@@ -284,9 +284,10 @@ function RestoredBanner({ chats, onOpen, onDismiss }: { chats: readonly ClosedTa
       <ul className="m-0 mt-1 flex list-none flex-col gap-1.5 p-0">
         {chats.map((task) => (
           <li key={task.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="flex min-w-0 flex-1 whitespace-pre text-13 font-medium"><ClosedWords task={task} /></span>
+            <span id={`recover-words-${task.id}`} className="flex min-w-0 flex-1 whitespace-pre text-13 font-medium"><ClosedWords task={task} /></span>
             <span className="shrink-0 whitespace-nowrap text-13 text-text2">{t("recover.last_active", { time: shown(time, task.closedAt) })}</span>
-            <Button variant="secondary" size="sm" data-recover-open={task.id} onClick={() => onOpen(task.id)}>{t("home.closed.open")}</Button>
+            {/* "View" then the chat's own words, so each button has a name of its own (the visible word comes first). */}
+            <Button id={`recover-open-${task.id}`} aria-labelledby={`recover-open-${task.id} recover-words-${task.id}`} variant="secondary" size="sm" data-recover-open={task.id} onClick={() => onOpen(task.id)}>{t("home.closed.open")}</Button>
           </li>
         ))}
       </ul>

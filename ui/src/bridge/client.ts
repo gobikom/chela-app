@@ -20,13 +20,13 @@ export function takeToken(win: Window = window): string | null {
 
 /**
  * What the person saw of a prompt, for the desktop's safety copy of an open chat (#488): the typed words and the imported chat's tag, never the earlier chat that
- * went along as context. Left out when both copies would not fit in one prompt's frame: the copy then keeps the sent text.
+ * went along as context. The managed socket's frame holds the prompt and this copy together (its limit is six prompts wide), so this copy is only left out
+ * when the bridge itself would refuse it (more than one prompt's budget); the typed words of a prompt that was sent whole never are.
  */
-function shownOf(sent: string, display: PromptDisplay | undefined): { shown?: { text: string; note?: "claude-code" | "codex" } } {
+function shownOf(display: PromptDisplay | undefined): { shown?: { text: string; note?: "claude-code" | "codex" } } {
   if (display === undefined) return {};
   const text = wellFormed(display.text);
-  // The frame holds both copies, and the socket's frame limit is sized for one prompt.
-  if (promptWireBytes(sent) + promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return {};
+  if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return {};
   const { note } = display;
   return { shown: { text, ...((note === "claude-code" || note === "codex") && { note }) } };
 }
@@ -310,7 +310,7 @@ export function connect({
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {
-      ws.send(JSON.stringify({ type: "managed_prompt", id, text, ...(skill !== undefined && { skill }), ...shownOf(text, display) }));
+      ws.send(JSON.stringify({ type: "managed_prompt", id, text, ...(skill !== undefined && { skill }), ...shownOf(display) }));
     } catch {
       return false;
     }

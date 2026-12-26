@@ -1029,7 +1029,7 @@ fn a_folder_entry_that_cannot_be_read_fails_the_clear_and_records_only_confirmed
     st.generation += 1;
     st.index = None;
     assert_eq!(
-        store.clear_walk(&mut st, Vec::new(), walk.into_iter()),
+        store.clear_walk(&mut st, Vec::new(), walk.into_iter(), true),
         Err(HistoryError::NotSaved)
     );
     assert!(!store.path(&id(1)).exists());
@@ -1051,7 +1051,7 @@ fn an_id_is_recorded_only_when_both_exact_paths_are_confirmed_absent() {
     st.index = None;
     let walk = vec![Ok(std::ffi::OsString::from(format!("chat-{}.json", id(1))))];
     assert_eq!(
-        store.clear_walk(&mut st, known, walk.into_iter()),
+        store.clear_walk(&mut st, known, walk.into_iter(), true),
         Err(HistoryError::NotSaved)
     );
     assert_eq!(
