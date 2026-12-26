@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { IMPORT_MAX, importSources, scanSources } from "./chat-sources";
+import { CLOSED_LIMIT } from "./closed-tasks";
+import { IMPORT_BATCH, IMPORT_TOTAL_MAX, importSources, scanSources } from "./chat-sources";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -128,12 +131,22 @@ describe("importSources", () => {
 
   it("passes on too_many and busy, and is unavailable otherwise", async () => {
     desktop({ outcome: "too_many" });
-    expect(await importSources(1, Array.from({ length: IMPORT_MAX + 1 }, (_, n) => n + 1))).toBe("too_many");
+    expect(await importSources(1, Array.from({ length: IMPORT_BATCH + 1 }, (_, n) => n + 1))).toBe("too_many");
     desktop({ outcome: "busy" });
     expect(await importSources(1, [1])).toBe("busy");
     desktop({ outcome: "invalid" });
     expect(await importSources(1, [1])).toBe("unavailable");
     desktop(new Error("boom"));
     expect(await importSources(1, [1])).toBe("unavailable");
+  });
+
+  // #502: the two numbers the batching rests on are the host's own. The page sends at most IMPORT_BATCH per request, and the host remembers a
+  // Refresh handle for at least IMPORT_TOTAL_MAX chats (which is what Earlier chats keeps), so a whole import stays refreshable.
+  it("mirrors the host's per-request cap and its Refresh table (chat_sources.rs, import_chat.rs)", () => {
+    const rust = (name: string) => readFileSync(resolve(process.cwd(), "..", "desktop", "src-tauri", "src", name), "utf8");
+    expect(rust("chat_sources.rs")).toContain(`pub(crate) const IMPORT_MAX: usize = ${IMPORT_BATCH};`);
+    expect(rust("import_chat.rs")).toContain(`pub(crate) const MAX_KEPT: usize = ${IMPORT_TOTAL_MAX};`);
+    expect(IMPORT_TOTAL_MAX).toBe(CLOSED_LIMIT);
+    expect(IMPORT_TOTAL_MAX).toBeGreaterThanOrEqual(IMPORT_BATCH);
   });
 });

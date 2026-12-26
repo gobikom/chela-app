@@ -351,10 +351,31 @@ it("two chats found on this Mac keep their own titles on their rows", async () =
   const closed = createClosedTasks();
   const { result } = renderHook(() => useImportFound(closed, () => {}));
   const batch = await act(async () => result.current.importFoundBatch(1, [1, 2, 3]));
-  expect(batch).toEqual({ added: [1, 2, 3], already: [], failed: 0, tooLarge: 0, gone: 0 });
+  expect(batch).toEqual({ added: [1, 2, 3], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] });
   expect(closed.getState().map((row) => [row.source, row.name, row.folder]).sort()).toEqual([
     ["imported-claude-code", "Fix the login page", "/Users/a/shop"], ["imported-claude-code", "Third chat", null], ["imported-codex", "Draft the report", null],
   ]);
+});
+
+it("an import of nothing sends nothing, and a second one while one runs answers busy without sending (#502)", async () => {
+  const { useImportFound } = await import("./import-chat");
+  const { createClosedTasks } = await import("../bridge/closed-tasks");
+  const { renderHook } = await import("@testing-library/react");
+  vi.mocked(importSources).mockReset();
+  let release!: () => void;
+  vi.mocked(importSources).mockImplementation((_scan, ids) => new Promise((resolve) => {
+    release = () => resolve({ items: ids.map((id) => ({ id, outcome: "gone" as const })) });
+  }));
+  const { result } = renderHook(() => useImportFound(createClosedTasks(), () => {}));
+  expect(await act(async () => result.current.importFoundBatch(1, []))).toEqual({ added: [], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] });
+  expect(importSources).not.toHaveBeenCalled();
+  let first!: Promise<unknown>;
+  act(() => { first = result.current.importFoundBatch(1, [1, 2]); });
+  expect(await result.current.importFoundBatch(1, [3])).toBe("busy");
+  expect(importSources).toHaveBeenCalledTimes(1);
+  await act(async () => { release(); await first; });
+  expect(result.current.progress).toBeNull();
+  expect(result.current.batching).toBe(false);
 });
 
 it("the stored entry of an imported chat carries its title as `name` and its folder, capped, and the file's path nowhere", async () => {

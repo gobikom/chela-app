@@ -1024,11 +1024,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const onImported = useCallback((id: TaskId) => { importedHistory(id); setViewing(id); show("home"); }, [importedHistory, show]);
   const importChat = useImportChat(closedTasks, onImported, refreshedHistory);
   const { importFile: pickImportFile, busy: importBusy, notice: importNotice } = importChat;
-  const { importFoundBatch, batching } = useImportFound(closedTasks, importedHistory);
+  const { importFoundBatch, batching, progress, cancel } = useImportFound(closedTasks, importedHistory);
   const savedCount = closedList.length;
   const historyReady = history.ready;
-  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice, importFoundBatch, batching, saved: savedCount, ready: historyReady }),
-    [pickImportFile, importBusy, importNotice, importFoundBatch, batching, savedCount, historyReady]);
+  const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice, importFoundBatch, batching, progress, cancel, saved: savedCount, ready: historyReady }),
+    [pickImportFile, importBusy, importNotice, importFoundBatch, batching, progress, cancel, savedCount, historyReady]);
   const [removeFailed, setRemoveFailed] = useState<TaskId | null>(null);
   const visibleHasChat = useHasChat(visible);
   usePaletteTasks(tasks.map((task) => {

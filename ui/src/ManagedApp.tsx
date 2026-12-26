@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { desktopInvoke } from "./bridge/desktop";
 import { useTranslation } from "react-i18next";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
 import { AppShell, TaskView, useSidebarMemory } from "./layout/AppShell";
@@ -25,7 +26,12 @@ export function ManagedApp({ token, open }: Props) {
     <AppShell palette={token ? null : undefined}>
       {token ? <ManagedSession key={token} token={token} open={open} />
         : <>
-          <TaskView><p className="p-4 text-sm text-warn">{t("status.no_token")}</p></TaskView>
+          <TaskView>
+            {desktopInvoke() !== undefined
+              // A reloaded desktop page has no token for a moment: the host navigates it back to the launch address (nav.rs, #79, #487).
+              ? <p role="status" className="p-4 text-sm text-muted">{t("tabs.manager.connecting")}</p>
+              : <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}
+          </TaskView>
         </>}
     </AppShell>
   );

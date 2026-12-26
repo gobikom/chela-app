@@ -4,7 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
+import th from "../i18n/th.json";
 import { CLOSED_LIMIT, createClosedTasks, useClosedTasks, type ClosedTasks } from "../bridge/closed-tasks";
+import { IMPORT_BATCH, IMPORT_TOTAL_MAX } from "../bridge/chat-sources";
 import { ChatImport } from "./ChatImport";
 import type { ChatImportControl } from "./chat-history";
 import { useImportFound } from "./import-chat";
@@ -20,6 +22,8 @@ type Host = {
   rows: object[]; src: object[]; items?: (ids: number[]) => object[]; requests: { action: string; ids?: number[] }[];
   /** Held until released: the answer of the next scan / import. */
   scanGate?: Promise<void>; importGate?: Promise<void>; importAnswer?: object;
+  /** #502: per import request (1-based): hold it (resolve to send) and/or answer it with something other than the default. */
+  hold?: (n: number) => Promise<void> | undefined; answer?: (n: number, ids: number[]) => object | undefined;
 };
 function host(h: Partial<Host> = {}) {
   const state: Host = { rows: [row(1), row(2)], src: sources(), requests: [], ...h };
@@ -33,9 +37,13 @@ function host(h: Partial<Host> = {}) {
       await state.scanGate;
       return { outcome: "sources", scan: token, partial: false, sources: src, rows };
     }
+    const n = state.requests.filter((r) => r.action === "import_sources").length;
     await state.importGate;
-    if (state.importAnswer) return state.importAnswer;
+    await state.hold?.(n);
     const ids = request.ids ?? [];
+    const special = state.answer?.(n, ids);
+    if (special) return special;
+    if (state.importAnswer) return state.importAnswer;
     return { outcome: "imported", items: state.items ? state.items(ids) : ids.map((id) => ({ id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false })) };
   });
   w.__TAURI_INTERNALS__ = { invoke };
@@ -55,9 +63,9 @@ function Harness({ rescanKey = 0, preload = 0, ready, saved }: { rescanKey?: num
   });
   store = tasks;
   const list = useClosedTasks(tasks);
-  const { importFoundBatch, batching } = useImportFound(tasks, () => {});
+  const { importFoundBatch, batching, progress, cancel } = useImportFound(tasks, () => {});
   const [open, setOpen] = useState(true);
-  const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch, batching, saved: saved ?? list.length, ...(ready !== undefined && { ready }) };
+  const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch, batching, progress, cancel, saved: saved ?? list.length, ...(ready !== undefined && { ready }) };
   return (
     <>
       <button type="button" data-toggle onClick={() => setOpen((now) => !now)}>toggle</button>
@@ -210,26 +218,31 @@ describe("ChatImport picker", () => {
     expect(runButton()).toHaveTextContent("Import 1 chat");
   });
 
-  it("caps one import at 20: Select all new ticks 20, the rest are aria-disabled and a warning says why", async () => {
-    const rows = Array.from({ length: 22 }, (_, i) => row(i + 1));
-    const h = host({ rows, src: sources(22) });
+  it("caps one import at 50 (what Earlier chats keeps): Select all new ticks 50, the rest are aria-disabled and a warning says why", async () => {
+    const rows = Array.from({ length: 52 }, (_, i) => row(i + 1));
+    const h = host({ rows, src: sources(52) });
     const user = userEvent.setup();
     show();
     await ready();
     await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
-    expect(checks().filter((box) => box.checked)).toHaveLength(20);
-    expect(document.querySelector("[data-import-cap]")).toHaveTextContent("up to 20 chats");
+    expect(checks().filter((box) => box.checked)).toHaveLength(IMPORT_TOTAL_MAX);
+    expect(IMPORT_TOTAL_MAX).toBe(CLOSED_LIMIT);
+    // The old "20 at a time" warning is replaced by the new number.
+    expect(document.querySelector("[data-import-cap]")).toHaveTextContent("You can import up to 50 chats at a time.");
+    expect(document.querySelector("[data-import-cap]")).not.toHaveTextContent("20");
     const rest = checks().filter((box) => !box.checked);
     expect(rest).toHaveLength(2);
     expect(rest.every((box) => box.getAttribute("aria-disabled") === "true")).toBe(true);
     await user.click(rest[0]!);
-    expect(runButton()).toHaveTextContent("Import 20 chats");
+    expect(runButton()).toHaveTextContent("Import 50 chats");
     // Unticking one frees the cap again.
     await user.click(checks()[0]!);
     expect(document.querySelector("[data-import-cap]")).toBeNull();
     await user.click(runButton());
-    await waitFor(() => expect(result()).toHaveTextContent("Imported 19 chats."));
-    expect(h.requests.find((r) => r.action === "import_sources")!.ids).toHaveLength(19);
+    await waitFor(() => expect(result()).toHaveTextContent("Imported 49 chats."));
+    // 49 chats go out as three requests of at most 20 each (the host's per-request cap is unchanged).
+    const sent = h.requests.filter((r) => r.action === "import_sources").map((r) => r.ids!.length);
+    expect(sent).toEqual([20, 20, 9]);
   });
 
   it("shows a fixed line when the scan fails, and never a path from a hostile host", async () => {
@@ -448,15 +461,15 @@ describe("ChatImport picker", () => {
   });
 
   it("Space on a row blocked by the cap does not tick it", async () => {
-    host({ rows: Array.from({ length: 22 }, (_, i) => row(i + 1)), src: sources(22) });
+    host({ rows: Array.from({ length: 52 }, (_, i) => row(i + 1)), src: sources(52) });
     const user = userEvent.setup();
     show();
     await ready();
     await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
-    const blocked = checks()[21]!;
+    const blocked = checks()[51]!;
     blocked.focus();
     await user.keyboard(" ");
-    expect(runButton()).toHaveTextContent("Import 20 chats");
+    expect(runButton()).toHaveTextContent("Import 50 chats");
     expect(document.querySelector("[data-import-cap]")).toBeVisible();
   });
 
@@ -829,23 +842,22 @@ describe("ChatImport picker", () => {
     });
 
     it("Select all new acts on what is shown, adds to what is ticked and respects the cap", async () => {
-      host({ rows: many(40), src: sources(40) });
+      host({ rows: many(60), src: sources(60) });
       const user = userEvent.setup();
       show();
       await ready();
       await user.type(find()!, "number 3");
-      // ids 3, 13, 23 and 30..39
-      expect(shownIds()).toHaveLength(13);
+      // ids 3, 13, 23, 30..39, 43 and 53
+      expect(shownIds()).toHaveLength(15);
       await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
-      expect(runButton()).toHaveTextContent("Import 13 chats");
+      expect(runButton()).toHaveTextContent("Import 15 chats");
       expect(document.querySelector("[data-import-cap]")).toBeNull();
       await user.clear(find()!);
-      await user.type(find()!, "number 1");
       await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
-      expect(runButton()).toHaveTextContent("Import 20 chats");
+      expect(runButton()).toHaveTextContent("Import 50 chats");
       expect(document.querySelector("[data-import-cap]")).toBeVisible();
       await user.click(checks()[0]!);
-      expect(runButton()).toHaveTextContent("Import 19 chats");
+      expect(runButton()).toHaveTextContent("Import 49 chats");
     });
 
     it("none matching says so and the list comes back when the find is cleared", async () => {
@@ -958,6 +970,190 @@ describe("ChatImport picker", () => {
       expect(runButton()).toHaveTextContent("Import 1 chat");
       expect(shownIds().every((id) => Number(id) % 2 === 1)).toBe(true);
       expect(checks()[0]!.checked).toBe(true);
+    });
+  });
+  describe("an import in batches (#502)", () => {
+    const rowsOf = (n: number) => Array.from({ length: n }, (_, i) => row(i + 1));
+    const imports = (h: { requests: { action: string; ids?: number[] }[] }) => h.requests.filter((r) => r.action === "import_sources").map((r) => r.ids!.length);
+    const pickAll = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    };
+    const progressLine = () => document.querySelector("[data-import-progress]") as HTMLElement;
+
+    it.each([
+      [1, [1]],
+      [IMPORT_BATCH - 1, [19]],
+      [IMPORT_BATCH, [20]],
+      [IMPORT_BATCH + 1, [20, 1]],
+      [2 * IMPORT_BATCH, [20, 20]],
+      [IMPORT_TOTAL_MAX, [20, 20, 10]],
+    ])("%i chats go out as batches %j, each at most the host's per-request cap", async (n, expected) => {
+      const h = host({ rows: rowsOf(n), src: sources(n) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent(`Imported ${n} chat`));
+      expect(imports(h)).toEqual(expected);
+      expect(kept()).toHaveLength(n);
+      // Whole list in the order the picker sent, across batches.
+      const order = h.requests.filter((r) => r.action === "import_sources").flatMap((r) => r.ids!);
+      expect(new Set(order).size).toBe(n);
+    });
+
+    it("sends nothing when nothing is ticked", async () => {
+      const h = host({ rows: rowsOf(3), src: sources(3) });
+      show();
+      await ready();
+      await userEvent.setup().click(runButton());
+      expect(imports(h)).toEqual([]);
+    });
+
+    it("says how far it is in a polite live region, and the Cancel button is there only while another batch is to come", async () => {
+      const second = gate();
+      const third = gate();
+      const h = host({ rows: rowsOf(45), src: sources(45), hold: (n) => (n === 2 ? second.wait : n === 3 ? third.wait : undefined) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      // Mounted and empty before an import, and announced as a status.
+      expect(progressLine()).toHaveAttribute("role", "status");
+      expect(progressLine()).toHaveTextContent("");
+      expect(document.querySelector("[data-import-cancel]")).toBeNull();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 45…"));
+      expect(document.querySelector("[data-import-cancel]")).toBeVisible();
+      // 20 chats are kept already and all 45 are still ticked: the room warning must not count them twice.
+      expect(kept()).toHaveLength(20);
+      expect(document.querySelector("[data-import-evict]")).toBeNull();
+      second.open();
+      await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 40 of 45…"));
+      // The last batch is in flight: nothing left to cancel, but the button stays (focus is never dropped) and says so.
+      expect(document.querySelector("[data-import-cancel]")).toHaveAttribute("aria-disabled", "true");
+      third.open();
+      await waitFor(() => expect(result()).toHaveTextContent("Imported 45 chats."));
+      expect(progressLine()).toHaveTextContent("");
+      expect(imports(h)).toEqual([20, 20, 5]);
+    });
+
+    it("Cancel stops after the batch in flight, keeps what was read, reports it and leaves the rest ticked", async () => {
+      const second = gate();
+      const h = host({ rows: rowsOf(45), src: sources(45), hold: (n) => (n === 2 ? second.wait : undefined) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 45…"));
+      await user.click(document.querySelector("[data-import-cancel]")!);
+      expect(progressLine()).toHaveTextContent("Stopping after the current set… 20 of 45 done.");
+      expect(progressLine().textContent).not.toMatch(/batch/i);
+      expect(document.querySelector("[data-import-cancel]")).toHaveAttribute("aria-disabled", "true");
+      second.open();
+      await waitFor(() => expect(result()).toHaveTextContent("Stopped. Imported 40 of 45. The rest weren't read and are still selected."));
+      // The third request was never sent; the 40 chats stay kept and the last 5 stay ticked, so the person can carry on.
+      expect(imports(h)).toEqual([20, 20]);
+      expect(kept()).toHaveLength(40);
+      expect(runButton()).toHaveTextContent("Import 5 chats");
+      expect(progressLine()).toHaveTextContent("");
+      // Carrying on imports only those.
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent("Imported 5 chats."));
+      expect(imports(h)).toEqual([20, 20, 5]);
+      expect(kept()).toHaveLength(45);
+    });
+
+    it("a chat that fails does not stop the others in its batch or the next batches", async () => {
+      const h = host({ rows: rowsOf(45), src: sources(45), items: (ids) => ids.map((id) => (id === 5 || id === 30
+        ? { id, outcome: "failed" } : { id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false })) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent("Imported 43 of 45. 2 chats couldn't be read."));
+      expect(imports(h)).toEqual([20, 20, 5]);
+      expect(kept()).toHaveLength(43);
+    });
+
+    it("a later batch the host cannot answer (then busy for the next) stops the import and leaves the rest ticked, not 'couldn't be read'", async () => {
+      // A slow batch times out (unavailable) and the host is still busy with it for the next request: asking on would count good chats as unreadable.
+      const h = host({ rows: rowsOf(45), src: sources(45), answer: (n) => (n === 2 ? { outcome: "nonsense" } : n === 3 ? { outcome: "busy" } : undefined) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent("Couldn't finish. Imported 20 of 45. The rest weren't read and are still selected."));
+      // Only the answered batch and the unanswered one were sent; nothing after.
+      expect(imports(h)).toEqual([20, 20]);
+      expect(result()).not.toHaveTextContent("couldn't be read");
+      expect(kept()).toHaveLength(20);
+      // The 25 chats not read stay ticked.
+      expect(runButton()).toHaveTextContent("Import 25 chats");
+    });
+
+    it("a stopped import also reports what failed or was too large in the batches it did read", async () => {
+      const h = host({ rows: rowsOf(45), src: sources(45), items: (ids) => ids.map((id) => (id === 5 ? { id, outcome: "failed" } : id === 6 ? { id, outcome: "too_large" }
+        : { id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false })), answer: (n) => (n === 2 ? { outcome: "nonsense" } : undefined) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent(/^Couldn't finish\. Imported 18 of 45\. 1 chat couldn't be read\. 1 chat was too large to import\. The rest weren't read and are still selected\.$/));
+      expect(imports(h)).toEqual([20, 20]);
+    });
+
+    it("Check again cannot start a scan while an import runs", async () => {
+      const second = gate();
+      const h = host({ rows: rowsOf(45), src: sources(45), hold: (n) => (n === 2 ? second.wait : undefined) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 45…"));
+      const scans = () => h.requests.filter((r) => r.action === "sources").length;
+      const before = scans();
+      for (const again of document.querySelectorAll<HTMLElement>("[data-import-refresh], [data-import-again]")) {
+        expect(again).toHaveAttribute("aria-disabled", "true");
+        await user.click(again);
+      }
+      expect(scans()).toBe(before);
+      second.open();
+      await waitFor(() => expect(result()).toHaveTextContent("Imported 45 chats."));
+    });
+
+    it("when the very first batch cannot be answered nothing is kept, the selection stays and the person can retry", async () => {
+      const h = host({ rows: rowsOf(45), src: sources(45), answer: (n) => (n === 1 ? { outcome: "nonsense" } : undefined) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent(en["settings.history.import_retry"]));
+      expect(imports(h)).toEqual([20]);
+      expect(kept()).toHaveLength(0);
+      expect(runButton()).toHaveTextContent("Import 45 chats");
+    });
+
+    it("a progress line and a Cancel in Thai", async () => {
+      const second = gate();
+      host({ rows: rowsOf(45), src: sources(45), hold: (n) => (n === 2 ? second.wait : undefined) });
+      await i18n.changeLanguage("th");
+      const user = userEvent.setup();
+      show();
+      await waitFor(() => expect(document.querySelector("[data-import-list]")).not.toBeNull());
+      await user.click(screen.getByRole("button", { name: th["settings.history.select_new"] }));
+      await user.click(runButton());
+      await waitFor(() => expect(progressLine()).toHaveTextContent("กำลังนำเข้า 20 จาก 45 แชท…"));
+      expect(document.querySelector("[data-import-cancel]")).toHaveTextContent("ยกเลิก");
+      second.open();
+      await waitFor(() => expect(progressLine()).toHaveTextContent("กำลังนำเข้า 40 จาก 45 แชท…"));
+      await act(async () => { await i18n.changeLanguage("en"); });
     });
   });
 });

@@ -1,3 +1,4 @@
+import { CLOSED_LIMIT } from "./closed-tasks";
 import { desktopInvoke } from "./desktop";
 
 /**
@@ -14,8 +15,13 @@ export type SourceState = { source: SourceId; status: SourceStatus; count: numbe
 export type FoundChat = { id: number; title: string | null; modified: number; bytes: number; source: SourceId; imported: boolean; folder: string | null };
 export type Scan = { scan: number; partial: boolean; sources: SourceState[]; rows: FoundChat[] };
 
-/** The most chats one import request takes (`IMPORT_MAX` in desktop/src-tauri/src/chat_sources.rs). */
-export const IMPORT_MAX = 20;
+/** The most chats one import REQUEST (one batch) takes (`IMPORT_MAX` in desktop/src-tauri/src/chat_sources.rs); a longer selection is sent as several. */
+export const IMPORT_BATCH = 20;
+/**
+ * The most chats one import takes in all (#502). Earlier chats keeps `CLOSED_LIMIT` chats, so a larger selection would be saved only to be
+ * dropped at once; and the host remembers a Refresh handle for each (`MAX_KEPT` in desktop/src-tauri/src/import_chat.rs, pinned to this).
+ */
+export const IMPORT_TOTAL_MAX = CLOSED_LIMIT;
 const TIME_MAX = 8.64e15;
 const TITLE_MAX = 200;
 const FOLDER_MAX = 1024;
@@ -106,7 +112,7 @@ function item(value: unknown): ImportedItem | null {
 }
 
 /**
- * Reads the ticked chats of scan `scan`, at most `IMPORT_MAX`; more is `too_many` and nothing is read. `null`: plain web or not
+ * Reads the ticked chats of scan `scan`, at most `IMPORT_BATCH` per request (the caller batches); more is `too_many` and nothing is read. `null`: plain web or not
  * offered. Every id ends as an item; one the host did not answer in the expected shape is `failed`.
  */
 export async function importSources(scan: number, ids: readonly number[]): Promise<ImportResult> {
