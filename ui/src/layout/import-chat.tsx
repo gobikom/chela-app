@@ -100,8 +100,8 @@ export type ImportProgress = { done: number; total: number; stopping: boolean } 
 /**
  * Bulk import from the desktop's scan (#492, #502). It lives in the deck so an import finishes, and is kept, even if Settings is left meanwhile. The ticked
  * chats go to the host in batches of `IMPORT_BATCH` (its per-request memory, size and time caps are unchanged), one batch at a time, each kept as it
- * arrives; `progress` says how far it is and `cancel` stops it after the batch in flight (a request is never abandoned half way). A batch the host cannot
- * answer, or a chat in it that fails, never stops the rest. One import at a time (a second call while one runs answers `busy` and sends nothing). A chat
+ * arrives; `progress` says how far it is and `cancel` stops it after the batch in flight (a request is never abandoned half way). A chat that fails is
+ * reported and the rest go on; a batch the host cannot answer stops the import, and that batch and the unsent chats stay ticked (#502 review I2). One import at a time (a second call while one runs answers `busy` and sends nothing). A chat
  * whose (source, origin) is already in the list is not added again, whatever the store did with the first copy (a slow or failed write cannot let it in twice).
  */
 export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) => void) {
