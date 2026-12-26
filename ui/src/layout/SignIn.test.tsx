@@ -286,7 +286,7 @@ describe("failures", () => {
     other: "Something went wrong.",
   };
   // A final `service` failure has no Try again, so it must not say "try again in a moment" (#543); with Try again it keeps the old words.
-  const FINAL_SERVICE = "The sign-in page or service didn’t look right, so the sign-in was stopped. Use Terminal instead.";
+  const FINAL_SERVICE = "Something about the sign-in page or service looked wrong, so the sign-in was stopped. Use Terminal instead.";
   it.each(LOGIN_REASONS.filter((r) => r !== "cancelled" && r !== "maybe_saved"))("shows the fixed words for %s, then that nothing was saved", async (reason) => {
     const u = await mount();
     await openDevice(u);
@@ -380,14 +380,62 @@ describe("failures", () => {
     expect(screen.queryByText("Another sign-in is still open. Finish or cancel it, then try again.")).toBeNull();
   });
 
-  it("if the other sign-in is already saving (too late to cancel), the dialog says it is still open again, and offers the way out again", async () => {
-    const u = await mount({ runningElsewhere: true, cancelOpen: "too_late" });
+  const BUSY = "Another sign-in is still open. Finish or cancel it, then try again.";
+  const REPLACE = "Cancel the other sign-in and start again";
+  it("a sign-in of ANOTHER service is open: no cancel button (the host would refuse), a fixed line says what to do, and nothing is sent", async () => {
+    const u = await mount({ runningElsewhere: "grok" });
     await u.click(screen.getByRole("button", { name: "Opener" }));
-    await findText("Another sign-in is still open. Finish or cancel it, then try again.");
-    await u.click(screen.getByRole("button", { name: "Cancel the other sign-in and start again" }));
+    expect(await findText("A sign-in for another service is still open. Finish it in your browser, or wait about a minute and try again.")).toBeInTheDocument();
+    expect(screen.queryByText(BUSY)).toBeNull();
+    expect(screen.queryByRole("button", { name: REPLACE })).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(host.count("cancel_open")).toBe(0);
+  });
+
+  it("the host's busy reply is a yes or no: a reply without a clear yes is treated as another service", async () => {
+    const u = await mount();
+    host.invoke.mockImplementation(async (_c, args) => (args?.request?.action === "start" ? ({ outcome: "busy", same_service: "chatgpt" } as never) : { outcome: "other" }));
+    await u.click(screen.getByRole("button", { name: "Opener" }));
+    await findText("A sign-in for another service is still open. Finish it in your browser, or wait about a minute and try again.");
+    expect(screen.queryByRole("button", { name: REPLACE })).toBeNull();
+  });
+
+  it("while the host stops the other sign-in the dialog says so in its live region and the button is disabled", async () => {
+    const u = await mount({ runningElsewhere: true });
+    await u.click(screen.getByRole("button", { name: "Opener" }));
+    await findText(BUSY);
+    const base = host.invoke.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    host.invoke.mockImplementation(async (command, args) => {
+      if (args?.request?.action === "cancel_open") await gate;
+      return base(command, args as never);
+    });
+    await u.click(screen.getByRole("button", { name: REPLACE }));
+    expect(await findText("Stopping the other sign-in…")).toBeInTheDocument();
+    expect(document.querySelector("[data-sign-in-live]")!.textContent).toBe("Stopping the other sign-in…");
+    expect(screen.getByRole("button", { name: REPLACE })).toHaveAttribute("aria-disabled", "true");
+    expect(host.count("start")).toBe(1);
+    await act(async () => { release(); });
     await waitFor(() => expect(host.count("start")).toBe(2));
-    expect(await findText("Another sign-in is still open. Finish or cancel it, then try again.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Cancel the other sign-in and start again" })).toBeInTheDocument();
+    expect(screen.queryByText("Stopping the other sign-in…")).toBeNull();
+  });
+
+  it.each([
+    ["unknown", "That sign-in isn’t running any more. Try again.", false],
+    ["too_late", "The other sign-in is already saving. Wait a moment, then try again.", false],
+    ["refused", "Couldn’t stop the other sign-in. Wait about a minute and try again.", true],
+  ] as const)("a %s answer to the cancel says so in a fixed line and does not restart or loop", async (answer, words, again) => {
+    const u = await mount({ runningElsewhere: true, cancelOpen: answer });
+    await u.click(screen.getByRole("button", { name: "Opener" }));
+    await findText(BUSY);
+    await u.click(screen.getByRole("button", { name: REPLACE }));
+    expect(await findText(words)).toBeInTheDocument();
+    expect(host.count("start")).toBe(1);
+    expect(host.count("cancel_open")).toBe(1);
+    // Only a failed cancel can be asked again; nothing left to cancel (or already saving) hides the button.
+    expect(screen.queryByRole("button", { name: REPLACE }) !== null).toBe(again);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
   it("only a busy end offers the host-side cancel", async () => {
@@ -400,7 +448,7 @@ describe("failures", () => {
 
   it("a host that refuses to start (another sign-in is running) is a failure with Try again", async () => {
     const u = await mount();
-    host.invoke.mockImplementation(async (_c, args) => (args?.request?.action === "start" ? { outcome: "busy" } : { outcome: "other" }));
+    host.invoke.mockImplementation(async (_c, args) => (args?.request?.action === "start" ? { outcome: "busy", same_service: true } : { outcome: "other" }));
     await u.click(screen.getByRole("button", { name: "Opener" }));
     expect(await findText("Another sign-in is still open. Finish or cancel it, then try again.")).toBeInTheDocument();
     expect(screen.queryByText("Nothing was saved.")).toBeNull();

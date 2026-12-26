@@ -223,8 +223,10 @@ pub(crate) enum Reply {
     Opened {
         opened: bool,
     },
-    /// Another sign-in is running.
-    Busy,
+    /// Another sign-in is running. `same_service`: it is for the service asked for (so `cancel_open` can stop it). A yes or no, never a name.
+    Busy {
+        same_service: bool,
+    },
     Unavailable,
     Unsupported,
     /// No such sign-in (finished and cleared, or never started).
@@ -244,7 +246,7 @@ impl Reply {
             Self::TooLate => "too_late",
             Self::Opened { opened: true } => "opened",
             Self::Opened { opened: false } => "not_opened",
-            Self::Busy => "busy",
+            Self::Busy { .. } => "busy",
             Self::Unavailable => "unavailable",
             Self::Unsupported => "unsupported",
             Self::Unknown => "unknown",
@@ -538,8 +540,10 @@ impl Registry {
             return Reply::Unsupported;
         }
         let mut sessions = self.lock();
-        if sessions.iter().any(|s| !s.lock().done) {
-            return Reply::Busy;
+        if let Some(running) = sessions.iter().find(|s| !s.lock().done) {
+            return Reply::Busy {
+                same_service: running.provider == provider,
+            };
         }
         // A finished one is dropped now: a new sign-in replaces what the old dialog was reading.
         sessions.clear();

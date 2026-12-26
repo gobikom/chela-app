@@ -288,8 +288,10 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
 
   if (phase === "none") return <>{fallbackIntro && <p className="m-0 text-13 text-muted">{fallbackIntro}</p>}{children}</>;
 
+  // Asking for a new scan is the person moving on: an import result the deck still holds (no picker has shown it) is dropped, so an old line never sits under the fresh list.
+  const recheck = () => { if (idle) { importer.ackResult?.(); void look(); } };
   const again = (
-    <Button variant="ghost" size="sm" data-import-refresh aria-disabled={!idle || undefined} onClick={() => { if (idle) void look(); }}>{t(`${P}again`)}</Button>
+    <Button variant="ghost" size="sm" data-import-refresh aria-disabled={!idle || undefined} onClick={recheck}>{t(`${P}again`)}</Button>
   );
   return (
     <>
@@ -298,7 +300,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
       {phase === "looking" && <p role="status" data-import-looking className="m-0 text-13 text-muted">{progress !== null && importer.batching === true ? t(`${P}${progress.stopping ? "stopping" : "progress"}`, { done: progress.done, total: progress.total }) : t(`${P}looking`)}</p>}
       {phase === "unavailable" && (
         <Notice tone="warn" shape="strip" role="status" data-import-unavailable
-          action={<Button variant="secondary" size="sm" data-import-again aria-disabled={!idle || undefined} onClick={() => { if (idle) void look(); }}>{t(`${P}again`)}</Button>}>
+          action={<Button variant="secondary" size="sm" data-import-again aria-disabled={!idle || undefined} onClick={recheck}>{t(`${P}again`)}</Button>}>
           {t(`${P}unavailable`)}
         </Notice>
       )}
@@ -324,7 +326,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
               <strong className="text-sm font-semibold text-fg">{t(`${P}empty_title`)}</strong>
               <span className="text-13">{t(`${P}empty_body`)}</span>
               <span className="text-13">{t(`${P}empty_none`)}</span>
-              <div><Button variant="secondary" size="sm" data-import-again aria-disabled={!idle || undefined} onClick={() => { if (idle) void look(); }}>{t(`${P}again`)}</Button></div>
+              <div><Button variant="secondary" size="sm" data-import-again aria-disabled={!idle || undefined} onClick={recheck}>{t(`${P}again`)}</Button></div>
             </Card>
           ) : (
             <>

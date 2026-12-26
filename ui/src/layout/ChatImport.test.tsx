@@ -1121,6 +1121,22 @@ describe("ChatImport picker", () => {
         expect(result().textContent).not.toMatch(/still selected/);
       });
 
+      it("Check again drops an import result the deck still holds, so an old line never sits under the fresh list", async () => {
+        host({ rows: rowsOf(2), src: sources(2) });
+        const ackResult = vi.fn();
+        const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch: async () => "busy", batching: false, ackResult,
+          result: { answer: { added: [1], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] }, asked: 1 } };
+        const user = userEvent.setup();
+        render(<ChatImport importer={importer} fallbackIntro="" ><span /></ChatImport>);
+        await ready();
+        // Shown once at open and handed back, then dropped again at Check again (the deck would otherwise keep it for a later picker).
+        expect(result()).toHaveTextContent("Imported 1 chat.");
+        expect(ackResult).toHaveBeenCalled();
+        ackResult.mockClear();
+        await user.click(screen.getByRole("button", { name: en["settings.history.again"] }));
+        expect(ackResult).toHaveBeenCalledTimes(1);
+      });
+
       it("the picker that ran the import reports it itself, and the deck keeps nothing for another one", async () => {
         host({ rows: rowsOf(2), src: sources(2) });
         const user = userEvent.setup();

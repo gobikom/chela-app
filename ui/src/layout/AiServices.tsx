@@ -462,8 +462,8 @@ function SubscriptionSignIn({ provider, signedIn, children }: { provider: "chatg
   const signIn = useSignIn();
   const ask = signIn.ensure;
   useEffect(() => ask(), [ask]);
-  // The host has not said yet whether the app can sign in: a neutral line, not the Terminal steps that the Sign in button would replace (#543).
-  if (signIn.pending) return <p role="status" className="m-0 text-13 text-muted">{t("ai.signin.checking")}</p>;
+  // The host has not said yet whether the app can sign in: a neutral line, not the Terminal steps that the Sign in button would replace (#543). A plain line, not a status region: two rows show it at once and a screen reader should not read it twice.
+  if (signIn.pending) return <p className="m-0 text-13 text-muted">{t("ai.signin.checking")}</p>;
   if (!signIn.available(provider)) return <SignInSteps signedIn={signedIn}>{children}</SignInSteps>;
   const busy = signIn.active !== null;
   return (

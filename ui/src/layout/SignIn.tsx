@@ -28,7 +28,7 @@ export type Phase =
   | { kind: "terminal" };
 
 /** What the dialog can say about a failure: the host's closed list, and two reasons only this page knows (another sign-in is open; chela is too old). */
-export type ShownReason = LoginReason | "busy" | "update";
+export type ShownReason = LoginReason | "busy" | "busy_other" | "update";
 
 /** The phase after one event. A finished login (success or failure) never changes; after `authorized` only the two terminal events do. */
 export function applyEvent(phase: Phase, event: LoginEvent): Phase {
@@ -50,7 +50,7 @@ export const cancellable = (phase: Phase): boolean => phase.kind === "starting" 
 const REASON_KEYS: Record<ShownReason, string> = {
   timed_out: "ai.login.failed.timed_out", denied: "ai.login.failed.denied", network: "ai.login.failed.network", service: "ai.login.failed.service",
   config_invalid: "ai.login.failed.config_invalid", store: "ai.login.failed.store", callback: "ai.login.failed.callback", cancelled: "ai.login.failed.other",
-  maybe_saved: "ai.login.failed.maybe_saved", other: "ai.login.failed.other", busy: "ai.login.busy", update: "ai.login.failed.update",
+  maybe_saved: "ai.login.failed.maybe_saved", other: "ai.login.failed.other", busy: "ai.login.busy", busy_other: "ai.login.busy_other", update: "ai.login.failed.update",
 };
 
 /**
@@ -170,7 +170,7 @@ function useLoginFlow(provider: LoginProvider, run: number) {
       const started = await startLogin(provider);
       if (typeof started === "string") {
         // Nothing ran, so nothing was saved; for `busy` and `update` the reason says it all.
-        if (alive) show({ kind: "failed", reason: started === "busy" ? "busy" : started === "unsupported" ? "update" : "other", retryable: started !== "unsupported", nothingSaved: started !== "busy" && started !== "unsupported" });
+        if (alive) show({ kind: "failed", reason: started === "busy" || started === "busy_other" ? started : started === "unsupported" ? "update" : "other", retryable: started !== "unsupported", nothingSaved: started !== "busy" && started !== "busy_other" && started !== "unsupported" });
         return;
       }
       if (!alive) { void cancelLogin(started.id); return; }
@@ -276,18 +276,19 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
   const { t } = useTranslation();
   const [run, setRun] = useState(0);
   const { phase, cancelled, cancel, openPage, toTerminal } = useLoginFlow(provider, run);
-  // #543: a reloaded page lost the id of the sign-in it started, which the host keeps for about a minute. One click stops it (host-side, for this service) and starts afresh.
-  const [replacing, setReplacing] = useState(false);
+  // #543: a reloaded page lost the id of the sign-in it started, which the host keeps for about a minute. One click stops it (host-side, for this
+  // service only) and starts afresh. While it waits the dialog says so; any answer but a confirmed stop is said in a fixed line, never a silent restart.
+  const [aside, setAside] = useState<null | "stopping" | "gone" | "failed" | "saving">(null);
   const here = useRef(true);
+  useEffect(() => setAside(null), [run]);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   async function replaceOther() {
-    if (replacing) return;
-    setReplacing(true);
-    await cancelOpenLogin(provider);
+    if (aside === "stopping") return;
+    setAside("stopping");
+    const answer = await cancelOpenLogin(provider);
     if (!here.current) return;
-    setReplacing(false);
-    // Whatever the host answered, the start decides: still busy (the other one is saving) says so again.
-    setRun((n) => n + 1);
+    if (answer === "cancelled") { setAside(null); setRun((n) => n + 1); return; }
+    setAside(answer === "gone" ? "gone" : answer === "too_late" ? "saving" : "failed");
   }
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const box = useRef<HTMLDivElement>(null);
@@ -328,13 +329,15 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
   const reasonKey = phase.kind === "failed" ? failureKey(phase.reason, phase.retryable) : null;
   const spelled = phase.kind === "device" ? spell(phase.code, t("ai.login.spelled.dash")) : "";
   // The one live region: mounted with the dialog and empty, then its words change with the step, so every change is announced.
-  const words =
+  const base =
     phase.kind === "starting" ? t("ai.login.status")
     : phase.kind === "device" ? t("ai.login.device.announce", { spelled })
     : phase.kind === "finishing" ? t("ai.login.finishing")
     : phase.kind === "success" ? t(source === "chat" ? "ai.login.success_chat" : "ai.login.success", { service })
     : phase.kind === "failed" && reasonKey !== null ? `${t(reasonKey, { service })}${phase.nothingSaved ? ` ${t("ai.login.failed.nothing_saved")}` : ""}`
     : "";
+  const asideWords = aside === null ? null : t(`ai.login.busy_${aside}`);
+  const words = asideWords === null ? base : aside === "stopping" ? asideWords : `${base} ${asideWords}`;
   const [said, setSaid] = useState("");
   useEffect(() => setSaid(words), [words]);
   const copyLabel = copy === "copied" ? "ai.login.device.copied" : copy === "failed" ? "ai.login.device.copy_failed" : "ai.login.device.copy";
@@ -381,6 +384,8 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
           </Notice>
         )}
 
+        {asideWords !== null && <p className="m-0 text-13.5 text-text2" data-sign-in-aside={aside}>{asideWords}</p>}
+
         {phase.kind === "terminal" && command !== undefined && (
           <div className="flex flex-col gap-2 text-13.5 text-text2">
             <p className="m-0">{t("ai.signin.device_steps")}</p>
@@ -393,7 +398,7 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
           {phase.kind === "success" && <Button data-autofocus="" onClick={finish}>{t("ai.login.done")}</Button>}
           {/* After "may have been saved" the next step is to look at the list, so Close is the main button and holds focus; Try again is still there. */}
           {phase.kind === "failed" && phase.retryable && <Button variant={unsure ? "secondary" : undefined} data-autofocus={unsure ? undefined : ""} onClick={() => setRun((n) => n + 1)}>{t("ai.login.try_again")}</Button>}
-          {phase.kind === "failed" && phase.reason === "busy" && <Button variant="secondary" aria-disabled={replacing || undefined} onClick={() => void replaceOther()}>{t("ai.login.busy_replace")}</Button>}
+          {phase.kind === "failed" && phase.reason === "busy" && aside !== "gone" && aside !== "saving" && <Button variant="secondary" aria-disabled={aside === "stopping" || undefined} onClick={() => void replaceOther()}>{t("ai.login.busy_replace")}</Button>}
           {(phase.kind === "failed" || phase.kind === "terminal") && <Button variant={unsure ? undefined : "secondary"} data-autofocus={phase.kind === "terminal" || !phase.retryable || unsure ? "" : undefined} onClick={finish}>{t("ai.login.close")}</Button>}
           {stoppable && <Button variant="secondary" data-autofocus={phase.kind === "starting" ? "" : undefined} onClick={() => void cancel()}>{t("ai.login.cancel")}</Button>}
         </div>

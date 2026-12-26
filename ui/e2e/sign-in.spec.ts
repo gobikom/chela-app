@@ -50,7 +50,7 @@ async function installHost(page: Page, { available = true, running = false }: { 
         state.calls.push(request);
         switch (request.action) {
           case "capability": await (window as unknown as { __capGate?: Promise<void> }).__capGate; return { outcome: "capability", available: canSign };
-          case "start": if (blocked) return { outcome: "busy" }; items.length = 0; done = false; return { outcome: "started", id: nextId++ };
+          case "start": if (blocked) return { outcome: "busy", same_service: true }; items.length = 0; done = false; return { outcome: "started", id: nextId++ };
           case "cancel_open": blocked = false; return { outcome: "cancelled" };
           case "next": {
             const after = Number(request.after);
@@ -336,7 +336,7 @@ test("#543 a final service failure does not say to try again, and its only butto
   const dialog = page.getByRole("dialog");
   await expect.poll(async () => (await calls(page)).includes("next")).toBe(true);
   await push(page, { type: "failed", reason: "service", retryable: false }, true);
-  await expect(dialog.getByText("The sign-in page or service didn’t look right, so the sign-in was stopped. Use Terminal instead.").first()).toBeVisible();
+  await expect(dialog.getByText("Something about the sign-in page or service looked wrong, so the sign-in was stopped. Use Terminal instead.").first()).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
   await expect(dialog).not.toContainText(/try again/i);

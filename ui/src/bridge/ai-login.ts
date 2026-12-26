@@ -27,7 +27,8 @@ export type LoginEvent =
   | { type: "complete" }
   | { type: "failed"; reason: LoginReason; retryable: boolean };
 
-export type StartRefusal = "busy" | "unavailable" | "unsupported" | "failed";
+/** `busy`: a sign-in of this same service is open. `busy_other`: one of another service is (the host says only yes or no, never which). */
+export type StartRefusal = "busy" | "busy_other" | "unavailable" | "unsupported" | "failed";
 
 async function call(request: { action: string; [key: string]: unknown }): Promise<Record<string, unknown> | null> {
   const invoke = desktopInvoke();
@@ -69,7 +70,8 @@ export async function startLogin(provider: LoginProvider): Promise<{ id: number 
   const reply = await call({ action: "start", provider });
   const outcome = outcomeOf(reply);
   if (outcome === "started" && typeof reply?.id === "number" && Number.isSafeInteger(reply.id) && reply.id > 0) return { id: reply.id };
-  return outcome === "busy" || outcome === "unavailable" || outcome === "unsupported" ? outcome : "failed";
+  if (outcome === "busy") return reply?.same_service === true ? "busy" : "busy_other";
+  return outcome === "unavailable" || outcome === "unsupported" ? outcome : "failed";
 }
 
 const CODE = /^[A-Za-z0-9-]{1,32}$/;
