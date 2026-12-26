@@ -18,7 +18,7 @@ pub use start::{
     AI_SERVICES, APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, DEFAULT_SANDBOX, LAUNCH_ENV_NAMES,
     LOGIN_GROK, SANDBOX_CHOICE, SANDBOX_REFUSED, SUPPORTED, SandboxPreset, chela_home_absolute,
     confines, display_version, folder_confined, older_than_supported, resolve_chela, start,
-    start_with, supported_version, supports_ai_services, supports_login_grok,
+    start_with, supported_version, supports_ai_services, supports_login_grok, supports_login_json,
 };
 pub(crate) use start::{
     Handshake, prepare, supports, supports_skill_prompts, supports_skills_on_claude_code,

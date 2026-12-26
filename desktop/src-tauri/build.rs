@@ -23,6 +23,7 @@ fn main() {
             "connectors",
             "connectors_exec",
             "ai_services",
+            "ai_login",
             "chat_history",
         ]),
     ))

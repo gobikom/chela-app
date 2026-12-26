@@ -2250,6 +2250,7 @@ pub fn stop(handle: &AppHandle) -> bool {
     // Any `chela mcp` run in flight (a connector check, an add) stops its process group now.
     crate::connectors::shutdown();
     crate::ai_services::shutdown();
+    crate::ai_login::shutdown();
     let bridge = handle.state::<Bridge>();
     let cutoff = bridge.shutdown_deadline(Instant::now());
     smoke_reveal_cutoff("Quit wait", Some(cutoff));
