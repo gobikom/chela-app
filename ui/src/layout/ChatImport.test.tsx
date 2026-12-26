@@ -227,9 +227,9 @@ describe("ChatImport picker", () => {
     await user.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
     expect(checks().filter((box) => box.checked)).toHaveLength(IMPORT_TOTAL_MAX);
     expect(IMPORT_TOTAL_MAX).toBe(CLOSED_LIMIT);
-    // The old "at a time" warning is gone; the new one says the number and why.
-    expect(document.querySelector("[data-import-cap]")).toHaveTextContent(`up to ${IMPORT_TOTAL_MAX} chats`);
-    expect(document.querySelector("[data-import-cap]")).not.toHaveTextContent("at a time");
+    // The old "20 at a time" warning is replaced by the new number.
+    expect(document.querySelector("[data-import-cap]")).toHaveTextContent("You can import up to 50 chats at a time.");
+    expect(document.querySelector("[data-import-cap]")).not.toHaveTextContent("20");
     const rest = checks().filter((box) => !box.checked);
     expect(rest).toHaveLength(2);
     expect(rest.every((box) => box.getAttribute("aria-disabled") === "true")).toBe(true);
@@ -1030,8 +1030,8 @@ describe("ChatImport picker", () => {
       expect(document.querySelector("[data-import-evict]")).toBeNull();
       second.open();
       await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 40 of 45…"));
-      // The last batch is in flight: nothing left to cancel.
-      expect(document.querySelector("[data-import-cancel]")).toBeNull();
+      // The last batch is in flight: nothing left to cancel, but the button stays (focus is never dropped) and says so.
+      expect(document.querySelector("[data-import-cancel]")).toHaveAttribute("aria-disabled", "true");
       third.open();
       await waitFor(() => expect(result()).toHaveTextContent("Imported 45 chats."));
       expect(progressLine()).toHaveTextContent("");
@@ -1048,10 +1048,11 @@ describe("ChatImport picker", () => {
       await user.click(runButton());
       await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 45…"));
       await user.click(document.querySelector("[data-import-cancel]")!);
-      expect(progressLine()).toHaveTextContent("Stopping after this batch… 20 of 45 done.");
+      expect(progressLine()).toHaveTextContent("Stopping after the current set… 20 of 45 done.");
+      expect(progressLine().textContent).not.toMatch(/batch/i);
       expect(document.querySelector("[data-import-cancel]")).toHaveAttribute("aria-disabled", "true");
       second.open();
-      await waitFor(() => expect(result()).toHaveTextContent("Stopped. Imported 40 of 45. The rest weren't imported, and are still selected."));
+      await waitFor(() => expect(result()).toHaveTextContent("Stopped. Imported 40 of 45. The rest weren't read and are still selected."));
       // The third request was never sent; the 40 chats stay kept and the last 5 stay ticked, so the person can carry on.
       expect(imports(h)).toEqual([20, 20]);
       expect(kept()).toHaveLength(40);
@@ -1077,15 +1078,53 @@ describe("ChatImport picker", () => {
       expect(kept()).toHaveLength(43);
     });
 
-    it("a later batch the host cannot answer counts its chats as unread and the import goes on", async () => {
-      const h = host({ rows: rowsOf(45), src: sources(45), answer: (n) => (n === 2 ? { outcome: "nonsense" } : undefined) });
+    it("a later batch the host cannot answer (then busy for the next) stops the import and leaves the rest ticked, not 'couldn't be read'", async () => {
+      // A slow batch times out (unavailable) and the host is still busy with it for the next request: asking on would count good chats as unreadable.
+      const h = host({ rows: rowsOf(45), src: sources(45), answer: (n) => (n === 2 ? { outcome: "nonsense" } : n === 3 ? { outcome: "busy" } : undefined) });
       const user = userEvent.setup();
       show();
       await ready();
       await pickAll(user);
       await user.click(runButton());
-      await waitFor(() => expect(result()).toHaveTextContent("Imported 25 of 45. 20 chats couldn't be read."));
-      expect(imports(h)).toEqual([20, 20, 5]);
+      await waitFor(() => expect(result()).toHaveTextContent("Couldn't finish. Imported 20 of 45. The rest weren't read and are still selected."));
+      // Only the answered batch and the unanswered one were sent; nothing after.
+      expect(imports(h)).toEqual([20, 20]);
+      expect(result()).not.toHaveTextContent("couldn't be read");
+      expect(kept()).toHaveLength(20);
+      // The 25 chats not read stay ticked.
+      expect(runButton()).toHaveTextContent("Import 25 chats");
+    });
+
+    it("a stopped import also reports what failed or was too large in the batches it did read", async () => {
+      const h = host({ rows: rowsOf(45), src: sources(45), items: (ids) => ids.map((id) => (id === 5 ? { id, outcome: "failed" } : id === 6 ? { id, outcome: "too_large" }
+        : { id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false })), answer: (n) => (n === 2 ? { outcome: "nonsense" } : undefined) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(result()).toHaveTextContent(/^Couldn't finish\. Imported 18 of 45\. 1 chat couldn't be read\. 1 chat was too large to import\. The rest weren't read and are still selected\.$/));
+      expect(imports(h)).toEqual([20, 20]);
+    });
+
+    it("Check again cannot start a scan while an import runs", async () => {
+      const second = gate();
+      const h = host({ rows: rowsOf(45), src: sources(45), hold: (n) => (n === 2 ? second.wait : undefined) });
+      const user = userEvent.setup();
+      show();
+      await ready();
+      await pickAll(user);
+      await user.click(runButton());
+      await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 45…"));
+      const scans = () => h.requests.filter((r) => r.action === "sources").length;
+      const before = scans();
+      for (const again of document.querySelectorAll<HTMLElement>("[data-import-refresh], [data-import-again]")) {
+        expect(again).toHaveAttribute("aria-disabled", "true");
+        await user.click(again);
+      }
+      expect(scans()).toBe(before);
+      second.open();
+      await waitFor(() => expect(result()).toHaveTextContent("Imported 45 chats."));
     });
 
     it("when the very first batch cannot be answered nothing is kept, the selection stays and the person can retry", async () => {

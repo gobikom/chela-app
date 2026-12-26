@@ -26,6 +26,8 @@ pub(crate) const MIN_TAIL: u64 = MAX_BYTES / 2;
 /// import takes up to 50 chats in batches of `chat_sources::IMPORT_MAX` (#502), and Earlier chats keeps 50, so every chat it keeps
 /// can still be refreshed. The table holds paths only (session-only).
 pub(crate) const MAX_KEPT: usize = 50;
+// Everything Earlier chats keeps (what one whole import may add) stays refreshable.
+const _: () = assert!(MAX_KEPT >= crate::chat_history::CLOSED_LIMIT);
 
 /// How a pick or a re-read ended. `Cancelled` is not an error: the person closed the dialog.
 #[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
@@ -627,8 +629,7 @@ mod tests {
     /// #502: one whole import (the page's largest selection, in batches of `IMPORT_MAX`) keeps every chat's Refresh handle.
     #[test]
     fn a_whole_batched_import_keeps_every_handle() {
-        const SELECTION: usize = 50;
-        const _: () = assert!(MAX_KEPT >= SELECTION);
+        const SELECTION: usize = crate::chat_history::CLOSED_LIMIT;
         let mut kept = Kept::new();
         let ids: Vec<u32> = (0..SELECTION)
             .map(|n| {

@@ -88,11 +88,11 @@ export function ImportChatInline({ notice }: { notice: Notice }) {
 
 /**
  * What an import came to. `added`: scan ids kept now. `already`: scan ids whose chat is already kept (same source and origin), not added again.
- * `failed`: could not be read or parsed (a batch the host could not answer counts its chats here). `tooLarge`: the host refused it as over the import budget (#523).
- * `gone`: no longer the file the scan saw (the list is out of date). `cancelled`: the person stopped it after a batch; `unread` are the ids of the batches
- * that were never sent (still worth ticking). A string: nothing was read, retry.
+ * `failed`: could not be read or parsed `tooLarge`: the host refused it as over the import budget (#523).
+ * `gone`: no longer the file the scan saw (the list is out of date). `cancelled`: the person stopped it after a batch. `interrupted`: the host could not answer a later batch (busy or unavailable, for example still
+ * busy with a slow one). In both, `unread` are the ids not read (the batch that was not answered, and the ones never sent): still worth ticking. A string: nothing was read, retry.
  */
-export type FoundBatch = { added: number[]; already: number[]; failed: number; tooLarge: number; gone: number; cancelled: boolean; unread: number[] } | "busy" | "unavailable";
+export type FoundBatch = { added: number[]; already: number[]; failed: number; tooLarge: number; gone: number; cancelled: boolean; interrupted: boolean; unread: number[] } | "busy" | "unavailable";
 
 /** Where an import is: `done` of `total` ticked chats are handled; `stopping`: Cancel was pressed and the batch in flight is the last. */
 export type ImportProgress = { done: number; total: number; stopping: boolean } | null;
@@ -116,13 +116,13 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
   }, []);
   const importFoundBatch = useCallback(async (scan: number, ids: readonly number[]): Promise<FoundBatch> => {
     if (running.current) return "busy";
-    if (ids.length === 0) return { added: [], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, unread: [] };
+    if (ids.length === 0) return { added: [], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] };
     running.current = true;
     stopAsked.current = false;
     setBatching(true);
     setProgress({ done: 0, total: ids.length, stopping: false });
     try {
-      const out = { added: [] as number[], already: [] as number[], failed: 0, tooLarge: 0, gone: 0, cancelled: false, unread: [] as number[] };
+      const out = { added: [] as number[], already: [] as number[], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] as number[] };
       // The pairs kept before the first commit. Adding a chat can evict the oldest one, so the live list is no longer the question: this set is, and
       // it grows with the import.
       const key = (row: string, origin: string | undefined) => `${row}|${origin ?? ""}`;
@@ -135,9 +135,13 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
         const batch = ids.slice(from, from + IMPORT_BATCH);
         const answer = await importSources(scan, batch);
         if (answer === null || typeof answer === "string") {
-          // Nothing of the import was read yet: the person can simply try again. Later on, the chats kept so far stay and the rest goes on.
+          // Nothing of the import was read yet: the person can simply try again.
           if (from === 0) return answer === "busy" ? "busy" : "unavailable";
-          out.failed += batch.length;
+          // Later on, the chats kept so far stay. The host may still be finishing a slow batch, so asking again at once would only be told busy and
+          // wrongly count the rest as unreadable: stop here and leave this batch and the ones not sent ticked, to try again.
+          out.interrupted = true;
+          out.unread = ids.slice(from);
+          break;
         } else {
           for (const item of answer.items) {
             if (item.outcome === "gone") { out.gone += 1; continue; }

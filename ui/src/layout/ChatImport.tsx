@@ -35,7 +35,7 @@ type FolderChoice = { kind: "all" } | { kind: "none" } | { kind: "name"; name: s
 const ALL_FOLDERS: FolderChoice = { kind: "all" };
 const folderKey = (c: FolderChoice) => (c.kind === "name" ? `f:${c.name}` : c.kind);
 const folderOf = (row: FoundChat): string | null => row.folder;
-type Outcome = { kind: "done"; ok: number; total: number; large: number; gone: number } | { kind: "cancelled"; ok: number; total: number; gone: number } | { kind: "retry" } | null;
+type Outcome = { kind: "done"; ok: number; total: number; large: number; gone: number } | { kind: "stopped"; why: "cancelled" | "interrupted"; ok: number; total: number; failed: number; large: number; gone: number } | { kind: "retry" } | null;
 
 /** The line after a batch. A chat the host refused as too large is said so (#523); the rest of the misses read "couldn't be read". Two reasons get one count each. */
 function summary(done: { ok: number; total: number; large: number }, t: TFunction): string {
@@ -44,6 +44,15 @@ function summary(done: { ok: number; total: number; large: number }, t: TFunctio
   if (done.large === 0) return t(`${P}imported_partial`, { count: unread, ok: done.ok, total: done.total });
   if (unread <= 0) return t(`${P}imported_large`, { count: done.large, ok: done.ok, total: done.total });
   return t(`${P}imported_mixed`, { large: done.large, unread, ok: done.ok, total: done.total });
+}
+/** The line after an import that stopped early: how far it got, what was missed in the batches that were read, and that the rest are still ticked. */
+function stopped(done: { why: "cancelled" | "interrupted"; ok: number; total: number; failed: number; large: number }, t: TFunction): string {
+  return [
+    t(`${P}${done.why}`, { ok: done.ok, total: done.total }),
+    done.failed > 0 && t(`${P}miss_failed`, { count: done.failed }),
+    done.large > 0 && t(`${P}miss_large`, { count: done.large }),
+    t(`${P}not_sent`),
+  ].filter(Boolean).join(" ");
 }
 type Answer = Awaited<ReturnType<typeof scanSources>>;
 
@@ -163,8 +172,9 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   // Not while importing: the chats kept so far are already in `saved`, so the sum would count them twice.
   const evicts = !importing && ticked.length > 0 && ticked.length + (importer.saved ?? 0) > CLOSED_LIMIT;
   const progress = importer.progress ?? null;
-  // Cancel only means something while another batch is still to come after the one in flight.
-  const canCancel = progress !== null && progress.done + IMPORT_BATCH < progress.total;
+  // Cancel stays in place for the whole of a multi-batch import (so focus on it is never lost); it only acts while another batch is still to come.
+  const canCancel = progress !== null && progress.total > IMPORT_BATCH;
+  const cancelLive = progress !== null && !progress.stopping && progress.done + IMPORT_BATCH < progress.total;
   // Until the stored chats are counted the warning above could miss an eviction: no batch starts (#511).
   const counted = importer.ready !== false;
   const idle = !importing && !refreshing;
@@ -217,10 +227,10 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     if (typeof answer === "string") { setOutcome({ kind: "retry" }); return; }
     setDone((now) => new Set([...now, ...answer.added, ...answer.already]));
     const total = ids.length - answer.already.length;
-    if (answer.cancelled) {
-      // Stopped after a batch: the chats of the batches never sent stay ticked, so the person can carry on.
+    if (answer.cancelled || answer.interrupted) {
+      // Stopped (by the person, or because the host could not answer): the chats not read stay ticked, so the person can carry on.
       setSelected(new Set(answer.unread));
-      setOutcome({ kind: "cancelled", ok: answer.added.length, total, gone: answer.gone });
+      setOutcome({ kind: "stopped", why: answer.cancelled ? "cancelled" : "interrupted", ok: answer.added.length, total, failed: answer.failed, large: answer.tooLarge, gone: answer.gone });
     } else {
       setSelected(new Set());
       // Every ticked chat was already kept: say so (a fixed line), the rows now read Already imported.
@@ -244,7 +254,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
       {phase === "looking" && <p role="status" data-import-looking className="m-0 text-13 text-muted">{t(`${P}looking`)}</p>}
       {phase === "unavailable" && (
         <Notice tone="warn" shape="strip" role="status" data-import-unavailable
-          action={<Button variant="secondary" size="sm" data-import-again onClick={() => void look()}>{t(`${P}again`)}</Button>}>
+          action={<Button variant="secondary" size="sm" data-import-again aria-disabled={!idle || undefined} onClick={() => { if (idle) void look(); }}>{t(`${P}again`)}</Button>}>
           {t(`${P}unavailable`)}
         </Notice>
       )}
@@ -270,7 +280,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
               <strong className="text-sm font-semibold text-fg">{t(`${P}empty_title`)}</strong>
               <span className="text-13">{t(`${P}empty_body`)}</span>
               <span className="text-13">{t(`${P}empty_none`)}</span>
-              <div><Button variant="secondary" size="sm" data-import-again onClick={() => void look()}>{t(`${P}again`)}</Button></div>
+              <div><Button variant="secondary" size="sm" data-import-again aria-disabled={!idle || undefined} onClick={() => { if (idle) void look(); }}>{t(`${P}again`)}</Button></div>
             </Card>
           ) : (
             <>
@@ -361,8 +371,8 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                     {evicts && <span data-import-evict>{t(`${P}evict`, { max: CLOSED_LIMIT })}</span>}
                   </div>
                   {progress !== null && canCancel && (
-                    <Button ref={cancelButton} variant="secondary" size="sm" data-import-cancel aria-disabled={progress.stopping || undefined}
-                      onClick={() => { if (!progress.stopping) importer.cancel?.(); }}>{t(`${P}cancel`)}</Button>
+                    <Button ref={cancelButton} variant="secondary" size="sm" data-import-cancel aria-disabled={!cancelLive || undefined}
+                      onClick={() => { if (cancelLive) importer.cancel?.(); }}>{t(`${P}cancel`)}</Button>
                   )}
                   <Button ref={runButton} variant="primary" size="sm" data-import-run disabled={!counted || undefined} aria-disabled={ticked.length === 0 || !idle || !counted || undefined}
                     onClick={() => void run()}>
@@ -379,7 +389,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
       <p ref={resultLine} tabIndex={-1} role="status" data-import-result
         className={outcome === null ? "sr-only" : outcome.kind === "retry" || outcome.ok < outcome.total ? "m-0 text-13 text-warn" : "m-0 text-13 text-muted"}>
         {outcome === null ? "" : outcome.kind === "retry" ? t(`${P}import_retry`)
-          : outcome.kind === "cancelled" ? t(`${P}cancelled`, { ok: outcome.ok, total: outcome.total }) + (outcome.gone > 0 ? ` ${t(`${P}stale`)}` : "")
+          : outcome.kind === "stopped" ? stopped(outcome, t) + (outcome.gone > 0 ? ` ${t(`${P}stale`)}` : "")
           : outcome.total === 0 ? t(`${P}already`)
           : summary(outcome, t) + (outcome.gone > 0 ? ` ${t(`${P}stale`)}` : "")}
       </p>

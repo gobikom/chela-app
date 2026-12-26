@@ -351,7 +351,7 @@ it("two chats found on this Mac keep their own titles on their rows", async () =
   const closed = createClosedTasks();
   const { result } = renderHook(() => useImportFound(closed, () => {}));
   const batch = await act(async () => result.current.importFoundBatch(1, [1, 2, 3]));
-  expect(batch).toEqual({ added: [1, 2, 3], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, unread: [] });
+  expect(batch).toEqual({ added: [1, 2, 3], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] });
   expect(closed.getState().map((row) => [row.source, row.name, row.folder]).sort()).toEqual([
     ["imported-claude-code", "Fix the login page", "/Users/a/shop"], ["imported-claude-code", "Third chat", null], ["imported-codex", "Draft the report", null],
   ]);
@@ -367,7 +367,7 @@ it("an import of nothing sends nothing, and a second one while one runs answers 
     release = () => resolve({ items: ids.map((id) => ({ id, outcome: "gone" as const })) });
   }));
   const { result } = renderHook(() => useImportFound(createClosedTasks(), () => {}));
-  expect(await act(async () => result.current.importFoundBatch(1, []))).toEqual({ added: [], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, unread: [] });
+  expect(await act(async () => result.current.importFoundBatch(1, []))).toEqual({ added: [], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] });
   expect(importSources).not.toHaveBeenCalled();
   let first!: Promise<unknown>;
   act(() => { first = result.current.importFoundBatch(1, [1, 2]); });
