@@ -1069,8 +1069,8 @@ fn older_chela_is_not_checkable_and_not_testable() {
     ));
 }
 
-/// Status mapping: a saved key wins; chela's report otherwise; unknown labels are ignored;
-/// Claude Code is never listed.
+/// Status mapping: a saved key wins; chela's report otherwise; unknown labels are ignored.
+/// Claude Code has no row in this fixture (an older chela), so it is `Unknown`.
 #[cfg(unix)]
 #[test]
 fn status_maps_chela_rows_and_saved_keys() {
@@ -1086,6 +1086,7 @@ fn status_maps_chela_rows_and_saved_keys() {
             (Provider::Deepseek, ServiceState::KeySaved),
             (Provider::Zai, ServiceState::Unknown),
             (Provider::Opencode, ServiceState::Unknown),
+            (Provider::ClaudeCode, ServiceState::Unknown),
         ]
     );
     match f.handle(Request::Status { wait: false }) {
@@ -1098,6 +1099,61 @@ fn status_maps_chela_rows_and_saved_keys() {
         ),
         other => panic!("{other:?}"),
     }
+}
+
+/// #512: Claude Code is `SignedIn` / `NeedsSignIn` only on chela's `claude_cli` answer; a `null`, any
+/// other source (missing, timeout, error, unparsable, unknown) and an absent row are `Unknown`.
+#[cfg(unix)]
+#[test]
+fn claude_code_state_comes_only_from_a_claude_cli_answer() {
+    let claude_state = |row: &str| {
+        let status = format!("cat <<'EOF'\n{{\"providers\":[{row}]}}\nEOF");
+        let f = Fixture::new().chela("1.64.0", &status, "exit 0");
+        states(f.handle(Request::Status { wait: false }))
+            .into_iter()
+            .find(|(p, _)| *p == Provider::ClaudeCode)
+            .map(|(_, s)| s)
+            .expect("claude_code is listed")
+    };
+    let row = |signed: &str, source: &str| {
+        format!(r#"{{"provider":"claude_code","signed_in":{signed},"source":"{source}"}}"#)
+    };
+    assert_eq!(
+        claude_state(&row("true", "claude_cli")),
+        ServiceState::SignedIn
+    );
+    assert_eq!(
+        claude_state(&row("false", "claude_cli")),
+        ServiceState::NeedsSignIn
+    );
+    assert_eq!(
+        claude_state(&row("null", "claude_cli")),
+        ServiceState::Unknown
+    );
+    for source in [
+        "claude_missing",
+        "claude_timeout",
+        "claude_error",
+        "claude_unparsable",
+        "something_new",
+        "oauth",
+    ] {
+        for signed in ["true", "false", "null"] {
+            assert_eq!(
+                claude_state(&row(signed, source)),
+                ServiceState::Unknown,
+                "{signed} {source}"
+            );
+        }
+    }
+    // Row missing (an older chela): Unknown.
+    assert_eq!(claude_state(""), ServiceState::Unknown);
+    // Another provider's row never lends its answer to Claude Code, and `claude_cli` on another
+    // provider's row is not a state for it.
+    assert_eq!(
+        claude_state(r#"{"provider":"anthropic","signed_in":true,"source":"claude_cli"}"#),
+        ServiceState::Unknown
+    );
 }
 
 /// P6: malformed, oversized, failing or hanging status output is `unknown`, never raw text.
@@ -1113,7 +1169,7 @@ fn bad_status_output_is_unknown() {
     ] {
         let f = Fixture::new().chela("1.56.0", status, "exit 0");
         let all = states(f.handle(Request::Status { wait: false }));
-        assert_eq!(all.len(), 7, "{status}");
+        assert_eq!(all.len(), 8, "{status}");
         assert!(
             all.iter().all(|(_, s)| *s == ServiceState::Unknown),
             "{status}"

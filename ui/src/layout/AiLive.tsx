@@ -188,7 +188,11 @@ export function useAiLive(): Live | null {
     if (line !== undefined && (line.kind === "running" || line.mark === null || line.mark === keyMark(status.saved, name))) current[name] = line;
   }
   const state = (provider: Provider): ServiceState | "not_checkable" => {
-    if (provider === "claude_code") return "not_checkable";
+    // Claude Code has no key. Only chela's own answer (it ran Claude Code's status) is a state; anything else, or an older chela, stays "Can't check here" (#512).
+    if (provider === "claude_code") {
+      const known = status.checkable ? status.services.claude_code : undefined;
+      return known === "signed_in" || known === "needs_sign_in" ? known : "not_checkable";
+    }
     if (provider in status.saved) return "key_saved";
     return status.checkable ? (status.services[provider] ?? "unknown") : "not_checkable";
   };

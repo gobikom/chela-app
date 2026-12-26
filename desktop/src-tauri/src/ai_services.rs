@@ -777,11 +777,11 @@ fn label(provider: Provider) -> Option<&'static str> {
         Provider::Deepseek => "deepseek",
         Provider::Zai => "zai",
         Provider::Opencode => "opencode",
-        Provider::ClaudeCode => return None,
+        Provider::ClaudeCode => "claude_code",
     })
 }
 
-const LISTED: [Provider; 7] = [
+const LISTED: [Provider; 8] = [
     Provider::Anthropic,
     Provider::Chatgpt,
     Provider::Grok,
@@ -789,6 +789,7 @@ const LISTED: [Provider; 7] = [
     Provider::Deepseek,
     Provider::Zai,
     Provider::Opencode,
+    Provider::ClaudeCode,
 ];
 
 fn key_provider(provider: Provider) -> Option<KeyProvider> {
@@ -802,7 +803,10 @@ fn key_provider(provider: Provider) -> Option<KeyProvider> {
 }
 
 /// The state per service. A saved key wins; then chela's report. `rows == None` (the probe failed
-/// or answered something else) leaves every unsaved service `Unknown`. Claude Code is never listed.
+/// or answered something else) leaves every unsaved service `Unknown`. Claude Code has no key and no
+/// OAuth file: only chela's own `claude_cli` answer (it ran `claude auth status`) is a state; a
+/// missing, timed-out, unparsable or unknown answer, a `null`, or a row an older chela lacks stays
+/// `Unknown` (#512).
 fn services(rows: Option<&[AuthRow]>, snapshot: &keys::Snapshot) -> Vec<ServiceStatus> {
     LISTED
         .into_iter()
@@ -816,20 +820,31 @@ fn services(rows: Option<&[AuthRow]>, snapshot: &keys::Snapshot) -> Vec<ServiceS
                 ServiceState::KeySaved
             } else {
                 row.map_or(ServiceState::Unknown, |r| {
-                    match (r.signed_in, r.source.as_str()) {
-                        (Some(true), "oauth" | "device_auth") => ServiceState::SignedIn,
-                        (Some(true), "env") => ServiceState::SetOutside,
-                        (Some(false), "oauth_expired" | "device_auth_expired") => {
-                            ServiceState::NeedsSignIn
-                        }
-                        (Some(false), "none") => ServiceState::NotSetUp,
-                        _ => ServiceState::Unknown,
-                    }
+                    row_state(provider, r.signed_in, r.source.as_str())
                 })
             };
             ServiceStatus { provider, state }
         })
         .collect()
+}
+
+/// One chela row as a state. Claude Code answers only with `claude_cli` (#512); every other
+/// service never does, so a source from the other family is `Unknown`, not borrowed.
+fn row_state(provider: Provider, signed_in: Option<bool>, source: &str) -> ServiceState {
+    if provider == Provider::ClaudeCode {
+        return match (signed_in, source) {
+            (Some(true), "claude_cli") => ServiceState::SignedIn,
+            (Some(false), "claude_cli") => ServiceState::NeedsSignIn,
+            _ => ServiceState::Unknown,
+        };
+    }
+    match (signed_in, source) {
+        (Some(true), "oauth" | "device_auth") => ServiceState::SignedIn,
+        (Some(true), "env") => ServiceState::SetOutside,
+        (Some(false), "oauth_expired" | "device_auth_expired") => ServiceState::NeedsSignIn,
+        (Some(false), "none") => ServiceState::NotSetUp,
+        _ => ServiceState::Unknown,
+    }
 }
 
 fn test(ctx: &Ctx<'_>, model: &str) -> Reply {

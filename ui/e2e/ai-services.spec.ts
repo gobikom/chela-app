@@ -245,11 +245,13 @@ type HostOptions = {
   grok?: "signed_in" | "needs_sign_in";
   /** ChatGPT's sign-in state (default: signed in). */
   chatgpt?: "signed_in" | "needs_sign_in";
+  /** Claude Code's state from chela's own answer (#512); omitted: the row is absent, as from an older chela. */
+  claudeState?: "signed_in" | "needs_sign_in" | "unknown";
 };
 
 /** `addable`: the host also lists OpenCode's models, and a `model` action changes the menu by calling `window.__setMenu` (exposed by the test) before it answers, like the real host publishes first. */
-async function installKeyHost(page: Page, { checkable = true, addable = false, claude = false, list = "live", liveIds = OC_IDS, grok = "needs_sign_in", chatgpt = "signed_in" }: HostOptions = {}) {
-  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, bundled, cc, menu, grokState, chatgptState }) => {
+async function installKeyHost(page: Page, { checkable = true, addable = false, claude = false, list = "live", liveIds = OC_IDS, grok = "needs_sign_in", chatgpt = "signed_in", claudeState }: HostOptions = {}) {
+  await page.addInitScript(({ canCheck, withModels, withClaude, source, live, bundled, cc, menu, grokState, chatgptState, claudeSt }) => {
     const w = window as unknown as AiWindow & { __setMenu?: (models: { id: string; provider: string }[]) => Promise<void> };
     const saved = new Map<string, string>();
     const added = new Set<string>();
@@ -265,7 +267,7 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
             case "status":
               return {
                 outcome: "status", keys: true, checkable: canCheck, problem: null,
-                services: [{ provider: "chatgpt", state: chatgptState }, { provider: "grok", state: grokState }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }],
+                services: [{ provider: "chatgpt", state: chatgptState }, { provider: "grok", state: grokState }, { provider: "anthropic", state: saved.has("anthropic") ? "key_saved" : "not_set_up" }, { provider: "openai", state: saved.has("openai") ? "key_saved" : "not_set_up" }, { provider: "opencode", state: saved.has("opencode") ? "key_saved" : "not_set_up" }, ...(claudeSt ? [{ provider: "claude_code", state: claudeSt }] : [])],
                 saved: [...saved].map(([provider, key]) => ({ provider, last4: key.slice(-4) })),
                 models: [
                   ...(withModels ? [{ provider: "opencode", key_present: saved.has("opencode"), addable: bundled, added: [...added].filter((id) => id.startsWith("opencode/")) }] : []),
@@ -304,7 +306,7 @@ async function installKeyHost(page: Page, { checkable = true, addable = false, c
         return answer;
       },
     };
-  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, bundled: OC_BUNDLED, cc: CC_IDS, menu: KEY_MODELS, grokState: grok, chatgptState: chatgpt });
+  }, { canCheck: checkable, withModels: addable, withClaude: claude, source: list, live: liveIds, bundled: OC_BUNDLED, cc: CC_IDS, menu: KEY_MODELS, grokState: grok, chatgptState: chatgpt, claudeSt: claudeState ?? null });
 }
 
 for (const lang of ["en", "th"] as const) {
@@ -801,5 +803,24 @@ for (const scheme of ["light", "dark"] as const) {
     });
     expect(Math.abs(lefts[0]! - lefts[1]!)).toBeLessThanOrEqual(1);
     if (shots) await card.screenshot({ path: `${shots}/ai-3.3-aligned-${scheme}.png` });
+  });
+}
+
+// #512: the Claude Code card shows chela's own sign-in answer; anything it cannot say stays "Can't check here". Test stays off.
+for (const [claudeState, pill, note] of [["signed_in", "Signed in", false], ["needs_sign_in", "Needs sign-in", true], ["unknown", "Can't check here", true], [undefined, "Can't check here", true]] as const) {
+  test(`Claude Code card (#512, ${claudeState ?? "no row"}): pill "${pill}", sign-in note ${note ? "shown" : "hidden"}, no Test, axe, one pill`, async ({ page }) => {
+    await installKeyHost(page, { claudeState });
+    await installFakeBridge(page, { models: KEY_MODELS });
+    await page.goto(MANAGED_ROUTE);
+    await page.locator('[data-rail="settings"]').click();
+    const panel = page.getByRole("tabpanel");
+    await expect(panel.getByText("Signed in", { exact: true }).first()).toBeVisible();
+    const card = claudeCard(page);
+    await expect(card.locator("span.rounded-full")).toHaveCount(1);
+    await expect(card.locator("span.rounded-full")).toHaveText(pill);
+    const guidance = card.getByText("Sign in with the Claude Code app on this computer.");
+    if (note) await expect(guidance).toBeVisible(); else await expect(guidance).toHaveCount(0);
+    await expect(card.getByRole("button", { name: /^Test / })).toHaveCount(0);
+    await expectAxeClean(page, `claude card ${claudeState ?? "no row"}`);
   });
 }

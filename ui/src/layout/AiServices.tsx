@@ -560,7 +560,7 @@ export function AiServices() {
       <section className="flex flex-col gap-2">
         <h2 className="lbl">{t("ai.group.accounts")}</h2>
         <Card as="ul" variant="list">
-          {row("claude_code", <p>{t("ai.signin.claude_code")}</p>)}
+          {row("claude_code", live?.state("claude_code") === "signed_in" ? undefined : <p>{t("ai.signin.claude_code")}</p>)}
           {row("chatgpt", <SubscriptionSignIn provider="chatgpt" signedIn={live?.state("chatgpt") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.chatgpt!} /><p className="text-muted">{t("ai.signin.chatgpt_alt")}</p></SubscriptionSignIn>)}
           {row("grok", <SubscriptionSignIn provider="grok" signedIn={live?.state("grok") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.grok!} /></SubscriptionSignIn>)}
         </Card>
