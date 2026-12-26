@@ -60,7 +60,7 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `IconButton` | A 32px icon-only action; `aria-label` is required. |
 | `Field`, `FieldArea` | Every text input and textarea. `aria-invalid="true"` draws the warn border. A raw `<input>`, `<textarea>` or `<select>` fails the guard. |
 | `Select` | The one native select with a custom chevron. |
-| `Notice` | Warn / bad / info message. `card` (boxed) or `strip` (under a header); optional `title`, `action`. Use `noticeClasses` only for a live region that must stay mounted. |
+| `Notice` | Warn / bad / info / ok message. `card` (boxed) or `strip` (under a header); optional `title`, `action`. Use `noticeClasses` only for a live region that must stay mounted. |
 | `Badge` | A status pill: neutral, accent, warn, bad, ok; `inert` is the neutral pill with a `dim` label, for a row that cannot be acted on. |
 | `Segmented` | Pick one of a few. `kind="radio"` (a form value), `kind="toggle"` (buttons with `aria-pressed`), `fixed` for S / M / L. |
 | `Switch` | An on/off setting that applies at once. `role="switch"` button; `size` md 44x24 / sm 36x20; optional `label` + `description`. Never a checkbox for this, never hand-rolled. |
@@ -72,6 +72,7 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `PageTabs` | A tablist with a panel (roving tabindex, arrows, Home / End). |
 | `TipButton` | A button with a hover/focus label and an honest disabled state (`reason`). |
 | `Popover` | A non-modal anchored layer (`shadow-pop`, Esc closes). |
+| `Dialog` | A modal dialog (`rounded-2xl`, `shadow-modal`, `raised` surface, 460px, a dimmed scrim): portal, the page behind is `inert`, Tab stays inside, Esc calls `onEscape` (default `onClose`; a caller whose work cannot be undone passes a no-op), focus goes to `[data-autofocus]` and comes back to the opener when the caller returns it. Used by the sign-in dialog (#434). |
 | `ScrollFade` | A scroll area that shows a fade while more content is below. |
 | `CopyCommand` | A fixed command with a Copy button. Never pass user or chela text. |
 | `ChelaMark`, `Icon` | The brand mark (no tile in the app) and stroke icons. |

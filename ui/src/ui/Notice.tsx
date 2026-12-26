@@ -1,7 +1,7 @@
 import { forwardRef, type HTMLAttributes, type ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
 
-type Tone = "warn" | "bad" | "info";
+type Tone = "warn" | "bad" | "info" | "ok";
 type Shape = "card" | "strip";
 
 // One notice recipe (the setup window's `.note`): a tinted box with a 1px tone edge, body text in `fg`, and the icon and
@@ -16,14 +16,15 @@ const TONES: Record<Tone, string> = {
   warn: "border-warn/[var(--signal-border-opacity)] bg-warn/[var(--tint)]",
   bad: "border-bad/[var(--signal-border-opacity)] bg-bad/[var(--tint)]",
   info: "border-info/[var(--signal-border-opacity)] bg-info/[var(--tint)]",
+  ok: "border-ok/[var(--signal-border-opacity)] bg-ok/[var(--tint)]",
 };
-const INK: Record<Tone, string> = { warn: "text-warn", bad: "text-bad", info: "text-info" };
+const INK: Record<Tone, string> = { warn: "text-warn", bad: "text-bad", info: "text-info", ok: "text-ok" };
 const SHAPES: Record<Shape, string> = {
   card: "rounded-xl border px-3.5 py-2.5",
   strip: "shrink-0 border-0 border-b px-5 py-1.5",
 };
 const BASE = "flex items-start gap-2.5 text-start text-13 text-fg";
-const ICON: Record<Tone, IconName> = { warn: "alert", bad: "alert", info: "info" };
+const ICON: Record<Tone, IconName> = { warn: "alert", bad: "alert", info: "info", ok: "check" };
 
 /** The class list of a Notice, for a live region that owns its element (it must stay mounted) but must look exactly like one. */
 export function noticeClasses({ tone = "warn", shape = "card", className = "" }: { tone?: Tone; shape?: Shape; className?: string } = {}): string {

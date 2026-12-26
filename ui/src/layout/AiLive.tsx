@@ -52,6 +52,8 @@ export type Live = {
   loadList: (provider: ModelProvider) => Promise<void>;
   /** The models being saved right now: one request per id, others stay usable. */
   savingModels: ReadonlySet<string>;
+  /** Asks the host for the status again (after a sign-in, #434). */
+  refresh: () => Promise<void>;
 };
 
 /** The host's status, refreshed when the tab opens and after Save, Remove and Test. `null` until it answers, and on every page without keys (web, CLI, Linux, Windows): those render today's screen. */
@@ -190,7 +192,7 @@ export function useAiLive(): Live | null {
     if (provider in status.saved) return "key_saved";
     return status.checkable ? (status.services[provider] ?? "unknown") : "not_checkable";
   };
-  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, clearModelNotice, lists, loadList, savingModels };
+  return { status, notice, testing, lines: current, state, save, remove, test, setModel, modelNotice, clearModelNotice, lists, loadList, savingModels, refresh };
 }
 
 /** A status pill: a Badge, not a button. */

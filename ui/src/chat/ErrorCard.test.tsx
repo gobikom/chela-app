@@ -80,9 +80,9 @@ describe("honest copy", () => {
   const keys = Object.keys(en).filter((k) => k.startsWith("err.") || k.startsWith("offline."));
   it.each(["en", "th"] as const)("(%s) promises no reset time, in-app sign-in, key setup, settings, logs, auto-retry or kept conversation", (lang) => {
     const all = keys.map((k) => (dict[lang] as Record<string, string>)[k]).join("\n");
-    // EN words and the Thai words that would claim the same things.
+    // EN words and the Thai words that would claim the same things. "Sign in again, then send your message again" (`fix_login`) is allowed since #434: the card shows it only with its own Sign in button (tested below).
     const forbidden = lang === "en"
-      ? [/\bat \d/i, /after \d/i, /carr(y|ies) over/i, /reconnect on its own/i, /try again on its own/i, /automatic/i, /Sign in again\b(?!\s+in Terminal|\s+with)/, /log file/i, /\bView log/i, /open System Settings/i, /Verified|Connected|Signed out/]
+      ? [/\bat \d/i, /after \d/i, /carr(y|ies) over/i, /reconnect on its own/i, /try again on its own/i, /automatic/i, /Sign in again\b(?!\s+in Terminal|\s+with|, then send your message again)/, /log file/i, /\bView log/i, /open System Settings/i, /Verified|Connected|Signed out/]
       : [/โดยอัตโนมัติ/, /ต่อเนื่องเหมือนเดิม/, /ล็อก/, /เชื่อมต่อใหม่เอง/, /ลองใหม่เอง/];
     for (const pattern of forbidden) expect(all, String(pattern)).not.toMatch(pattern);
   });

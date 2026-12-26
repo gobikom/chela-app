@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { applyAppearance, currentTheme } from "../src/appearance";
 import { Badge } from "../src/ui/Badge";
 import { ProviderTile } from "../src/ui/ProviderTile";
@@ -16,6 +16,7 @@ import { NavItem } from "../src/ui/NavItem";
 import { Notice } from "../src/ui/Notice";
 import { PageTabs } from "../src/ui/PageTabs";
 import { Popover } from "../src/ui/Popover";
+import { Dialog } from "../src/ui/Dialog";
 import { ScrollFade } from "../src/ui/ScrollFade";
 import { RowButton } from "../src/ui/RowButton";
 import { Segmented } from "../src/ui/Segmented";
@@ -134,7 +135,7 @@ function Selects() {
 function Notices() {
   return (
     <Section primitive="Notice">
-      {(["warn", "bad", "info"] as const).map((tone) => (
+      {(["warn", "bad", "info", "ok"] as const).map((tone) => (
         <div key={tone} className="flex flex-col gap-2">
           <Notice tone={tone}>Card, {tone}: body text stays in the foreground colour.</Notice>
           <Notice tone={tone} title="With a title" action={<Button size="sm" variant="secondary">Action</Button>}>Card with a title and an action.</Notice>
@@ -343,6 +344,27 @@ function Popovers() {
   );
 }
 
+function Dialogs() {
+  const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  return (
+    <Section primitive="Dialog">
+      <Row label="open / closed">
+        <Button ref={opener} variant="secondary" aria-haspopup="dialog" onClick={() => setOpen(true)}>Open dialog</Button>
+      </Row>
+      {open && (
+        <Dialog label="Gallery dialog" onClose={() => { setOpen(false); opener.current?.focus(); }}>
+          <div className="flex flex-col gap-3 px-5 py-4">
+            <h2 className="m-0 text-lg font-bold">Dialog</h2>
+            <p className="m-0 text-13.5 text-text2">Dialog: rounded-2xl, shadow-modal, the page behind is inert, Tab stays inside, Esc closes.</p>
+            <div className="flex gap-2"><Button data-autofocus="" onClick={() => { setOpen(false); opener.current?.focus(); }}>Done</Button></div>
+          </div>
+        </Dialog>
+      )}
+    </Section>
+  );
+}
+
 function Fades() {
   return (
     <Section primitive="ScrollFade">
@@ -440,7 +462,7 @@ export function Gallery() {
           <div className="flex gap-3">{frame("light")}{frame("dark")}</div>
         ) : (
           <>
-            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Checkboxes /><Cards /><Disclosures /><RowButtons /><NavItems /><Tabs /><Tooltips /><Popovers /><Fades /><Marks /><ProviderTiles /><ChatSteps /><Commands /><Icons />
+            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Checkboxes /><Cards /><Disclosures /><RowButtons /><NavItems /><Tabs /><Tooltips /><Popovers /><Dialogs /><Fades /><Marks /><ProviderTiles /><ChatSteps /><Commands /><Icons />
           </>
         )}
       </main>

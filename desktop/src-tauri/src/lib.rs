@@ -2,6 +2,7 @@
 //! in-process, the `chat` window opens on it, and nothing here logs a launch URL or token
 //! (invariant (iii)).
 
+mod ai_login;
 mod ai_services;
 mod chat_history;
 mod chat_sources;
@@ -197,6 +198,7 @@ pub fn run() {
         connectors::connectors,
         connectors::connectors_exec,
         ai_services::ai_services,
+        ai_login::ai_login,
         chat_history::chat_history,
         notify::notify_attention,
         notify::notify_test,
@@ -220,6 +222,7 @@ pub fn run() {
         connectors::connectors,
         connectors::connectors_exec,
         ai_services::ai_services,
+        ai_login::ai_login,
         chat_history::chat_history,
         notify::notify_attention,
         notify::notify_test,

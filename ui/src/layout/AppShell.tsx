@@ -13,6 +13,7 @@ import { ModelChoiceProvider } from "./model-choice";
 import { Palette, PaletteProvider } from "./Palette";
 import { GlobalShortcuts } from "./GlobalShortcuts";
 import { ShortcutsSheet, ShortcutsSheetProvider } from "./ShortcutsSheet";
+import { SignInProvider } from "./SignIn";
 import { Settings, type SettingsTab } from "./Settings";
 import { SafetyProvider } from "./safety";
 import { Icon } from "../ui/icons";
@@ -341,6 +342,7 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
     <ModelChoiceProvider>
     <PaletteProvider>
     <ShortcutsSheetProvider>
+    <SignInProvider>
     <div data-sidebar-grid className={`grid h-screen min-h-[640px] min-w-[960px] grid-rows-[52px_minmax(0,1fr)] ${collapsed ? "grid-cols-[56px_minmax(0,1fr)]" : "grid-cols-[232px_minmax(0,1fr)]"}`}>
       <Header slot={setHeaderSlot} />
       <Sidebar />
@@ -349,6 +351,7 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
     {palette}
     <GlobalShortcuts />
     <ShortcutsSheet />
+    </SignInProvider>
     </ShortcutsSheetProvider>
     </PaletteProvider>
     </ModelChoiceProvider>

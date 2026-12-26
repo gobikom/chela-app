@@ -1210,7 +1210,7 @@ pub(crate) async fn setup_pick_chela(window: WebviewWindow) -> Result<Option<Fou
 pub(crate) const INSTALL_GUIDE_URL: &str = "https://github.com/gobikom/chela#install";
 
 /// The program that opens a link in the default browser, where there is one.
-fn opener() -> Option<&'static str> {
+pub(crate) fn opener() -> Option<&'static str> {
     if cfg!(target_os = "macos") {
         Some("/usr/bin/open")
     } else if cfg!(target_os = "linux") {

@@ -1,8 +1,10 @@
-import { useId } from "react";
+import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { KEY_PROVIDERS as APP_KEY_PROVIDERS } from "../bridge/ai-services";
+import { loginProviderOf } from "../bridge/ai-login";
 import { useHostKeys } from "./host-keys";
 import { LOGIN_COMMAND } from "../layout/login-command";
+import { useSignIn } from "../layout/SignIn";
 import type { FailureClass, Provider, TurnFailureReason } from "../protocol";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
@@ -33,14 +35,23 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
 }) {
   const { t } = useTranslation();
   const id = useId();
+  const signInApp = useSignIn();
+  // Set when the person signed in from this card: it then says so instead of the failure.
+  const [signedNow, setSignedNow] = useState(false);
   // The one per-window capability answer (never a status probe): where the host keeps the key itself, the key wording is the app's own.
   const hostKeys = useHostKeys();
   const named = provider !== null && provider !== "other";
   const service = named ? t(`ai.provider.${provider}`) : t("err.service_generic");
   const command = provider === null ? undefined : LOGIN_COMMAND[provider];
   const signIn = reason === "sign_in_required";
+  // #434: where the app can sign in itself, the card offers Sign in and the command moves behind the dialog's "Use Terminal instead".
+  const inApp = signIn && provider !== null && signInApp.available(provider);
+  const ask = signInApp.ensure;
+  const mayOffer = signIn && loginProviderOf(provider) !== null;
+  useEffect(() => { if (mayOffer) ask(); }, [mayOffer, ask]);
   const switchable = reason === "sign_in_required" || reason === "usage_limit" || reason === "model_unavailable";
   const showAction = switchable && canSwitch && !!onNewTask;
+  const showSignIn = inApp && provider !== null;
   // Only a service that is known to use an API key gets the key wording; an unknown one gets neutral words. Where the app
   // itself keeps the key (desktop, a service it stores a key for) the step is the app's own field; elsewhere it is chela's setup.
   const KEY_PROVIDERS: Provider[] = ["anthropic", "openai", "zai", "deepseek", "opencode"];
@@ -49,7 +60,7 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
   const keyed = appKey && hostKeys;
   // One choice of fix line; the title and the cause below follow it, so they cannot disagree with it.
   const fixKey = keyed ? "fix_app_key"
-    : command !== undefined ? "fix_command"
+    : command !== undefined ? (inApp ? "fix_login" : "fix_command")
       : provider === "claude_code" ? "fix_app"
         : provider !== null && KEY_PROVIDERS.includes(provider) ? "fix_key" : "fix_unknown";
   // M3 (QA7): when the fix is about the key, the title and the cause say so too: "sign in" is the wrong word for an API key.
@@ -63,6 +74,9 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
         : reason === "unknown" ? t(managed ? "err.unknown.fix" : "err.unknown.fix_single")
           : reason === "context_too_long" || reason === "claude_code_failed" ? t(managed ? `err.${reason}.fix` : `err.${reason}.fix_single`)
           : t(`err.${reason}.fix`);
+  if (signedNow) {
+    return <Notice as="section" tone="ok" icon="check" data-error-card="signed_in" className="mt-2" aria-label={t("ai.login.success_chat", { service })}><p role="status" className="m-0">{t("ai.login.success_chat", { service })}</p></Notice>;
+  }
   return (
     <Notice as="section" tone="bad" data-error-card={reason} className="mt-2" icon={signIn ? "lock" : "alert"}
       {...(replyNumber !== null ? { "aria-label": t("err.card_named", { title, number: replyNumber }) } : { "aria-labelledby": `${id}-t` })}
@@ -75,7 +89,7 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.fix")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">
           <span>{fix}</span>
-          {signIn && command !== undefined && (
+          {signIn && command !== undefined && !inApp && (
             <span className="mt-2 flex flex-col gap-1.5">
               <span className="text-muted">{t("ai.signin.terminal")}</span>
               <CopyCommand command={command} />
@@ -88,13 +102,18 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
       {detail !== null && (
         <p className="m-0 text-xs text-muted [overflow-wrap:anywhere]" data-error-detail={detail}>{t("err.detail", { code: detail })}</p>
       )}
-      {showAction && (
+      {(showAction || showSignIn) && (
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" data-error-action="new-task" aria-disabled={startingReason !== null || undefined}
+          {showSignIn && (
+            <Button size="sm" data-error-action="sign-in" onClick={(e) => signInApp.open(provider!, { source: "chat", opener: e.currentTarget, onSignedIn: () => setSignedNow(true) })}>
+              {t("ai.login.button")}{" "}<span className="sr-only">{service}</span>
+            </Button>
+          )}
+          {showAction && <Button variant="secondary" size="sm" data-error-action="new-task" aria-disabled={startingReason !== null || undefined}
             aria-describedby={startingReason !== null ? `${id}-starting` : undefined}
             onClick={() => { if (startingReason === null) onNewTask?.(); }}>
             {t("err.new_task")}
-          </Button>
+          </Button>}
           {startingReason !== null && <span id={`${id}-starting`} className="text-xs text-muted">{startingReason}</span>}
         </div>
       )}
