@@ -951,6 +951,7 @@
   "err.sign_in_required.what": "chela couldn't send your message to {{service}}.",
   "err.sign_in_required.why": "The AI service needs you to sign in.",
   "err.sign_in_required.why_key": "The service didn't accept the key, or no key is saved for it yet.",
+  "err.sign_in_required.why_setup_key": "The service didn't accept the key or token set in chela's setup, or none is set yet.",
   "err.card_named": "{{title}} (reply {{number}})",
   "err.sign_in_required.fix_command": "Sign in again in Terminal, then send your message again.",
   "err.sign_in_required.fix_app": "Sign in again with the Claude Code app on this computer, then send your message again.",

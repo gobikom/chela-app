@@ -71,7 +71,7 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.what")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(`err.${reason}.what`, { service })}</dd>
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.why")}</dt>
-        <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(aboutKey ? "err.sign_in_required.why_key" : `err.${reason}.why`)}</dd>
+        <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(aboutKey ? (fixKey === "fix_key" ? "err.sign_in_required.why_setup_key" : "err.sign_in_required.why_key") : `err.${reason}.why`)}</dd>
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.fix")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">
           <span>{fix}</span>

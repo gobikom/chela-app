@@ -951,6 +951,7 @@
   "err.sign_in_required.what": "chela は {{service}} にメッセージを送信できませんでした。",
   "err.sign_in_required.why": "この AI サービスにはサインインが必要です。",
   "err.sign_in_required.why_key": "サービスがキーを受け付けませんでした。または、キーがまだ保存されていません。",
+  "err.sign_in_required.why_setup_key": "chela の設定にあるキーまたはトークンをサービスが受け付けませんでした。または、まだ設定されていません。",
   "err.card_named": "{{title}}（返信 {{number}}）",
   "err.sign_in_required.fix_command": "ターミナルでもう一度サインインしてから、メッセージを送り直してください。",
   "err.sign_in_required.fix_app": "このパソコンの Claude Code アプリでもう一度サインインしてから、メッセージを送り直してください。",

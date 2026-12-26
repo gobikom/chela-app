@@ -951,6 +951,7 @@
   "err.sign_in_required.what": "chela 无法将您的消息发送给 {{service}}。",
   "err.sign_in_required.why": "AI 服务要求您登录。",
   "err.sign_in_required.why_key": "服务未接受该密钥，或尚未保存密钥。",
+  "err.sign_in_required.why_setup_key": "服务未接受 chela 设置中的密钥或令牌，或尚未设置。",
   "err.card_named": "{{title}}（第 {{number}} 条回复）",
   "err.sign_in_required.fix_command": "请在终端中重新登录，然后重新发送消息。",
   "err.sign_in_required.fix_app": "请用此电脑上的 Claude Code 应用重新登录，然后重新发送消息。",

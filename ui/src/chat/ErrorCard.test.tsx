@@ -242,6 +242,7 @@ describe("sign_in_required", () => {
       host(true);
       const c = failDeep();
       expect(await c.findByText(en["err.sign_in_required.why_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why_setup_key"])).toBeNull();
       expect(c.queryByText(en["err.sign_in_required.why"])).toBeNull();
       for (const text of [en, th, ja, zh]) expect(text["err.sign_in_required.why_key"]).not.toBe(text["err.sign_in_required.why"]);
     });
@@ -263,8 +264,10 @@ describe("sign_in_required", () => {
       expect(actions()).not.toContain("status");
       expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
       expect(c.queryByText(/Settings › AI services/)).toBeNull();
-      // M3 (QA7): the setup-only key step is about the key too, so its cause is the key cause (which never says a key is saved).
-      expect(c.getByText(en["err.sign_in_required.why_key"])).toBeVisible();
+      // QA8 I1: the setup-only key step names chela's setup in its cause; the in-app key cause stays for the other path.
+      expect(c.getByText(en["err.sign_in_required.why_setup_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why_key"])).toBeNull();
+      for (const text of [en, th, ja, zh]) expect(text["err.sign_in_required.why_setup_key"]).not.toBe(text["err.sign_in_required.why_key"]);
       expect(c.queryByText(en["err.sign_in_required.why"])).toBeNull();
     });
     it("M3: the title says key, not sign in, whenever the cause or the fix is about the key (all four languages)", async () => {
@@ -283,7 +286,8 @@ describe("sign_in_required", () => {
       const c = failDeep();
       expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
       expect(c.getByRole("heading", { name: en["err.sign_in_required.title_key"] })).toBeVisible();
-      expect(c.getByText(en["err.sign_in_required.why_key"])).toBeVisible();
+      expect(c.getByText(en["err.sign_in_required.why_setup_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why_key"])).toBeNull();
       expect(c.queryByText(en["err.sign_in_required.why"])).toBeNull();
     });
     it("M3: a service that signs in (command, or Claude Code's app) keeps the old title, also when keys are on", async () => {
