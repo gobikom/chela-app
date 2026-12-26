@@ -951,6 +951,7 @@
   "err.sign_in_required.what": "chela ส่งข้อความไปที่ {{service}} ไม่ได้",
   "err.sign_in_required.why": "บริการ AI ต้องการให้คุณเข้าสู่ระบบ",
   "err.sign_in_required.why_key": "บริการไม่รับคีย์ หรือยังไม่ได้บันทึกคีย์ไว้",
+  "err.sign_in_required.why_setup_key": "บริการไม่รับคีย์หรือโทเค็นที่ใส่ไว้ตอนตั้งค่า chela หรือยังไม่ได้ใส่",
   "err.card_named": "{{title}} (คำตอบที่ {{number}})",
   "err.sign_in_required.fix_command": "เข้าสู่ระบบใหม่ใน Terminal แล้วส่งข้อความอีกครั้ง",
   "err.sign_in_required.fix_app": "เข้าสู่ระบบใหม่ผ่านแอป Claude Code บนเครื่องนี้ แล้วส่งข้อความอีกครั้ง",
