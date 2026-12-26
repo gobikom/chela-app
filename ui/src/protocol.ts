@@ -175,6 +175,8 @@ export type UiEvent =
     skill_prompts?: true;
     /** Present (true) when this chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0, chela#536). Without it the picker stays off there. */
     skills_on_claude_code?: true;
+    /** Present when the desktop keeps a safety copy of this open chat (#488): the 32-hex id the chat is saved under when the task closes. */
+    history_id?: string;
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
   | {
@@ -297,7 +299,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", background: "boolean?", description: "helper-text?", prompt: "helper-text?" },
   helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
@@ -529,6 +531,7 @@ function classifyInner(raw: string): Classified {
       event: {
         type, folder: record.folder, sandbox, model, provider, skills, connectors, confined,
         ...(skillList && { skill_list: skillList }), ...(agentList && { agent_list: agentList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }), ...(record.skill_prompts === true && { skill_prompts: true as const }), ...(record.skills_on_claude_code === true && { skills_on_claude_code: true as const }),
+        ...(typeof record.history_id === "string" && /^[0-9a-f]{32}$/.test(record.history_id) && { history_id: record.history_id }),
       },
     };
   }

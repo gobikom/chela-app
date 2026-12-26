@@ -15,6 +15,7 @@ import { useSendReason } from "./send-reason";
 import { isEditable, isTypingIme } from "./shortcuts";
 import { useTabTitle } from "./TaskStatus";
 import { Button } from "../ui/Button";
+import { Notice } from "../ui/Notice";
 
 // The find bar returns focus to the element with this id (the heading) and points its buttons at `${id}-log`.
 const FIND_ID = "closed-task-find";
@@ -161,7 +162,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         <div className="flex min-w-0 flex-col">
           {/* #522: an imported chat's heading is its title; the source and the folder move to the line under it. A chat with no safe title keeps the fixed source label as its heading.
               QA7 M2: the heading is cut at 2 lines (a 3-line title squeezed the transcript at 960x640); the whole title stays its accessible text and its tooltip. */}
-          <h1 id={FIND_ID} ref={heading} tabIndex={-1} {...(imported && parts.title !== null && { title: parts.title })} className="h1 line-clamp-2 outline-none [overflow-wrap:anywhere]">{imported ? (parts.title !== null ? <bdi dir="auto">{parts.title}</bdi> : source) : t("closed.title", { number: task.number })}</h1>
+          <h1 id={FIND_ID} ref={heading} tabIndex={-1} {...(imported && parts.title !== null && { title: parts.title })} className="h1 line-clamp-2 outline-none [overflow-wrap:anywhere]">{imported ? (parts.title !== null ? <bdi dir="auto">{parts.title}</bdi> : source) : task.number > 0 ? t("closed.title", { number: task.number }) : t("closed.recovered_untitled")}</h1>
           {/* The source stays whole; the folder is cut first (never below a readable width). */}
           {imported && (parts.title !== null || parts.folder !== null) && (
             <span className="flex min-w-0 text-13 text-muted" data-closed-detail title={[parts.title !== null ? source : null, parts.folder].filter((part) => part !== null).join(" · ")}>
@@ -190,6 +191,13 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         {/* Always mounted, so the line is announced when it appears. */}
         <p role="status" data-closed-remove-failed className={removeFailed ? "m-0 text-13 text-warn" : "sr-only"}>{removeFailed ? t("closed.remove_failed") : ""}</p>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
+        {/* A chat kept from when the app closed (#488): what was kept, and what was not. Static text, no focus move; the last reply keeps its own "may be incomplete" line. */}
+        {task.recovered === true && (
+          <Notice data-recover-chat-notice as="section" tone="info" icon="info" title={t("recover.chat_title")}>
+            <p className="m-0 text-text2">{t("recover.chat_body")}</p>
+            <p className="m-0 text-text2">{t("recover.chat_files")}</p>
+          </Notice>
+        )}
       </div>
       {/* Focusable so the keyboard can scroll a plain-text transcript (no tabbable child; WebKit 277290). */}
       <div ref={scroller} tabIndex={0} role="region" aria-label={t("closed.scroll_region")} className="min-h-0 flex-1 overflow-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2" data-closed-scroll>

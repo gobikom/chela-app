@@ -18,6 +18,19 @@ export function takeToken(win: Window = window): string | null {
   return token;
 }
 
+/**
+ * What the person saw of a prompt, for the desktop's safety copy of an open chat (#488): the typed words and the imported chat's tag, never the earlier chat that
+ * went along as context. Left out when both copies would not fit in one prompt's frame: the copy then keeps the sent text.
+ */
+function shownOf(sent: string, display: PromptDisplay | undefined): { shown?: { text: string; note?: "claude-code" | "codex" } } {
+  if (display === undefined) return {};
+  const text = wellFormed(display.text);
+  // The frame holds both copies, and the socket's frame limit is sized for one prompt.
+  if (promptWireBytes(sent) + promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return {};
+  const { note } = display;
+  return { shown: { text, ...((note === "claude-code" || note === "codex") && { note }) } };
+}
+
 /** What to log for an unreadable frame: a fixed code or a field name from the static shape table, never frame content. */
 const describeDrop = (frame: Extract<Classified, { kind: "malformed" }> | null): string =>
   frame === null ? "non-text frame" : frame.cause;
@@ -297,7 +310,7 @@ export function connect({
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {
-      ws.send(JSON.stringify({ type: "managed_prompt", id, text, ...(skill !== undefined && { skill }) }));
+      ws.send(JSON.stringify({ type: "managed_prompt", id, text, ...(skill !== undefined && { skill }), ...shownOf(text, display) }));
     } catch {
       return false;
     }

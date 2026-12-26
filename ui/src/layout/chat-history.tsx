@@ -1,10 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  clearHistory, dismissHistoryNotice, getHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory,
+  clearHistory, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory,
   type HistoryEntry, type HistoryNotice, type StoredMessage, type StoredSummary,
 } from "../bridge/chat-history";
-import { fitsCap, type ClosedInput, type ClosedMessage, type ClosedTask, type ClosedTasks } from "../bridge/closed-tasks";
+import { fitsCap, useClosedTasks, type ClosedInput, type ClosedMessage, type ClosedTask, type ClosedTasks } from "../bridge/closed-tasks";
 import type { TaskId } from "../bridge/management";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
@@ -15,7 +15,8 @@ import type { FoundBatch, FoundResult, ImportNotice, ImportProgress } from "./im
 /**
  * Chat history between launches (#483). The desktop keeps Earlier chats in a user-only folder on this computer; this hook is the page's
  * side of it. A chat is saved when its task closes, when a chat is imported or refreshed, and at Quit (every open task is closed through the
- * normal close path first); a chat still open is never written, so a crash loses chats still open. Where the host does not keep history
+ * normal close path first). A chat still open is also kept as it goes by the desktop (#488) and comes back as an Earlier chat if the app
+ * closed before it could be saved: the page only learns which ones (`restored`) and tells the person once. Where the host does not keep history
  * (plain web, a desktop that does not offer it) nothing here does anything and the lists stay in memory, as before.
  * It never logs and never shows anything stored beyond the chats themselves (rule #21): every failure is one fixed line.
  */
@@ -55,7 +56,7 @@ export function useChatImportControl(): ChatImportControl | null {
 }
 
 /** What Home shows about the history, as fixed lines. */
-export type HistoryNotices = { setAside: boolean; notKept: boolean; unavailable: boolean; saveFailed: boolean };
+export type HistoryNotices = { setAside: boolean; notKept: boolean; unavailable: boolean; saveFailed: boolean; /** How many restored chats the Home banner lists now (#488); only the status announcement reads it. */ restored?: number };
 
 const NAME_CHARS = 200;
 /** The host's folder cap, in bytes (`folder::MAX_FOLDER`): an imported chat's folder is a whole path, so a long Thai path is over it well before 1,000 characters. */
@@ -90,6 +91,7 @@ function rowOf(chat: StoredSummary): ClosedTask {
     messages: chat.tooLong ? null : [], historyId: chat.id, ...(!chat.tooLong && { unloaded: true as const }),
     ...(chat.truncated && { truncated: true }),
     ...(chat.origin !== undefined && { origin: chat.origin }),
+    ...(chat.recovered === true && { recovered: true as const }),
   };
 }
 
@@ -113,6 +115,11 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   const [mode, setMode] = useState<Mode>("pending");
   const [hostNotice, setHostNotice] = useState<HistoryNotice>("none");
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  // The chats the desktop restored at this launch (#488) that the Home banner still lists, by history id.
+  const [restoredIds, setRestoredIds] = useState<readonly string[]>([]);
+  const rows = useClosedTasks(closedTasks);
+  const restored = useMemo(() => rows.filter((row) => row.historyId !== undefined && restoredIds.includes(row.historyId)), [rows, restoredIds]);
+  const labelled = useRef(new Map<string, string>());
   const modeRef = useRef<Mode>("pending");
   // Resolves once the list has answered: nothing is written before the page knows the host's generation.
   const listed = useRef<{ promise: Promise<void>; done: () => void } | null>(null);
@@ -185,6 +192,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
       modeRef.current = "kept";
       generation.current = result.generation;
       setHostNotice(result.notice);
+      setRestoredIds(result.restored ?? []);
       closedTasks.load(result.entries.map(rowOf));
       setMode("kept");
       listed.current?.done();
@@ -202,7 +210,8 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   const closeTask = useCallback((input: ClosedInput) => {
     // One close per task: Quit and a close already under way both reach here, and the second finds the row.
     if (closedTasks.getState().some((row) => row.id === input.id)) return;
-    const historyId = newHistoryId();
+    // A task the desktop keeps a safety copy of brings its own id: the saved chat and the copy are one (#488).
+    const historyId = input.historyId ?? newHistoryId();
     closedTasks.add({ ...input, historyId });
     save(rowFor(historyId));
   }, [closedTasks, rowFor, save]);
@@ -266,6 +275,25 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
 
   const dismiss = useCallback(() => { setHostNotice("none"); void dismissHistoryNotice(); }, []);
 
+  /** Hides the restored-chats banner for this launch, and tells the desktop so a reload does not bring it back. */
+  const hideRestored = useCallback(() => { setRestoredIds([]); void dismissRestored(); }, []);
+  /** The person opened one of the restored chats: its line leaves the banner. */
+  const viewedRestored = useCallback((row: ClosedTask) => {
+    const historyId = row.historyId;
+    if (historyId !== undefined) setRestoredIds((now) => now.includes(historyId) ? now.filter((id) => id !== historyId) : now);
+  }, []);
+
+  /** Tells the desktop an open task's number and name, for its safety copy (#488). Only when they changed; best effort. */
+  const label = useCallback((historyId: string, number: number, name: string | null) => {
+    if (modeRef.current !== "kept" && modeRef.current !== "pending") return;
+    const shown = name === null ? null : Array.from(name).slice(0, NAME_CHARS).join("");
+    const key = JSON.stringify([number, shown]);
+    if (labelled.current.get(historyId) === key) return;
+    labelled.current.set(historyId, key);
+    // After the first list, like every write: only then is it known that the desktop keeps history here at all.
+    void listed.current?.promise.then(() => { if (modeRef.current === "kept") void labelHistory(historyId, number, shown); });
+  }, []);
+
   /**
    * Quit: every open task goes through the normal close path (a bot's notes are not asked for), then the writes are awaited, then the host
    * is told. The host bounds the wait; a write that fails here only means that chat is not kept.
@@ -277,12 +305,12 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   }, [closeTask, flush]);
 
   const notices = useMemo<HistoryNotices>(() => ({
-    setAside: hostNotice === "set_aside", notKept: hostNotice === "not_kept", unavailable: mode === "unavailable", saveFailed: failed.size > 0,
-  }), [hostNotice, mode, failed]);
+    setAside: hostNotice === "set_aside", notKept: hostNotice === "not_kept", unavailable: mode === "unavailable", saveFailed: failed.size > 0, restored: restored.length,
+  }), [hostNotice, mode, failed, restored.length]);
   const kept = mode === "kept";
   const control = useMemo<ChatHistoryControl>(() => ({ kept, clear }), [kept, clear]);
   const ready = mode !== "pending";
-  return useMemo(() => ({ kept, ready, load, notices, dismiss, remove, clear, closeTask, imported: persistImported, refreshed: persistImported, quit, control }), [kept, ready, load, notices, dismiss, remove, clear, closeTask, persistImported, quit, control]);
+  return useMemo(() => ({ kept, ready, load, notices, dismiss, remove, clear, closeTask, imported: persistImported, refreshed: persistImported, quit, control, restored, hideRestored, viewedRestored, label }), [kept, ready, load, notices, dismiss, remove, clear, closeTask, persistImported, quit, control, restored, hideRestored, viewedRestored, label]);
 }
 
 const lines = (notices: HistoryNotices, t: (key: string) => string): { key: string; text: string; dismiss?: boolean }[] => [
@@ -313,5 +341,8 @@ export function ChatHistoryNotices({ notices, onDismiss }: { notices: HistoryNot
  */
 export function ChatHistoryStatus({ notices }: { notices: HistoryNotices }) {
   const { t } = useTranslation();
-  return <p role="status" data-history-status className="sr-only">{lines(notices, t).map((line) => line.text).join(" ")}</p>;
+  // The Home banner for restored chats (#488) is announced here too, never by a region of its own that would appear already filled.
+  const restored = notices.restored ?? 0;
+  const spoken = [...lines(notices, t).map((line) => line.text), ...(restored > 0 ? [t("recover.banner_title", { count: restored })] : [])];
+  return <p role="status" data-history-status className="sr-only">{spoken.join(" ")}</p>;
 }

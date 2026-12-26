@@ -394,17 +394,34 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // Where the desktop offers it (#483), closed tasks and imported chats are also kept in a user-only folder: when a task closes, when a chat
   // is imported or refreshed, and at Quit.
   const history = useChatHistory({ closedTasks });
-  const { closeTask: closeHistoryTask, imported: importedHistory, refreshed: refreshedHistory, quit: quitHistory } = history;
-  const onStore = useCallback((id: TaskId, store: TaskStore) => { stores.current.set(id, store); }, []);
+  const { closeTask: closeHistoryTask, imported: importedHistory, refreshed: refreshedHistory, quit: quitHistory, label: labelHistoryTask } = history;
+  // The desktop keeps a safety copy of each open chat (#488) and is told the task's number and name once it has them (best effort).
+  const syncLabel = useCallback((id: TaskId) => {
+    const historyId = stores.current.get(id)?.getState().taskInfo?.historyId;
+    const info = meta.current.get(id);
+    if (historyId !== undefined && info) labelHistoryTask(historyId, info.number, info.name);
+  }, [labelHistoryTask]);
+  const onStore = useCallback((id: TaskId, store: TaskStore) => {
+    stores.current.set(id, store);
+    // The id arrives with the task's first `task_info`; the label goes out then, and again when the name changes (the effect below).
+    let announced = false;
+    store.subscribe(() => {
+      if (announced || store.getState().taskInfo?.historyId === undefined) return;
+      announced = true;
+      syncLabel(id);
+    });
+  }, [syncLabel]);
+  useEffect(() => { tasks.forEach((task) => syncLabel(task.task)); }, [tasks, labels, syncLabel]);
   // What a task looked like while open, as the close path needs it. Closed mid-turn: the reply being written is cut off, and says so like any
   // other interrupted reply.
   const closedInputOf = useCallback((id: TaskId) => {
     const store = stores.current.get(id);
     const info = meta.current.get(id);
     if (!store || !info) return null;
-    const { messages, running } = store.getState();
+    const { messages, running, taskInfo } = store.getState();
     const last = messages.length - 1;
-    return { id, ...info, messages: running && messages[last]?.role === "assistant"
+    // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
+    return { id, ...info, ...(taskInfo?.historyId !== undefined && { historyId: taskInfo.historyId }), messages: running && messages[last]?.role === "assistant"
       ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages };
   }, []);
   // Quit (#483): the desktop asks the page to close every open task through the normal close path (no bot-notes request) and write the chats
@@ -1265,7 +1282,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           }} />
       )}
       {homeOn && !viewedClosed && (
-        <Home closedTasks={closedList} historyKept={history.kept} historyNotices={history.notices} onDismissHistoryNotice={history.dismiss} onOpenClosed={(id) => { setHomeError(null); setViewing(id); }} openTasks={ordered.map((task) => ({
+        <Home closedTasks={closedList} historyKept={history.kept} historyNotices={history.notices} onDismissHistoryNotice={history.dismiss}
+          restored={history.restored} onDismissRestored={() => { history.hideRestored(); document.getElementById("closed-tasks-title")?.focus(); }}
+          onOpenClosed={(id) => { const row = closedList.find((r) => r.id === id); if (row) history.viewedRestored(row); setHomeError(null); setViewing(id); }} openTasks={ordered.map((task) => ({
             id: task.task, number: numberOf(task.task), folder: folderOf(task.task),
             ...labels[task.task],
             bot: bots?.find((bot) => bot.id === botByTask[task.task]) ?? null,
