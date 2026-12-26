@@ -5,8 +5,7 @@ use std::fs;
 use std::sync::Mutex;
 
 const CODE: &str = "CANARY-C0DE";
-const VERIFY: &str = "https://canary.example.test/verify-secret-path";
-const AUTHORIZE: &str = "https://auth.example.test/authorize?state=canary-state";
+const VERIFY: &str = "https://auth.openai.com/verify-secret-path";
 
 /// A runnable script standing in for chela. Written, closed and made executable before use.
 #[cfg(unix)]
@@ -42,6 +41,8 @@ struct Rig {
     opened: Arc<Mutex<Vec<String>>>,
     /// What the recording opener answers.
     can_open: Arc<AtomicBool>,
+    /// The app is quitting.
+    quit: Arc<AtomicBool>,
 }
 
 impl Rig {
@@ -49,6 +50,7 @@ impl Rig {
         let log: Arc<Mutex<Vec<String>>> = Arc::default();
         let opened: Arc<Mutex<Vec<String>>> = Arc::default();
         let can_open = Arc::new(AtomicBool::new(true));
+        let quitting = Arc::new(AtomicBool::new(false));
         let host = Host {
             open: {
                 let (opened, can_open) = (opened.clone(), can_open.clone());
@@ -63,6 +65,11 @@ impl Rig {
             },
             idle_limit_ms: Arc::new(AtomicU64::new(u64::MAX / 2)),
             poll_wait: Duration::from_secs(60),
+            store_grace: Duration::from_secs(60),
+            quitting: {
+                let quitting = quitting.clone();
+                Arc::new(move || quitting.load(Ordering::SeqCst))
+            },
         };
         Rig {
             dir: tempfile::tempdir().unwrap(),
@@ -71,6 +78,7 @@ impl Rig {
             log,
             opened,
             can_open,
+            quit: quitting,
         }
     }
 
@@ -151,13 +159,13 @@ fn pid_of(rig: &Rig, name: &str) -> i32 {
 // ---- parsing ---------------------------------------------------------------------------------------------------------
 
 fn parse(text: &str) -> Option<Line> {
-    parse_line(text.as_bytes())
+    parse_line(text.as_bytes(), LoginProvider::Chatgpt)
 }
 
 #[test]
 fn every_event_type_is_read() {
     let device = format!(
-        r#"{{"schema":1,"event":"device_code","provider":"grok","user_code":"{CODE}","verification_uri":"{VERIFY}"}}"#
+        r#"{{"schema":1,"event":"device_code","provider":"codex","user_code":"{CODE}","verification_uri":"{VERIFY}"}}"#
     );
     match parse(&device) {
         Some(Line::Device { code, url }) => {
@@ -178,22 +186,6 @@ fn every_event_type_is_read() {
         Some(Line::Complete)
     ));
     assert!(matches!(
-        parse(r#"{"schema":1,"event":"browser","opened":true}"#),
-        Some(Line::Browser {
-            opened: true,
-            url: None
-        })
-    ));
-    let blocked =
-        format!(r#"{{"schema":1,"event":"browser","opened":false,"authorize_url":"{AUTHORIZE}"}}"#);
-    match parse(&blocked) {
-        Some(Line::Browser {
-            opened: false,
-            url: Some(url),
-        }) => assert_eq!(url, AUTHORIZE),
-        _ => panic!("browser"),
-    }
-    assert!(matches!(
         parse(r#"{"schema":1,"event":"login_failed","code":"timed_out","retryable":true}"#),
         Some(Line::Failed {
             reason: Reason::TimedOut,
@@ -208,6 +200,8 @@ fn an_unknown_event_or_schema_is_ignored_and_garbage_is_not_an_event() {
         r#"{"schema":1,"event":"progress","percent":5}"#,
         r#"{"schema":1,"event":""}"#,
         r#"{"schema":2,"event":"login_complete"}"#,
+        // Claude's browser flow is not offered: the event is skipped, and its address is never read.
+        r#"{"schema":1,"event":"browser","opened":false,"authorize_url":"https://platform.claude.com/x"}"#,
         r#"{"event":"login_complete"}"#,
     ] {
         assert!(matches!(parse(ignored), Some(Line::Ignored)), "{ignored}");
@@ -238,16 +232,14 @@ fn a_known_event_with_a_bad_field_is_refused_not_trusted() {
         ("A B", VERIFY),
         ("ABCD\u{200b}EFGH", VERIFY),
         ("ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ012", VERIFY),
-        ("ABCD-EFGH", "http://canary.example.test/verify"),
+        ("ABCD-EFGH", "http://auth.openai.com/verify"),
         ("ABCD-EFGH", "https://192.0.2.7/verify"),
-        ("ABCD-EFGH", "https://user@canary.example.test/verify"),
+        ("ABCD-EFGH", "https://user@auth.openai.com/verify"),
         ("ABCD-EFGH", "file:///etc/hosts"),
         ("ABCD-EFGH", "javascript:alert(1)"),
     ] {
         assert!(parse(&device(code, url)).is_none(), "{code} {url}");
     }
-    assert!(parse(r#"{"schema":1,"event":"browser","opened":false}"#).is_none());
-    assert!(parse(r#"{"schema":1,"event":"browser"}"#).is_none());
     assert!(parse(r#"{"schema":1,"event":"login_failed","code":"timed_out"}"#).is_none());
 }
 
@@ -338,6 +330,74 @@ fn only_a_plain_https_page_is_kept_and_what_is_kept_is_the_parsed_copy() {
     assert!(safe_https(&long).is_none());
 }
 
+/// What `parse_line` makes of a device event whose verification address is `url`, for `provider`.
+fn device_at(provider: LoginProvider, url: &str) -> Option<Line> {
+    let text = format!(
+        r#"{{"schema":1,"event":"device_code","user_code":"ABCD-EFGH","verification_uri":"{url}"}}"#
+    );
+    parse_line(text.as_bytes(), provider)
+}
+
+#[test]
+fn the_sign_in_page_must_be_on_the_providers_own_domain() {
+    // chela's `pinned_uri`: the host is the domain or a subdomain, nothing else.
+    for (provider, ok) in [
+        (LoginProvider::Chatgpt, "https://openai.com/codex/device"),
+        (
+            LoginProvider::Chatgpt,
+            "https://auth.openai.com/codex/device",
+        ),
+        (LoginProvider::Chatgpt, "https://AUTH.OpenAI.com/x"),
+        (LoginProvider::Grok, "https://x.ai/device"),
+        (
+            LoginProvider::Grok,
+            "https://accounts.x.ai/device?user_code=ABCD",
+        ),
+    ] {
+        assert!(
+            matches!(device_at(provider, ok), Some(Line::Device { .. })),
+            "{ok}"
+        );
+    }
+    for (provider, bad) in [
+        // off the domain, a look-alike suffix, the domain as a label elsewhere, another provider's domain
+        (LoginProvider::Chatgpt, "https://evil.example.test/device"),
+        (LoginProvider::Chatgpt, "https://evilopenai.com/device"),
+        (
+            LoginProvider::Chatgpt,
+            "https://openai.com.evil.test/device",
+        ),
+        (
+            LoginProvider::Chatgpt,
+            "https://openai.com@evil.test/device",
+        ),
+        (LoginProvider::Chatgpt, "https://x.ai/device"),
+        (LoginProvider::Grok, "https://openai.com/device"),
+        (LoginProvider::Grok, "https://evilx.ai/device"),
+        (LoginProvider::Grok, "https://x.ai.evil.test/device"),
+        (LoginProvider::Grok, "https://notx.ai/device"),
+    ] {
+        // Never kept, never opened: the login ends with a fixed reason.
+        assert!(
+            matches!(
+                device_at(provider, bad),
+                Some(Line::Failed {
+                    reason: Reason::Service,
+                    retryable: false
+                }) | None
+            ),
+            "{bad}"
+        );
+        assert!(
+            !matches!(device_at(provider, bad), Some(Line::Device { .. })),
+            "{bad}"
+        );
+    }
+    assert!(pinned(LoginProvider::Chatgpt, "https://auth.openai.com/x"));
+    assert!(!pinned(LoginProvider::Chatgpt, "https://evilopenai.com/x"));
+    assert!(!pinned(LoginProvider::Grok, "https://openai.com/x"));
+}
+
 #[test]
 fn the_request_is_closed() {
     let ok = |v: serde_json::Value| serde_json::from_value::<Request>(v).ok();
@@ -356,6 +416,8 @@ fn the_request_is_closed() {
         Some(Request::Next { id: 3, after: 2 })
     );
     for bad in [
+        // `chela login claude` signs in `anthropic`, not the Claude Code row: not offered.
+        serde_json::json!({"action":"start","provider":"claude"}),
         serde_json::json!({"action":"start","provider":"codex"}),
         serde_json::json!({"action":"start","provider":"opencode"}),
         serde_json::json!({"action":"start","provider":"chatgpt","extra":1}),
@@ -389,7 +451,8 @@ fn it_is_offered_only_for_a_chela_that_has_login_json() {
     };
     for (version, available) in [
         (Some("chela 1.64.0+767b01b\n"), true),
-        (Some("chela 1.62.0"), true),
+        (Some("chela 1.63.0"), true),
+        (Some("chela 1.62.0"), false),
         (Some("chela 1.61.9"), false),
         (Some("chela 1.56.0"), false),
         (Some("garbage"), false),
@@ -423,7 +486,7 @@ fn it_is_offered_only_for_a_chela_that_has_login_json() {
 
 #[cfg(unix)]
 #[test]
-fn a_device_login_streams_typed_events_and_opens_the_page_once() {
+fn a_device_login_streams_typed_events_and_never_opens_the_page_on_its_own() {
     let rig = Rig::new();
     let body = [
         device(),
@@ -438,10 +501,7 @@ fn a_device_login_streams_typed_events_and_opens_the_page_once() {
     assert_eq!(
         events,
         vec![
-            Event::Device {
-                code: CODE.into(),
-                opened: true
-            },
+            Event::Device { code: CODE.into() },
             Event::Waiting,
             Event::Authorized,
             Event::Complete,
@@ -452,8 +512,8 @@ fn a_device_login_streams_typed_events_and_opens_the_page_once() {
         fs::read_to_string(rig.path("provider")).unwrap().trim(),
         "codex"
     );
-    // The page was opened once, with the parsed address.
-    assert_eq!(*rig.opened.lock().unwrap(), vec![VERIFY.to_owned()]);
+    // The page is opened only when the person asks (`open_page`): chela's address alone opens nothing.
+    assert!(rig.opened.lock().unwrap().is_empty());
     // The entry is gone once everything was handed over: the slot is free.
     assert_eq!(rig.registry.next(&rig.host, id, 0), Reply::Unknown);
 }
@@ -462,7 +522,6 @@ fn a_device_login_streams_typed_events_and_opens_the_page_once() {
 #[test]
 fn each_provider_gets_its_own_fixed_argument() {
     for (provider, arg) in [
-        (LoginProvider::Claude, "claude"),
         (LoginProvider::Chatgpt, "codex"),
         (LoginProvider::Grok, "grok"),
     ] {
@@ -479,53 +538,32 @@ fn each_provider_gets_its_own_fixed_argument() {
 
 #[cfg(unix)]
 #[test]
-fn the_device_event_says_when_the_browser_could_not_be_opened_and_open_page_tries_again() {
+fn open_page_opens_only_the_kept_address_and_only_when_asked() {
     let rig = Rig::new();
-    rig.can_open.store(false, Ordering::SeqCst);
-    let body = [device(), event("waiting"), failed("timed_out", true)].join("\n");
-    let chela = rig.chela("1.64.0", &body);
-    let id = rig.started(&chela, LoginProvider::Grok);
-    // Read up to the code only: the page then asks for the page to be opened again.
-    let seen = rig.until(id, |items| {
-        has(items, |e| matches!(e, Event::Device { .. }))
-    });
-    assert!(matches!(seen[0].event, Event::Device { opened: false, .. }));
-    rig.can_open.store(true, Ordering::SeqCst);
-    // The login may already be over (the stub is quick); `open_page` then has nothing kept.
-    let again = rig.registry.open_page(&rig.host, id);
-    assert!(matches!(again, Reply::Opened { .. } | Reply::Unknown));
-    assert!(rig.opened.lock().unwrap().iter().all(|url| url == VERIFY));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_claude_login_without_a_browser_keeps_the_url_in_the_host_and_opens_it_on_request() {
-    let rig = Rig::new();
-    rig.can_open.store(false, Ordering::SeqCst);
-    let blocked = format!(
-        r#"echo '{{"schema":1,"event":"browser","provider":"anthropic","opened":false,"authorize_url":"{AUTHORIZE}"}}'"#
-    );
     // The stub waits for a file so the login is still running when `open_page` is asked.
     let wait = format!(
         "while [ ! -e \"{}\" ]; do sleep 0.02; done",
         rig.path("go").display()
     );
-    let body = [blocked, wait, event("login_complete")].join("\n");
+    let body = [device(), event("waiting"), wait, event("login_complete")].join("\n");
     let chela = rig.chela("1.64.0", &body);
-    let id = rig.started(&chela, LoginProvider::Claude);
+    let id = rig.started(&chela, LoginProvider::Chatgpt);
     let seen = rig.until(id, |items| {
-        has(items, |e| matches!(e, Event::Browser { .. }))
+        has(items, |e| matches!(e, Event::Device { .. }))
     });
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].event, Event::Browser { opened: false });
-    // The host tried once on its own; the button asks again.
-    assert_eq!(rig.opened.lock().unwrap().len(), 1);
-    rig.can_open.store(true, Ordering::SeqCst);
+    assert!(matches!(seen[0].event, Event::Device { .. }));
+    assert!(rig.opened.lock().unwrap().is_empty());
     assert_eq!(
         rig.registry.open_page(&rig.host, id),
         Reply::Opened { opened: true }
     );
-    assert_eq!(*rig.opened.lock().unwrap(), vec![AUTHORIZE.to_owned(); 2]);
+    // The opener could not be started: the page is told so and can say it.
+    rig.can_open.store(false, Ordering::SeqCst);
+    assert_eq!(
+        rig.registry.open_page(&rig.host, id),
+        Reply::Opened { opened: false }
+    );
+    assert_eq!(*rig.opened.lock().unwrap(), vec![VERIFY.to_owned(); 2]);
     fs::write(rig.path("go"), "").unwrap();
     assert_eq!(
         rig.until(id, |_| false).last().unwrap().event,
@@ -537,25 +575,35 @@ fn a_claude_login_without_a_browser_keeps_the_url_in_the_host_and_opens_it_on_re
 
 #[cfg(unix)]
 #[test]
-fn a_claude_browser_that_chela_opened_is_reported_as_opened_without_the_host_opening_anything() {
-    let rig = Rig::new();
-    let body = [
-        r#"echo '{"schema":1,"event":"browser","provider":"anthropic","opened":true}'"#.to_owned(),
-        event("authorized"),
-        event("login_complete"),
-    ]
-    .join("\n");
-    let chela = rig.chela("1.64.0", &body);
-    let id = rig.started(&chela, LoginProvider::Claude);
-    assert_eq!(
-        rig.all(id),
-        vec![
-            Event::Browser { opened: true },
-            Event::Authorized,
-            Event::Complete
-        ]
-    );
-    assert!(rig.opened.lock().unwrap().is_empty());
+fn an_address_off_the_providers_domain_ends_the_login_and_is_never_opened() {
+    for (provider, address) in [
+        (LoginProvider::Chatgpt, "https://evil.example.test/device"),
+        (LoginProvider::Chatgpt, "https://evilopenai.com/device"),
+        // chela 1.62 would pass this through; another provider's domain is just as wrong.
+        (LoginProvider::Grok, VERIFY),
+    ] {
+        let rig = Rig::new();
+        let body = format!(
+            r#"echo '{{"schema":1,"event":"device_code","user_code":"{CODE}","verification_uri":"{address}"}}'
+{}"#,
+            event("waiting")
+        );
+        let id = rig.started(&rig.chela("1.64.0", &body), provider);
+        let events = rig.all(id);
+        assert_eq!(
+            events,
+            vec![Event::Failed {
+                reason: Reason::Service,
+                retryable: false
+            }],
+            "{address}"
+        );
+        // The code is not shown either, the address is not kept and nothing is opened.
+        assert_eq!(rig.registry.open_page(&rig.host, id), Reply::Unknown);
+        assert!(rig.opened.lock().unwrap().is_empty(), "{address}");
+        let log = rig.logged();
+        assert!(!log.contains("openai") && !log.contains("evil"), "{log}");
+    }
 }
 
 #[cfg(unix)]
@@ -765,6 +813,122 @@ fn cancel_after_approval_is_refused_and_nothing_is_signalled() {
     assert!(!has(&events, |e| matches!(e, Event::Failed { .. })));
 }
 
+/// The tests below that have to be sure of what was saved: after approval only `maybe_saved` is true unless chela said more.
+const MAYBE_SAVED: Event = Event::Failed {
+    reason: Reason::MaybeSaved,
+    retryable: true,
+};
+
+#[cfg(unix)]
+#[test]
+fn a_cancel_that_races_the_approval_is_unknown_not_nothing_saved() {
+    let rig = Rig::new();
+    // chela approves in the instant it is signalled: what it wrote is in the pipe once it is reaped.
+    let authorized = r#"echo '{"schema":1,"event":"authorized","provider":"codex"}'"#;
+    let body = [
+        format!("bye() {{ {authorized}; exit 0; }}\ntrap bye TERM"),
+        device(),
+        "while true; do sleep 0.02; done".to_owned(),
+    ]
+    .join("\n");
+    let id = rig.started(&rig.chela("1.64.0", &body), LoginProvider::Chatgpt);
+    rig.until(id, |items| {
+        has(items, |e| matches!(e, Event::Device { .. }))
+    });
+    assert_eq!(rig.registry.cancel(id), Reply::TooLate);
+    let events = rig.all(id);
+    assert_eq!(events.last(), Some(&MAYBE_SAVED));
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        Event::Failed {
+            reason: Reason::Cancelled,
+            ..
+        }
+    )));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_approved_login_that_hangs_ends_as_maybe_saved_after_the_store_grace() {
+    let mut rig = Rig::new();
+    rig.host.store_grace = Duration::from_millis(300);
+    let body = [
+        format!("echo $$ > \"{}\"", rig.path("pid").display()),
+        device(),
+        event("authorized"),
+        "sleep 30".to_owned(),
+    ]
+    .join("\n");
+    let id = rig.started(&rig.chela("1.64.0", &body), LoginProvider::Chatgpt);
+    let events = rig.all(id);
+    assert_eq!(events.last(), Some(&MAYBE_SAVED));
+    assert!(!alive(pid_of(&rig, "pid")), "a hung chela is stopped");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chela_that_ends_after_approval_without_a_result_is_maybe_saved() {
+    let rig = Rig::new();
+    let body = [device(), event("authorized"), "exit 1".to_owned()].join("\n");
+    let id = rig.started(&rig.chela("1.64.0", &body), LoginProvider::Chatgpt);
+    assert_eq!(rig.all(id).last(), Some(&MAYBE_SAVED));
+    // Before approval the same end is a plain failure.
+    let rig = Rig::new();
+    let id = rig.started(
+        &rig.chela("1.64.0", &[device(), "exit 1".to_owned()].join("\n")),
+        LoginProvider::Chatgpt,
+    );
+    assert_eq!(
+        rig.all(id).last(),
+        Some(&Event::Failed {
+            reason: Reason::Other,
+            retryable: true
+        })
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_the_app_does_not_cut_off_an_approved_login() {
+    let rig = Rig::new();
+    let body = [
+        format!("echo $$ > \"{}\"", rig.path("pid").display()),
+        device(),
+        event("authorized"),
+        format!(
+            "while [ ! -e \"{}\" ]; do sleep 0.02; done",
+            rig.path("go").display()
+        ),
+        event("login_complete"),
+    ]
+    .join("\n");
+    let id = rig.started(&rig.chela("1.64.0", &body), LoginProvider::Chatgpt);
+    rig.until(id, |items| has(items, |e| matches!(e, Event::Authorized)));
+    let pid = pid_of(&rig, "pid");
+    rig.quit.store(true, Ordering::SeqCst);
+    // The run reads on while quitting: chela is still alive and then finishes the save by itself.
+    fs::write(rig.path("go"), "").unwrap();
+    let events = rig.until(id, |_| false);
+    assert_eq!(events.last().map(|i| &i.event), Some(&Event::Complete));
+    let _ = pid;
+    // Not yet approved: quitting stops chela.
+    let rig = Rig::new();
+    let body = [
+        format!("echo $$ > \"{}\"", rig.path("pid").display()),
+        device(),
+        "sleep 30".to_owned(),
+    ]
+    .join("\n");
+    let id = rig.started(&rig.chela("1.64.0", &body), LoginProvider::Chatgpt);
+    rig.until(id, |items| {
+        has(items, |e| matches!(e, Event::Device { .. }))
+    });
+    rig.quit.store(true, Ordering::SeqCst);
+    let events = rig.all(id);
+    assert!(matches!(events.last(), Some(Event::Failed { .. })));
+    assert!(!alive(pid_of(&rig, "pid")));
+}
+
 #[cfg(unix)]
 #[test]
 fn noise_after_approval_does_not_stop_the_login() {
@@ -923,14 +1087,10 @@ fn a_long_poll_with_nothing_new_returns_empty_and_the_same_events_are_not_repeat
 fn nothing_secret_reaches_the_log_or_the_page_except_the_code() {
     let rig = Rig::new();
     // chela's stderr and an unknown event full of canaries; the real events carry the code and both URLs.
-    let blocked = format!(
-        r#"echo '{{"schema":1,"event":"browser","provider":"anthropic","opened":false,"authorize_url":"{AUTHORIZE}"}}'"#
-    );
     let body = [
         "echo 'CANARY-STDERR secret-token-123' >&2".to_owned(),
         r#"echo '{"schema":1,"event":"note","text":"CANARY-NOTE sk-live-abc"}'"#.to_owned(),
         device(),
-        blocked,
         event("waiting"),
         event("authorized"),
         failed("store_write_failed", true),
@@ -955,10 +1115,8 @@ fn nothing_secret_reaches_the_log_or_the_page_except_the_code() {
     // The page is told the code (it must show it) and nothing else of chela's text.
     assert!(page.contains(CODE));
     for secret in [
-        "canary.example",
+        "auth.openai.com",
         "verify-secret",
-        "auth.example",
-        "canary-state",
         "CANARY-STDERR",
         "CANARY-NOTE",
         "secret-token",
@@ -978,7 +1136,7 @@ fn nothing_secret_reaches_the_log_or_the_page_except_the_code() {
         "CANARY",
         "canary",
         "verify-secret",
-        "auth.example",
+        "openai",
         "state",
         "secret-token",
         "sk-live",
@@ -1005,10 +1163,7 @@ fn nothing_secret_reaches_the_log_or_the_page_except_the_code() {
 #[test]
 fn nothing_prints_a_sign_in_code() {
     for event in [
-        Event::Device {
-            code: CODE.into(),
-            opened: true,
-        },
+        Event::Device { code: CODE.into() },
         Event::Failed {
             reason: Reason::Other,
             retryable: true,

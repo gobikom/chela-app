@@ -56,7 +56,7 @@ async function installHost(page: Page, { available = true }: { available?: boole
             return { outcome: "events", events: items.filter((item) => item.seq > after), done };
           }
           case "cancel": w.__push({ type: "failed", reason: "cancelled", retryable: true }, true); return { outcome: "cancelled" };
-          case "open_page": return { outcome: "opened", opened: true };
+          case "open_page": return { outcome: "opened" };
           default: return { outcome: "refused" };
         }
       },
@@ -75,7 +75,7 @@ async function expectAxeClean(page: Page, step: string) {
 
 const WORDS = {
   en: { settingsTab: "AI services", signIn: "Sign in ChatGPT", title: "Sign in to ChatGPT", open: "Open sign-in page", copy: "Copy code", copied: "Code copied", cancel: "Cancel", saving: "Almost done. Saving your sign-in…", success: "You’re signed in to ChatGPT.", done: "Done", failed: "It took too long, so the sign-in stopped.", again: "Try again", close: "Close", terminal: "Use Terminal instead", cardSign: "Sign in ChatGPT", cardDone: "You’re signed in to ChatGPT. Send your message again.", signedIn: "Signed in", cancelled: "Sign-in cancelled. Nothing was saved.", again2: "Sign in again ChatGPT" },
-  th: { settingsTab: "บริการ AI", signIn: "เข้าสู่ระบบ ChatGPT", title: "เข้าสู่ระบบ ChatGPT", open: "เปิดหน้าเข้าสู่ระบบ", copy: "คัดลอกรหัส", copied: "คัดลอกรหัสแล้ว", cancel: "ยกเลิก", saving: "ใกล้เสร็จแล้ว กำลังบันทึกการเข้าสู่ระบบ…", success: "เข้าสู่ระบบ ChatGPT แล้ว", done: "เสร็จสิ้น", failed: "ใช้เวลานานเกินไป การเข้าสู่ระบบจึงหยุดลง", again: "ลองอีกครั้ง", close: "ปิด", terminal: "ใช้ Terminal แทน", cardSign: "เข้าสู่ระบบ ChatGPT", cardDone: "เข้าสู่ระบบ ChatGPT แล้ว ส่งข้อความของคุณอีกครั้งได้เลย", signedIn: "เข้าสู่ระบบแล้ว", cancelled: "ยกเลิกการเข้าสู่ระบบแล้ว ยังไม่มีอะไรถูกบันทึก", again2: "เข้าสู่ระบบอีกครั้ง ChatGPT" },
+  th: { settingsTab: "บริการ AI", signIn: "เข้าสู่ระบบ ChatGPT", title: "เข้าสู่ระบบ ChatGPT", open: "เปิดหน้าเข้าสู่ระบบ", copy: "คัดลอกรหัส", copied: "คัดลอกรหัสแล้ว", cancel: "ยกเลิก", saving: "ใกล้เสร็จแล้ว กำลังบันทึกการเข้าสู่ระบบ…", success: "เข้าสู่ระบบ ChatGPT แล้ว", done: "เสร็จสิ้น", failed: "ใช้เวลานานเกินไป การเข้าสู่ระบบจึงหยุดลง", again: "ลองอีกครั้ง", close: "ปิด", terminal: "ใช้ Terminal แทน", cardSign: "เข้าสู่ระบบ ChatGPT", cardDone: "เข้าสู่ระบบ ChatGPT แล้ว ส่งข้อความของคุณอีกครั้งได้เลย", signedIn: "เข้าสู่ระบบแล้ว", cancelled: "ยกเลิกการเข้าสู่ระบบแล้ว ไม่ได้บันทึกอะไรไว้", again2: "เข้าสู่ระบบอีกครั้ง ChatGPT" },
 } as const;
 
 async function setLanguage(page: Page, lang: "en" | "th") {
@@ -113,7 +113,7 @@ for (const lang of ["en", "th"] as const) {
       await expect(dialog.getByRole("button", { name: w.cancel })).toBeFocused();
       await shot(page, "2-starting", lang, scheme);
 
-      await push(page, { type: "device", code: CODE, opened: true });
+      await push(page, { type: "device", code: CODE });
       await expect(dialog.getByText(CODE)).toBeVisible();
       await expect(dialog.getByRole("button", { name: w.open })).toBeFocused();
       await push(page, { type: "waiting" });
@@ -125,6 +125,8 @@ for (const lang of ["en", "th"] as const) {
         await page.keyboard.press("Tab");
         expect(await page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'))).toBe(true);
       }
+      // The browser is never opened on its own: only the button asks the host.
+      expect(await calls(page)).not.toContain("open_page");
       await dialog.getByRole("button", { name: w.open }).click();
       await dialog.getByRole("button", { name: w.copy }).click();
       await expect(dialog.getByRole("button", { name: w.copied })).toBeVisible();
@@ -134,7 +136,7 @@ for (const lang of ["en", "th"] as const) {
       expect(await dialog.innerHTML()).not.toMatch(/https?:/);
 
       await push(page, { type: "authorized" });
-      await expect(dialog.getByText(w.saving)).toBeVisible();
+      await expect(dialog.getByText(w.saving).last()).toBeVisible();
       await expect(dialog.getByRole("button", { name: w.cancel })).toHaveCount(0);
       await expect(dialog.getByRole("button", { name: w.terminal })).toHaveCount(0);
       await shot(page, "4-finishing", lang, scheme);
@@ -146,7 +148,7 @@ for (const lang of ["en", "th"] as const) {
 
       await page.evaluate(() => { (window as unknown as LoginWindow).__login.chatgpt = "signed_in"; });
       await push(page, { type: "complete" }, true);
-      await expect(dialog.getByText(w.success)).toBeVisible();
+      await expect(dialog.getByText(w.success).last()).toBeVisible();
       await expect(dialog.getByRole("button", { name: w.done })).toBeFocused();
       await shot(page, "5-success", lang, scheme);
       await expectAxeClean(page, `success ${lang} ${scheme}`);
@@ -171,7 +173,7 @@ for (const lang of ["en", "th"] as const) {
       // The dialog is named by its heading, which becomes "Couldn’t sign in" after a failure: find it by role alone.
       const dialog = page.getByRole("dialog");
       await expect.poll(async () => (await calls(page)).filter((a) => a === "start").length).toBe(1);
-      await push(page, { type: "device", code: CODE, opened: false });
+      await push(page, { type: "device", code: CODE });
       await expect(dialog.getByText(CODE)).toBeVisible();
       // Esc is Cancel: the host is asked, the dialog closes and the row says nothing was saved.
       await page.keyboard.press("Escape");
@@ -185,13 +187,13 @@ for (const lang of ["en", "th"] as const) {
       await page.getByRole("button", { name: w.signIn }).click();
       await expect.poll(async () => (await calls(page)).filter((a) => a === "start").length).toBe(2);
       await push(page, { type: "failed", reason: "timed_out", retryable: true }, true);
-      await expect(dialog.getByRole("alert")).toContainText(w.failed);
+      await expect(dialog.getByText(w.failed).last()).toBeVisible();
       await expect(dialog.getByRole("button", { name: w.again })).toBeFocused();
       await shot(page, "7-failure", lang, scheme);
       await expectAxeClean(page, `failure ${lang} ${scheme}`);
       await dialog.getByRole("button", { name: w.again }).click();
       await expect.poll(async () => (await calls(page)).filter((a) => a === "start").length).toBe(3);
-      await push(page, { type: "device", code: CODE, opened: true });
+      await push(page, { type: "device", code: CODE });
       await expect(dialog.getByText(CODE)).toBeVisible();
 
       // Terminal instead: the login is stopped and the command is shown.
@@ -231,12 +233,12 @@ for (const lang of ["en", "th"] as const) {
       await expectAxeClean(page, `error card ${lang} ${scheme}`);
       await sign.click();
       const dialog = page.getByRole("dialog", { name: w.title });
-      await push(page, { type: "device", code: CODE, opened: true });
+      await push(page, { type: "device", code: CODE });
       await expect(dialog.getByText(CODE)).toBeVisible();
       await shot(page, "10-chat-device", lang, scheme);
       await push(page, { type: "authorized" });
       await push(page, { type: "complete" }, true);
-      await expect(dialog.getByText(w.cardDone)).toBeVisible();
+      await expect(dialog.getByText(w.cardDone).last()).toBeVisible();
       await shot(page, "11-chat-success", lang, scheme);
       await dialog.getByRole("button", { name: w.done }).click();
       await expect(dialog).toHaveCount(0);

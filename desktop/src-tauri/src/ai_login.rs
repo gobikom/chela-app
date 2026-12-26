@@ -1,19 +1,22 @@
 //! In-app sign-in (#434): the page signs in to a subscription without a Terminal.
 //!
-//! The host runs `chela login <claude|codex|grok> --json` and turns its NDJSON events (see
+//! The host runs `chela login <codex|grok> --json` and turns its NDJSON events (see
 //! `chela help login-json`) into a short list of typed events the page reads by long-polling
 //! (`next`). The page never gets a raw line, a URL, or chela's text. It gets the short user code
-//! (it must show it), whether the browser was opened, and a fixed failure reason chosen from
+//! (it must show it) and a fixed failure reason chosen from
 //! chela's closed `login_failed.code` list.
 //!
 //! Rule #21: the user code, the verification URL, the authorize URL and everything chela prints
 //! are never logged, never put in `Debug` output and never kept past the session. The log gets
-//! `chela-app: ai_login <action> <word>` with fixed words only. URLs live in host memory only,
-//! are opened through the system opener when they pass [`safe_https`], and what is opened is the
+//! `chela-app: ai_login <action> <word>` with fixed words only. The verification URL lives in host
+//! memory only. It must pass [`safe_https`] and be on the provider's own domain ([`pinned`]); it is
+//! opened only when the person presses "Open sign-in page" (`open_page`), and what is opened is the
 //! parsed copy (what is checked is what is used).
 //!
 //! One login at a time. Cancel stops chela's process group, but only before `authorized`: after
-//! it chela stores the login, so the host answers `too_late` and does not signal anything.
+//! it chela stores the login, so the host answers `too_late` and does not signal anything. If the
+//! app cannot be sure whether a login was stored (chela ended or hung after `authorized`, or a
+//! cancel raced it) the end is `maybe_saved`, never "nothing was saved".
 use crate::picker;
 use crate::setup_cmd::{Peek, kill_group, peek_exit, reap_bounded};
 use serde::{Deserialize, Serialize};
@@ -33,7 +36,8 @@ const CANCEL_WAIT: Duration = Duration::from_secs(8);
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
 /// After a terminal event or the end of stdout, chela gets this long to exit before its group is stopped.
 const EXIT_GRACE: Duration = Duration::from_secs(2);
-/// The same, once `authorized` was read: chela retries a busy store a few times.
+/// Once `authorized` was read chela stores the login (a busy store is retried for about 6.5 s). It is given this long, counted from
+/// `authorized`, and is then reported as `maybe_saved`.
 const STORE_GRACE: Duration = Duration::from_secs(15);
 /// The longest line read from chela, and the most bytes read in all. A real login prints under 1 KB.
 const LINE_MAX: usize = 8 * 1024;
@@ -45,11 +49,11 @@ const URL_MAX: usize = 2048;
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// The services chela can sign in to. A closed set: the page cannot name another, and each maps to one fixed argument.
+/// The services the app signs in to. A closed set: the page cannot name another, and each maps to one fixed argument. `chela login claude`
+/// signs in `anthropic`, which is not the app's Claude (Claude Code) row, so it is not offered.
 #[derive(Deserialize, Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LoginProvider {
-    Claude,
     Chatgpt,
     Grok,
 }
@@ -57,7 +61,6 @@ pub(crate) enum LoginProvider {
 impl LoginProvider {
     fn arg(self) -> &'static str {
         match self {
-            Self::Claude => "claude",
             Self::Chatgpt => "codex",
             Self::Grok => "grok",
         }
@@ -68,7 +71,7 @@ impl LoginProvider {
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
-    /// Whether this build and chela can sign in from the app (chela 1.62.0 or later, Unix).
+    /// Whether this build and chela can sign in from the app (chela 1.63.0 or later, Unix).
     Capability,
     Start {
         provider: LoginProvider,
@@ -114,6 +117,8 @@ pub(crate) enum Reason {
     /// chela could not start its local sign-in listener.
     Callback,
     Cancelled,
+    /// chela was approved and may have stored the login, but the app did not see the end: check the status.
+    MaybeSaved,
     Other,
 }
 
@@ -128,6 +133,7 @@ impl Reason {
             Self::Store => "store",
             Self::Callback => "callback",
             Self::Cancelled => "cancelled",
+            Self::MaybeSaved => "maybe_saved",
             Self::Other => "other",
         }
     }
@@ -155,14 +161,9 @@ pub(crate) fn reason_of(code: &str) -> Reason {
 #[derive(Serialize, Clone, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Event {
-    /// The code to show. `opened`: the host opened the sign-in page in the browser.
+    /// The code to show. The page is opened by the person (`open_page`), never by the host on its own.
     Device {
         code: String,
-        opened: bool,
-    },
-    /// Claude: `opened` is whether the browser was opened (by chela or, failing that, by the host).
-    Browser {
-        opened: bool,
     },
     Waiting,
     /// Approved: chela is storing the login. Cancel is no longer possible.
@@ -178,7 +179,6 @@ impl std::fmt::Debug for Event {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Device { .. } => "Event::Device",
-            Self::Browser { .. } => "Event::Browser",
             Self::Waiting => "Event::Waiting",
             Self::Authorized => "Event::Authorized",
             Self::Complete => "Event::Complete",
@@ -213,6 +213,7 @@ pub(crate) enum Reply {
     Cancelled,
     /// Approved already (chela is storing it) or over: not stopped.
     TooLate,
+    /// The sign-in page was handed to the system opener (not that the browser has shown it).
     Opened {
         opened: bool,
     },
@@ -283,6 +284,29 @@ pub(crate) fn safe_https(value: &str) -> Option<String> {
     (named && plain && text.is_ascii() && text.len() <= URL_MAX).then(|| text.to_owned())
 }
 
+/// The domain a provider's verification page must be on: chela's own pin (`CODEX_VERIFY_DOMAIN`, `GROK_VERIFY_DOMAIN`, chela#396/#441).
+const fn verify_domain(provider: LoginProvider) -> &'static str {
+    match provider {
+        LoginProvider::Chatgpt => "openai.com",
+        LoginProvider::Grok => "x.ai",
+    }
+}
+
+/// `url` (already through [`safe_https`]) is on the provider's domain or one of its subdomains: the same rule as chela's `pinned_uri`
+/// (the host is the domain, or ends with `.` and the domain; a look-alike suffix such as `evilopenai.com` is not).
+pub(crate) fn pinned(provider: LoginProvider, url: &str) -> bool {
+    let domain = verify_domain(provider);
+    url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .is_some_and(|host| {
+            host == domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|front| front.ends_with('.'))
+        })
+}
+
 /// A user code is what a device code can contain: ASCII letters, digits and `-`, 1 to [`CODE_MAX`] characters.
 fn clean_code(value: &str) -> Option<String> {
     let ok = (1..=CODE_MAX).contains(&value.len())
@@ -295,10 +319,6 @@ enum Line {
     Device {
         code: String,
         url: String,
-    },
-    Browser {
-        opened: bool,
-        url: Option<String>,
     },
     Waiting,
     Authorized,
@@ -313,7 +333,7 @@ enum Line {
 
 /// Reads one line. `None`: not an event at all (not JSON, not an object, no `event`), or a known event with a broken
 /// field (a code or URL that fails its check): the caller ends the login as failed.
-fn parse_line(line: &[u8]) -> Option<Line> {
+fn parse_line(line: &[u8], provider: LoginProvider) -> Option<Line> {
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
     let object = value.as_object()?;
     let kind = object.get("event")?.as_str()?;
@@ -322,18 +342,18 @@ fn parse_line(line: &[u8]) -> Option<Line> {
     }
     let text = |name: &str| object.get(name).and_then(serde_json::Value::as_str);
     Some(match kind {
-        "device_code" => Line::Device {
-            code: clean_code(text("user_code")?)?,
-            url: safe_https(text("verification_uri")?)?,
-        },
-        "browser" => {
-            let opened = object.get("opened")?.as_bool()?;
-            let url = if opened {
-                None
+        "device_code" => {
+            let code = clean_code(text("user_code")?)?;
+            let url = safe_https(text("verification_uri")?)?;
+            if pinned(provider, &url) {
+                Line::Device { code, url }
             } else {
-                Some(safe_https(text("authorize_url")?)?)
-            };
-            Line::Browser { opened, url }
+                // An address off the provider's domain is never kept or opened: the login ends with a fixed reason.
+                Line::Failed {
+                    reason: Reason::Service,
+                    retryable: false,
+                }
+            }
         }
         "waiting" => Line::Waiting,
         "authorized" => Line::Authorized,
@@ -351,12 +371,16 @@ fn parse_line(line: &[u8]) -> Option<Line> {
 /// What the run needs from the host, so tests drive it with a stub chela, a recording opener and a captured log.
 #[derive(Clone)]
 pub(crate) struct Host {
-    /// Opens a URL in the default browser: `true` when it was handed over.
+    /// Hands a URL to the system opener without waiting for the browser: `true` when it was handed over.
     pub open: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub log: Arc<dyn Fn(String) + Send + Sync>,
     /// Milliseconds a page may stop asking before an unapproved login is stopped (a test moves it).
     pub idle_limit_ms: Arc<AtomicU64>,
     pub poll_wait: Duration,
+    /// How long an approved login is given to finish storing, from `authorized` ([`STORE_GRACE`]).
+    pub store_grace: Duration,
+    /// The app is quitting ([`SHUTDOWN`]).
+    pub quitting: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl Host {
@@ -366,22 +390,35 @@ impl Host {
             log: Arc::new(crate::stop_log::warning),
             idle_limit_ms: Arc::new(AtomicU64::new(IDLE_LIMIT.as_millis() as u64)),
             poll_wait: POLL_WAIT,
+            store_grace: STORE_GRACE,
+            quitting: Arc::new(|| SHUTDOWN.load(Ordering::SeqCst)),
         }
     }
 }
 
-/// Hands an already-checked `https` URL to the system opener.
+/// Hands an already-checked `https` URL to the system opener. It does not wait for it: some openers stay until the browser is closed. A
+/// detached thread reaps the opener when it ends.
 fn open_in_browser(url: &str) -> bool {
     let Some(program) = crate::setup_cmd::opener() else {
         return false;
     };
-    std::process::Command::new(program)
+    let spawned = std::process::Command::new(program)
         .arg(url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .spawn();
+    match spawned {
+        Ok(mut child) => {
+            let reaper = std::thread::Builder::new()
+                .name("ai-login-open".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+            reaper.is_ok()
+        }
+        Err(_) => false,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -676,7 +713,7 @@ fn handle_logged(ctx: &Ctx<'_>, request: Request) -> Reply {
 /// Feeds chela's stdout, line by line, into a session.
 struct Pump<'a> {
     session: &'a Session,
-    host: &'a Host,
+    provider: LoginProvider,
     buf: Vec<u8>,
     total: usize,
     /// A line that could not be trusted: the login ends as failed.
@@ -719,7 +756,7 @@ impl Pump<'_> {
         if line.iter().all(u8::is_ascii_whitespace) || self.fatal || self.session.terminal() {
             return;
         }
-        let Some(parsed) = parse_line(line) else {
+        let Some(parsed) = parse_line(line, self.provider) else {
             // A line that is not an event ends the login as failed, unless it was approved already (see `feed`).
             self.fatal = !self.approved();
             return;
@@ -730,20 +767,8 @@ impl Pump<'_> {
                     return;
                 }
                 self.seen_device = true;
-                self.session.lock().url = Some(url.clone());
-                let opened = (self.host.open)(&url);
-                self.session.push(Event::Device { code, opened });
-            }
-            Line::Browser { opened, url } => {
-                let opened = match url {
-                    // chela could not open it: the host tries once, then the page offers the button.
-                    Some(url) => {
-                        self.session.lock().url = Some(url.clone());
-                        (self.host.open)(&url)
-                    }
-                    None => opened,
-                };
-                self.session.push(Event::Browser { opened });
+                self.session.lock().url = Some(url);
+                self.session.push(Event::Device { code });
             }
             Line::Waiting => self.session.push(Event::Waiting),
             Line::Authorized => self.session.push(Event::Authorized),
@@ -771,7 +796,7 @@ fn drive(session: &Session, host: &Host, chela: &Path, provider: LoginProvider) 
     use std::io::Read;
     use std::process::{Command, Stdio};
     let failed = |reason, retryable| Event::Failed { reason, retryable };
-    if SHUTDOWN.load(Ordering::SeqCst) {
+    if (host.quitting)() {
         return session.finish(Some(failed(Reason::Other, true)));
     }
     let mut command = Command::new(chela);
@@ -812,7 +837,7 @@ fn drive(session: &Session, host: &Host, chela: &Path, provider: LoginProvider) 
     }
     let mut pump = Pump {
         session,
-        host,
+        provider,
         buf: Vec::new(),
         total: 0,
         fatal: false,
@@ -834,23 +859,36 @@ fn drive(session: &Session, host: &Host, chela: &Path, provider: LoginProvider) 
             }
         }
     };
+    // The end when none was read. Once approved chela may have stored the login, so the app cannot say nothing was saved.
+    let unsure = || {
+        if session.lock().authorized {
+            failed(Reason::MaybeSaved, true)
+        } else {
+            failed(Reason::Other, true)
+        }
+    };
     let mut winding_down: Option<Instant> = None;
     let fallback = loop {
         let eof = match read(&mut pump) {
             Ok(eof) => eof,
             Err(()) => {
                 stop(child);
-                break Some(failed(Reason::Other, false));
+                // A line that cannot be trusted (or a read error) before approval: not retryable. After it, only `maybe_saved` is true.
+                break Some(if session.lock().authorized {
+                    failed(Reason::MaybeSaved, true)
+                } else {
+                    failed(Reason::Other, false)
+                });
             }
         };
-        if winding_down.is_none() && (eof || session.terminal()) {
-            // An approved login is being stored: it is given time to finish, not cut off.
-            let grace = if session.lock().authorized {
-                STORE_GRACE
-            } else {
-                EXIT_GRACE
-            };
-            winding_down = Some(Instant::now() + grace);
+        let approved = session.lock().authorized;
+        if winding_down.is_none() {
+            // An approved login is being stored: it is given time to finish, counted from `authorized`, and not cut off before.
+            if approved {
+                winding_down = Some(Instant::now() + host.store_grace);
+            } else if eof || session.terminal() {
+                winding_down = Some(Instant::now() + EXIT_GRACE);
+            }
         }
         match peek_exit(&mut child) {
             Peek::Exited(_) => {
@@ -860,12 +898,12 @@ fn drive(session: &Session, host: &Host, chela: &Path, provider: LoginProvider) 
                 pump.flush();
                 let _ = child.wait();
                 // End of output with no terminal event is a failure (cancelled by a signal, or crashed).
-                break Some(failed(Reason::Other, true));
+                break Some(unsure());
             }
             Peek::Running => {}
             Peek::Lost => {
                 let _ = child.try_wait();
-                break Some(failed(Reason::Other, true));
+                break Some(unsure());
             }
         }
         // A cancel is honoured only if, after one more read, `authorized` has still not arrived.
@@ -880,8 +918,25 @@ fn drive(session: &Session, host: &Host, chela: &Path, provider: LoginProvider) 
             } else {
                 drop(state);
                 stop(child);
-                session.push(failed(Reason::Cancelled, true));
-                session.lock().cancel = CancelState::Stopped;
+                // chela may have written `authorized` and stored the login before the signal landed. Now that it is reaped,
+                // what it left in the pipe is all there is: read it once more before saying anything was or was not saved.
+                let _ = read(&mut pump);
+                pump.flush();
+                let state = session.lock();
+                let (ended, authorized) = (terminal_in(&state), state.authorized);
+                drop(state);
+                if !ended {
+                    session.push(if authorized {
+                        failed(Reason::MaybeSaved, true)
+                    } else {
+                        failed(Reason::Cancelled, true)
+                    });
+                }
+                session.lock().cancel = if ended || authorized {
+                    CancelState::TooLate
+                } else {
+                    CancelState::Stopped
+                };
                 session.changed.notify_all();
                 break None;
             }
@@ -892,12 +947,14 @@ fn drive(session: &Session, host: &Host, chela: &Path, provider: LoginProvider) 
                 && state.last_poll.elapsed()
                     > Duration::from_millis(host.idle_limit_ms.load(Ordering::SeqCst))
         };
-        if SHUTDOWN.load(Ordering::SeqCst)
-            || idle
-            || winding_down.is_some_and(|t| Instant::now() >= t)
-        {
+        // Quitting the app does not cut an approved login off mid-save: chela finishes it (the app waits a few seconds for it).
+        let quit = (host.quitting)() && !approved;
+        if quit || idle || winding_down.is_some_and(|t| Instant::now() >= t) {
             stop(child);
-            break Some(failed(Reason::Other, true));
+            // The end of what chela wrote, now that it is reaped: a `login_complete` may be in it.
+            let _ = read(&mut pump);
+            pump.flush();
+            break Some(unsure());
         }
         std::thread::sleep(Duration::from_millis(5));
     };

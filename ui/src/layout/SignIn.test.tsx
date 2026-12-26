@@ -11,7 +11,7 @@ import { LOGIN_REASONS, type LoginProvider } from "../bridge/ai-login";
 import { loginHost } from "../test/login-host";
 import { a11yViolations } from "../test/axe";
 import type { Provider } from "../protocol";
-import { applyEvent, cancellable, SignInDialog, SignInProvider, useSignIn, type Phase } from "./SignIn";
+import { applyEvent, cancellable, SignInProvider, useSignIn, type Phase } from "./SignIn";
 
 const CODE = "WDJB-MJHT";
 let host = loginHost();
@@ -40,12 +40,14 @@ async function mount(options: Parameters<typeof loginHost>[0] = {}, harness: Par
   return u;
 }
 const dialog = () => screen.getByRole("dialog");
+/** The words appear in the dialog and again in its one live region (for a screen reader), so a visible text is the first match. */
+const findText = async (text: string) => (await screen.findAllByText(text))[0]!;
 async function openDevice(u: ReturnType<typeof userEvent.setup>, source?: "settings" | "chat") {
   await u.click(screen.getByRole("button", { name: "Opener" }));
   await screen.findByRole("dialog");
   void source;
-  act(() => host.push({ type: "device", code: CODE, opened: true }));
-  await screen.findByText(CODE);
+  act(() => host.push({ type: "device", code: CODE }));
+  await findText(CODE);
 }
 
 beforeEach(async () => {
@@ -56,23 +58,24 @@ afterEach(() => { cleanup(); host.uninstall(); });
 
 describe("applyEvent", () => {
   const cases: [Phase, Parameters<typeof applyEvent>[1], Phase][] = [
-    [{ kind: "starting" }, { type: "device", code: CODE, opened: true }, { kind: "device", code: CODE, opened: true, waiting: false }],
-    [{ kind: "device", code: CODE, opened: true, waiting: false }, { type: "waiting" }, { kind: "device", code: CODE, opened: true, waiting: true }],
-    [{ kind: "starting" }, { type: "browser", opened: false }, { kind: "browser", opened: false }],
-    [{ kind: "device", code: CODE, opened: true, waiting: true }, { type: "authorized" }, { kind: "finishing" }],
+    [{ kind: "starting" }, { type: "device", code: CODE }, { kind: "device", code: CODE, waiting: false }],
+    [{ kind: "device", code: CODE, waiting: false }, { type: "waiting" }, { kind: "device", code: CODE, waiting: true }],
+    [{ kind: "device", code: CODE, waiting: true }, { type: "authorized" }, { kind: "finishing" }],
     [{ kind: "finishing" }, { type: "complete" }, { kind: "success" }],
-    [{ kind: "finishing" }, { type: "failed", reason: "store", retryable: true }, { kind: "failed", reason: "store", retryable: true }],
-    [{ kind: "finishing" }, { type: "device", code: "NEW-CODE", opened: true }, { kind: "finishing" }],
+    // Before approval a failure is "nothing was saved"; after it, that is never said.
+    [{ kind: "device", code: CODE, waiting: true }, { type: "failed", reason: "timed_out", retryable: true }, { kind: "failed", reason: "timed_out", retryable: true, nothingSaved: true }],
+    [{ kind: "finishing" }, { type: "failed", reason: "store", retryable: true }, { kind: "failed", reason: "store", retryable: true, nothingSaved: false }],
+    [{ kind: "device", code: CODE, waiting: true }, { type: "failed", reason: "maybe_saved", retryable: true }, { kind: "failed", reason: "maybe_saved", retryable: true, nothingSaved: false }],
+    [{ kind: "finishing" }, { type: "device", code: "NEW-CODE" }, { kind: "finishing" }],
     [{ kind: "success" }, { type: "failed", reason: "other", retryable: true }, { kind: "success" }],
-    [{ kind: "failed", reason: "other", retryable: true }, { type: "complete" }, { kind: "failed", reason: "other", retryable: true }],
+    [{ kind: "failed", reason: "other", retryable: true, nothingSaved: true }, { type: "complete" }, { kind: "failed", reason: "other", retryable: true, nothingSaved: true }],
   ];
   it.each(cases)("%j + %j", (from, event, to) => expect(applyEvent(from, event)).toEqual(to));
 
   it("can be stopped only before the approval", () => {
     expect(cancellable({ kind: "starting" })).toBe(true);
-    expect(cancellable({ kind: "device", code: CODE, opened: true, waiting: false })).toBe(true);
-    expect(cancellable({ kind: "browser", opened: true })).toBe(true);
-    for (const phase of [{ kind: "finishing" }, { kind: "success" }, { kind: "failed", reason: "other", retryable: true }, { kind: "terminal" }] as Phase[]) expect(cancellable(phase)).toBe(false);
+    expect(cancellable({ kind: "device", code: CODE, waiting: false })).toBe(true);
+    for (const phase of [{ kind: "finishing" }, { kind: "success" }, { kind: "failed", reason: "other", retryable: true, nothingSaved: true }, { kind: "terminal" }] as Phase[]) expect(cancellable(phase)).toBe(false);
   });
 });
 
@@ -116,12 +119,12 @@ describe("the device sign-in", () => {
     const u = await mount();
     await u.click(screen.getByRole("button", { name: "Opener" }));
     const box = await screen.findByRole("dialog", { name: "Sign in to ChatGPT" });
-    expect(within(box).getByText("Signing in…")).toBeInTheDocument();
+    expect(within(box).getAllByText("Signing in…").length).toBeGreaterThan(0);
     expect(within(box).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
     expect(screen.getByTestId("state").textContent).toBe("true|chatgpt|-|0");
     expect(host.calls.find((c) => c.action === "start")).toEqual({ action: "start", provider: "chatgpt" });
 
-    act(() => host.push({ type: "device", code: CODE, opened: true }));
+    act(() => host.push({ type: "device", code: CODE }));
     await within(box).findByText(CODE);
     expect(within(box).getByRole("button", { name: "Open sign-in page" })).toBeInTheDocument();
     expect(within(box).getByRole("button", { name: "Copy code" })).toBeInTheDocument();
@@ -164,9 +167,9 @@ describe("the device sign-in", () => {
     await openDevice(u);
     act(() => host.push({ type: "waiting" }));
     act(() => host.push({ type: "authorized" }));
-    expect(await screen.findByText("Almost done. Saving your sign-in…")).toBeInTheDocument();
+    expect(await findText("Almost done. Saving your sign-in…")).toBeInTheDocument();
     act(() => host.push({ type: "complete" }, true));
-    expect(await screen.findByText("You’re signed in to ChatGPT.")).toBeInTheDocument();
+    expect(await findText("You’re signed in to ChatGPT.")).toBeInTheDocument();
     const done = screen.getByRole("button", { name: "Done" });
     expect(done).toHaveFocus();
     await u.click(done);
@@ -181,7 +184,7 @@ describe("the device sign-in", () => {
     await openDevice(u);
     act(() => host.push({ type: "authorized" }));
     act(() => host.push({ type: "complete" }, true));
-    expect(await screen.findByText("You’re signed in to ChatGPT. Send your message again.")).toBeInTheDocument();
+    expect(await findText("You’re signed in to ChatGPT. Send your message again.")).toBeInTheDocument();
   });
 
   it("a Thai page gets Thai words and the dash is spelled in Thai", async () => {
@@ -189,8 +192,8 @@ describe("the device sign-in", () => {
     const u = await mount();
     await u.click(screen.getByRole("button", { name: "Opener" }));
     await screen.findByRole("dialog", { name: "เข้าสู่ระบบ ChatGPT" });
-    act(() => host.push({ type: "device", code: CODE, opened: true }));
-    await screen.findByText(CODE);
+    act(() => host.push({ type: "device", code: CODE }));
+    await findText(CODE);
     expect(within(dialog()).getAllByText("W, D, J, B, ขีด, M, J, H, T").length).toBeGreaterThan(0);
     expect(within(dialog()).getByRole("button", { name: "คัดลอกรหัส" })).toBeInTheDocument();
   });
@@ -228,7 +231,7 @@ describe("Esc and Cancel", () => {
     const u = await mount();
     await openDevice(u);
     act(() => host.push({ type: "authorized" }));
-    await screen.findByText("Almost done. Saving your sign-in…");
+    await findText("Almost done. Saving your sign-in…");
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Use Terminal instead" })).toBeNull();
     await u.keyboard("{Escape}");
@@ -236,7 +239,7 @@ describe("Esc and Cancel", () => {
     expect(host.count("cancel")).toBe(0);
     // It ends by itself.
     act(() => host.push({ type: "complete" }, true));
-    expect(await screen.findByText("You’re signed in to ChatGPT.")).toBeInTheDocument();
+    expect(await findText("You’re signed in to ChatGPT.")).toBeInTheDocument();
   });
 
   it("a Cancel that comes too late (approved a moment ago) leaves the dialog open and it carries on", async () => {
@@ -246,14 +249,14 @@ describe("Esc and Cancel", () => {
     await waitFor(() => expect(host.count("cancel")).toBe(1));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     act(() => host.push({ type: "authorized" }));
-    expect(await screen.findByText("Almost done. Saving your sign-in…")).toBeInTheDocument();
+    expect(await findText("Almost done. Saving your sign-in…")).toBeInTheDocument();
   });
 
   it("Esc closes a finished sign-in (a failure), without asking the host to cancel anything", async () => {
     const u = await mount();
     await openDevice(u);
     act(() => host.push({ type: "failed", reason: "timed_out", retryable: true }, true));
-    await screen.findByRole("alert");
+    await screen.findByRole("heading", { name: "Couldn’t sign in" });
     await u.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(host.count("cancel")).toBe(0);
@@ -278,15 +281,16 @@ describe("failures", () => {
     store: "chela couldn’t save your sign-in on this computer.",
     callback: "chela couldn’t start the sign-in on this computer. Close other sign-in windows, then try again.",
     cancelled: "Something went wrong.",
+    maybe_saved: "We couldn’t confirm that your sign-in was saved. Close this and check the list of AI services. If it isn’t there, try again.",
     other: "Something went wrong.",
   };
-  it.each(LOGIN_REASONS.filter((r) => r !== "cancelled"))("shows the fixed words for %s, then that nothing was saved", async (reason) => {
+  it.each(LOGIN_REASONS.filter((r) => r !== "cancelled" && r !== "maybe_saved"))("shows the fixed words for %s, then that nothing was saved", async (reason) => {
     const u = await mount();
     await openDevice(u);
     act(() => host.push({ type: "failed", reason, retryable: false }, true));
-    const alert = await screen.findByRole("alert");
-    expect(within(alert).getByText(REASON_WORDS[reason])).toBeInTheDocument();
-    expect(within(alert).getByText("Nothing was saved.")).toBeInTheDocument();
+    await screen.findByRole("heading", { name: "Couldn’t sign in" });
+    expect(within(dialog()).getByText(REASON_WORDS[reason])).toBeInTheDocument();
+    expect(within(dialog()).getByText("Nothing was saved.")).toBeInTheDocument();
     expect(within(dialog()).getByRole("heading", { name: "Couldn’t sign in" })).toBeInTheDocument();
   });
 
@@ -294,14 +298,14 @@ describe("failures", () => {
     const u = await mount();
     await openDevice(u);
     act(() => host.push({ type: "failed", reason: "network", retryable: true }, true));
-    await screen.findByRole("alert");
+    await screen.findByRole("heading", { name: "Couldn’t sign in" });
     expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
     await u.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(host.count("start")).toBe(2));
-    act(() => host.push({ type: "device", code: "NEXT-CODE", opened: true }));
-    expect(await screen.findByText("NEXT-CODE")).toBeInTheDocument();
+    act(() => host.push({ type: "device", code: "NEXT-CODE" }));
+    expect(await findText("NEXT-CODE")).toBeInTheDocument();
     act(() => host.push({ type: "failed", reason: "config_invalid", retryable: false }, true));
-    await screen.findByRole("alert");
+    await screen.findByRole("heading", { name: "Couldn’t sign in" });
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
     await u.click(screen.getByRole("button", { name: "Close" }));
@@ -312,7 +316,7 @@ describe("failures", () => {
     const u = await mount();
     await openDevice(u);
     act(() => host.push({ type: "failed", reason: "from_the_future", retryable: true }, true));
-    expect(await screen.findByText("Something went wrong.")).toBeInTheDocument();
+    expect(await findText("Something went wrong.")).toBeInTheDocument();
     expect(screen.queryByText("You’re signed in to ChatGPT.")).toBeNull();
   });
 
@@ -322,14 +326,17 @@ describe("failures", () => {
     await screen.findByRole("dialog");
     host.invoke.mockImplementation(async (_c, args) => (args?.request?.action === "next" ? { outcome: "unknown" } : { outcome: "other" }));
     act(() => host.push({ type: "waiting" }));
-    expect(await screen.findByText("Something went wrong.")).toBeInTheDocument();
+    // The login cannot be followed any more and the page cannot say it stopped: it is not "nothing was saved".
+    expect(await findText("We couldn’t confirm that your sign-in was saved. Close this and check the list of AI services. If it isn’t there, try again.")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing was saved.")).toBeNull();
   });
 
   it("a host that refuses to start (another sign-in is running) is a failure with Try again", async () => {
     const u = await mount();
     host.invoke.mockImplementation(async (_c, args) => (args?.request?.action === "start" ? { outcome: "busy" } : { outcome: "other" }));
     await u.click(screen.getByRole("button", { name: "Opener" }));
-    expect(await screen.findByText("Something went wrong.")).toBeInTheDocument();
+    expect(await findText("Another sign-in is still open. Finish or cancel it, then try again.")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing was saved.")).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 });
@@ -339,7 +346,7 @@ describe("Use Terminal instead", () => {
     const u = await mount();
     await openDevice(u);
     await u.click(screen.getByRole("button", { name: "Use Terminal instead" }));
-    expect(await screen.findByText("chela login codex")).toBeInTheDocument();
+    expect(await findText("chela login codex")).toBeInTheDocument();
     expect(host.count("cancel")).toBe(1);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
@@ -354,48 +361,149 @@ describe("Use Terminal instead", () => {
     const u = await mount({}, { provider: "grok" });
     await u.click(screen.getByRole("button", { name: "Opener" }));
     await screen.findByRole("dialog", { name: "Sign in to Grok" });
-    act(() => host.push({ type: "device", code: CODE, opened: false }));
+    act(() => host.push({ type: "device", code: CODE }));
     await u.click(await screen.findByRole("button", { name: "Use Terminal instead" }));
-    expect(await screen.findByText("chela login grok")).toBeInTheDocument();
+    expect(await findText("chela login grok")).toBeInTheDocument();
   });
 
   it("is not offered once chela is storing the login", async () => {
     const u = await mount({ cancel: "too_late" });
     await openDevice(u);
     act(() => host.push({ type: "authorized" }));
-    await screen.findByText("Almost done. Saving your sign-in…");
+    await findText("Almost done. Saving your sign-in…");
     expect(screen.queryByRole("button", { name: "Use Terminal instead" })).toBeNull();
   });
 });
 
-describe("the browser sign-in (Claude)", () => {
-  const renderClaude = async () => {
-    host = loginHost();
-    host.install();
-    const onClose = vi.fn();
-    const u = userEvent.setup();
-    render(<SignInDialog provider="claude" source="settings" onClose={onClose} />);
-    await screen.findByRole("dialog", { name: "Sign in to Claude" });
-    return { u, onClose };
-  };
+describe("when the page cannot be sure (the login may have been saved)", () => {
+  const SAVED = "We couldn’t confirm that your sign-in was saved. Close this and check the list of AI services. If it isn’t there, try again.";
 
-  it("says the browser was opened and waits", async () => {
-    await renderClaude();
-    act(() => host.push({ type: "browser", opened: true }));
-    expect(await screen.findByText("We opened your browser. Sign in to Claude there, then come back here.")).toBeInTheDocument();
-    expect(screen.getByText("Waiting for you to finish in your browser…")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Open sign-in page" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Use Terminal instead" })).toBeNull();
+  it("a Cancel the host answers after the login already succeeded changes nothing: it is success, never cancelled", async () => {
+    const u = await mount({ cancel: "unknown" });
+    await openDevice(u);
+    // The host answers the cancel only after the events that follow it: approved, stored, and the session handed over.
+    const release = host.holdCancel();
+    await u.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(host.count("cancel")).toBe(1));
+    act(() => host.push({ type: "authorized" }));
+    act(() => host.push({ type: "complete" }, true));
+    expect(await findText("You’re signed in to ChatGPT.")).toBeInTheDocument();
+    release();
+    await act(async () => {});
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByText(/cancelled/i)).toBeNull();
+    await u.click(screen.getByRole("button", { name: "Done" }));
+    expect(onSignedIn).toHaveBeenCalledTimes(1);
+    // Signed in, not cancelled: the list reads the status again.
+    expect(screen.getByTestId("state").textContent).toBe("true|-|-|1");
   });
 
-  it("when the browser could not be opened it offers the button, which asks the host (the page has no link)", async () => {
-    const { u } = await renderClaude();
-    act(() => host.push({ type: "browser", opened: false }));
-    await screen.findByText("We couldn’t open your browser.");
-    expect(screen.getByText("Press the button to open the sign-in page yourself, then come back here.")).toBeInTheDocument();
-    await u.click(screen.getByRole("button", { name: "Open sign-in page" }));
-    await waitFor(() => expect(host.count("open_page")).toBe(1));
-    expect(dialog().innerHTML).not.toMatch(/https?:/);
+  it("the same for Esc, and an `unknown` answer alone is not a cancel", async () => {
+    const u = await mount({ cancel: "unknown" });
+    await openDevice(u);
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(host.count("cancel")).toBe(1));
+    await act(async () => {});
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("state").textContent).toBe("true|chatgpt|-|0");
+  });
+
+  it("a poll that fails is tried once more, then the host's login is stopped first: only a confirmed stop says nothing was saved", async () => {
+    const u = await mount();
+    await openDevice(u);
+    host.invoke.mockImplementation(async (_c, args) => {
+      const action = args?.request?.action;
+      if (action === "next") throw new Error("lost");
+      return action === "cancel" ? { outcome: "cancelled" } : { outcome: "other" };
+    });
+    act(() => host.push({ type: "waiting" }));
+    expect(await findText("Something went wrong.")).toBeInTheDocument();
+    expect(within(dialog()).getByText("Nothing was saved.")).toBeInTheDocument();
+    expect(host.invoke.mock.calls.filter(([, a]) => (a as { request?: { action?: string } } | undefined)?.request?.action === "next").length).toBeGreaterThanOrEqual(2);
+    expect(host.invoke.mock.calls.some(([, a]) => (a as { request?: { action?: string } } | undefined)?.request?.action === "cancel")).toBe(true);
+  });
+
+  it("a poll that fails while the host cannot confirm a stop says the login may have been saved, and the list is read again", async () => {
+    const u = await mount();
+    await openDevice(u);
+    host.invoke.mockImplementation(async (_c, args) => {
+      const action = args?.request?.action;
+      if (action === "next") throw new Error("lost");
+      return action === "cancel" ? { outcome: "too_late" } : { outcome: "other" };
+    });
+    act(() => host.push({ type: "waiting" }));
+    expect(await findText(SAVED)).toBeInTheDocument();
+    expect(screen.queryByText("Nothing was saved.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    // The list that shows the status is told to read it again, without waiting for Close.
+    expect(screen.getByTestId("state").textContent).toBe("true|chatgpt|-|1");
+    expect(onSignedIn).not.toHaveBeenCalled();
+  });
+
+  it("the host's own maybe-saved end, and any failure after approval, never says nothing was saved", async () => {
+    const u = await mount();
+    await openDevice(u);
+    act(() => host.push({ type: "authorized" }));
+    act(() => host.push({ type: "failed", reason: "maybe_saved", retryable: true }, true));
+    expect(await findText(SAVED)).toBeInTheDocument();
+    expect(screen.queryByText("Nothing was saved.")).toBeNull();
+    await u.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("state").textContent).toBe("true|-|-|1");
+  });
+
+  it("a failure chela reports after approval (it could not store) does not say nothing was saved either", async () => {
+    const u = await mount();
+    await openDevice(u);
+    act(() => host.push({ type: "authorized" }));
+    act(() => host.push({ type: "failed", reason: "store", retryable: true }, true));
+    expect(await findText("chela couldn’t save your sign-in on this computer.")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing was saved.")).toBeNull();
+  });
+
+  it("the host ending the login after approval with no result is maybe saved, not a plain failure", async () => {
+    const u = await mount();
+    await openDevice(u);
+    act(() => host.push({ type: "authorized" }, true));
+    expect(await findText(SAVED)).toBeInTheDocument();
+  });
+});
+
+describe("small things", () => {
+  it("a Copy that fails says so and keeps the code on screen", async () => {
+    const u = await mount();
+    await openDevice(u);
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("denied"));
+    await u.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(await screen.findByRole("button", { name: "Couldn’t copy. Select the code and copy it yourself." })).toBeInTheDocument();
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+  });
+
+  it("one live region is there from the start and its words change with the step", async () => {
+    const u = await mount();
+    await u.click(screen.getByRole("button", { name: "Opener" }));
+    const box = await screen.findByRole("dialog");
+    const live = box.querySelector("[data-sign-in-live]")!;
+    expect(live).toHaveAttribute("role", "status");
+    expect(live).toHaveAttribute("aria-live", "polite");
+    await waitFor(() => expect(live.textContent).toBe("Signing in…"));
+    act(() => host.push({ type: "device", code: CODE }));
+    await waitFor(() => expect(live.textContent).toBe("Your code is W, D, J, B, dash, M, J, H, T. Enter it on the sign-in page."));
+    act(() => host.push({ type: "authorized" }));
+    await waitFor(() => expect(live.textContent).toBe("Almost done. Saving your sign-in…"));
+    act(() => host.push({ type: "complete" }, true));
+    await waitFor(() => expect(live.textContent).toBe("You’re signed in to ChatGPT."));
+    // The same element all along, and the only status region in the dialog.
+    expect(box.querySelector("[data-sign-in-live]")).toBe(live);
+    expect(box.querySelectorAll('[role="status"], [role="alert"], [aria-live]')).toHaveLength(1);
+  });
+
+  it("Cancel is the last button and the row is right-aligned, like the mockup", async () => {
+    const u = await mount();
+    await openDevice(u);
+    const buttons = within(dialog()).getAllByRole("button").map((b) => b.textContent);
+    expect(buttons.at(-1)).toBe("Cancel");
+    expect(buttons[0]).toMatch(/Open sign-in page/);
   });
 });
 
@@ -405,7 +513,7 @@ describe("a11y and wording", () => {
     await u.click(screen.getByRole("button", { name: "Opener" }));
     const states: (() => void)[] = [
       () => {},
-      () => host.push({ type: "device", code: CODE, opened: true }),
+      () => host.push({ type: "device", code: CODE }),
       () => host.push({ type: "authorized" }),
       () => host.push({ type: "failed", reason: "timed_out", retryable: true }, true),
     ];
@@ -436,7 +544,7 @@ describe("a11y and wording", () => {
 
   it("every sign-in string exists in EN, TH, JA and ZH with the same {{holes}}, and none says bridge or a technical word", () => {
     const keys = Object.keys(en).filter((k) => k.startsWith("ai.login.") || k === "err.sign_in_required.fix_login");
-    expect(keys.length).toBeGreaterThanOrEqual(38);
+    expect(keys.length).toBeGreaterThanOrEqual(36);
     const holes = (value: string) => (value.match(/{{\w+}}/g) ?? []).sort();
     for (const [lang, dict] of [["th", th], ["ja", ja], ["zh", zh]] as const) {
       for (const key of keys) {
@@ -458,6 +566,6 @@ describe("a11y and wording", () => {
     for (const reason of LOGIN_REASONS.filter((r) => r !== "cancelled")) {
       for (const dict of [en, th, ja, zh] as Record<string, string>[]) expect(dict[`ai.login.failed.${reason}`], reason).toBeTruthy();
     }
-    expect<LoginProvider[]>(["claude", "chatgpt", "grok"]).toHaveLength(3);
+    expect<LoginProvider[]>(["chatgpt", "grok"]).toHaveLength(2);
   });
 });

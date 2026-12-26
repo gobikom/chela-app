@@ -11,6 +11,8 @@ type Request = { action: string; [key: string]: unknown };
 export function loginHost(options: { available?: boolean; cancel?: "cancelled" | "too_late" | "unknown" } = {}) {
   const { available = true } = options;
   let cancelAnswer = options.cancel ?? "cancelled";
+  /** While set, `cancel` waits for it: a cancel that is answered after the events that follow it. */
+  let cancelGate: Promise<void> | null = null;
   const calls: Request[] = [];
   let nextId = 1;
   let items: Item[] = [];
@@ -29,6 +31,7 @@ export function loginHost(options: { available?: boolean; cancel?: "cancelled" |
         return { outcome: "events", events: items.filter((item) => item.seq > after), done };
       }
       case "cancel": {
+        if (cancelGate) await cancelGate;
         if (cancelAnswer === "cancelled") host.push({ type: "failed", reason: "cancelled", retryable: true }, true);
         return { outcome: cancelAnswer };
       }
@@ -47,6 +50,12 @@ export function loginHost(options: { available?: boolean; cancel?: "cancelled" |
       const waiting = wake;
       wake = [];
       waiting.forEach((resolve) => resolve());
+    },
+    /** Holds every `cancel` answer until the returned function is called. */
+    holdCancel() {
+      let release = () => {};
+      cancelGate = new Promise<void>((resolve) => { release = resolve; });
+      return () => { cancelGate = null; release(); };
     },
     /** What `cancel` answers from now on. */
     answerCancel(answer: "cancelled" | "too_late" | "unknown") { cancelAnswer = answer; },

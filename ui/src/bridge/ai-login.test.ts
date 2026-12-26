@@ -68,10 +68,10 @@ describe("the sign-in client", () => {
       outcome: "events",
       done: false,
       events: [
-        { seq: 1, type: "device", code: "WDJB-MJHT", opened: true },
-        { seq: 2, type: "device", code: "has space", opened: true },
-        { seq: 3, type: "device", code: "A".repeat(33), opened: true },
-        { seq: 4, type: "browser", opened: false },
+        { seq: 1, type: "device", code: "WDJB-MJHT" },
+        { seq: 2, type: "device", code: "has space" },
+        { seq: 3, type: "device", code: "A".repeat(33) },
+        { seq: 4, type: "browser", opened: false }, // not an event any more: dropped
         { seq: 5, type: "failed", reason: "made_up", retryable: true },
         { seq: 6, type: "failed", reason: "timed_out", retryable: "yes" },
         { seq: 7, type: "mystery" },
@@ -85,8 +85,8 @@ describe("the sign-in client", () => {
     }));
     const batch = await nextEvents(1, 0);
     if (typeof batch === "string") throw new Error(batch);
-    expect(batch.events.map((e) => e.seq)).toEqual([1, 4, 8, 9]);
-    expect(batch.events[2]).toEqual({ seq: 8, type: "failed", reason: "denied", retryable: false });
+    expect(batch.events.map((e) => e.seq)).toEqual([1, 8, 9]);
+    expect(batch.events[1]).toEqual({ seq: 8, type: "failed", reason: "denied", retryable: false });
     expect(JSON.stringify(batch)).not.toContain("x.test");
   });
 

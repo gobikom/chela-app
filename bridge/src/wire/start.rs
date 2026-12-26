@@ -187,9 +187,10 @@ pub fn supports_skills_on_claude_code(found: &str) -> bool {
     })
 }
 
-/// The chela versions that have `chela login <claude|codex|grok> --json` (chela#50 parts B and C, first tagged v1.62.0): the
-/// machine-readable sign-in the app's own sign-in dialog drives (#434). Older ones only print text for a Terminal.
-pub const LOGIN_JSON: &str = ">=1.62.0";
+/// The chela versions the app's own sign-in dialog (#434) drives with `chela login <codex|grok> --json`. The command first shipped in
+/// v1.62.0 (chela#50 parts B and C), but only 1.63.0 pins the verification page to the provider's domain, restricts the user code to
+/// letters, digits and `-`, and retries a busy store (chela#396, #441), so 1.62.x is not enough. Older ones only print text for a Terminal.
+pub const LOGIN_JSON: &str = ">=1.63.0";
 
 /// Whether a `chela --version` number has `chela login --json` ([`LOGIN_JSON`]).
 pub fn supports_login_json(found: &str) -> bool {
@@ -1858,11 +1859,11 @@ pwd -P > ran
     }
 
     #[test]
-    fn login_json_is_chela_1_62_and_later() {
-        for yes in ["1.62.0", "1.64.0+767b01b", "1.99.3"] {
+    fn login_json_is_chela_1_63_and_later() {
+        for yes in ["1.63.0", "1.64.0+767b01b", "1.99.3"] {
             assert!(supports_login_json(yes), "{yes}");
         }
-        for no in ["1.61.9", "1.56.0", "garbage", ""] {
+        for no in ["1.62.0", "1.62.9", "1.61.9", "1.56.0", "garbage", ""] {
             assert!(!supports_login_json(no), "{no}");
         }
     }

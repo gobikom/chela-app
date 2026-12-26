@@ -5,6 +5,7 @@ import type { Provider } from "../protocol";
 import { Button } from "../ui/Button";
 import { CopyCommand } from "../ui/CopyCommand";
 import { Dialog } from "../ui/Dialog";
+import { Icon } from "../ui/icons";
 import { Notice } from "../ui/Notice";
 import { PROVIDER_LETTER, ProviderTile } from "../ui/ProviderTile";
 import { LOGIN_COMMAND } from "./login-command";
@@ -18,33 +19,37 @@ import { LOGIN_COMMAND } from "./login-command";
 /** What the dialog shows. */
 export type Phase =
   | { kind: "starting" }
-  | { kind: "device"; code: string; opened: boolean; waiting: boolean }
-  | { kind: "browser"; opened: boolean }
+  | { kind: "device"; code: string; waiting: boolean }
   | { kind: "finishing" }
   | { kind: "success" }
-  | { kind: "failed"; reason: LoginReason; retryable: boolean }
+  /** `nothingSaved`: the login was stopped or failed before chela's `authorized`, so it is true that nothing was saved. After approval it is not said. */
+  | { kind: "failed"; reason: ShownReason; retryable: boolean; nothingSaved: boolean }
   | { kind: "terminal" };
+
+/** What the dialog can say about a failure: the host's closed list, and two reasons only this page knows (another sign-in is open; chela is too old). */
+export type ShownReason = LoginReason | "busy" | "update";
 
 /** The phase after one event. A finished login (success or failure) never changes; after `authorized` only the two terminal events do. */
 export function applyEvent(phase: Phase, event: LoginEvent): Phase {
   if (phase.kind === "success" || phase.kind === "failed" || phase.kind === "terminal") return phase;
   if (event.type === "complete") return { kind: "success" };
-  if (event.type === "failed") return { kind: "failed", reason: event.reason, retryable: event.retryable };
+  if (event.type === "failed") return { kind: "failed", reason: event.reason, retryable: event.retryable, nothingSaved: phase.kind !== "finishing" && event.reason !== "maybe_saved" };
   if (phase.kind === "finishing") return phase;
   switch (event.type) {
-    case "device": return { kind: "device", code: event.code, opened: event.opened, waiting: false };
-    case "browser": return { kind: "browser", opened: event.opened };
+    case "device": return { kind: "device", code: event.code, waiting: false };
     case "waiting": return phase.kind === "device" ? { ...phase, waiting: true } : phase;
     case "authorized": return { kind: "finishing" };
   }
 }
 
 /** The login can still be stopped: nothing is stored before `authorized`. */
-export const cancellable = (phase: Phase): boolean => phase.kind === "starting" || phase.kind === "device" || phase.kind === "browser";
+export const cancellable = (phase: Phase): boolean => phase.kind === "starting" || phase.kind === "device";
 
 /** The reasons the dialog has words for; any other falls to `other` (the host's list is closed, so this is a guard). */
-const REASON_KEYS: Record<LoginReason, string> = {
-  timed_out: "timed_out", denied: "denied", network: "network", service: "service", config_invalid: "config_invalid", store: "store", callback: "callback", cancelled: "other", other: "other",
+const REASON_KEYS: Record<ShownReason, string> = {
+  timed_out: "ai.login.failed.timed_out", denied: "ai.login.failed.denied", network: "ai.login.failed.network", service: "ai.login.failed.service",
+  config_invalid: "ai.login.failed.config_invalid", store: "ai.login.failed.store", callback: "ai.login.failed.callback", cancelled: "ai.login.failed.other",
+  maybe_saved: "ai.login.failed.maybe_saved", other: "ai.login.failed.other", busy: "ai.login.busy", update: "ai.login.failed.update",
 };
 
 type Source = "settings" | "chat";
@@ -106,6 +111,7 @@ export function SignInProvider({ children }: { children: ReactNode }) {
           provider={dialog.provider}
           source={dialog.source}
           opener={dialog.opener}
+          onUnsure={() => setSignedIn((now) => ({ provider: dialog.provider, count: (now?.count ?? 0) + 1 }))}
           onClose={(result) => {
             if (result === "cancelled") setCancelledFor(dialog.provider);
             if (result === "signed_in") {
@@ -120,8 +126,8 @@ export function SignInProvider({ children }: { children: ReactNode }) {
   );
 }
 
-const SERVICE_KEY: Record<LoginProvider, string> = { claude: "ai.login.service_claude", chatgpt: "ai.provider.chatgpt", grok: "ai.provider.grok" };
-const TILE_PROVIDER: Record<LoginProvider, Provider> = { claude: "anthropic", chatgpt: "chatgpt", grok: "grok" };
+const SERVICE_KEY: Record<LoginProvider, string> = { chatgpt: "ai.provider.chatgpt", grok: "ai.provider.grok" };
+const TILE_PROVIDER: Record<LoginProvider, Provider> = { chatgpt: "chatgpt", grok: "grok" };
 
 /**
  * The login's lifecycle: starts it, follows the host's events and stops it when asked. `run` restarts it (Try again). The sign-in code lives in
@@ -149,31 +155,43 @@ function useLoginFlow(provider: LoginProvider, run: number) {
     void (async () => {
       const started = await startLogin(provider);
       if (typeof started === "string") {
-        if (alive) show({ kind: "failed", reason: started === "unsupported" ? "config_invalid" : "other", retryable: started !== "unsupported" });
+        // Nothing ran, so nothing was saved; for `busy` and `update` the reason says it all.
+        if (alive) show({ kind: "failed", reason: started === "busy" ? "busy" : started === "unsupported" ? "update" : "other", retryable: started !== "unsupported", nothingSaved: started !== "busy" && started !== "unsupported" });
         return;
       }
       if (!alive) { void cancelLogin(started.id); return; }
       id.current = started.id;
-      if (wanted.current) {
+      if (wanted.current && (await cancelLogin(started.id)) === "cancelled" && alive) { stopped.current = true; if (!quiet.current) setCancelled(true); return; }
+      const over = () => now.current.kind === "success" || now.current.kind === "failed";
+      // The poll is lost (the call failed, or the host has no such login). The page cannot tell what happened, so it never says "nothing was saved"
+      // on a guess: it stops the host's login first, and only a confirmed stop is "nothing saved".
+      const lost = async () => {
+        stopped.current = true;
         const answer = await cancelLogin(started.id);
-        if (alive && (answer === "cancelled" || answer === "gone")) { stopped.current = true; if (!quiet.current) setCancelled(true); return; }
-      }
+        if (!alive || over()) return;
+        show(answer === "cancelled" ? { kind: "failed", reason: "other", retryable: true, nothingSaved: true } : { kind: "failed", reason: "maybe_saved", retryable: true, nothingSaved: false });
+      };
       let after = 0;
+      let retried = false;
       while (alive) {
         const batch = await nextEvents(started.id, after);
         if (!alive) return;
         if (typeof batch === "string") {
-          if (!(now.current.kind === "success" || now.current.kind === "failed")) show({ kind: "failed", reason: "other", retryable: true });
+          if (over()) return;
+          // One failed call is tried again; a second one, or a login the host no longer has, is lost.
+          if (batch === "failed" && !retried) { retried = true; continue; }
+          await lost();
           return;
         }
+        retried = false;
         for (const event of batch.events) {
           after = event.seq;
           if (event.type === "failed" && event.reason === "cancelled") { stopped.current = true; if (!quiet.current) setCancelled(true); return; }
           show(applyEvent(now.current, event));
         }
         if (batch.done) {
-          // The host ended it without a terminal event we could read: a failure, never a silent success.
-          if (!(now.current.kind === "success" || now.current.kind === "failed")) show({ kind: "failed", reason: "other", retryable: true });
+          // The host ended it without a terminal event we could read: a failure, never a silent success. After `authorized` it is not "nothing saved".
+          if (!over()) show({ kind: "failed", reason: now.current.kind === "finishing" ? "maybe_saved" : "other", retryable: true, nothingSaved: now.current.kind !== "finishing" });
           return;
         }
       }
@@ -188,15 +206,20 @@ function useLoginFlow(provider: LoginProvider, run: number) {
     if (!cancellable(now.current)) return;
     if (id.current === null) { wanted.current = true; return; }
     const answer = await cancelLogin(id.current);
-    // `too_late`: approved while the button was pressed; the events that follow say so.
-    if (answer === "cancelled" || answer === "gone") { stopped.current = true; setCancelled(true); }
+    // `too_late`: approved while the button was pressed. `gone`: the login ended and its events were handed over already. Either way the
+    // events say how it ended, so only a confirmed stop is a cancel (and never once the login succeeded).
+    if (answer === "cancelled" && now.current.kind !== "success") { stopped.current = true; setCancelled(true); }
   }, []);
   const openPage = useCallback(() => { if (id.current !== null) void openLoginPage(id.current); }, []);
   const toTerminal = useCallback(async () => {
     if (!cancellable(now.current)) return;
     quiet.current = true;
     if (id.current === null) wanted.current = true;
-    else if ((await cancelLogin(id.current)) === "too_late") { quiet.current = false; return; }
+    else {
+      const answer = await cancelLogin(id.current);
+      // Approved (or over) while it was pressed: the dialog goes on with what happens next.
+      if (answer === "too_late" || answer === "gone" || !cancellable(now.current)) { quiet.current = false; return; }
+    }
     stopped.current = true;
     show({ kind: "terminal" });
   }, [show]);
@@ -208,26 +231,49 @@ function spell(code: string, dash: string): string {
   return [...code].map((c) => (c === "-" ? dash : c)).join(", ");
 }
 
+/** Status line with a spinner. It is only drawn: what a screen reader hears comes from the dialog's one live region. */
 function Wait({ children }: { children: ReactNode }) {
   return (
-    <p role="status" aria-live="polite" aria-atomic="true" className="m-0 flex items-center gap-2.5 text-13.5 text-text2">
+    <p className="m-0 flex items-center gap-2.5 text-13.5 text-text2">
       <span aria-hidden="true" className="inline-block size-3.5 shrink-0 animate-spin rounded-full border-2 border-muted border-t-transparent motion-reduce:animate-none" />
       <span>{children}</span>
     </p>
   );
 }
 
-export function SignInDialog({ provider, source, opener, onClose }: { provider: LoginProvider; source: Source; opener?: HTMLElement | null; onClose: (result: "closed" | "cancelled" | "signed_in") => void }) {
+/** One numbered step: a circle with the number, then the step. */
+function Step({ n, children }: { n: number; children: ReactNode }) {
+  return (
+    <li className="flex items-start gap-3">
+      <span className="mt-px grid size-6 shrink-0 place-items-center rounded-full bg-ctl text-12 font-semibold text-fg">{n}</span>
+      <div className="flex min-w-0 flex-col items-start gap-2 pt-0.5 text-13.5 text-text2">{children}</div>
+    </li>
+  );
+}
+
+export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
+  provider: LoginProvider;
+  source: Source;
+  opener?: HTMLElement | null;
+  onClose: (result: "closed" | "cancelled" | "signed_in") => void;
+  /** The login may have been saved but the page could not see it end: the status list should be read again. */
+  onUnsure?: () => void;
+}) {
   const { t } = useTranslation();
   const [run, setRun] = useState(0);
   const { phase, cancelled, cancel, openPage, toTerminal } = useLoginFlow(provider, run);
-  const [copied, setCopied] = useState(false);
+  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const box = useRef<HTMLDivElement>(null);
   const ids = useId();
   const service = t(SERVICE_KEY[provider]);
-  const command = provider === "chatgpt" ? LOGIN_COMMAND.chatgpt : provider === "grok" ? LOGIN_COMMAND.grok : undefined;
+  const command = LOGIN_COMMAND[provider];
   const stoppable = cancellable(phase);
-  useEffect(() => { if (cancelled) onClose("cancelled"); }, [cancelled, onClose]);
+  // A late Cancel never wins over a login that already succeeded.
+  useEffect(() => { if (cancelled && phase.kind !== "success") onClose("cancelled"); }, [cancelled, phase.kind, onClose]);
+  const unsure = phase.kind === "failed" && phase.reason === "maybe_saved";
+  const tell = useRef(onUnsure);
+  tell.current = onUnsure;
+  useEffect(() => { if (unsure) tell.current?.(); }, [unsure]);
   // A new step puts focus on its main control (or on the dialog itself while chela is saving), so a key press never lands on a button that is gone or
   // was the last step's. A change inside a step (the code was copied, "waiting" arrived) moves nothing.
   useEffect(() => {
@@ -235,27 +281,40 @@ export function SignInDialog({ provider, source, opener, onClose }: { provider: 
     (root?.querySelector<HTMLElement>("[data-autofocus]") ?? root)?.focus();
   }, [phase.kind]);
   const shownCode = phase.kind === "device" ? phase.code : "";
-  useEffect(() => setCopied(false), [shownCode]);
+  useEffect(() => setCopy("idle"), [shownCode]);
   const finish = () => onClose(phase.kind === "success" ? "signed_in" : "closed");
   // Esc is Cancel while the login can be stopped, closes a finished one, and does nothing while chela is saving.
   const escape = () => {
     if (stoppable) void cancel();
     else if (phase.kind !== "finishing") finish();
   };
-  async function copy() {
+  async function copyCode() {
     if (phase.kind !== "device") return;
     try {
       await navigator.clipboard.writeText(phase.code);
-      setCopied(true);
+      setCopy("copied");
     } catch {
-      setCopied(false);
+      setCopy("failed");
     }
   }
   const title = `${ids}-title`;
-  const reason = phase.kind === "failed" ? REASON_KEYS[phase.reason] ?? "other" : null;
+  const reasonKey = phase.kind === "failed" ? REASON_KEYS[phase.reason] ?? REASON_KEYS.other : null;
+  const spelled = phase.kind === "device" ? spell(phase.code, t("ai.login.spelled.dash")) : "";
+  // The one live region: mounted with the dialog and empty, then its words change with the step, so every change is announced.
+  const words =
+    phase.kind === "starting" ? t("ai.login.status")
+    : phase.kind === "device" ? t("ai.login.device.announce", { spelled })
+    : phase.kind === "finishing" ? t("ai.login.finishing")
+    : phase.kind === "success" ? t(source === "chat" ? "ai.login.success_chat" : "ai.login.success", { service })
+    : phase.kind === "failed" && reasonKey !== null ? `${t(reasonKey, { service })}${phase.nothingSaved ? ` ${t("ai.login.failed.nothing_saved")}` : ""}`
+    : "";
+  const [said, setSaid] = useState("");
+  useEffect(() => setSaid(words), [words]);
+  const copyLabel = copy === "copied" ? "ai.login.device.copied" : copy === "failed" ? "ai.login.device.copy_failed" : "ai.login.device.copy";
   return (
     <Dialog labelledBy={title} opener={opener} onClose={finish} onEscape={escape}>
       <div ref={box} data-sign-in={phase.kind} className="flex flex-col gap-4 px-5 py-5">
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-sign-in-live="">{said}</p>
         <div className="flex items-center gap-2.5">
           <ProviderTile letter={PROVIDER_LETTER[TILE_PROVIDER[provider]]} />
           <h2 id={title} className="m-0 text-lg font-bold">{phase.kind === "failed" ? t("ai.login.failed.title") : t("ai.login.title", { service })}</h2>
@@ -265,53 +324,33 @@ export function SignInDialog({ provider, source, opener, onClose }: { provider: 
 
         {phase.kind === "device" && (
           <>
-            <ol className="m-0 flex list-decimal flex-col gap-4 ps-5 text-13.5 text-text2 marker:text-muted">
-              <li className="ps-1">
-                <div className="flex flex-col items-start gap-2">
-                  <span>{t("ai.login.device.step_open")}</span>
-                  <Button data-autofocus="" onClick={openPage}>{t("ai.login.device.open")}</Button>
-                </div>
-              </li>
-              <li className="ps-1">
-                <div className="flex flex-col items-start gap-2">
-                  <span id={`${ids}-code-label`}>{t("ai.login.device.step_code")}</span>
-                  <span className="flex flex-wrap items-center gap-3">
-                    <span translate="no" aria-hidden="true" data-sign-in-code="" className="rounded-md border border-line bg-bg px-3 py-1.5 font-mono text-2xl font-semibold tracking-wider text-fg">{phase.code}</span>
-                    <span className="sr-only">{spell(phase.code, t("ai.login.spelled.dash"))}</span>
-                    <Button variant="secondary" size="sm" aria-describedby={`${ids}-code-label`} onClick={() => void copy()}>{t(copied ? "ai.login.device.copied" : "ai.login.device.copy")}</Button>
-                  </span>
-                </div>
-              </li>
-              <li className="ps-1">{t("ai.login.device.step_back")}</li>
+            <ol className="m-0 flex list-none flex-col gap-4 p-0">
+              <Step n={1}>
+                <span>{t("ai.login.device.step_open")}</span>
+                <Button data-autofocus="" onClick={openPage}>{t("ai.login.device.open")}<Icon name="external" size={14} /></Button>
+              </Step>
+              <Step n={2}>
+                <span id={`${ids}-code-label`}>{t("ai.login.device.step_code")}</span>
+                <span className="flex flex-wrap items-center gap-3">
+                  <span translate="no" aria-hidden="true" data-sign-in-code="" className="rounded-lg border border-line bg-bg px-4 py-2.5 font-mono text-2xl font-semibold leading-none tracking-wider text-fg">{phase.code}</span>
+                  <span className="sr-only">{spelled}</span>
+                  <Button variant="secondary" size="sm" aria-describedby={`${ids}-code-label`} onClick={() => void copyCode()}>{t(copyLabel)}{copy === "idle" && <Icon name="copy" size={14} />}</Button>
+                </span>
+              </Step>
+              <Step n={3}>{t("ai.login.device.step_back")}</Step>
             </ol>
-            <p className="sr-only" role="status" aria-live="polite">{t("ai.login.device.announce", { spelled: spell(phase.code, t("ai.login.spelled.dash")) })}</p>
             <Wait>{t("ai.login.waiting")}</Wait>
           </>
         )}
 
-        {phase.kind === "browser" && (
-          phase.opened ? (
-            <>
-              <p className="m-0 text-13.5 text-text2">{t("ai.login.browser.opened", { service })}</p>
-              <Wait>{t("ai.login.waiting")}</Wait>
-            </>
-          ) : (
-            <>
-              <Notice tone="warn" role="status" title={t("ai.login.browser.blocked")}>{t("ai.login.browser.blocked_hint")}</Notice>
-              <div><Button data-autofocus="" onClick={openPage}>{t("ai.login.browser.open")}</Button></div>
-              <Wait>{t("ai.login.waiting")}</Wait>
-            </>
-          )
-        )}
-
         {phase.kind === "finishing" && <Wait>{t("ai.login.finishing")}</Wait>}
 
-        {phase.kind === "success" && <Notice tone="ok" role="status">{t(source === "chat" ? "ai.login.success_chat" : "ai.login.success", { service })}</Notice>}
+        {phase.kind === "success" && <Notice tone="ok">{t(source === "chat" ? "ai.login.success_chat" : "ai.login.success", { service })}</Notice>}
 
-        {phase.kind === "failed" && reason !== null && (
-          <Notice tone="bad" role="alert">
-            <span>{t(`ai.login.failed.${reason}`)}</span>
-            <span className="text-text2">{t("ai.login.failed.nothing_saved")}</span>
+        {phase.kind === "failed" && reasonKey !== null && (
+          <Notice tone={unsure ? "warn" : "bad"}>
+            <span>{t(reasonKey, { service })}</span>
+            {phase.nothingSaved && <span className="text-text2">{t("ai.login.failed.nothing_saved")}</span>}
           </Notice>
         )}
 
@@ -322,12 +361,12 @@ export function SignInDialog({ provider, source, opener, onClose }: { provider: 
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {stoppable && command !== undefined && <Button variant="ghost" size="sm" className="me-auto" onClick={() => void toTerminal()}>{t("ai.login.terminal")}</Button>}
           {phase.kind === "success" && <Button data-autofocus="" onClick={finish}>{t("ai.login.done")}</Button>}
           {phase.kind === "failed" && phase.retryable && <Button data-autofocus="" onClick={() => setRun((n) => n + 1)}>{t("ai.login.try_again")}</Button>}
           {(phase.kind === "failed" || phase.kind === "terminal") && <Button variant="secondary" data-autofocus={phase.kind === "terminal" || !phase.retryable ? "" : undefined} onClick={finish}>{t("ai.login.close")}</Button>}
-          {stoppable && <Button variant="secondary" data-autofocus={phase.kind === "starting" || (phase.kind === "browser" && phase.opened) ? "" : undefined} onClick={() => void cancel()}>{t("ai.login.cancel")}</Button>}
-          {stoppable && command !== undefined && <Button variant="ghost" size="sm" onClick={() => void toTerminal()}>{t("ai.login.terminal")}</Button>}
+          {stoppable && <Button variant="secondary" data-autofocus={phase.kind === "starting" ? "" : undefined} onClick={() => void cancel()}>{t("ai.login.cancel")}</Button>}
         </div>
       </div>
     </Dialog>

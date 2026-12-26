@@ -4,12 +4,12 @@ import type { Provider } from "../protocol";
 /**
  * In-app sign-in, desktop only (`ai_login` in desktop/src-tauri/src/ai_login.rs, #434). The host runs `chela login <service> --json` and answers
  * with a short list of typed events the page reads by long-polling `next`. This module reads a closed reply and nothing else: a reply of another
- * shape is a failure. The page never gets a link (the host opens it), never chela's text, and keeps the sign-in code only in the dialog's state
+ * shape is a failure. The page never gets a link (the host opens it, only when the person asks), never chela's text, and keeps the sign-in code only in the dialog's state
  * (never in storage, a log or the URL). Rule #21.
  */
 
-/** The services chela can sign in to from here. The Claude row is not offered yet (see `IN_APP_PROVIDERS`). */
-export const LOGIN_PROVIDERS = ["claude", "chatgpt", "grok"] as const;
+/** The services the app signs in to. `chela login claude` signs in `anthropic`, not the Claude (Claude Code) row, so the host does not offer it. */
+export const LOGIN_PROVIDERS = ["chatgpt", "grok"] as const;
 export type LoginProvider = (typeof LOGIN_PROVIDERS)[number];
 
 /** The rows that offer Sign in. A row only gets the button when the host says this chela can (`hostCanSignIn`). */
@@ -17,12 +17,11 @@ export const IN_APP_PROVIDERS: readonly Provider[] = ["chatgpt", "grok"];
 export const loginProviderOf = (provider: Provider | null): LoginProvider | null => (provider === "chatgpt" || provider === "grok" ? provider : null);
 
 /** Why a sign-in failed: the host's closed list (chela's `login_failed.code`, mapped there). */
-export const LOGIN_REASONS = ["timed_out", "denied", "network", "service", "config_invalid", "store", "callback", "cancelled", "other"] as const;
+export const LOGIN_REASONS = ["timed_out", "denied", "network", "service", "config_invalid", "store", "callback", "cancelled", "maybe_saved", "other"] as const;
 export type LoginReason = (typeof LOGIN_REASONS)[number];
 
 export type LoginEvent =
-  | { type: "device"; code: string; opened: boolean }
-  | { type: "browser"; opened: boolean }
+  | { type: "device"; code: string }
   | { type: "waiting" }
   | { type: "authorized" }
   | { type: "complete" }
@@ -44,7 +43,7 @@ const outcomeOf = (reply: Record<string, unknown> | null): string => (reply === 
 
 let capability: Promise<boolean> | null = null;
 /**
- * Whether the host can sign in from the app: desktop, a chela with `login --json` (1.62.0 or later). Asked once per window and kept; an unanswered
+ * Whether the host can sign in from the app: desktop, a chela with a pinned `login --json` (1.63.0 or later). Asked once per window and kept; an unanswered
  * or failed ask is asked again later. Plain web has no host, so it is `false` without asking.
  */
 export function hostCanSignIn(): Promise<boolean> {
@@ -78,8 +77,7 @@ function readEvent(item: unknown): (LoginEvent & { seq: number }) | null {
   const seq = e.seq;
   if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) return null;
   switch (e.type) {
-    case "device": return typeof e.code === "string" && CODE.test(e.code) && typeof e.opened === "boolean" ? { seq, type: "device", code: e.code, opened: e.opened } : null;
-    case "browser": return typeof e.opened === "boolean" ? { seq, type: "browser", opened: e.opened } : null;
+    case "device": return typeof e.code === "string" && CODE.test(e.code) ? { seq, type: "device", code: e.code } : null;
     case "waiting": return { seq, type: "waiting" };
     case "authorized": return { seq, type: "authorized" };
     case "complete": return { seq, type: "complete" };
@@ -109,7 +107,7 @@ export async function cancelLogin(id: number): Promise<"cancelled" | "too_late" 
   return outcome === "cancelled" || outcome === "too_late" ? outcome : outcome === "unknown" ? "gone" : "failed";
 }
 
-/** Asks the host to open the sign-in page again in the browser. The page never sees the link. */
+/** Asks the host to open the sign-in page in the browser (the person pressed the button). The page never sees the link. */
 export async function openLoginPage(id: number): Promise<boolean> {
   const reply = await call({ action: "open_page", id });
   return outcomeOf(reply) === "opened" && reply?.opened === true;
