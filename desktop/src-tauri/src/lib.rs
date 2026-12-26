@@ -26,7 +26,6 @@ mod quit;
 mod quit_notice;
 mod run;
 mod save_chat;
-mod session;
 mod settings;
 mod setup_check;
 mod setup_cmd;
@@ -123,7 +122,6 @@ pub fn run() {
         .manage(bridge)
         .manage(setup.clone())
         .manage(setup_cmd::Gate::default())
-        .manage(session::LaunchToken::default())
         // App-level hooks exist before any window does, so none can be missed.
         // Setup's close is seen at CloseRequested: before the reveal it ends the attempt.
         .on_window_event(|window, event| match (window.label(), event) {
@@ -209,7 +207,6 @@ pub fn run() {
         import_chat::import_chat,
         import_chat::reread_chat,
         import_chat::forget_chat,
-        session::session_token,
         setup_cmd::setup_status,
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
@@ -233,7 +230,6 @@ pub fn run() {
         import_chat::import_chat,
         import_chat::reread_chat,
         import_chat::forget_chat,
-        session::session_token,
         setup_cmd::setup_status,
         setup_cmd::setup_find_chela,
         setup_cmd::setup_pick_chela,
