@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { cancelLogin, hostCanSignIn, IN_APP_PROVIDERS, loginProviderOf, nextEvents, openLoginPage, startLogin, type LoginEvent, type LoginProvider, type LoginReason } from "../bridge/ai-login";
+import { cancelLogin, cancelOpenLogin, hostCanSignIn, IN_APP_PROVIDERS, loginProviderOf, nextEvents, openLoginPage, signInCapabilityKnown, startLogin, type LoginEvent, type LoginProvider, type LoginReason } from "../bridge/ai-login";
+import { desktopInvoke } from "../bridge/desktop";
 import type { Provider } from "../protocol";
 import { Button } from "../ui/Button";
 import { CopyCommand } from "../ui/CopyCommand";
@@ -52,6 +53,15 @@ const REASON_KEYS: Record<ShownReason, string> = {
   maybe_saved: "ai.login.failed.maybe_saved", other: "ai.login.failed.other", busy: "ai.login.busy", update: "ai.login.failed.update",
 };
 
+/**
+ * The words for a failure. A `service` failure the host marked final (the sign-in page was refused as off the service's own domain, or chela said not to retry) must not
+ * say "try again in a moment": there is no Try again, so it says what happened and where to go instead (#543). The other reasons name their own next step.
+ */
+export function failureKey(reason: ShownReason, retryable: boolean): string {
+  if (reason === "service" && !retryable) return "ai.login.failed.service_final";
+  return REASON_KEYS[reason] ?? REASON_KEYS.other;
+}
+
 type Source = "settings" | "chat";
 type OpenOptions = { source?: Source; onSignedIn?: () => void; /** The button pressed, so focus can return to it (Safari does not focus a clicked button). */ opener?: HTMLElement | null };
 
@@ -61,6 +71,8 @@ type SignInValue = {
   /** Asks the host once whether it can sign in; a row or card that may offer Sign in calls it when it shows. */
   ensure: () => void;
   open: (provider: Provider, options?: OpenOptions) => void;
+  /** The host has not yet said whether it can sign in: a row or card waits (a neutral line) instead of drawing the Terminal steps and then replacing them (#543). */
+  pending: boolean;
   /** The service being signed in to now (its row shows "Signing in…"). */
   active: LoginProvider | null;
   /** The service whose last sign-in was cancelled, until the next one starts. */
@@ -69,14 +81,16 @@ type SignInValue = {
   signedIn: { provider: LoginProvider; count: number } | null;
 };
 
-const NONE: SignInValue = { available: () => false, ensure: () => {}, open: () => {}, active: null, cancelledFor: null, signedIn: null };
+const NONE: SignInValue = { available: () => false, ensure: () => {}, open: () => {}, pending: false, active: null, cancelledFor: null, signedIn: null };
 const Ctx = createContext<SignInValue>(NONE);
 export const useSignIn = () => useContext(Ctx);
 
 type Dialog = { provider: LoginProvider; source: Source; onSignedIn?: () => void; opener: HTMLElement | null };
 
 export function SignInProvider({ children }: { children: ReactNode }) {
-  const [can, setCan] = useState(false);
+  // Where the host already answered (this window) the answer is there at the first paint; on plain web there is nothing to ask.
+  const [can, setCan] = useState(() => signInCapabilityKnown() === true);
+  const [checked, setChecked] = useState(() => signInCapabilityKnown() !== null || desktopInvoke() === undefined);
   const asking = useRef(false);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [cancelledFor, setCancelledFor] = useState<LoginProvider | null>(null);
@@ -92,7 +106,7 @@ export function SignInProvider({ children }: { children: ReactNode }) {
     asking.current = true;
     void hostCanSignIn().then((yes) => {
       asking.current = false;
-      if (mounted.current) setCan(yes);
+      if (mounted.current) { setCan(yes); setChecked(true); }
     });
   }, [can]);
   const available = useCallback((provider: Provider | null) => can && provider !== null && IN_APP_PROVIDERS.includes(provider), [can]);
@@ -102,7 +116,7 @@ export function SignInProvider({ children }: { children: ReactNode }) {
     setCancelledFor(null);
     setDialog((now) => now ?? { provider: login, source: options.source ?? "settings", onSignedIn: options.onSignedIn, opener: options.opener ?? null });
   }, []);
-  const value = useMemo<SignInValue>(() => ({ available, ensure, open, active: dialog?.provider ?? null, cancelledFor, signedIn }), [available, ensure, open, dialog, cancelledFor, signedIn]);
+  const value = useMemo<SignInValue>(() => ({ available, ensure, open, pending: !checked, active: dialog?.provider ?? null, cancelledFor, signedIn }), [available, ensure, open, checked, dialog, cancelledFor, signedIn]);
   return (
     <Ctx.Provider value={value}>
       {children}
@@ -262,6 +276,19 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
   const { t } = useTranslation();
   const [run, setRun] = useState(0);
   const { phase, cancelled, cancel, openPage, toTerminal } = useLoginFlow(provider, run);
+  // #543: a reloaded page lost the id of the sign-in it started, which the host keeps for about a minute. One click stops it (host-side, for this service) and starts afresh.
+  const [replacing, setReplacing] = useState(false);
+  const here = useRef(true);
+  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  async function replaceOther() {
+    if (replacing) return;
+    setReplacing(true);
+    await cancelOpenLogin(provider);
+    if (!here.current) return;
+    setReplacing(false);
+    // Whatever the host answered, the start decides: still busy (the other one is saving) says so again.
+    setRun((n) => n + 1);
+  }
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const box = useRef<HTMLDivElement>(null);
   const ids = useId();
@@ -298,7 +325,7 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
     }
   }
   const title = `${ids}-title`;
-  const reasonKey = phase.kind === "failed" ? REASON_KEYS[phase.reason] ?? REASON_KEYS.other : null;
+  const reasonKey = phase.kind === "failed" ? failureKey(phase.reason, phase.retryable) : null;
   const spelled = phase.kind === "device" ? spell(phase.code, t("ai.login.spelled.dash")) : "";
   // The one live region: mounted with the dialog and empty, then its words change with the step, so every change is announced.
   const words =
@@ -364,8 +391,10 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
         <div className="flex flex-wrap items-center justify-end gap-2">
           {stoppable && command !== undefined && <Button variant="ghost" size="sm" className="me-auto" onClick={() => void toTerminal()}>{t("ai.login.terminal")}</Button>}
           {phase.kind === "success" && <Button data-autofocus="" onClick={finish}>{t("ai.login.done")}</Button>}
-          {phase.kind === "failed" && phase.retryable && <Button data-autofocus="" onClick={() => setRun((n) => n + 1)}>{t("ai.login.try_again")}</Button>}
-          {(phase.kind === "failed" || phase.kind === "terminal") && <Button variant="secondary" data-autofocus={phase.kind === "terminal" || !phase.retryable ? "" : undefined} onClick={finish}>{t("ai.login.close")}</Button>}
+          {/* After "may have been saved" the next step is to look at the list, so Close is the main button and holds focus; Try again is still there. */}
+          {phase.kind === "failed" && phase.retryable && <Button variant={unsure ? "secondary" : undefined} data-autofocus={unsure ? undefined : ""} onClick={() => setRun((n) => n + 1)}>{t("ai.login.try_again")}</Button>}
+          {phase.kind === "failed" && phase.reason === "busy" && <Button variant="secondary" aria-disabled={replacing || undefined} onClick={() => void replaceOther()}>{t("ai.login.busy_replace")}</Button>}
+          {(phase.kind === "failed" || phase.kind === "terminal") && <Button variant={unsure ? undefined : "secondary"} data-autofocus={phase.kind === "terminal" || !phase.retryable || unsure ? "" : undefined} onClick={finish}>{t("ai.login.close")}</Button>}
           {stoppable && <Button variant="secondary" data-autofocus={phase.kind === "starting" ? "" : undefined} onClick={() => void cancel()}>{t("ai.login.cancel")}</Button>}
         </div>
       </div>

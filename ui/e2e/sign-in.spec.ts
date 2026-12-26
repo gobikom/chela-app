@@ -17,8 +17,8 @@ type LoginWindow = typeof window & {
   __push: (event: Item, last?: boolean) => void;
 };
 
-async function installHost(page: Page, { available = true }: { available?: boolean } = {}) {
-  await page.addInitScript((canSign) => {
+async function installHost(page: Page, { available = true, running = false }: { available?: boolean; /** A sign-in of this service is open that the page lost the id of (a reload): start is busy until cancel_open. */ running?: boolean } = {}) {
+  await page.addInitScript(([canSign, elsewhere]) => {
     const w = window as unknown as LoginWindow;
     const state = { calls: [] as Record<string, unknown>[], copied: null as string | null, chatgpt: "needs_sign_in" };
     w.__login = state;
@@ -26,6 +26,7 @@ async function installHost(page: Page, { available = true }: { available?: boole
     let done = false;
     let waiting: (() => void)[] = [];
     let nextId = 1;
+    let blocked = elsewhere;
     w.__push = (event, last = false) => {
       items.push({ seq: items.length + 1, ...event });
       if (last) done = true;
@@ -48,8 +49,9 @@ async function installHost(page: Page, { available = true }: { available?: boole
         if (command !== "ai_login") throw "unavailable";
         state.calls.push(request);
         switch (request.action) {
-          case "capability": return { outcome: "capability", available: canSign };
-          case "start": items.length = 0; done = false; return { outcome: "started", id: nextId++ };
+          case "capability": await (window as unknown as { __capGate?: Promise<void> }).__capGate; return { outcome: "capability", available: canSign };
+          case "start": if (blocked) return { outcome: "busy" }; items.length = 0; done = false; return { outcome: "started", id: nextId++ };
+          case "cancel_open": blocked = false; return { outcome: "cancelled" };
           case "next": {
             const after = Number(request.after);
             while (!items.some((item) => item.seq > after) && !done) await new Promise<void>((resolve) => waiting.push(resolve));
@@ -61,7 +63,7 @@ async function installHost(page: Page, { available = true }: { available?: boole
         }
       },
     };
-  }, available);
+  }, [available, running] as const);
 }
 
 const push = (page: Page, event: Item, last = false) => page.evaluate(([e, l]) => (window as unknown as LoginWindow).__push(e as Item, l as boolean), [event, last] as const);
@@ -270,4 +272,73 @@ test("browser mode (no desktop host): the Terminal command, no Sign in button", 
   await page.getByRole("tab", { name: "AI services" }).click();
   await expect(page.getByText("chela login codex")).toBeVisible();
   await expect(page.getByRole("button", { name: /^Sign in (ChatGPT|Grok)/ })).toHaveCount(0);
+});
+
+// #543: polish after the in-app sign-in. The host is a stub; nothing is opened and no chela runs.
+async function openCard(page: Page, opts: { available?: boolean; running?: boolean } = {}) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installHost(page, opts);
+  await installFakeBridge(page, { models: MODELS });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-rail="settings"]').click();
+  await page.getByRole("tab", { name: "AI services" }).click();
+}
+
+test("#543 first paint: a neutral line while the host has not answered; the Terminal steps never show before the Sign in button", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __capGate?: Promise<void>; __capOpen?: () => void };
+    w.__capGate = new Promise<void>((resolve) => { w.__capOpen = resolve; });
+  });
+  await openCard(page);
+  const row = page.locator("li").filter({ hasText: "Your ChatGPT plan" });
+  await expect(row.getByText("Checking how to sign in…")).toBeVisible();
+  await expect(page.getByText("chela login codex")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Sign in ChatGPT" })).toHaveCount(0);
+  await expectAxeClean(page, "checking line");
+  await page.evaluate(() => (window as unknown as { __capOpen: () => void }).__capOpen());
+  await expect(page.getByRole("button", { name: "Sign in ChatGPT" })).toBeVisible();
+  await expect(page.getByText("Checking how to sign in…")).toHaveCount(0);
+  await expect(page.getByText("chela login codex")).toHaveCount(0);
+});
+
+test("#543 a reload left a sign-in open: the dialog offers Cancel the other sign-in, which frees it and starts a fresh one", async ({ page }) => {
+  await openCard(page, { running: true });
+  await page.getByRole("button", { name: "Sign in ChatGPT" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("Another sign-in is still open. Finish or cancel it, then try again.").first()).toBeVisible();
+  expect(await calls(page)).not.toContain("cancel_open");
+  await expectAxeClean(page, "busy dialog");
+  await dialog.getByRole("button", { name: "Cancel the other sign-in and start again" }).click();
+  await expect.poll(async () => (await calls(page)).includes("next")).toBe(true);
+  await push(page, { type: "device", code: CODE });
+  await expect(dialog.getByText(CODE).first()).toBeVisible();
+  expect((await calls(page)).filter((a) => a === "cancel_open")).toHaveLength(1);
+  await expect(dialog.getByText("Another sign-in is still open. Finish or cancel it, then try again.")).toHaveCount(0);
+});
+
+test("#543 after 'may have been saved' Close is the main, focused button; Try again is still offered", async ({ page }) => {
+  await openCard(page);
+  await page.getByRole("button", { name: "Sign in ChatGPT" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect.poll(async () => (await calls(page)).includes("next")).toBe(true);
+  await push(page, { type: "device", code: CODE });
+  await push(page, { type: "authorized" });
+  await push(page, { type: "failed", reason: "maybe_saved", retryable: true }, true);
+  await expect(dialog.getByText(/couldn’t confirm that your sign-in was saved/).first()).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Try again" })).toBeVisible();
+  await expectAxeClean(page, "maybe saved");
+});
+
+test("#543 a final service failure does not say to try again, and its only button is Close", async ({ page }) => {
+  await openCard(page);
+  await page.getByRole("button", { name: "Sign in ChatGPT" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect.poll(async () => (await calls(page)).includes("next")).toBe(true);
+  await push(page, { type: "failed", reason: "service", retryable: false }, true);
+  await expect(dialog.getByText("The sign-in page or service didn’t look right, so the sign-in was stopped. Use Terminal instead.").first()).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Close" })).toBeFocused();
+  await expect(dialog).not.toContainText(/try again/i);
+  await expectAxeClean(page, "final service failure");
 });

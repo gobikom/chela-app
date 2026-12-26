@@ -42,6 +42,10 @@ async function call(request: { action: string; [key: string]: unknown }): Promis
 const outcomeOf = (reply: Record<string, unknown> | null): string => (reply === null ? "failed" : String(reply.outcome));
 
 let capability: Promise<boolean> | null = null;
+/** The kept answer once there is one (`null`: not asked yet, or the last ask did not answer). */
+let answered: boolean | null = null;
+/** What `hostCanSignIn` already answered, so a screen opened later knows at its first paint and need not wait to choose what to draw. */
+export const signInCapabilityKnown = (): boolean | null => answered;
 /**
  * Whether the host can sign in from the app: desktop, a chela with a pinned `login --json` (1.63.0 or later). Asked once per window and kept; an unanswered
  * or failed ask is asked again later. Plain web has no host, so it is `false` without asking.
@@ -49,7 +53,7 @@ let capability: Promise<boolean> | null = null;
 export function hostCanSignIn(): Promise<boolean> {
   if (desktopInvoke() === undefined) return Promise.resolve(false);
   capability ??= call({ action: "capability" }).then((reply) => {
-    if (outcomeOf(reply) === "capability") return reply?.available === true;
+    if (outcomeOf(reply) === "capability") return (answered = reply?.available === true);
     capability = null;
     return false;
   });
@@ -58,6 +62,7 @@ export function hostCanSignIn(): Promise<boolean> {
 /** Forgets the kept answer (tests). */
 export function resetSignInCapability(): void {
   capability = null;
+  answered = null;
 }
 
 export async function startLogin(provider: LoginProvider): Promise<{ id: number } | StartRefusal> {
@@ -104,6 +109,15 @@ export async function nextEvents(id: number, after: number): Promise<Batch | "go
 /** `cancelled`: stopped before approval, nothing was saved. `too_late`: approved already (or over): the login goes on. */
 export async function cancelLogin(id: number): Promise<"cancelled" | "too_late" | "gone" | "failed"> {
   const outcome = outcomeOf(await call({ action: "cancel", id }));
+  return outcome === "cancelled" || outcome === "too_late" ? outcome : outcome === "unknown" ? "gone" : "failed";
+}
+
+/**
+ * Stops the running sign-in of `provider` without its id (#543): a reloaded page lost the id of the sign-in it started. `cancelled`: it was stopped before approval (nothing
+ * was saved) and the next start is free. `gone`: none is running for that service. `too_late`: approved already, the login goes on. Only the person's click asks.
+ */
+export async function cancelOpenLogin(provider: LoginProvider): Promise<"cancelled" | "too_late" | "gone" | "failed"> {
+  const outcome = outcomeOf(await call({ action: "cancel_open", provider }));
   return outcome === "cancelled" || outcome === "too_late" ? outcome : outcome === "unknown" ? "gone" : "failed";
 }
 

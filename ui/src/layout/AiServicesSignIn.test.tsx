@@ -35,6 +35,50 @@ const statusCalls = () => host.invoke.mock.calls.filter((c) => c[0] === "ai_serv
 beforeEach(async () => { chatgpt = "needs_sign_in"; await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); host.uninstall(); resetHostCapability(); });
 
+describe("first paint while the host has not said whether the app can sign in (#543)", () => {
+  it("a neutral line stands in until the answer; the Terminal steps never show first, then the Sign in button replaces the line", async () => {
+    host = loginHost();
+    host.install();
+    resetHostCapability();
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const base = host.invoke.getMockImplementation()!;
+    host.invoke.mockImplementation(async (command: string, args?: { request?: { action: string } }) => {
+      if (command === "ai_services") return args?.request?.action === "status" ? status() : { outcome: "capability", keys: true };
+      if (args?.request?.action === "capability") await gate;
+      return base(command, args as never);
+    });
+    render(<SignInProvider><AiServices /></SignInProvider>);
+    await screen.findByText("Needs sign-in");
+    const row = screen.getByText("Your ChatGPT plan").closest("li")!;
+    const grok = screen.getByText("Your Grok subscription").closest("li")!;
+    for (const r of [row, grok]) {
+      expect(within(r).getByText("Checking how to sign in…")).toBeVisible();
+      expect(within(r).queryByText(/chela login/)).toBeNull();
+      expect(within(r).queryByRole("button", { name: /Sign in/ })).toBeNull();
+    }
+    await act(async () => { open(); });
+    expect(await within(row).findByRole("button", { name: "Sign in ChatGPT" })).toBeInTheDocument();
+    expect(screen.queryByText("Checking how to sign in…")).toBeNull();
+    expect(within(row).queryByText(/chela login/)).toBeNull();
+  });
+
+  it("a host that cannot sign in from the app ends the wait with today's Terminal steps", async () => {
+    await page({ available: false });
+    const row = screen.getByText("Your ChatGPT plan").closest("li")!;
+    expect(within(row).getByText("chela login codex")).toBeVisible();
+    expect(screen.queryByText("Checking how to sign in…")).toBeNull();
+  });
+
+  it("on plain web there is nothing to ask: the steps show at once, never the checking line", () => {
+    host = loginHost();
+    host.uninstall();
+    render(<SignInProvider><AiServices /></SignInProvider>);
+    expect(screen.queryByText("Checking how to sign in…")).toBeNull();
+    expect(screen.getAllByText("chela login codex").length).toBeGreaterThan(0);
+  });
+});
+
 describe("Settings › AI services sign-in (#434)", () => {
   it("a signed-out ChatGPT row has a Sign in button instead of the command; Claude and the key rows have none", async () => {
     await page();

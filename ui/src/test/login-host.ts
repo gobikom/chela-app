@@ -8,9 +8,10 @@ type Request = { action: string; [key: string]: unknown };
  * A scripted desktop host for the sign-in tests: it answers `ai_login` requests, holds a `next` until the test pushes an event (no timers), and
  * records every request. Other commands (`ai_services`) get a plain "not this shape" answer so nothing else turns on.
  */
-export function loginHost(options: { available?: boolean; cancel?: "cancelled" | "too_late" | "unknown" } = {}) {
+export function loginHost(options: { available?: boolean; cancel?: "cancelled" | "too_late" | "unknown"; /** A sign-in of this service is already running (a reload lost its id): `start` is busy until `cancel_open` stops it. */ runningElsewhere?: boolean; cancelOpen?: "cancelled" | "too_late" | "unknown" } = {}) {
   const { available = true } = options;
   let cancelAnswer = options.cancel ?? "cancelled";
+  let elsewhere = options.runningElsewhere ?? false;
   /** While set, `cancel` waits for it: a cancel that is answered after the events that follow it. */
   let cancelGate: Promise<void> | null = null;
   const calls: Request[] = [];
@@ -24,7 +25,12 @@ export function loginHost(options: { available?: boolean; cancel?: "cancelled" |
     calls.push(request);
     switch (request.action) {
       case "capability": return { outcome: "capability", available };
-      case "start": items = []; done = false; return { outcome: "started", id: nextId++ };
+      case "start": if (elsewhere) return { outcome: "busy" }; items = []; done = false; return { outcome: "started", id: nextId++ };
+      case "cancel_open": {
+        const answer = options.cancelOpen ?? "cancelled";
+        if (answer !== "too_late") elsewhere = false;
+        return { outcome: answer };
+      }
       case "next": {
         const after = Number(request.after);
         while (!items.some((item) => item.seq > after) && !done) await new Promise<void>((resolve) => wake.push(resolve));

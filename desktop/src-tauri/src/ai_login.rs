@@ -84,6 +84,11 @@ pub(crate) enum Request {
     Cancel {
         id: u64,
     },
+    /// Stops this service's running sign-in without its id (#543): a reloaded page lost the id, and the login has no one to cancel it
+    /// until it times out. Only before approval, like `Cancel`; the answer is the same. Only the person's click sends it.
+    CancelOpen {
+        provider: LoginProvider,
+    },
     /// Opens the kept sign-in page again in the default browser.
     OpenPage {
         id: u64,
@@ -97,6 +102,7 @@ impl Request {
             Self::Start { .. } => "start",
             Self::Next { .. } => "next",
             Self::Cancel { .. } => "cancel",
+            Self::CancelOpen { .. } => "cancel_open",
             Self::OpenPage { .. } => "open_page",
         }
     }
@@ -443,6 +449,7 @@ struct State {
 /// One sign-in. `Debug` is not derived: its state holds a URL.
 struct Session {
     id: u64,
+    provider: LoginProvider,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -539,6 +546,7 @@ impl Registry {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let session = Arc::new(Session {
             id,
+            provider,
             state: Mutex::new(State {
                 items: Vec::new(),
                 done: false,
@@ -627,6 +635,36 @@ impl Registry {
         }
     }
 
+    /// [`Registry::cancel`] for the running sign-in of `provider`, found without its id. `Unknown`: none is running for it. A stopped
+    /// one is also over (not just asked to stop) when this answers `Cancelled`, so the next `start` is not told `Busy`.
+    fn cancel_open(&self, provider: LoginProvider) -> Reply {
+        let running = self
+            .lock()
+            .iter()
+            .find(|s| s.provider == provider && !s.lock().done)
+            .cloned();
+        let Some(session) = running else {
+            return Reply::Unknown;
+        };
+        let answer = self.cancel(session.id);
+        if answer == Reply::Cancelled {
+            let end = Instant::now() + CANCEL_WAIT;
+            let mut state = session.lock();
+            while !state.done {
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Reply::Refused;
+                }
+                state = session
+                    .changed
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+        }
+        answer
+    }
+
     fn open_page(&self, host: &Host, id: u64) -> Reply {
         let Some(session) = self.find(id) else {
             return Reply::Unknown;
@@ -693,6 +731,7 @@ pub(crate) fn handle(ctx: &Ctx<'_>, request: Request) -> Reply {
         }
         Request::Next { id, after } => ctx.registry.next(ctx.host, id, after),
         Request::Cancel { id } => ctx.registry.cancel(id),
+        Request::CancelOpen { provider } => ctx.registry.cancel_open(provider),
         Request::OpenPage { id } => ctx.registry.open_page(ctx.host, id),
     }
 }
