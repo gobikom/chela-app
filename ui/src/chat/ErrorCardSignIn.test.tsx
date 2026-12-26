@@ -23,6 +23,37 @@ async function card(provider: Provider | null, options: Parameters<typeof loginH
   return { u: userEvent.setup(), onNewTask };
 }
 
+describe("first paint of the sign-in card (#543)", () => {
+  it("while the host has not answered, a neutral line stands in for the fix and the Terminal steps; then the right fix shows", async () => {
+    host = loginHost();
+    host.install();
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const base = host.invoke.getMockImplementation()!;
+    host.invoke.mockImplementation(async (command: string, args?: { request?: { action: string } }) => {
+      if (args?.request?.action === "capability") await gate;
+      return base(command, args as never);
+    });
+    render(<SignInProvider><ErrorCard reason="sign_in_required" provider="chatgpt" canSwitch onNewTask={vi.fn()} /></SignInProvider>);
+    expect(screen.getByText("Checking how to sign in…")).toBeInTheDocument();
+    expect(screen.queryByText(/chela login/)).toBeNull();
+    expect(screen.queryByText("In Terminal, run:")).toBeNull();
+    expect(screen.queryByText("Sign in again, then send your message again.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Sign in ChatGPT" })).toBeNull();
+    await act(async () => { open(); });
+    expect(await screen.findByRole("button", { name: "Sign in ChatGPT" })).toBeInTheDocument();
+    expect(screen.getByText("Sign in again, then send your message again.")).toBeInTheDocument();
+    expect(screen.queryByText("Checking how to sign in…")).toBeNull();
+    expect(screen.queryByText(/chela login/)).toBeNull();
+  });
+
+  it("a host that cannot sign in ends the wait with the Terminal steps", async () => {
+    await card("chatgpt", { available: false });
+    expect(screen.queryByText("Checking how to sign in…")).toBeNull();
+    expect(screen.getByText(/chela login/)).toBeInTheDocument();
+  });
+});
+
 describe("the sign-in error card (#434)", () => {
   it.each([["chatgpt", "ChatGPT"], ["grok", "Grok"]] as const)("%s: Sign in is the main action next to Start a new task, and the Terminal command is behind the dialog", async (provider, name) => {
     await card(provider);

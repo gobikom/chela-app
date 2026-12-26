@@ -415,7 +415,17 @@ fn the_request_is_closed() {
         ok(serde_json::json!({"action":"next","id":3,"after":2})),
         Some(Request::Next { id: 3, after: 2 })
     );
+    assert_eq!(
+        ok(serde_json::json!({"action":"cancel_open","provider":"grok"})),
+        Some(Request::CancelOpen {
+            provider: LoginProvider::Grok
+        })
+    );
     for bad in [
+        serde_json::json!({"action":"cancel_open"}),
+        serde_json::json!({"action":"cancel_open","provider":"claude"}),
+        serde_json::json!({"action":"cancel_open","id":1}),
+        serde_json::json!({"action":"cancel_open","provider":"grok","id":1}),
         // `chela login claude` signs in `anthropic`, not the Claude Code row: not offered.
         serde_json::json!({"action":"start","provider":"claude"}),
         serde_json::json!({"action":"start","provider":"codex"}),
@@ -966,6 +976,131 @@ fn cancel_of_an_unknown_or_finished_login_does_nothing() {
     );
 }
 
+/// #543: a reloaded page has no id. `cancel_open` stops the running sign-in of that service (and only that one), and the next start is not busy.
+#[cfg(unix)]
+#[test]
+fn cancel_open_stops_that_services_running_login_and_frees_the_slot() {
+    let rig = Rig::new();
+    let body = [
+        format!("echo $$ > \"{}\"", rig.path("pid").display()),
+        device(),
+        event("waiting"),
+        "sleep 60".to_owned(),
+    ]
+    .join("\n");
+    let chela = rig.chela("1.64.0", &body);
+    let first = rig.started(&chela, LoginProvider::Chatgpt);
+    rig.until(first, |items| has(items, |e| matches!(e, Event::Waiting)));
+    let pid = pid_of(&rig, "pid");
+    assert!(alive(pid));
+    // The page was reloaded: it has no id, and the login is still running.
+    assert_eq!(
+        rig.start(&chela, LoginProvider::Chatgpt),
+        Reply::Busy { same_service: true }
+    );
+    // Another service's cancel finds nothing and signals nothing.
+    assert_eq!(
+        rig.registry.cancel_open(LoginProvider::Grok),
+        Reply::Unknown
+    );
+    assert!(alive(pid));
+    assert_eq!(
+        rig.registry.cancel_open(LoginProvider::Chatgpt),
+        Reply::Cancelled
+    );
+    // Stopped and reaped, and the slot is free at once.
+    assert!(!alive(pid));
+    let second = rig.started(&chela, LoginProvider::Chatgpt);
+    assert_ne!(first, second);
+    assert_eq!(
+        rig.registry.cancel_open(LoginProvider::Chatgpt),
+        Reply::Cancelled
+    );
+}
+
+/// #543: after approval chela is storing the login: `cancel_open` signals nothing, and none running (or finished) is `unknown`.
+#[cfg(unix)]
+#[test]
+fn cancel_open_after_approval_is_too_late_and_with_none_running_is_unknown() {
+    let rig = Rig::new();
+    assert_eq!(
+        rig.registry.cancel_open(LoginProvider::Chatgpt),
+        Reply::Unknown
+    );
+    let body = [
+        format!("echo $$ > \"{}\"", rig.path("pid").display()),
+        device(),
+        event("authorized"),
+        format!(
+            "while [ ! -e \"{}\" ]; do sleep 0.02; done",
+            rig.path("go").display()
+        ),
+        event("login_complete"),
+    ]
+    .join("\n");
+    let id = rig.started(&rig.chela("1.64.0", &body), LoginProvider::Chatgpt);
+    rig.until(id, |items| has(items, |e| matches!(e, Event::Authorized)));
+    let pid = pid_of(&rig, "pid");
+    assert_eq!(
+        rig.registry.cancel_open(LoginProvider::Chatgpt),
+        Reply::TooLate
+    );
+    assert!(alive(pid), "chela is storing the login: not signalled");
+    fs::write(rig.path("go"), "").unwrap();
+    let events = rig.until(id, |_| false);
+    assert_eq!(events.last().map(|i| &i.event), Some(&Event::Complete));
+}
+
+/// #543 review: a login of another service is running. `start` says so with a yes/no (never a name), and `cancel_open` for the asking service
+/// finds nothing and leaves the running one alone, so the page must not offer to cancel it.
+#[cfg(unix)]
+#[test]
+fn busy_says_whether_the_open_login_is_the_same_service_and_cancel_open_leaves_another_alone() {
+    let rig = Rig::new();
+    let body = [
+        format!("echo $$ > \"{}\"", rig.path("pid").display()),
+        device(),
+        event("waiting"),
+        "sleep 60".to_owned(),
+    ]
+    .join("\n");
+    let chela = rig.chela("1.64.0", &body);
+    let first = rig.started(&chela, LoginProvider::Chatgpt);
+    rig.until(first, |items| has(items, |e| matches!(e, Event::Waiting)));
+    let pid = pid_of(&rig, "pid");
+    assert_eq!(
+        rig.start(&chela, LoginProvider::Grok),
+        Reply::Busy {
+            same_service: false
+        }
+    );
+    assert_eq!(
+        rig.registry.cancel_open(LoginProvider::Grok),
+        Reply::Unknown
+    );
+    assert!(alive(pid));
+    // Still busy for the asking service after its cancel found nothing.
+    assert_eq!(
+        rig.start(&chela, LoginProvider::Grok),
+        Reply::Busy {
+            same_service: false
+        }
+    );
+    assert_eq!(
+        rig.start(&chela, LoginProvider::Chatgpt),
+        Reply::Busy { same_service: true }
+    );
+    let wire = serde_json::to_value(rig.start(&chela, LoginProvider::Grok)).unwrap();
+    assert_eq!(
+        wire,
+        serde_json::json!({"outcome":"busy","same_service":false})
+    );
+    assert_eq!(
+        rig.registry.cancel_open(LoginProvider::Chatgpt),
+        Reply::Cancelled
+    );
+}
+
 // ---- one at a time -------------------------------------------------------------------------------------------------
 
 #[cfg(unix)]
@@ -982,8 +1117,16 @@ fn one_login_at_a_time() {
     rig.until(first, |items| {
         has(items, |e| matches!(e, Event::Device { .. }))
     });
-    assert_eq!(rig.start(&chela, LoginProvider::Grok), Reply::Busy);
-    assert_eq!(rig.start(&chela, LoginProvider::Chatgpt), Reply::Busy);
+    assert_eq!(
+        rig.start(&chela, LoginProvider::Grok),
+        Reply::Busy {
+            same_service: false
+        }
+    );
+    assert_eq!(
+        rig.start(&chela, LoginProvider::Chatgpt),
+        Reply::Busy { same_service: true }
+    );
     fs::write(rig.path("go"), "").unwrap();
     assert_eq!(
         rig.until(first, |_| false).last().unwrap().event,
@@ -1197,7 +1340,7 @@ fn nothing_prints_a_sign_in_code() {
 fn log_lines_are_fixed_words() {
     for reply in [
         Reply::Started { id: 7 },
-        Reply::Busy,
+        Reply::Busy { same_service: true },
         Reply::Cancelled,
         Reply::TooLate,
         Reply::Opened { opened: true },

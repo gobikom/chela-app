@@ -672,6 +672,44 @@ it("macOS desktop: each row has one live pill, a header Test only on the key car
   expect(screen.queryByText("API keys are set up in chela itself, outside this app.")).toBeNull();
 });
 
+// #512: chela now reports Claude Code's own sign-in; the card shows it, and anything it cannot say stays "Can't check here".
+describe("Claude Code card status (#512)", () => {
+  it("signed in: the pill says Signed in and the how-to-sign-in note is gone; there is still no Test", async () => {
+    aiHost({ subscriptions: true, services: { claude_code: "signed_in", chatgpt: "signed_in" } });
+    await openScreen(keyChoice);
+    const card = groupRows("Your AI accounts")[0]!;
+    await within(card).findByText("Signed in");
+    expect(chipOf(card).textContent).toBe("Signed in");
+    expect(within(card).queryByText("Sign in with the Claude Code app on this computer.")).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^Test / })).toBeNull();
+  });
+  it("signed out: the pill says Needs sign-in and the Claude Code sign-in note stays; there is no in-app sign-in button", async () => {
+    aiHost({ subscriptions: true, services: { claude_code: "needs_sign_in", chatgpt: "signed_in" } });
+    await openScreen(keyChoice);
+    const accounts = groupRows("Your AI accounts");
+    await within(accounts[1]!).findByText("Signed in");
+    const card = accounts[0]!;
+    expect(chipOf(card).textContent).toBe("Needs sign-in");
+    expect(within(card).getByText("Sign in with the Claude Code app on this computer.")).toBeVisible();
+    expect(within(card).queryByRole("button", { name: /sign/i })).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^Test / })).toBeNull();
+  });
+  it.each(["unknown", "not_set_up", "set_outside", "key_saved"])("a %s answer, or no row from an older chela, stays Can't check here", async (state) => {
+    aiHost({ subscriptions: true, services: { claude_code: state, chatgpt: "signed_in" } });
+    await openScreen(keyChoice);
+    const accounts = groupRows("Your AI accounts");
+    await within(accounts[1]!).findByText("Signed in");
+    expect(chipOf(accounts[0]!).textContent).toBe("Can't check here");
+    expect(within(accounts[0]!).getByText("Sign in with the Claude Code app on this computer.")).toBeVisible();
+  });
+  it("a chela too old to check leaves every card Can't check here, Claude Code included", async () => {
+    aiHost({ subscriptions: true, checkable: false, services: { claude_code: "signed_in" } });
+    await openScreen(keyChoice);
+    await screen.findByText("Update chela to check and test services.");
+    expect(chipOf(groupRows("Your AI accounts")[0]!).textContent).toBe("Can't check here");
+  });
+});
+
 it("desktop honesty: no Verified, Connected, Signed out, Sign out, usage, fallback, Full access; no sign-in button", async () => {
   aiHost({ services: { chatgpt: "signed_in" } });
   await openScreen(keyChoice);

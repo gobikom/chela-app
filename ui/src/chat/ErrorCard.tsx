@@ -49,6 +49,8 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
   const ask = signInApp.ensure;
   const mayOffer = signIn && loginProviderOf(provider) !== null;
   useEffect(() => { if (mayOffer) ask(); }, [mayOffer, ask]);
+  // The host has not said yet whether the app can sign in: the fix line and the Terminal steps would change when it does, so a neutral line stands in (#543).
+  const checking = mayOffer && signInApp.pending;
   const switchable = reason === "sign_in_required" || reason === "usage_limit" || reason === "model_unavailable";
   const showAction = switchable && canSwitch && !!onNewTask;
   const showSignIn = inApp && provider !== null;
@@ -88,8 +90,8 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(aboutKey ? (fixKey === "fix_key" ? "err.sign_in_required.why_setup_key" : "err.sign_in_required.why_key") : `err.${reason}.why`)}</dd>
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.fix")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">
-          <span>{fix}</span>
-          {signIn && command !== undefined && !inApp && (
+          {checking ? <span role="status" className="text-muted">{t("ai.signin.checking")}</span> : <span>{fix}</span>}
+          {!checking && signIn && command !== undefined && !inApp && (
             <span className="mt-2 flex flex-col gap-1.5">
               <span className="text-muted">{t("ai.signin.terminal")}</span>
               <CopyCommand command={command} />

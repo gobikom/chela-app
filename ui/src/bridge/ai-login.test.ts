@@ -51,9 +51,16 @@ describe("the sign-in client", () => {
   });
 
   it("reads start refusals as fixed words", async () => {
-    for (const outcome of ["busy", "unavailable", "unsupported"] as const) {
+    for (const outcome of ["unavailable", "unsupported"] as const) {
       withInvoke(() => ({ outcome }));
       expect(await startLogin("grok")).toBe(outcome);
+    }
+    // Busy carries a yes or no: only a clear yes says the open sign-in is this service's (#543).
+    withInvoke(() => ({ outcome: "busy", same_service: true }));
+    expect(await startLogin("grok")).toBe("busy");
+    for (const reply of [{ outcome: "busy", same_service: false }, { outcome: "busy" }, { outcome: "busy", same_service: "grok" }]) {
+      withInvoke(() => reply);
+      expect(await startLogin("grok")).toBe("busy_other");
     }
     for (const bad of [{ outcome: "started" }, { outcome: "started", id: 0 }, { outcome: "started", id: "1" }, { outcome: "nope" }, null, 7]) {
       withInvoke(() => bad);

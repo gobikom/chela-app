@@ -1,4 +1,4 @@
-import { StrictMode, useState } from "react";
+import { StrictMode, useLayoutEffect, useRef, useState } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,6 +56,12 @@ const count = (h: Host, action: string) => h.requests.filter((r) => r.action ===
 let store: ClosedTasks;
 const kept = () => store.getState();
 function Harness({ rescanKey = 0, preload = 0, ready, saved }: { rescanKey?: number; preload?: number; ready?: boolean; saved?: number }) {
+  // The deck's focus fallback in miniature (ManagedDeck's layout effect): when the control that had focus is gone and focus has nowhere to be, it goes to New task.
+  const lastFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const previous = lastFocus.current;
+    if (previous && !previous.isConnected && document.activeElement === document.body) (document.querySelector("[data-new-task]") as HTMLElement).focus();
+  });
   const [tasks] = useState(() => {
     const made = createClosedTasks();
     for (let i = 0; i < preload; i += 1) made.addImported({ source: "claude-code", messages: [], truncated: false, origin: ORIGIN(100 + i), importedAt: 1000 + i });
@@ -63,14 +69,15 @@ function Harness({ rescanKey = 0, preload = 0, ready, saved }: { rescanKey?: num
   });
   store = tasks;
   const list = useClosedTasks(tasks);
-  const { importFoundBatch, batching, progress, cancel } = useImportFound(tasks, () => {});
+  const { importFoundBatch, batching, progress, cancel, result: ended, ackResult } = useImportFound(tasks, () => {});
   const [open, setOpen] = useState(true);
-  const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch, batching, progress, cancel, saved: saved ?? list.length, ...(ready !== undefined && { ready }) };
+  const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch, batching, progress, cancel, result: ended, ackResult, saved: saved ?? list.length, ...(ready !== undefined && { ready }) };
   return (
-    <>
+    <div onFocusCapture={(event) => { if (event.target instanceof HTMLElement) lastFocus.current = event.target; }}>
+      <button type="button" data-new-task>New task</button>
       <button type="button" data-toggle onClick={() => setOpen((now) => !now)}>toggle</button>
       {open && <ChatImport importer={importer} rescanKey={rescanKey} fallbackIntro="file only"><button type="button" data-import-file>Choose a file instead…</button></ChatImport>}
-    </>
+    </div>
   );
 }
 function show(props: { rescanKey?: number; preload?: number; ready?: boolean; saved?: number } = {}, strict = false) {
@@ -1000,6 +1007,149 @@ describe("ChatImport picker", () => {
       // Whole list in the order the picker sent, across batches.
       const order = h.requests.filter((r) => r.action === "import_sources").flatMap((r) => r.ids!);
       expect(new Set(order).size).toBe(n);
+    });
+
+    // #541: the import lives in the deck; the picker that started it may be gone when it ends, or a new one opened while it runs.
+    describe("focus at the end and a return to the tab (#541)", () => {
+      it("when the last request ends with focus on Cancel, focus lands on the result line, not on New task", async () => {
+        const second = gate();
+        const third = gate();
+        host({ rows: rowsOf(45), src: sources(45), hold: (n) => (n === 2 ? second.wait : n === 3 ? third.wait : undefined) });
+        const user = userEvent.setup();
+        show();
+        await ready();
+        await pickAll(user);
+        await user.click(runButton());
+        await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 45…"));
+        const cancel = document.querySelector("[data-import-cancel]") as HTMLElement;
+        cancel.focus();
+        expect(document.activeElement).toBe(cancel);
+        second.open();
+        await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 40 of 45…"));
+        expect(document.activeElement).toBe(cancel);
+        third.open();
+        await waitFor(() => expect(result()).toHaveTextContent("Imported 45 chats."));
+        expect(document.activeElement).toBe(result());
+        // And it stays there once the frame after the result has run.
+        await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+        expect(document.activeElement).toBe(result());
+      });
+
+      it("focus that was not on Cancel is left where it was when the import ends", async () => {
+        const second = gate();
+        host({ rows: rowsOf(25), src: sources(25), hold: (n) => (n === 2 ? second.wait : undefined) });
+        const user = userEvent.setup();
+        show();
+        await ready();
+        await pickAll(user);
+        await user.click(runButton());
+        await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 25…"));
+        const other = document.querySelector("[data-import-select-new]") as HTMLElement;
+        other.focus();
+        second.open();
+        await waitFor(() => expect(result()).toHaveTextContent("Imported 25 chats."));
+        expect(document.activeElement).toBe(other);
+      });
+
+      it("leaving mid-import and coming back: no scan renumbers the chats under the import, then the list and the result line show the finished import", async () => {
+        const second = gate();
+        const h = host({ rows: rowsOf(40), src: sources(40), hold: (n) => (n === 2 ? second.wait : undefined) });
+        const user = userEvent.setup();
+        show();
+        await ready();
+        await pickAll(user);
+        await user.click(runButton());
+        await waitFor(() => expect(kept()).toHaveLength(20));
+        await user.click(document.querySelector("[data-toggle]")!);
+        expect(document.querySelector("[data-import-list]")).toBeNull();
+        await user.click(document.querySelector("[data-toggle]")!);
+        // Back in the tab: it says how far the import is, and asks the host for nothing (a scan now would make the rest of the ids "gone").
+        expect(await screen.findByText("Importing 20 of 40…")).toBeVisible();
+        expect(document.querySelector("[data-import-list]")).toBeNull();
+        expect(count(h, "sources")).toBe(1);
+        // The host now calls all 40 imported; the list is read once the import is over.
+        h.rows = rowsOf(40).map((r) => ({ ...r, imported: true }));
+        await act(async () => { second.open(); });
+        await waitFor(() => expect(result()).toHaveTextContent("Imported 40 chats."));
+        await ready();
+        expect(count(h, "sources")).toBe(2);
+        expect(kept()).toHaveLength(40);
+        expect(document.querySelectorAll("[data-import-row]")).toHaveLength(40);
+        expect(screen.getAllByText(en["settings.history.already"])).toHaveLength(40);
+        expect(imports(h)).toEqual([20, 20]);
+        // Shown once: closing and opening the tab again does not repeat an old result.
+        await user.click(document.querySelector("[data-toggle]")!);
+        await user.click(document.querySelector("[data-toggle]")!);
+        await ready();
+        expect(result()).toHaveTextContent("");
+      });
+
+      it("an import that ended while the tab was closed is reported when it opens, next to a list that has all of it", async () => {
+        const second = gate();
+        const h = host({ rows: rowsOf(40), src: sources(40), hold: (n) => (n === 2 ? second.wait : undefined) });
+        const user = userEvent.setup();
+        show();
+        await ready();
+        await pickAll(user);
+        await user.click(runButton());
+        await waitFor(() => expect(kept()).toHaveLength(20));
+        await user.click(document.querySelector("[data-toggle]")!);
+        await act(async () => { second.open(); });
+        await waitFor(() => expect(kept()).toHaveLength(40));
+        h.rows = rowsOf(40).map((r) => ({ ...r, imported: true }));
+        await user.click(document.querySelector("[data-toggle]")!);
+        await ready();
+        await waitFor(() => expect(result()).toHaveTextContent("Imported 40 chats."));
+        expect(screen.getAllByText(en["settings.history.already"])).toHaveLength(40);
+      });
+
+      it("a stopped import reported by a picker opened later does not claim the rest are still selected", async () => {
+        const second = gate();
+        host({ rows: rowsOf(45), src: sources(45), hold: (n) => (n === 2 ? second.wait : undefined) });
+        const user = userEvent.setup();
+        show();
+        await ready();
+        await pickAll(user);
+        await user.click(runButton());
+        await waitFor(() => expect(progressLine()).toHaveTextContent("Importing 20 of 45…"));
+        await user.click(document.querySelector("[data-import-cancel]")!);
+        await user.click(document.querySelector("[data-toggle]")!);
+        await user.click(document.querySelector("[data-toggle]")!);
+        expect(await screen.findByText(/Stopping after the current set… 20 of 45 done\./)).toBeVisible();
+        await act(async () => { second.open(); });
+        await waitFor(() => expect(result()).toHaveTextContent("Stopped. Imported 40 of 45."));
+        expect(result().textContent).not.toMatch(/still selected/);
+      });
+
+      it("Check again drops an import result the deck still holds, so an old line never sits under the fresh list", async () => {
+        host({ rows: rowsOf(2), src: sources(2) });
+        const ackResult = vi.fn();
+        const importer: ChatImportControl = { importFile: () => {}, busy: false, notice: null, importFoundBatch: async () => "busy", batching: false, ackResult,
+          result: { answer: { added: [1], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, interrupted: false, unread: [] }, asked: 1 } };
+        const user = userEvent.setup();
+        render(<ChatImport importer={importer} fallbackIntro="" ><span /></ChatImport>);
+        await ready();
+        // Shown once at open and handed back, then dropped again at Check again (the deck would otherwise keep it for a later picker).
+        expect(result()).toHaveTextContent("Imported 1 chat.");
+        expect(ackResult).toHaveBeenCalled();
+        ackResult.mockClear();
+        await user.click(screen.getByRole("button", { name: en["settings.history.again"] }));
+        expect(ackResult).toHaveBeenCalledTimes(1);
+      });
+
+      it("the picker that ran the import reports it itself, and the deck keeps nothing for another one", async () => {
+        host({ rows: rowsOf(2), src: sources(2) });
+        const user = userEvent.setup();
+        show();
+        await ready();
+        await pickAll(user);
+        await user.click(runButton());
+        await waitFor(() => expect(result()).toHaveTextContent("Imported 2 chats."));
+        await user.click(document.querySelector("[data-toggle]")!);
+        await user.click(document.querySelector("[data-toggle]")!);
+        await ready();
+        expect(result()).toHaveTextContent("");
+      });
     });
 
     it("sends nothing when nothing is ticked", async () => {

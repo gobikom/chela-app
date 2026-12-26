@@ -25,6 +25,8 @@ async function installHost(page: Page, scenario: Scenario) {
     const TITLES = ["Fix the login page on the shop site", "Turn receipts into an expense table", "Rename photos from the Chiang Mai trip", "Draft the monthly sales summary", "Clean up the customer list and remove duplicate names from last year", "Write a thank-you email to a supplier", "Compare two quotations and list the differences", "Notes for Monday's meeting", "Plan the stock count", "Summarise supplier emails", "Translate the price list", "Tidy the invoices folder"];
     let scans = 0;
     let imports = 0;
+    // What the host has read in this run: a scan calls those chats imported at once, like the real host's own record (#541).
+    const readNow = new Set<number>();
     const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : kind === "many" || kind === "longfolder" ? 22 : kind === "sixty" ? 60 : 300;
     const titleOf = (i: number) => (kind === "longfolder" && i === 12 ? "Go through every supplier invoice from the last quarter and list the ones paid late, paid in part or still overdue" : TITLES[i] ?? `Large chat ${i + 1}`);
     w.__TAURI_INTERNALS__ = {
@@ -45,7 +47,7 @@ async function installHost(page: Page, scenario: Scenario) {
           case "continue_folder": return { outcome: "continue_folder", folder: ({ "/Users/e2e/Work/shop": "~/Work/shop", "/Users/e2e/Work/receipts": "~/Work/receipts" } as Record<string, string>)[(args.request as { folder?: string }).folder ?? ""] ?? null };
           case "sources": {
             const have = new Set(load().map((row) => row.origin));
-            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)), folder: i % 4 === 3 ? null : i % 4 === 0 ? "shop" : i % 4 === 1 ? "receipts" : kind === "longfolder" ? "สรุปประชุมฝ่ายขายประจำไตรมาส-2026" : "สรุปประชุมประจำสัปดาห์" }));
+            const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)) || readNow.has(i + 1), folder: i % 4 === 3 ? null : i % 4 === 0 ? "shop" : i % 4 === 1 ? "receipts" : kind === "longfolder" ? "สรุปประชุมฝ่ายขายประจำไตรมาส-2026" : "สรุปประชุมประจำสัปดาห์" }));
             const cx = rows.filter((r) => r.source === "codex").length;
             return { outcome: "sources", scan: ++scans, partial: false, rows, sources: [
               { source: "claude_code", status: rows.length - cx > 0 ? "found" : "missing", count: rows.length - cx },
@@ -56,6 +58,7 @@ async function installHost(page: Page, scenario: Scenario) {
             await (window as unknown as { __gate?: Promise<void> }).__gate;
             // #502: a test can hold the second batch to look at the progress line.
             if (nth === 2) await (window as unknown as { __gate2?: Promise<void> }).__gate2;
+            for (const n of ids!) readNow.add(n);
             return { outcome: "imported", items: ids!.map((n) => kind === "unreadable" && n === 2
               ? { id: n, outcome: "failed" }
               : { id: n, outcome: "picked", text: chat(titleOf(n - 1)), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false,
@@ -596,4 +599,43 @@ test("#502 a whole import of 50 runs to the end and says so", async ({ page }) =
   await page.locator("[data-import-run]").click();
   await expect(page.locator("[data-import-result]")).toHaveText("Imported 50 chats. They're in Recent.");
   await expect(page.locator("[data-import-progress]")).toHaveText("");
+});
+
+// #541: the import belongs to the deck. Leaving the tab mid-import and coming back shows how far it is, then the finished list and result; and focus
+// on Cancel when the last request ends lands on the result line, not on the sidebar's New task.
+test("#541 leaving the tab mid-import and coming back: progress while it runs, then all 50 read Already imported and the result line says so", async ({ page }) => {
+  const w = await start(page, "sixty");
+  await page.getByRole("button", { name: w.selectNew }).click();
+  await page.evaluate(() => {
+    const g = window as unknown as { __gate2?: Promise<void>; __release2?: () => void };
+    g.__gate2 = new Promise<void>((resolve) => { g.__release2 = resolve; });
+  });
+  await page.locator("[data-import-run]").click();
+  await expect(page.locator("[data-import-progress]")).toHaveText("Importing 20 of 50…");
+  await page.getByRole("tab", { name: "About" }).click();
+  await expect(page.locator("[data-import-list]")).toHaveCount(0);
+  await page.getByRole("tab", { name: w.tab }).click();
+  // No list yet (a scan now would renumber the chats still being sent): the import's own progress.
+  await expect(page.locator("[data-import-looking]")).toHaveText("Importing 20 of 50…");
+  await expect(page.locator("[data-import-list]")).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __release2?: () => void }).__release2?.());
+  await expect(page.locator("[data-import-result]")).toHaveText("Imported 50 chats. They're in Recent.");
+  await expect(page.locator("[data-import-row]").filter({ hasText: w.already })).toHaveCount(50);
+  await expect(page.locator("[data-import-row]")).toHaveCount(60);
+  await expectAxeClean(page, "returned to a finished import");
+});
+
+test("#541 focus on Cancel when the last request ends goes to the result line, not New task", async ({ page }) => {
+  const w = await start(page, "sixty");
+  await page.getByRole("button", { name: w.selectNew }).click();
+  await page.evaluate(() => {
+    const g = window as unknown as { __gate2?: Promise<void>; __release2?: () => void };
+    g.__gate2 = new Promise<void>((resolve) => { g.__release2 = resolve; });
+  });
+  await page.locator("[data-import-run]").click();
+  await expect(page.locator("[data-import-progress]")).toHaveText("Importing 20 of 50…");
+  await page.locator("[data-import-cancel]").focus();
+  await page.evaluate(() => (window as unknown as { __release2?: () => void }).__release2?.());
+  await expect(page.locator("[data-import-result]")).toHaveText("Imported 50 chats. They're in Recent.");
+  await expect(page.locator("[data-import-result]")).toBeFocused();
 });

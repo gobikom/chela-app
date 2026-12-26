@@ -462,6 +462,8 @@ function SubscriptionSignIn({ provider, signedIn, children }: { provider: "chatg
   const signIn = useSignIn();
   const ask = signIn.ensure;
   useEffect(() => ask(), [ask]);
+  // The host has not said yet whether the app can sign in: a neutral line, not the Terminal steps that the Sign in button would replace (#543). A plain line, not a status region: two rows show it at once and a screen reader should not read it twice.
+  if (signIn.pending) return <p className="m-0 text-13 text-muted">{t("ai.signin.checking")}</p>;
   if (!signIn.available(provider)) return <SignInSteps signedIn={signedIn}>{children}</SignInSteps>;
   const busy = signIn.active !== null;
   return (
@@ -560,7 +562,7 @@ export function AiServices() {
       <section className="flex flex-col gap-2">
         <h2 className="lbl">{t("ai.group.accounts")}</h2>
         <Card as="ul" variant="list">
-          {row("claude_code", <p>{t("ai.signin.claude_code")}</p>)}
+          {row("claude_code", live?.state("claude_code") === "signed_in" ? undefined : <p>{t("ai.signin.claude_code")}</p>)}
           {row("chatgpt", <SubscriptionSignIn provider="chatgpt" signedIn={live?.state("chatgpt") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.chatgpt!} /><p className="text-muted">{t("ai.signin.chatgpt_alt")}</p></SubscriptionSignIn>)}
           {row("grok", <SubscriptionSignIn provider="grok" signedIn={live?.state("grok") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.grok!} /></SubscriptionSignIn>)}
         </Card>
