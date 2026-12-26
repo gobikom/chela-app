@@ -308,6 +308,12 @@ export function SignInDialog({ provider, source, opener, onClose, onUnsure }: {
     const root = box.current?.closest<HTMLElement>('[role="dialog"]');
     (root?.querySelector<HTMLElement>("[data-autofocus]") ?? root)?.focus();
   }, [phase.kind]);
+  // The cancel button goes away when there is nothing to cancel (not running, or already saving): focus was on it, so it moves to the dialog's main button.
+  useEffect(() => {
+    if (aside !== "gone" && aside !== "saving") return;
+    const root = box.current?.closest<HTMLElement>('[role="dialog"]');
+    (root?.querySelector<HTMLElement>("[data-autofocus]") ?? root)?.focus();
+  }, [aside]);
   const shownCode = phase.kind === "device" ? phase.code : "";
   useEffect(() => setCopy("idle"), [shownCode]);
   const finish = () => onClose(phase.kind === "success" ? "signed_in" : "closed");

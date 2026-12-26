@@ -1338,7 +1338,7 @@
   "ai.login.failed.service": "The sign-in service didn’t answer as expected. Try again in a moment.",
   "ai.login.failed.service_final": "Something about the sign-in page or service looked wrong, so the sign-in was stopped. Use Terminal instead.",
   "ai.login.busy_replace": "Cancel the other sign-in and start again",
-  "ai.login.busy_other": "A sign-in for another service is still open. Finish it in your browser, or wait about a minute and try again.",
+  "ai.login.busy_other": "A sign-in for another service is still open. Wait about a minute and try again, or finish it in your browser.",
   "ai.login.busy_stopping": "Stopping the other sign-in…",
   "ai.login.busy_gone": "That sign-in isn’t running any more. Try again.",
   "ai.login.busy_failed": "Couldn’t stop the other sign-in. Wait about a minute and try again.",

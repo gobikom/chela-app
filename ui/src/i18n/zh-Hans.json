@@ -1338,7 +1338,7 @@
   "ai.login.failed.service": "登录服务的响应不符合预期。请稍后再试。",
   "ai.login.failed.service_final": "登录页面或服务出现异常，所以已停止登录。请改用终端。",
   "ai.login.busy_replace": "取消另一个登录并重新开始",
-  "ai.login.busy_other": "另一个服务的登录仍未结束。请在浏览器中完成它，或等待约一分钟后重试。",
+  "ai.login.busy_other": "另一个服务的登录仍未结束。请等待约一分钟后重试，或在浏览器中完成它。",
   "ai.login.busy_stopping": "正在停止另一个登录…",
   "ai.login.busy_gone": "该登录已不在进行。请重试。",
   "ai.login.busy_failed": "无法停止另一个登录。请等待约一分钟后重试。",

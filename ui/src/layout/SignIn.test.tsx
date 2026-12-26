@@ -385,7 +385,7 @@ describe("failures", () => {
   it("a sign-in of ANOTHER service is open: no cancel button (the host would refuse), a fixed line says what to do, and nothing is sent", async () => {
     const u = await mount({ runningElsewhere: "grok" });
     await u.click(screen.getByRole("button", { name: "Opener" }));
-    expect(await findText("A sign-in for another service is still open. Finish it in your browser, or wait about a minute and try again.")).toBeInTheDocument();
+    expect(await findText("A sign-in for another service is still open. Wait about a minute and try again, or finish it in your browser.")).toBeInTheDocument();
     expect(screen.queryByText(BUSY)).toBeNull();
     expect(screen.queryByRole("button", { name: REPLACE })).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
@@ -396,7 +396,7 @@ describe("failures", () => {
     const u = await mount();
     host.invoke.mockImplementation(async (_c, args) => (args?.request?.action === "start" ? ({ outcome: "busy", same_service: "chatgpt" } as never) : { outcome: "other" }));
     await u.click(screen.getByRole("button", { name: "Opener" }));
-    await findText("A sign-in for another service is still open. Finish it in your browser, or wait about a minute and try again.");
+    await findText("A sign-in for another service is still open. Wait about a minute and try again, or finish it in your browser.");
     expect(screen.queryByRole("button", { name: REPLACE })).toBeNull();
   });
 
@@ -435,6 +435,8 @@ describe("failures", () => {
     expect(host.count("cancel_open")).toBe(1);
     // Only a failed cancel can be asked again; nothing left to cancel (or already saving) hides the button.
     expect(screen.queryByRole("button", { name: REPLACE }) !== null).toBe(again);
+    // The button the person pressed is gone only when nothing is left to cancel: focus must not fall out of the dialog.
+    if (!again) expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
