@@ -21,6 +21,8 @@ type Picker = {
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   listId: string;
   activeId: string | undefined;
+  /** The list has options on screen: only then may the message box point at it (aria-controls). */
+  hasList: boolean;
 };
 
 const PickerContext = createContext<Picker | null>(null);
@@ -47,7 +49,8 @@ export function filterSkills(items: readonly Entry[], query: string): { source: 
  * One list for both: arrows move, Enter puts `/name ` in the message box, Escape closes. It never navigates. Choosing only fills the box:
  * on Send, a message that starts with `/name` of a listed skill goes to chela as a skill prompt (chat/skill-prompt.ts), whether the
  * name came from here or was typed by hand. Skill names are third-party text (rule #21): text nodes only, never logged.
- * Zero matches: the list says so and Enter is a normal send, so a typed `/command` chela knows still goes out.
+ * Zero matches: no listbox is drawn, a polite status line says so (the region stays mounted while the picker is open, so a screen reader
+ * hears the text when it appears), the arrow/insert hints go and Enter is a normal send, so a typed `/command` chela knows still goes out.
  */
 export function SkillsPickerProvider({ composerId, visible = true, children }: { composerId: string; /** This task's chat is the one on screen: a hidden task's picker is closed and cannot open. */ visible?: boolean; children: ReactNode }) {
   const { t } = useTranslation();
@@ -120,7 +123,7 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
   };
   const value: Picker = {
     toggleFromChip: (el) => { setTyped(""); setDismissed(false); setChip((now) => (now === el ? null : el)); },
-    open, slashOpen: slash, onKeyDown, listId, activeId,
+    open, slashOpen: slash, onKeyDown, listId, activeId, hasList: flat.length > 0,
   };
   const anchor = chip ?? (slash ? document.getElementById(composerId) : null);
 
@@ -132,26 +135,32 @@ export function SkillsPickerProvider({ composerId, visible = true, children }: {
         <Popover anchor={anchor} label={t("chat.skills.title")} width={340} escapeScope="popover" onClose={() => close(false)}>
           {chip !== null && (
             <Field size="sm" type="text" autoFocus value={typed} onChange={(event) => setTyped(event.target.value)} onKeyDown={onKeyDown}
-              role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={activeId} aria-autocomplete="list"
+              role="combobox" aria-expanded={flat.length > 0} aria-controls={flat.length > 0 ? listId : undefined} aria-activedescendant={activeId} aria-autocomplete="list"
               aria-label={t("chat.skills.search")} placeholder={t("chat.skills.search")} className="mb-1 w-full" />
           )}
-          <div id={listId} role="listbox" aria-label={t("chat.skills.title")} className="flex max-h-72 flex-col gap-px overflow-y-auto">
-            {groups.map((group) => (
-              <div key={group.source} role="group" aria-labelledby={`${listId}-g-${group.source}`}>
-                <div id={`${listId}-g-${group.source}`} className="px-2.5 pb-0.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted">{t(`skills.group_${group.source}`)}</div>
-                {group.names.map((name) => (
-                  <div key={name} id={optionId(name)} role="option" aria-selected={name === flat[at]}
-                    onMouseDown={(event) => event.preventDefault()} onClick={() => pick(name)}
-                    className="flex cursor-pointer items-baseline rounded-md px-2.5 py-1.5 text-13 text-fg hover:bg-ctl-h aria-selected:bg-ctl-h">
-                    <bdi dir="ltr" className="min-w-0 break-all font-mono text-12.5"><Highlighted name={name} query={query} /></bdi>
-                  </div>
-                ))}
-              </div>
-            ))}
+          {flat.length > 0 && (
+            <div id={listId} role="listbox" aria-label={t("chat.skills.title")} className="flex max-h-72 flex-col gap-px overflow-y-auto">
+              {groups.map((group) => (
+                <div key={group.source} role="group" aria-labelledby={`${listId}-g-${group.source}`}>
+                  <div id={`${listId}-g-${group.source}`} className="px-2.5 pb-0.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted">{t(`skills.group_${group.source}`)}</div>
+                  {group.names.map((name) => (
+                    <div key={name} id={optionId(name)} role="option" aria-selected={name === flat[at]}
+                      onMouseDown={(event) => event.preventDefault()} onClick={() => pick(name)}
+                      className="flex cursor-pointer items-baseline rounded-md px-2.5 py-1.5 text-13 text-fg hover:bg-ctl-h aria-selected:bg-ctl-h">
+                      <bdi dir="ltr" className="min-w-0 break-all font-mono text-12.5"><Highlighted name={name} query={query} /></bdi>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+          {/* Always mounted while the picker is open: a live region that appears together with its text is often not announced. */}
+          <div role="status">
             {flat.length === 0 && <p className="px-2.5 py-2 text-13 text-muted">{t(list === null ? "skills.names_unavailable" : "chat.skills.no_match")}</p>}
           </div>
           <p aria-hidden="true" className="flex gap-3 px-2.5 pb-0.5 pt-1.5 text-11.5 text-muted">
-            <span>{t("chat.skills.hint_choose")}</span><span>{t("chat.skills.hint_insert")}</span><span>{t("chat.skills.hint_close")}</span>
+            {flat.length > 0 && <><span>{t("chat.skills.hint_choose")}</span><span>{t("chat.skills.hint_insert")}</span></>}
+            <span>{t("chat.skills.hint_close")}</span>
           </p>
         </Popover>
       )}
@@ -182,6 +191,6 @@ export function ComposerInput(props: ComponentProps<typeof ComposerPrimitive.Inp
   const wired = picker !== null && picker.slashOpen;
   return (
     <ComposerPrimitive.Input {...props} onKeyDown={picker?.onKeyDown}
-      {...(wired && { "aria-controls": picker.listId, "aria-activedescendant": picker.activeId, "aria-autocomplete": "list" as const })} />
+      {...(wired && { ...(picker.hasList && { "aria-controls": picker.listId }), "aria-activedescendant": picker.activeId, "aria-autocomplete": "list" as const })} />
   );
 }

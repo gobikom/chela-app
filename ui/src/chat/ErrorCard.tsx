@@ -47,11 +47,17 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
   const appKey = signIn && command === undefined && provider !== null && (APP_KEY_PROVIDERS as readonly string[]).includes(provider);
   // #518: for a service whose key this app keeps, the cause is about the key, not about signing in. It does not say a key is saved: the card never asks.
   const keyed = appKey && hostKeys;
+  // One choice of fix line; the title and the cause below follow it, so they cannot disagree with it.
+  const fixKey = keyed ? "fix_app_key"
+    : command !== undefined ? "fix_command"
+      : provider === "claude_code" ? "fix_app"
+        : provider !== null && KEY_PROVIDERS.includes(provider) ? "fix_key" : "fix_unknown";
+  // M3 (QA7): when the fix is about the key, the title and the cause say so too: "sign in" is the wrong word for an API key.
+  const aboutKey = signIn && (fixKey === "fix_app_key" || fixKey === "fix_key");
+  const title = t(aboutKey ? "err.sign_in_required.title_key" : `err.${reason}.title`);
   const fix = signIn
-    ? keyed ? t("err.sign_in_required.fix_app_key", { settings: t("settings.title"), ai: t("settings.tab.ai") })
-    : t(command !== undefined ? "err.sign_in_required.fix_command"
-      : provider === "claude_code" ? "err.sign_in_required.fix_app"
-        : provider !== null && KEY_PROVIDERS.includes(provider) ? "err.sign_in_required.fix_key" : "err.sign_in_required.fix_unknown", { service })
+    ? fixKey === "fix_app_key" ? t("err.sign_in_required.fix_app_key", { settings: t("settings.title"), ai: t("settings.tab.ai") })
+    : t(`err.sign_in_required.${fixKey}`, { service })
     : reason === "usage_limit" ? t(canSwitch ? "err.usage_limit.fix" : "err.usage_limit.fix_wait")
       : reason === "model_unavailable" ? t(canSwitch ? "err.model_unavailable.fix" : "err.model_unavailable.fix_none")
         : reason === "unknown" ? t(managed ? "err.unknown.fix" : "err.unknown.fix_single")
@@ -59,13 +65,13 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
           : t(`err.${reason}.fix`);
   return (
     <Notice as="section" tone="bad" data-error-card={reason} className="mt-2" icon={signIn ? "lock" : "alert"}
-      {...(replyNumber !== null ? { "aria-label": t("err.card_named", { title: t(`err.${reason}.title`), number: replyNumber }) } : { "aria-labelledby": `${id}-t` })}
-      title={<h3 id={`${id}-t`} className="m-0 text-15.5 font-semibold">{t(`err.${reason}.title`)}</h3>}>
+      {...(replyNumber !== null ? { "aria-label": t("err.card_named", { title, number: replyNumber }) } : { "aria-labelledby": `${id}-t` })}
+      title={<h3 id={`${id}-t`} className="m-0 text-15.5 font-semibold">{title}</h3>}>
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.what")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(`err.${reason}.what`, { service })}</dd>
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.why")}</dt>
-        <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(keyed ? "err.sign_in_required.why_key" : `err.${reason}.why`)}</dd>
+        <dd className="m-0 text-text2 [overflow-wrap:anywhere]">{t(aboutKey ? "err.sign_in_required.why_key" : `err.${reason}.why`)}</dd>
         <dt className="whitespace-nowrap pt-px text-12.5 font-semibold text-muted">{t("err.fix")}</dt>
         <dd className="m-0 text-text2 [overflow-wrap:anywhere]">
           <span>{fix}</span>

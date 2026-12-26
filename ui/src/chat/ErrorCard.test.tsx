@@ -49,7 +49,11 @@ afterEach(() => { delete (window as unknown as { __TAURI_INTERNALS__?: unknown }
 const fail = (task: FixtureSocket, reason: string, detail?: string) => act(() => {
   for (const frame of [{ type: "turn_started" }, { type: "turn_failed", reason, ...(detail !== undefined && { detail }) }, { type: "turn_ended", stop_reason: "error" }]) task.frame(frame);
 });
-const card = (reason: string) => screen.getByRole("region", { name: i18n.t(`err.${reason}.title`) });
+// A sign-in card takes the key title when the cause or fix is about the key (M3).
+const card = (reason: string) => {
+  const names = [i18n.t(`err.${reason}.title`), ...(reason === "sign_in_required" ? [i18n.t("err.sign_in_required.title_key")] : [])];
+  return screen.getByRole("region", { name: (name) => names.includes(name) });
+};
 
 beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(() => { vi.restoreAllMocks(); });
@@ -259,8 +263,38 @@ describe("sign_in_required", () => {
       expect(actions()).not.toContain("status");
       expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
       expect(c.queryByText(/Settings › AI services/)).toBeNull();
-      expect(c.getByText(en["err.sign_in_required.why"])).toBeVisible();
-      expect(c.queryByText(en["err.sign_in_required.why_key"])).toBeNull();
+      // M3 (QA7): the setup-only key step is about the key too, so its cause is the key cause (which never says a key is saved).
+      expect(c.getByText(en["err.sign_in_required.why_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why"])).toBeNull();
+    });
+    it("M3: the title says key, not sign in, whenever the cause or the fix is about the key (all four languages)", async () => {
+      host(true);
+      const c = failDeep();
+      expect(await c.findByRole("heading", { name: en["err.sign_in_required.title_key"] })).toBeVisible();
+      expect(c.queryByRole("heading", { name: en["err.sign_in_required.title"] })).toBeNull();
+      // The landmark takes the same title.
+      expect(card("sign_in_required")).toHaveAccessibleName(en["err.sign_in_required.title_key"]);
+      for (const text of [en, th, ja, zh]) expect(text["err.sign_in_required.title_key"]).not.toBe(text["err.sign_in_required.title"]);
+      expect([en["err.sign_in_required.title_key"], th["err.sign_in_required.title_key"], ja["err.sign_in_required.title_key"], zh["err.sign_in_required.title_key"]])
+        .toEqual(["Check the key for this AI service", "ตรวจสอบคีย์ของบริการ AI นี้", "この AI サービスのキーを確認してください", "请检查此 AI 服务的密钥"]);
+    });
+    it("M3: the setup-only key line (the app keeps no key) also gets the key title", () => {
+      host(false);
+      const c = failDeep();
+      expect(c.getByText(en["err.sign_in_required.fix_key"])).toBeVisible();
+      expect(c.getByRole("heading", { name: en["err.sign_in_required.title_key"] })).toBeVisible();
+      expect(c.getByText(en["err.sign_in_required.why_key"])).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.why"])).toBeNull();
+    });
+    it("M3: a service that signs in (command, or Claude Code's app) keeps the old title, also when keys are on", async () => {
+      host(true);
+      const { task } = managed();
+      act(() => task.frame(info("chatgpt")));
+      fail(task, "sign_in_required");
+      const c = within(card("sign_in_required"));
+      await waitFor(() => expect(invoke).toHaveBeenCalled());
+      expect(c.getByRole("heading", { name: en["err.sign_in_required.title"] })).toBeVisible();
+      expect(c.queryByText(en["err.sign_in_required.title_key"])).toBeNull();
     });
     it("flag unknown (the host has not answered): the setup wording stays", () => {
       host("never");

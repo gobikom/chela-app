@@ -947,6 +947,7 @@
   "err.more_services_app": "別の AI サービスを使うには、{{settings}} › {{ai}}でそのキーを追加してください。",
   "err.new_task": "別の AI サービスで新しいタスクを始める",
   "err.sign_in_required.title": "もう一度サインインしてください",
+  "err.sign_in_required.title_key": "この AI サービスのキーを確認してください",
   "err.sign_in_required.what": "chela は {{service}} にメッセージを送信できませんでした。",
   "err.sign_in_required.why": "この AI サービスにはサインインが必要です。",
   "err.sign_in_required.why_key": "サービスがキーを受け付けませんでした。または、キーがまだ保存されていません。",

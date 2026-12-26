@@ -947,6 +947,7 @@
   "err.more_services_app": "如需使用其他 AI 服务，请在 {{settings}} › {{ai}} 中添加其密钥。",
   "err.new_task": "用其他 AI 服务启动新任务",
   "err.sign_in_required.title": "需要重新登录",
+  "err.sign_in_required.title_key": "请检查此 AI 服务的密钥",
   "err.sign_in_required.what": "chela 无法将您的消息发送给 {{service}}。",
   "err.sign_in_required.why": "AI 服务要求您登录。",
   "err.sign_in_required.why_key": "服务未接受该密钥，或尚未保存密钥。",

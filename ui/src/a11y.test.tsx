@@ -829,7 +829,8 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       for (const frame of [{ type: "turn_started" }, { type: "turn_failed", reason: "sign_in_required" }, { type: "turn_ended", stop_reason: "error" }]) {
         act(() => task(first).frame(frame));
       }
-      screen.getByRole("region", { name: i18n.t("err.sign_in_required.title") });
+      // A key service (no sign-in command) says "key" in its title too (M3).
+      screen.getByRole("region", { name: i18n.t(provider === "deepseek" ? "err.sign_in_required.title_key" : "err.sign_in_required.title") });
       await check();
     });
     it("error card action: Home with the model picker open", async () => {

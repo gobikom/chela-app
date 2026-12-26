@@ -152,7 +152,7 @@ it("a folder the host does not call ordinary (a link, a dot folder, outside home
   expect(creates(management)[0]!.folder).toBe("~/shop");
 });
 
-it("the heading is the whole title (wrapping, not cut); the sub-line keeps the source whole, cuts only the folder and offers both whole as a tooltip (#522)", async () => {
+it("the heading is the whole title as its text, cut visually at two lines (M2); the sub-line keeps the source whole, cuts only the folder and offers both whole as a tooltip (#522)", async () => {
   hostPrefills({ "/Users/a/Work/shop": "~/Work/shop" });
   const { user } = setup();
   const long = "Fix the login page ".repeat(20).trim();
@@ -160,7 +160,11 @@ it("the heading is the whole title (wrapping, not cut); the sub-line keeps the s
   await waitFor(() => expect(chip()).toHaveAttribute("title", "~/Work/shop"));
   const heading = screen.getByRole("heading", { level: 1 });
   expect(heading.textContent!.length).toBeGreaterThan(70);
-  expect(heading.className).not.toMatch(/truncate|line-clamp/);
+  // QA7 M2: two lines at most on screen, but nothing is removed from the page: the whole title is the heading's text and its tooltip.
+  expect(heading.className).toContain("line-clamp-2");
+  const whole = heading.textContent!;
+  expect(heading).toHaveAccessibleName(whole);
+  expect(heading).toHaveAttribute("title", whole);
   const detail = document.querySelector("[data-closed-detail]")!;
   expect(detail.querySelector("[data-folder]")!.textContent).toBe("shop");
   expect(detail.querySelector("[data-folder]")!.className).toMatch(/truncate/);

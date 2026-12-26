@@ -77,6 +77,17 @@ it("S5: Recent shows the first rows then Show all, names a closed chat as closed
   expect(rows()).toHaveLength(0);
 });
 
+it("S5e (M4): a long Recent title is one line with an ellipsis, in a fixed-height row; the whole title is the name and the tooltip", () => {
+  const long = "Go through every supplier invoice from the last quarter and list the ones paid late · shop · Claude Code";
+  render(<AppShell><Rows items={[{ id: "a", title: long, closed: true, current: false, open: () => {} }]} /></AppShell>);
+  const row = document.querySelector<HTMLElement>("[data-recent-item]")!;
+  expect(row).toHaveAccessibleName(`${long}, closed`);
+  expect(row).toHaveAttribute("title", long);
+  expect(row.querySelector("bdi")!.className).toContain("truncate");
+  expect(row.className).toMatch(/(^| )h-9( |$)/);
+  expect(row.className).not.toContain("min-h-9");
+});
+
 function Where() {
   const { section, settingsTab } = useSection();
   return <p data-where>{section}/{settingsTab}</p>;
