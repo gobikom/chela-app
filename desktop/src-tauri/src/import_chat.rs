@@ -22,8 +22,10 @@ pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// The narrowest window the tail of a file over [`MAX_BYTES`] is read with: half the cap. With less room left
 /// in an import request the file does not fit, and is `TooLarge` (never an empty or token text).
 pub(crate) const MIN_TAIL: u64 = MAX_BYTES / 2;
-/// How many picked paths are remembered for Refresh; the oldest is dropped first.
-pub(crate) const MAX_KEPT: usize = 20;
+/// How many picked paths are remembered for Refresh; the oldest is dropped first. At least what one whole import keeps: the page's
+/// import takes up to 50 chats in batches of `chat_sources::IMPORT_MAX` (#502), and Earlier chats keeps 50, so every chat it keeps
+/// can still be refreshed. The table holds paths only (session-only).
+pub(crate) const MAX_KEPT: usize = 50;
 
 /// How a pick or a re-read ended. `Cancelled` is not an error: the person closed the dialog.
 #[derive(Debug, Serialize, PartialEq, Eq, Clone, Copy)]
@@ -620,6 +622,25 @@ mod tests {
         kept.forget(a);
         kept.forget(0);
         assert_eq!(kept.items.len(), 1);
+    }
+
+    /// #502: one whole import (the page's largest selection, in batches of `IMPORT_MAX`) keeps every chat's Refresh handle.
+    #[test]
+    fn a_whole_batched_import_keeps_every_handle() {
+        const SELECTION: usize = 50;
+        const _: () = assert!(MAX_KEPT >= SELECTION);
+        let mut kept = Kept::new();
+        let ids: Vec<u32> = (0..SELECTION)
+            .map(|n| {
+                kept.remember_found(
+                    PathBuf::from(format!("/x/{n}")),
+                    None,
+                    n % crate::chat_sources::IMPORT_MAX == 0,
+                )
+            })
+            .collect();
+        assert_eq!(kept.items.len(), SELECTION);
+        assert!(ids.iter().all(|id| kept.get(*id).is_some()));
     }
 
     #[test]

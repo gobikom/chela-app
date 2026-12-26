@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { ClosedTask, ClosedTasks } from "../bridge/closed-tasks";
 import { newHistoryId } from "../bridge/chat-history";
 import type { TaskId } from "../bridge/management";
-import { importSources } from "../bridge/chat-sources";
+import { IMPORT_BATCH, importSources } from "../bridge/chat-sources";
 import { canRereadChat, importChat, rereadChat, type ImportFileResult } from "../bridge/desktop";
 import { parseChat, type ImportedChat } from "../chat/import-chat";
 
@@ -87,59 +87,90 @@ export function ImportChatInline({ notice }: { notice: Notice }) {
 }
 
 /**
- * What a picker batch came to. `added`: scan ids kept now. `already`: scan ids whose chat is already kept (same source and origin), not added again.
- * `failed`: could not be read or parsed. `tooLarge`: the host refused it as over the import budget (#523). `gone`: no longer the file the scan saw (the list is out of date). A string: nothing was read, retry.
+ * What an import came to. `added`: scan ids kept now. `already`: scan ids whose chat is already kept (same source and origin), not added again.
+ * `failed`: could not be read or parsed (a batch the host could not answer counts its chats here). `tooLarge`: the host refused it as over the import budget (#523).
+ * `gone`: no longer the file the scan saw (the list is out of date). `cancelled`: the person stopped it after a batch; `unread` are the ids of the batches
+ * that were never sent (still worth ticking). A string: nothing was read, retry.
  */
-export type FoundBatch = { added: number[]; already: number[]; failed: number; tooLarge: number; gone: number } | "busy" | "unavailable";
+export type FoundBatch = { added: number[]; already: number[]; failed: number; tooLarge: number; gone: number; cancelled: boolean; unread: number[] } | "busy" | "unavailable";
+
+/** Where an import is: `done` of `total` ticked chats are handled; `stopping`: Cancel was pressed and the batch in flight is the last. */
+export type ImportProgress = { done: number; total: number; stopping: boolean } | null;
 
 /**
- * Bulk import from the desktop's scan (#492). It lives in the deck so a batch finishes, and is kept, even if Settings is left meanwhile. One batch
- * at a time (a second call while one runs answers `busy` and sends nothing). A chat whose (source, origin) is already in the list is not added
- * again, whatever the store did with the first copy (a slow or failed write cannot let it in twice).
+ * Bulk import from the desktop's scan (#492, #502). It lives in the deck so an import finishes, and is kept, even if Settings is left meanwhile. The ticked
+ * chats go to the host in batches of `IMPORT_BATCH` (its per-request memory, size and time caps are unchanged), one batch at a time, each kept as it
+ * arrives; `progress` says how far it is and `cancel` stops it after the batch in flight (a request is never abandoned half way). A batch the host cannot
+ * answer, or a chat in it that fails, never stops the rest. One import at a time (a second call while one runs answers `busy` and sends nothing). A chat
+ * whose (source, origin) is already in the list is not added again, whatever the store did with the first copy (a slow or failed write cannot let it in twice).
  */
 export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) => void) {
   const [batching, setBatching] = useState(false);
+  const [progress, setProgress] = useState<ImportProgress>(null);
   const running = useRef(false);
+  const stopAsked = useRef(false);
+  const cancel = useCallback(() => {
+    if (!running.current || stopAsked.current) return;
+    stopAsked.current = true;
+    setProgress((now) => (now === null ? now : { ...now, stopping: true }));
+  }, []);
   const importFoundBatch = useCallback(async (scan: number, ids: readonly number[]): Promise<FoundBatch> => {
     if (running.current) return "busy";
+    if (ids.length === 0) return { added: [], already: [], failed: 0, tooLarge: 0, gone: 0, cancelled: false, unread: [] };
     running.current = true;
+    stopAsked.current = false;
     setBatching(true);
+    setProgress({ done: 0, total: ids.length, stopping: false });
     try {
-      const answer = await importSources(scan, ids);
-      if (answer === null || typeof answer === "string") return answer === "busy" ? "busy" : "unavailable";
-      const out = { added: [] as number[], already: [] as number[], failed: 0, tooLarge: 0, gone: 0 };
+      const out = { added: [] as number[], already: [] as number[], failed: 0, tooLarge: 0, gone: 0, cancelled: false, unread: [] as number[] };
       // The pairs kept before the first commit. Adding a chat can evict the oldest one, so the live list is no longer the question: this set is, and
-      // it grows with the batch.
+      // it grows with the import.
       const key = (row: string, origin: string | undefined) => `${row}|${origin ?? ""}`;
-      // The batch arrives newest chat first (the picker sorts by the chat's own date). Home orders by the time a row was kept, which would be the same
-      // millisecond for all of them, so each kept chat gets a stamp one millisecond older than the one before: Home lists them in the batch's order.
+      // The ids arrive newest chat first (the picker sorts by the chat's own date). Home orders by the time a row was kept, which would be the same
+      // millisecond for all of them, so each kept chat gets a stamp one millisecond older than the one before: Home lists them in the picker's order,
+      // across batches too (`out.added` only grows).
       const base = Date.now();
       const seen = new Set(closedTasks.getState().filter((kept) => kept.origin !== undefined).map((kept) => key(kept.source, kept.origin)));
-      for (const item of answer.items) {
-        if (item.outcome === "gone") { out.gone += 1; continue; }
-        if (item.outcome === "too_large") { out.tooLarge += 1; continue; }
-        if (item.outcome !== "picked") { out.failed += 1; continue; }
-        const row = item.source === "codex" ? "imported-codex" : "imported-claude-code";
-        if (seen.has(key(row, item.origin))) { out.already.push(item.id); continue; }
-        const parsed = parseChat(item.text);
-        if (!parsed.ok) { out.failed += 1; continue; }
-        const { chat } = parsed;
-        persist(closedTasks.addImported({
-          historyId: newHistoryId(), source: item.source === "codex" ? "codex" : "claude-code", messages: chat.messages,
-          // The host read the title and the work folder from the head of the file (and checked the folder is still a folder); the parser's title
-          // stands in when the scan ran out of time before it got to this chat. The folder is the host's alone.
-          name: item.title ?? chat.title, folder: item.folder,
-          // Only the end of a very large file was read: older messages are not shown, whatever the parser kept.
-          truncated: chat.truncated || item.tail, importId: item.importId, origin: item.origin, importedAt: base - out.added.length,
-        }));
-        seen.add(key(row, item.origin));
-        out.added.push(item.id);
+      for (let from = 0; from < ids.length; from += IMPORT_BATCH) {
+        const batch = ids.slice(from, from + IMPORT_BATCH);
+        const answer = await importSources(scan, batch);
+        if (answer === null || typeof answer === "string") {
+          // Nothing of the import was read yet: the person can simply try again. Later on, the chats kept so far stay and the rest goes on.
+          if (from === 0) return answer === "busy" ? "busy" : "unavailable";
+          out.failed += batch.length;
+        } else {
+          for (const item of answer.items) {
+            if (item.outcome === "gone") { out.gone += 1; continue; }
+            if (item.outcome === "too_large") { out.tooLarge += 1; continue; }
+            if (item.outcome !== "picked") { out.failed += 1; continue; }
+            const row = item.source === "codex" ? "imported-codex" : "imported-claude-code";
+            if (seen.has(key(row, item.origin))) { out.already.push(item.id); continue; }
+            const parsed = parseChat(item.text);
+            if (!parsed.ok) { out.failed += 1; continue; }
+            const { chat } = parsed;
+            persist(closedTasks.addImported({
+              historyId: newHistoryId(), source: item.source === "codex" ? "codex" : "claude-code", messages: chat.messages,
+              // The host read the title and the work folder from the head of the file (and checked the folder is still a folder); the parser's title
+              // stands in when the scan ran out of time before it got to this chat. The folder is the host's alone.
+              name: item.title ?? chat.title, folder: item.folder,
+              // Only the end of a very large file was read: older messages are not shown, whatever the parser kept.
+              truncated: chat.truncated || item.tail, importId: item.importId, origin: item.origin, importedAt: base - out.added.length,
+            }));
+            seen.add(key(row, item.origin));
+            out.added.push(item.id);
+          }
+        }
+        const next = from + batch.length;
+        setProgress({ done: next, total: ids.length, stopping: stopAsked.current });
+        if (stopAsked.current && next < ids.length) { out.cancelled = true; out.unread = ids.slice(next); break; }
       }
       return out;
     } finally {
       running.current = false;
+      stopAsked.current = false;
       setBatching(false);
+      setProgress(null);
     }
   }, [closedTasks, persist]);
-  return { importFoundBatch, batching };
+  return { importFoundBatch, batching, progress, cancel };
 }

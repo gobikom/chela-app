@@ -76,8 +76,9 @@ const WAIT_MARGIN: Duration = Duration::from_millis(500);
 const HEAD_MAX: u64 = 1024 * 1024;
 /// A line longer than this is skipped, not parsed.
 const LINE_MAX: usize = 256 * 1024;
-/// The most chats one import request takes (owner decision #492 Q1): more is `too_many` and nothing is read.
-/// Never above what Refresh remembers.
+/// The most chats one import REQUEST takes, i.e. one batch (owner decision #492 Q1): more is `too_many` and nothing is read. The page
+/// imports a larger selection (up to 50, #502) as several requests of at most this many, so the per-request memory, wire and time
+/// caps below are unchanged. Never above what Refresh remembers.
 pub(crate) const IMPORT_MAX: usize = 20;
 const _: () = assert!(IMPORT_MAX <= crate::import_chat::MAX_KEPT);
 /// The most chat text one import request returns, over all its chats.

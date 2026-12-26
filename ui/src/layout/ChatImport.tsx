@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { desktopInvoke } from "../bridge/desktop";
-import { IMPORT_MAX, scanSources, type FoundChat, type Scan, type SourceId } from "../bridge/chat-sources";
+import { IMPORT_BATCH, IMPORT_TOTAL_MAX, scanSources, type FoundChat, type Scan, type SourceId } from "../bridge/chat-sources";
 import { CLOSED_LIMIT } from "../bridge/closed-tasks";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -35,7 +35,7 @@ type FolderChoice = { kind: "all" } | { kind: "none" } | { kind: "name"; name: s
 const ALL_FOLDERS: FolderChoice = { kind: "all" };
 const folderKey = (c: FolderChoice) => (c.kind === "name" ? `f:${c.name}` : c.kind);
 const folderOf = (row: FoundChat): string | null => row.folder;
-type Outcome = { kind: "done"; ok: number; total: number; large: number; gone: number } | { kind: "retry" } | null;
+type Outcome = { kind: "done"; ok: number; total: number; large: number; gone: number } | { kind: "cancelled"; ok: number; total: number; gone: number } | { kind: "retry" } | null;
 
 /** The line after a batch. A chat the host refused as too large is said so (#523); the rest of the misses read "couldn't be read". Two reasons get one count each. */
 function summary(done: { ok: number; total: number; large: number }, t: TFunction): string {
@@ -79,6 +79,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const wasBatching = useRef(importer.batching === true);
   const resultLine = useRef<HTMLParagraphElement>(null);
   const runButton = useRef<HTMLButtonElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
   const capId = useId();
   const findId = useId();
   const folderId = useId();
@@ -155,11 +156,15 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     : folderChoice.kind === "name" && !folders.named.some(([name]) => name === folderChoice.name) ? ALL_FOLDERS
     : folderChoice.kind === "none" && !folders.hasNone ? ALL_FOLDERS : folderChoice;
   const shown = useMemo(() => narrow(view, query, folder), [narrow, view, query, folder]);
-  const capped = ticked.length >= IMPORT_MAX;
-  const evicts = ticked.length > 0 && ticked.length + (importer.saved ?? 0) > CLOSED_LIMIT;
+  const capped = ticked.length >= IMPORT_TOTAL_MAX;
   const foundSources = new Set((scan?.sources ?? []).filter((s) => s.status === "found" && s.count > 0).map((s) => s.source));
   const empty = phase === "ready" && (foundSources.size === 0 || (scan?.rows.length ?? 0) === 0);
   const importing = working || importer.batching === true;
+  // Not while importing: the chats kept so far are already in `saved`, so the sum would count them twice.
+  const evicts = !importing && ticked.length > 0 && ticked.length + (importer.saved ?? 0) > CLOSED_LIMIT;
+  const progress = importer.progress ?? null;
+  // Cancel only means something while another batch is still to come after the one in flight.
+  const canCancel = progress !== null && progress.done + IMPORT_BATCH < progress.total;
   // Until the stored chats are counted the warning above could miss an eviction: no batch starts (#511).
   const counted = importer.ready !== false;
   const idle = !importing && !refreshing;
@@ -195,7 +200,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const selectNew = () => {
     if (importing) return;
     const next = new Set(ticked.map((row) => row.id));
-    for (const row of shown) if (next.size < IMPORT_MAX && importable(row)) next.add(row.id);
+    for (const row of shown) if (next.size < IMPORT_TOTAL_MAX && importable(row)) next.add(row.id);
     setSelected(next);
   };
 
@@ -211,12 +216,21 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
     setWorking(false);
     if (typeof answer === "string") { setOutcome({ kind: "retry" }); return; }
     setDone((now) => new Set([...now, ...answer.added, ...answer.already]));
-    setSelected(new Set());
     const total = ids.length - answer.already.length;
-    // Every ticked chat was already kept: say so (a fixed line), the rows now read Already imported.
-    setOutcome({ kind: "done", ok: answer.added.length, total, large: answer.tooLarge, gone: answer.gone });
-    // The Import button is disabled now (nothing is ticked): the result is where attention goes, but only if the person did not move on.
-    requestAnimationFrame(() => { if (document.activeElement === runButton.current) resultLine.current?.focus(); });
+    if (answer.cancelled) {
+      // Stopped after a batch: the chats of the batches never sent stay ticked, so the person can carry on.
+      setSelected(new Set(answer.unread));
+      setOutcome({ kind: "cancelled", ok: answer.added.length, total, gone: answer.gone });
+    } else {
+      setSelected(new Set());
+      // Every ticked chat was already kept: say so (a fixed line), the rows now read Already imported.
+      setOutcome({ kind: "done", ok: answer.added.length, total, large: answer.tooLarge, gone: answer.gone });
+    }
+    // The Import and Cancel buttons are disabled or gone now: the result is where attention goes, but only if the person did not move on.
+    requestAnimationFrame(() => {
+      const at = document.activeElement;
+      if (at === runButton.current || (at !== null && at === cancelButton.current) || at === document.body) resultLine.current?.focus();
+    });
   };
 
   if (phase === "none") return <>{fallbackIntro && <p className="m-0 text-13 text-muted">{fallbackIntro}</p>}{children}</>;
@@ -335,13 +349,21 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                 </div>
                   </ScrollFade>
                 )}
+                {/* Always mounted, so each step of an import is announced (politely) as it changes. */}
+                <p role="status" data-import-progress className={progress === null ? "sr-only" : "m-0 text-13 text-muted"}>
+                  {progress === null ? "" : progress.stopping ? t(`${P}stopping`, { done: progress.done, total: progress.total }) : t(`${P}progress`, { done: progress.done, total: progress.total })}
+                </p>
                 <div className="flex flex-wrap items-center gap-3 pt-1">
                   <div role="status" className="flex min-w-0 flex-1 flex-col text-13 text-muted">
                     <span data-import-selected>{t(`${P}selected`, { count: ticked.length })}</span>
-                    {capped && <span id={capId} data-import-cap className="text-warn">{t(`${P}cap`, { max: IMPORT_MAX })}</span>}
+                    {capped && <span id={capId} data-import-cap className="text-warn">{t(`${P}cap`, { max: IMPORT_TOTAL_MAX })}</span>}
                     {!counted && <span data-import-counting aria-hidden="true">{t(`${P}counting`)}</span>}
                     {evicts && <span data-import-evict>{t(`${P}evict`, { max: CLOSED_LIMIT })}</span>}
                   </div>
+                  {progress !== null && canCancel && (
+                    <Button ref={cancelButton} variant="secondary" size="sm" data-import-cancel aria-disabled={progress.stopping || undefined}
+                      onClick={() => { if (!progress.stopping) importer.cancel?.(); }}>{t(`${P}cancel`)}</Button>
+                  )}
                   <Button ref={runButton} variant="primary" size="sm" data-import-run disabled={!counted || undefined} aria-disabled={ticked.length === 0 || !idle || !counted || undefined}
                     onClick={() => void run()}>
                     {ticked.length === 0 ? t(`${P}import_none`) : t(`${P}import_button`, { count: ticked.length })}
@@ -357,6 +379,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
       <p ref={resultLine} tabIndex={-1} role="status" data-import-result
         className={outcome === null ? "sr-only" : outcome.kind === "retry" || outcome.ok < outcome.total ? "m-0 text-13 text-warn" : "m-0 text-13 text-muted"}>
         {outcome === null ? "" : outcome.kind === "retry" ? t(`${P}import_retry`)
+          : outcome.kind === "cancelled" ? t(`${P}cancelled`, { ok: outcome.ok, total: outcome.total }) + (outcome.gone > 0 ? ` ${t(`${P}stale`)}` : "")
           : outcome.total === 0 ? t(`${P}already`)
           : summary(outcome, t) + (outcome.gone > 0 ? ` ${t(`${P}stale`)}` : "")}
       </p>

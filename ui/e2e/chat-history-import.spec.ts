@@ -9,8 +9,8 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 type Scenario = "none" | "one" | "unreadable" | "many" | "large" | "longfolder";
 const WORDS = {
-  en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can import up to 20 chats at a time.", ok2: "Imported 2 chats. They're in Recent." },
-  th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 20 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
+  en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can pick up to 50 chats, the most Earlier chats keeps.", ok2: "Imported 2 chats. They're in Recent." },
+  th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "เลือกได้สูงสุด 50 แชท ซึ่งเป็นจำนวนที่แชทก่อนหน้าเก็บไว้ได้", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
 } as const;
 
 /** The stub host. `scenario` decides what a scan finds; `origins` of stored chats make a row "imported" on the next scan. */
@@ -24,6 +24,7 @@ async function installHost(page: Page, scenario: Scenario) {
       JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Answer to: ${text}` }] } });
     const TITLES = ["Fix the login page on the shop site", "Turn receipts into an expense table", "Rename photos from the Chiang Mai trip", "Draft the monthly sales summary", "Clean up the customer list and remove duplicate names from last year", "Write a thank-you email to a supplier", "Compare two quotations and list the differences", "Notes for Monday's meeting", "Plan the stock count", "Summarise supplier emails", "Translate the price list", "Tidy the invoices folder"];
     let scans = 0;
+    let imports = 0;
     const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : kind === "many" || kind === "longfolder" ? 22 : 300;
     const titleOf = (i: number) => (kind === "longfolder" && i === 12 ? "Go through every supplier invoice from the last quarter and list the ones paid late, paid in part or still overdue" : TITLES[i] ?? `Large chat ${i + 1}`);
     w.__TAURI_INTERNALS__ = {
@@ -50,12 +51,16 @@ async function installHost(page: Page, scenario: Scenario) {
               { source: "claude_code", status: rows.length - cx > 0 ? "found" : "missing", count: rows.length - cx },
               { source: "codex", status: cx > 0 ? "found" : "missing", count: cx }] };
           }
-          case "import_sources":
+          case "import_sources": {
+            const nth = (imports += 1);
             await (window as unknown as { __gate?: Promise<void> }).__gate;
+            // #502: a test can hold the second batch to look at the progress line.
+            if (nth === 2) await (window as unknown as { __gate2?: Promise<void> }).__gate2;
             return { outcome: "imported", items: ids!.map((n) => kind === "unreadable" && n === 2
               ? { id: n, outcome: "failed" }
               : { id: n, outcome: "picked", text: chat(titleOf(n - 1)), import_id: n, origin: uuid(n), source: n % 3 === 0 ? "codex" : "claude_code", tail: false,
                 title: titleOf(n - 1), folder: n === 1 ? "/Users/e2e/Work/shop" : n === 2 ? "/Users/e2e/Work/receipts" : null }) };
+          }
           default: return { outcome: "invalid" };
         }
       },
@@ -361,12 +366,12 @@ for (const lang of ["en", "th"] as const) {
   }
 }
 
-test("cap: Select all new ticks 20 of 22, the other two are aria-disabled and the warning says why", async ({ page }) => {
-  const w = await start(page, "many", { lang: "th", scheme: "dark" });
+test("cap: Select all new ticks 50 of 300, the others are aria-disabled and the warning says why", async ({ page }) => {
+  const w = await start(page, "large", { lang: "th", scheme: "dark" });
   await page.getByRole("button", { name: w.selectNew }).click();
-  await expect(page.locator("[data-import-run]")).toHaveText("นำเข้า 20 แชท");
+  await expect(page.locator("[data-import-run]")).toHaveText("นำเข้า 50 แชท");
   await expect(page.locator("[data-import-cap]")).toHaveText(w.cap);
-  await expect(page.locator('[data-import-row] input[aria-disabled="true"]')).toHaveCount(2);
+  await expect(page.locator('[data-import-row] input[aria-disabled="true"]')).toHaveCount(250);
   await page.locator("[data-import-cap]").scrollIntoViewIfNeeded();
   await page.screenshot({ path: "e2e/out/picker-cap-th-dark.png" });
   await expectAxeClean(page, "cap");
@@ -526,7 +531,7 @@ for (const lang of ["en", "th"] as const) {
       const w = await start(page, "longfolder", { lang, scheme: "light", size: [width, 800] });
       await page.getByRole("button", { name: w.selectNew }).click();
       await page.locator("[data-import-run]").click();
-      await expect(page.locator("[data-import-result]")).toContainText(lang === "en" ? "Imported 20 chats" : "20");
+      await expect(page.locator("[data-import-result]")).toContainText(lang === "en" ? "Imported 22 chats" : "22");
       await relaunch(page, lang);
       await expect(page.getByText(w.already, { exact: true }).first()).toBeVisible();
       const rows = await page.locator("[data-import-row]").evaluateAll((els) => els.map((el) => {
@@ -541,3 +546,55 @@ for (const lang of ["en", "th"] as const) {
     });
   }
 }
+
+// #502: an import of up to 50 chats goes out in batches of 20 with a progress line in a polite live region; Cancel stops after the batch in flight.
+const BATCH = {
+  en: { progress: "Importing 20 of 50…", stopping: "Stopping after this batch… 20 of 50 done.", cancel: "Cancel", cancelled: "Stopped. Imported 40 of 50. The rest weren't imported, and are still selected.", done: "Imported 50 chats.", run: "Import 50 chats", rest: "Import 10 chats" },
+  th: { progress: "กำลังนำเข้า 20 จาก 50 แชท…", stopping: "จะหยุดหลังชุดนี้… ทำแล้ว 20 จาก 50 แชท", cancel: "ยกเลิก", cancelled: "หยุดแล้ว นำเข้าได้ 40 จาก 50 แชท ที่เหลือยังไม่ได้นำเข้า และยังเลือกไว้อยู่", done: "นำเข้า 50 แชทแล้ว", run: "นำเข้า 50 แชท", rest: "นำเข้า 10 แชท" },
+} as const;
+for (const lang of ["en", "th"] as const) {
+  for (const scheme of ["light", "dark"] as const) {
+    test(`#502 progress and Cancel: 50 chats in batches, the batch in flight is kept (${lang} ${scheme})`, async ({ page }) => {
+      const w = await start(page, "large", { lang, scheme });
+      const b = BATCH[lang];
+      const shots = process.env.SHOTS_502;
+      const list = page.locator("[data-import-list]");
+      await page.getByRole("button", { name: w.selectNew }).click();
+      await expect(page.locator("[data-import-run]")).toHaveText(b.run);
+      if (shots) await list.screenshot({ path: `${shots}/${test.info().project.use.browserName ?? "chromium"}-before-${lang}-${scheme}.png` });
+      // Hold the second batch so the progress line can be seen, the way a slow disk would.
+      await page.evaluate(() => {
+        const w = window as unknown as { __gate2?: Promise<void>; __release2?: () => void };
+        w.__gate2 = new Promise<void>((resolve) => { w.__release2 = resolve; });
+      });
+      const progress = page.locator("[data-import-progress]");
+      await expect(progress).toHaveAttribute("role", "status");
+      await page.locator("[data-import-run]").click();
+      await expect(progress).toHaveText(b.progress);
+      await expect(page.locator("[data-import-cancel]")).toHaveText(b.cancel);
+      await progress.scrollIntoViewIfNeeded();
+      if (shots) await list.screenshot({ path: `${shots}/${test.info().project.use.browserName ?? "chromium"}-after-progress-${lang}-${scheme}.png` });
+      await expectAxeClean(page, `progress ${lang} ${scheme}`);
+      await page.locator("[data-import-cancel]").click();
+      await expect(progress).toHaveText(b.stopping);
+      await page.evaluate(() => (window as unknown as { __release2?: () => void }).__release2?.());
+      await expect(page.locator("[data-import-result]")).toHaveText(b.cancelled);
+      await expect(progress).toHaveText("");
+      await expect(page.locator("[data-import-cancel]")).toHaveCount(0);
+      await expect(page.locator("[data-import-run]")).toHaveText(b.rest);
+      if (shots) await list.screenshot({ path: `${shots}/${test.info().project.use.browserName ?? "chromium"}-after-stopped-${lang}-${scheme}.png` });
+      await expectAxeClean(page, `stopped ${lang} ${scheme}`);
+      // Carry on: only the ten that were never sent.
+      await page.locator("[data-import-run]").click();
+      await expect(page.locator("[data-import-result]")).toHaveText(lang === "en" ? "Imported 10 chats. They're in Recent." : /^นำเข้า 10 แชทแล้ว/);
+    });
+  }
+}
+
+test("#502 a whole import of 50 runs to the end and says so", async ({ page }) => {
+  const w = await start(page, "large");
+  await page.getByRole("button", { name: w.selectNew }).click();
+  await page.locator("[data-import-run]").click();
+  await expect(page.locator("[data-import-result]")).toHaveText("Imported 50 chats. They're in Recent.");
+  await expect(page.locator("[data-import-progress]")).toHaveText("");
+});
