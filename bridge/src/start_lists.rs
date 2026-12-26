@@ -32,6 +32,8 @@ pub(crate) struct Lists {
     pub(crate) skill_prompts: bool,
     /// This chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0, chela#536); same rule as above.
     pub(crate) skills_on_claude_code: bool,
+    /// The id the host's open-chat journal keeps this task under (#488); set by `spawn`, never read from chela.
+    pub(crate) history_id: Option<String>,
 }
 
 /// `^[a-z0-9][a-z0-9:_-]{0,63}$`
@@ -208,6 +210,7 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
         skills_on_claude_code: start["version"]
             .as_str()
             .is_some_and(crate::wire::supports_skills_on_claude_code),
+        history_id: None,
     }
 }
 

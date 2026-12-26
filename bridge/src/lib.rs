@@ -17,6 +17,7 @@ pub mod command_mask;
 pub mod failure;
 pub mod folder;
 pub mod helper_text;
+pub mod journal;
 pub mod lifecycle;
 pub mod manager;
 pub mod manager_owner;

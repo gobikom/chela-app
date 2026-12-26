@@ -1,0 +1,754 @@
+//! The open-chat journal (#488): a chat that is still open is also kept, as it goes, in
+//! `<app data dir>/chat-history/open-<32hex>.jsonl`, so a crash, a force quit or a power cut does not lose it.
+//!
+//! Same invariant as the rest of `chat_history`: chat text only ever lands in the user-only history folder (0600 in a
+//! 0700 folder that is not a link, never the work folder), never in a log, `Debug` text or error. A journal holds only
+//! what a closed chat holds: the folder, the task's number and name, each prompt as the person saw it, each finished
+//! reply segment and how each turn ended. No previews, thinking, tool or command text, approvals or changed files.
+//!
+//! Writing: the bridge's `drive()` calls a [`TaskJournal`] at the producer; it only queues (a bounded queue, never
+//! waits on the disk) and one writer thread appends JSON Lines. A write error, a full queue or a size cap stops that
+//! task's journal for good (a `gap` or `cap` marker if it can be written): the file is always a faithful prefix, never
+//! one with a hole. Recovery (`Store::recover`) runs once at startup under the profile lock, before any task can start.
+use super::{
+    CLOSED_LIMIT, Entry, FILE_MAX, HistoryError, MESSAGES_MAX, NAME_MAX, NUMBER_MAX, Note, Role,
+    Source, State, Store, StoredMessage, TEXT_MAX, TIME_MAX, valid_id,
+};
+use chela_bridge::{folder, journal as hook};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, OnceLock};
+
+const PREFIX: &str = "open-";
+const SUFFIX: &str = ".jsonl";
+const BAD_SUFFIX: &str = ".jsonl.bad";
+/// Records waiting for the writer. Past this the task's journal stops (`gap`); `drive()` never waits.
+const QUEUE: usize = 256;
+/// A journal stops before it could pass what recovery reads (`FILE_MAX`), whatever the records' sizes.
+const BYTES_MAX: u64 = FILE_MAX - 1024 * 1024;
+
+/// The id in `open-<32hex>.jsonl`, if the name has exactly that shape.
+pub(super) fn id_of(name: &str) -> Option<&str> {
+    let id = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    valid_id(id).then_some(id)
+}
+
+/// The id in `open-<32hex>.jsonl.bad`, if the name has exactly that shape.
+pub(super) fn bad_id_of(name: &str) -> Option<&str> {
+    let id = name.strip_prefix(PREFIX)?.strip_suffix(BAD_SUFFIX)?;
+    valid_id(id).then_some(id)
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Open,
+    Label,
+    User,
+    Reply,
+    Turn,
+    Gap,
+    Cap,
+}
+
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum End {
+    Clean,
+    Interrupted,
+    Failed,
+}
+
+/// One line. No `Debug` derive: it holds chat text. Which fields a kind may carry is [`Line::well_formed`].
+#[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Line {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    v: Option<u32>,
+    k: Kind,
+    t: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<Note>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<End>,
+}
+
+impl Line {
+    fn new(k: Kind, t: i64) -> Self {
+        Self {
+            v: None,
+            k,
+            t,
+            id: None,
+            folder: None,
+            number: None,
+            name: None,
+            text: None,
+            note: None,
+            end: None,
+        }
+    }
+
+    /// Exactly the fields of its kind, each within the limits a closed chat has.
+    fn well_formed(&self) -> bool {
+        let none = |present: &[bool]| present.iter().all(|p| !p);
+        let (v, id, folder_set, number, name, text, note, end) = (
+            self.v.is_some(),
+            self.id.is_some(),
+            self.folder.is_some(),
+            self.number.is_some(),
+            self.name.is_some(),
+            self.text.is_some(),
+            self.note.is_some(),
+            self.end.is_some(),
+        );
+        (0..=TIME_MAX).contains(&self.t)
+            && self.name.as_ref().is_none_or(|n| n.len() <= NAME_MAX)
+            && self.text.as_ref().is_none_or(|t| t.len() <= TEXT_MAX)
+            && self.number.is_none_or(|n| n <= NUMBER_MAX)
+            && self
+                .folder
+                .as_ref()
+                .is_none_or(|f| f.len() <= folder::MAX_FOLDER && !folder::spoofable(f))
+            && match self.k {
+                Kind::Open => {
+                    self.v == Some(1)
+                        && self.id.as_deref().is_some_and(valid_id)
+                        && none(&[number, name, text, note, end])
+                }
+                Kind::Label => number && none(&[v, id, folder_set, text, note, end]),
+                Kind::User => text && none(&[v, id, folder_set, number, name, end]),
+                Kind::Reply => text && none(&[v, id, folder_set, number, name, note, end]),
+                Kind::Turn => end && none(&[v, id, folder_set, number, name, text, note]),
+                Kind::Gap | Kind::Cap => none(&[v, id, folder_set, number, name, text, note, end]),
+            }
+    }
+
+    fn bytes(&self) -> Option<Vec<u8>> {
+        let mut bytes = serde_json::to_vec(self).ok()?;
+        bytes.push(b'\n');
+        Some(bytes)
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+        .clamp(0, TIME_MAX)
+}
+
+/// What the writer needs from the disk, so every failure is testable.
+trait Disk: Send + 'static {
+    fn create(&mut self, path: &Path) -> io::Result<File>;
+    fn append(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
+    fn sync(&mut self, file: &File) -> io::Result<()>;
+    fn sync_dir(&mut self, dir: &Path) -> io::Result<()>;
+}
+
+struct RealDisk;
+
+impl Disk for RealDisk {
+    /// Created and owner-only in one step (`O_CREAT | O_EXCL`, mode 0600, no link followed), never wider.
+    fn create(&mut self, path: &Path) -> io::Result<File> {
+        let mut options = std::fs::OpenOptions::new();
+        options.append(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        options.open(path)
+    }
+
+    fn append(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        file.write_all(bytes)
+    }
+
+    fn sync(&mut self, file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
+
+    fn sync_dir(&mut self, dir: &Path) -> io::Result<()> {
+        File::open(dir).and_then(|d| d.sync_all())
+    }
+}
+
+/// What the queue carries. The queue only ever holds the records of the allowed kinds.
+enum Cmd {
+    Open {
+        id: String,
+        folder: Option<String>,
+        dead: Arc<AtomicBool>,
+    },
+    Line {
+        id: String,
+        line: Line,
+        sync: bool,
+    },
+    /// The chat was saved, removed or cleared: close the journal, stop writing it, and delete the file.
+    Forget {
+        id: String,
+    },
+    /// Clear: every journal stops (its file is deleted by the walk).
+    StopAll,
+    /// Test and shutdown barrier: answered once everything before it is applied.
+    Barrier(std::sync::mpsc::Sender<()>),
+}
+
+struct Live {
+    file: File,
+    text: usize,
+    bytes: u64,
+    messages: usize,
+    dead: Arc<AtomicBool>,
+}
+
+/// The writer's state, apart from its thread so tests drive it directly.
+struct Core<D: Disk> {
+    dir: PathBuf,
+    store: Store,
+    disk: D,
+    live: BTreeMap<String, Live>,
+    /// Ids that must not be written again: stopped by a failure, a cap, a save, a removal or a Clear.
+    stopped: BTreeSet<String>,
+}
+
+/// Which fixed log line a failure gets (never an id, a name, a path or an error text).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Failure {
+    Create,
+    Write,
+}
+
+impl Failure {
+    fn line(self) -> &'static str {
+        match self {
+            Self::Create => "chela-app: chat journal failed (create)\n",
+            Self::Write => "chela-app: chat journal failed (write)\n",
+        }
+    }
+}
+
+impl<D: Disk> Core<D> {
+    fn new(store: Store, disk: D) -> Self {
+        Self {
+            dir: store.dir(),
+            store,
+            disk,
+            live: BTreeMap::new(),
+            stopped: BTreeSet::new(),
+        }
+    }
+
+    fn path(&self, id: &str) -> PathBuf {
+        self.dir.join(format!("{PREFIX}{id}{SUFFIX}"))
+    }
+
+    fn apply(&mut self, cmd: Cmd) -> Option<Failure> {
+        match cmd {
+            Cmd::Open { id, folder, dead } => self.open(id, folder, dead),
+            Cmd::Line { id, line, sync } => self.write(&id, line, sync),
+            Cmd::Forget { id } => {
+                self.live.remove(&id);
+                self.stopped.insert(id.clone());
+                let _ = std::fs::remove_file(self.path(&id));
+                None
+            }
+            Cmd::StopAll => {
+                self.stopped
+                    .extend(std::mem::take(&mut self.live).into_keys());
+                None
+            }
+            Cmd::Barrier(done) => {
+                let _ = done.send(());
+                None
+            }
+        }
+    }
+
+    fn open(
+        &mut self,
+        id: String,
+        folder: Option<String>,
+        dead: Arc<AtomicBool>,
+    ) -> Option<Failure> {
+        if self.stopped.contains(&id) || !valid_id(&id) {
+            return None;
+        }
+        let made = self
+            .store
+            .ready(true)
+            .map_err(|_| ())
+            .and_then(|real| real.then_some(()).ok_or(()))
+            .and_then(|()| self.disk.create(&self.path(&id)).map_err(|_| ()));
+        let Ok(file) = made else {
+            self.stopped.insert(id);
+            return Some(Failure::Create);
+        };
+        let mut head = Line::new(Kind::Open, now_ms());
+        head.v = Some(1);
+        head.id = Some(id.clone());
+        head.folder = folder.filter(|f| f.len() <= folder::MAX_FOLDER && !folder::spoofable(f));
+        let live = Live {
+            file,
+            text: 0,
+            bytes: 0,
+            messages: 0,
+            dead,
+        };
+        self.live.insert(id.clone(), live);
+        let failed = self.write(&id, head, true);
+        // The new name must survive a power cut too, or the journal is a file nobody can find.
+        if failed.is_none() && self.disk.sync_dir(&self.dir).is_err() {
+            return self.fail(&id);
+        }
+        failed
+    }
+
+    fn fail(&mut self, id: &str) -> Option<Failure> {
+        // Best effort: say where saving stopped. A file that cannot take it is still a faithful prefix.
+        if let Some(mut live) = self.live.remove(id)
+            && let Some(bytes) = Line::new(Kind::Gap, now_ms()).bytes()
+        {
+            let _ = self.disk.append(&mut live.file, &bytes);
+        }
+        self.stopped.insert(id.to_owned());
+        Some(Failure::Write)
+    }
+
+    fn write(&mut self, id: &str, line: Line, sync: bool) -> Option<Failure> {
+        let dead = self.live.get(id).map(|l| l.dead.load(Ordering::Relaxed))?;
+        if dead {
+            // The queue was full at some point: records are missing, so nothing after it may be written.
+            return self.fail(id);
+        }
+        let Some(bytes) = line.bytes() else {
+            return self.fail(id);
+        };
+        let live = self.live.get_mut(id)?;
+        let text = line.text.as_ref().map_or(0, String::len);
+        let message = usize::from(line.k == Kind::User);
+        if live.text + text > TEXT_MAX
+            || live.bytes + bytes.len() as u64 > BYTES_MAX
+            || live.messages + message > MESSAGES_MAX
+        {
+            // Over what a closed chat may hold: saving stops here, as a closed chat that long is not kept either.
+            if let Some(cap) = Line::new(Kind::Cap, line.t).bytes()
+                && self.disk.append(&mut live.file, &cap).is_ok()
+            {
+                let _ = self.disk.sync(&live.file);
+            }
+            self.live.remove(id);
+            self.stopped.insert(id.to_owned());
+            return None;
+        }
+        if self.disk.append(&mut live.file, &bytes).is_err()
+            || (sync && self.disk.sync(&live.file).is_err())
+        {
+            return self.fail(id);
+        }
+        live.text += text;
+        live.bytes += bytes.len() as u64;
+        live.messages += message;
+        None
+    }
+}
+
+/// The queue's two ends and what the writer thread needs; one per process.
+struct Writer {
+    tx: SyncSender<Cmd>,
+}
+
+static WRITER: OnceLock<Writer> = OnceLock::new();
+
+/// Starts the one writer thread (macOS history only) and installs the bridge's sink. Called once, after recovery.
+pub(crate) fn start(data: PathBuf) {
+    let (tx, rx) = sync_channel(QUEUE);
+    if WRITER.set(Writer { tx }).is_err() {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("chat-journal".into())
+        .spawn(move || run(Core::new(Store::new(data), RealDisk), &rx));
+    if spawned.is_ok() {
+        hook::install(Arc::new(Host));
+    }
+}
+
+fn run(mut core: Core<RealDisk>, rx: &Receiver<Cmd>) {
+    while let Ok(cmd) = rx.recv() {
+        if let Some(failure) = core.apply(cmd) {
+            crate::stop_log::warning(failure.line().into());
+        }
+    }
+}
+
+fn send(cmd: Cmd) {
+    if let Some(writer) = WRITER.get() {
+        // A full queue is handled by the task's `dead` flag; here there is nothing else to do.
+        let _ = writer.tx.try_send(cmd);
+    }
+}
+
+/// The task was saved, removed or cleared: its journal is closed and deleted, and never written again.
+pub(super) fn forget(id: &str) {
+    if let Some(writer) = WRITER.get() {
+        // Not droppable: a lost `Forget` would leave a journal that lives on. It waits for room (the writer is quick).
+        let _ = writer.tx.send(Cmd::Forget { id: id.to_owned() });
+    }
+}
+
+/// Clear: every live journal stops.
+pub(super) fn stop_all() {
+    if let Some(writer) = WRITER.get() {
+        let (done, wait) = std::sync::mpsc::channel();
+        if writer.tx.send(Cmd::StopAll).is_ok() && writer.tx.send(Cmd::Barrier(done)).is_ok() {
+            let _ = wait.recv();
+        }
+    }
+}
+
+/// The page names or renumbers a task. Best effort; the last one wins.
+pub(super) fn label(id: &str, number: u32, name: Option<String>) {
+    let mut line = Line::new(Kind::Label, now_ms());
+    line.number = Some(number);
+    line.name = name;
+    send(Cmd::Line {
+        id: id.to_owned(),
+        line,
+        sync: false,
+    });
+}
+
+/// The bridge's sink: a task asks for a journal when it starts.
+struct Host;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh id: 128 bits of the OS-seeded hasher, the clock and a counter. It names a file; it is not a secret, and a
+/// clash only means that task is not journaled (the file is created exclusively).
+fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut halves = [0u64; 2];
+    for (n, half) in halves.iter_mut().enumerate() {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+        hasher.write_i64(now_ms());
+        hasher.write_usize(n);
+        *half = hasher.finish();
+    }
+    format!("{:016x}{:016x}", halves[0], halves[1])
+}
+
+impl hook::Sink for Host {
+    fn open(&self, folder: &str) -> Option<(String, Box<dyn hook::Task>)> {
+        let writer = WRITER.get()?;
+        let id = new_id();
+        let dead = Arc::new(AtomicBool::new(false));
+        let open = Cmd::Open {
+            id: id.clone(),
+            folder: Some(folder.to_owned()),
+            dead: dead.clone(),
+        };
+        // No room even for the first record: no journal for this task (and so no id for the page).
+        writer.tx.try_send(open).ok()?;
+        Some((
+            id.clone(),
+            Box::new(TaskJournal {
+                id,
+                dead,
+                tx: writer.tx.clone(),
+            }),
+        ))
+    }
+}
+
+/// One task's journal. It only queues.
+struct TaskJournal {
+    id: String,
+    dead: Arc<AtomicBool>,
+    tx: SyncSender<Cmd>,
+}
+
+impl TaskJournal {
+    fn push(&self, line: Line, sync: bool) {
+        let cmd = Cmd::Line {
+            id: self.id.clone(),
+            line,
+            sync,
+        };
+        if self.tx.try_send(cmd).is_err() {
+            // A record is missing: the writer must not write another one for this task.
+            self.dead.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl hook::Task for TaskJournal {
+    fn user(&self, text: &str, note: Option<hook::Note>) {
+        let mut line = Line::new(Kind::User, now_ms());
+        line.text = Some(text.to_owned());
+        line.note = note.map(|n| match n {
+            hook::Note::ClaudeCode => Note::ClaudeCode,
+            hook::Note::Codex => Note::Codex,
+        });
+        self.push(line, true);
+    }
+
+    fn reply(&self, text: &str) {
+        let mut line = Line::new(Kind::Reply, now_ms());
+        line.text = Some(text.to_owned());
+        self.push(line, false);
+    }
+
+    fn turn(&self, end: hook::TurnEnd) {
+        let mut line = Line::new(Kind::Turn, now_ms());
+        line.end = Some(match end {
+            hook::TurnEnd::Clean => End::Clean,
+            hook::TurnEnd::Interrupted => End::Interrupted,
+            hook::TurnEnd::Failed => End::Failed,
+        });
+        self.push(line, true);
+    }
+}
+
+/// What a journal holds, read back.
+struct Replayed {
+    folder: Option<String>,
+    number: u32,
+    name: Option<String>,
+    last_t: i64,
+    messages: Vec<StoredMessage>,
+    too_long: bool,
+}
+
+fn user_message(text: String, note: Option<Note>) -> StoredMessage {
+    StoredMessage {
+        role: Role::User,
+        text,
+        incomplete: false,
+        prompt_status: None,
+        note,
+    }
+}
+
+fn assistant_message(text: String, incomplete: bool) -> StoredMessage {
+    StoredMessage {
+        role: Role::Assistant,
+        text,
+        incomplete,
+        prompt_status: None,
+        note: None,
+    }
+}
+
+/// The longest valid prefix of a journal as a chat. `None`: it has no valid header (first record `open` with this id).
+/// A torn last line, a line that is not exactly an allowed record and anything after it is dropped: a middle line is
+/// never skipped, so half a chat is never shown as the chat.
+fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
+    let mut lines = bytes.split_inclusive(|b| *b == b'\n').map_while(|raw| {
+        let body = raw.strip_suffix(b"\n")?; // an unterminated last line is torn
+        serde_json::from_slice::<Line>(body)
+            .ok()
+            .filter(Line::well_formed)
+    });
+    let head = lines.next().filter(|l| l.k == Kind::Open)?;
+    (head.id.as_deref() == Some(expected_id)).then_some(())?;
+    let mut out = Replayed {
+        folder: head.folder,
+        number: 0,
+        name: None,
+        last_t: head.t,
+        messages: Vec::new(),
+        too_long: false,
+    };
+    let (mut turn_open, mut reply_open) = (false, false);
+    for line in lines {
+        out.last_t = line.t;
+        match line.k {
+            Kind::Open => break, // a second header is out of order
+            Kind::Label => {
+                out.number = line.number.unwrap_or(0);
+                out.name = line.name;
+            }
+            Kind::User => {
+                out.messages
+                    .push(user_message(line.text.unwrap_or_default(), line.note));
+                (turn_open, reply_open) = (true, false);
+            }
+            Kind::Reply => {
+                let text = line.text.unwrap_or_default();
+                match out.messages.last_mut() {
+                    Some(last) if reply_open => last.text.push_str(&text),
+                    _ => out.messages.push(assistant_message(text, false)),
+                }
+                (turn_open, reply_open) = (true, true);
+            }
+            Kind::Turn => {
+                if line.end != Some(End::Clean) && turn_open {
+                    mark_incomplete(&mut out.messages, reply_open);
+                }
+                (turn_open, reply_open) = (false, false);
+            }
+            Kind::Gap => break,
+            Kind::Cap => {
+                out.too_long = true;
+                break;
+            }
+        }
+    }
+    // A turn that never ended (the app went away mid-reply) reads as incomplete.
+    if turn_open && !out.too_long {
+        mark_incomplete(&mut out.messages, reply_open);
+    }
+    if out.too_long {
+        out.messages.clear();
+    }
+    Some(out)
+}
+
+fn mark_incomplete(messages: &mut Vec<StoredMessage>, reply_open: bool) {
+    match messages.last_mut() {
+        Some(last) if reply_open => last.incomplete = true,
+        _ => messages.push(assistant_message(String::new(), true)),
+    }
+}
+
+/// Reads one journal without following a link and without blocking on a pipe (the pattern of `Store::read_one`).
+fn read_journal(path: &Path) -> Result<Vec<u8>, ()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        _ => return Err(()),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    );
+    let file = options.open(path).map_err(|_| ())?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(());
+    }
+    let mut bytes = Vec::new();
+    file.take(FILE_MAX + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ())?;
+    (bytes.len() as u64 <= FILE_MAX).then_some(bytes).ok_or(())
+}
+
+/// What a startup recovery came to.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Recovery {
+    /// Chats now kept that were still open when the last run ended.
+    pub(crate) restored: usize,
+    /// A journal that could not be turned into a chat (the disk said no): it stays for the next launch.
+    pub(crate) failed: usize,
+}
+
+impl Store {
+    fn open_path(&self, id: &str) -> PathBuf {
+        self.dir().join(format!("{PREFIX}{id}{SUFFIX}"))
+    }
+
+    /// Turns the journals a dead process left into kept chats. Call it once at startup, **only while holding the
+    /// profile lock** (the OS drops that lock on any exit, a crash included, so every journal found before the first
+    /// task starts belongs to a dead process) and before the writer starts. Newest first, at most `CLOSED_LIMIT`
+    /// (older ones would be evicted the moment they were written). An unreadable journal is set aside as `.bad`.
+    pub(crate) fn recover(&self, st: &mut State) -> Recovery {
+        let mut done = Recovery::default();
+        st.restored.clear();
+        if !matches!(self.ready(false), Ok(true)) {
+            return done;
+        }
+        let dir = self.dir();
+        let Ok(names) = std::fs::read_dir(&dir) else {
+            return done;
+        };
+        let mut found = Vec::new();
+        for name in names.flatten().map(|e| e.file_name()) {
+            let Some(name) = name.to_str() else { continue };
+            let Some(id) = id_of(name) else { continue };
+            let path = dir.join(name);
+            match read_journal(&path)
+                .ok()
+                .and_then(|bytes| replay(&bytes, id))
+            {
+                Some(replayed) => found.push((replayed.last_t, id.to_owned(), replayed)),
+                None => Self::set_aside(&path, st),
+            }
+        }
+        Self::trim_bad(&dir);
+        found.sort_by(|a, b| (b.0, &a.1).cmp(&(a.0, &b.1)));
+        for (n, (_, id, replayed)) in found.into_iter().enumerate() {
+            let path = self.open_path(&id);
+            let chat_exists = std::fs::symlink_metadata(self.path(&id)).is_ok();
+            let nothing = replayed.messages.is_empty() && !replayed.too_long;
+            // Over the cap, already saved (the crash came between the two steps: the chat file wins), removed
+            // or with no text: the journal has nothing left to give.
+            if n >= CLOSED_LIMIT || chat_exists || nothing || st.tombstones.contains(&id) {
+                let _ = Self::remove_entry(&path);
+                continue;
+            }
+            let entry = Entry {
+                version: 1,
+                id: id.clone(),
+                source: Source::Closed,
+                number: replayed.number,
+                name: replayed.name,
+                folder: replayed.folder,
+                closed_at: replayed.last_t,
+                truncated: false,
+                too_long: replayed.too_long,
+                messages: replayed.messages,
+                origin: None,
+                recovered: true,
+            };
+            match self.put(st, &entry) {
+                Ok(()) => {
+                    let _ = Self::remove_entry(&path);
+                    st.restored.push(id);
+                    done.restored += 1;
+                }
+                Err(HistoryError::Stale) => {
+                    let _ = Self::remove_entry(&path);
+                }
+                Err(HistoryError::Invalid) => Self::set_aside(&path, st),
+                // The disk said no: the journal stays, the next launch tries again.
+                Err(_) => done.failed += 1,
+            }
+        }
+        #[cfg(unix)]
+        let _ = File::open(&dir).and_then(|d| d.sync_all());
+        done
+    }
+
+    /// A chat was written under `id`, removed or cleared: its journal is closed and deleted, and never written again.
+    pub(super) fn drop_journal(&self, id: &str) {
+        forget(id);
+        let _ = std::fs::remove_file(self.open_path(id));
+    }
+}
+
+#[cfg(test)]
+#[path = "journal_tests.rs"]
+mod tests;

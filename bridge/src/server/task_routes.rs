@@ -323,6 +323,50 @@ mod tests {
         }
     }
 
+    /// #488: a managed prompt may say what the person sees of it, bounded; anything else in `shown` is refused.
+    #[test]
+    fn managed_prompt_may_carry_a_bounded_shown_with_a_known_note() {
+        let managed = ControlRoute::Managed(Arc::default());
+        let frame = |shown: serde_json::Value| {
+            serde_json::json!({"type":"managed_prompt","id":3,"text":"ctx + typed","shown":shown})
+                .to_string()
+        };
+        match parse_controller_command(
+            &frame(serde_json::json!({"text":"typed","note":"codex"})),
+            &managed,
+        ) {
+            Ok((
+                UiCommand::Prompt {
+                    text,
+                    shown: Some(shown),
+                    ..
+                },
+                Some(id),
+            )) => {
+                assert_eq!(
+                    (text.as_str(), shown.text.as_str(), id.get()),
+                    ("ctx + typed", "typed", 3)
+                );
+                assert_eq!(shown.note, Some(crate::journal::Note::Codex));
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            serde_json::json!({"text":"t","note":"closed"}),
+            serde_json::json!({"text":"t","extra":1}),
+            serde_json::json!({"note":"codex"}),
+            serde_json::json!({"text":"x".repeat(crate::journal::SHOWN_MAX + 1)}),
+        ] {
+            assert!(
+                matches!(
+                    parse_controller_command(&frame(bad), &managed),
+                    Err("bad_command")
+                ),
+                "a bad shown was accepted"
+            );
+        }
+    }
+
     #[test]
     fn managed_prompt_with_a_skill_is_checked_like_a_skill_prompt() {
         let managed = ControlRoute::Managed(Arc::default());
@@ -333,7 +377,12 @@ mod tests {
         // A listed-shape name with arguments, and with none (chela's `$ARGUMENTS` may be empty).
         for text in ["src/app", "", "  "] {
             match parse_controller_command(&envelope(text, "review:quick".into()), &managed) {
-                Ok((UiCommand::Prompt { text: sent, skill }, Some(id))) => {
+                Ok((
+                    UiCommand::Prompt {
+                        text: sent, skill, ..
+                    },
+                    Some(id),
+                )) => {
                     assert_eq!(
                         (sent.as_str(), skill.as_deref(), id.get()),
                         (text, Some("review:quick"), 7)
@@ -404,6 +453,7 @@ mod tests {
         assert_eq!(
             task.received.try_recv(),
             Ok(UiCommand::Prompt {
+                shown: None,
                 text: "live".into(),
                 skill: None,
             })
@@ -598,6 +648,7 @@ mod tests {
         assert_eq!(
             task.received.try_recv(),
             Ok(UiCommand::Prompt {
+                shown: None,
                 text: "live".into(),
                 skill: None,
             })
@@ -811,6 +862,7 @@ mod tests {
         let controller = fixture.controller.clone();
         let controller = &controller;
         let queued = UiCommand::Prompt {
+            shown: None,
             text: "already queued".into(),
             skill: None,
         };

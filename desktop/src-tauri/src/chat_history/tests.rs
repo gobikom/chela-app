@@ -30,6 +30,7 @@ fn closed(n: u32, closed_at: i64) -> Entry {
         too_long: false,
         messages: vec![message(Role::User, "hi"), message(Role::Assistant, "hello")],
         origin: None,
+        recovered: false,
     }
 }
 

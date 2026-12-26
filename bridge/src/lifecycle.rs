@@ -163,6 +163,7 @@ impl TaskInfo {
             skill_details: Some(true),
             skill_prompts: lists.skill_prompts.then_some(true),
             skills_on_claude_code: lists.skills_on_claude_code.then_some(true),
+            history_id: lists.history_id.clone(),
         }
     }
 }
@@ -353,7 +354,9 @@ pub fn spawn_with_preview_limits(
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
-    let lists = lists_from_start(&wire.start);
+    let mut lists = lists_from_start(&wire.start);
+    let journal = crate::journal::Journal::open(&info.folder);
+    lists.history_id = journal.as_ref().map(|j| j.id().to_owned());
     let skill_root = launch_pin(&wire.folder, slots, wait);
     let skill_launch = Arc::new(match (&skill_root, &lists.skills) {
         (Some(source), Some(list)) => crate::skill_info::snapshot_launch(&source.pin, &list.items),
@@ -399,6 +402,7 @@ pub fn spawn_with_preview_limits(
                 .map(|l| l.items.iter().map(|i| i.name.clone()).collect())
                 .unwrap_or_default(),
             skill_prompts: lists.skill_prompts,
+            journal,
         },
     ));
     Handle {
@@ -452,6 +456,8 @@ struct Shared {
     agents: Vec<String>,
     /// chela takes a prompt's `skill` (chela >= 1.62.0). Otherwise the bridge writes `/name args` as the text.
     skill_prompts: bool,
+    /// The host's safety copy of this open chat (#488), if it keeps one.
+    journal: Option<Arc<crate::journal::Journal>>,
 }
 
 /// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
@@ -880,6 +886,10 @@ async fn drive(
         if event == SANDBOX_NOTICE {
             state.sandbox_unavailable.send_replace(true); // before the broadcast: late joiners read it
         }
+        // The producer, not a subscriber of the broadcast (#488): a lagging subscriber would leave holes.
+        if let Some(journal) = &state.journal {
+            journal.event(&event);
+        }
         let _ = out.send(event); // no listener = no controller connected; `state` still holds a stop
     };
     // Mirror what the session observed; only a change wakes the sockets. Read-only: sends nothing to chela.
@@ -1087,7 +1097,9 @@ async fn drive(
                 };
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text, skill } => {
+                    UiCommand::Prompt { text, skill, shown } => {
+                        // What the journal keeps if the prompt reaches chela (#488): never the attachment.
+                        let journaled = state.journal.as_ref().map(|_| (text.clone(), shown));
                         // Bound to this frame's id, so only an ack for it can drop its baseline.
                         let id = format!("bridge-prompt-{n}");
                         if let Some(watch) = &state.watch {
@@ -1110,6 +1122,8 @@ async fn drive(
                         if result.is_err() {
                             // Never delivered: no turn will start for it.
                             sent.retain(|s| s.id != id);
+                        } else if let (Some(journal), Some((text, shown))) = (&state.journal, &journaled) {
+                            journal.user(text, shown.as_ref());
                         }
                         result
                     }
@@ -1316,6 +1330,7 @@ mod tests {
         let (out, mut events) = broadcast::channel(8);
         let flag = watch::channel(false).0;
         let state = Shared {
+            journal: None,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: flag.clone(),
@@ -1352,6 +1367,7 @@ mod tests {
     /// The state a preview request reads: a listed set of files and a pin on `root`.
     fn preview_state(root: &std::path::Path, files: &[&str], pinned: bool) -> Shared {
         Shared {
+            journal: None,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
@@ -1852,6 +1868,7 @@ mod tests {
         let (changes, _keep) = (watch::channel(ChangedFiles::default()).0, ());
         let skipped = watch::channel(0).0;
         let state = Shared {
+            journal: None,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
@@ -1883,6 +1900,7 @@ mod tests {
             state,
         )));
         send.send(UiCommand::Prompt {
+            shown: None,
             text: "go".into(),
             skill: None,
         })
@@ -1911,6 +1929,80 @@ mod tests {
         .expect("the turn was never decided")
         .unwrap();
         assert_eq!(*changes.borrow(), ChangedFiles::default());
+        drop((send, driver, pipe));
+    }
+
+    /// #488: the journal is fed at the producer. The prompt is journaled as the person sees it (`shown`), never the
+    /// text chela was sent; the reply text and the turn's end follow; the stream is the one the sockets get.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_driver_journals_the_shown_prompt_the_reply_text_and_the_turn_end() {
+        use crate::journal::{Journal, Note, Shown, Sink, Task, TurnEnd};
+        use std::sync::Mutex;
+        struct Spy(Arc<Mutex<Vec<String>>>);
+        impl Task for Spy {
+            fn user(&self, text: &str, note: Option<Note>) {
+                self.0.lock().unwrap().push(format!("user:{text}:{note:?}"));
+            }
+            fn reply(&self, text: &str) {
+                self.0.lock().unwrap().push(format!("reply:{text}"));
+            }
+            fn turn(&self, end: TurnEnd) {
+                self.0.lock().unwrap().push(format!("turn:{end:?}"));
+            }
+        }
+        struct Host(Arc<Mutex<Vec<String>>>);
+        impl Sink for Host {
+            fn open(&self, _folder: &str) -> Option<(String, Box<dyn Task>)> {
+                Some(("b".repeat(32), Box::new(Spy(self.0.clone()))))
+            }
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = preview_state(dir.path(), &[], false);
+        state.journal = Journal::with(&Host(log.clone()), "~/w");
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Arc::new(owner);
+        let (pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (send, commands) = mpsc::channel(1);
+        let (out, mut events) = broadcast::channel(8);
+        let driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.observer(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+        )));
+        send.send(UiCommand::Prompt {
+            text: "ATTACHED EARLIER CHAT then typed".into(),
+            skill: None,
+            shown: Some(Shown {
+                text: "typed".into(),
+                note: Some(Note::ClaudeCode),
+            }),
+        })
+        .await
+        .unwrap();
+        // The turn end is the last event the sockets get and the journal's `turn` is written before it is broadcast.
+        loop {
+            let event = timeout(Duration::from_secs(30), events.recv())
+                .await
+                .expect("no turn end")
+                .unwrap();
+            if matches!(event, UiEvent::TurnEnded { .. }) {
+                break;
+            }
+        }
+        assert_eq!(
+            *log.lock().unwrap(),
+            [
+                "user:typed:Some(ClaudeCode)",
+                "reply:pipe read",
+                "turn:Clean"
+            ]
+        );
         drop((send, driver, pipe));
     }
 
@@ -1968,6 +2060,7 @@ mod tests {
             state,
         )));
         send.send(UiCommand::Prompt {
+            shown: None,
             text: "x".into(),
             skill: Some("nope".into()),
         })
@@ -1993,6 +2086,7 @@ mod tests {
         assert_eq!(*dropped.borrow(), 1);
         // A turn that follows starts clean: the next prompt runs and the count does not move again.
         send.send(UiCommand::Prompt {
+            shown: None,
             text: "again".into(),
             skill: None,
         })
@@ -2033,6 +2127,7 @@ mod tests {
                 state,
             )));
             let prompt = || UiCommand::Prompt {
+                shown: None,
                 text: "fixture".into(),
                 skill: None,
             };
@@ -2314,6 +2409,7 @@ mod tests {
             let (send, commands) = mpsc::channel(1);
             let (out, mut events) = broadcast::channel(8);
             let state = Shared {
+                journal: None,
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
@@ -2782,6 +2878,28 @@ mod watch_tests {
         };
         assert_eq!(flag(true), Some(json!(true)));
         assert_eq!(flag(false), None);
+    }
+
+    #[test]
+    fn task_info_carries_the_history_id_only_when_the_host_keeps_a_copy() {
+        let info = TaskInfo {
+            folder: "~/w".into(),
+            sandbox: None,
+            model: "m1".into(),
+            provider: crate::models::Provider::Anthropic,
+        };
+        let id = |history_id: Option<String>| {
+            let lists = Lists {
+                history_id,
+                ..Lists::default()
+            };
+            serde_json::to_value(info.event(Counts::default(), &lists))
+                .unwrap()
+                .get("history_id")
+                .cloned()
+        };
+        assert_eq!(id(Some("c".repeat(32))), Some(json!("c".repeat(32))));
+        assert_eq!(id(None), None);
     }
 
     #[test]

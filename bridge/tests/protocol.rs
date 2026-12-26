@@ -618,6 +618,7 @@ fn task_info_matches_its_contract_fixtures() {
         std::fs::read_to_string(path).unwrap()
     };
     let event = chela_bridge::protocol::UiEvent::TaskInfo {
+        history_id: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
         confined: true,
@@ -637,6 +638,7 @@ fn task_info_matches_its_contract_fixtures() {
         golden("task_info.json").trim_end()
     );
     let none = chela_bridge::protocol::UiEvent::TaskInfo {
+        history_id: None,
         folder: "/w".into(),
         sandbox: None,
         confined: false,
@@ -665,6 +667,7 @@ fn task_info_matches_its_contract_fixtures() {
         SkillSource,
     };
     let listed = chela_bridge::protocol::UiEvent::TaskInfo {
+        history_id: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
         confined: true,
@@ -746,6 +749,7 @@ fn task_info_matches_its_contract_fixtures() {
     );
     // The largest count a frame can carry.
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
+        history_id: None,
         folder: "/w".into(),
         sandbox: None,
         confined: false,
