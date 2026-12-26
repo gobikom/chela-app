@@ -4,6 +4,8 @@ import { useVisibleTask } from "../bridge/visible-task";
 import type { Provider, TurnFailureReason } from "../protocol";
 import { CopyCommand } from "../ui/CopyCommand";
 import { LOGIN_COMMAND } from "./login-command";
+import { useSignIn } from "./SignIn";
+import { loginProviderOf } from "../bridge/ai-login";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { usePreferences } from "./preferences";
 import { Select } from "../ui/Select";
@@ -142,6 +144,8 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
     ? provider === "claude_code" ? "ai.chip.claude_code" : "ai.chip.terminal"
     : "ai.chip.outside";
   const state = live?.state(provider);
+  const signInNow = useSignIn();
+  const signingIn = signInNow.active !== null && signInNow.active === loginProviderOf(provider);
   const hasKey = !isKeyProvider(provider) || state === "key_saved" || state === "set_outside";
   const testable = live != null && live.status.checkable && provider !== "claude_code";
   const keyed = live != null && isKeyProvider(provider);
@@ -162,7 +166,9 @@ function AccountRow({ provider, failed, live, model, children }: { provider: Pro
           <span className="font-semibold">{t(`ai.provider.${provider}`)}</span>
           <span className="text-13 text-muted">{t(`ai.sub.${provider}`)}</span>
         </div>
-        {failed ? (
+        {signingIn ? (
+          <Badge tone="accent"><span aria-hidden="true" className="inline-block size-2.5 animate-spin rounded-full border-2 border-current border-t-transparent motion-reduce:animate-none" />{t("ai.login.status")}</Badge>
+        ) : failed ? (
           <Badge tone="warn"><span aria-hidden="true" className="text-11">✕</span>{t("ai.chip.failed")}</Badge>
         ) : state !== undefined ? (
           <StatusPill state={state} />
@@ -447,6 +453,30 @@ function SignInSteps({ signedIn, children }: { signedIn: boolean; children: Reac
   );
 }
 
+/**
+ * A subscription row's sign-in (#434). Where the app can sign in itself (desktop, a chela with `login --json`) it is one Sign in button that opens the
+ * dialog; the Terminal command lives behind the dialog's "Use Terminal instead". Elsewhere it is today's Terminal how-to (`SignInSteps`).
+ */
+function SubscriptionSignIn({ provider, signedIn, children }: { provider: "chatgpt" | "grok"; signedIn: boolean; children: ReactNode }) {
+  const { t } = useTranslation();
+  const signIn = useSignIn();
+  const ask = signIn.ensure;
+  useEffect(() => ask(), [ask]);
+  if (!signIn.available(provider)) return <SignInSteps signedIn={signedIn}>{children}</SignInSteps>;
+  const busy = signIn.active !== null;
+  return (
+    <>
+      <div>
+        <Button variant="secondary" size="sm" aria-disabled={busy || undefined} onClick={(e) => { if (!busy) signIn.open(provider, { source: "settings", opener: e.currentTarget }); }}>
+          {t(signedIn ? "ai.signin.again" : "ai.login.button")}{" "}
+          <span className="sr-only">{t(`ai.provider.${provider}`)}</span>
+        </Button>
+      </div>
+      {signIn.cancelledFor === provider && <p role="status" className="m-0 text-13 text-muted">{t("ai.login.cancelled")}</p>}
+    </>
+  );
+}
+
 /** "Model for new tasks" as a select (v6 Defaults). Only where the bridge offers models; nothing here is live status. */
 function ModelDefault() {
   const { t } = useTranslation();
@@ -496,6 +526,11 @@ export function AiServices() {
   const { info, failure } = useVisibleTask();
   const choice = useModelChoice();
   const live = useAiLive();
+  const signIn = useSignIn();
+  // A sign-in just finished: the status is read again, so the row says Signed in (#434).
+  const signedInCount = signIn.signedIn?.count ?? 0;
+  const refreshStatus = live?.refresh;
+  useEffect(() => { if (signedInCount > 0) void refreshStatus?.(); }, [signedInCount, refreshStatus]);
   const modelOf = (provider: Provider) => choice.models.find((m) => m.provider === provider)?.id ?? null;
   const row = (provider: Provider, children?: ReactNode) => {
     // OpenCode and Claude Code get their "Add a model" control (#486, #491); only where the live status exists.
@@ -526,8 +561,8 @@ export function AiServices() {
         <h2 className="lbl">{t("ai.group.accounts")}</h2>
         <Card as="ul" variant="list">
           {row("claude_code", <p>{t("ai.signin.claude_code")}</p>)}
-          {row("chatgpt", <SignInSteps signedIn={live?.state("chatgpt") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.chatgpt!} /><p className="text-muted">{t("ai.signin.chatgpt_alt")}</p></SignInSteps>)}
-          {row("grok", <SignInSteps signedIn={live?.state("grok") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.grok!} /></SignInSteps>)}
+          {row("chatgpt", <SubscriptionSignIn provider="chatgpt" signedIn={live?.state("chatgpt") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.chatgpt!} /><p className="text-muted">{t("ai.signin.chatgpt_alt")}</p></SubscriptionSignIn>)}
+          {row("grok", <SubscriptionSignIn provider="grok" signedIn={live?.state("grok") === "signed_in"}><DeviceSteps command={LOGIN_COMMAND.grok!} /></SubscriptionSignIn>)}
         </Card>
       </section>
 

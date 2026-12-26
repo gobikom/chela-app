@@ -15,7 +15,7 @@ describe("Notice", () => {
     expect(el).toHaveAttribute("data-notice", "warn");
     expect(el).toHaveClass("rounded-xl", "border", "px-3.5", "py-2.5", "text-13", "text-fg", "border-warn/[var(--signal-border-opacity)]", "bg-warn/[var(--tint)]");
   });
-  it.each(["bad", "info"] as const)("N2: tone %s swaps all three tone classes", (tone) => {
+  it.each(["bad", "info", "ok"] as const)("N2: tone %s swaps all three tone classes", (tone) => {
     render(<Notice tone={tone}>text</Notice>);
     const el = screen.getByText("text").closest("[data-notice]")!;
     expect(el).toHaveAttribute("data-notice", tone);
@@ -84,7 +84,7 @@ describe("Notice", () => {
     expect(el).toHaveClass("mb-2");
   });
   it("N9: noticeClasses has no transition, one body colour and no width", () => {
-    for (const shape of ["card", "strip"] as const) for (const tone of ["warn", "bad", "info"] as const) {
+    for (const shape of ["card", "strip"] as const) for (const tone of ["warn", "bad", "info", "ok"] as const) {
       const cls = noticeClasses({ tone, shape });
       expect(cls).not.toMatch(/transition/);
       expect(cls.match(/(?:^| )text-(?:fg|muted|dim)(?= |$)/g)).toHaveLength(1);
@@ -93,7 +93,7 @@ describe("Notice", () => {
     expect(noticeClasses({ className: "m-0" })).toMatch(/ m-0 *$/);
   });
   it("N10: NoticeIcon defaults per tone", () => {
-    const get = (tone: "warn" | "bad" | "info") => { const { container, unmount } = render(<NoticeIcon tone={tone} />); const d = pathOf(container); unmount(); return d; };
+    const get = (tone: "warn" | "bad" | "info" | "ok") => { const { container, unmount } = render(<NoticeIcon tone={tone} />); const d = pathOf(container); unmount(); return d; };
     expect(get("warn")).toBe(get("bad"));
     expect(get("info")).not.toBe(get("warn"));
     const { container } = render(<NoticeIcon name="wifioff" tone="info" />);

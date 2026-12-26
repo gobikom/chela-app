@@ -20,7 +20,7 @@ describe("dev gallery", () => {
     expect(container.querySelector('[data-primitive="tokens"]')).not.toBeNull();
     expect(container.querySelectorAll('[aria-invalid="true"]').length).toBeGreaterThan(0);
     expect(container.querySelectorAll("button[disabled], button[aria-disabled='true']").length).toBeGreaterThan(0);
-    expect(container.querySelectorAll("[data-notice]").length).toBe(9);
+    expect(container.querySelectorAll("[data-notice]").length).toBe(12);
     expect(container.querySelector('[aria-selected="true"]')).not.toBeNull();
     // Switch: both sizes, on / off, disabled, with a label; Card: every variant.
     const switches = [...container.querySelectorAll('[data-primitive="Switch"] [role="switch"]')];
