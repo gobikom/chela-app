@@ -179,3 +179,23 @@ for (const lang of ["en", "th"] as const) {
     }
   });
 }
+
+// The notice appears while the window is narrow (and may be scrolled sideways towards the button): it is brought on screen unasked.
+for (const width of [960, 480]) {
+  test(`an import that ends elsewhere at ${width} wide is on screen without scrolling`, async ({ page }) => {
+    const host: { bridge?: (info: object) => void } = {};
+    const panel = await open(page, "light", host);
+    await page.setViewportSize({ width, height: 640 });
+    await panel.locator("[data-skill-import]").click();
+    await page.locator('[data-pick="folder"]').click();
+    const sheet = page.getByRole("dialog");
+    await sheet.locator('button[type="submit"]').click();
+    host.bridge!({ ...INFO, folder: "~/Other" });
+    await expect(sheet.locator("[data-scope-folder]")).toHaveText("Downloads");
+    await answer(page, { outcome: "imported", files: 2, replaced: false, enabled: true });
+    const status = panel.locator("[data-import-status]");
+    await expect(status.locator('[data-import-elsewhere="added"]')).toBeVisible();
+    await expect(status).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => [...document.querySelectorAll("*")].filter((el) => el.scrollLeft > 0).length)).toBe(0);
+  });
+}
