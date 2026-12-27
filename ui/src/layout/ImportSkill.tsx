@@ -19,7 +19,7 @@ import { ERRORS, isBusy, nameProblem, replaceable, sheetReducer, type Sheet, typ
  */
 
 /** What was imported: the notice on the page and the highlighted row. */
-export type Imported = { name: string; files: number; kind: "ok" | "replaced" | "off" };
+export type Imported = { name: string; files: number; kind: "ok" | "replaced" | "off" | "replaced_off" };
 /** Why the dialog could not be used, before there is a sheet. */
 type PickProblem = "failed" | "wait" | null;
 
@@ -69,16 +69,20 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
       // The task's folder changed meanwhile: whatever the answer, it is not about what is on the screen.
       if (current.current !== at) { dispatch({ type: "done" }); return; }
       if (outcome.kind !== "imported") {
-        // The list may be out of date (it decides whether Replace is offered): read it again.
-        if (outcome.kind === "refused" && outcome.code === "exists") onImported();
+        // The list may be out of date (it decides whether Replace is offered; a run that did not finish may still have copied): read it again.
+        if (outcome.kind === "failed" || outcome.code === "exists") onImported();
         dispatch({ type: "result", result: outcome });
         return;
       }
       dispatch({ type: "done" });
-      setResult({ name, files: outcome.files, kind: !outcome.enabled ? "off" : outcome.replaced ? "replaced" : "ok" });
+      setResult({ name, files: outcome.files, kind: outcome.enabled ? (outcome.replaced ? "replaced" : "ok") : outcome.replaced ? "replaced_off" : "off" });
       onImported();
     });
   }, [sheet, onImported]);
+
+  // A dialog that did not open was said in the sheet: it goes with the sheet, or once the sheet starts importing.
+  const phase = sheet === null ? "none" : isBusy(sheet) ? "busy" : "open";
+  useEffect(() => { if (phase !== "open") setProblem(null); }, [phase]);
 
   const clearResult = useCallback(() => setResult(null), []);
 
@@ -124,32 +128,40 @@ export function ImportSkillButton({ imp }: { imp: ImportSkill }) {
   );
 }
 
+/** A dialog that could not be opened: in the sheet while one is up (the page behind it is inert), else on the page. */
+function PickNotice({ problem, className }: { problem: PickProblem; className?: string }) {
+  const { t } = useTranslation();
+  if (problem === null) return null;
+  return (
+    <Notice tone="warn" role="alert" className={className}>
+      <span>{t(problem === "wait" ? "skills.imp.wait" : "skills.imp.e_failed")}</span>
+    </Notice>
+  );
+}
+
 /** The result on the page (an always-mounted live region) and a dialog that could not be opened. */
 export function ImportSkillNotice({ imp, onSwitch }: { imp: ImportSkill; onSwitch: (name: string) => void }) {
   const { t } = useTranslation();
   const done = imp.result;
-  const title = done && { ok: "done", replaced: "done_rep", off: "done_off" }[done.kind];
+  const title = done && { ok: "done", replaced: "done_rep", off: "done_off", replaced_off: "done_rep_off" }[done.kind];
+  const off = done?.kind === "off" || done?.kind === "replaced_off";
   return (
     <>
       <div role="status" data-import-status>
         {done && (
-          <Notice tone={done.kind === "off" ? "warn" : "ok"} icon={done.kind === "off" ? "info" : "check"} className="mt-3">
+          <Notice tone={off ? "warn" : "ok"} icon={off ? "info" : "check"} className="mt-3">
             <span>
               <span className="font-semibold">{t(`skills.imp.${title}`)}</span> · <bdi dir="ltr" className="font-mono">{done.name}</bdi>
             </span>
             <span>{t(`skills.imp.${title}_note`)}</span>
             <span className="mt-1 flex flex-wrap gap-2">
-              {done.kind === "off" && <Button size="sm" variant="secondary" onClick={() => onSwitch(done.name)}>{t("skills.imp.goto_switch")}</Button>}
+              {off && <Button size="sm" variant="secondary" onClick={() => onSwitch(done.name)}>{t("skills.imp.goto_switch")}</Button>}
               <Button size="sm" variant="ghost" onClick={imp.dismiss}>{t("skills.imp.dismiss")}</Button>
             </span>
           </Notice>
         )}
       </div>
-      {imp.problem && (
-        <Notice tone="warn" role="alert" className="mt-3">
-          <span>{t(imp.problem === "wait" ? "newtask.picker_wait" : "skills.imp.e_failed")}</span>
-        </Notice>
-      )}
+      {imp.sheet === null && <PickNotice problem={imp.problem} className="mt-3" />}
     </>
   );
 }
@@ -184,6 +196,7 @@ function SheetDialog({ imp, sheet, listing }: { imp: ImportSkill; sheet: Sheet; 
           <Badge><Icon name={sheet.kind === "folder" ? "folder" : "doc"} size={12} />{t(`skills.imp.kind_${sheet.kind}`)}</Badge>
           <bdi dir="ltr" className="min-w-0 break-all font-mono text-xs">{sheet.label}</bdi>
         </div>
+        <PickNotice problem={imp.problem} />
         <SheetBody imp={imp} sheet={sheet} listing={listing} />
       </div>
     </Dialog>
@@ -235,7 +248,7 @@ function SheetBody({ imp, sheet, listing }: { imp: ImportSkill; sheet: Sheet; li
       </>
     );
   }
-  const error = sheet.view === "error" && sheet.code && sheet.code !== "exists" && sheet.code !== "invalid_name" && sheet.code !== "reserved" ? ERRORS[sheet.code] : null;
+  const error = sheet.view === "error" && sheet.code && sheet.code !== "exists" && sheet.code !== "invalid_name" && sheet.code !== "reserved" && sheet.code !== "name_link" ? ERRORS[sheet.code] : null;
   const alert = error && <Notice tone="bad" role="alert" title={t(`skills.imp.${error.title}`)} data-import-error={sheet.code}><span>{t(`skills.imp.${error.body}`)}</span></Notice>;
   if (error && error.action !== "retry") {
     const choose = error.action !== "close";

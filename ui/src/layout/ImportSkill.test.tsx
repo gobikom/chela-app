@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore } from "../bridge/store";
 import { canImportSkills, IMPORT_CODES, importSkill, pickSkill, type ImportCode, type ImportOutcome } from "../bridge/skills-import";
-import { canSwitchSkills, listSkills, type SkillListing } from "../bridge/skills-switch";
+import { canSwitchSkills, listSkills, setSkill, type SkillListing } from "../bridge/skills-switch";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { parseEvent } from "../protocol";
@@ -140,7 +140,7 @@ describe("Import skill… (#225, option A)", () => {
     expect(importSkill).toHaveBeenCalledWith("~/shop", 7, "my-skill", false);
   });
 
-  const EXPECTED: Record<Exclude<ImportCode, "exists">, [message: keyof typeof en, action: keyof typeof en]> = {
+  const EXPECTED: Record<Exclude<ImportCode, "exists" | "name_link">, [message: keyof typeof en, action: keyof typeof en]> = {
     invalid_name: ["skills.imp.e_invalid_name", "skills.imp.do_import"],
     reserved: ["skills.imp.e_reserved", "skills.imp.do_import"],
     invalid_skill: ["skills.imp.e_invalid_skill", "skills.imp.choose_another"],
@@ -152,14 +152,15 @@ describe("Import skill… (#225, option A)", () => {
     invalid_config: ["skills.imp.e_config", "skills.imp.close"],
     home_unresolved: ["skills.imp.e_home", "skills.imp.close"],
     cwd_unresolved: ["skills.imp.e_cwd", "skills.imp.close"],
+    folder_link: ["skills.imp.e_folder_link", "skills.imp.close"],
     usage: ["skills.imp.e_generic", "skills.imp.close"],
     unknown: ["skills.imp.e_generic", "skills.imp.close"],
   };
-  it.each(IMPORT_CODES.filter((code) => code !== "exists"))("%s: its message and action in the sheet, never the code", async (code) => {
+  it.each(IMPORT_CODES.filter((code) => code !== "exists" && code !== "name_link"))("%s: its message and action in the sheet, never the code", async (code) => {
     vi.mocked(importSkill).mockResolvedValue(refused(code));
     const user = await show();
     await user.click(button(en["skills.imp.do_import"]));
-    const [message, action] = EXPECTED[code as Exclude<ImportCode, "exists">];
+    const [message, action] = EXPECTED[code as Exclude<ImportCode, "exists" | "name_link">];
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(en[message]));
     expect(button(en[action])).toBeVisible();
     expect(dialog()).not.toHaveTextContent(code);
@@ -221,7 +222,7 @@ describe("Import skill… (#225, option A)", () => {
     render(<Skills />, { wrapper });
     const user = userEvent.setup();
     const trigger = await screen.findByRole("button", { name: en["skills.imp.btn"] });
-    for (const [outcome, text] of [["cancelled", null], ["failed", en["skills.imp.e_failed"]], ["wait", en["newtask.picker_wait"]]] as const) {
+    for (const [outcome, text] of [["cancelled", null], ["failed", en["skills.imp.e_failed"]], ["wait", en["skills.imp.wait"]]] as const) {
       vi.mocked(pickSkill).mockResolvedValue({ kind: outcome });
       await user.click(trigger);
       await user.click(button(new RegExp(`^${en["skills.imp.pick_folder"]}`)));
@@ -241,5 +242,126 @@ describe("Import skill… (#225, option A)", () => {
     await act(async () => release(imported()));
     expect(dialog()).toBeNull();
     expect(screen.queryByText(en["skills.imp.done"])).toBeNull();
+  });
+
+  const imports = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(button(en["skills.imp.do_import"]));
+    await waitFor(() => expect(dialog()).toBeNull());
+  };
+
+  it("a link holding the name is taken, with no Replace even for a listed project skill", async () => {
+    vi.mocked(importSkill).mockResolvedValue(refused("name_link"));
+    const user = await show("review-pr");
+    await user.click(button(en["skills.imp.do_import"]));
+    await screen.findByText(en["skills.imp.exists_b_other"]);
+    expect(screen.queryByRole("button", { name: en["skills.imp.replace"] })).toBeNull();
+  });
+
+  it("says a dialog that did not open inside the sheet, and drops it with the sheet", async () => {
+    vi.mocked(importSkill).mockResolvedValue(refused("too_large"));
+    const user = await show();
+    await user.click(button(en["skills.imp.do_import"]));
+    await screen.findByRole("button", { name: en["skills.imp.choose_another"] });
+    for (const [kind, text] of [["wait", en["skills.imp.wait"]], ["failed", en["skills.imp.e_failed"]]] as const) {
+      vi.mocked(pickSkill).mockResolvedValue({ kind });
+      await user.click(button(en["skills.imp.choose_another"]));
+      expect(within(dialog()!).getByText(text)).toBeVisible();
+      expect(screen.getAllByText(text)).toHaveLength(1);
+    }
+    await user.click(button(en["skills.imp.cancel"]));
+    expect(screen.queryByText(en["skills.imp.e_failed"])).toBeNull();
+  });
+
+  it.each(["dismissed", "elsewhere"])("a slow list never pulls focus once the person has moved on (%s)", async (how) => {
+    vi.mocked(importSkill).mockResolvedValue(imported());
+    const user = await show();
+    let listed!: () => void;
+    vi.mocked(listSkills).mockReturnValue(new Promise((resolve) => { listed = () => resolve({ kind: "ok", listing: withNew("weekly-report") }); }));
+    await imports(user);
+    if (how === "dismissed") await user.click(button(en["skills.imp.dismiss"]));
+    else act(() => screen.getByRole("switch", { name: "review-pr" }).focus());
+    const held = document.activeElement;
+    await act(async () => listed());
+    await screen.findByRole("switch", { name: "weekly-report" });
+    expect(held).toHaveFocus();
+  });
+
+  it("Go to its switch works after the group was collapsed", async () => {
+    vi.mocked(importSkill).mockResolvedValue(imported({ enabled: false }));
+    const user = await show();
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: withNew("weekly-report", false) });
+    await imports(user);
+    await screen.findByRole("switch", { name: "weekly-report" });
+    await user.click(button(new RegExp(`^${en["skills.group_project_skills"]}`)));
+    expect(screen.queryByRole("switch", { name: "weekly-report" })).toBeNull();
+    await user.click(button(en["skills.imp.goto_switch"]));
+    expect(screen.getByRole("switch", { name: "weekly-report" })).toHaveFocus();
+  });
+
+  it("says both that the old copy was replaced and that the skill is off", async () => {
+    vi.mocked(importSkill).mockResolvedValue(imported({ replaced: true, enabled: false }));
+    const user = await show("review-pr");
+    await imports(user);
+    const status = document.querySelector("[data-import-status]")!;
+    expect(status).toHaveTextContent(en["skills.imp.done_rep_off"]);
+    expect(status).toHaveTextContent(en["skills.imp.done_rep_off_note"]);
+    expect(button(en["skills.imp.goto_switch"])).toBeVisible();
+  });
+
+  it.each([["a run that did not finish", { kind: "failed" } as ImportOutcome], ["exists", refused("exists")]])("reads the list again after %s", async (_name, outcome) => {
+    vi.mocked(importSkill).mockResolvedValue(outcome);
+    const user = await show();
+    const before = vi.mocked(listSkills).mock.calls.length;
+    await user.click(button(en["skills.imp.do_import"]));
+    await waitFor(() => expect(vi.mocked(listSkills).mock.calls.length).toBeGreaterThan(before));
+  });
+
+  it("closes the sheet when the task's folder changes", async () => {
+    await show();
+    taskInfo("~/other");
+    expect(dialog()).toBeNull();
+  });
+
+  it("ignores a choice that arrives after the task's folder changed", async () => {
+    let choose!: () => void;
+    vi.mocked(pickSkill).mockReturnValue(new Promise((resolve) => { choose = () => resolve({ kind: "picked", pick: 7, label: "late" }); }));
+    taskInfo();
+    render(<Skills />, { wrapper });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: en["skills.imp.btn"] }));
+    await user.click(button(new RegExp(`^${en["skills.imp.pick_folder"]}`)));
+    taskInfo("~/other");
+    await act(async () => choose());
+    expect(dialog()).toBeNull();
+  });
+
+  it("a switch change ends the New highlight", async () => {
+    vi.mocked(importSkill).mockResolvedValue(imported());
+    vi.mocked(setSkill).mockResolvedValue({ kind: "done", enabled: false, changed: true });
+    const user = await show();
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: withNew("weekly-report") });
+    await imports(user);
+    await screen.findByRole("switch", { name: "weekly-report" });
+    expect(document.querySelector("[data-imported]")).not.toBeNull();
+    await user.click(screen.getByRole("switch", { name: "review-pr" }));
+    expect(document.querySelector("[data-imported]")).toBeNull();
+  });
+
+  it("marks only the project skill as New, not a command of the same name", async () => {
+    vi.mocked(importSkill).mockResolvedValue(imported());
+    const user = await show("deploy");
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: withNew("deploy") });
+    await imports(user);
+    await waitFor(() => expect(screen.getAllByRole("switch", { name: "deploy" })).toHaveLength(2));
+    expect(document.querySelectorAll("[data-imported]")).toHaveLength(1);
+  });
+
+  it.each([[true, "skills.imp.add", "skills.add"], [false, "skills.add", "skills.imp.add"]] as const)("how to add a skill, import supported %s", async (can, shown, hidden) => {
+    vi.mocked(canImportSkills).mockResolvedValue(can);
+    taskInfo();
+    render(<Skills />, { wrapper });
+    await screen.findByRole("switch", { name: "review-pr" });
+    await waitFor(() => expect(screen.getByText(en[shown])).toBeVisible());
+    expect(screen.queryByText(en[hidden])).toBeNull();
   });
 });

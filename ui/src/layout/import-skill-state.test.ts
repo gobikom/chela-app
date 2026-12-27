@@ -41,6 +41,7 @@ describe("import sheet state (#225)", () => {
       const after = sheetReducer(busy(), code === "failed" ? { type: "result", result: { kind: "failed" } } : refused(code));
       if (code === "invalid_name" || code === "reserved") expect(after).toMatchObject({ view: "form", nameProblem: code });
       else if (code === "exists") expect(after).toMatchObject({ view: "exists", replaceRefused: false });
+      else if (code === "name_link") expect(after).toMatchObject({ view: "exists", replaceRefused: true });
       else {
         expect(after).toMatchObject({ view: "error", code });
         expect(ERRORS[code].action, code).toBeDefined();

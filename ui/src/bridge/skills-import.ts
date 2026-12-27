@@ -10,10 +10,10 @@ import { SKILL_NAME } from "./skills-switch";
 export type PickKind = "folder" | "file";
 export type ImportCode =
   | "usage" | "invalid_name" | "not_found" | "exists" | "reserved" | "invalid_skill" | "too_large" | "symlink" | "hardlink"
-  | "io_error" | "invalid_config" | "cwd_unresolved" | "home_unresolved" | "unknown";
+  | "io_error" | "invalid_config" | "cwd_unresolved" | "home_unresolved" | "folder_link" | "name_link" | "unknown";
 export const IMPORT_CODES: readonly ImportCode[] = [
   "usage", "invalid_name", "not_found", "exists", "reserved", "invalid_skill", "too_large", "symlink", "hardlink",
-  "io_error", "invalid_config", "cwd_unresolved", "home_unresolved", "unknown",
+  "io_error", "invalid_config", "cwd_unresolved", "home_unresolved", "folder_link", "name_link", "unknown",
 ];
 
 /** `wait`: not opened (another dialog is open, or this one closed just now). */

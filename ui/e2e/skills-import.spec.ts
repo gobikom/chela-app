@@ -26,7 +26,7 @@ async function installHost(page: Page) {
         if (request.action === "import_support") return { outcome: "import_support", supported: true };
         if (request.action === "pick") return { outcome: "picked", pick: 1, label: "review-pr" };
         // Each import waits until the test answers it.
-        const reply = (await new Promise((resolve) => { w.__answer = resolve; })) as { outcome: string };
+        const reply = (await new Promise<unknown>((resolve) => { w.__answer = resolve; })) as { outcome: string };
         if (reply.outcome === "imported") skills.push({ name: request.name as string, source: "project_skills", enabled: true });
         return reply;
       },

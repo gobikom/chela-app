@@ -416,6 +416,35 @@ fn folder_of(request: &Request) -> Option<&str> {
     }
 }
 
+/// Runs a request in the task's work folder. Blocking.
+fn in_folder(exe: &Path, raw: &str, request: &Request, cancel: &Cancel) -> Reply {
+    let Ok(folder) = chela_bridge::folder::resolve(raw) else {
+        // Deleted or moved: trying the same import again cannot work, so say which.
+        return match request {
+            Request::Import { .. } => Reply::ImportRefused {
+                code: import::ImportCode::CwdUnresolved,
+            },
+            _ => Reply::Failed,
+        };
+    };
+    match request {
+        Request::Import {
+            pick,
+            name,
+            replace,
+            ..
+        } => import::import(
+            exe,
+            folder.path(),
+            import::picked(*pick),
+            name,
+            *replace,
+            cancel,
+        ),
+        _ => execute(exe, folder.path(), request, cancel),
+    }
+}
+
 /// The Skills screen's command. The page sends a closed request and gets a closed reply.
 #[tauri::command]
 pub(crate) async fn skills(window: WebviewWindow, request: Request) -> Result<Reply, &'static str> {
@@ -452,25 +481,7 @@ pub(crate) async fn skills(window: WebviewWindow, request: Request) -> Result<Re
     };
     let done = tauri::async_runtime::spawn_blocking(move || {
         let _running = running;
-        let Ok(folder) = chela_bridge::folder::resolve(&raw) else {
-            return Reply::Failed;
-        };
-        match &request {
-            Request::Import {
-                pick,
-                name,
-                replace,
-                ..
-            } => import::import(
-                &exe,
-                folder.path(),
-                import::picked(*pick),
-                name,
-                *replace,
-                &Cancel::default(),
-            ),
-            _ => execute(&exe, folder.path(), &request, &Cancel::default()),
-        }
+        in_folder(&exe, &raw, &request, &Cancel::default())
     })
     .await;
     let reply = done.unwrap_or(Reply::Failed);

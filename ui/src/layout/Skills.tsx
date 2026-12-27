@@ -39,27 +39,32 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   // "Import skill…" (#225): offered only where the desktop says this chela can import.
   const imp = useImportSkill(info?.folder ?? null, showNames, reload);
   const result = imp.result;
-  // The new row is focused once it is listed, and its group is opened for it.
-  const toFocus = useRef<string | null>(null);
+  // Focus owed to a row that may not be drawn yet (its list is being read, or its group is only now opening).
+  const owed = useRef<{ name: string; on: "row" | "switch"; from: Element | null } | null>(null);
+  // The new row is focused once it is listed, and its group is opened for it. No result (dismissed, another folder, a switch change): nothing owed.
   useEffect(() => {
-    if (result === null) return;
-    toFocus.current = result.name;
-    setClosed((now) => { const next = new Set(now); next.delete("project_skills"); return next; });
+    owed.current = result === null ? null : { name: result.name, on: "row", from: null };
+    if (result !== null) setClosed((now) => { const next = new Set(now); next.delete("project_skills"); return next; });
   }, [result]);
+  const { trigger } = imp;
   useEffect(() => {
-    if (toFocus.current === null) return;
-    const row = [...(root.current?.querySelectorAll<HTMLElement>("[data-skill-switches] [data-row]") ?? [])].find((el) => el.dataset.row === toFocus.current);
-    if (!row) return;
-    toFocus.current = null;
-    row.focus();
+    const want = owed.current;
+    if (want === null) return;
+    const all = root.current?.querySelectorAll<HTMLElement>(want.on === "row" ? "[data-skill-switches] [data-row]" : "[data-switch]") ?? [];
+    const el = [...all].find((item) => (want.on === "row" ? item.dataset.row : item.dataset.switch) === want.name);
+    if (!el) return;
+    owed.current = null;
+    // Only if the person is still where the import left them: never pull focus from somewhere they went.
+    const at = document.activeElement;
+    if (at === null || at === document.body || at === trigger.current || at === want.from) el.focus();
   });
   // A switch change is the next action: the "New" highlight ends.
   const { clearResult } = imp;
   const switching = sw?.saving ?? null;
   useEffect(() => { if (switching !== null) clearResult(); }, [switching, clearResult]);
   const toSwitch = (name: string) => {
+    owed.current = { name, on: "switch", from: document.activeElement };
     setClosed((now) => { const next = new Set(now); next.delete("project_skills"); return next; });
-    [...(root.current?.querySelectorAll<HTMLElement>("[data-switch]") ?? [])].find((el) => el.dataset.switch === name)?.focus();
   };
   // The row to give focus back to when the details close (Back or Esc).
   const returnTo = useRef<string | null>(null);
@@ -118,7 +123,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
         </>
       )}
       <h2 className={SECTION}>{t("skills.add_title")}</h2>
-      <p className="text-sm">{t("skills.add")}</p>
+      <p className="text-sm">{t(imp.supported ? "skills.imp.add" : "skills.add")}</p>
       {/* Where chela's "/" list is not offered (Claude Code model, older chela), "start your message with /" would promise what is not there. */}
       {skillsOffered(info) && (
         <>

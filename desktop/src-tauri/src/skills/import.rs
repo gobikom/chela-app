@@ -46,6 +46,10 @@ pub(crate) enum ImportCode {
     InvalidConfig,
     CwdUnresolved,
     HomeUnresolved,
+    /// Said by this side, never by chela: the task folder's `.claude` or `.claude/skills` is a link ([`linked_target`]).
+    FolderLink,
+    /// Said by this side, never by chela: what holds the name in the task folder's skills is a link.
+    NameLink,
     Unknown,
 }
 
@@ -195,6 +199,24 @@ pub(crate) async fn pick(window: WebviewWindow, kind: Kind) -> Result<Reply, &'s
     Ok(done.unwrap_or(Reply::Failed))
 }
 
+/// chela says `symlink` both for a link in the chosen item and for one where the copy would go. Only the second is looked for
+/// here (the link itself, never what it points at); `None` leaves chela's answer about the chosen item.
+fn linked_target(cwd: &Path, name: &str) -> Option<ImportCode> {
+    let is_link = |path: &Path| {
+        path.symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    };
+    let claude = cwd.join(".claude");
+    let skills = claude.join("skills");
+    if is_link(&claude) || is_link(&skills) {
+        Some(ImportCode::FolderLink)
+    } else if is_link(&skills.join(name)) {
+        Some(ImportCode::NameLink)
+    } else {
+        None
+    }
+}
+
 /// Imports the picked item into `cwd`. Blocking.
 pub(crate) fn import(
     exe: &Path,
@@ -222,7 +244,14 @@ pub(crate) fn import(
         cancel,
     ) {
         run::Ran::Exited { code, stdout } => {
-            parse_import(&stdout, name, code == Some(0)).unwrap_or(Reply::Failed)
+            match parse_import(&stdout, name, code == Some(0)).unwrap_or(Reply::Failed) {
+                Reply::ImportRefused {
+                    code: ImportCode::Symlink,
+                } => Reply::ImportRefused {
+                    code: linked_target(cwd, name).unwrap_or(ImportCode::Symlink),
+                },
+                reply => reply,
+            }
         }
         _ => Reply::Failed,
     }

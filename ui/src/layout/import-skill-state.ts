@@ -67,6 +67,8 @@ export function sheetReducer(sheet: Sheet | null, event: SheetEvent): Sheet | nu
       if (!busy) return sheet;
       const code = event.result.kind === "refused" ? event.result.code : "failed";
       if (code === "invalid_name" || code === "reserved") return { ...sheet, view: "form", nameProblem: code, code: null };
+      // A link holds the name: taken, and never replaced.
+      if (code === "name_link") return { ...sheet, view: "exists", code: null, replaceRefused: true };
       if (code === "exists") return { ...sheet, view: "exists", code: null, replaceRefused: sheet.view === "replacing" };
       return { ...sheet, view: "error", code };
     }
@@ -86,8 +88,8 @@ export function replaceable(listing: SkillListing | null, name: string): boolean
 
 /** `retry`: the same item again; `choose`: another item; `close`: nothing here will help. */
 export type ErrorAction = "retry" | "choose_another" | "choose_again" | "close";
-/** Each code's title, message (under `skills.imp.`) and action. `invalid_name`, `reserved` and `exists` have their own views. */
-export const ERRORS: Record<Exclude<ImportCode, "invalid_name" | "reserved" | "exists"> | "failed", { title: string; body: string; action: ErrorAction }> = {
+/** Each code's title, message (under `skills.imp.`) and action. `invalid_name`, `reserved`, `exists` and `name_link` have their own views. */
+export const ERRORS: Record<Exclude<ImportCode, "invalid_name" | "reserved" | "exists" | "name_link"> | "failed", { title: string; body: string; action: ErrorAction }> = {
   invalid_skill: { title: "e_invalid_skill_t", body: "e_invalid_skill", action: "choose_another" },
   too_large: { title: "e_too_large_t", body: "e_too_large", action: "choose_another" },
   symlink: { title: "e_links_t", body: "e_links", action: "choose_another" },
@@ -98,6 +100,7 @@ export const ERRORS: Record<Exclude<ImportCode, "invalid_name" | "reserved" | "e
   invalid_config: { title: "e_t", body: "e_config", action: "close" },
   home_unresolved: { title: "e_t", body: "e_home", action: "close" },
   cwd_unresolved: { title: "e_t", body: "e_cwd", action: "close" },
+  folder_link: { title: "e_t", body: "e_folder_link", action: "close" },
   usage: { title: "e_t", body: "e_generic", action: "close" },
   unknown: { title: "e_t", body: "e_generic", action: "close" },
 };

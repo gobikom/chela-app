@@ -541,3 +541,29 @@ fn the_import_requests_are_closed_and_the_page_never_sends_a_path() {
         assert!(parse(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn an_import_into_a_folder_that_is_gone_says_so_and_runs_nothing() {
+    let gone = tempfile::tempdir().unwrap();
+    let raw = gone.path().join("moved").display().to_string();
+    let import = Request::Import {
+        folder: raw.clone(),
+        pick: 1,
+        name: "demo".to_owned(),
+        replace: false,
+    };
+    let none = Path::new("/nonexistent-chela");
+    assert_eq!(
+        in_folder(none, &raw, &import, &Cancel::default()),
+        Reply::ImportRefused {
+            code: import::ImportCode::CwdUnresolved
+        }
+    );
+    let list = Request::List {
+        folder: raw.clone(),
+    };
+    assert_eq!(
+        in_folder(none, &raw, &list, &Cancel::default()),
+        Reply::Failed
+    );
+}

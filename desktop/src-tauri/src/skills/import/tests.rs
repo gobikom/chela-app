@@ -198,6 +198,20 @@ fn only_a_chela_that_says_not_found_for_the_probe_can_import() {
     ] {
         let fake = Fake::new(exit, out);
         assert_eq!(supported(&fake.exe, &Cancel::default()), can, "{out}");
+        // A source that cannot exist, run from the temp folder: nothing can be copied.
+        let temp = fs::canonicalize(std::env::temp_dir()).unwrap();
+        assert_eq!(
+            fake.log(),
+            [
+                "skills".to_owned(),
+                "import".to_owned(),
+                "/nonexistent-chela-app-probe/skill".to_owned(),
+                "--name".to_owned(),
+                "probe".to_owned(),
+                "--json".to_owned(),
+                temp.display().to_string(),
+            ]
+        );
     }
 }
 
@@ -214,4 +228,41 @@ fn a_pick_is_kept_by_number_and_only_its_last_segment_is_shown() {
         Some("My Skill".to_owned())
     );
     assert_eq!(label(Path::new("/")), None);
+}
+
+#[test]
+fn a_link_where_the_copy_would_go_is_not_blamed_on_the_chosen_skill() {
+    for (link, code) in [
+        (".claude", ImportCode::FolderLink),
+        (".claude/skills", ImportCode::FolderLink),
+        (".claude/skills/demo", ImportCode::NameLink),
+        (".claude/skills/other", ImportCode::Symlink),
+    ] {
+        let fake = Fake::new(1, r#"{"ok":false,"error":"symlink"}"#);
+        let at = fake.root().join("work").join(link);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(fake.root().join("a skill"), &at).unwrap();
+        let source = fake.root().join("a skill");
+        assert_eq!(
+            fake.import(Some(source), "demo", true),
+            refused(code),
+            "{link}"
+        );
+    }
+    // Real folders there: the link is in what was chosen.
+    let fake = Fake::new(1, r#"{"ok":false,"error":"symlink"}"#);
+    fs::create_dir_all(fake.root().join("work/.claude/skills/demo")).unwrap();
+    let source = fake.root().join("a skill");
+    assert_eq!(
+        fake.import(Some(source), "demo", false),
+        refused(ImportCode::Symlink)
+    );
+    for (code, word) in [
+        (ImportCode::FolderLink, "folder_link"),
+        (ImportCode::NameLink, "name_link"),
+    ] {
+        assert_eq!(serde_json::to_value(code).unwrap(), word);
+        // Only this side says them.
+        assert_eq!(ImportCode::from_chela(word), ImportCode::Unknown);
+    }
 }
