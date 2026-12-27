@@ -52,7 +52,7 @@ describe("import sheet state (#225)", () => {
   it.each([
     ["MonthlySalesReport", "monthly-sales-report"], ["PDFReader", "pdf-reader"], ["myPDFs", "my-pdfs"], ["PDFToXML", "pdf-to-xml"], ["Report2024Final", "report2024-final"],
     ["QuarterlyFinancialSummaryHelper", "quarterly-financial-summary-helper"], ["MonthlyInternationalizationNotes", "monthly-internationaliza-tion-notes"],
-    ["Résumé Writer", "resume-writer"], ["Re\u0301sume\u0301 Writer", "resume-writer"], ["Ærø Straße Łódź", "aero-strasse-lodz"], ["ÉtudeNotes", "etude-notes"],
+    ["Résumé Writer", "resume-writer"], ["Re\u0301sume\u0301 Writer", "resume-writer"], ["Ærø Straße Łódź", "aero-strasse-lodz"], ["ÉtudeNotes", "etude-notes"], ["Garðar Ðóra", "gardar-dora"], ["Ŋaŋ Notes", "nan-notes"],
     ["สรุปยอด", ""], ["週報", ""], ["สรุปยอด 2024", "2024"], ["รายงาน report", "report"],
   ])("suggests from joined and accented words: %s -> %s", (raw, name) => {
     expect(suggestName(raw)).toBe(name);

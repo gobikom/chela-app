@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useReducer, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { create } from "zustand";
 import { canImportSkills, importSkill, pickSkill, type PickKind } from "../bridge/skills-import";
 import { canSwitchSkills, type SkillListing } from "../bridge/skills-switch";
 import { Badge } from "../ui/Badge";
@@ -22,6 +23,8 @@ import { ERRORS, isBusy, isSkillFile, nameProblem, replaceable, sheetReducer, ty
 export type Imported = { name: string; files: number; kind: "ok" | "replaced" | "off" | "replaced_off" };
 /** An import that ended after the task's folder had changed: said without naming anything. */
 type Elsewhere = "added" | "unfinished" | null;
+/** How an import ended while no Skills screen was up: kept here, above the screen, and said once by the next one. */
+export const useEndedImport = create<{ ended: Elsewhere }>()(() => ({ ended: null }));
 /** Why the dialog could not be used, before there is a sheet. */
 type PickProblem = "failed" | "wait" | null;
 
@@ -72,9 +75,11 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
     const { folder: at, pick, name, view } = sheet;
     void importSkill(at, pick, name, view === "replacing").then((outcome) => {
       running.current = false;
-      if (!alive.current) return;
+      const how = outcome.kind === "imported" ? "added" : "unfinished";
+      // The screen is gone (another section was opened meanwhile): the next one says how it ended.
+      if (!alive.current) { useEndedImport.setState({ ended: how }); return; }
       // The task's folder changed meanwhile: the answer is not about the folder on the screen, so only how it ended is said.
-      if (current.current !== at) { dispatch({ type: "done" }); setEnded(outcome.kind === "imported" ? "added" : "unfinished"); return; }
+      if (current.current !== at) { dispatch({ type: "done" }); setEnded(how); return; }
       if (outcome.kind !== "imported") {
         // The list may be out of date (it decides whether Replace is offered; a run that did not finish may still have copied): read it again.
         if (outcome.kind === "failed" || outcome.code === "exists") onImported();
@@ -90,6 +95,14 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
   // A dialog that did not open was said in the sheet: it goes with the sheet, or once the sheet starts importing.
   const phase = sheet === null ? "none" : isBusy(sheet) ? "busy" : "open";
   useEffect(() => { if (phase !== "open") setProblem(null); }, [phase]);
+
+  // Taken only once it can be drawn, and only once.
+  const kept = useEndedImport((state) => state.ended);
+  useEffect(() => {
+    if (kept === null || !supported || !enabled) return;
+    useEndedImport.setState({ ended: null });
+    setEnded(kept);
+  }, [kept, supported, enabled]);
 
   // Said only once the dialog is gone and the page is no longer inert, so the live region is heard. It takes no focus.
   useEffect(() => {

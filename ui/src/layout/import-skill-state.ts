@@ -67,12 +67,12 @@ const REDACTED = /gh[pousr]_\w{20}|github_pat_\w{20}|glpat-[\w-]{20}|\bsk-[\w-]{
 const usable = (name: string): boolean => nameProblem(name) === null && !REDACTED.test(name);
 
 /** Latin letters that have no accent to take off. */
-const LETTERS: Record<string, string> = { "ß": "ss", "ẞ": "SS", "æ": "ae", "Æ": "Ae", "œ": "oe", "Œ": "Oe", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ł": "l", "Ł": "L", "þ": "th", "Þ": "Th", "ħ": "h", "Ħ": "H", "ı": "i" };
+const LETTERS: Record<string, string> = { "ß": "ss", "ẞ": "SS", "æ": "ae", "Æ": "Ae", "œ": "oe", "Œ": "Oe", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ł": "l", "Ł": "L", "þ": "th", "Þ": "Th", "ħ": "h", "Ħ": "H", "ı": "i", "ð": "d", "Ð": "D", "ŋ": "n", "Ŋ": "N" };
 
 /** Accented Latin letters as the plain letter, and a "-" where joined words start with a capital (`PDFReader`; not `PDFs`). */
 const words = (raw: string): string => raw
   .normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
-  .replace(/[ßẞæÆœŒøØđĐłŁþÞħĦı]/g, (letter) => LETTERS[letter]!)
+  .replace(/[ßẞæÆœŒøØđĐłŁþÞħĦıðÐŋŊ]/g, (letter) => LETTERS[letter]!)
   .replace(/[a-z0-9](?=[A-Z][a-z])|[a-z](?=[A-Z])|[A-Z](?=[A-Z](?!s(?![a-z]))[a-z])/g, "$&-");
 
 /**
