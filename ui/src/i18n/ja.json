@@ -1181,6 +1181,7 @@
   "approval.caution.agent": "別の chela エージェントと通信します",
   "approval.position": "{{total}} 件中 {{index}} 件目",
   "approval.partial": "このコマンドの一部は表示できません。判断できない場合は「許可しない」を選んでください。",
+  "approval.partial_scroll": "このコマンドの一部は非表示です。枠内をスクロールすると表示できる部分を確認できます。判断できない場合は「許可しない」を選んでください。",
   "approval.hidden_chars_one": "… 1 文字を非表示 …",
   "approval.hidden_chars_other": "… {{count}} 文字を非表示 …",
   "approval.masked_note": "chela は、このテキストに含まれるパスワードやキーなどの機密情報を隠しています。",

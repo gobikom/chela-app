@@ -1181,6 +1181,7 @@
   "approval.caution.agent": "Talks to another chela agent",
   "approval.position": "{{index}} of {{total}}",
   "approval.partial": "Part of this command can't be shown here. If you're not sure, choose Deny.",
+  "approval.partial_scroll": "Part of this command is hidden. Scroll inside the box to see the parts that can be shown. If you're not sure, choose Deny.",
   "approval.hidden_chars_one": "… 1 character hidden here …",
   "approval.hidden_chars_other": "… {{count}} characters hidden here …",
   "approval.masked_note": "chela hides secrets, such as passwords and keys, in this text.",

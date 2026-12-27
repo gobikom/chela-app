@@ -2,6 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE, REPLY, type FakeBridge } from "./fake-bridge";
 import { SHOW_APPROVAL_DETAILS } from "../src/chat/approval-details";
+import en from "../src/i18n/en.json" with { type: "json" };
+import th from "../src/i18n/th.json" with { type: "json" };
 
 // B3 approval card (v6 `01-task-pending` ✂D6, `12-denied`, `11-stopped`). The fake bridge pushes the frames a Linux
 // bridge sends; chela itself never asks on macOS (no approval channel), so this is the only browser check of the card.
@@ -335,7 +337,7 @@ test("an unmasked ask shows its command with the raw note; a long one shows its 
 
   const long = "echo start && " + "a".repeat(3000) + " && rm -rf ~/the-tail";
   bridge.push({ type: "approval_asked", id: "l1", nonce: "n-l1", tool: "bash", action: long, action_masked: false, reason: "r" });
-  await expect(page.getByText("Part of this command can't be shown here. If you're not sure, choose Deny.")).toBeVisible();
+  await expect(page.getByText("Part of this command is hidden. Scroll inside the box to see the parts that can be shown. If you're not sure, choose Deny.")).toBeVisible();
   await expect(page.locator("[data-approval-card] pre")).toHaveCount(2);
   await expect(page.locator("[data-approval-card] pre").last()).toContainText("rm -rf ~/the-tail");
   await expect(page.getByText(/characters hidden here/)).toBeVisible();
@@ -402,6 +404,67 @@ for (const lang of ["en", "th"] as const) {
     await expect.poll(() => box.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
     await expectAxeClean(page, "long command");
     await expectNoHorizontalScroll(page, "long command");
+    bridge.push({ type: "approval_resolved", id: "g1", decision: "reject", error: null });
+
+    // A command that fits a wide window wraps past the box in a narrow one: the card has to notice the resize.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    bridge.push({ type: "approval_asked", id: "g2", nonce: "n-g2", tool: "bash", action: "echo one two ".repeat(18), action_masked: false, reason: "r" });
+    await expect(card).toHaveAttribute("data-armed");
+    await expect(box).not.toHaveAttribute("tabindex");
+    await expect(allow).toHaveAttribute("aria-keyshortcuts");
+    await page.setViewportSize({ width: 960, height: 640 });
+    await expect(box).toHaveAttribute("tabindex", "0");
+    await expect(allow).not.toHaveAttribute("aria-keyshortcuts");
+    await expect(card.locator("[data-command-long]")).toBeVisible();
+  });
+
+  test(`a cut command says by the buttons that part is hidden, all in view at 960x640: ${lang}`, async ({ page }) => {
+    test.skip(!SHOW_APPROVAL_DETAILS, "details are off (fallback F1)");
+    const w = WORDS[lang];
+    const words = lang === "en" ? en : th;
+    await page.setViewportSize({ width: 960, height: 640 });
+    const bridge = await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTask(page);
+    if (lang === "th") await useThai(page);
+    bridge.push({ type: "turn_started" });
+    bridge.push({ type: "approval_asked", id: "c1", nonce: "n-c1", tool: "bash", action: `bash: {"command":"${"mkdir -p a && ".repeat(200)}echo end"}`, action_masked: false, reason: "r" });
+    const card = page.locator("[data-approval-card]");
+    await expect(card).toHaveAttribute("data-armed");
+    await expect(card.locator("pre")).toHaveCount(2);
+    // No scrolling by the test: this is what the person sees when the card settles.
+    await expect(card.getByText(words["approval.partial_scroll"])).toBeInViewport({ ratio: 1 });
+    await expect(card.getByRole("button", { name: w.allow, exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(card.getByRole("button", { name: w.deny })).toBeInViewport({ ratio: 1 });
+    await expect(card.getByText(words["approval.scroll"])).toHaveCount(0);
+    await expect(card.getByText(words["approval.raw_note"])).toHaveCount(0);
+    await expectAxeClean(page, "cut command");
+  });
+
+  test(`a command too wide to wrap says to scroll, offers no shortcut and can be scrolled to its end: ${lang}`, async ({ page }) => {
+    test.skip(!SHOW_APPROVAL_DETAILS, "details are off (fallback F1)");
+    const w = WORDS[lang];
+    await page.setViewportSize({ width: 960, height: 640 });
+    const bridge = await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTask(page);
+    if (lang === "th") await useThai(page);
+    bridge.push({ type: "turn_started" });
+    // One grapheme cluster of 120 Hangul leading consonants: it has no place to break.
+    const wide = `rm -rf ~/${"\u1100".repeat(120)}\u1161/keep`;
+    bridge.push({ type: "approval_asked", id: "h1", nonce: "n-h1", tool: "bash", action: wide, action_masked: false, reason: "r" });
+    const card = page.locator("[data-approval-card]");
+    const box = card.locator("[data-command-box]");
+    await expect(box).toHaveAttribute("tabindex", "0");
+    await expect(card.locator("[data-command-long]")).toBeVisible();
+    await expect(card.getByRole("button", { name: w.allow, exact: true })).not.toHaveAttribute("aria-keyshortcuts");
+    const past = () => box.evaluate((el) => el.scrollWidth - el.clientWidth - el.scrollLeft);
+    expect(await past()).toBeGreaterThan(1);
+    await box.focus();
+    for (let i = 0; i < 200 && (await past()) > 1; i++) await page.keyboard.press("ArrowRight");
+    await expect.poll(past).toBeLessThanOrEqual(1);
+    await expectAxeClean(page, "wide command");
+    await expectNoHorizontalScroll(page, "wide command");
   });
 }
 

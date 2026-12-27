@@ -1181,6 +1181,7 @@
   "approval.caution.agent": "ติดต่อกับเอเจนต์ chela ตัวอื่น",
   "approval.position": "{{index}} จาก {{total}}",
   "approval.partial": "แสดงคำสั่งนี้ได้ไม่ครบ ถ้าไม่แน่ใจ ให้เลือก \"ไม่อนุญาต\"",
+  "approval.partial_scroll": "คำสั่งนี้ถูกซ่อนไว้บางส่วน เลื่อนในกรอบเพื่อดูส่วนที่แสดงได้ ถ้าไม่แน่ใจ ให้เลือก \"ไม่อนุญาต\"",
   "approval.hidden_chars_one": "… ซ่อนไว้ 1 ตัวอักษร …",
   "approval.hidden_chars_other": "… ซ่อนไว้ {{count}} ตัวอักษร …",
   "approval.masked_note": "chela ซ่อนข้อมูลลับ เช่น รหัสผ่านและคีย์ ไว้ในข้อความนี้แล้ว",

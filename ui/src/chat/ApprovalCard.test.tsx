@@ -639,6 +639,23 @@ describe("a long command's box", () => {
     expect(send.mock.calls).toEqual([[reply("once")]]);
   });
 
+  it.each([false, true])("of a cut command says once that part is hidden, never that all of it or the exact text is there (masked: %s)", async (masked) => {
+    lay(900);
+    withDetails(ask({ masked, action: "x".repeat(ACTION_LIMIT + 1) }));
+    const caveat = screen.getByText(/Part of this command/);
+    expect(caveat).toHaveTextContent("Scroll inside the box to see the parts that can be shown. If you're not sure, choose Deny.");
+    const allow = screen.getByRole("button", { name: "Allow" });
+    expect(allow).toHaveAttribute("aria-describedby", caveat.id);
+    expect(document.querySelector("[data-command-long]")).toBeNull();
+    expect(screen.queryByText(/read all of it/)).toBeNull();
+    expect(screen.queryByText("This is the exact command chela asked to run.")).toBeNull();
+    expect(screen.queryByText(/hides secrets/) !== null).toBe(masked);
+    // Hidden: there is no box to scroll, so the line stops saying so.
+    await userEvent.click(screen.getByRole("button", { name: "Hide the actual command" }));
+    expect(screen.getByText(/Part of this command/)).toHaveTextContent("Part of this command can't be shown here. If you're not sure, choose Deny.");
+    expect(screen.queryByText(/Scroll inside the box/)).toBeNull();
+  });
+
   it("that fits is no tab stop and keeps the shortcut", () => {
     lay(160);
     withDetails();

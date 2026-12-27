@@ -97,7 +97,8 @@ function CommandBox({ label, onOverflow, children }: { label: string; onOverflow
     const el = box.current;
     if (!el) return;
     const measure = () => {
-      const more = el.scrollHeight > el.clientHeight + 1;
+      // Sideways too: a long run that cannot wrap (one long grapheme cluster) would otherwise be cut at the right unsaid.
+      const more = el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1;
       setOverflows(more);
       onOverflow(more);
     };
@@ -197,13 +198,17 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   // The action cannot be read in full (not shown at all: blank or the F1 fallback; withheld; or cut): steer
   // to Deny, and only a deliberate click (no shortcut) allows it.
   const notWhole = view === null || view.kind !== "whole";
-  // Part of the command is below the box's edge: say so, where the decision is made.
-  const scrolls = open && overflows && view !== null && view.kind !== "unsafe";
+  // Part of the command is past the box's edge: say so, where the decision is made. Only a whole command can be read to
+  // the end by scrolling; a cut one has its own line.
+  const scrolls = open && overflows && view?.kind === "whole";
+  const cut = view?.kind === "cut";
   // The Allow shortcut is offered only while the whole command is on screen (details open, nothing to scroll to); a click
   // is always possible.
   const shortcut = !notWhole && open && !overflows;
   const warning = view === null ? "approval.not_shown"
-    : view.kind === "unsafe" ? "approval.unsafe_details" : "approval.partial";
+    : view.kind === "unsafe" ? "approval.unsafe_details" : open && overflows ? "approval.partial_scroll" : "approval.partial";
+  // Why the command cannot be read in full. For a cut one it sits by the buttons: the box would push the top out of view.
+  const caveat = notWhole && <p id={partial} className="m-0 text-13.5 text-warn">{t(warning)}</p>;
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     // Never act mid-composition (Thai and other IMEs use Enter and Esc to finish a word).
@@ -237,7 +242,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       <h3 id={title} className="m-0 text-base font-semibold leading-[1.4]">{t(`approval.title.${ask.kind}`)}</h3>
       <p className="m-0 text-13.5 text-text2">{t(`approval.caution.${ask.kind}`)}</p>
       {limit !== null && <p data-approval-limit className="m-0 text-13.5 text-text2">{t(limit)}</p>}
-      {notWhole && <p id={partial} className="m-0 text-13.5 text-warn">{t(warning)}</p>}
+      {!cut && caveat}
       {visible && (
         <>
           <Button variant="secondary" size="sm" className="self-start whitespace-nowrap" aria-expanded={open} aria-controls={details} aria-disabled={sending || undefined}
@@ -259,13 +264,15 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
                       </>
                     )}
                   </CommandBox>
-                  <p className="m-0 text-xs text-muted">{t(ask.masked ? "approval.masked_note" : "approval.raw_note")}</p>
+                  {/* A cut command is not "the exact command": only the note about hidden secrets stays true for it. */}
+                  {(ask.masked || view.kind === "whole") && <p className="m-0 text-xs text-muted">{t(ask.masked ? "approval.masked_note" : "approval.raw_note")}</p>}
                 </>
               )}
             </div>
           )}
         </>
       )}
+      {cut && caveat}
       {scrolls && <p id={long} data-command-long="" className="m-0 text-13.5 text-warn">{t("approval.scroll")}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button className="whitespace-nowrap" aria-disabled={blocked || undefined}

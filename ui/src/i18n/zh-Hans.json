@@ -1181,6 +1181,7 @@
   "approval.caution.agent": "与另一个 chela 任务助手通信",
   "approval.position": "第 {{index}} 项，共 {{total}} 项",
   "approval.partial": "此命令有一部分无法在这里显示。如果不确定，请选择「拒绝」。",
+  "approval.partial_scroll": "此命令有一部分已隐藏。请在框内滚动查看可显示的部分。如果不确定，请选择「拒绝」。",
   "approval.hidden_chars_one": "…此处隐藏了 1 个字符…",
   "approval.hidden_chars_other": "…此处隐藏了 {{count}} 个字符…",
   "approval.masked_note": "chela 会隐藏这段文字里的敏感信息，例如密码和密钥。",
