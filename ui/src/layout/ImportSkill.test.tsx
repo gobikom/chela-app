@@ -332,8 +332,25 @@ describe("Import skill… (#225, option A)", () => {
       const end = await start();
       const status = await mount();
       expect(status).toBeEmptyDOMElement();
+      expect(screen.queryByRole("switch", { name: "weekly-report" })).toBeNull();
+      vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: withNew("weekly-report") });
       await end(imported());
       expect(status).toHaveTextContent(en["skills.imp.moved_added"]);
+      await screen.findByRole("switch", { name: "weekly-report" });
+      expect(document.querySelector("[data-imported]")).toBeNull();
+    });
+
+    it("stays when the task's folder only becomes known after the screen is up", async () => {
+      const end = await start();
+      await end(imported());
+      useStore.setState(useStore.getInitialState(), true);
+      render(<Skills />, { wrapper });
+      await screen.findByText(en["skills.imp.moved_added"]);
+      taskInfo();
+      await screen.findByRole("switch", { name: "review-pr" });
+      expect(screen.getByText(en["skills.imp.moved_added"])).toBeVisible();
+      taskInfo("~/other");
+      expect(screen.queryByText(en["skills.imp.moved_added"])).toBeNull();
     });
   });
 

@@ -52,7 +52,14 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
     return () => { mine = false; };
   }, [enabled]);
   // Another task's folder: what was said about the last one goes. A sheet that is not importing closes with it.
-  useEffect(() => { setResult(null); setProblem(null); setEnded(null); setElsewhere(null); setMenu(false); dispatch({ type: "close" }); }, [folder]);
+  // A folder that only now became known is not another one: what was kept for this screen may already be on it.
+  const shown = useRef(folder);
+  useEffect(() => {
+    const was = shown.current;
+    shown.current = folder;
+    if (was === null || was === folder) return;
+    setResult(null); setProblem(null); setEnded(null); setElsewhere(null); setMenu(false); dispatch({ type: "close" });
+  }, [folder]);
 
   const choose = useCallback(async (kind: PickKind) => {
     const at = current.current;
@@ -102,7 +109,9 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
     if (kept === null || !supported || !enabled) return;
     useEndedImport.setState({ ended: null });
     setEnded(kept);
-  }, [kept, supported, enabled]);
+    // This screen may have read the list before the import ended.
+    onImported();
+  }, [kept, supported, enabled, onImported]);
 
   // Said only once the dialog is gone and the page is no longer inert, so the live region is heard. It takes no focus.
   useEffect(() => {
