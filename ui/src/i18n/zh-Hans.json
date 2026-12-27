@@ -609,6 +609,7 @@
   "skills.sw.e_too_many_t": "关闭的技能过多",
   "skills.sw.e_too_many": "你已关闭了 256 个技能，这是 chela 能记住的上限。请重新开启一些，或删除已不再安装的名称，然后重试。",
   "skills.sw.e_too_many_go": "查看已不再安装的名称",
+  "skills.sw.list_error_title": "目前无法更改技能",
   "agents.tab": "智能体",
   "agents.tabs_label": "技能和智能体",
   "agents.intro": "chela 可以把工作交给这些助手。",

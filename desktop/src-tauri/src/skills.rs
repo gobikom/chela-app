@@ -276,7 +276,8 @@ fn list(exe: &Path, cwd: &Path, cancel: &Cancel) -> Result<Listing, Reply> {
         } => parse_list(&stdout).ok_or(Reply::Unsupported),
         // A chela with no `skills` command prints usage text or an event line, not a JSON failure of its own.
         Ran::Exited { stdout, .. } => Err(match parse_change(&stdout) {
-            Some(Err(_)) => Reply::Failed,
+            // chela answered in JSON and named why: the page shows that reason (a settings file that cannot be read, no home folder).
+            Some(Err(code)) => Reply::Refused { code },
             _ => Reply::Unsupported,
         }),
         _ => Err(Reply::Failed),
@@ -363,6 +364,11 @@ fn gate(window: &WebviewWindow) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Only a change takes the one-at-a-time lock.
+fn one_at_a_time(request: &Request) -> bool {
+    matches!(request, Request::Set { .. })
+}
+
 fn folder_of(request: &Request) -> &str {
     match request {
         Request::List { folder } | Request::Set { folder, .. } => folder,
@@ -380,8 +386,15 @@ pub(crate) async fn skills(window: WebviewWindow, request: Request) -> Result<Re
     else {
         return Ok(Reply::Unavailable);
     };
-    let Some(running) = Running::take() else {
-        return Ok(Reply::Busy);
+    // Only a change is one at a time. A list only reads, so it never answers "busy" (a second page, or a dev build's double mount,
+    // would otherwise lose its switches to a list that happened to overlap another).
+    let running = if one_at_a_time(&request) {
+        match Running::take() {
+            Some(running) => Some(running),
+            None => return Ok(Reply::Busy),
+        }
+    } else {
+        None
     };
     let raw = folder_of(&request).to_owned();
     let done = tauri::async_runtime::spawn_blocking(move || {

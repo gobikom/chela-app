@@ -609,6 +609,7 @@
   "skills.sw.e_too_many_t": "Too many skills are turned off",
   "skills.sw.e_too_many": "You've turned off 256 skills, the most chela can remember. Turn some back on, or remove names that are no longer installed, then try again.",
   "skills.sw.e_too_many_go": "Review names no longer installed",
+  "skills.sw.list_error_title": "Skills can't be changed right now",
   "agents.tab": "Agents",
   "agents.tabs_label": "Skills and agents",
   "agents.intro": "Helpers chela can hand work to.",

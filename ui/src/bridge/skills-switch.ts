@@ -37,8 +37,17 @@ const CODES: readonly string[] = [
   "invalid_config", "config_locked", "config_changed", "io_error", "home_unresolved", "cwd_unresolved",
 ];
 
-/** `unsupported`: this chela cannot list (older, or no JSON): the screen stays read-only. Any other outcome is the same for the person. */
-export type ListResult = { kind: "ok"; listing: SkillListing } | { kind: "unsupported" };
+/**
+ * `unsupported`: this chela cannot list (older, or no JSON): the screen stays read-only. `error`: chela answered and named why it cannot
+ * (its settings file cannot be read, no home folder): the read-only screen says so. `busy` and `failed` are not an answer about this chela
+ * at all: the page keeps what it has.
+ */
+export type ListResult =
+  | { kind: "ok"; listing: SkillListing }
+  | { kind: "unsupported" }
+  | { kind: "error"; code: SkillCode }
+  | { kind: "busy" }
+  | { kind: "failed" };
 export type ChangeResult =
   | { kind: "done"; enabled: boolean; changed: boolean }
   | { kind: "refused"; code: SkillCode }
@@ -83,7 +92,11 @@ function listing(reply: Record<string, unknown>): SkillListing | null {
 /** The skills of this work folder, on or off. `folder` is the display form the task reported (`~/shop`). */
 export async function listSkills(folder: string): Promise<ListResult> {
   const reply = await call({ action: "list", folder });
-  if (reply?.outcome !== "listed") return { kind: "unsupported" };
+  if (reply === null) return { kind: "failed" };
+  if (reply.outcome === "busy") return { kind: "busy" };
+  if (reply.outcome === "refused" && typeof reply.code === "string" && CODES.includes(reply.code)) return { kind: "error", code: reply.code as SkillCode };
+  if (reply.outcome === "failed" || reply.outcome === "unavailable") return { kind: "failed" };
+  if (reply.outcome !== "listed") return { kind: "unsupported" };
   const found = listing(reply);
   return found === null ? { kind: "unsupported" } : { kind: "ok", listing: found };
 }

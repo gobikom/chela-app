@@ -5,7 +5,7 @@ import { NameList } from "./NameList";
 import { NOTE, SECTION, skillsOffered } from "./screen";
 import { Card } from "../ui/Card";
 import { Notice } from "../ui/Notice";
-import { BuiltinRow, SkillStatus, SwitchRow, UnknownRow, useSkillSwitches } from "./skill-switches";
+import { BuiltinRow, SkillListError, SkillStatus, SwitchRow, UnknownRow, useSkillSwitches } from "./skill-switches";
 import { Disclosure } from "../ui/Disclosure";
 import type { SkillSource } from "../protocol";
 import { SkillDetails } from "./SkillDetails";
@@ -34,7 +34,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set<string>(["other"]));
   const root = useRef<HTMLDivElement>(null);
   // The on/off switches (#225): only where the desktop can list this folder's skills through chela. Otherwise the screen is the read-only one below.
-  const sw = useSkillSwitches(info?.folder ?? null, showNames);
+  const { sw, listError } = useSkillSwitches(info?.folder ?? null, showNames);
   // The row to give focus back to when the details close (Back or Esc).
   const returnTo = useRef<string | null>(null);
   const detailOpen = showNames && skill !== null;
@@ -70,6 +70,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
       {showNames && !sw && (
         <>
           <h2 className={SECTION}>{t("skills.names_title")}</h2>
+          {listError !== null && <SkillListError code={listError} />}
           {list ? (
             <>
               {groups.map(({ source, names }) => (

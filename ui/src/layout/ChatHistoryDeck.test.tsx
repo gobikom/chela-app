@@ -471,3 +471,25 @@ it("the date of a restored chat follows the language (Thai)", async () => {
   const dated = new Intl.DateTimeFormat("th", { dateStyle: "medium", timeStyle: "short" }).format(earlier);
   expect(banner()).toHaveTextContent(th["recover.last_active"].replace("{{time}}", dated));
 });
+
+it("a restored chat that is too long to keep is not labelled restored in its row or its view, which say only that it is too long", async () => {
+  host([
+    stored(1, { number: 2, name: "Invoices", recovered: true, closedAt: Date.now() - 60_000 }),
+    stored(2, { number: 1, name: "Huge", recovered: true, tooLong: true, messages: [], closedAt: Date.now() - 120_000 }),
+  ]);
+  app();
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  const [normal, huge] = rows();
+  expect(normal).toHaveTextContent(en["recover.row_note"]);
+  expect(huge).toHaveTextContent("Huge");
+  expect(huge).not.toHaveTextContent(en["recover.row_note"]);
+  expect(huge).not.toHaveTextContent("(restored)");
+  expect(huge!.querySelector("[data-recovered-note]")).toBeNull();
+  expect(huge).not.toHaveTextContent(/Last active/);
+  await userEvent.click(huge!);
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  expect(view.querySelector("[data-closed-too-long]")).not.toBeNull();
+  expect(view.querySelector("[data-recover-chat-notice]")).toBeNull();
+  expect(view).not.toHaveTextContent(en["recover.chat_body"]);
+  expect(view.querySelector("h1")).not.toHaveTextContent("(restored)");
+});

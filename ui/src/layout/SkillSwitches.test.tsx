@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -315,5 +315,78 @@ describe("Skills on/off switches (#225, option A)", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent(strings["skills.sw.e_locked"]);
       useStore.setState(useStore.getInitialState(), true);
     }
+  });
+});
+
+describe("overlapping reads (r1)", () => {
+  const other: SkillListing = { ...LISTING, skills: [{ name: "other-skill", source: "project_skills", enabled: true }], unknown: [] };
+
+  it("under StrictMode's double mount the switches still end up shown", async () => {
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: LISTING });
+    taskInfo();
+    render(<StrictMode><Skills /></StrictMode>, { wrapper });
+    expect(await screen.findByRole("switch", { name: "weekly-report" })).toBeVisible();
+    expect(vi.mocked(listSkills).mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("a busy answer is never read as 'unsupported': the switches stay, and the read is asked again", async () => {
+    vi.mocked(listSkills).mockResolvedValueOnce({ kind: "ok", listing: LISTING }).mockResolvedValueOnce({ kind: "busy" }).mockResolvedValue({ kind: "ok", listing: LISTING });
+    taskInfo();
+    render(<StrictMode><Skills /></StrictMode>, { wrapper });
+    // Even when the later of the two reads is the busy one, the page ends with its switches.
+    expect(await screen.findByRole("switch", { name: "weekly-report" })).toBeVisible();
+    expect(screen.queryByText(en["skills.names_title"])).toBeNull();
+  });
+
+  it("a busy read during a save keeps the switches, and the save's own error still shows", async () => {
+    await open();
+    vi.mocked(listSkills).mockResolvedValueOnce({ kind: "busy" }).mockResolvedValue({ kind: "ok", listing: LISTING });
+    vi.mocked(setSkill).mockResolvedValueOnce({ kind: "refused", code: "config_changed" });
+    await userEvent.click(sw("weekly-report"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(en["skills.sw.e_changed"]);
+    expect(screen.getByRole("switch", { name: "weekly-report" })).toBeVisible();
+    await waitFor(() => expect(listSkills).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole("switch", { name: "weekly-report" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("only the latest read updates the page: an earlier one that lands late is dropped", async () => {
+    let first!: (value: Awaited<ReturnType<typeof listSkills>>) => void;
+    vi.mocked(listSkills).mockImplementationOnce(() => new Promise((resolve) => { first = resolve; })).mockResolvedValue({ kind: "ok", listing: other });
+    taskInfo();
+    render(<StrictMode><Skills /></StrictMode>, { wrapper });
+    await screen.findByRole("switch", { name: "other-skill" });
+    await act(async () => first({ kind: "ok", listing: LISTING }));
+    expect(screen.queryByRole("switch", { name: "weekly-report" })).toBeNull();
+    expect(screen.getByRole("switch", { name: "other-skill" })).toBeVisible();
+  });
+
+  it("the folder changing mid-save waits for the save, then reads the new folder (it is not refused as busy)", async () => {
+    await open();
+    const pending = deferred();
+    vi.mocked(setSkill).mockReturnValue(pending.promise);
+    await userEvent.click(sw("weekly-report"));
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: other });
+    const event = parseEvent(JSON.stringify({
+      type: "task_info", folder: "~/other", sandbox: "workspace-write", confined: true, model: "chatgpt-codex/gpt-6.2", provider: "chatgpt",
+      skills: 1, connectors: 0, skill_details: true,
+    }));
+    act(() => { if (event) useStore.getState().apply(event); });
+    // While the save is in flight no read is made, and the switches stay.
+    expect(listSkills).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("switch", { name: "weekly-report" })).toBeVisible();
+    await act(async () => pending.resolve(done(false)));
+    await waitFor(() => expect(listSkills).toHaveBeenLastCalledWith("~/other"));
+    expect(await screen.findByRole("switch", { name: "other-skill" })).toBeVisible();
+  });
+
+  it("a list chela refused with a reason keeps the read-only screen and says why", async () => {
+    vi.mocked(listSkills).mockResolvedValue({ kind: "error", code: "invalid_config" });
+    taskInfo();
+    render(<Skills />, { wrapper });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(en["skills.sw.list_error_title"]);
+    expect(alert).toHaveTextContent(en["skills.sw.e_invalid_config"]);
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.getByRole("button", { name: "weekly-report" })).toBeVisible();
   });
 });

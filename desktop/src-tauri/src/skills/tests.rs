@@ -436,10 +436,33 @@ fn an_older_chela_without_skills_list_keeps_the_screen_read_only() {
 }
 
 #[test]
-fn a_list_that_fails_or_does_not_run_is_a_failure_not_a_list() {
+fn a_list_that_chela_refuses_carries_its_code_to_the_page() {
+    for (text, code) in [
+        ("invalid_config", Code::InvalidConfig),
+        ("home_unresolved", Code::HomeUnresolved),
+        ("cwd_unresolved", Code::CwdUnresolved),
+    ] {
+        let fake = Fake::new();
+        fake.answer("list", 3, &format!(r#"{{"ok":false,"error":"{text}"}}"#));
+        assert_eq!(fake.run(&list_request()), Reply::Refused { code }, "{text}");
+        // A change that needs the list says the same.
+        assert_eq!(
+            fake.run(&set("weekly-report", false)),
+            Reply::Refused { code },
+            "{text}"
+        );
+        assert!(fake.runs().iter().all(|run| run[1] == "list"));
+    }
+    // A JSON failure with a code this app does not know is not a code to show: the read-only screen stays.
     let fake = Fake::new();
-    fake.answer("list", 3, r#"{"ok":false,"error":"invalid_config"}"#);
-    assert_eq!(fake.run(&list_request()), Reply::Failed);
+    fake.answer("list", 3, r#"{"ok":false,"error":"surprise"}"#);
+    assert_eq!(fake.run(&list_request()), Reply::Unsupported);
+}
+
+#[test]
+fn a_list_that_does_not_run_is_a_failure_not_a_list() {
+    let fake = Fake::new();
+    fake.answer("list", 0, LIST);
     let missing = execute(
         &fake.root().join("nope"),
         &fake.work,
@@ -482,4 +505,15 @@ fn the_log_lines_carry_no_name_folder_or_text() {
     ] {
         assert!(reply.word().chars().all(|c| c.is_ascii_lowercase()));
     }
+}
+
+#[test]
+fn only_a_change_takes_the_one_at_a_time_lock_so_a_list_is_never_busy() {
+    assert!(!one_at_a_time(&list_request()));
+    assert!(one_at_a_time(&set("a", true)));
+    // While a change holds the lock a list is still not refused.
+    let held = Running::take();
+    assert!(held.is_some());
+    assert!(Running::take().is_none());
+    drop(held);
 }

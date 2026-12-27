@@ -52,8 +52,10 @@ export type Switches = {
  * The switches of one work folder, or `null` where they must not be drawn: not the desktop, no folder, or chela cannot list
  * (an older chela, no JSON, a failure). Nothing is guessed: no list, no switch.
  */
-export function useSkillSwitches(folder: string | null, active: boolean): Switches | null {
+export function useSkillSwitches(folder: string | null, active: boolean): { sw: Switches | null; listError: SkillCode | null } {
   const [listing, setListing] = useState<SkillListing | null>(null);
+  // chela answered the list with a reason (its settings file cannot be read, ...): the read-only screen says it.
+  const [listError, setListError] = useState<SkillCode | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
   const [errors, setErrors] = useState<Record<string, RowError>>({});
@@ -63,18 +65,34 @@ export function useSkillSwitches(folder: string | null, active: boolean): Switch
   const generation = useRef(0);
   const busy = useRef(false);
   const last = useRef<{ name: string; enabled: boolean } | null>(null);
+  // A read asked for while a change is saving waits for it (the list would show the setting before it is written) and runs once it settles.
+  const reload = useRef(false);
+  const loadNow = useRef<() => void>(() => {});
+  // A read that got "busy" or failed is asked once more (not a loop); any answer about this chela, or a new folder, starts the count again.
+  const retried = useRef(false);
   useEffect(() => () => { alive.current = false; }, []);
   useEffect(() => { alive.current = true; }, []);
 
+  // Only the latest read may update the page (a request id): an earlier one that lands late, or a double mount's first, is dropped.
+  // Only an answer ABOUT this chela changes what is shown: a busy or failed read keeps the switches the page already has.
   const load = useCallback(() => {
-    if (!active || folder === null || !canSwitchSkills()) { setListing(null); return; }
+    if (!active || folder === null || !canSwitchSkills()) { generation.current += 1; setListing(null); setListError(null); return; }
+    if (busy.current) { reload.current = true; return; }
     const mine = ++generation.current;
     void listSkills(folder).then((result) => {
       if (!alive.current || mine !== generation.current) return;
-      setListing(result.kind === "ok" ? result.listing : null);
+      if (result.kind === "busy" || result.kind === "failed") {
+        if (!retried.current) { retried.current = true; loadNow.current(); }
+        return;
+      }
+      retried.current = false;
+      if (result.kind === "ok") { setListing(result.listing); setListError(null); }
+      else if (result.kind === "unsupported") { setListing(null); setListError(null); }
+      else { setListing(null); setListError(result.code); }
     });
   }, [active, folder]);
-  useEffect(() => { setMessage(null); setErrors({}); load(); }, [load]);
+  loadNow.current = load;
+  useEffect(() => { setMessage(null); setErrors({}); retried.current = false; load(); }, [load]);
 
   // Focus goes where it was or to the next sensible control after a row changes (the control that held it may be gone).
   useEffect(() => {
@@ -103,6 +121,7 @@ export function useSkillSwitches(folder: string | null, active: boolean): Switch
     void setSkill(folder, name, enabled).then((result) => {
       busy.current = false;
       if (!alive.current) return;
+      if (reload.current) { reload.current = false; loadNow.current(); }
       setSaving(null);
       if (result.kind === "done") {
         if (remove) {
@@ -124,8 +143,8 @@ export function useSkillSwitches(folder: string | null, active: boolean): Switch
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [folder, load]);
 
-  if (!active || listing === null) return null;
-  return {
+  if (!active || listing === null) return { sw: null, listError };
+  const sw: Switches = {
     listing, saving, message, errors, unknownOpen, setUnknownOpen,
     toggle: (name, enabled) => change(name, enabled, "toggle"),
     remove: (name) => change(name, true, "remove"),
@@ -134,6 +153,17 @@ export function useSkillSwitches(folder: string | null, active: boolean): Switch
     dismissError: (name) => setErrors((now) => { const next = { ...now }; delete next[name]; return next; }),
     showUnknown: () => { setUnknownOpen(true); window.setTimeout(() => focusOn("[data-unknown-remove]"), 0); },
   };
+  return { sw, listError };
+}
+
+/** The plain message for a list chela refused, above the read-only list. */
+export function SkillListError({ code }: { code: SkillCode }) {
+  const { t } = useTranslation();
+  return (
+    <Notice tone="warn" role="alert" data-skill-list-error title={t("skills.sw.list_error_title")} className="mb-3">
+      <p className="m-0">{t(`skills.sw.${BODY[code]}`)}</p>
+    </Notice>
+  );
 }
 
 /** The "On" / "Off" words next to a switch, or "Saving..." with a spinner. Never colour alone. */

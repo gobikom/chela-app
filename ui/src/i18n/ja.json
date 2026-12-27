@@ -609,6 +609,7 @@
   "skills.sw.e_too_many_t": "オフにしているスキルが多すぎます",
   "skills.sw.e_too_many": "オフにしたスキルが 256 件になりました。これが chela の記憶できる上限です。いくつかをオンに戻すか、インストールされていない名前を削除してから、もう一度お試しください。",
   "skills.sw.e_too_many_go": "インストールされていない名前を確認",
+  "skills.sw.list_error_title": "いまはスキルを変更できません",
   "agents.tab": "エージェント",
   "agents.tabs_label": "スキルとエージェント",
   "agents.intro": "chela が作業を任せられるヘルパーです。",

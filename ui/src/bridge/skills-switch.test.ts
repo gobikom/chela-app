@@ -20,7 +20,7 @@ const LISTED = {
 describe("skills-switch client", () => {
   it("is unavailable outside the desktop: no switches, no call", async () => {
     expect(canSwitchSkills()).toBe(false);
-    expect(await listSkills("~/x")).toEqual({ kind: "unsupported" });
+    expect(await listSkills("~/x")).toEqual({ kind: "failed" });
     expect(await setSkill("~/x", "a", false)).toEqual({ kind: "failed" });
   });
   it("lists through the one closed command with the task's folder", async () => {
@@ -31,21 +31,31 @@ describe("skills-switch client", () => {
   });
   it.each([
     ["an unsupported chela", { outcome: "unsupported" }],
-    ["a failure", { outcome: "failed" }],
-    ["busy", { outcome: "busy" }],
-    ["no chela yet", { outcome: "unavailable" }],
     ["a row of the wrong shape", { ...LISTED, skills: [{ name: "a", source: "project_skills" }] }],
     ["an unknown source", { ...LISTED, skills: [{ name: "a", source: "elsewhere", enabled: true }] }],
     ["a name that breaks the rule", { ...LISTED, skills: [{ name: "Bad Name", source: "other", enabled: true }] }],
     ["a bad unknown name", { ...LISTED, unknown: ["../x"] }],
-    ["not an object", "listed"],
   ])("a list that is %s keeps the screen read-only", async (_, reply) => {
     host(reply);
     expect(await listSkills("~/x")).toEqual({ kind: "unsupported" });
   });
-  it("a call that throws keeps the screen read-only and a change reports a failure", async () => {
-    host(() => Promise.reject(new Error("skills_failed")));
+  it("busy, a failure and no chela yet are not an answer about this chela: the page keeps what it has", async () => {
+    for (const [reply, kind] of [[{ outcome: "busy" }, "busy"], [{ outcome: "failed" }, "failed"], [{ outcome: "unavailable" }, "failed"], ["listed", "failed"]] as const) {
+      host(reply);
+      expect(await listSkills("~/x")).toEqual({ kind });
+    }
+  });
+  it.each(["invalid_config", "home_unresolved", "cwd_unresolved"])("a list chela refused with %s carries its code", async (code) => {
+    host({ outcome: "refused", code });
+    expect(await listSkills("~/x")).toEqual({ kind: "error", code });
+  });
+  it("a refusal with a code this app does not know is read-only, not a code", async () => {
+    host({ outcome: "refused", code: "surprise" });
     expect(await listSkills("~/x")).toEqual({ kind: "unsupported" });
+  });
+  it("a call that throws keeps what the page has and a change reports a failure", async () => {
+    host(() => Promise.reject(new Error("skills_failed")));
+    expect(await listSkills("~/x")).toEqual({ kind: "failed" });
     expect(await setSkill("~/x", "a", false)).toEqual({ kind: "failed" });
   });
   it("sends a change with the exact closed request and reads the saved state", async () => {
