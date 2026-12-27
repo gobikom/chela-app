@@ -23,8 +23,14 @@ type Choice = {
   /** "Ask before running commands" for new tasks. Off until turned on; `null` until the person or the saved choice says. */
   ask: boolean | null;
   setAsk: (ask: boolean) => void;
+  /**
+   * "Allow all" picked for the next task. It is not a `preset`: the saved level stays in `preset` underneath, so nothing
+   * here can ever be written to preferences, and a task start puts the composer back by clearing this.
+   */
+  allowAll: boolean;
+  setAllowAll: (allowAll: boolean) => void;
 };
-const ChoiceContext = createContext<Choice>({ preset: DEFAULT_SAFETY, setPreset: () => {}, ask: null, setAsk: () => {} });
+const ChoiceContext = createContext<Choice>({ preset: DEFAULT_SAFETY, setPreset: () => {}, ask: null, setAsk: () => {}, allowAll: false, setAllowAll: () => {} });
 /** Whether the host's chela can ask; `undefined` when the host has not said (the switch is then not shown). */
 const AskContext = createContext<boolean | undefined>(undefined);
 const ModeContext = createContext<SafetyMode>("unavailable");
@@ -33,7 +39,8 @@ const ModeContext = createContext<SafetyMode>("unavailable");
 export function SafetyProvider({ children }: { children: ReactNode }) {
   const [preset, setPreset] = useState<SafetyChoice>(DEFAULT_SAFETY);
   const [ask, setAsk] = useState<boolean | null>(null);
-  return <ChoiceContext.Provider value={{ preset, setPreset, ask, setAsk }}>{children}</ChoiceContext.Provider>;
+  const [allowAll, setAllowAll] = useState(false);
+  return <ChoiceContext.Provider value={{ preset, setPreset, ask, setAsk, allowAll, setAllowAll }}>{children}</ChoiceContext.Provider>;
 }
 
 export function SafetyModeProvider({ mode, askAvailable, children }: { mode: SafetyMode; askAvailable?: boolean; children: ReactNode }) {

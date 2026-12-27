@@ -41,7 +41,7 @@ type NewTask = {
   startingReason: string | null;
 };
 /** One row of the sidebar's Recent list: an open task or a chat closed / imported this session (the only history the app has). */
-export type RecentItem = { id: string; title: string; state?: TabState; closed: boolean; current: boolean; open: () => void };
+export type RecentItem = { id: string; title: string; state?: TabState; closed: boolean; current: boolean; open: () => void; /** An open task started with "Allow all". */ allowAll?: boolean };
 /** The Bots slot: present only while the host has a bot store; `unread` counts bots with a reply the person has not seen. */
 export type BotsSlot = { unread: number };
 /** The host's remembered sidebar state (`null` saved = none yet); `save` only exists where the host can store it. */
@@ -128,7 +128,7 @@ export function useRecentRegistry(items: readonly RecentItem[] | null, showAll?:
   }, [setShowAllRecent]);
   const latest = useRef(items);
   latest.current = items;
-  const signature = JSON.stringify((items ?? []).map((item) => [item.id, item.title, item.state, item.closed, item.current]));
+  const signature = JSON.stringify((items ?? []).map((item) => [item.id, item.title, item.state, item.closed, item.current, item.allowAll]));
   useEffect(() => {
     setRecent((latest.current ?? []).map((item) => ({ ...item, open: () => latest.current?.find((now) => now.id === item.id)?.open() })));
     return () => setRecent([]);

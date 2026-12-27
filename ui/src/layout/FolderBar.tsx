@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
+import { AllowAllChip } from "./AllowAll";
 import { basename } from "./folder";
 
 const NARROW = "(max-width: 800px)";
@@ -29,12 +30,12 @@ export function FolderBar() {
   // A name that could spoof (rule #21) shows a fixed label, never the text.
   const hidden = spoofable(folder);
   return (
-    <p data-folder-bar data-unshown={hidden || undefined} title={hidden ? undefined : folder} className="flex min-w-0 max-w-[calc(100%-40px)] items-baseline gap-x-1 whitespace-nowrap text-12.5 text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal">
+    <p data-folder-bar data-unshown={hidden || undefined} title={hidden ? undefined : folder} className={`flex min-w-0 max-w-[calc(100%-40px)] ${info.sandbox === "allow-all" ? "items-center" : "items-baseline"} gap-x-1 whitespace-nowrap text-12.5 text-muted max-[720px]:max-w-full max-[720px]:flex-wrap max-[720px]:whitespace-normal`}>
       <span className={narrow ? "sr-only" : "shrink-0"}>{t("folder.bar")}</span>
       {" "}
       <span className="min-w-0 truncate text-fg max-[720px]:max-w-full">{hidden ? t("ctx.folder_unshown") : <bdi dir="ltr">{narrow ? basename(folder) : folder}</bdi>}</span>
       {level !== null && " "}
-      {level !== null && (
+      {info.sandbox === "allow-all" ? <AllowAllChip className="shrink-0" /> : level !== null && (
         <span className={`shrink-0 max-[720px]:shrink ${info.sandbox === "danger-full-access" ? "text-warn" : ""}`}>
           {`· ${level}`}
         </span>

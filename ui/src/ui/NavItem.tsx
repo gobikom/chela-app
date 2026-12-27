@@ -17,6 +17,8 @@ type Props = {
   collapsed?: boolean;
   /** Why the row does nothing right now; null/undefined = it works (see `TipButton`). */
   reason?: string | null;
+  /** A second line under the label of an expanded row (a chip). The `name` must say what it says. */
+  sub?: ReactNode;
   /** A short decoration at the end of an expanded row (a key hint), drawn by CSS and not as DOM text so the visible label still matches the name (WCAG 2.5.3). */
   hint?: string;
   /** A count drawn by CSS at the end of the row (a corner badge when collapsed). Not DOM text: the name says it. */
@@ -44,7 +46,7 @@ const IDLE = "font-medium text-text2 hover:bg-ctl hover:text-fg";
 const OFF = "aria-disabled:text-dim aria-disabled:hover:bg-transparent aria-disabled:hover:text-dim";
 
 export const NavItem = forwardRef<HTMLButtonElement, Props>(function NavItem(
-  { icon, leading, label, name, current = false, collapsed = false, reason = null, hint, count, dot = false, wrap = false, className = "", ...rest }, ref,
+  { icon, leading, label, name, current = false, collapsed = false, reason = null, hint, count, dot = false, wrap = false, sub, className = "", ...rest }, ref,
 ) {
   const accessible = name ?? label;
   return (
@@ -55,11 +57,11 @@ export const NavItem = forwardRef<HTMLButtonElement, Props>(function NavItem(
       reason={reason}
       aria-label={accessible}
       aria-current={current ? "page" : undefined}
-      className={`${BASE} ${wrap ? "min-h-9 py-1.5" : "h-9"} ${current ? OPEN : IDLE} ${OFF} ${collapsed ? "size-9 justify-center" : "w-full gap-2.5 px-2.5"} ${className}`}
+      className={`${BASE} ${wrap || (sub && !collapsed) ? "min-h-9 py-1.5" : "h-9"} ${current ? OPEN : IDLE} ${OFF} ${collapsed ? "size-9 justify-center" : "w-full gap-2.5 px-2.5"} ${className}`}
     >
       {icon && <Icon name={icon} size={18} />}
       {leading}
-      {!collapsed && <span className="min-w-0 flex-1 text-start"><bdi dir="auto" className={wrap ? "block [overflow-wrap:anywhere]" : "block truncate"}>{label}</bdi></span>}
+      {!collapsed && <span className="min-w-0 flex-1 text-start"><bdi dir="auto" className={wrap ? "block [overflow-wrap:anywhere]" : "block truncate"}>{label}</bdi>{sub && <>{" "}<span className="mt-0.5 flex">{sub}</span></>}</span>}
       {!collapsed && hint && <span aria-hidden="true" data-hint={hint} className="shrink-0 text-11.5 text-muted after:content-[attr(data-hint)]" />}
       {count !== undefined && count > 0 && (
         <span aria-hidden="true" data-badge data-count={count}

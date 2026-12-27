@@ -98,9 +98,13 @@ export type CreateOptions = {
   folderFromChat?: boolean;
   /** "Ask before running commands" for this task; omitted, the host's saved choice applies. */
   askCommands?: boolean;
+  /** The person confirmed this one task's "Allow all" in the dialog. Sent only with `sandbox: "allow-all"`. */
+  confirmAllowAll?: boolean;
+  /** This is a bot's task: the host refuses "Allow all" for one. */
+  bot?: boolean;
 };
 type Command =
-  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean }
+  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean; confirm_allow_all?: true; bot?: true }
   | { type: "close"; task: TaskId }
   | { type: "bots"; request: string; base: Revision; bots: Bot[] }
   | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"]; sidebar_collapsed: SavedPreferences["sidebarCollapsed"]; ask_commands?: boolean } & Omit<SavedPreferences, "textSize" | "sidebarCollapsed" | "askCommands">);
@@ -393,6 +397,8 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         ...(options.sandbox && { sandbox: options.sandbox }),
         ...(options.model && { model: options.model }),
         ...(options.askCommands !== undefined && { ask_commands: options.askCommands }),
+        ...(options.confirmAllowAll && { confirm_allow_all: true as const }),
+        ...(options.bot && { bot: true as const }),
       }),
       });
     },

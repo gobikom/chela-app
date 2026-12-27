@@ -40,7 +40,8 @@ function FixedLines({ group, showPaths }: { group: ChangesGroup; showPaths: bool
   const { t } = useTranslation();
   const { changes } = group;
   if (group.readOnly) return <p className="px-2.5 text-sm text-muted">{t("workspace.changes.read_only")}</p>;
-  if (!changes) return null;
+  const everywhere = group.allowAll && <p data-all-files>{t("workspace.changes.all_files")}</p>;
+  if (!changes) return everywhere ? <div className="px-2.5 text-sm text-muted">{everywhere}</div> : null;
   const unshown = changes.unshown;
   const nothing = groupTotal(changes) === 0 && !changes.outside && !unshown && !changes.unlisted;
   return (
@@ -50,6 +51,7 @@ function FixedLines({ group, showPaths }: { group: ChangesGroup; showPaths: bool
       {changes.unlisted && <p>{t("workspace.changes.unlisted")}</p>}
       {changes.outside > 0 && <p>{t("workspace.changes.outside", { count: changes.outside })}</p>}
       {unshown > 0 && <p>{t("workspace.changes.unshown", { count: unshown })}</p>}
+      {everywhere}
     </div>
   );
 }

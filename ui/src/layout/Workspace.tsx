@@ -15,6 +15,7 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   const { t } = useTranslation();
   const changes = useOwner((s) => s.changes);
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
+  const allowAll = useOwner((s) => s.taskInfo?.sandbox === "allow-all");
   const total = (changes?.files.length ?? 0) + (changes?.more ?? 0);
   const files = changes?.files ?? [];
   // "Hasn't changed any files" is said only when nothing at all is known to have changed or may have.
@@ -37,12 +38,13 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
               ))}
             </ul>
           )}
-          {changes && (
+          {(changes || allowAll) && (
             <div className="mt-2 space-y-1 text-sm text-muted">
-              {showPaths && changes.more > 0 && <p>{t("workspace.changes.more", { count: changes.more })}</p>}
-              {changes.unlisted && <p>{t("workspace.changes.unlisted")}</p>}
-              {changes.outside > 0 && <p>{t("workspace.changes.outside", { count: changes.outside })}</p>}
-              {changes.unshown > 0 && <p>{t("workspace.changes.unshown", { count: changes.unshown })}</p>}
+              {showPaths && changes && changes.more > 0 && <p>{t("workspace.changes.more", { count: changes.more })}</p>}
+              {changes?.unlisted && <p>{t("workspace.changes.unlisted")}</p>}
+              {changes && changes.outside > 0 && <p>{t("workspace.changes.outside", { count: changes.outside })}</p>}
+              {changes && changes.unshown > 0 && <p>{t("workspace.changes.unshown", { count: changes.unshown })}</p>}
+              {allowAll && <p data-all-files>{t("workspace.changes.all_files")}</p>}
             </div>
           )}
         </>

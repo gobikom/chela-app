@@ -152,6 +152,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const created: string[] = [];
   let language: PreferenceLanguage | null = ask?.language ?? null;
   let askCommands: boolean | undefined = ask?.saved;
+  /** The task created last was started with "Allow all": its `task_info` says so, as the host's does. */
+  let allowAll = false;
   /** Whether the task created last asks. */
   let asking = false;
   let notifications: boolean | null = null;
@@ -226,6 +228,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         const second = created.length > 0;
         created.push(command.request);
         asking = command.ask_commands === true;
+        allowAll = command.sandbox === "allow-all";
         const answer = () => {
           ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
           tasks = second
@@ -247,7 +250,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
     bridge.push = (frame) => ws.send(JSON.stringify(frame));
     bridge.drop = () => ws.close();
-    ws.send(JSON.stringify(ask?.unmet ? { ...taskInfo, ask_unmet: true } : asking ? { ...taskInfo, ask_commands: true } : taskInfo));
+    const info = allowAll ? { ...taskInfo, sandbox: "allow-all", confined: false } : taskInfo;
+    ws.send(JSON.stringify(ask?.unmet ? { ...info, ask_unmet: true } : asking ? { ...info, ask_commands: true } : info));
     ws.send(JSON.stringify(changedFiles));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as Record<string, unknown>;

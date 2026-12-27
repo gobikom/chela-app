@@ -4,6 +4,7 @@ import { useOwner } from "../bridge/owner";
 import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { Badge } from "../ui/Badge";
+import { Icon } from "../ui/icons";
 
 const KEYS: Record<SafetyChoice, { title: string; desc: string }> = {
   "read-only": { title: "safety.read_only", desc: "safety.read_only_desc" },
@@ -40,7 +41,8 @@ function Fixed() {
 }
 
 /** Settings → Safety: two radio cards (mockup rail-6). The choice applies to tasks started after it. */
-export function SafetyChoiceSection() {
+/** `allowCard`: Settings also says where "Allow all" is (it cannot be chosen there, or in the Welcome). */
+export function SafetyChoiceSection({ allowCard = false }: { allowCard?: boolean }) {
   const { t } = useTranslation();
   const mode = useSafetyMode();
   const { preset, setPreset } = useSafetyChoice();
@@ -84,6 +86,17 @@ export function SafetyChoiceSection() {
       </div>
       <p className={NOTE}>{t("settings.safety_hint")}</p>
       <Boundary level={preset} />
+      {/* Not a choice: "Allow all" is picked for one task, on the Safety menu, and confirmed there. */}
+      {allowCard && (
+        <Card variant="dashed" pad="sm" size="13" tone="fg" data-allow-all-card className="mt-3 flex items-start gap-3">
+          <span className="mt-0.5 text-warn"><Icon name="alert" size={16} /></span>
+          <div className="min-w-0">
+            <p className="m-0 flex flex-wrap items-center gap-2 font-semibold">{t("safety.allow_all")} <Badge>{t("settings.allow_badge")}</Badge></p>
+            <p className="m-0 text-muted">{t("settings.allow_desc")}</p>
+            <p className="m-0 mt-1">{t("settings.allow_how")}</p>
+          </div>
+        </Card>
+      )}
     </>
   );
 }
