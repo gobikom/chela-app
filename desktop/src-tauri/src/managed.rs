@@ -1,11 +1,11 @@
 use crate::{
-    life::{Life, Refusal, VisiblePhase},
+    life::{Life, Refusal, TaskAdmission, VisiblePhase},
     preferences::{self, PreferencesStore, Record},
 };
 #[cfg(test)]
 use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
-    admission::{StartupFailures, TaskId},
+    admission::{AdmissionError, StartupFailures, TaskId},
     app::{
         AskCommands, Catalog, ChelaVersion, ChildObservation, Config, DEFAULT_SANDBOX, Disposition,
         Language, MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE,
@@ -772,6 +772,69 @@ impl Managed {
             return Err(chela_bridge::error("the chosen model is no longer offered").into());
         }
         session.listener.prepare(&session.config, start)
+    }
+
+    /// `TaskCommand::Create` on the acting thread, after the model check: the started task, or the
+    /// answer to give. `recheck_ask` runs when the start could not be prepared, outside every lock:
+    /// a chela replaced while the app is open then shows that it cannot ask, not only a declined
+    /// action. It only asks chela and publishes; it never queues another start.
+    pub(crate) fn create_task(
+        &self,
+        life: &Life<Startup, TaskDriver, ChildObservation>,
+        request: u64,
+        start: &TaskStart,
+        recheck_ask: impl FnOnce(),
+    ) -> std::result::Result<(TaskId, TaskPending), Disposition> {
+        match life.prepare_task(request, || self.prepare(start.clone())) {
+            Ok(TaskAdmission::Started(id, pending)) => Ok((id, pending)),
+            Ok(TaskAdmission::Duplicate) => Err(Disposition::Duplicate),
+            Ok(TaskAdmission::NotVisible)
+            | Err(
+                AdmissionError::Quitting
+                | AdmissionError::AtCapacity
+                | AdmissionError::GenerationExhausted,
+            ) => Err(Disposition::Denied),
+            Err(AdmissionError::Prepare(_)) => {
+                crate::stop_log::warning("chela-app: task preparation failed\n".into());
+                recheck_ask();
+                Err(Disposition::Denied)
+            }
+        }
+    }
+
+    /// [`Self::apply_preferences`] with every field of a queued `preferences` command.
+    pub(crate) fn apply_preferences_command(
+        &self,
+        life: &Life<Startup, TaskDriver, ChildObservation>,
+        command: &TaskCommand,
+    ) -> Disposition {
+        let TaskCommand::Preferences {
+            base,
+            language,
+            sandbox,
+            model,
+            theme,
+            text_size,
+            notifications,
+            sidebar_collapsed,
+            ask_commands,
+            ..
+        } = command
+        else {
+            return Disposition::Denied;
+        };
+        self.apply_preferences(
+            life,
+            *base,
+            *language,
+            *sandbox,
+            model.as_ref(),
+            *theme,
+            *text_size,
+            *notifications,
+            *sidebar_collapsed,
+            *ask_commands,
+        )
     }
 
     /// `TaskCommand::Preferences` on the acting thread: apply, publish what memory now holds, and

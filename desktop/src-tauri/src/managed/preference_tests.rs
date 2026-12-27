@@ -1492,28 +1492,9 @@ async fn queue(socket: &mut Socket, command: &Value) {
 fn dispatch(managed: &Managed, life: &Life<Startup, TaskDriver, ChildObservation>) -> Disposition {
     let work = managed.take_command().expect("a queued command");
     let disposition = match work.command() {
-        TaskCommand::Preferences {
-            base,
-            language,
-            sandbox,
-            model,
-            theme,
-            text_size,
-            notifications,
-            sidebar_collapsed,
-            ..
-        } => managed.apply_preferences(
-            life,
-            *base,
-            *language,
-            *sandbox,
-            model.as_ref(),
-            *theme,
-            *text_size,
-            *notifications,
-            *sidebar_collapsed,
-            None,
-        ),
+        command @ TaskCommand::Preferences { .. } => {
+            managed.apply_preferences_command(life, command)
+        }
         TaskCommand::Bots { base, bots, .. } => managed.apply_bots(life, *base, bots),
         _ => panic!("a preferences or bots command expected"),
     };
@@ -2010,4 +1991,74 @@ async fn the_launch_task_asks_only_where_chela_can_and_says_when_it_cannot() {
         assert_eq!(managed.launch_start().ask, want, "{doctor}");
         managed.close_listener();
     }
+}
+
+/// The switch reaches the disk through the whole path: a `preferences` command on the real
+/// `/manage` socket, applied by the same call `run.rs` makes.
+#[tokio::test(flavor = "current_thread")]
+async fn a_preferences_command_saves_the_ask_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (managed, mut socket, first) = first_frame(dir.path(), &prefs).await;
+    let life = life();
+    let mut command = preferences_command("0000000000000001", &first["preferences_revision"], "th");
+    command["ask_commands"] = json!(true);
+    queue(&mut socket, &command).await;
+    assert_eq!(dispatch(&managed, &life), Disposition::Accepted);
+    assert_eq!(saved(&prefs)["ask_commands"], true);
+    assert!(managed.saved_ask());
+    managed.close_listener();
+}
+
+/// A chela replaced while the app is open: the start that asks is declined, and the check the
+/// host schedules then turns "can ask" off, once.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_start_that_cannot_be_prepared_asks_chela_again_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, _) = fixture(dir.path());
+    let can = fs::read_to_string(&exe).unwrap().replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\nif [ \"$1\" = doctor ]; then echo '{\"approval_channel\":{\"available\":true}}'; exit 0; fi\n",
+        1,
+    );
+    fs::write(&exe, can).unwrap();
+    let managed = Managed::default();
+    managed
+        .start(config(dir.path(), &exe, DEFAULT), &extras(), None)
+        .unwrap();
+    let life = life();
+    let launch = life
+        .prepare(|| managed.prepare(TaskStart::default()))
+        .unwrap()
+        .unwrap();
+    let ready = timeout(LIMIT, launch.ready()).await.unwrap().unwrap();
+    let id = life.initial_id().unwrap();
+    // Only a shown window admits another task.
+    assert!(matches!(
+        life.activate(|startup| managed.attach(id, startup, ready)),
+        crate::life::Activated::Published
+    ));
+    assert!(life.revealed());
+    assert!(managed.refresh_ask_availability());
+    assert_eq!(managed.ask_available(), Some(true));
+
+    let asking = TaskStart {
+        ask: AskCommands::On,
+        ..TaskStart::default()
+    };
+    let rechecks = std::cell::Cell::new(0);
+    let recheck = || {
+        rechecks.set(rechecks.get() + 1);
+        assert!(managed.refresh_ask_availability(), "the answer changed");
+    };
+    // The same path, now a chela without the channel.
+    fs::write(&exe, "#!/bin/sh\nexit 2\n").unwrap();
+    let answer = managed.create_task(&life, 1, &asking, recheck);
+    assert_eq!(answer.err(), Some(Disposition::Denied));
+    assert_eq!(rechecks.get(), 1);
+    assert_eq!(managed.ask_available(), Some(false));
+    // Nothing changed since: a further check publishes nothing, so there is nothing to repeat.
+    assert!(!managed.refresh_ask_availability());
+    managed.close_listener();
 }

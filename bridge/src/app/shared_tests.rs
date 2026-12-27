@@ -1532,3 +1532,99 @@ fn a_refused_launch_folder_fails_the_start_with_a_fixed_message() {
         assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_REFUSED);
     }
 }
+
+/// The whole promise of "ask before running commands", from the task's choice to what chela is
+/// started with and what the window is told. The fake chela records its arguments.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_task_asks_only_through_the_flags_and_says_what_it_got() {
+    const NOTICE: &str = "approval_channel_unavailable";
+    for (ask, flags, asks, unmet) in [
+        (
+            AskCommands::On,
+            "--approval-channel --approval-commands ask",
+            true,
+            false,
+        ),
+        (AskCommands::Unmet, "", false, true),
+        (AskCommands::Off, "", false, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let chela = dir.path().join("fake-chela");
+        let argv = dir.path().join("argv");
+        crate::test_script::write_script(
+            &chela,
+            &format!(
+                "#!/bin/sh
+if [ \"$1\" = doctor ]; then
+  printf '%s\\n' '{{\"approval_channel\":{{\"available\":true,\"reason\":null}}}}'
+  exit 1
+fi
+printf '%s' \"$*\" > '{argv}'
+read -r auth
+read -r probe
+printf '%s\\n' '{{\"type\":\"process_start\",\"seq\":0,\"version\":\"1.50.0\"}}'
+printf '%s\\n' '{{\"type\":\"input_ack\",\"input_id\":\"probe-0\",\"status\":\"rejected\",\"reason\":\"no_turn_running\"}}'
+exec cat > /dev/null
+",
+                argv = argv.display(),
+            ),
+        );
+        let config = Config {
+            chela,
+            ..fixture_config(dir.path(), "m")
+        };
+        let start = TaskStart {
+            ask,
+            ..TaskStart::default()
+        };
+        let (startup, pending) = prepare_driver(&config, &start).unwrap();
+        let ready = pending.ready().await.unwrap();
+        startup.check_ready(&ready).unwrap();
+        let handle = startup.into_handle(ready);
+        let token = auth::new_token().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = server::router(&handle, auth::Guard::new(token.clone(), port), None);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let driver = Driver(Some(handle));
+
+        let args = std::fs::read_to_string(&argv).unwrap();
+        assert_eq!(args.contains("--approval"), !flags.is_empty(), "{ask:?}");
+        assert!(args.contains(flags), "{ask:?}: {args}");
+
+        let mut ws = connect_path(port, &token, "/ws").await.unwrap();
+        // A command the bridge refuses is answered after everything it sends on attach, so
+        // the reply marks the end of those frames.
+        ws.send(Message::text("not a command")).await.unwrap();
+        let frames = timeout(LIMIT, async {
+            let mut frames = Vec::new();
+            while let Some(frame) = ws.next().await {
+                let frame = frame.expect("fixture socket stayed connected");
+                if !frame.is_text() {
+                    continue;
+                }
+                let value: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                if value["type"] == "error" {
+                    return frames;
+                }
+                frames.push(value);
+            }
+            panic!("socket closed before the reply");
+        })
+        .await
+        .expect("attach frames within deadline");
+        let info = frames
+            .iter()
+            .find(|frame| frame["type"] == "task_info")
+            .expect("task_info on attach");
+        assert_eq!(info["ask_commands"] == json!(true), asks, "{ask:?}: {info}");
+        assert_eq!(info["ask_unmet"] == json!(true), unmet, "{ask:?}: {info}");
+        let told = frames.iter().any(|frame| frame["category"] == NOTICE);
+        assert_eq!(told, !asks, "{ask:?}: {frames:?}");
+
+        drop(ws);
+        driver.stop().await;
+        server.abort();
+    }
+}

@@ -606,16 +606,18 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         &extra_env,
         wire::WRITE_TIMEOUT,
     )?;
+    // What the header says follows the channel chela was actually started with, not the wish: it
+    // cannot say "asks" without the flags. Linux tasks always have their own channel: no setting.
+    let ask = match handshake.channel {
+        wire::Channel::Ask => AskCommands::On,
+        wire::Channel::Host => AskCommands::Off,
+        wire::Channel::Off if start.ask == AskCommands::Off => AskCommands::Off,
+        wire::Channel::Off => AskCommands::Unmet,
+    };
     let attempt = Arc::new(());
     let pending = PendingDriver {
         attempt: attempt.clone(),
         handshake,
-    };
-    // Linux tasks always have the channel: there is no setting to report there.
-    let ask = if wire::APPROVAL_CHANNEL {
-        AskCommands::Off
-    } else {
-        start.ask
     };
     let info = TaskInfo {
         folder,

@@ -6,7 +6,7 @@
 //! thread; a terminal event records the end first, then stops what it took (bounded OS wait).
 use crate::{
     diag::{self, Notice},
-    life::{Activated, Life, Stop, TaskAdmission},
+    life::{Activated, Life, Stop},
     managed::Managed,
     nav,
     preferences::PreferencesStore,
@@ -886,53 +886,21 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
                 stop_log::warning("chela-app: task model not offered\n".into());
                 return Disposition::Denied;
             }
-            let prepare = || managed(handle).prepare(start.clone());
-            match life(handle).prepare_task(request.value(), prepare) {
-                Ok(TaskAdmission::Started(id, pending)) => {
+            let recheck = || schedule_ask_check(handle.clone());
+            match managed(handle).create_task(life(handle), request.value(), start, recheck) {
+                Ok((id, pending)) => {
                     observe_task_terminal(handle, id);
                     managed(handle).publish(life(handle));
                     await_task(handle.clone(), id, pending, start.folder.clone());
                     Disposition::Accepted
                 }
-                Ok(TaskAdmission::Duplicate) => Disposition::Duplicate,
-                Ok(TaskAdmission::NotVisible)
-                | Err(
-                    AdmissionError::Quitting
-                    | AdmissionError::AtCapacity
-                    | AdmissionError::GenerationExhausted,
-                ) => Disposition::Denied,
-                Err(AdmissionError::Prepare(_)) => {
-                    stop_log::warning("chela-app: task preparation failed\n".into());
-                    Disposition::Denied
-                }
+                Err(answer) => answer,
             }
         }
-        TaskCommand::Preferences {
-            base,
-            language,
-            sandbox,
-            model,
-            theme,
-            text_size,
-            notifications,
-            sidebar_collapsed,
-            ask_commands,
-            ..
-        } => {
+        TaskCommand::Preferences { .. } => {
             let preferences = managed(handle);
             let before = preferences.appearance().0;
-            let disposition = preferences.apply_preferences(
-                life(handle),
-                *base,
-                *language,
-                *sandbox,
-                model.as_ref(),
-                *theme,
-                *text_size,
-                *notifications,
-                *sidebar_collapsed,
-                *ask_commands,
-            );
+            let disposition = preferences.apply_preferences_command(life(handle), command);
             // A refused save leaves memory alone. A disk failure still keeps the choice in memory.
             if before != preferences.appearance().0 {
                 let app = handle.clone();
@@ -2398,6 +2366,8 @@ mod tests {
         assert_eq!(launch.fragment(), Some("t=fixture&th=system&ts=m"));
     }
 
+    #[cfg(target_os = "linux")]
+    use crate::life::TaskAdmission;
     use crate::settings::Settings;
     use std::{cell::Cell, fs};
 
