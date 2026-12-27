@@ -75,6 +75,20 @@ fn channel_for(
     }
 }
 
+/// The approval flags for a task at `sandbox`. An Allow all task never asks, on any OS, so it
+/// gets no approval channel whatever the Ask switch or the platform says.
+fn channel_of(
+    os: &str,
+    sandbox: Option<SandboxPreset>,
+    ask: bool,
+    available: impl FnOnce() -> bool,
+) -> std::result::Result<Channel, &'static str> {
+    if sandbox == Some(SandboxPreset::AllowAll) {
+        return Ok(Channel::Off);
+    }
+    channel_for(os, ask, available)
+}
+
 /// Whether a new task here may be told to ask before commands. `None`: there is no such choice
 /// (Linux, where every task has the channel). Runs `chela doctor --json` on macOS: blocking,
 /// bounded.
@@ -100,6 +114,11 @@ pub enum SandboxPreset {
     /// No confinement. Never a default, and the bridge refuses it without an explicit
     /// `confirm_full_access`: commands could then write anywhere on the computer.
     DangerFullAccess,
+    /// "Allow all": not a `--sandbox` preset but chela's `--policy allow-all` with no sandbox
+    /// ([`preset_args`]). Every command runs unasked, unconfined, with the network. Only a task
+    /// started with `confirm_allow_all` has it; no preference can hold it
+    /// ([`crate::preferences::SafetyPreference`] has no such value).
+    AllowAll,
 }
 
 impl SandboxPreset {
@@ -109,9 +128,27 @@ impl SandboxPreset {
             Self::ReadOnly => "read-only",
             Self::WorkspaceWrite => "workspace-write",
             Self::DangerFullAccess => "danger-full-access",
+            Self::AllowAll => "allow-all",
         }
     }
 }
+
+/// The flags that carry a task's Safety level: `--sandbox <preset>`, except Allow all, which is
+/// `--policy allow-all` and never a `--sandbox`.
+fn preset_args(preset: SandboxPreset) -> [&'static str; 2] {
+    match preset {
+        SandboxPreset::AllowAll => ["--policy", preset.as_arg()],
+        _ => ["--sandbox", preset.as_arg()],
+    }
+}
+
+/// An Allow all start that chela refused (a chela without `--policy allow-all`). The start fails;
+/// it is never retried at another level.
+pub const ALLOW_ALL_REFUSED: &str =
+    "chela refused to start with Allow all; update chela and try again";
+/// chela started, but its own settings still confine commands or pick another policy, so
+/// "Allow all" would be untrue. The start fails.
+pub const ALLOW_ALL_NOT_APPLIED: &str = "chela's own settings keep it from running with Allow all";
 
 /// macOS confines bash to the project folder with Seatbelt (chela 1.49.2+), so commands
 /// run there and writes outside it are refused. Linux is left as-is: with the approval
@@ -393,6 +430,8 @@ pub(crate) struct Handshake {
     signer: Signer,
     write_timeout: Duration,
     pub(crate) channel: Channel,
+    /// The task was started with `--policy allow-all`: its `process_start` must bear that out.
+    allow_all: bool,
 }
 
 /// Synchronous and runtime-free: spawns chela on its owner OS thread and returns the only
@@ -425,7 +464,7 @@ pub(crate) fn prepare(
         .into());
     };
     let executable = &resolved;
-    let channel = channel_for(std::env::consts::OS, ask, || {
+    let channel = channel_of(std::env::consts::OS, sandbox, ask, || {
         super::probe::available(executable, super::probe::PROBE_WAIT)
     })
     .map_err(error)?;
@@ -448,6 +487,7 @@ pub(crate) fn prepare(
         signer: Signer::new(random),
         write_timeout,
         channel,
+        allow_all: sandbox == Some(SandboxPreset::AllowAll),
     };
     Ok((pending.owner, handshake))
 }
@@ -771,7 +811,7 @@ type PinnedDir = ();
 
 /// Argv order is load-bearing for the test fixtures: the model stays at `$7` and `--cwd DIR`
 /// stays last on every OS, so the optional flags sit between them: `--include-partial-messages`
-/// (#467), `--sandbox P`, then `--approval-channel`.
+/// (#467), `--sandbox P` (or `--policy allow-all`), then `--approval-channel`.
 ///
 /// Unix (#196): chela is started in `cwd` (the pinned canonical folder) and told `--cwd .`, so
 /// it never resolves the folder's name itself at startup: its `set_current_dir(".")` stays in
@@ -794,7 +834,7 @@ fn chela_command(
         .args(["--output-format", "stream-json", "--model", model])
         .arg("--include-partial-messages");
     if let Some(preset) = sandbox {
-        cmd.args(["--sandbox", preset.as_arg()]);
+        cmd.args(preset_args(preset));
     }
     cmd.args(channel.args());
     #[cfg(unix)]
@@ -891,6 +931,28 @@ fn refuses_sandbox(v: &Value) -> bool {
         })
 }
 
+/// An older chela that does not take `--policy allow-all`.
+fn refuses_allow_all(v: &Value) -> bool {
+    v["type"] == "error"
+        && v["code"] == "usage"
+        && v["message"].as_str().is_some_and(|m| {
+            m.starts_with("unsupported --policy")
+                || m.starts_with("--policy")
+                || m.starts_with("unrecognised argument: --policy")
+        })
+}
+
+/// What `process_start` says about an Allow all task. A `sandbox.preset` in chela's own config
+/// still applies when no `--sandbox` is passed, and would confine a task the page calls "Allow
+/// all"; a policy other than the one asked for is refused the same way. A chela too old to report
+/// these facts has no config preset to report.
+fn runs_allow_all(start: &Value) -> bool {
+    let policy = start["policy"].as_str();
+    let sandbox = start["sandbox"].as_str();
+    policy.is_none_or(|p| p == "allow-all")
+        && sandbox.is_none_or(|s| s == SandboxPreset::DangerFullAccess.as_arg())
+}
+
 /// Names an unexpected first frame with fixed words only (#200): a known chela event name, and
 /// for an error frame a known chela `code`; anything else is `other` / `missing`. chela's
 /// free-text `message` never reaches the bridge error.
@@ -912,6 +974,7 @@ impl Handshake {
             self.handoff,
             executable,
             self.channel,
+            self.allow_all,
             signer,
             self.write_timeout,
             &mut cause,
@@ -965,6 +1028,7 @@ async fn ready(
     rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
     executable: &Path,
     channel: Channel,
+    allow_all: bool,
     signer: Signer,
     write_timeout: Duration,
     cause: &mut Option<&'static str>,
@@ -1000,6 +1064,9 @@ async fn ready(
         if refuses_sandbox(&start) {
             return Err(error(SANDBOX_REFUSED).into());
         }
+        if allow_all && refuses_allow_all(&start) {
+            return Err(error(ALLOW_ALL_REFUSED).into());
+        }
         // chela could not sign in before it even announced itself: keep the fixed cause.
         if let Some(found) = sign_in_error(&start) {
             return Err(error(&format!("chela startup failed: {found}")).into());
@@ -1012,6 +1079,9 @@ async fn ready(
             .into());
         }
         check_version(&start)?;
+        if allow_all && !runs_allow_all(&start) {
+            return Err(error(ALLOW_ALL_NOT_APPLIED).into());
+        }
         while let Some(line) = startup_line(&mut lines).await? {
             let event = startup_json(&line)?;
             match event["type"].as_str().unwrap_or_default() {
@@ -1153,6 +1223,7 @@ mod tests {
         assert_eq!(SANDBOX_CHOICE, folder_confined());
         assert!(!confines(None));
         assert!(!confines(Some(SandboxPreset::DangerFullAccess)));
+        assert!(!confines(Some(SandboxPreset::AllowAll)));
         assert_eq!(
             confines(Some(SandboxPreset::WorkspaceWrite)),
             folder_confined()
@@ -1246,6 +1317,129 @@ mod tests {
         );
         assert_eq!(Channel::Host.args(), ["--approval-channel"]);
         assert!(Channel::Off.args().is_empty());
+    }
+
+    /// Allow all gets no approval channel on any OS, asked for or not, and the other levels keep
+    /// theirs.
+    #[test]
+    fn allow_all_never_has_an_approval_channel() {
+        let never = || -> bool { panic!("availability asked") };
+        for os in ["macos", "linux", "windows", "freebsd"] {
+            for ask in [false, true] {
+                assert_eq!(
+                    channel_of(os, Some(SandboxPreset::AllowAll), ask, never),
+                    Ok(Channel::Off),
+                    "{os} {ask}"
+                );
+            }
+        }
+        for sandbox in [None, Some(SandboxPreset::WorkspaceWrite)] {
+            assert_eq!(
+                channel_of("linux", sandbox, false, never),
+                Ok(Channel::Host)
+            );
+            assert_eq!(
+                channel_of("macos", sandbox, true, || true),
+                Ok(Channel::Ask)
+            );
+        }
+    }
+
+    /// The exact argv of every level with every channel: only Allow all differs from before, and
+    /// it has no `--sandbox` and no approval flag.
+    #[test]
+    fn the_argv_of_each_level_is_exact() {
+        let argv = |sandbox, channel| -> Vec<String> {
+            let cmd = chela_command(
+                Path::new("/x/chela"),
+                Path::new("/x/work"),
+                None,
+                "m",
+                sandbox,
+                channel,
+            );
+            cmd.get_args()
+                .map(|a| a.to_str().unwrap().to_owned())
+                .collect()
+        };
+        let base = [
+            "--interactive",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            "m",
+            "--include-partial-messages",
+        ];
+        let cwd = if cfg!(unix) { "." } else { "/x/work" };
+        let want = |middle: &[&str]| -> Vec<String> {
+            base.iter()
+                .chain(middle)
+                .chain(&["--cwd", cwd])
+                .map(|s| (*s).to_owned())
+                .collect()
+        };
+        use SandboxPreset::{AllowAll, DangerFullAccess, ReadOnly, WorkspaceWrite};
+        for channel in [Channel::Off, Channel::Host, Channel::Ask] {
+            let flags: &[&str] = match channel {
+                Channel::Off => &[],
+                Channel::Host => &["--approval-channel"],
+                Channel::Ask => &["--approval-channel", "--approval-commands", "ask"],
+            };
+            for (sandbox, level) in [
+                (None, vec![]),
+                (Some(ReadOnly), vec!["--sandbox", "read-only"]),
+                (Some(WorkspaceWrite), vec!["--sandbox", "workspace-write"]),
+                (
+                    Some(DangerFullAccess),
+                    vec!["--sandbox", "danger-full-access"],
+                ),
+            ] {
+                let middle: Vec<&str> = level.iter().chain(flags).copied().collect();
+                assert_eq!(argv(sandbox, channel), want(&middle));
+            }
+        }
+        // What `prepare` builds for Allow all on every OS: the channel is Off (above).
+        assert_eq!(
+            argv(Some(AllowAll), Channel::Off),
+            want(&["--policy", "allow-all"])
+        );
+    }
+
+    #[test]
+    fn an_allow_all_start_is_checked_against_what_chela_says_it_runs() {
+        for ok in [
+            json!({"policy":"allow-all"}),
+            json!({"policy":"allow-all","sandbox":"danger-full-access"}),
+            json!({"policy":"allow-all","sandbox":null}),
+            json!({}), // a chela too old to report either
+        ] {
+            assert!(runs_allow_all(&ok), "{ok}");
+        }
+        for untrue in [
+            json!({"policy":"headless"}),
+            json!({"policy":"allow-all","sandbox":"workspace-write"}),
+            json!({"policy":"allow-all","sandbox":"read-only"}),
+            json!({"sandbox":"workspace-write"}),
+        ] {
+            assert!(!runs_allow_all(&untrue), "{untrue}");
+        }
+        let usage = |m: &str| json!({"type":"error","code":"usage","message":m});
+        for message in [
+            "unrecognised argument: --policy",
+            "unsupported --policy \"allow-all\"; v1 supports headless",
+            "--policy requires a value",
+        ] {
+            assert!(refuses_allow_all(&usage(message)), "{message}");
+        }
+        for message in [
+            "unrecognised argument: --cwd",
+            "--sandbox requires a value",
+            "x --policy",
+        ] {
+            assert!(!refuses_allow_all(&usage(message)), "{message}");
+        }
     }
 
     #[test]
@@ -1593,6 +1787,7 @@ pwd -P > ran
             SandboxPreset::ReadOnly,
             SandboxPreset::WorkspaceWrite,
             SandboxPreset::DangerFullAccess,
+            SandboxPreset::AllowAll,
         ] {
             let wire = serde_json::to_value(preset).unwrap();
             assert_eq!(wire, json!(preset.as_arg()));

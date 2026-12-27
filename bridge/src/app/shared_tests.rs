@@ -1628,3 +1628,161 @@ exec cat > /dev/null
         server.abort();
     }
 }
+
+/// A fake chela for an Allow all start: records its arguments (and every run of it), answers
+/// with `first` and, when `first` is a `process_start`, then accepts the probe and sends `after`.
+#[cfg(unix)]
+fn allow_all_chela(dir: &Path, first: &str, after: &str) -> Config {
+    let chela = dir.join("fake-chela");
+    crate::test_script::write_script(
+        &chela,
+        &format!(
+            "#!/bin/sh
+printf '%s\\n' \"$*\" >> '{argv}'
+read -r auth
+read -r probe
+printf '%s\\n' '{first}'
+printf '%s\\n' '{{\"type\":\"input_ack\",\"input_id\":\"probe-0\",\"status\":\"rejected\",\"reason\":\"no_turn_running\"}}'
+{after}
+exec cat > /dev/null
+",
+            argv = dir.join("argv").display(),
+        ),
+    );
+    Config {
+        chela,
+        ..fixture_config(dir, "m")
+    }
+}
+
+#[cfg(unix)]
+fn allow_all_start(ask: AskCommands) -> TaskStart {
+    TaskStart {
+        sandbox: Some(SandboxPreset::AllowAll),
+        ask,
+        ..TaskStart::default()
+    }
+}
+
+/// Allow all from the start options to what chela is run with and what the window is told:
+/// `--policy allow-all` with no sandbox and no approval flag even when asking was wished for,
+/// no "cannot ask for approval" notice, and no warning about the rules it waives.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_allow_all_task_runs_with_the_policy_flag_and_says_so() {
+    for ask in [AskCommands::Off, AskCommands::On, AskCommands::Unmet] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = allow_all_chela(
+            dir.path(),
+            r#"{"type":"process_start","seq":0,"version":"1.50.0","policy":"allow-all"}"#,
+            // Sent once the test says a socket is attached: notes are not replayed to one.
+            &format!(
+                r#"read -r go < '{fifo}'
+printf '%s\n' '{{"type":"error","fatal":false,"code":"policy_waived","message":"x"}}'
+printf '%s\n' '{{"type":"error","fatal":false,"code":"something_else","message":"x"}}'"#,
+                fifo = dir.path().join("go").display()
+            ),
+        );
+        let fifo = dir.path().join("go");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let (startup, pending) = prepare_driver(&config, &allow_all_start(ask)).unwrap();
+        let ready = pending.ready().await.unwrap();
+        startup.check_ready(&ready).unwrap();
+        let handle = startup.into_handle(ready);
+        let token = auth::new_token().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let router = server::router(&handle, auth::Guard::new(token.clone(), port), None);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let mut ws = connect_path(port, &token, "/ws").await.unwrap();
+        // The two notes chela sends reach the socket as one warning (the unknown one).
+        let mut go = Some(fifo);
+        let frames = timeout(LIMIT, async {
+            let mut frames = Vec::new();
+            while let Some(frame) = ws.next().await {
+                let frame = frame.expect("fixture socket stayed connected");
+                if !frame.is_text() {
+                    continue;
+                }
+                let value: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                if value["type"] == "task_info"
+                    && let Some(fifo) = go.take()
+                {
+                    // Opens once the script reads it, so off the runtime.
+                    tokio::task::spawn_blocking(move || std::fs::write(fifo, "go\n"));
+                }
+                let last = value["category"] == "upstream_warning";
+                frames.push(value);
+                if last {
+                    return frames;
+                }
+            }
+            panic!("socket closed before the warning");
+        })
+        .await;
+        let driver = Driver(Some(handle));
+
+        let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
+        // One run: no `chela doctor` to see whether it could ask.
+        assert_eq!(argv.lines().count(), 1, "{argv}");
+        assert!(argv.contains("--policy allow-all --cwd "), "{argv}");
+        assert!(!argv.contains("--sandbox"), "{argv}");
+        assert!(!argv.contains("--approval"), "{argv}");
+        if let Ok(frames) = frames {
+            let info = frames
+                .iter()
+                .find(|frame| frame["type"] == "task_info")
+                .expect("task_info on attach");
+            assert_eq!(info["sandbox"], "allow-all", "{info}");
+            assert_eq!(info["confined"], false, "{info}");
+            assert_ne!(info["ask_commands"], true, "{info}");
+            assert_ne!(info["ask_unmet"], true, "{info}");
+            let categories: Vec<_> = frames
+                .iter()
+                .filter_map(|f| f["category"].as_str())
+                .collect();
+            assert_eq!(categories, ["upstream_warning"], "{ask:?}");
+        } else {
+            panic!("no warning within the deadline: {ask:?}");
+        }
+        drop(ws);
+        driver.stop().await;
+        server.abort();
+    }
+}
+
+/// An Allow all task never runs at another level: a chela without the flag, or one whose own
+/// settings still confine it, is a failed start with a fixed message and a single run.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_allow_all_start_that_would_be_untrue_fails_with_a_fixed_message() {
+    for (first, expected) in [
+        (
+            r#"{"type":"error","fatal":true,"code":"usage","message":"unrecognised argument: --policy"}"#,
+            wire::ALLOW_ALL_REFUSED,
+        ),
+        (
+            r#"{"type":"process_start","seq":0,"version":"1.50.0","policy":"allow-all","sandbox":"workspace-write"}"#,
+            wire::ALLOW_ALL_NOT_APPLIED,
+        ),
+        (
+            r#"{"type":"process_start","seq":0,"version":"1.50.0","policy":"headless"}"#,
+            wire::ALLOW_ALL_NOT_APPLIED,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = allow_all_chela(dir.path(), first, "");
+        let (startup, pending) =
+            prepare_driver(&config, &allow_all_start(AskCommands::Off)).unwrap();
+        let error = timeout(LIMIT, pending.ready())
+            .await
+            .unwrap()
+            .err()
+            .expect("refused");
+        assert_eq!(error.to_string(), expected);
+        startup.stop().await;
+        let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
+        assert_eq!(argv.lines().count(), 1, "{argv}");
+    }
+}

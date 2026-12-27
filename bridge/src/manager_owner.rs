@@ -98,6 +98,13 @@ pub enum WireCommand {
         sandbox: Option<SandboxPreset>,
         #[serde(default)]
         confirm_full_access: Option<bool>,
+        /// The person confirmed Allow all for this very task. Required with `sandbox:
+        /// "allow-all"` and refused with any other level.
+        #[serde(default)]
+        confirm_allow_all: Option<bool>,
+        /// The task is a bot's. A bot task is never started with Allow all.
+        #[serde(default)]
+        bot: Option<bool>,
         /// A model id; the carrier accepts it only if the snapshot's catalog offers it.
         #[serde(default)]
         model: Option<String>,
@@ -571,6 +578,8 @@ mod tests {
             folder: None,
             sandbox: None,
             confirm_full_access: None,
+            confirm_allow_all: None,
+            bot: None,
             model: None,
             folder_from_chat: None,
             ask_commands: None,
@@ -627,6 +636,8 @@ mod tests {
                 folder: Some("~/a".into()),
                 sandbox: Some(SandboxPreset::DangerFullAccess),
                 confirm_full_access: Some(true),
+                confirm_allow_all: None,
+                bot: None,
                 model: None,
                 folder_from_chat: None, ask_commands: None, }
         );
@@ -637,6 +648,8 @@ mod tests {
                 folder: None,
                 sandbox: None,
                 confirm_full_access: None,
+                confirm_allow_all: None,
+                bot: None,
                 model: Some("glm-5.2".into()),
                 folder_from_chat: None,
                 ask_commands: None,

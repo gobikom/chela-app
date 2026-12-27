@@ -592,6 +592,13 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         .model
         .as_ref()
         .map_or(config.model.as_str(), crate::models::ModelId::as_str);
+    // Allow all never asks, whatever was wished for: the start is neither blocked by the Ask
+    // setting nor reported as an unmet wish.
+    let wants_ask = if sandbox == Some(wire::SandboxPreset::AllowAll) {
+        AskCommands::Off
+    } else {
+        start.ask
+    };
     let extra_env = config
         .launch_env
         .as_ref()
@@ -602,7 +609,7 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         &cwd,
         model,
         sandbox,
-        start.ask == AskCommands::On,
+        wants_ask == AskCommands::On,
         &extra_env,
         wire::WRITE_TIMEOUT,
     )?;
@@ -611,7 +618,7 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
     let ask = match handshake.channel {
         wire::Channel::Ask => AskCommands::On,
         wire::Channel::Host => AskCommands::Off,
-        wire::Channel::Off if start.ask == AskCommands::Off => AskCommands::Off,
+        wire::Channel::Off if wants_ask == AskCommands::Off => AskCommands::Off,
         wire::Channel::Off => AskCommands::Unmet,
     };
     let attempt = Arc::new(());
