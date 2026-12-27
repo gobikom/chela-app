@@ -276,8 +276,7 @@ export function Settings() {
         {settingsTab === "safety" && (
           <div>
             <p className="mb-3 text-13 text-muted">{t("settings.safety_intro")}</p>
-            <SafetyChoiceSection allowCard />
-            {preferences?.available && <p className={NOTE}>{t("settings.remembered")}</p>}
+            <SafetyChoiceSection allowCard note={preferences?.available && <p className={NOTE}>{t("settings.remembered")}</p>} />
           </div>
         )}
         {settingsTab === "display" && (

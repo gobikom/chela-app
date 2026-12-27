@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Card } from "../ui/Card";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
@@ -41,14 +42,17 @@ function Fixed() {
 }
 
 /** Settings → Safety: two radio cards (mockup rail-6). The choice applies to tasks started after it. */
-/** `allowCard`: Settings also says where "Allow all" is (it cannot be chosen there, or in the Welcome). */
-export function SafetyChoiceSection({ allowCard = false }: { allowCard?: boolean }) {
+/**
+ * `allowCard`: Settings also says where "Allow all" is (it cannot be chosen there, or in the Welcome).
+ * `note`: a line about the saved levels, so it stays with them, above that card.
+ */
+export function SafetyChoiceSection({ allowCard = false, note }: { allowCard?: boolean; note?: ReactNode }) {
   const { t } = useTranslation();
   const mode = useSafetyMode();
   const { preset, setPreset } = useSafetyChoice();
   const preferences = usePreferences();
-  if (mode === "fixed") return <Fixed />;
-  if (mode === "unavailable") return <p className={NOTE}>{t("safety.unavailable")}</p>;
+  if (mode === "fixed") return <><Fixed />{note}</>;
+  if (mode === "unavailable") return <><p className={NOTE}>{t("safety.unavailable")}</p>{note}</>;
   return (
     <>
       <div role="radiogroup" data-pref-control="sandbox" aria-label={t("settings.safety")} className="flex flex-col gap-2">
@@ -86,6 +90,7 @@ export function SafetyChoiceSection({ allowCard = false }: { allowCard?: boolean
       </div>
       <p className={NOTE}>{t("settings.safety_hint")}</p>
       <Boundary level={preset} />
+      {note}
       {/* Not a choice: "Allow all" is picked for one task, on the Safety menu, and confirmed there. */}
       {allowCard && (
         <Card variant="dashed" pad="sm" size="13" tone="fg" data-allow-all-card className="mt-3 flex items-start gap-3">
