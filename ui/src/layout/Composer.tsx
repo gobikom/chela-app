@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useSkillsPicker } from "../chat/SkillsPicker";
 import { plainText } from "../i18n/plain";
@@ -6,11 +6,13 @@ import { buttonClasses, FOCUS_INSET } from "../ui/Button";
 import { FIELD_FOCUS_WITHIN } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 import { TipButton } from "../ui/Tooltip";
+import { AllowAllDialog } from "./AllowAll";
 import { useSection } from "./AppShell";
 import { ContextChips } from "./FolderChip";
+import { useModelChoice } from "./model-choice";
 import { ModelChip } from "./ModelChip";
 import { AskNotice } from "./AskNotice";
-import { useAskAvailable, useSafetyChoice } from "./safety";
+import { useAskAvailable, useSafetyChoice, useSafetyMode } from "./safety";
 
 /** The box both composers sit in (v6 `.box`): the Home one here, the task one in Chat. */
 export const COMPOSER_BOX =
@@ -46,10 +48,14 @@ export function SkillsChip() {
   );
 }
 
+/** What an open "Allow all" dialog is about, taken when it opened; a task it confirms starts with exactly this. */
+export type Confirmed = { folder: string; text: string; model: string | null };
+
 type Props = {
   value: string;
   onChange: (text: string) => void;
-  onSend: () => void;
+  /** `confirmed` is set only when the person has just confirmed "Allow all" for this task in the dialog: what they confirmed. */
+  onSend: (confirmed: Confirmed | null) => void;
   /** Why Send cannot run now (translated, null when it can); shown in its tooltip and as its description. */
   reason: string | null;
   folder: string | null;
@@ -98,10 +104,31 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   const { t } = useTranslation();
   const field = useRef<HTMLTextAreaElement>(null);
   // Asking is on and the host says its chela cannot: nothing is sent until it is turned off (or chela can again).
-  const { ask } = useSafetyChoice();
-  const askBlocked = useAskAvailable() === false && ask === true;
+  const { ask, allowAll } = useSafetyChoice();
+  // A bot's task never takes "Allow all": its composer ignores the pick.
+  const full = useSafetyMode() === "choose" && allowAll && !bot;
+  // "Allow all" never asks, so a chela that cannot ask does not stop it.
+  const askBlocked = useAskAvailable() === false && ask === true && !full;
   const blocked = reason ?? (askBlocked ? t("safety.ask_unavailable") : null);
   const askNoticeId = `${inputId}-ask`;
+  const send = useRef<HTMLButtonElement>(null);
+  const { sendId: model, selected } = useModelChoice();
+  const shownModel = selected?.id ?? null;
+  const [confirming, setConfirming] = useState<(Confirmed & { shownModel: string | null }) | null>(null);
+  // What the dialog was about no longer holds (the link dropped, two tasks open, another pick, folder, model or message):
+  // it closes unanswered.
+  const stale = confirming !== null
+    && (!full || blocked !== null || folder !== confirming.folder || shownModel !== confirming.shownModel || value !== confirming.text);
+  useEffect(() => { if (stale) setConfirming(null); }, [stale]);
+  const submit = () => {
+    if (blocked !== null) return;
+    if (!full) { onSend(null); return; }
+    // Send is unavailable without a folder; nothing to confirm.
+    if (folder === null) return;
+    // Safari does not focus a clicked button: focus it, so the dialog gives focus back to Send.
+    send.current?.focus();
+    setConfirming({ folder, text: value, model, shownModel });
+  };
   const picking = useRef(modelOpen);
   picking.current = modelOpen;
   useEffect(() => {
@@ -121,10 +148,11 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
     // false there; its keyCode is still 229.
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    if (blocked === null) onSend();
+    // A held Enter must not open the dialog again the moment it closes.
+    if (!event.repeat) submit();
   };
   return (
-    <form className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); if (blocked === null) onSend(); }}>
+    <form className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); submit(); }}>
       {askBlocked && <AskNotice id={askNoticeId} composer={inputId} />}
       <label htmlFor={inputId} className="sr-only">{t("chat.input_label")}</label>
       <textarea ref={field} id={inputId} rows={3} value={value} placeholder={placeholder ?? t("home.placeholder")}
@@ -137,13 +165,17 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
           <SkillsChip />
           {!bot && <ModelChip disabled={busy} openRequest={modelOpen} onOpened={onModelOpened} />}
         </div>
-        <TipButton type="submit" reason={blocked} side="below-end" data-task-action="send"
+        <TipButton ref={send} type="submit" reason={blocked} side="below-end" data-task-action="send"
           aria-describedby={askBlocked && reason === null ? askNoticeId : undefined}
           className={buttonClasses({ shape: "round" })}>
           <SendGlyph />
           <span className="sr-only">{t("home.send")}</span>
         </TipButton>
       </div>
+      {confirming !== null && !stale && (
+        <AllowAllDialog folder={confirming.folder} opener={send.current} onCancel={() => setConfirming(null)}
+          onConfirm={() => { setConfirming(null); onSend({ folder: confirming.folder, text: confirming.text, model: confirming.model }); }} />
+      )}
     </form>
   );
 }

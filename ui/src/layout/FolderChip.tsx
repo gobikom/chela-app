@@ -4,6 +4,7 @@ import { hasNativePicker, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../brid
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
 import { Icon } from "../ui/icons";
+import { AllowAllChip } from "./AllowAll";
 import { useSection } from "./AppShell";
 import { basename, midTrunc } from "./folder";
 import { PopoverPanel } from "./PopoverPanel";
@@ -84,7 +85,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     same.focus();
     if (saved.caret && same instanceof HTMLInputElement) same.setSelectionRange(saved.caret[0], saved.caret[1]);
   }, [columns]);
-  const { preset, setPreset, ask, setAsk } = useSafetyChoice();
+  const { preset, setPreset, ask, setAsk, allowAll, setAllowAll } = useSafetyChoice();
   const askAvailable = useAskAvailable();
   const preferences = usePreferences();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -150,7 +151,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
   }
 
   const folderName = folderText(folder, t("ctx.choose_short"), t("ctx.folder_unshown"));
-  const level = t(`safety.short.${preset}`);
+  const level = t(`safety.short.${allowAll ? "allow-all" : preset}`);
   const errorId = `${id}-error`;
   const waitId = `${id}-wait`;
   const folderSection = (
@@ -222,9 +223,9 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
         <div role="radiogroup" aria-labelledby={`${id}-safety`} className="flex flex-col gap-px">
           {SAFETY_CHOICES.map((choice) => (
             <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
-              <input type="radio" name={`${id}-safety-choice`} value={choice} data-focus-key={`safety:${choice}`} checked={preset === choice}
+              <input type="radio" name={`${id}-safety-choice`} value={choice} data-focus-key={`safety:${choice}`} checked={!allowAll && preset === choice}
                 aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
-                onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); }}
+                onChange={() => { setAllowAll(false); setPreset(choice); preferences?.change({ sandbox: choice }); }}
                 className="peer sr-only" />
               <span aria-hidden="true" className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
               <span className="min-w-0 leading-[1.4]">
@@ -238,9 +239,29 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
               </span>
             </label>
           ))}
+          {/* Apart from the two levels, and never saved: it is a pick for the next task, confirmed when it is sent. */}
+          <div aria-hidden="true" className="mx-1 my-1 border-t border-line" />
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
+            <input type="radio" name={`${id}-safety-choice`} value="allow-all" data-focus-key="safety:allow-all" checked={allowAll}
+              aria-labelledby={`${id}-all-t`} aria-describedby={`${id}-all-d`} onChange={() => setAllowAll(true)} className="peer sr-only" />
+            <span aria-hidden="true" className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
+            <span className="min-w-0 leading-[1.4]">
+              <span id={`${id}-all-t`} className="flex items-center gap-1.5 font-semibold">
+                <span className="text-warn"><Icon name="alert" size={14} /></span>
+                {t("safety.allow_all")}
+              </span>
+              <span id={`${id}-all-d`} className="block text-xs text-muted">{t("safety.allow_all_desc")}</span>
+            </span>
+          </label>
         </div>
+        {allowAll && (
+          <>
+            <div aria-hidden="true" className="mx-1 my-1 border-t border-line" />
+            <p data-ask-none className={NOTE}>{t("safety.ask_none")}</p>
+          </>
+        )}
         {/* Only where the host said its chela can ask: a capability that is not there is never shown. */}
-        {askAvailable === true && (
+        {askAvailable === true && !allowAll && (
           <>
             <div aria-hidden="true" className="mx-1 my-1 border-t border-line" />
             <div className="flex items-start gap-2.5 px-2.5 py-2">
@@ -255,7 +276,9 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
         )}
       </>
     )}
-    {mode === "choose" && <span className={`${NOTE} flex items-center gap-1.5`} data-boundary><Icon name="shield" size={12} />{t(preset === "read-only" ? "ctx.never_outside_read_only" : "ctx.never_outside")}</span>}
+    {mode === "choose" && (allowAll
+      ? <span className={`${NOTE} flex items-center gap-1.5`} data-boundary="all"><span className="text-warn"><Icon name="alert" size={12} /></span>{t("ctx.boundary_all")}</span>
+      : <span className={`${NOTE} flex items-center gap-1.5`} data-boundary><Icon name="shield" size={12} />{t(preset === "read-only" ? "ctx.never_outside_read_only" : "ctx.never_outside")}</span>)}
     </>
   ) : null;
   return (
@@ -276,8 +299,8 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
             <button type="button" data-chip="safety" aria-haspopup="dialog" aria-expanded={open && anchor?.dataset.chip === "safety"}
               aria-disabled={disabled || undefined} onClick={disabled ? undefined : toggle}
               aria-label={`${t("ctx.safety_label")}: ${level}`} className={CHIP_BUTTON}>
-              <Icon name="shield" size={14} />
-              <span className="min-w-0 truncate">{level}</span>
+              <span className={allowAll ? "text-warn" : undefined}><Icon name={allowAll ? "alert" : "shield"} size={14} /></span>
+              <span className={`min-w-0 truncate ${allowAll ? "text-warn" : ""}`}>{level}</span>
               <Caret />
             </button>
           </>
@@ -328,8 +351,14 @@ export function TaskContextChip(): ReactNode {
           {level !== null && " "}
           {level !== null && (
             <>
-              <Icon name="shield" size={14} />
-              <span className={`min-w-0 truncate ${info.sandbox === "danger-full-access" ? "text-warn" : ""}`}>{level}</span>
+              {info.sandbox === "allow-all" ? (
+                <span data-allow-all className="flex shrink-0 items-center gap-1.5 text-warn"><Icon name="alert" size={14} />{level}</span>
+              ) : (
+                <>
+                  <Icon name="shield" size={14} />
+                  <span className={`min-w-0 truncate ${info.sandbox === "danger-full-access" ? "text-warn" : ""}`}>{level}</span>
+                </>
+              )}
             </>
           )}
           <span aria-hidden="true" className="text-dim"><Icon name="lock" size={12} /></span>
@@ -352,7 +381,10 @@ export function TaskContextChip(): ReactNode {
             )}
           </span>
           {level !== null && <span className={`${HEADING} pt-1`}>{t("ctx.safety_label")}</span>}
-          {level !== null && <span className="px-2.5 py-1 text-13">{level}</span>}
+          {level !== null && <span className="px-2.5 py-1 text-13">{info.sandbox === "allow-all" ? <AllowAllChip /> : level}</span>}
+          {info.sandbox === "allow-all" && (
+            <span data-ask-none className="px-2.5 py-1 text-xs text-muted">{t("safety.ask_none")} {t("ctx.boundary_all")}</span>
+          )}
           {info.askCommands && (
             <span data-ask-locked className="flex flex-col px-2.5 py-1 leading-[1.4]">
               <span className="text-13 font-semibold">{t("safety.ask_on")}</span>
@@ -371,7 +403,7 @@ export function TaskContextChip(): ReactNode {
             {t("ctx.new_elsewhere")}
           </button>
           {unavailable !== null && <p id={reasonId} className={NOTE}>{unavailable}</p>}
-          {info.confined && info.sandbox !== null && info.sandbox !== "danger-full-access" && (
+          {info.confined && info.sandbox !== null && info.sandbox !== "danger-full-access" && info.sandbox !== "allow-all" && (
             <span data-boundary className={`${NOTE} flex items-center gap-1.5`}><Icon name="shield" size={12} />{t(info.sandbox === "read-only" ? "ctx.never_outside_read_only" : "ctx.never_outside")}</span>
           )}
         </PopoverPanel>

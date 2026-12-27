@@ -49,8 +49,10 @@ pub(crate) struct Controller {
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
     turn: watch::Sender<crate::turn_view::TurnView>,
-    /// Whether chela runs with `--approval-channel` (Linux, or a macOS task that asks).
-    approval_channel: bool,
+    /// Whether to say that this task cannot ask for approval: chela runs without
+    /// `--approval-channel`, and not because the task is Allow all (which never asks and may do
+    /// everything, so the notice would be untrue).
+    no_approval_notice: bool,
     /// The fixed `task_info` frame, sent once per socket on attach.
     info: String,
     closing: Arc<AtomicBool>,
@@ -70,7 +72,8 @@ impl Controller {
             sandbox_unavailable: handle.sandbox_unavailable.clone(),
             changes: handle.changes.clone(),
             turn: handle.turn.clone(),
-            approval_channel: handle.approval_channel,
+            no_approval_notice: !handle.approval_channel
+                && handle.info.sandbox != Some(crate::wire::SandboxPreset::AllowAll),
             info: to_json(&handle.info.event(handle.counts, &handle.lists)),
             closing: handle.closing.clone(),
             managed_stopping: AtomicBool::new(false),
@@ -505,7 +508,7 @@ async fn serve_controller<S, E>(
     }
     // Without its approval channel (chela#1008): tell each socket once,
     // on attach only (Activity is not cleared on lag, so a resend there would duplicate it).
-    if !slot.0.approval_channel
+    if slot.0.no_approval_notice
         && socket
             .send(Message::text(to_json(&UiEvent::Activity {
                 category: ActivityCategory::ApprovalChannelUnavailable,

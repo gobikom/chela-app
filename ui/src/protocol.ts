@@ -84,7 +84,7 @@ export const CHELA_ERROR_CODES = ["bad_cwd", "bash_unavailable", "compact_blocke
 export const ERROR_CODES: readonly string[] = [...BRIDGE_ERROR_CODES, ...CHELA_ERROR_CODES];
 
 /** chela's `--sandbox` presets, in the wire spelling (bridge/src/wire/start.rs `SandboxPreset`). */
-export const SANDBOX_PRESETS = ["read-only", "workspace-write", "danger-full-access"] as const;
+export const SANDBOX_PRESETS = ["read-only", "workspace-write", "danger-full-access", "allow-all"] as const;
 export type SandboxPreset = (typeof SANDBOX_PRESETS)[number];
 
 /**

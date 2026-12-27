@@ -17,6 +17,8 @@ export type TaskReport = {
   attention: Attention | null; /** A reply not seen yet, even while an approval outranks it in `attention`. */ unseen: Unseen | null; /** An unseen settled reply exists, whatever else the task raised since. */ unseenReply: boolean; state: TabState; changes: number; folder: string | null;
   /** The task's latest changed-files frame itself (null until it arrives), and whether the task is Read only: Changes draws from these. */
   data: ChangedFiles | null; readOnly: boolean;
+  /** The task was started with "Allow all", as its host's own info says (never from a choice on screen). */
+  allowAll: boolean;
   /** The task's file preview and the way to ask for one (#214). */
   preview: PreviewState | null; openPreview: (path: string) => void;
   /** The task's own info has arrived: `folder` is then final (null = none or suppressed), and a provisional folder no longer counts. */
@@ -89,6 +91,7 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const known = useOwner((s) => s.taskInfo !== null);
   const data = useOwner((s) => s.changes);
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
+  const allowAll = useOwner((s) => s.taskInfo?.sandbox === "allow-all");
   const preview = useOwner((s) => s.preview);
   const openPreview = usePreviewOpener(client);
   // The reply of the finished turn, not the one still streaming: the selector yields undefined while the agent is running.
@@ -108,6 +111,7 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
     changes,
     data,
     readOnly,
+    allowAll,
     preview,
     openPreview,
     // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
@@ -124,8 +128,8 @@ export function TaskReporter({ id, visible, interactive, phase, client, onReport
   onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
   const report = useTaskReport(visible, interactive, phase, client);
-  const { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt } = report;
-  useEffect(() => { onReport(id, { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt }); }, [id, attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, preview, openPreview, lastReply, replyAt, onReport]);
+  const { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, lastReply, replyAt } = report;
+  useEffect(() => { onReport(id, { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, lastReply, replyAt }); }, [id, attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, lastReply, replyAt, onReport]);
   useEffect(() => () => onReport(id, null), [id, onReport]);
   return null;
 }

@@ -6,7 +6,8 @@ import type { Bot, TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
 import { ChatHistoryNotices, type HistoryNotices } from "./chat-history";
-import { HomeComposer } from "./Composer";
+import { AllowAllChip } from "./AllowAll";
+import { HomeComposer, type Confirmed } from "./Composer";
 import { botName } from "./BotMenu";
 import { TaskMenu } from "./TaskMenu";
 import { matches } from "./match";
@@ -37,7 +38,7 @@ const LOGIN_SERVICES = [
   { provider: "grok", command: "chela login grok" },
 ] as const;
 
-export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState; name?: string | null; pinned?: boolean; hidden?: boolean; bot?: { emoji: string; name: string } | null };
+export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState; name?: string | null; pinned?: boolean; hidden?: boolean; bot?: { emoji: string; name: string } | null; /** Started with "Allow all" (its host said so). */ allowAll?: boolean };
 
 export type HomeProps = {
   /** The open tasks (at most two), in tab order. Past tasks do not exist here. */
@@ -65,7 +66,7 @@ export type HomeProps = {
   onDismissNotSent: (task: string) => void;
   /** The i18n key of why the last create was refused; the draft is still here. */
   error: string | null;
-  onSend: () => void;
+  onSend: (confirmed: Confirmed | null) => void;
   /** Raised each time the person opens Home: the message box takes focus (0: it is only the empty state). */
   focusKey: number;
   /** Open the model picker once (an error card sent the person here); `onModelOpened` clears the request. */
@@ -222,6 +223,7 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
                     : row.folder !== null ? <bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi> : null}
                 </span>
                 {row.hidden && <Badge className="shrink-0">{t("tasks.hidden_badge")}</Badge>}
+                {row.allowAll && <AllowAllChip className="shrink-0" />}
                 <span className="shrink-0 whitespace-nowrap text-13 text-muted">{row.words}</span>
                 <Badge tone="accent" className="shrink-0">{t("home.tasks.open")}</Badge>
               </button>

@@ -4,7 +4,8 @@
 #[cfg(test)]
 pub(crate) mod tests;
 pub use crate::manager_owner::{
-    Command, Disposition, Owner, Phase, Revision, Snapshot, Task, WireCommand, WireId,
+    AllowAllFailed, AllowAllFailure, Command, Disposition, Owner, Phase, Revision, Snapshot, Task,
+    WireCommand, WireId,
 };
 use crate::{
     admission::StartupFailures,
@@ -196,6 +197,8 @@ enum Event<'a> {
         tasks: &'a [Task],
         #[serde(skip_serializing_if = "Option::is_none")]
         failed: Option<FailureIds<'a>>,
+        #[serde(skip_serializing_if = "<[AllowAllFailed]>::is_empty")]
+        allow_all_failed: &'a [AllowAllFailed],
         recent_folders: &'a [String],
         sandbox_choice: bool,
         models: Vec<ModelEntry<'a>>,
@@ -299,31 +302,10 @@ fn check(
     snapshot: &Snapshot,
 ) -> Result<Checked, &'static str> {
     let catalog = &snapshot.models;
-    let (request, folder, sandbox, confirm, model, from_chat, ask) = match command {
-        WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
-        WireCommand::Preferences {
-            request,
-            base,
-            language,
-            sandbox,
-            model,
-            theme,
-            text_size,
-            notifications,
-            sidebar_collapsed,
-            ask_commands,
-        } => {
-            // A host that shows no preferences cannot save them.
-            if snapshot.preferences.is_none() || snapshot.preferences_revision.is_none() {
-                return Err("invalid");
-            }
-            if sandbox.is_some() && !sandbox_choice {
-                return Err("sandbox_unavailable");
-            }
-            let model = resolve_model(model, catalog)?;
-            // No early `stale` here: the carrier's snapshot can be older than the host's state, so
-            // the host is the single authority on `base` (#369).
-            return Ok(Checked::Ready(Command::Preferences {
+    let (request, folder, sandbox, confirm, (confirm_all, bot), model, from_chat, ask) =
+        match command {
+            WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
+            WireCommand::Preferences {
                 request,
                 base,
                 language,
@@ -334,44 +316,73 @@ fn check(
                 notifications,
                 sidebar_collapsed,
                 ask_commands,
-            }));
-        }
-        WireCommand::Bots {
-            request,
-            base,
-            bots,
-        } => {
-            // A host that shows no bots cannot save them; a bad entry refuses the whole list.
-            if snapshot.bots.is_none() || snapshot.bots_revision.is_none() || !bots::list_ok(&bots)
-            {
-                return Err("invalid");
+            } => {
+                // A host that shows no preferences cannot save them.
+                if snapshot.preferences.is_none() || snapshot.preferences_revision.is_none() {
+                    return Err("invalid");
+                }
+                if sandbox.is_some() && !sandbox_choice {
+                    return Err("sandbox_unavailable");
+                }
+                let model = resolve_model(model, catalog)?;
+                // No early `stale` here: the carrier's snapshot can be older than the host's state, so
+                // the host is the single authority on `base` (#369).
+                return Ok(Checked::Ready(Command::Preferences {
+                    request,
+                    base,
+                    language,
+                    sandbox,
+                    model,
+                    theme,
+                    text_size,
+                    notifications,
+                    sidebar_collapsed,
+                    ask_commands,
+                }));
             }
-            return Ok(Checked::Ready(Command::Bots {
+            WireCommand::Bots {
                 request,
                 base,
                 bots,
-            }));
-        }
-        WireCommand::Create {
-            request,
-            folder,
-            sandbox,
-            confirm_full_access,
-            model,
-            folder_from_chat,
-            ask_commands,
-        } => (
-            request,
-            folder,
-            sandbox,
-            confirm_full_access,
-            model,
-            folder_from_chat == Some(true),
-            ask_commands,
-        ),
-    };
+            } => {
+                // A host that shows no bots cannot save them; a bad entry refuses the whole list.
+                if snapshot.bots.is_none()
+                    || snapshot.bots_revision.is_none()
+                    || !bots::list_ok(&bots)
+                {
+                    return Err("invalid");
+                }
+                return Ok(Checked::Ready(Command::Bots {
+                    request,
+                    base,
+                    bots,
+                }));
+            }
+            WireCommand::Create {
+                request,
+                folder,
+                sandbox,
+                confirm_full_access,
+                confirm_allow_all,
+                bot,
+                model,
+                folder_from_chat,
+                ask_commands,
+            } => (
+                request,
+                folder,
+                sandbox,
+                confirm_full_access,
+                (confirm_allow_all, bot == Some(true)),
+                model,
+                folder_from_chat == Some(true),
+                ask_commands,
+            ),
+        };
     let saved = || snapshot.preferences.as_ref().and_then(|p| p.ask_commands);
-    let ask = if ask.or_else(saved) == Some(true) {
+    let all = sandbox == Some(SandboxPreset::AllowAll);
+    // Allow all never asks: neither the switch nor the saved choice applies to it.
+    let ask = if !all && ask.or_else(saved) == Some(true) {
         AskCommands::On
     } else {
         AskCommands::Off
@@ -380,10 +391,14 @@ fn check(
     if confirm.is_some() && !full {
         return Err("invalid"); // a confirm belongs to full access only
     }
+    // Its confirm belongs to Allow all only, and no bot task has that level.
+    if (confirm_all.is_some() && !all) || (all && bot) {
+        return Err("invalid");
+    }
     if sandbox.is_some() && !sandbox_choice {
         return Err("sandbox_unavailable");
     }
-    if full && confirm != Some(true) {
+    if (full && confirm != Some(true)) || (all && confirm_all != Some(true)) {
         return Err("confirm_required");
     }
     // A flag about the folder with no folder would start the task in the launch folder, unchecked.
@@ -652,6 +667,7 @@ where
                     StartupFailures::One(id) => Some(FailureIds::One(id)),
                     StartupFailures::Two(ids) => Some(FailureIds::Two(ids)),
                 },
+                allow_all_failed: &view.snapshot.allow_all_failed,
                 recent_folders: recent,
                 sandbox_choice: view.snapshot.sandbox_choice,
                 models: catalog

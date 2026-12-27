@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { AllowAllChip } from "./AllowAll";
 import { Button } from "../ui/Button";
 import { ChelaMark } from "../ui/ChelaMark";
 import { Disclosure } from "../ui/Disclosure";
@@ -65,7 +66,8 @@ function Recent({ flipped }: { flipped: MutableRefObject<boolean> }) {
       <ul data-recent className="m-0 flex list-none flex-col gap-0.5 p-0">
         {rows.map((item) => (
           <li key={item.id}>
-            <NavItem label={item.title} name={item.closed ? t("rail.recent_closed", { title: item.title }) : item.title}
+            <NavItem label={item.title} name={item.closed ? t("rail.recent_closed", { title: item.title }) : item.allowAll ? `${item.title}, ${t("safety.short.allow-all")}` : item.title}
+              sub={item.allowAll ? <AllowAllChip /> : undefined}
               leading={item.state ? <StatusIcon state={item.state} /> : undefined}
               current={item.current} title={item.title} data-recent-item={item.id} onActivate={item.open} />
           </li>

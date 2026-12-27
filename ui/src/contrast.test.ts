@@ -157,6 +157,12 @@ const CHIPS = [
   "t|fg|card>info@tint|info body",
   "d|warn@sbo|card|warn border",
   "t|warn|bg>warn@tint|warn on bg (strip)",
+  // Badge tone "caution" (the "Allow all" chip): on the tab strip and page, a sidebar row, a card and a popover.
+  "t|warn|bg>warn@.12|caution badge on the page",
+  "t|warn|panel>warn@.12|caution badge in the sidebar / tab strip",
+  "t|warn|card>warn@.12|caution badge in a card",
+  "t|warn|raised>warn@.12|caution badge in a popover",
+  "t|warn|ctl>warn@.12|caution badge on a hovered row",
   "t|accent-t|card>accent@.12|accent badge",
   "t|text2|card>ctl-h|neutral badge",
   "t|dim|card>ctl-h|inert badge",

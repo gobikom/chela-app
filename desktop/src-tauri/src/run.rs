@@ -987,13 +987,17 @@ fn on_task_ready(
     folder: Option<WorkFolder>,
 ) {
     schedule_ask_check(handle.clone());
-    let Ok(ready) = ready else {
-        if let Some(stop) = life(handle).fail_task(id) {
-            request_task_stop(&stop);
-            managed(handle).publish(life(handle));
-            finish_task(handle.clone(), id, stop);
+    let ready = match ready {
+        Ok(ready) => ready,
+        Err(error) => {
+            if let Some(stop) = life(handle).fail_task(id) {
+                managed(handle).note_start_failure(id, &error);
+                request_task_stop(&stop);
+                managed(handle).publish(life(handle));
+                finish_task(handle.clone(), id, stop);
+            }
+            return;
         }
-        return;
     };
     let activated = {
         let rt = tauri::async_runtime::handle();

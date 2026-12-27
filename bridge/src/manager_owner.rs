@@ -98,6 +98,13 @@ pub enum WireCommand {
         sandbox: Option<SandboxPreset>,
         #[serde(default)]
         confirm_full_access: Option<bool>,
+        /// The person confirmed Allow all for this very task. Required with `sandbox:
+        /// "allow-all"` and refused with any other level.
+        #[serde(default)]
+        confirm_allow_all: Option<bool>,
+        /// The task is a bot's. A bot task is never started with Allow all.
+        #[serde(default)]
+        bot: Option<bool>,
         /// A model id; the carrier accepts it only if the snapshot's catalog offers it.
         #[serde(default)]
         model: Option<String>,
@@ -214,10 +221,42 @@ pub struct Task {
     pub phase: Phase,
 }
 
+/// Why an Allow all start failed, where chela's answer tells: a fixed code, never its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowAllFailure {
+    /// It refused the flag, or does not report enough to confirm that nothing limits the task.
+    TooOld,
+    /// Its own settings confine the task or pick another policy.
+    Limited,
+}
+
+impl AllowAllFailure {
+    /// From a start's fixed error text (and whatever teardown note follows it).
+    pub fn of(error: &str) -> Option<Self> {
+        use crate::wire::{ALLOW_ALL_NOT_APPLIED, ALLOW_ALL_REFUSED, ALLOW_ALL_UNCONFIRMED};
+        if error.starts_with(ALLOW_ALL_NOT_APPLIED) {
+            Some(Self::Limited)
+        } else if error.starts_with(ALLOW_ALL_REFUSED) || error.starts_with(ALLOW_ALL_UNCONFIRMED) {
+            Some(Self::TooOld)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AllowAllFailed {
+    pub task: WireId,
+    pub reason: AllowAllFailure,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub tasks: Vec<Task>,
     pub failed: StartupFailures<WireId>,
+    /// The latest Allow all starts that failed for a known reason (at most 2); empty otherwise.
+    pub allow_all_failed: Vec<AllowAllFailed>,
     /// Display forms of recently used work folders, most recent first (at most 5).
     pub recent_folders: Vec<String>,
     /// Whether a new task may choose its sandbox preset on this host.
@@ -571,6 +610,8 @@ mod tests {
             folder: None,
             sandbox: None,
             confirm_full_access: None,
+            confirm_allow_all: None,
+            bot: None,
             model: None,
             folder_from_chat: None,
             ask_commands: None,
@@ -627,6 +668,8 @@ mod tests {
                 folder: Some("~/a".into()),
                 sandbox: Some(SandboxPreset::DangerFullAccess),
                 confirm_full_access: Some(true),
+                confirm_allow_all: None,
+                bot: None,
                 model: None,
                 folder_from_chat: None, ask_commands: None, }
         );
@@ -637,6 +680,8 @@ mod tests {
                 folder: None,
                 sandbox: None,
                 confirm_full_access: None,
+                confirm_allow_all: None,
+                bot: None,
                 model: Some("glm-5.2".into()),
                 folder_from_chat: None,
                 ask_commands: None,

@@ -168,7 +168,7 @@ it("Send hands the typed text to onContinue", async () => {
   const onContinue = vi.fn();
   render(<ClosedTaskView task={row("imported-codex")} onBack={() => {}} onSave={() => {}} onRemove={() => {}} onContinue={onContinue} start={start} />);
   await userEvent.setup().type(box(), "next step{Enter}");
-  expect(onContinue).toHaveBeenCalledWith("next step");
+  expect(onContinue).toHaveBeenCalledWith("next step", null);
 });
 
 it("if the prompt is never confirmed, the 'not sent' card shows and copies only the typed text", async () => {

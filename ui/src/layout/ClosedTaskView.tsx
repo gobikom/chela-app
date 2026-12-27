@@ -8,7 +8,7 @@ import { findMarkClass, findMatches } from "../chat/find-text";
 import { noteKey } from "../chat/continue-prompt";
 import { Markdown } from "../chat/Markdown";
 import { lexReply, MD_MAX_CHARS } from "../chat/markdown-reply";
-import { HomeComposer } from "./Composer";
+import { HomeComposer, type Confirmed } from "./Composer";
 import { importedParts, unsafeName } from "./drawable";
 import { otherModalOpen } from "./Palette";
 import { useSendReason } from "./send-reason";
@@ -77,7 +77,7 @@ const CONTINUE_ID = "continue-input";
 const CONTINUE_ERROR = "continue-error";
 
 /** The composer under an imported chat (#352). The same HomeComposer (folder + Safety chip, model chip, Send) as Home. */
-function ContinueSection({ start, onContinue }: { start: ContinueStart; onContinue: (text: string) => void }) {
+function ContinueSection({ start, onContinue }: { start: ContinueStart; onContinue: (text: string, confirmed: Confirmed | null) => void }) {
   const { t } = useTranslation();
   const [text, setText] = useState("");
   const reason = useSendReason({ connected: start.connected, full: start.full, busy: start.busy, sending: start.sending, folder: start.folder, text });
@@ -85,7 +85,7 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
   return (
     <section aria-labelledby="continue-title" data-continue className="flex flex-col gap-2">
       <h2 id="continue-title" className="m-0 text-xs font-semibold tracking-[.04em] text-muted">{t("closed.continue_title")}</h2>
-      <HomeComposer value={text} onChange={setText} onSend={() => onContinue(text)} reason={reason} folder={start.folder} recent={start.recent}
+      <HomeComposer value={text} onChange={setText} onSend={(confirmed) => onContinue(text, confirmed)} reason={reason} folder={start.folder} recent={start.recent}
         onFolder={start.onFolder} busy={start.sending || start.busy} frozen={start.sending || (start.creating ?? start.busy)} modelOpen={start.modelOpen} onModelOpened={start.onModelOpened}
         inputId={CONTINUE_ID} placeholder={t("closed.continue_placeholder")}
         folderErrorId={error?.startsWith("folder.error.") ? CONTINUE_ERROR : undefined} />
@@ -108,7 +108,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
   /** Imported chats picked on the desktop only (#352): read the file again. */
   onRefresh?: (task: ClosedTask) => void; refreshing?: boolean;
   /** Imported chats only (#352): start a new task with this chat as context. Without both, no composer is drawn. */
-  onContinue?: (text: string) => void; start?: ContinueStart;
+  onContinue?: (text: string, confirmed: Confirmed | null) => void; start?: ContinueStart;
   /** A chat from the stored list reads its text when opened (#511): still loading, or the desktop could not read it (Retry). */
   load?: "loading" | "failed"; onRetry?: () => void;
 }) {

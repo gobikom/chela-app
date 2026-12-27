@@ -80,6 +80,9 @@ pub struct Session {
     /// #190: this running turn hit chela's run-wide bash denial (policy_block), consumed by its turn_error.
     commands_blocked: bool,
     gone: bool,
+    /// The task runs Allow all: chela's note that this waives its headless rules is what the
+    /// person just confirmed, not a warning to raise.
+    allow_all: bool,
     /// Item 5: files chela's file tools changed. Tracked beside `on_event`, never in its output.
     changes: ChangeSet,
     /// How many approval requests the bridge denied itself: logged instead of any id (#200).
@@ -278,6 +281,11 @@ impl Session {
     /// The agent names chela listed at start: the only custom helper names that may be shown.
     pub fn set_agent_names(&mut self, names: Vec<String>) {
         self.agent_names = names;
+    }
+
+    /// The task was started with Allow all.
+    pub fn set_allow_all(&mut self, allow_all: bool) {
+        self.allow_all = allow_all;
     }
 
     /// Keeps `step` for a socket that attaches mid-turn, dropping the oldest at the cap (counted in `earlier`).
@@ -761,6 +769,10 @@ impl Session {
                     code = codes::error_code(v["code"].as_str()),
                     "chela note not shown"
                 );
+            }
+            // Sent only for an explicit `--policy allow-all`; an Allow all task asked for it.
+            "error" if v["fatal"] == false && v["code"] == "policy_waived" && self.allow_all => {
+                tracing::debug!("chela note not shown");
             }
             "error" if v["fatal"] == false => {
                 out.push(UiEvent::Activity {

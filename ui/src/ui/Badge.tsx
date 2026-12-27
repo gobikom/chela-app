@@ -1,6 +1,6 @@
 import { forwardRef, type HTMLAttributes } from "react";
 
-type BadgeTone = "neutral" | "accent" | "warn" | "bad" | "ok" | "inert";
+type BadgeTone = "neutral" | "accent" | "warn" | "caution" | "bad" | "ok" | "inert";
 
 // One pill recipe (mockup v6 `.chip`): 12px semibold, px 9, rounded-full. The tints keep their own alphas (.12, and .14 for bad)
 // so a badge never changes colour; every label is a tone colour that passes 4.5:1 on its tint (contrast.test.ts).
@@ -10,6 +10,8 @@ const BADGE_TONES: Record<BadgeTone, string> = {
   neutral: "bg-ctl-h text-text2",
   accent: "bg-accent/[.12] text-accent-t",
   warn: "bg-warn/[.12] text-warn",
+  // A warning that stays on screen for as long as something is true (a task with no limits): the warn pill with an edge.
+  caution: "border border-warn/40 bg-warn/[.12] text-warn",
   bad: "bg-bad/[.14] text-bad",
   ok: "bg-ok/[.12] text-ok",
   // A pill on a row that cannot be acted on (an imported chat): the neutral fill with the `dim` label (4.5:1 or more on it, both themes).

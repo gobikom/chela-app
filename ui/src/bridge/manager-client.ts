@@ -1,7 +1,7 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
 import type { SandboxPreset } from "../protocol";
 import {
-  managementEvent, managementSocket, type Bot, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
+  managementEvent, managementSocket, type AllowAllFailed, type Bot, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
   type Revision, type SetupCheck, type TaskId,
 } from "./management";
 
@@ -41,6 +41,8 @@ export type ManagementState = {
   code?: RejectedReason;
   fault: "protocol" | null;
   startupFailures: TaskId[];
+  /** The last snapshot's reasons for failed Allow all starts. */
+  allowAllFailed?: AllowAllFailed[];
   /** Recently used work folders in display form, most recent first; [] until the first snapshot. */
   recentFolders: string[];
   /** Whether a new task may choose its sandbox preset on this host. */
@@ -98,9 +100,13 @@ export type CreateOptions = {
   folderFromChat?: boolean;
   /** "Ask before running commands" for this task; omitted, the host's saved choice applies. */
   askCommands?: boolean;
+  /** The person confirmed this one task's "Allow all" in the dialog. Sent only with `sandbox: "allow-all"`. */
+  confirmAllowAll?: boolean;
+  /** This is a bot's task: the host refuses "Allow all" for one. */
+  bot?: boolean;
 };
 type Command =
-  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean }
+  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean; confirm_allow_all?: true; bot?: true }
   | { type: "close"; task: TaskId }
   | { type: "bots"; request: string; base: Revision; bots: Bot[] }
   | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"]; sidebar_collapsed: SavedPreferences["sidebarCollapsed"]; ask_commands?: boolean } & Omit<SavedPreferences, "textSize" | "sidebarCollapsed" | "askCommands">);
@@ -280,7 +286,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         };
         unsettle(); // `response` belongs to the command in flight, if any, and keeps running
         publish({
-          tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
+          tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures, allowAllFailed: event.allowAllFailed,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
           models: event.models, defaultModel: event.defaultModel, preferences: event.preferences, bots: event.bots, askAvailable: event.askAvailable,
           preferencesRevision: event.preferencesRevision, botsRevision: event.botsRevision,
@@ -393,6 +399,8 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         ...(options.sandbox && { sandbox: options.sandbox }),
         ...(options.model && { model: options.model }),
         ...(options.askCommands !== undefined && { ask_commands: options.askCommands }),
+        ...(options.confirmAllowAll && { confirm_allow_all: true as const }),
+        ...(options.bot && { bot: true as const }),
       }),
       });
     },

@@ -30,6 +30,8 @@ export type Revision = string & { readonly [revisionBrand]: true };
 
 declare const taskIdBrand: unique symbol;
 export type TaskId = string & { readonly [taskIdBrand]: true };
+const allowAllFailures = ["too_old", "limited"] as const;
+export type AllowAllFailed = { task: TaskId; reason: (typeof allowAllFailures)[number] };
 const phases = ["starting", "ready", "stopped", "closing", "unconfirmed", "failed", "failed_unconfirmed"] as const;
 export type TaskPhase = (typeof phases)[number];
 export type ManagedTask = {
@@ -88,6 +90,8 @@ export type ManagementOperation = "create" | "close" | "preferences" | "bots";
 export type ManagementEvent =
   | {
     type: "snapshot"; tasks: ManagedTask[]; startupFailures: TaskId[];
+    /** Why an Allow all start failed, for the latest ones the host can tell; absent when there are none. */
+    allowAllFailed?: AllowAllFailed[];
     /** The bridge's display form of recently used work folders, most recent first; [] from an older bridge. */
     recentFolders: string[];
     /** Whether a new task may choose its sandbox preset on this host; false from an older bridge. */
@@ -140,6 +144,20 @@ function row(value: unknown): ManagedTask | null {
   const phase = phases.find((phase) => phase === input.phase);
   if (!task || (input.request !== null && !request) || !phase) return null;
   return { task, request, phase };
+}
+
+function allowAllFailedOf(value: unknown): AllowAllFailed[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 2) return null;
+  const list: AllowAllFailed[] = [];
+  for (const item of value as unknown[]) {
+    const input = record(item);
+    if (!input || Object.keys(input).length !== 2) return null;
+    const task = toId(input.task);
+    const reason = allowAllFailures.find((reason) => reason === input.reason);
+    if (!task || !reason || list.some((other) => other.task === task)) return null;
+    list.push({ task, reason });
+  }
+  return list;
 }
 
 function failureIds(value: unknown): TaskId[] | null {
@@ -346,7 +364,10 @@ export function managementEvent(raw: string): ManagementEvent | null {
   // `ask_available` only from a host that has checked whether its chela can ask before commands.
   const hasAsk = Object.hasOwn(input, "ask_available");
   if (hasAsk && typeof input.ask_available !== "boolean") return null;
-  const expected = Number(hasAsk) + 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
+  const hasAllowAllFailed = Object.hasOwn(input, "allow_all_failed");
+  const allowAllFailed = hasAllowAllFailed ? allowAllFailedOf(input.allow_all_failed) : null;
+  if (hasAllowAllFailed && !allowAllFailed) return null;
+  const expected = Number(hasAllowAllFailed) + Number(hasAsk) + 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
     + 2 * Number(hasPreferences) + Number(hasBots) + Number(hasBotsRevision) + Number(hasSetupCheck);
   if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
@@ -361,6 +382,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
     type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true,
     models, defaultModel: models[0]?.id ?? null, preferences, preferencesRevision, bots, botsRevision, setupCheck,
     ...(hasAsk && { askAvailable: input.ask_available === true }),
+    ...(allowAllFailed && { allowAllFailed }),
   };
 }
 

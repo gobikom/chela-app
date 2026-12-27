@@ -21,8 +21,8 @@ export function TaskTabs({ client = null }: { client?: Client | null } = {}) {
   // Visible = the task is what is on screen. A connection that is open already means the socket exists.
   const visible = section === "tasks";
   const report = useTaskReport(visible, true, null, client);
-  const { state, folder, data, readOnly, preview, openPreview } = report;
-  useChangesRegistry(useMemo(() => [{ id: "cli", number: 1, folder, state, changes: data, readOnly, preview, openPreview }], [folder, state, data, readOnly, preview, openPreview]));
+  const { state, folder, data, readOnly, allowAll, preview, openPreview } = report;
+  useChangesRegistry(useMemo(() => [{ id: "cli", number: 1, folder, state, changes: data, readOnly, allowAll, preview, openPreview }], [folder, state, data, readOnly, allowAll, preview, openPreview]));
   const stateLabel = useStateLabel();
   const tabTitle = useTabTitle();
   const { attention } = report;

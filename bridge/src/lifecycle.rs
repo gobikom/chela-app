@@ -397,6 +397,7 @@ pub fn spawn_with_preview_limits(
             turn: turn.clone(),
             closing: closing.clone(),
             root,
+            allow_all: info.sandbox == Some(crate::wire::SandboxPreset::AllowAll),
             watch,
             preview,
             skills: lists.skills.clone(),
@@ -445,6 +446,8 @@ struct Shared {
     closing: Arc<AtomicBool>,
     /// The task's canonical work folder, for `Session::with_root`.
     root: Option<PathBuf>,
+    /// The task runs Allow all ([`Session::set_allow_all`]).
+    allow_all: bool,
     /// Set when the folder is compared before and after each turn (#215).
     watch: Option<FolderWatch>,
     /// The launch-pinned folder a file preview reads from (#214); `None`: no preview.
@@ -886,6 +889,7 @@ async fn drive(
     };
     let mut session = session;
     session.set_agent_names(state.agents.clone());
+    session.set_allow_all(state.allow_all);
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
     // The open turn (if any) with what it is compared against; the number of the latest turn;
     // and the prompts written whose turn has not started, each with its own baseline bound to
@@ -1350,6 +1354,7 @@ mod tests {
         let flag = watch::channel(false).0;
         let state = Shared {
             journal: None,
+            allow_all: false,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: flag.clone(),
@@ -1387,6 +1392,7 @@ mod tests {
     fn preview_state(root: &std::path::Path, files: &[&str], pinned: bool) -> Shared {
         Shared {
             journal: None,
+            allow_all: false,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
@@ -1888,6 +1894,7 @@ mod tests {
         let skipped = watch::channel(0).0;
         let state = Shared {
             journal: None,
+            allow_all: false,
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
@@ -2544,6 +2551,7 @@ mod tests {
             let (out, mut events) = broadcast::channel(8);
             let state = Shared {
                 journal: None,
+                allow_all: false,
                 stopped: watch::channel(None).0,
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,

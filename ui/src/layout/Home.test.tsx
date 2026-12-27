@@ -296,14 +296,14 @@ it("the folder popover: recents, Escape returns focus to the chip, an outside pr
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("the Safety radios offer the two levels, never Full access; the choice is the preset for the create", async () => {
+it("the Safety radios offer the two levels and Allow all, never Full access; the choice is the preset for the create", async () => {
   const { management } = managed();
   const u = user();
   await u.click(plusButton());
   await u.click(safetyChip());
   const popover = screen.getByRole("dialog");
   const group = within(popover).getByRole("radiogroup", { name: "Safety for this task" });
-  expect(within(group).getAllByRole("radio")).toHaveLength(2);
+  expect(within(group).getAllByRole("radio").map((radio) => (radio as HTMLInputElement).value)).toEqual(["read-only", "workspace-write", "allow-all"]);
   expect(within(group).getByRole("radio", { name: /Edit inside the work folder/ })).toBeChecked();
   expect(popover).not.toHaveTextContent("Full access");
   await u.click(within(group).getByRole("radio", { name: /Read only/ }));
@@ -596,7 +596,10 @@ it("#421: at 700px wide or more the Safety popover is two columns, Folder then S
   expect(within(right!).getByRole("radiogroup", { name: "Safety for this task" })).toBeVisible();
   expect(right!.querySelector("[data-boundary]")).not.toBeNull();
   expect(left!.querySelector("[data-boundary]")).toBeNull();
-  expect(popover.querySelector(".border-t")).toBeNull();
+  // No divider between the columns: the one rule line is the one that sets "Allow all" apart inside its group.
+  const rules = popover.querySelectorAll(".border-t");
+  expect(rules).toHaveLength(1);
+  expect(within(right!).getByRole("radiogroup", { name: "Safety for this task" })).toContainElement(rules[0] as HTMLElement);
 });
 
 it("#421: below 700px wide it is one column: Safety after Folder in DOM order, with the divider", async () => {
@@ -615,7 +618,7 @@ it("#421: below 700px wide it is one column: Safety after Folder in DOM order, w
   expect(folderHeading.compareDocumentPosition(safety) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
-it("#421 (I-421): the two-column Safety still offers only two levels, never Full access", async () => {
+it("#421 (I-421): the two-column Safety still offers the two levels and Allow all, never Full access", async () => {
   stubWidth(true);
   managed();
   const u = user();
@@ -623,7 +626,7 @@ it("#421 (I-421): the two-column Safety still offers only two levels, never Full
   await u.click(safetyChip());
   const popover = screen.getByRole("dialog");
   const group = within(popover).getByRole("radiogroup", { name: "Safety for this task" });
-  expect(within(group).getAllByRole("radio")).toHaveLength(2);
+  expect(within(group).getAllByRole("radio").map((radio) => (radio as HTMLInputElement).value)).toEqual(["read-only", "workspace-write", "allow-all"]);
   expect(popover).not.toHaveTextContent("Full access");
   await u.click(within(group).getByRole("radio", { name: /Read only/ }));
   if (screen.queryByRole("dialog") !== null) await u.keyboard("{Escape}");

@@ -38,6 +38,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     })
     .unwrap();
@@ -70,6 +71,7 @@ fn setup_check_absent_preserves_snapshot_bytes() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -1419,6 +1421,8 @@ fn management_contract_fixtures_match_the_rust_types() {
             folder: None,
             sandbox: None,
             confirm_full_access: None,
+            confirm_allow_all: None,
+            bot: None,
             model: None,
             folder_from_chat: None,
             ask_commands: None,
@@ -1431,6 +1435,8 @@ fn management_contract_fixtures_match_the_rust_types() {
             folder: Some("~/Downloads".into()),
             sandbox: Some(SandboxPreset::WorkspaceWrite),
             confirm_full_access: None,
+            confirm_allow_all: None,
+            bot: None,
             model: None,
             folder_from_chat: None,
             ask_commands: None,
@@ -1443,6 +1449,8 @@ fn management_contract_fixtures_match_the_rust_types() {
             folder: Some("~/Work/shop".into()),
             sandbox: None,
             confirm_full_access: None,
+            confirm_allow_all: None,
+            bot: None,
             model: None,
             folder_from_chat: Some(true),
             ask_commands: None,
@@ -1456,6 +1464,8 @@ fn management_contract_fixtures_match_the_rust_types() {
             folder: Some("/Users/a/p".into()),
             sandbox: Some(SandboxPreset::DangerFullAccess),
             confirm_full_access: Some(true),
+            confirm_allow_all: None,
+            bot: None,
             model: None,
             folder_from_chat: None,
             ask_commands: None,
@@ -1474,6 +1484,8 @@ fn management_contract_fixtures_match_the_rust_types() {
             folder: Some("~/shop".into()),
             sandbox: Some(SandboxPreset::WorkspaceWrite),
             confirm_full_access: None,
+            confirm_allow_all: None,
+            bot: None,
             model: Some("chatgpt-codex/gpt-6.2".into()),
             folder_from_chat: None,
             ask_commands: None,
@@ -1505,6 +1517,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -1528,6 +1541,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -1610,6 +1624,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -1655,6 +1670,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots,
         bots_revision,
         setup_check,
+        allow_all_failed: &[],
         ask_available: Some(true),
     };
     assert_eq!(
@@ -2320,6 +2336,7 @@ fn bots_snapshot_key_is_absent_without_a_store() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert!(!serde_json::to_string(&snapshot).unwrap().contains("bots"));
@@ -2543,6 +2560,7 @@ fn bots_frames_match_their_contract_fixtures() {
         bots: Some(&[]),
         bots_revision: Some(Revision::from(2)),
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -2611,4 +2629,133 @@ async fn the_ask_switch_is_saved_and_its_availability_shown() {
         assert_eq!(ask_commands, Some(false));
         owner.close();
     }
+}
+
+/// `check` of one create frame, on a host that offers the Safety choice.
+fn check_json(body: &str, sandbox_choice: bool) -> Result<Checked, &'static str> {
+    let command = serde_json::from_str::<WireCommand>(&format!(
+        r#"{{"type":"create","request":"0000000000000001"{body}}}"#
+    ))
+    .unwrap();
+    check(command, sandbox_choice, &Snapshot::default())
+}
+
+#[test]
+fn allow_all_needs_its_own_confirmation_and_is_never_a_bots() {
+    let refused = |body: &str, choice| check_json(body, choice).err();
+    let level = r#","sandbox":"allow-all""#;
+    assert_eq!(refused(level, true), Some("confirm_required"));
+    assert_eq!(
+        refused(&format!(r#"{level},"confirm_allow_all":false"#), true),
+        Some("confirm_required")
+    );
+    // Neither level accepts the other's confirmation.
+    assert_eq!(
+        refused(&format!(r#"{level},"confirm_full_access":true"#), true),
+        Some("invalid")
+    );
+    for other in [
+        "",
+        r#","sandbox":"read-only""#,
+        r#","sandbox":"workspace-write""#,
+        r#","sandbox":"danger-full-access","confirm_full_access":true"#,
+    ] {
+        for value in ["true", "false"] {
+            assert_eq!(
+                refused(&format!(r#"{other},"confirm_allow_all":{value}"#), true),
+                Some("invalid"),
+                "{other} {value}"
+            );
+        }
+    }
+    let confirmed = format!(r#"{level},"confirm_allow_all":true"#);
+    assert_eq!(
+        refused(&format!(r#"{confirmed},"bot":true"#), true),
+        Some("invalid")
+    );
+    assert_eq!(refused(&confirmed, false), Some("sandbox_unavailable"));
+    // Confirmed, not a bot: it starts, and it never asks even when the create says to.
+    for body in [
+        confirmed.clone(),
+        format!(r#"{confirmed},"bot":false,"ask_commands":true"#),
+    ] {
+        let Ok(Checked::Ready(Command::Create { start, .. })) = check_json(&body, true) else {
+            panic!("a create expected: {body}")
+        };
+        assert_eq!(start.sandbox, Some(SandboxPreset::AllowAll));
+        assert_eq!(start.ask, AskCommands::Off);
+    }
+    // A bot task at its own level is unchanged.
+    assert!(check_json(r#","sandbox":"workspace-write","bot":true"#, true).is_ok());
+}
+
+/// The confirmed create the page's tests send too.
+#[test]
+fn the_allow_all_create_fixture_is_accepted() {
+    let command =
+        serde_json::from_str::<WireCommand>(&fixture("management/create_allow_all.json")).unwrap();
+    let Ok(Checked::Folder { sandbox, ask, .. }) = check(command, true, &Snapshot::default())
+    else {
+        panic!("folder check expected")
+    };
+    assert_eq!(sandbox, Some(SandboxPreset::AllowAll));
+    assert_eq!(ask, AskCommands::Off);
+}
+
+/// Preferences have no value for Allow all, so a page cannot make it the saved level.
+#[test]
+fn allow_all_cannot_be_sent_as_a_preference() {
+    let frame = r#"{"type":"preferences","request":"0000000000000001","base":"0000000000000001","language":null,"sandbox":"allow-all","model":null,"theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"ask_commands":null}"#;
+    assert!(serde_json::from_str::<WireCommand>(frame).is_err());
+    let saved = frame.replace("allow-all", "workspace-write");
+    assert!(serde_json::from_str::<WireCommand>(&saved).is_ok());
+    assert!(
+        serde_json::from_str::<crate::preferences::SafetyPreference>(r#""allow-all""#).is_err()
+    );
+}
+
+/// Only the bridge's own fixed texts give a reason, and the page gets the code, never the text.
+#[test]
+fn a_failed_allow_all_start_is_reported_as_a_fixed_code() {
+    use crate::wire::{ALLOW_ALL_NOT_APPLIED, ALLOW_ALL_REFUSED, ALLOW_ALL_UNCONFIRMED};
+    for (error, reason) in [
+        (ALLOW_ALL_REFUSED, Some(AllowAllFailure::TooOld)),
+        (ALLOW_ALL_UNCONFIRMED, Some(AllowAllFailure::TooOld)),
+        (ALLOW_ALL_NOT_APPLIED, Some(AllowAllFailure::Limited)),
+        ("chela readiness timed out: no cause reported", None),
+    ] {
+        assert_eq!(AllowAllFailure::of(error), reason, "{error}");
+        let noted = format!("{error}; chela may still be running");
+        assert_eq!(AllowAllFailure::of(&noted), reason, "{noted}");
+    }
+    let failed = [
+        AllowAllFailed {
+            task: 9.into(),
+            reason: AllowAllFailure::TooOld,
+        },
+        AllowAllFailed {
+            task: 7.into(),
+            reason: AllowAllFailure::Limited,
+        },
+    ];
+    let id = WireId::from(9);
+    let snapshot = Event::Snapshot {
+        tasks: &[],
+        failed: Some(FailureIds::One(&id)),
+        allow_all_failed: &failed,
+        recent_folders: &[],
+        sandbox_choice: true,
+        models: Vec::new(),
+        default_model: None,
+        preferences: None,
+        preferences_revision: None,
+        bots: None,
+        bots_revision: None,
+        setup_check: None,
+        ask_available: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap(),
+        fixture("management/snapshot_allow_all_failed.json")
+    );
 }
