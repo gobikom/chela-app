@@ -537,7 +537,7 @@
   "skills.add": "把技能放在工作文件夹中的 .claude/skills/技能名称/SKILL.md。新任务会读取它。",
   "skills.use_title": "使用技能",
   "skills.use": "在消息开头输入 /，紧接着输入技能名称。",
-  "skills.builtin": "chela 还内置了用于软件开发的技能（plan、implement、review）。",
+  "skills.builtin": "chela 还内置了用于软件开发的技能。",
   "skills.names_hidden": "目前还无法显示技能名称。",
   "skills.names_title": "此任务的技能",
   "skills.names_unavailable": "此版本的 chela 没有提供技能名称。",

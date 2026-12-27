@@ -537,7 +537,7 @@
   "skills.add": "Put a skill in .claude/skills/<name>/SKILL.md inside the work folder. New tasks pick it up.",
   "skills.use_title": "Use a skill",
   "skills.use": "Start your message with / and the skill's name.",
-  "skills.builtin": "chela also has built-in skills for software work (plan, implement, review).",
+  "skills.builtin": "chela also has built-in skills for software work.",
   "skills.names_hidden": "Skill names aren't shown yet.",
   "skills.names_title": "Skills in this task",
   "skills.names_unavailable": "This chela didn't send skill names.",

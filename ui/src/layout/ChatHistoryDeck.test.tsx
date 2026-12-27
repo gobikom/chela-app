@@ -493,3 +493,33 @@ it("a restored chat that is too long to keep is not labelled restored in its row
   expect(view).not.toHaveTextContent(en["recover.chat_body"]);
   expect(view.querySelector("h1")).not.toHaveTextContent("(restored)");
 });
+
+// QA minor 3: a restore result that lands late never pulls the person out of a task they have already started.
+it("a late restore result leaves a person who has already started typing in their task", async () => {
+  let arrive!: () => void;
+  const entries = restoredChats();
+  vi.mocked(listHistory).mockImplementation(() => new Promise((resolve) => {
+    arrive = () => resolve({ generation: 1, notice: "none", entries: entries.map(summaryOf), restored: entries.filter((c) => c.recovered === true).map((c) => c.id) });
+  }));
+  vi.mocked(getHistory).mockImplementation(async (id) => entries.find((c) => c.id === id) ?? "failed");
+  const { sockets } = app([initial]);
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => { task.onopen?.(); task.frame({ type: "task_info", folder: "~/shop", sandbox: null, confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null }); });
+  await userEvent.type(await screen.findByRole("textbox", { name: "Message to chela" }), "Next I want");
+  expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("Next I want");
+  await act(async () => arrive());
+  // The list is in (the Earlier chats are known) but the person stays where they typed; the draft is still there.
+  await waitFor(() => expect(vi.mocked(listHistory)).toHaveBeenCalled());
+  expect(document.querySelector("[data-home]")).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("Next I want");
+});
+
+// QA minor 1: the sidebar's Recent list says "(restored)" too, so a restored "Task 1" is not mistaken for the live one.
+it("the sidebar Recent list labels a restored chat as restored, and a normal closed chat as before", async () => {
+  host(restoredChats());
+  app([initial]);
+  const recent = await screen.findByRole("button", { name: /Task 2 \(restored\) · Invoices/ });
+  expect(recent).toBeVisible();
+  expect(screen.getByRole("button", { name: /Task 1 \(restored\) · Weekly report/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Task 3 \(restored\)/ })).toBeNull();
+});

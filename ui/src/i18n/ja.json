@@ -537,7 +537,7 @@
   "skills.add": "作業フォルダ内の .claude/skills/スキル名/SKILL.md にスキルを置いてください。新しいタスクで使えるようになります。",
   "skills.use_title": "スキルを使う",
   "skills.use": "メッセージの先頭に / を入力し、その直後にスキル名を続けてください。",
-  "skills.builtin": "chela には、ソフトウェア開発用のスキル（plan、implement、review）も組み込まれています。",
+  "skills.builtin": "chela には、ソフトウェア開発用のスキルも組み込まれています。",
   "skills.names_hidden": "スキル名はまだ表示できません。",
   "skills.names_title": "このタスクのスキル",
   "skills.names_unavailable": "この chela はスキル名を送っていません。",
