@@ -232,3 +232,15 @@ it("a long name wraps inside the pane and carries its full text in a title", () 
   expect(item).toHaveAttribute("title", long);
   expect(item.className).toContain("overflow-wrap:anywhere");
 });
+
+it.each([
+  ["does not ask (the normal state of a task with the switch off)", {}, 0],
+  ["was to ask and cannot", { askUnmet: true as const }, 1],
+])("shows the approval-channel line only when it is news: a task that %s", (_name, over, rows) => {
+  useStore.setState({ taskInfo: { folder: "/w", sandbox: "workspace-write", model: null, provider: "other", skills: null, connectors: null, confined: true, ...over } });
+  render(<Workspace />, { wrapper });
+  act(() => useStore.getState().apply({ type: "activity", category: "approval_channel_unavailable" }));
+  const pane = within(screen.getByRole("complementary", { name: "Task details" }));
+  expect(pane.queryAllByRole("listitem")).toHaveLength(rows);
+  expect(pane.queryByText("What chela does will show up here.") !== null).toBe(rows === 0);
+});

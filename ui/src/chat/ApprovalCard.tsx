@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { spoofable } from "../bridge/management";
@@ -10,6 +10,7 @@ import { shortcut as shortcuts } from "../layout/shortcuts";
 import { SHOW_APPROVAL_DETAILS } from "./approval-details";
 import { Badge } from "../ui/Badge";
 import { noticeClasses } from "../ui/Notice";
+import { ScrollFade } from "../ui/ScrollFade";
 
 export { SHOW_APPROVAL_DETAILS };
 
@@ -48,6 +49,26 @@ export function actionView(text: string): ActionView {
   };
 }
 
+/**
+ * The shell command alone, out of chela's `bash: {"command":…}` text, only when nothing is lost by it; null means "show the
+ * text as it is". chela writes `<tool>: <input as compact JSON>`, so anything but exactly that (another key, a key twice,
+ * another spelling) differs from the re-written object. Masked, cut or undrawable text, raw or decoded, is never rewritten.
+ * Only `bash`: `monitor_start` starts a background process, which the bare command would not say.
+ */
+export function plainCommand(ask: Pick<ApprovalAsk, "kind" | "action" | "masked">): string | null {
+  if (ask.kind !== "command" || ask.masked || actionView(ask.action).kind !== "whole") return null;
+  const json = /^bash: (\{.*\})$/.exec(ask.action)?.[1];
+  if (json === undefined) return null;
+  let command: unknown;
+  try {
+    command = (JSON.parse(json) as { command?: unknown }).command;
+  } catch {
+    return null;
+  }
+  if (typeof command !== "string" || command.trim() === "" || JSON.stringify({ command }) !== json) return null;
+  return actionView(command).kind === "whole" ? command : null;
+}
+
 /** The Allow shortcut as this platform's keyboard writes it (⌘ on a Mac, Ctrl elsewhere). */
 function allowKeys(): string {
   const platform = typeof navigator === "undefined" ? "" : navigator.platform;
@@ -63,7 +84,39 @@ function Kbd({ children }: { children: string }) {
   );
 }
 
-const pre = "m-0 whitespace-pre-wrap rounded-xl border border-line bg-bg px-3.5 py-3 font-mono text-xs leading-[1.6] text-text2 [overflow-wrap:anywhere]";
+const pre = "m-0 whitespace-pre-wrap px-3.5 py-3 font-mono text-xs leading-[1.6] text-text2 [overflow-wrap:anywhere]";
+
+/**
+ * The command's box: at most 7rem high (with the buttons it fits the smallest window), so a long command never pushes Allow and Deny away; it then scrolls by itself, is
+ * a tab stop, and says that more is below. `onOverflow` tells the card that not all of the command is on screen.
+ */
+function CommandBox({ label, onOverflow, children }: { label: string; onOverflow: (overflows: boolean) => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [overflows, setOverflows] = useState(false);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      const more = el.scrollHeight > el.clientHeight + 1;
+      setOverflows(more);
+      onOverflow(more);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    // A narrower window or larger text wraps more lines.
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    if (el.firstElementChild) watch.observe(el.firstElementChild);
+    return () => watch.disconnect();
+  }, [onOverflow]);
+  return (
+    // Named and a tab stop only when there is something to scroll to; otherwise it is just text.
+    <ScrollFade scrollRef={box} to="bg" data-command-box="" role={overflows ? "group" : undefined} aria-label={overflows ? label : undefined} tabIndex={overflows ? 0 : undefined}
+      className="max-h-28 rounded-xl border border-line bg-bg">
+      {children}
+    </ScrollFade>
+  );
+}
 
 /**
  * The oldest open ask (v6 `.apv.r-low` for every kind: D6 has no risk levels, so no red or medium variant). Only one
@@ -101,7 +154,11 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   const details = useId();
   const position = useId();
   const partial = useId();
-  const [open, setOpen] = useState(false);
+  // A command is on screen from the start, so nobody allows it unseen (the person can still hide it). An unsafe one has
+  // nothing to show but the warning already above, so it starts closed like every other kind.
+  const [open, setOpen] = useState(() => ask.kind === "command" && actionView(ask.action).kind !== "unsafe");
+  const [overflows, setOverflows] = useState(false);
+  const long = useId();
   const [armed, setArmed] = useState(armingMs <= 0);
   const focused = useRef(false);
   const lost = useRef(onFocusLost);
@@ -136,11 +193,15 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   const text = ask.action;
   const visible = showDetails && text.trim() !== "";
   const view = visible ? actionView(text) : null;
+  const command = visible ? plainCommand(ask) : null;
   // The action cannot be read in full (not shown at all: blank or the F1 fallback; withheld; or cut): steer
   // to Deny, and only a deliberate click (no shortcut) allows it.
   const notWhole = view === null || view.kind !== "whole";
-  // The Allow shortcut is offered only once the whole command is on screen (details open); a click is always possible.
-  const shortcut = !notWhole && open;
+  // Part of the command is below the box's edge: say so, where the decision is made.
+  const scrolls = open && overflows && view !== null && view.kind !== "unsafe";
+  // The Allow shortcut is offered only while the whole command is on screen (details open, nothing to scroll to); a click
+  // is always possible.
+  const shortcut = !notWhole && open && !overflows;
   const warning = view === null ? "approval.not_shown"
     : view.kind === "unsafe" ? "approval.unsafe_details" : "approval.partial";
 
@@ -187,15 +248,17 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
             <div id={details} className="flex min-w-0 flex-col gap-1">
               {view.kind === "unsafe" ? <p className="m-0 text-13.5 text-warn">{t("approval.unsafe_details")}</p> : (
                 <>
-                  {view.kind === "whole" ? (
-                    <pre className={pre}><bdi dir="ltr">{view.text}</bdi></pre>
-                  ) : (
-                    <>
-                      <pre className={pre}><bdi dir="ltr">{view.head}</bdi></pre>
-                      <p className="m-0 text-xs text-warn">{t("approval.hidden_chars", { count: view.hidden })}</p>
-                      <pre className={pre}><bdi dir="ltr">{view.tail}</bdi></pre>
-                    </>
-                  )}
+                  <CommandBox label={t("approval.box_label")} onOverflow={setOverflows}>
+                    {view.kind === "whole" ? (
+                      <pre className={pre}><bdi dir="ltr">{command ?? view.text}</bdi></pre>
+                    ) : (
+                      <>
+                        <pre className={pre}><bdi dir="ltr">{view.head}</bdi></pre>
+                        <p className="m-0 px-3.5 text-xs text-warn">{t("approval.hidden_chars", { count: view.hidden })}</p>
+                        <pre className={pre}><bdi dir="ltr">{view.tail}</bdi></pre>
+                      </>
+                    )}
+                  </CommandBox>
                   <p className="m-0 text-xs text-muted">{t(ask.masked ? "approval.masked_note" : "approval.raw_note")}</p>
                 </>
               )}
@@ -203,10 +266,11 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
           )}
         </>
       )}
+      {scrolls && <p id={long} data-command-long="" className="m-0 text-13.5 text-warn">{t("approval.scroll")}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button className="whitespace-nowrap" aria-disabled={blocked || undefined}
           aria-keyshortcuts={shortcut ? shortcuts.allow.aria : undefined}
-          aria-describedby={notWhole ? partial : undefined}
+          aria-describedby={notWhole ? partial : scrolls ? long : undefined}
           onClick={() => answer("once")}>
           {t("approval.allow")} {shortcut && <Kbd>{allowKeys()}</Kbd>}
         </Button>

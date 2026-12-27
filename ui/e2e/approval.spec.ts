@@ -156,7 +156,7 @@ const WORDS = {
 for (const scheme of ["light", "dark"] as const) {
 for (const lang of ["en", "th"] as const) {
   for (const [width, height] of [[1280, 800], [960, 640]] as const) {
-    test(`approval card ${scheme} ${lang} ${width}x${height}: collapsed, expanded, keyboard, sending, Deny, Stop — axe clean, no horizontal scroll, controls ≥3:1`, async ({ page }) => {
+    test(`approval card ${scheme} ${lang} ${width}x${height}: open, hidden, keyboard, sending, Deny, Stop — axe clean, no horizontal scroll, controls ≥3:1`, async ({ page }) => {
       const w = WORDS[lang];
       const step = (s: string) => `${s} (${scheme} ${lang} ${width}x${height})`;
       await page.emulateMedia({ colorScheme: scheme }); // light is the case the cyan fill needs the label exception for (#375); the card gradient is read per theme
@@ -167,12 +167,17 @@ for (const lang of ["en", "th"] as const) {
       if (lang === "th") await useThai(page);
       const composer = page.getByRole("textbox", { name: lang === "en" ? "Message to chela" : "ข้อความถึง chela" });
 
-      // Collapsed: fixed words only; the masked action stays behind the disclosure; no reason, ever.
+      // Open from the start: the command is on screen before anyone can allow it. No reason, ever.
       ask(bridge, "ap1");
       const card = page.getByRole("group", { name: w.title });
       await expect(card).toBeVisible();
       await expect(page.getByRole("tab", { name: new RegExp(w.tab.need) })).toBeVisible();
       await expect(page.locator("body")).not.toContainText("policy-reason-never-shown");
+      if (SHOW_APPROVAL_DETAILS) {
+        await expect(card.locator("pre")).toContainText("IMG_4012");
+        await card.getByRole("button", { name: w.hide }).click();
+      }
+      // Hidden by the person: fixed words only.
       await expect(page.locator("body")).not.toContainText("IMG_4012");
       await expectAxeClean(page, step("collapsed"));
       await expectNoHorizontalScroll(page, step("collapsed"));
@@ -304,7 +309,7 @@ test("several asks: one card at a time (1 of 2), a double-click answers only the
   ]);
 });
 
-test("an unmasked ask shows its command behind Show with the raw note; a long one shows its head and tail; unsafe and multi-line ones are withheld", async ({ page }) => {
+test("an unmasked ask shows its command with the raw note; a long one shows its head and tail; unsafe and multi-line ones are withheld", async ({ page }) => {
   test.skip(!SHOW_APPROVAL_DETAILS, "details are off (fallback F1)");
   await page.setViewportSize({ width: 960, height: 640 });
   const bridge = await installFakeBridge(page);
@@ -313,9 +318,6 @@ test("an unmasked ask shows its command behind Show with the raw note; a long on
   bridge.push({ type: "turn_started" });
   bridge.push({ type: "approval_asked", id: "u1", nonce: "n-u1", tool: "bash", action: "curl -H secret-token-raw x", action_masked: false, reason: "r-never-shown" });
   await expect(page.getByRole("group")).toHaveAttribute("data-armed");
-  await expect(page.locator("body")).not.toContainText("secret-token-raw");
-  await expect(page.getByRole("button", { name: "Allow", exact: true })).not.toHaveAttribute("aria-keyshortcuts");
-  await page.getByRole("button", { name: "Show the actual command" }).click();
   await expect(page.locator("[data-approval-card] pre")).toContainText("curl -H secret-token-raw x");
   await expect(page.getByText("This is the exact command chela asked to run.")).toBeVisible();
   await expect(page.getByText(/hides secrets/)).toHaveCount(0);
@@ -334,7 +336,6 @@ test("an unmasked ask shows its command behind Show with the raw note; a long on
   const long = "echo start && " + "a".repeat(3000) + " && rm -rf ~/the-tail";
   bridge.push({ type: "approval_asked", id: "l1", nonce: "n-l1", tool: "bash", action: long, action_masked: false, reason: "r" });
   await expect(page.getByText("Part of this command can't be shown here. If you're not sure, choose Deny.")).toBeVisible();
-  await page.getByRole("button", { name: "Show the actual command" }).click();
   await expect(page.locator("[data-approval-card] pre")).toHaveCount(2);
   await expect(page.locator("[data-approval-card] pre").last()).toContainText("rm -rf ~/the-tail");
   await expect(page.getByText(/characters hidden here/)).toBeVisible();
@@ -349,3 +350,81 @@ test("an unmasked ask shows its command behind Show with the raw note; a long on
   await expect(page.locator("body")).not.toContainText("rm -rf ~");
   await expectAxeClean(page, "multi-line");
 });
+
+test("a short bash command is on screen without its wrapper before Allow, and any extra parameter keeps the whole text", async ({ page }) => {
+  test.skip(!SHOW_APPROVAL_DETAILS, "details are off (fallback F1)");
+  await page.setViewportSize({ width: 960, height: 640 });
+  const bridge = await installFakeBridge(page);
+  await page.goto(MANAGED_ROUTE);
+  await startTask(page);
+  bridge.push({ type: "turn_started" });
+  bridge.push({ type: "approval_asked", id: "s1", nonce: "n-s1", tool: "bash", action: 'bash: {"command":"mkdir a"}', action_masked: false, reason: "r" });
+  const card = page.locator("[data-approval-card]");
+  await expect(card.locator("pre")).toHaveText("mkdir a");
+  await expect(card.locator("[data-command-box]")).not.toHaveAttribute("tabindex");
+  await expect(card.getByRole("button", { name: /^Allow/ })).toHaveAttribute("aria-keyshortcuts", "Meta+Enter Control+Enter");
+  await expectAxeClean(page, "short command");
+  bridge.push({ type: "approval_resolved", id: "s1", decision: "reject", error: null });
+  const extra = 'bash: {"command":"mkdir a","timeoutSecs":5}';
+  bridge.push({ type: "approval_asked", id: "s2", nonce: "n-s2", tool: "bash", action: extra, action_masked: false, reason: "r" });
+  await expect(card.locator("pre")).toHaveText(extra);
+});
+
+for (const lang of ["en", "th"] as const) {
+  test(`a long command scrolls inside its own box by keyboard, with Allow and Deny in view and no shortcut: ${lang}`, async ({ page }) => {
+    test.skip(!SHOW_APPROVAL_DETAILS, "details are off (fallback F1)");
+    const w = WORDS[lang];
+    await page.setViewportSize({ width: 960, height: 640 });
+    const bridge = await installFakeBridge(page);
+    await page.goto(MANAGED_ROUTE);
+    await startTask(page);
+    if (lang === "th") await useThai(page);
+    bridge.push({ type: "turn_started" });
+    const long = `${"mkdir -p 2026-01/photos && ".repeat(60)}echo the-end`;
+    bridge.push({ type: "approval_asked", id: "g1", nonce: "n-g1", tool: "bash", action: `bash: {"command":"${long}"}`, action_masked: false, reason: "r" });
+    const card = page.locator("[data-approval-card]");
+    const box = card.locator("[data-command-box]");
+    await expect(box).toHaveAttribute("tabindex", "0");
+    expect((await box.boundingBox())!.height).toBeLessThanOrEqual(112);
+    await expect(card.locator("[data-command-long]")).toBeVisible();
+    const allow = card.getByRole("button", { name: w.allow, exact: true });
+    const deny = card.getByRole("button", { name: w.deny });
+    await expect(allow).not.toHaveAttribute("aria-keyshortcuts");
+    await allow.scrollIntoViewIfNeeded();
+    await expect(box).toBeInViewport({ ratio: 1 });
+    await expect(allow).toBeInViewport({ ratio: 1 });
+    await expect(deny).toBeInViewport({ ratio: 1 });
+    // Shift+Tab from Allow reaches the box; the keyboard scrolls it to the end.
+    await allow.focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(box).toBeFocused();
+    await page.keyboard.press("End");
+    await expect.poll(() => box.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+    await expectAxeClean(page, "long command");
+    await expectNoHorizontalScroll(page, "long command");
+  });
+}
+
+for (const failStart of ["plain", "limited"] as const) {
+  test(`a task that could not start says so once, with no greeting: ${failStart}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    const bridge = await installFakeBridge(page, { ask: { available: true } });
+    await page.goto(MANAGED_ROUTE);
+    bridge.failStart = failStart;
+    if (failStart === "limited") {
+      await page.locator('[data-chip="safety"]').click();
+      await page.locator('[data-focus-key="safety:workspace-write"]').press("ArrowDown");
+      await page.keyboard.press("Escape");
+    }
+    const box = page.getByRole("textbox", { name: "Message to chela" });
+    await box.fill("Plan my folder");
+    await box.press("Enter");
+    if (failStart === "limited") await page.getByRole("dialog").getByRole("button", { name: "Start with Allow all" }).click();
+    const notice = page.locator("[data-start-failed]");
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveCount(1);
+    if (failStart === "limited") await expect(page.getByText(/couldn't start with Allow all/)).toHaveCount(1);
+    await expect(page.getByRole("heading", { name: "What can I help with today?" })).toHaveCount(0);
+    await expectAxeClean(page, "failed start");
+  });
+}

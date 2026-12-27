@@ -427,7 +427,7 @@ for (const theme of SCHEMES) {
     const card = page.locator("[data-approval-card]");
     const allow = card.getByRole("button", { name: /^Allow/ });
     const deny = card.getByRole("button", { name: /^Deny/ });
-    const show = card.getByRole("button", { name: "Show the actual command" });
+    const show = card.getByRole("button", { name: "Hide the actual command" });
     await tabTo(page, allow);
     await expect.poll(() => shadow(allow), { message: "Allow inset" }).toMatch(new RegExp(`${esc(ACCENT_FG)} 0px 0px 0px 2px inset`));
     await expect(allow).toHaveCSS("outline-color", TRANSPARENT);

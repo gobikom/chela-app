@@ -30,7 +30,10 @@ export function AllowAllDialog({ folder, opener, onCancel, onConfirm }: {
   const answered = useRef(false);
   return (
     <Dialog labelledBy={`${id}-title`} describedBy={`${id}-what`} opener={opener} onClose={onCancel}>
-      <div className="flex flex-col gap-3 p-5" data-allow-all-dialog>
+      {/* A held Enter opened the dialog and is still repeating: it must not press the button that now has focus. */}
+      <div className="flex flex-col gap-3 p-5" data-allow-all-dialog onKeyDown={(event) => {
+        if (event.repeat && event.key === "Enter") event.preventDefault();
+      }}>
         <h2 id={`${id}-title`} className="m-0 flex items-start gap-2.5 text-lg font-bold">
           <span className="mt-1 text-warn"><Icon name="alert" size={20} /></span>
           {t("allow.title")}
