@@ -143,6 +143,16 @@ it("the second click of a double click does not confirm", async () => {
   expect(creates()).toHaveLength(0);
 });
 
+it("two activations before the dialog closes create one task", async () => {
+  const { creates } = managed();
+  const user = userEvent.setup();
+  await pickAllowAll(user);
+  await user.click(send());
+  const button = confirm();
+  act(() => { button.click(); button.click(); });
+  expect(creates()).toHaveLength(1);
+});
+
 it("a refused create says why, keeps the draft, and the next Send asks again", async () => {
   const { creates, management, started } = managed();
   const user = userEvent.setup();
