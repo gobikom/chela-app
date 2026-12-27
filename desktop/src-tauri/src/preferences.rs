@@ -76,6 +76,8 @@ pub(crate) struct Record {
     pub text_size: Option<TextSize>,
     pub notifications: Option<bool>,
     pub sidebar_collapsed: Option<bool>,
+    /// "Ask before running commands" (absent or false: off).
+    pub ask_commands: Option<bool>,
     /// Display forms, most recent first, at most [`MAX_RECENT_FOLDERS`].
     pub recent_folders: Vec<String>,
     /// Valid bots only: at most [`MAX_BOTS`], unique ids (#356).
@@ -96,6 +98,9 @@ struct OnDisk<'a> {
     text_size: Option<TextSize>,
     notifications: Option<bool>,
     sidebar_collapsed: Option<bool>,
+    /// Left out until used, so the file is unchanged for everyone else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ask_commands: Option<bool>,
     recent_folders: &'a [String],
     bots: &'a [Bot],
     added_models: &'a [String],
@@ -149,6 +154,10 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         Value::Bool(collapsed) => Some(collapsed),
         _ => None,
     };
+    let ask_commands = match take("ask_commands") {
+        Value::Bool(ask) => Some(ask),
+        _ => None,
+    };
     let mut recent_folders: Vec<String> = Vec::new();
     if let Value::Array(items) = take("recent_folders") {
         for item in items {
@@ -199,6 +208,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Record, LoadError> {
         text_size,
         notifications,
         sidebar_collapsed,
+        ask_commands,
         recent_folders,
         bots: bot_list,
         added_models,
@@ -215,6 +225,7 @@ fn encode(record: &Record) -> Result<Vec<u8>, SaveError> {
         text_size: record.text_size,
         notifications: record.notifications,
         sidebar_collapsed: record.sidebar_collapsed,
+        ask_commands: record.ask_commands,
         recent_folders: &record.recent_folders,
         bots: &record.bots,
         added_models: &record.added_models,

@@ -106,14 +106,14 @@ it("shows the fixed approval-channel notice in English and Thai", async () => {
   });
   const labels = () => pane.getAllByRole("listitem").map((row) => row.textContent);
   expect(labels()).toEqual([
-    "chela can't ask for your approval on this computer, so it won't do anything that needs it.",
+    "This task can't ask for your approval, so chela won't do anything that needs it.",
   ]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
   expect(pane.queryByRole("button")).not.toBeInTheDocument();
   expect(pane.queryByRole("link")).not.toBeInTheDocument();
 
   await act(async () => { await i18n.changeLanguage("th"); });
-  expect(labels()).toEqual(["chela ขออนุญาตจากคุณบนเครื่องนี้ไม่ได้ จึงจะไม่ทำงานที่ต้องขออนุญาตก่อน"]);
+  expect(labels()).toEqual(["งานนี้ขออนุญาตคุณไม่ได้ chela จึงจะไม่ทำสิ่งที่ต้องขออนุญาตก่อน"]);
   expect(pane.queryByText(marker, { exact: false })).not.toBeInTheDocument();
 });
 

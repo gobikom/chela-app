@@ -106,6 +106,10 @@ pub enum WireCommand {
         /// and no task. Absent or `false`: the normal check only (an older page behaves as before).
         #[serde(default)]
         folder_from_chat: Option<bool>,
+        /// "Ask before running commands" for this task. Absent: the host's saved choice, so an
+        /// omitted field never turns asking off.
+        #[serde(default)]
+        ask_commands: Option<bool>,
     },
     Close {
         task: WireId,
@@ -132,6 +136,10 @@ pub enum WireCommand {
         notifications: Option<bool>,
         #[serde(deserialize_with = "required")]
         sidebar_collapsed: Option<bool>,
+        /// Optional, unlike the keys above: absent (or null) keeps the saved value, so a page that
+        /// does not offer the switch cannot turn it off.
+        #[serde(default)]
+        ask_commands: Option<bool>,
     },
     /// Replace the stored bot profiles (#356). The full list is always sent, so a retry is safe.
     /// Every entry is validated by the carrier; one bad entry refuses the whole command.
@@ -174,6 +182,8 @@ pub enum Command {
         text_size: Option<TextSize>,
         notifications: Option<bool>,
         sidebar_collapsed: Option<bool>,
+        /// `None`: keep the saved value.
+        ask_commands: Option<bool>,
     },
     /// A validated list (at most `MAX_BOTS`, unique ids). Only sent when the host shows
     /// `Snapshot::bots`.
@@ -227,6 +237,9 @@ pub struct Snapshot {
     pub bots_revision: Option<Revision>,
     /// Read-only desktop launch diagnostics. Absent on hosts that do not gather them.
     pub setup_check: Option<SetupCheck>,
+    /// Whether "Ask before running commands" can be offered (the engine was asked). `None`: not
+    /// known or not this kind of host; the key is left out and the UI shows no switch.
+    pub ask_available: Option<bool>,
 }
 
 pub struct View {
@@ -560,6 +573,7 @@ mod tests {
             confirm_full_access: None,
             model: None,
             folder_from_chat: None,
+            ask_commands: None,
         }
     }
 
@@ -614,8 +628,7 @@ mod tests {
                 sandbox: Some(SandboxPreset::DangerFullAccess),
                 confirm_full_access: Some(true),
                 model: None,
-                folder_from_chat: None,
-            }
+                folder_from_chat: None, ask_commands: None, }
         );
         assert_eq!(
             decode(r#"{"type":"create","request":"0000000000000001","model":"glm-5.2"}"#).unwrap(),
@@ -626,6 +639,7 @@ mod tests {
                 confirm_full_access: None,
                 model: Some("glm-5.2".into()),
                 folder_from_chat: None,
+                ask_commands: None,
             }
         );
         for bad in [
@@ -661,6 +675,7 @@ mod tests {
                 text_size: None,
                 notifications: None,
                 sidebar_collapsed: None,
+                ask_commands: None,
             }
         );
         assert_eq!(
@@ -676,8 +691,18 @@ mod tests {
                 text_size: Some(TextSize::L),
                 notifications: Some(true),
                 sidebar_collapsed: Some(true),
+                ask_commands: None,
             }
         );
+        // The one optional key: absent keeps the saved value, a boolean sets it.
+        for on in [true, false] {
+            let mut with = defaults.clone();
+            with["ask_commands"] = serde_json::json!(on);
+            assert!(matches!(
+                decode(&with.to_string()),
+                Ok(WireCommand::Preferences { ask_commands: Some(value), .. }) if value == on
+            ));
+        }
         let mut off = defaults.clone();
         off["notifications"] = serde_json::json!(false);
         assert!(matches!(
@@ -711,6 +736,8 @@ mod tests {
             ("sidebar_collapsed", serde_json::json!("yes")),
             ("sidebar_collapsed", serde_json::json!(1)),
             ("sidebar_collapsed", serde_json::json!({})),
+            ("ask_commands", serde_json::json!("yes")),
+            ("ask_commands", serde_json::json!(1)),
             ("model_reset", serde_json::json!(false)),
             ("theme", serde_json::json!("Light")),
             ("theme", serde_json::json!({"light": null})),

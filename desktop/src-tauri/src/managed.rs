@@ -1,16 +1,17 @@
 use crate::{
-    life::{Life, Refusal, VisiblePhase},
+    life::{Life, Refusal, TaskAdmission, VisiblePhase},
     preferences::{self, PreferencesStore, Record},
 };
 #[cfg(test)]
 use chela_bridge::manager_owner::Dispatch;
 use chela_bridge::{
-    admission::{StartupFailures, TaskId},
+    admission::{AdmissionError, StartupFailures, TaskId},
     app::{
-        Catalog, ChelaVersion, ChildObservation, Config, DEFAULT_SANDBOX, Disposition, Language,
-        MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE, SafetyPreference,
-        SetupCheck, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase, TaskReady,
-        TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme, WorkFolder,
+        AskCommands, Catalog, ChelaVersion, ChildObservation, Config, DEFAULT_SANDBOX, Disposition,
+        Language, MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE,
+        SafetyPreference, SetupCheck, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase,
+        TaskReady, TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme,
+        WorkFolder, ask_support,
     },
     bots::{self, Bot},
     manager_owner::Revision,
@@ -76,6 +77,9 @@ struct Session {
     /// The stored bot profiles (#356), always valid. Saved with the rest of the record.
     bots: Vec<Bot>,
     setup_check: Option<SetupCheck>,
+    /// Whether the configured chela can ask before running commands (macOS, and Windows as
+    /// `Some(false)`). `None`: not asked yet, or Linux, where every task already has the channel.
+    ask_available: Option<bool>,
     setup_inputs: Option<SetupInputs>,
     /// The one-time "settings were reset" notice; cleared by Dismiss (#366).
     reset_notice: Option<ResetNotice>,
@@ -118,6 +122,7 @@ impl Session {
             text_size: preferences.text_size,
             notifications: preferences.notifications,
             sidebar_collapsed: preferences.sidebar_collapsed,
+            ask_commands: preferences.ask_commands,
             recent_folders: self.recent.iter().cloned().collect(),
             bots: self.bots.clone(),
             added_models: self.added.clone(),
@@ -281,6 +286,7 @@ fn restore(
         text_size: record.text_size,
         notifications: record.notifications,
         sidebar_collapsed: record.sidebar_collapsed,
+        ask_commands: record.ask_commands,
         model_reset,
         // `start` sets it from the file's absence; a loaded record means the file exists.
         first_run: false,
@@ -500,6 +506,7 @@ impl Managed {
             store,
             bots,
             setup_check: None,
+            ask_available: None,
             setup_inputs: None,
             reset_notice,
             preferences_revision: 1,
@@ -517,6 +524,18 @@ impl Managed {
     /// choice) and model (a catalog member). With nothing remembered this is
     /// `TaskStart::default()`, so the argv is unchanged. The folder stays the configured one.
     pub(crate) fn launch_start(&self) -> TaskStart {
+        // Asked before the session lock is taken again: it runs chela. A launch must not fail
+        // on the saved switch, so an unmet wish starts without asking and the task says so.
+        let ask = if self.saved_ask() {
+            self.refresh_ask_availability();
+            match self.ask_available() {
+                Some(true) => AskCommands::On,
+                Some(false) => AskCommands::Unmet,
+                None => AskCommands::Off,
+            }
+        } else {
+            AskCommands::Off
+        };
         let session = self.session();
         let Some(session) = session.as_ref() else {
             return TaskStart::default();
@@ -534,7 +553,34 @@ impl Managed {
                 .as_ref()
                 .and_then(|model| session.catalog.get(model.as_str()))
                 .cloned(),
+            ask,
         }
+    }
+
+    fn saved_ask(&self) -> bool {
+        self.session()
+            .as_ref()
+            .is_some_and(|session| session.preferences.ask_commands == Some(true))
+    }
+
+    fn ask_available(&self) -> Option<bool> {
+        self.session().as_ref().and_then(|s| s.ask_available)
+    }
+
+    /// Asks the configured chela again (cheap while the same binary said yes) and records the
+    /// answer. Blocking, never under the session lock. `true`: it changed, so publish.
+    pub(crate) fn refresh_ask_availability(&self) -> bool {
+        let Some(chela) = self.session().as_ref().map(|s| s.config.chela.clone()) else {
+            return false;
+        };
+        let found = ask_support(&chela);
+        let mut session = self.session();
+        let Some(session) = session.as_mut() else {
+            return false;
+        };
+        let changed = session.ask_available != found;
+        session.ask_available = found;
+        changed
     }
 
     /// Applies a checked `preferences` command (plan AC7): the carrier's checks again (defence in
@@ -561,6 +607,7 @@ impl Managed {
         text_size: Option<TextSize>,
         notifications: Option<bool>,
         sidebar_collapsed: Option<bool>,
+        ask_commands: Option<bool>,
     ) -> Save {
         // Before the compare, never after it: a write that waited behind another change must see
         // that change's revision.
@@ -599,6 +646,8 @@ impl Managed {
                 text_size,
                 notifications,
                 sidebar_collapsed,
+                // Absent keeps the saved value (the page may not offer the switch).
+                ask_commands: ask_commands.or(session.preferences.ask_commands),
                 model_reset,
                 first_run: false,
             };
@@ -725,6 +774,69 @@ impl Managed {
         session.listener.prepare(&session.config, start)
     }
 
+    /// `TaskCommand::Create` on the acting thread, after the model check: the started task, or the
+    /// answer to give. `recheck_ask` runs when the start could not be prepared, outside every lock:
+    /// a chela replaced while the app is open then shows that it cannot ask, not only a declined
+    /// action. It only asks chela and publishes; it never queues another start.
+    pub(crate) fn create_task(
+        &self,
+        life: &Life<Startup, TaskDriver, ChildObservation>,
+        request: u64,
+        start: &TaskStart,
+        recheck_ask: impl FnOnce(),
+    ) -> std::result::Result<(TaskId, TaskPending), Disposition> {
+        match life.prepare_task(request, || self.prepare(start.clone())) {
+            Ok(TaskAdmission::Started(id, pending)) => Ok((id, pending)),
+            Ok(TaskAdmission::Duplicate) => Err(Disposition::Duplicate),
+            Ok(TaskAdmission::NotVisible)
+            | Err(
+                AdmissionError::Quitting
+                | AdmissionError::AtCapacity
+                | AdmissionError::GenerationExhausted,
+            ) => Err(Disposition::Denied),
+            Err(AdmissionError::Prepare(_)) => {
+                crate::stop_log::warning("chela-app: task preparation failed\n".into());
+                recheck_ask();
+                Err(Disposition::Denied)
+            }
+        }
+    }
+
+    /// [`Self::apply_preferences`] with every field of a queued `preferences` command.
+    pub(crate) fn apply_preferences_command(
+        &self,
+        life: &Life<Startup, TaskDriver, ChildObservation>,
+        command: &TaskCommand,
+    ) -> Disposition {
+        let TaskCommand::Preferences {
+            base,
+            language,
+            sandbox,
+            model,
+            theme,
+            text_size,
+            notifications,
+            sidebar_collapsed,
+            ask_commands,
+            ..
+        } = command
+        else {
+            return Disposition::Denied;
+        };
+        self.apply_preferences(
+            life,
+            *base,
+            *language,
+            *sandbox,
+            model.as_ref(),
+            *theme,
+            *text_size,
+            *notifications,
+            *sidebar_collapsed,
+            *ask_commands,
+        )
+    }
+
     /// `TaskCommand::Preferences` on the acting thread: apply, publish what memory now holds, and
     /// map the outcome. A failed disk write is `Denied` and changed nothing (#395): memory and the
     /// snapshot keep the saved values, so what the UI shows is what is on disk.
@@ -740,6 +852,7 @@ impl Managed {
         text_size: Option<TextSize>,
         notifications: Option<bool>,
         sidebar_collapsed: Option<bool>,
+        ask_commands: Option<bool>,
     ) -> Disposition {
         let saved = self.set_preferences(
             base,
@@ -750,6 +863,7 @@ impl Managed {
             text_size,
             notifications,
             sidebar_collapsed,
+            ask_commands,
         );
         if !matches!(saved, Save::Refused | Save::Stale) {
             self.publish(life);
@@ -1164,6 +1278,7 @@ impl Managed {
                             .as_ref()
                             .map(|_| Revision::from(session.bots_revision)),
                         setup_check: session.setup_check,
+                        ask_available: session.ask_available,
                     });
                 }
             },

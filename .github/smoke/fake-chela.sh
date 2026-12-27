@@ -9,6 +9,9 @@
 # (then turn_start, message <text>, turn_end), else "prompt mismatch"; EOF is still ignored unless
 # FAKE_EOF_BACKSTOP (reply mode only, see below). FAKE_PROMPT2/FAKE_REPLY2 and FAKE_PROMPT3/FAKE_REPLY3 (reload regression):
 # further distinct prompts append "prompt2 ok" / "prompt3 ok" and get their own reply.
+# Like a chela without `doctor`: the app asks it what it can do before a task, and that must
+# not count as a start (no pid, no gate).
+[ "${1:-}" != doctor ] || exit 2
 if [ -n "${FAKE_GATE:-}" ]; then
   echo $$ > "$PIDFILE"
   while [ ! -e "$FAKE_GATE" ]; do sleep 0.1; done

@@ -87,6 +87,7 @@ type Props = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> & {
 /**
  * A button with a tooltip and an honest disabled state: a disabled control stays focusable (`aria-disabled`), does
  * nothing on click or Enter, and its reason is both shown in the tooltip and set as its accessible description.
+ * A caller whose reason is already written on the page passes `aria-describedby` to point at that text instead.
  */
 export const TipButton = forwardRef<HTMLButtonElement, Props>(function TipButton(
   { label, reason = null, side = "right", onActivate, className = "", children, onFocus, onBlur, onPointerEnter, onPointerLeave, ...rest }, ref,
@@ -100,7 +101,7 @@ export const TipButton = forwardRef<HTMLButtonElement, Props>(function TipButton
       type="button"
       {...rest}
       aria-disabled={disabled ? "true" : undefined}
-      aria-describedby={disabled ? reasonId : rest["aria-describedby"]}
+      aria-describedby={rest["aria-describedby"] ?? (disabled ? reasonId : undefined)}
       onClick={() => { tip.dismiss(); if (!disabled) onActivate?.(); }}
       onPointerEnter={(event) => { tip.handlers.onPointerEnter(); onPointerEnter?.(event); }}
       onPointerLeave={(event) => { tip.handlers.onPointerLeave(); onPointerLeave?.(event); }}

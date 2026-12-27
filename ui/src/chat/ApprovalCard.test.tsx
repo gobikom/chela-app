@@ -501,6 +501,35 @@ describe("ApprovalCard", () => {
     expect(lost).toHaveBeenCalledTimes(1);
   });
 
+  const asking = (over: object = {}) => store.setState({ taskInfo: { folder: "/w", sandbox: "workspace-write", model: null, provider: "other", skills: null, connectors: null, confined: true, askCommands: true, ...over } });
+  const limit = () => document.querySelector("[data-approval-limit]");
+
+  it.each([
+    ["workspace-write", "Even if you allow a command, it can't use the internet or change files outside the folder."],
+    ["read-only", "Even if you allow a command, it can't use the internet or change any files."],
+  ])("says what an allowed command still cannot do under %s", (sandbox, text) => {
+    asking({ sandbox });
+    show();
+    expect(limit()).toHaveTextContent(text);
+  });
+
+  it.each([
+    ["a task without the switch", { askCommands: undefined }],
+    ["a task not kept to its folder", { confined: false }],
+    ["full access", { sandbox: "danger-full-access" }],
+    ["an unknown level", { sandbox: null }],
+  ])("claims no limit for %s", (_name, over) => {
+    asking(over);
+    show();
+    expect(limit()).toBeNull();
+  });
+
+  it("claims no limit for a request that is not a command", () => {
+    asking();
+    show(ask({ kind: "web" }));
+    expect(limit()).toBeNull();
+  });
+
   it("never shows risk levels, undo claims, a task-wide allow or Revoke (AC3.3)", async () => {
     for (const lang of ["en", "th"]) {
       await i18n.changeLanguage(lang);

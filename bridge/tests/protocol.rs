@@ -626,6 +626,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
         skills: Some(3),
         connectors: Some(0),
+        ask_commands: None,
+        ask_unmet: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -646,6 +648,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("agent/claude-sonnet-5"),
         skills: None,
         connectors: None,
+        ask_commands: None,
+        ask_unmet: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -675,6 +679,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
         skills: Some(3),
         connectors: Some(0),
+        ask_commands: None,
+        ask_unmet: None,
         skill_list: Some(SkillList {
             items: vec![
                 SkillItem {
@@ -747,6 +753,28 @@ fn task_info_matches_its_contract_fixtures() {
         serde_json::to_string(&on_claude_code).unwrap(),
         golden("task_info_skills_on_claude_code.json").trim_end()
     );
+    // A task that asks before commands; absent fields are never sent.
+    let asking: serde_json::Value =
+        serde_json::from_str(golden("task_info_ask.json").trim_end()).unwrap();
+    let event = chela_bridge::protocol::UiEvent::TaskInfo {
+        history_id: None,
+        folder: "~/Downloads".into(),
+        sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
+        confined: true,
+        model: "agent/claude-sonnet-5".into(),
+        provider: chela_bridge::models::Provider::for_id("agent/claude-sonnet-5"),
+        skills: Some(3),
+        connectors: Some(0),
+        ask_commands: Some(true),
+        ask_unmet: None,
+        skill_list: None,
+        agent_list: None,
+        instructions: None,
+        skill_details: None,
+        skill_prompts: None,
+        skills_on_claude_code: None,
+    };
+    assert_eq!(serde_json::to_value(&event).unwrap(), asking);
     // The largest count a frame can carry.
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
@@ -757,6 +785,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("m1"),
         skills: Some(9999),
         connectors: Some(9999),
+        ask_commands: None,
+        ask_unmet: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -817,6 +847,7 @@ fn preferences_frames_match_their_contract_fixtures() {
         text_size,
         notifications,
         sidebar_collapsed,
+        ask_commands: _,
     } = command
     else {
         panic!("preferences command expected")

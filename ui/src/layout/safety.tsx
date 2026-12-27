@@ -17,20 +17,29 @@ export const DEFAULT_SAFETY: SafetyChoice = "workspace-write";
  */
 export type SafetyMode = "choose" | "fixed" | "unavailable";
 
-const ChoiceContext = createContext<{ preset: SafetyChoice; setPreset: (preset: SafetyChoice) => void }>({
-  preset: DEFAULT_SAFETY, setPreset: () => {},
-});
+type Choice = {
+  preset: SafetyChoice;
+  setPreset: (preset: SafetyChoice) => void;
+  /** "Ask before running commands" for new tasks. Off until turned on; `null` until the person or the saved choice says. */
+  ask: boolean | null;
+  setAsk: (ask: boolean) => void;
+};
+const ChoiceContext = createContext<Choice>({ preset: DEFAULT_SAFETY, setPreset: () => {}, ask: null, setAsk: () => {} });
+/** Whether the host's chela can ask; `undefined` when the host has not said (the switch is then not shown). */
+const AskContext = createContext<boolean | undefined>(undefined);
 const ModeContext = createContext<SafetyMode>("unavailable");
 
 /** Session-only choice for NEW tasks. It resets on reload, which fails toward the recommended level. */
 export function SafetyProvider({ children }: { children: ReactNode }) {
   const [preset, setPreset] = useState<SafetyChoice>(DEFAULT_SAFETY);
-  return <ChoiceContext.Provider value={{ preset, setPreset }}>{children}</ChoiceContext.Provider>;
+  const [ask, setAsk] = useState<boolean | null>(null);
+  return <ChoiceContext.Provider value={{ preset, setPreset, ask, setAsk }}>{children}</ChoiceContext.Provider>;
 }
 
-export function SafetyModeProvider({ mode, children }: { mode: SafetyMode; children: ReactNode }) {
-  return <ModeContext.Provider value={mode}>{children}</ModeContext.Provider>;
+export function SafetyModeProvider({ mode, askAvailable, children }: { mode: SafetyMode; askAvailable?: boolean; children: ReactNode }) {
+  return <ModeContext.Provider value={mode}><AskContext.Provider value={askAvailable}>{children}</AskContext.Provider></ModeContext.Provider>;
 }
 
 export const useSafetyChoice = () => useContext(ChoiceContext);
 export const useSafetyMode = () => useContext(ModeContext);
+export const useAskAvailable = () => useContext(AskContext);

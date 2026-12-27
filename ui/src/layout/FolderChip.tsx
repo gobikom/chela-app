@@ -9,11 +9,12 @@ import { basename, midTrunc } from "./folder";
 import { PopoverPanel } from "./PopoverPanel";
 import { usePickerWait } from "./usePickerWait";
 import { usePreferences } from "./preferences";
-import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+import { SAFETY_CHOICES, useAskAvailable, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { Button, CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { Badge } from "../ui/Badge";
 import { ScrollFade } from "../ui/ScrollFade";
+import { Switch } from "../ui/Switch";
 
 export const CHIP_GROUP = "inline-flex max-w-full items-center rounded-md border border-line-subtle bg-bg";
 const CHIP_BUTTON = `inline-flex min-h-8 max-w-[190px] items-center gap-[5px] whitespace-nowrap rounded-md px-2 text-12.5 text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`;
@@ -83,7 +84,8 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     same.focus();
     if (saved.caret && same instanceof HTMLInputElement) same.setSelectionRange(saved.caret[0], saved.caret[1]);
   }, [columns]);
-  const { preset, setPreset } = useSafetyChoice();
+  const { preset, setPreset, ask, setAsk } = useSafetyChoice();
+  const askAvailable = useAskAvailable();
   const preferences = usePreferences();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const id = useId();
@@ -222,7 +224,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
             <label key={choice} className="flex cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 text-13 hover:bg-ctl-h has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:-outline-offset-2 has-[:focus-visible]:outline-ring">
               <input type="radio" name={`${id}-safety-choice`} value={choice} data-focus-key={`safety:${choice}`} checked={preset === choice}
                 aria-labelledby={`${id}-${choice}-t`} aria-describedby={`${id}-${choice}-d`}
-                onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); closeToChip(); }}
+                onChange={() => { setPreset(choice); preferences?.change({ sandbox: choice }); }}
                 className="peer sr-only" />
               <span aria-hidden="true" className="mt-[3px] grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
               <span className="min-w-0 leading-[1.4]">
@@ -237,6 +239,20 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
             </label>
           ))}
         </div>
+        {/* Only where the host said its chela can ask: a capability that is not there is never shown. */}
+        {askAvailable === true && (
+          <>
+            <div aria-hidden="true" className="mx-1 my-1 border-t border-line" />
+            <div className="flex items-start gap-2.5 px-2.5 py-2">
+              <span className="flex min-w-0 flex-1 flex-col leading-[1.4]">
+                <label htmlFor={`${id}-ask`} className="cursor-pointer text-13 font-semibold">{t("safety.ask")}</label>
+                <span id={`${id}-ask-d`} className="text-xs text-muted">{t(preset === "read-only" ? "safety.ask_read" : "safety.ask_edit")}</span>
+              </span>
+              <Switch id={`${id}-ask`} size="sm" className="-my-1.5 shrink-0" data-focus-key="ask" aria-describedby={`${id}-ask-d`} checked={ask === true}
+                onChange={(next) => { setAsk(next); preferences?.change({ askCommands: next }); }} />
+            </div>
+          </>
+        )}
       </>
     )}
     {mode === "choose" && <span className={`${NOTE} flex items-center gap-1.5`} data-boundary><Icon name="shield" size={12} />{t(preset === "read-only" ? "ctx.never_outside_read_only" : "ctx.never_outside")}</span>}
@@ -337,6 +353,12 @@ export function TaskContextChip(): ReactNode {
           </span>
           {level !== null && <span className={`${HEADING} pt-1`}>{t("ctx.safety_label")}</span>}
           {level !== null && <span className="px-2.5 py-1 text-13">{level}</span>}
+          {info.askCommands && (
+            <span data-ask-locked className="flex flex-col px-2.5 py-1 leading-[1.4]">
+              <span className="text-13 font-semibold">{t("safety.ask_on")}</span>
+              <span className="text-xs text-muted">{t(info.sandbox === "read-only" ? "safety.ask_read" : "safety.ask_edit")}</span>
+            </span>
+          )}
           <p className={NOTE}>{t("ctx.locked")}</p>
           <button type="button" aria-disabled={unavailable !== null || undefined} aria-describedby={unavailable !== null ? reasonId : undefined}
             className={`${OPTION} ${unavailable !== null ? "cursor-not-allowed text-dim" : ""}`}

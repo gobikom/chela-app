@@ -59,13 +59,14 @@ describe("Switch", () => {
     expect(sw).toHaveAccessibleDescription(/Tell me when a task finishes\./);
     expect(sw.getAttribute("aria-describedby")!.split(" ")).toContain("extra");
   });
-  it("the button is a 44px hit box with the track centred inside it; the focus outline is inset on the track, fg off and the thumb ink on", () => {
+  it("the button is a 44px hit box with the track centred inside it; the focus outline is inset in fg when off, and outside the track in the ring colour when on", () => {
     const { rerender } = render(<Switch aria-label="Sound" checked={false} onChange={() => {}} />);
     const md = screen.getByRole("switch");
     const mdTrack = md.firstElementChild!;
     expect(md).toHaveClass("h-11", "w-11", "place-items-center", "focus-visible:outline-0", "group");
-    expect(mdTrack).toHaveClass("switch-track", "h-6", "w-11", "rounded-full", "bg-switch-off", "group-aria-checked:bg-switch-on", "group-focus-visible:-outline-offset-2", "group-focus-visible:outline-2", "group-focus-visible:outline-fg", "group-aria-checked:group-focus-visible:outline-switch-on-thumb");
-    expect(mdTrack.className).not.toMatch(/(?<!-)outline-offset-2/);
+    expect(mdTrack).toHaveClass("switch-track", "h-6", "w-11", "rounded-full", "bg-switch-off", "group-aria-checked:bg-switch-on", "group-focus-visible:-outline-offset-2", "group-focus-visible:outline-2", "group-focus-visible:outline-fg", "group-aria-checked:group-focus-visible:outline-offset-2", "group-aria-checked:group-focus-visible:outline-ring");
+    // Outside the track only when checked: the unfocused and the off looks are as before.
+    expect(mdTrack.className).not.toMatch(/(?<!-|group-focus-visible:)(?<!group-aria-checked:group-focus-visible:)outline-offset-2/);
     rerender(<Switch aria-label="Sound" size="sm" checked={false} onChange={() => {}} />);
     expect(screen.getByRole("switch").firstElementChild).toHaveClass("h-5", "w-9");
   });

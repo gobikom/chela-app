@@ -200,6 +200,7 @@ pub async fn rig_task_between(
     drop(forking);
     between(&work);
     let info = lifecycle::TaskInfo {
+        ask: Default::default(),
         folder: "/tmp".into(),
         sandbox,
         model: "m1".into(),

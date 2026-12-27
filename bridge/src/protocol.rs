@@ -559,6 +559,13 @@ pub enum UiEvent {
         provider: Provider,
         skills: Option<u16>,
         connectors: Option<u16>,
+        /// Present (`true`) when this task asks before running commands (macOS, the person's switch).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ask_commands: Option<bool>,
+        /// Present (`true`) when the person wants to be asked and this task could not be: it runs
+        /// commands without asking, so the page holds Send until the setting is off.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ask_unmet: Option<bool>,
         /// chela's own skill names (chela main, after 1.55): charset-checked, at most
         /// [`crate::start_lists::MAX_SKILLS`]. Absent when chela did not report any.
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -51,6 +51,8 @@ export type ManagementState = {
   defaultModel: string | null;
   /** The host's remembered choices; null or absent when the host cannot save them. */
   preferences?: Preferences | null;
+  /** The last snapshot's `ask_available`. */
+  askAvailable?: boolean;
   /** The stored bot profiles; null or absent when the host cannot save them (then no bots UI). */
   bots?: Bot[] | null;
   /**
@@ -94,12 +96,14 @@ export type CreateOptions = {
   folder: string; sandbox?: SandboxPreset; model?: string; onRequest?: (request: string) => void;
   /** The folder is the untouched prefill of an imported or closed chat (Continue): the bridge also requires it to be an ordinary folder. */
   folderFromChat?: boolean;
+  /** "Ask before running commands" for this task; omitted, the host's saved choice applies. */
+  askCommands?: boolean;
 };
 type Command =
-  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true }
+  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean }
   | { type: "close"; task: TaskId }
   | { type: "bots"; request: string; base: Revision; bots: Bot[] }
-  | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"]; sidebar_collapsed: SavedPreferences["sidebarCollapsed"] } & Omit<SavedPreferences, "textSize" | "sidebarCollapsed">);
+  | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"]; sidebar_collapsed: SavedPreferences["sidebarCollapsed"]; ask_commands?: boolean } & Omit<SavedPreferences, "textSize" | "sidebarCollapsed" | "askCommands">);
 type Options = {
   token: string;
   update: (state: ManagementState) => void;
@@ -278,7 +282,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         publish({
           tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
-          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences, bots: event.bots,
+          models: event.models, defaultModel: event.defaultModel, preferences: event.preferences, bots: event.bots, askAvailable: event.askAvailable,
           preferencesRevision: event.preferencesRevision, botsRevision: event.botsRevision,
           snapshotSeq: (state.snapshotSeq ?? 0) + 1,
           // Launch facts belong to the managed session, not to an individual socket.
@@ -349,7 +353,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
   const send = (command: Command) => transmit(command) === "sent";
 
   /** `base` is the revision of the snapshot `preferences` was built from, never the client's latest. */
-  function savePreferences({ language, sandbox, model, theme, textSize, notifications, sidebarCollapsed }: SavedPreferences, base: Revision | null | undefined): SaveResult {
+  function savePreferences({ language, sandbox, model, theme, textSize, notifications, sidebarCollapsed, askCommands }: SavedPreferences, base: Revision | null | undefined): SaveResult {
     if (ended) return "offline";
     if (state.status !== "ready" || !ws) {
       publish({ preferenceOutcome: "not_sent" });
@@ -359,7 +363,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       publish({ preferenceOutcome: "not_sent" });
       return "unsupported";
     }
-    return transmit({ type: "preferences", request: newRequest(), base, language, sandbox, model, theme, text_size: textSize, notifications, sidebar_collapsed: sidebarCollapsed });
+    return transmit({ type: "preferences", request: newRequest(), base, language, sandbox, model, theme, text_size: textSize, notifications, sidebar_collapsed: sidebarCollapsed, ...(typeof askCommands === "boolean" && { ask_commands: askCommands }) });
   }
 
   /** The same shape as `savePreferences`, for the full bot list (replace, not merge). */
@@ -388,6 +392,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         ...(options.folderFromChat && { folder_from_chat: true as const }),
         ...(options.sandbox && { sandbox: options.sandbox }),
         ...(options.model && { model: options.model }),
+        ...(options.askCommands !== undefined && { ask_commands: options.askCommands }),
       }),
       });
     },

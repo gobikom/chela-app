@@ -55,6 +55,8 @@ export type HomeProps = {
   connected: boolean;
   /** Another command (a create, a close, a save) is waiting for the bridge. */
   busy: boolean;
+  /** A create is waiting for its result. */
+  creating?: boolean;
   /** This Home's own create is waiting. */
   sending: boolean;
   /** Held first messages of tasks that are gone, never taken by the bridge: read-only cards, each owned by its task. */
@@ -93,7 +95,7 @@ const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-t
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, restored = [], onDismissRestored, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, creating, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, restored = [], onDismissRestored, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
@@ -131,7 +133,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           </Notice>
         )}
         <HomeComposer value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
-          onFolder={onFolder} busy={sending || busy} focusKey={focusKey} modelOpen={modelOpen} onModelOpened={onModelOpened}
+          onFolder={onFolder} busy={sending || busy} frozen={sending || (creating ?? busy)} focusKey={focusKey} modelOpen={modelOpen} onModelOpened={onModelOpened}
           folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined}
           bot={selectedBot ? { emoji: selectedBot.emoji, name: botName(selectedBot, t("bots.unshown")), onClear: () => onSelectBot?.(null) } : undefined} />
         {/* Always mounted so a refusal or the wait is announced. */}

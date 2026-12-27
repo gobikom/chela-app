@@ -120,15 +120,24 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
     setEnded(null);
   }, [ended, sheet]);
 
+  // Below the shell's smallest width (zoom) the window can be left scrolled sideways towards the button: show the sidebar and the notice again.
+  const reveal = useCallback(() => {
+    notice.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    for (let el: HTMLElement | null = notice.current; el; el = el.parentElement) el.scrollLeft = 0;
+  }, []);
+
+  // "Ended elsewhere" takes no focus, but it must still be on screen.
+  useEffect(() => {
+    if (elsewhere !== null) reveal();
+  }, [elsewhere, reveal]);
+
   // The result takes focus and is brought into view (the dialog has just handed focus back to the button, so this runs after it). The new
   // row stays highlighted below. Once per result: coming back from a skill's details does not take focus again.
   useEffect(() => {
     if (result === null) return;
     notice.current?.focus({ preventScroll: true });
-    notice.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    // Below the shell's smallest width (zoom) the window can be left scrolled sideways towards the button: show the sidebar and the result again.
-    for (let el: HTMLElement | null = notice.current; el; el = el.parentElement) el.scrollLeft = 0;
-  }, [result]);
+    reveal();
+  }, [result, reveal]);
 
   const clearResult = useCallback(() => setResult(null), []);
   // What the sheet said goes in the same render as the sheet, or it would show on the page for a moment.

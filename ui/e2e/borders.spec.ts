@@ -122,27 +122,29 @@ test.describe("forced colors: selected and unselected states stay distinguishabl
     await page.keyboard.press("Tab");
     await expect(input).toBeFocused();
     expect(await input.evaluate((el) => el.matches(":focus-visible")), "keyboard focus").toBe(true);
-    // The ring is inside the track, so it must contrast with the track's own fill in both states: ButtonText on ButtonFace (off), HighlightText on Highlight (on).
-    const ringVsTrack = () => track.evaluate((el) => {
+    // Off: the ring is inside the track, ButtonText on the track's ButtonFace fill. On: it is outside the track with a gap, CanvasText on the page.
+    const canvasFill = await systemColor(page, "Canvas", "borderBottomColor");
+    const ringVs = (behind?: string) => track.evaluate((el, behind) => {
       const lum = (css: string) => {
         const [r, g, b] = (css.match(/[\d.]+/g) ?? []).slice(0, 3).map((v) => { const c = Number(v) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
       };
       const cs = getComputedStyle(el);
-      const [a, b] = [lum(cs.outlineColor), lum(cs.backgroundColor)].sort((x, y) => y - x) as [number, number];
-      return { ratio: (a + 0.05) / (b + 0.05), ring: cs.outlineColor, fill: cs.backgroundColor, offset: cs.outlineOffset, width: cs.outlineWidth };
-    });
+      const [a, b] = [lum(cs.outlineColor), lum(behind ?? cs.backgroundColor)].sort((x, y) => y - x) as [number, number];
+      return { ratio: (a + 0.05) / (b + 0.05), offset: cs.outlineOffset };
+    }, behind);
     const buttonText = await systemColor(page, "ButtonText");
-    const highlightText = await systemColor(page, "HighlightText");
+    const canvasText = await systemColor(page, "CanvasText");
     await input.press("Space"); // on -> off, focus stays
     await expect(input).not.toBeChecked();
     await expect.poll(() => track.evaluate((el) => getComputedStyle(el).outlineColor), "off: switch focus ring").toBe(buttonText);
-    expect((await ringVsTrack()).ratio, "off: ring vs track").toBeGreaterThanOrEqual(3);
-    expect((await ringVsTrack()).offset, "inset ring, no gap").toBe("-2px");
+    expect((await ringVs()).ratio, "off: ring vs track").toBeGreaterThanOrEqual(3);
+    expect((await ringVs()).offset, "inset ring, no gap").toBe("-2px");
     await input.press("Space"); // off -> on
     await expect(input).toBeChecked();
-    await expect.poll(() => track.evaluate((el) => getComputedStyle(el).outlineColor), "on: switch focus ring").toBe(highlightText);
-    expect((await ringVsTrack()).ratio, "on: ring vs track").toBeGreaterThanOrEqual(3);
+    await expect.poll(() => track.evaluate((el) => getComputedStyle(el).outlineColor), "on: switch focus ring").toBe(canvasText);
+    expect((await ringVs(canvasFill)).ratio, "on: ring vs page").toBeGreaterThanOrEqual(3);
+    expect((await ringVs(canvasFill)).offset, "outside the track, with a gap").toBe("2px");
     expect(await track.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("solid");
     // Track and thumb never share a fill, on or off.
     for (const [t, th] of [[offTrack, offThumb], [onTrack, onThumb]] as const) {

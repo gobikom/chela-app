@@ -69,7 +69,7 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
 /** What the deck gives the view so its "Continue in chela" composer starts a task exactly like Home's. */
 export type ContinueStart = {
   folder: string | null; recent: string[]; onFolder: (folder: string) => void;
-  full: boolean; connected: boolean; busy: boolean; sending: boolean; error: string | null;
+  full: boolean; connected: boolean; busy: boolean; creating?: boolean; sending: boolean; error: string | null;
   modelOpen?: boolean; onModelOpened?: () => void;
 };
 
@@ -86,7 +86,7 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
     <section aria-labelledby="continue-title" data-continue className="flex flex-col gap-2">
       <h2 id="continue-title" className="m-0 text-xs font-semibold tracking-[.04em] text-muted">{t("closed.continue_title")}</h2>
       <HomeComposer value={text} onChange={setText} onSend={() => onContinue(text)} reason={reason} folder={start.folder} recent={start.recent}
-        onFolder={start.onFolder} busy={start.sending || start.busy} modelOpen={start.modelOpen} onModelOpened={start.onModelOpened}
+        onFolder={start.onFolder} busy={start.sending || start.busy} frozen={start.sending || (start.creating ?? start.busy)} modelOpen={start.modelOpen} onModelOpened={start.onModelOpened}
         inputId={CONTINUE_ID} placeholder={t("closed.continue_placeholder")}
         folderErrorId={error?.startsWith("folder.error.") ? CONTINUE_ERROR : undefined} />
       <p id={CONTINUE_ERROR} role={error ? "alert" : "status"} className={error ? "text-sm text-warn" : start.sending ? "text-sm text-muted" : "sr-only"}>

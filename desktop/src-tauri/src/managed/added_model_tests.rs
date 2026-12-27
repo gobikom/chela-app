@@ -173,7 +173,7 @@ async fn removing_the_remembered_model_falls_back_with_the_note_and_an_older_wri
     assert_ne!(managed.revisions().0.value(), before.value());
     // A preferences write built before the change is refused.
     assert_eq!(
-        managed.set_preferences(before, None, None, None, None, None, None, None),
+        managed.set_preferences(before, None, None, None, None, None, None, None, None),
         Save::Stale
     );
     // Removing a model that was not remembered does not touch the revision.
@@ -421,6 +421,7 @@ async fn a_start_whose_model_was_removed_before_prepare_is_refused_and_spawns_no
         folder: None,
         sandbox: None,
         model: Some(model.clone()),
+        ask: Default::default(),
     };
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let (done_tx, done_rx) = mpsc::channel();
@@ -491,7 +492,17 @@ async fn a_model_added_by_id_survives_a_restart_and_reaches_the_launch_task() {
     let offered = Catalog::with_added(DEFAULT, &[], &[BY_ID.to_owned()]).unwrap();
     let base = managed.revisions().0;
     assert_eq!(
-        managed.set_preferences(base, None, None, offered.get(BY_ID), None, None, None, None),
+        managed.set_preferences(
+            base,
+            None,
+            None,
+            offered.get(BY_ID),
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
         Save::Written
     );
     assert_eq!(saved(&prefs)["model"], BY_ID);

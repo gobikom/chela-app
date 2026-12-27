@@ -170,7 +170,10 @@ it("Send creates the task with the chosen folder, Safety and (non-default) model
   await u.click(plusButton());
   await u.click(safetyChip());
   await u.click(screen.getByRole("radio", { name: /Read only/ }));
-  // A pick closes the popover and focus goes back to the chip that opened it.
+  // A Safety pick keeps the menu open (the switch under the levels can then be reached); Esc closes it, back to its chip.
+  await flushUi();
+  expect(screen.getByRole("dialog")).toBeVisible();
+  await u.keyboard("{Escape}");
   await flushUi();
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(safetyChip()).toHaveFocus();

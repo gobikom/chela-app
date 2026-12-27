@@ -1,0 +1,138 @@
+//! Whether the chela a task runs offers its approval channel with `--approval-commands`:
+//! `chela doctor --json` reports `approval_channel.available`. Anything but a literal `true`
+//! is "no": an older chela (exit 2, nothing on stdout), JSON without the field, other text, too
+//! much text, no answer in time, a failed spawn. The exit code is not read. Nothing chela wrote
+//! is logged or kept.
+
+use std::{
+    io::Read as _,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, MutexGuard, mpsc},
+    time::{Duration, SystemTime},
+};
+
+/// How long one `chela doctor --json` may take.
+pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(3);
+/// More than this on stdout is not the report.
+const OUTPUT_MAX: u64 = 64 * 1024;
+/// Binaries remembered at once; a launch uses one.
+const CACHE_MAX: usize = 8;
+
+/// One executable as it is on disk now: a replaced or rewritten file gets another key.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Key {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    file: (u64, u64),
+    changed: (i64, i64),
+}
+
+fn key(path: &Path) -> Option<Key> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let (file, changed) = {
+        use std::os::unix::fs::MetadataExt as _;
+        ((meta.dev(), meta.ino()), (meta.ctime(), meta.ctime_nsec()))
+    };
+    #[cfg(not(unix))]
+    let (file, changed) = ((0, 0), (0, 0));
+    Some(Key {
+        path: path.to_owned(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        file,
+        changed,
+    })
+}
+
+/// Only `true` answers and refusals at a start are remembered; every other answer is asked again.
+static KNOWN: Mutex<Vec<(Key, bool)>> = Mutex::new(Vec::new());
+
+fn known() -> MutexGuard<'static, Vec<(Key, bool)>> {
+    KNOWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn remember(key: Key, available: bool) {
+    let mut known = known();
+    known.retain(|(k, _)| k.path != key.path);
+    if known.len() >= CACHE_MAX {
+        known.remove(0);
+    }
+    known.push((key, available));
+}
+
+/// `program` is the resolved path the task launch executes.
+pub(crate) fn available(program: &Path, wait: Duration) -> bool {
+    let Some(before) = key(program) else {
+        return false;
+    };
+    if let Some((_, answer)) = known().iter().find(|(k, _)| *k == before) {
+        return *answer;
+    }
+    let answer = report(program, wait).is_some_and(|out| says_available(&out));
+    // Not remembered when the file changed while it answered.
+    if answer && key(program).as_ref() == Some(&before) {
+        remember(before, true);
+    }
+    answer
+}
+
+/// chela refused the flags at a start although it said it had them: "no" for this file.
+pub(crate) fn refused(program: &Path) {
+    if let Some(key) = key(program) {
+        remember(key, false);
+    }
+}
+
+/// `true` only for a JSON object whose `approval_channel.available` is the boolean `true`.
+fn says_available(stdout: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(stdout)
+        .is_ok_and(|v| v["approval_channel"]["available"] == serde_json::Value::Bool(true))
+}
+
+/// The whole stdout of `program doctor --json`; `None` if it cannot start, does not end its
+/// output within `wait`, or writes more than [`OUTPUT_MAX`]. The child (on unix its whole
+/// process group) is killed and reaped before this returns.
+fn report(program: &Path, wait: Duration) -> Option<Vec<u8>> {
+    let mut cmd = Command::new(program);
+    cmd.args(["doctor", "--json"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(home) = super::start::chela_home_absolute() {
+        cmd.env("CHELA_HOME", home);
+    }
+    #[cfg(unix)]
+    super::start::isolate_probe(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    let out = child.stdout.take();
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("chela-doctor".into())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let read = out.map(|out| out.take(OUTPUT_MAX + 1).read_to_end(&mut bytes));
+            if matches!(read, Some(Ok(_))) {
+                let _ = tx.send(bytes);
+            }
+        });
+    let answer = reader
+        .ok()
+        .and_then(|_| rx.recv_timeout(wait).ok())
+        .filter(|bytes| bytes.len() as u64 <= OUTPUT_MAX);
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: the child leads its own group and is not yet reaped, so the number is still its.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    answer
+}
+
+#[cfg(all(test, unix))]
+mod tests;

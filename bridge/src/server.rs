@@ -49,7 +49,7 @@ pub(crate) struct Controller {
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
     turn: watch::Sender<crate::turn_view::TurnView>,
-    /// Whether chela runs with `--approval-channel` (Linux only, chela#1008).
+    /// Whether chela runs with `--approval-channel` (Linux, or a macOS task that asks).
     approval_channel: bool,
     /// The fixed `task_info` frame, sent once per socket on attach.
     info: String,
@@ -503,7 +503,7 @@ async fn serve_controller<S, E>(
     {
         return;
     }
-    // Off Linux chela runs without its approval channel (chela#1008): tell each socket once,
+    // Without its approval channel (chela#1008): tell each socket once,
     // on attach only (Activity is not cleared on lag, so a resend there would duplicate it).
     if !slot.0.approval_channel
         && socket

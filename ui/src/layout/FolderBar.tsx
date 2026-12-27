@@ -39,6 +39,8 @@ export function FolderBar() {
           {`· ${level}`}
         </span>
       )}
+      {info.askCommands && " "}
+      {info.askCommands && <span className="shrink-0 max-[720px]:shrink">{`· ${t("safety.ask")}`}</span>}
     </p>
   );
 }

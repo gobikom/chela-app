@@ -6,7 +6,7 @@
 //! thread; a terminal event records the end first, then stops what it took (bounded OS wait).
 use crate::{
     diag::{self, Notice},
-    life::{Activated, Life, Stop, TaskAdmission},
+    life::{Activated, Life, Stop},
     managed::Managed,
     nav,
     preferences::PreferencesStore,
@@ -648,6 +648,7 @@ pub(crate) fn start_bridge(handle: AppHandle) {
         observe_task_terminal(&handle, id);
     }
     managed(&handle).publish(life(&handle));
+    schedule_ask_check(handle.clone());
     schedule_management(handle.clone());
     // The worker's JoinHandle is awaited, never dropped: a panic still reaches `on_ready`. The
     // supervisor below is unobserved; an app exit ends `Life`, which stops what it still holds.
@@ -797,6 +798,16 @@ pub(crate) fn setup_config_dir(handle: &AppHandle) -> (Option<PathBuf>, bool) {
     (config_dir, reads_file)
 }
 
+/// Asks chela off the main thread whether it can ask before running commands, and publishes a
+/// changed answer: after launch, and after each start (a replaced chela, or one that refused).
+fn schedule_ask_check(handle: AppHandle) {
+    tauri::async_runtime::spawn_blocking(move || {
+        if managed(&handle).refresh_ask_availability() {
+            managed(&handle).publish(life(&handle));
+        }
+    });
+}
+
 fn schedule_setup_check(handle: AppHandle, cwd: PathBuf, version: Option<ChelaVersion>) {
     let (config_dir, reads_file) = setup_config_dir(&handle);
     managed(&handle).set_setup_inputs(crate::managed::SetupInputs {
@@ -875,51 +886,21 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
                 stop_log::warning("chela-app: task model not offered\n".into());
                 return Disposition::Denied;
             }
-            let prepare = || managed(handle).prepare(start.clone());
-            match life(handle).prepare_task(request.value(), prepare) {
-                Ok(TaskAdmission::Started(id, pending)) => {
+            let recheck = || schedule_ask_check(handle.clone());
+            match managed(handle).create_task(life(handle), request.value(), start, recheck) {
+                Ok((id, pending)) => {
                     observe_task_terminal(handle, id);
                     managed(handle).publish(life(handle));
                     await_task(handle.clone(), id, pending, start.folder.clone());
                     Disposition::Accepted
                 }
-                Ok(TaskAdmission::Duplicate) => Disposition::Duplicate,
-                Ok(TaskAdmission::NotVisible)
-                | Err(
-                    AdmissionError::Quitting
-                    | AdmissionError::AtCapacity
-                    | AdmissionError::GenerationExhausted,
-                ) => Disposition::Denied,
-                Err(AdmissionError::Prepare(_)) => {
-                    stop_log::warning("chela-app: task preparation failed\n".into());
-                    Disposition::Denied
-                }
+                Err(answer) => answer,
             }
         }
-        TaskCommand::Preferences {
-            base,
-            language,
-            sandbox,
-            model,
-            theme,
-            text_size,
-            notifications,
-            sidebar_collapsed,
-            ..
-        } => {
+        TaskCommand::Preferences { .. } => {
             let preferences = managed(handle);
             let before = preferences.appearance().0;
-            let disposition = preferences.apply_preferences(
-                life(handle),
-                *base,
-                *language,
-                *sandbox,
-                model.as_ref(),
-                *theme,
-                *text_size,
-                *notifications,
-                *sidebar_collapsed,
-            );
+            let disposition = preferences.apply_preferences_command(life(handle), command);
             // A refused save leaves memory alone. A disk failure still keeps the choice in memory.
             if before != preferences.appearance().0 {
                 let app = handle.clone();
@@ -1005,6 +986,7 @@ fn on_task_ready(
     ready: Result<TaskReady, String>,
     folder: Option<WorkFolder>,
 ) {
+    schedule_ask_check(handle.clone());
     let Ok(ready) = ready else {
         if let Some(stop) = life(handle).fail_task(id) {
             request_task_stop(&stop);
@@ -2109,7 +2091,7 @@ const SIGN_IN_REASONS: [&str; 4] = [
 ];
 
 /// Fixed error texts, matched whole (or followed by the bridge's own `"; "` teardown note).
-const EXACT_REASONS: [(&str, &str); 24] = [
+const EXACT_REASONS: [(&str, &str); 26] = [
     (NO_FILE, "settings_missing"),
     (NO_FILE_INSTALLED, "settings_missing"),
     (PARTIAL, "settings_partial"),
@@ -2129,6 +2111,10 @@ const EXACT_REASONS: [(&str, &str); 24] = [
         "approval_refused",
     ),
     (chela_bridge::wire::SANDBOX_REFUSED, "sandbox_refused"),
+    // "Ask before running commands" was on for the launch task and chela would not take it.
+    // Choosing an updated chela in the settings fixes it.
+    (chela_bridge::wire::ASK_REFUSED, "chela_version"),
+    (chela_bridge::wire::ASK_UNAVAILABLE, "chela_version"),
     ("chela stdout closed before process_start", "chela_ended"),
     ("chela closed stdout before readiness", "chela_ended"),
     ("too many chela events before readiness", "chela_ended"),
@@ -2380,6 +2366,8 @@ mod tests {
         assert_eq!(launch.fragment(), Some("t=fixture&th=system&ts=m"));
     }
 
+    #[cfg(target_os = "linux")]
+    use crate::life::TaskAdmission;
     use crate::settings::Settings;
     use std::{cell::Cell, fs};
 

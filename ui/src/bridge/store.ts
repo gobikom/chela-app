@@ -267,6 +267,8 @@ export type State = {
     skillDetails?: true;
     /** This chela loads a skill named in a prompt's `skill` (chela >= 1.62.0); otherwise a skill message goes as plain `/name args` text. */
     skillPrompts?: true;
+    /** This task asks before running commands (a host where that is a setting), or was to and cannot. */
+    askCommands?: true; askUnmet?: true;
     /** This chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0, chela#536); without it skills stay off there. */
     skillsOnClaudeCode?: true;
     /** The id this open chat is saved under when its task closes (#488): the desktop also keeps a safety copy of it under the same id. */
@@ -729,7 +731,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.history_id && { historyId: event.history_id }) } };
+            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.history_id && { historyId: event.history_id }) } };
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
             // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,
