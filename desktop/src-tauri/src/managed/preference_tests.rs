@@ -2062,3 +2062,69 @@ async fn a_start_that_cannot_be_prepared_asks_chela_again_once() {
     assert!(!managed.refresh_ask_availability());
     managed.close_listener();
 }
+
+/// Allow all lives only in the one task started with it: a saved file cannot hold it, and after
+/// such a task the file, the next launch's options and a relaunch are what they were before.
+#[tokio::test(flavor = "current_thread")]
+async fn allow_all_is_never_remembered_or_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    // A file that claims it (hand-edited) reads as the default Safety.
+    write(&prefs, json!({"version":1,"sandbox":"allow-all"}));
+    let argv = launch_argv(dir.path(), Some(PreferencesStore::in_dir(&prefs))).await;
+    assert!(!argv.contains("allow-all"), "{argv}");
+    assert_eq!(argv.contains("--sandbox workspace-write"), SANDBOX_CHOICE);
+
+    write(&prefs, json!({"version":1,"sandbox":"read-only"}));
+    let (exe, record) = fixture(dir.path());
+    // As the real chela answers an Allow all start.
+    let answering = fs::read_to_string(&exe).unwrap().replace(
+        r#""version":"1.50.0""#,
+        r#""version":"1.50.0","policy":"allow-all""#,
+    );
+    fs::write(&exe, answering).unwrap();
+    let _ = fs::remove_file(&record);
+    let managed = Managed::default();
+    managed
+        .start(
+            config(dir.path(), &exe, DEFAULT),
+            &extras(),
+            Some(PreferencesStore::in_dir(&prefs)),
+        )
+        .unwrap();
+    let life = life();
+    let launch = life
+        .prepare(|| managed.prepare(managed.launch_start()))
+        .unwrap()
+        .unwrap();
+    let ready = timeout(LIMIT, launch.ready()).await.unwrap().unwrap();
+    let id = life.initial_id().unwrap();
+    assert!(matches!(
+        life.activate(|startup| managed.attach(id, startup, ready)),
+        crate::life::Activated::Published
+    ));
+    assert!(life.revealed());
+    let before = fs::read(prefs.join(FILE_NAME)).unwrap();
+    let remembered = managed.launch_start();
+    let start = TaskStart {
+        sandbox: Some(chela_bridge::wire::SandboxPreset::AllowAll),
+        ..TaskStart::default()
+    };
+    let (_, pending) = managed
+        .create_task(&life, 1, &start, || panic!("the start was refused"))
+        .unwrap();
+    let _ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
+    let ran = fs::read_to_string(&record).unwrap();
+    assert!(
+        ran.lines().last().unwrap().contains("--policy allow-all"),
+        "{ran}"
+    );
+    assert_eq!(fs::read(prefs.join(FILE_NAME)).unwrap(), before);
+    assert_eq!(managed.launch_start(), remembered);
+    managed.close_listener();
+    drop(life);
+    // A relaunch over the same folder.
+    let again = launch_argv(dir.path(), Some(PreferencesStore::in_dir(&prefs))).await;
+    assert!(!again.contains("allow-all"), "{again}");
+    assert_eq!(again.contains("--sandbox read-only"), SANDBOX_CHOICE);
+}
