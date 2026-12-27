@@ -6,7 +6,7 @@ const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), selec
 /**
  * A modal dialog (`rounded-2xl`, `shadow-modal`, `raised`) over a dimmed scrim, 460px wide at most. It is portalled to `<body>`; every other child of
  * `<body>` is `inert` while it is open, Tab and Shift+Tab stay inside it, and focus goes to the first `[data-autofocus]` (else the first control) when it
- * opens and back to what had it (or `opener`) when it closes. Esc calls `onEscape` (default `onClose`): a caller whose work cannot be undone passes a function that
+ * opens and back to what had it (or `opener`) when it closes. A click on the scrim moves nothing: focus stays in the dialog. Esc calls `onEscape` (default `onClose`): a caller whose work cannot be undone passes a function that
  * does nothing. The caller names it with `label` (or `labelledBy`, the id of its heading). `className` is for layout only.
  */
 export function Dialog({ label, labelledBy, onClose, onEscape, opener: openedBy, children, className = "" }: {
@@ -67,7 +67,8 @@ export function Dialog({ label, labelledBy, onClose, onEscape, opener: openedBy,
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, []);
   return createPortal(
-    <div ref={root} data-dialog-scrim="" className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4">
+    <div ref={root} data-dialog-scrim="" onMouseDown={(event) => { if (event.target === event.currentTarget) event.preventDefault(); }}
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-black/45 p-4">
       <div ref={box} role="dialog" aria-modal="true" aria-label={labelledBy === undefined ? label : undefined} aria-labelledby={labelledBy} tabIndex={-1}
         className={`max-h-[calc(100vh-32px)] w-full max-w-[460px] overflow-auto rounded-2xl border border-line-subtle bg-raised text-fg shadow-modal focus:outline-none ${className}`}>
         {children}

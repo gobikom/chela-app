@@ -517,3 +517,53 @@ fn only_a_change_takes_the_one_at_a_time_lock_so_a_list_is_never_busy() {
     assert!(Running::take().is_none());
     drop(held);
 }
+
+#[test]
+fn the_import_requests_are_closed_and_the_page_never_sends_a_path() {
+    let parse = serde_json::from_str::<Request>;
+    assert_eq!(
+        parse(r#"{"action":"import_support"}"#).unwrap(),
+        Request::ImportSupport
+    );
+    assert!(parse(r#"{"action":"pick","kind":"folder"}"#).is_ok());
+    assert!(parse(r#"{"action":"pick","kind":"file"}"#).is_ok());
+    let import =
+        parse(r#"{"action":"import","folder":"~/x","pick":1,"name":"a","replace":false}"#).unwrap();
+    assert!(one_at_a_time(&import));
+    assert_eq!(folder_of(&import), Some("~/x"));
+    for bad in [
+        r#"{"action":"pick","kind":"any"}"#,
+        r#"{"action":"pick","kind":"file","path":"/etc/passwd"}"#,
+        r#"{"action":"import","folder":"~/x","path":"/a","name":"a","replace":false}"#,
+        r#"{"action":"import","folder":"~/x","pick":1,"path":"/a","name":"a","replace":false}"#,
+        r#"{"action":"import","folder":"~/x","pick":1,"name":"a"}"#,
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn an_import_into_a_folder_that_is_gone_says_so_and_runs_nothing() {
+    let gone = tempfile::tempdir().unwrap();
+    let raw = gone.path().join("moved").display().to_string();
+    let import = Request::Import {
+        folder: raw.clone(),
+        pick: 1,
+        name: "demo".to_owned(),
+        replace: false,
+    };
+    let none = Path::new("/nonexistent-chela");
+    assert_eq!(
+        in_folder(none, &raw, &import, &Cancel::default()),
+        Reply::ImportRefused {
+            code: import::ImportCode::CwdUnresolved
+        }
+    );
+    let list = Request::List {
+        folder: raw.clone(),
+    };
+    assert_eq!(
+        in_folder(none, &raw, &list, &Cancel::default()),
+        Reply::Failed
+    );
+}

@@ -5,6 +5,7 @@ import { NameList } from "./NameList";
 import { NOTE, SECTION, skillsOffered } from "./screen";
 import { Card } from "../ui/Card";
 import { Notice } from "../ui/Notice";
+import { ImportSkillButton, ImportSkillNotice, ImportSkillSheet, useImportSkill, type Imported } from "./ImportSkill";
 import { BuiltinRow, SkillListError, SkillStatus, SwitchRow, UnknownRow, useSkillSwitches } from "./skill-switches";
 import { Disclosure } from "../ui/Disclosure";
 import type { SkillSource } from "../protocol";
@@ -34,7 +35,38 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set<string>(["other"]));
   const root = useRef<HTMLDivElement>(null);
   // The on/off switches (#225): only where the desktop can list this folder's skills through chela. Otherwise the screen is the read-only one below.
-  const { sw, listError } = useSkillSwitches(info?.folder ?? null, showNames);
+  const { sw, listError, reload, clearMessage } = useSkillSwitches(info?.folder ?? null, showNames);
+  // "Import skill…" (#225): offered only where the desktop says this chela can import.
+  const imp = useImportSkill(info?.folder ?? null, showNames, reload);
+  const result = imp.result;
+  // "Go to its switch" may be owed to a row that is not drawn yet (its list is being read, or its group is only now opening).
+  const owed = useRef<{ name: string; from: Element | null } | null>(null);
+  // A result: the new row's group is opened, and an older on/off confirmation goes (one confirmation at a time).
+  useEffect(() => {
+    owed.current = null;
+    if (result === null) return;
+    clearMessage();
+    setClosed((now) => { const next = new Set(now); next.delete("project_skills"); return next; });
+  }, [result, clearMessage]);
+  const { trigger } = imp;
+  useEffect(() => {
+    const want = owed.current;
+    if (want === null) return;
+    const el = [...(root.current?.querySelectorAll<HTMLElement>("[data-switch]") ?? [])].find((item) => item.dataset.switch === want.name);
+    if (!el) return;
+    owed.current = null;
+    // Only if the person is still where they asked from: never pull focus from somewhere they went.
+    const at = document.activeElement;
+    if (at === null || at === document.body || at === trigger.current || at === want.from) el.focus();
+  });
+  // A switch change is the next action: the "New" highlight ends.
+  const { clearResult } = imp;
+  const switching = sw?.saving ?? null;
+  useEffect(() => { if (switching !== null) clearResult(); }, [switching, clearResult]);
+  const toSwitch = (name: string) => {
+    owed.current = { name, from: document.activeElement };
+    setClosed((now) => { const next = new Set(now); next.delete("project_skills"); return next; });
+  };
   // The row to give focus back to when the details close (Back or Esc).
   const returnTo = useRef<string | null>(null);
   const detailOpen = showNames && skill !== null;
@@ -58,7 +90,12 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   const groups = GROUPS.map((source) => ({ source, names: list?.items.filter((item) => item.source === source).map((item) => item.name) ?? [] })).filter((g) => g.names.length > 0);
   return (
     <div ref={root}>
-      <p className="text-13 text-muted">{t("skills.intro")}</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <p className="min-w-0 text-13 text-muted">{t("skills.intro")}</p>
+        {imp.supported && <ImportSkillButton imp={imp} />}
+      </div>
+      {imp.supported && <ImportSkillNotice imp={imp} onSwitch={toSwitch} />}
+      {imp.supported && <ImportSkillSheet imp={imp} listing={sw?.listing ?? null} />}
       <h2 className={SECTION}>{t("skills.this_task")}</h2>
       <Card size="sm">
         <p className="font-semibold">
@@ -66,7 +103,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
         </p>
         {!skillsOffered(info) && <p className="text-muted">{t("skills.agent_model")}</p>}
       </Card>
-      {showNames && sw && <Switched sw={sw} closed={closed} setClosed={setClosed} open={open} />}
+      {showNames && sw && <Switched sw={sw} closed={closed} setClosed={setClosed} open={open} imported={result} />}
       {showNames && !sw && (
         <>
           <h2 className={SECTION}>{t("skills.names_title")}</h2>
@@ -87,7 +124,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
         </>
       )}
       <h2 className={SECTION}>{t("skills.add_title")}</h2>
-      <p className="text-sm">{t("skills.add")}</p>
+      <p className="text-sm">{t(imp.supported ? "skills.imp.add" : "skills.add")}</p>
       {/* Where chela's "/" list is not offered (Claude Code model, older chela), "start your message with /" would promise what is not there. */}
       {skillsOffered(info) && (
         <>
@@ -105,7 +142,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
  * The list with switches (#225, design option A): the global notice, the confirmation line, the source groups with a switch on every row,
  * the names that are off but no longer installed (Remove from list), and chela's built-in skills (always on). A name opens its details.
  */
-function Switched({ sw, closed, setClosed, open }: { sw: Switches; closed: ReadonlySet<string>; setClosed: (update: (now: ReadonlySet<string>) => ReadonlySet<string>) => void; open: (name: string) => void }) {
+function Switched({ sw, closed, setClosed, open, imported }: { imported: Imported | null; sw: Switches; closed: ReadonlySet<string>; setClosed: (update: (now: ReadonlySet<string>) => ReadonlySet<string>) => void; open: (name: string) => void }) {
   const { t } = useTranslation();
   const { listing } = sw;
   const flip = (key: string) => setClosed((now) => { const next = new Set(now); if (!next.delete(key)) next.add(key); return next; });
@@ -118,7 +155,8 @@ function Switched({ sw, closed, setClosed, open }: { sw: Switches; closed: Reado
       {groups.map(({ source, rows }) => (
         <Disclosure key={source} className="mb-3" label={t(`skills.group_${source}`)} count={rows.length} open={!closed.has(source)} onToggle={() => flip(source)}>
           <Card as="ul" variant="list" size="sm">
-            {rows.map((row) => <SwitchRow key={row.name} name={row.name} enabled={row.enabled} sw={sw} onOpen={() => open(row.name)} />)}
+            {rows.map((row) => <SwitchRow key={row.name} name={row.name} enabled={row.enabled} sw={sw} onOpen={() => open(row.name)}
+              imported={row.source === "project_skills" && imported?.name === row.name ? imported : undefined} />)}
           </Card>
         </Disclosure>
       ))}
