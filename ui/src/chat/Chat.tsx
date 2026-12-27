@@ -45,6 +45,8 @@ import { HelperAnnouncer, HelpersContext, type HelpersView } from "./HelperCard"
 import { turnStatus, useProgressAnnouncer, type TurnStatusView } from "./turn-status";
 import { usePacedText } from "./usePacedText";
 import type { Step, TurnSummary } from "../bridge/store";
+import { AskNotice } from "../layout/AskNotice";
+import { useSafetyChoice } from "../layout/safety";
 
 const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
 
@@ -371,6 +373,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const online = useOnline();
   const onlineNow = useRef(online);
   onlineNow.current = online;
+  const askBlockedNow = useRef(false);
   // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
   // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
   const busy = running || waiting;
@@ -384,10 +387,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const raw = textOf(message);
       const text = raw.trim();
       if (!text) return;
-      if (!onlineNow.current) {
+      if (!onlineNow.current || askBlockedNow.current) {
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(raw), 0);
-        throw new Error("offline");
+        throw new Error(onlineNow.current ? "ask_unavailable" : "offline");
       }
       const sent = sendTyped(client, owner, text, (name) => { lastSkill.current = name; });
       if (sent !== true) {
@@ -456,7 +459,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const reconnecting = interactive && stopped === null && everOpen.current && (connection === "closed" || connection === "connecting");
   const sendFailed = interactive && stopped === null ? failedPrompt : null;
   // Retry goes through the composer's own guards.
-  const canRetry = connection === "open" && !busy && online && !messages.some((m) => m.promptStatus === "pending");
+  // This task was to ask before commands and its chela cannot: nothing is sent to it while asking is still on.
+  const { ask } = useSafetyChoice();
+  const askBlocked = useOwner((s) => s.taskInfo?.askUnmet === true) && ask !== false;
+  askBlockedNow.current = askBlocked;
+  const canRetry = connection === "open" && !busy && online && !askBlocked && !messages.some((m) => m.promptStatus === "pending");
   const note =
     !interactive || stopped !== null ? null
       : connection !== "open" ? (reconnecting ? null : t(`status.${connection}`))
@@ -602,6 +609,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             <Notice shape="strip" tone="warn" title={t("status.reconnecting")}>{t("status.reconnecting_body")}</Notice>
           )}
         </div>
+        {askBlocked && <div className="px-4 pb-2"><AskNotice /></div>}
         <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => setFailedPrompt(null)} onSkill={(name) => { lastSkill.current = name; }} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
@@ -650,8 +658,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                   </Button>
                 </ComposerPrimitive.Cancel>
               </ThreadPrimitive.If>
-            ) : !online ? (
-              <TipButton reason={t("offline.send_reason")} side="above-end" className={buttonClasses({ shape: "round" })}>
+            ) : !online || askBlocked ? (
+              <TipButton reason={t(online ? "safety.ask_unavailable" : "offline.send_reason")} side="above-end" className={buttonClasses({ shape: "round" })}>
                 <span className="sr-only">{t("chat.send")}</span>
                 <SendGlyph />
               </TipButton>

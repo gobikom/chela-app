@@ -398,6 +398,15 @@ describe("protocol mirror", () => {
     for (const odd of [false, "true", 1, null, {}]) expect(info({ skills_on_claude_code: odd })).not.toHaveProperty("skills_on_claude_code");
     expect(info({})).not.toHaveProperty("skills_on_claude_code");
   });
+  it("keeps task_info.ask_commands and ask_unmet only when exactly true, from the shared fixture", () => {
+    const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_ask.json"), "utf8").trim();
+    expect(classifyEvent(golden)).toMatchObject({ kind: "known", event: { type: "task_info", ask_commands: true } });
+    const info = (extra: object) => parseEvent(JSON.stringify({ type: "task_info", folder: "~/w", sandbox: null, model: "m1", provider: "claude_code", skills: null, connectors: null, confined: false, ...extra }));
+    for (const key of ["ask_commands", "ask_unmet"] as const) {
+      expect(info({ [key]: true })).toMatchObject({ [key]: true });
+      for (const odd of [false, "true", 1, null, {}]) expect(info({ [key]: odd })).not.toHaveProperty(key);
+    }
+  });
   it("reads skills_on_claude_code from the shared fixture", () => {
     const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/task_info_skills_on_claude_code.json"), "utf8").trim();
     expect(classifyEvent(golden)).toMatchObject({ kind: "known", event: { type: "task_info", skill_prompts: true, skills_on_claude_code: true } });

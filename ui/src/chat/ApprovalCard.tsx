@@ -48,7 +48,7 @@ export function actionView(text: string): ActionView {
   };
 }
 
-/** The Allow shortcut as this platform's keyboard writes it (approvals happen on Linux, where there is no ⌘). */
+/** The Allow shortcut as this platform's keyboard writes it (⌘ on a Mac, Ctrl elsewhere). */
 function allowKeys(): string {
   const platform = typeof navigator === "undefined" ? "" : navigator.platform;
   return /Mac|iPhone|iPad/.test(platform) ? "⌘⏎" : "Ctrl ⏎";
@@ -88,6 +88,13 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   const owner = useOwnerStore();
   // Only this card's own answer disables it; a refusal of it (store `REPLY_REFUSED`) clears it, and no other card's.
   const sending = useOwner((s) => s.answering === ask.id);
+  // What an allowed command still cannot do, said where the decision is made: only for a command of a task that asks,
+  // and only when chela is kept to the folder under a level that has that limit.
+  const limit = useOwner((s) => {
+    const info = s.taskInfo;
+    if (ask.kind !== "command" || !info?.askCommands || !info.confined) return null;
+    return info.sandbox === "read-only" ? "safety.ask_read" : info.sandbox === "workspace-write" ? "safety.ask_edit" : null;
+  });
   // Stop reached the bridge: chela is ending the turn, which settles this ask. Nothing more is sent for it.
   const stopping = useOwner((s) => s.stopSent);
   const title = useId();
@@ -168,6 +175,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       </div>
       <h3 id={title} className="m-0 text-base font-semibold leading-[1.4]">{t(`approval.title.${ask.kind}`)}</h3>
       <p className="m-0 text-13.5 text-text2">{t(`approval.caution.${ask.kind}`)}</p>
+      {limit !== null && <p data-approval-limit className="m-0 text-13.5 text-text2">{t(limit)}</p>}
       {notWhole && <p id={partial} className="m-0 text-13.5 text-warn">{t(warning)}</p>}
       {visible && (
         <>

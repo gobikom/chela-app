@@ -7,14 +7,14 @@ import { forgetLanguage, isOffered, rememberLanguage } from "../i18n";
 import { useModelChoice } from "./model-choice";
 import { DEFAULT_SAFETY, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 
-export type Control = "language" | "sandbox" | "model" | "theme" | "textSize" | "notifications" | "sidebarCollapsed";
+export type Control = "language" | "sandbox" | "askCommands" | "model" | "theme" | "textSize" | "notifications" | "sidebarCollapsed";
 /** What a control just changed to. A model is its id; the default model is sent as null. */
-type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize; notifications?: boolean; sidebarCollapsed?: boolean };
+type Change = { language?: PreferenceLanguage; sandbox?: SafetyChoice; model?: string; theme?: Theme; textSize?: TextSize; notifications?: boolean; sidebarCollapsed?: boolean; askCommands?: boolean };
 /** What `stage` accepts: a `Change`, plus the default model as null (a re-applied default pick, #404). */
 type Staged = Omit<Change, "model"> & { model?: string | null };
 
 /** The Settings tab each saved control lives on: the not-saved notice and the apply-again action show only there (#427, #404). */
-export const TAB_OF: Record<Control, "ai" | "safety" | "display"> = { model: "ai", sandbox: "safety", language: "display", theme: "display", textSize: "display", notifications: "display", sidebarCollapsed: "display" };
+export const TAB_OF: Record<Control, "ai" | "safety" | "display"> = { model: "ai", sandbox: "safety", askCommands: "safety", language: "display", theme: "display", textSize: "display", notifications: "display", sidebarCollapsed: "display" };
 
 /** What a `stale` refusal dropped, kept for one explicit "Apply my change again" (#404): the values the refused write carried. */
 type Offer = { values: Partial<Preferences>; at: number | undefined };
@@ -118,7 +118,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
   const i18nRef = useRef(i18n);
   i18nRef.current = i18n;
   const mode = useSafetyMode();
-  const { setPreset } = useSafetyChoice();
+  const { setPreset, setAsk } = useSafetyChoice();
   const { select, reset, defaultModel, models } = useModelChoice();
   const touched = useRef(new Set<Control>());
   // While held, a control's revert target is the value the host accepted (`values`), not the old snapshot still on the page.
@@ -201,7 +201,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
   const replay = useCallback((from?: HTMLElement | null) => { setOpener(from ?? null); setReplaying(true); }, []);
 
   // Fill in from the snapshot, but only when what the host holds changed, and never over a control the person changed.
-  const signature = preferences ? `${preferences.language}|${preferences.sandbox}|${preferences.model}|${preferences.theme}|${preferences.textSize}|${mode}` : null;
+  const signature = preferences ? `${preferences.language}|${preferences.sandbox}|${preferences.model}|${preferences.theme}|${preferences.textSize}|${preferences.askCommands}|${mode}` : null;
   useEffect(() => {
     if (!preferences || signature === applied.current) return;
     applied.current = signature;
@@ -215,6 +215,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     }
     // Safety is only used when the host lets a new task choose it.
     if (!touched.current.has("sandbox") && mode === "choose") setPreset(host.sandbox ?? DEFAULT_SAFETY);
+    if (!touched.current.has("askCommands")) setAsk(host.askCommands === true);
     if (!touched.current.has("model")) {
       if (host.model) select(host.model);
       else reset();
@@ -224,7 +225,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     if (theme !== undefined) setTheme(theme);
     if (size !== undefined) setTextSize(size ?? "m");
     applyAppearance({ theme, size });
-  }, [preferences, signature, mode, i18n, setPreset, select, reset, resync]);
+  }, [preferences, signature, mode, i18n, setPreset, setAsk, select, reset, resync]);
 
   // The catalog dropped a model the person picked (the model choice resets itself): forget it here too, so a later
   // language or Safety save does not send a dropped id.
@@ -275,6 +276,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     const language = touched.current.has("language") ? values.current.language ?? null : held.language;
     const notifications = values.current.notifications ?? held.notifications;
     const sidebarCollapsed = values.current.sidebarCollapsed ?? held.sidebarCollapsed;
+    const askCommands = values.current.askCommands ?? held.askCommands;
     const result = send({
       language,
       sandbox: safetyMode !== "choose" ? null : touched.current.has("sandbox") ? values.current.sandbox ?? null : held.sandbox,
@@ -283,6 +285,8 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       textSize: touched.current.has("textSize") ? values.current.textSize ?? null : held.textSize,
       notifications,
       sidebarCollapsed,
+      // Sent only once there is a choice: without one the host keeps what it has.
+      ...(typeof askCommands === "boolean" && { askCommands }),
     }, base);
     if (result === "busy") return; // another command is pending: try again when it ends
     queued.current = null;
@@ -422,6 +426,11 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       controls.add("sandbox");
       values.current.sandbox = next.sandbox;
     }
+    if (next.askCommands !== undefined) {
+      touched.current.add("askCommands");
+      controls.add("askCommands");
+      values.current.askCommands = next.askCommands;
+    }
     if (next.model !== undefined) {
       touched.current.add("model");
       controls.add("model");
@@ -499,6 +508,9 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
       } else if (control === "sandbox" && now.mode === "choose" && typeof value === "string") {
         next.sandbox = value as SafetyChoice;
         setPreset(value as SafetyChoice);
+      } else if (control === "askCommands" && typeof value === "boolean") {
+        next.askCommands = value;
+        setAsk(value);
       } else if (control === "model") {
         if (typeof value === "string" && !now.models.some((model) => model.id === value)) {
           setModelDropped(true); // the model left the catalog: said with the existing model-gone line, never re-sent
@@ -530,7 +542,7 @@ export function PreferencesProvider({ preferences, revision, connected = true, i
     setApplying(staged);
     stage(next);
     flush();
-  }, [stage, flush, setPreset, select, reset, setOffer]);
+  }, [stage, flush, setPreset, setAsk, select, reset, setOffer]);
 
   // Empty while a lost save carried no control: the notice then shows on whichever tab is open.
   const notSavedControls = useMemo(

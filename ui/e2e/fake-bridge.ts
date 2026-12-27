@@ -95,6 +95,11 @@ type Options = {
   savedBots?: BotProfile[];
   /** Answers each `approval_reply` with its `approval_resolved` at once, the way the bridge does after chela's ack. */
   resolveApprovals?: boolean;
+  /**
+   * The host has checked its chela for "Ask before running commands": the snapshot carries `ask_available` (and, as a host
+   * that saves, the preferences, in `language`). A task created while asking is on says so in its `task_info`.
+   */
+  ask?: { available: boolean; saved?: boolean; language?: PreferenceLanguage };
 };
 const CATALOG = [
   { id: "agent/claude-sonnet-5", provider: "claude_code" },
@@ -109,7 +114,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, resolveApprovals = false }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
   let base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, drop: () => {}, managed: [], hold: false, release: () => {},
@@ -139,7 +144,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   };
   let manager: { send: (data: string) => void } | undefined;
   const created: string[] = [];
-  let language: PreferenceLanguage | null = null;
+  let language: PreferenceLanguage | null = ask?.language ?? null;
+  let askCommands: boolean | undefined = ask?.saved;
+  /** Whether the task created last asks. */
+  let asking = false;
   let notifications: boolean | null = null;
   let sidebarCollapsed: boolean | null = null;
   /** The other remembered choices: a write that is accepted shows up in the next snapshot, like the real host's file. */
@@ -147,7 +155,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let bots: BotProfile[] | undefined = savedBots;
   /** The tasks the last create/close left, so a bots snapshot does not drop them. */
   let tasks: object[] = firstRun ? (base.tasks as object[]) : [];
-  let preferencesShown = firstRun || savedPreferences;
+  let preferencesShown = firstRun || savedPreferences || ask !== undefined;
   /** The current snapshot: tasks, preferences (once the host shows them) and bots, so no reply drops any of them. */
   const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
   /** The host's opaque revision tokens (#369), one per kind; a full write built from another one is answered `stale`. */
@@ -159,14 +167,15 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     ...value,
     ...("preferences" in value && { preferences_revision: revision(preferencesRevision) }),
     ...(bots && { bots, bots_revision: revision(botsRevision) }),
+    ...(ask && { ask_available: ask.available }),
   });
-  const preferences = (first: boolean) => ({ language, ...saved, notifications, sidebar_collapsed: sidebarCollapsed, model_reset: false, first_run: first });
+  const preferences = (first: boolean) => ({ language, ...saved, notifications, sidebar_collapsed: sidebarCollapsed, model_reset: false, first_run: first, ...(askCommands !== undefined && { ask_commands: askCommands }) });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     manager = ws;
-    ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...(savedPreferences && { preferences: preferences(false) }) }));
+    ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...((savedPreferences || ask) && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; sidebar_collapsed?: unknown; bots?: unknown;
-        sandbox?: unknown; model?: unknown; theme?: unknown; text_size?: unknown };
+        sandbox?: unknown; model?: unknown; theme?: unknown; text_size?: unknown; ask_commands?: unknown };
       bridge.managed.push(command);
       // Like the carrier: every result frame is followed by the current snapshot frame.
       if (command.type === "preferences" && command.request) {
@@ -176,6 +185,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
           else language = PREFERENCE_LANGUAGES.find((allowed) => allowed === command.language) ?? language;
           if (command.notifications === null || typeof command.notifications === "boolean") notifications = command.notifications;
           if (command.sidebar_collapsed === null || typeof command.sidebar_collapsed === "boolean") sidebarCollapsed = command.sidebar_collapsed;
+          if (typeof command.ask_commands === "boolean") askCommands = command.ask_commands; // absent keeps the saved one
           saved = { sandbox: command.sandbox ?? null, model: command.model ?? null, theme: command.theme ?? null, text_size: command.text_size ?? null };
           preferencesRevision += 1;
         }
@@ -209,6 +219,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         // The first create makes TASK; a later one makes TASK2 next to it (a distinct id: the deck keys tasks by it).
         const second = created.length > 0;
         created.push(command.request);
+        asking = command.ask_commands === true;
         const answer = () => {
           ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
           tasks = second
@@ -230,7 +241,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
     bridge.push = (frame) => ws.send(JSON.stringify(frame));
     bridge.drop = () => ws.close();
-    ws.send(JSON.stringify(taskInfo));
+    ws.send(JSON.stringify(asking ? { ...taskInfo, ask_commands: true } : taskInfo));
     ws.send(JSON.stringify(changedFiles));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as Record<string, unknown>;

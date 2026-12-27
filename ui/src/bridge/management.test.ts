@@ -249,6 +249,19 @@ describe("task start options in the management contract", () => {
     });
   });
 
+  it("reads whether chela can ask, and the saved switch, only as booleans", () => {
+    const fixture = golden("snapshot_preferences_ask");
+    expect(managementEvent(fixture)).toMatchObject({ askAvailable: true, preferences: { askCommands: true } });
+    expect(managementEvent(fixture.replace('"ask_available":true', '"ask_available":false'))).toMatchObject({ askAvailable: false });
+    const without = managementEvent(golden("snapshot_preferences"))!;
+    expect(without).not.toHaveProperty("askAvailable");
+    expect(without).not.toHaveProperty("preferences.askCommands");
+    for (const odd of ['"true"', "1", "null"]) {
+      expect(managementEvent(fixture.replace('"ask_available":true', `"ask_available":${odd}`)), odd).toBeNull();
+      expect(managementEvent(fixture.replace('"ask_commands":true', `"ask_commands":${odd}`)), odd).toBeNull();
+    }
+  });
+
   it("parses Japanese and Simplified Chinese as wire languages", () => {
     const fixture = golden("snapshot_preferences_zh_hans");
     expect(managementEvent(fixture)).toMatchObject({ type: "snapshot", preferences: { language: "zh-Hans" } });

@@ -1616,6 +1616,51 @@ fn management_contract_fixtures_match_the_rust_types() {
         serde_json::to_string(&snapshot).unwrap(),
         fixture("management/snapshot_preferences.json")
     );
+    // The same frames with "Ask before running commands".
+    let WireCommand::Preferences { ask_commands, .. } =
+        decode("management/preferences_command_ask.json")
+    else {
+        panic!("a preferences command expected")
+    };
+    assert_eq!(ask_commands, Some(true));
+    let asking = Preferences {
+        ask_commands: Some(true),
+        ..preferences.clone()
+    };
+    let Event::Snapshot {
+        tasks,
+        failed,
+        recent_folders,
+        sandbox_choice,
+        models,
+        default_model,
+        preferences_revision,
+        bots,
+        bots_revision,
+        setup_check,
+        ..
+    } = snapshot
+    else {
+        unreachable!("built above")
+    };
+    let snapshot = Event::Snapshot {
+        tasks,
+        failed,
+        recent_folders,
+        sandbox_choice,
+        models,
+        default_model,
+        preferences: Some(PreferencesEntry::from(&asking)),
+        preferences_revision,
+        bots,
+        bots_revision,
+        setup_check,
+        ask_available: Some(true),
+    };
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap(),
+        fixture("management/snapshot_preferences_ask.json")
+    );
 }
 
 /// Unless read-only, the home folder is refused on the create path too.

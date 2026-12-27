@@ -89,7 +89,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
 
   return (
     <SetupCheckContext.Provider value={{ setupCheck: state.setupCheck, status: state.status, firstSnapshotPending: state.firstSnapshotPending }}>
-    <SafetyModeProvider mode={state.sandboxChoice ? "choose" : "unavailable"}>
+    <SafetyModeProvider mode={state.sandboxChoice ? "choose" : "unavailable"} askAvailable={state.askAvailable}>
     <ModelCatalogProvider models={state.models} defaultModel={state.defaultModel}>
     <PreferencesProvider
       preferences={state.preferences}

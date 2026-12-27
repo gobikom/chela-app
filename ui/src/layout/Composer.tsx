@@ -9,6 +9,8 @@ import { TipButton } from "../ui/Tooltip";
 import { useSection } from "./AppShell";
 import { ContextChips } from "./FolderChip";
 import { ModelChip } from "./ModelChip";
+import { AskNotice } from "./AskNotice";
+import { useAskAvailable, useSafetyChoice } from "./safety";
 
 /** The box both composers sit in (v6 `.box`): the Home one here, the task one in Chat. */
 export const COMPOSER_BOX =
@@ -57,6 +59,11 @@ type Props = {
   folderErrorId?: string;
   /** A create is waiting for the bridge: the choices are frozen. */
   busy: boolean;
+  /**
+   * A create is waiting: the folder and Safety menu closes and stays shut. A preference save is not one (a Safety pick
+   * saves, and the menu must stay open for the switch under it). Absent: `busy`.
+   */
+  frozen?: boolean;
   /** Raised each time the person opens Home (rail, "+", palette): the message box takes focus. 0 = never asked. */
   focusKey?: number;
   /** Open the model picker once (see ModelChip); `onModelOpened` clears the request. */
@@ -87,9 +94,13 @@ function BotChip({ emoji, name, onClear, disabled }: { emoji: string; name: stri
 }
 
 /** Home's composer (v6 `05-home`): the message box, then folder + Safety, Skills, the model picker and Send. */
-export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0, modelOpen = false, onModelOpened, inputId = "home-input", placeholder, bot }: Props) {
+export function HomeComposer({ value, onChange, onSend, reason, folder, recent, onFolder, busy, folderErrorId, focusKey = 0, modelOpen = false, onModelOpened, inputId = "home-input", placeholder, bot, frozen }: Props) {
   const { t } = useTranslation();
   const field = useRef<HTMLTextAreaElement>(null);
+  // Asking is on and the host says its chela cannot: nothing is sent until it is turned off (or chela can again).
+  const { ask } = useSafetyChoice();
+  const askBlocked = useAskAvailable() === false && ask === true;
+  const blocked = reason ?? (askBlocked ? t("safety.ask_unavailable") : null);
   const picking = useRef(modelOpen);
   picking.current = modelOpen;
   useEffect(() => {
@@ -109,10 +120,11 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
     // false there; its keyCode is still 229.
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    if (reason === null) onSend();
+    if (blocked === null) onSend();
   };
   return (
-    <form className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); if (reason === null) onSend(); }}>
+    <form className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); if (blocked === null) onSend(); }}>
+      {askBlocked && <AskNotice />}
       <label htmlFor={inputId} className="sr-only">{t("chat.input_label")}</label>
       <textarea ref={field} id={inputId} rows={3} value={value} placeholder={placeholder ?? t("home.placeholder")}
         readOnly={busy} aria-readonly={busy || undefined}
@@ -120,11 +132,11 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
         className={`${COMPOSER_INPUT} min-h-[4.5rem] max-h-40`} />
       <div className="flex items-end gap-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          {bot ? <BotChip {...bot} disabled={busy} /> : <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={busy} describedBy={folderErrorId} />}
+          {bot ? <BotChip {...bot} disabled={busy} /> : <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={frozen ?? busy} describedBy={folderErrorId} />}
           <SkillsChip />
           {!bot && <ModelChip disabled={busy} openRequest={modelOpen} onOpened={onModelOpened} />}
         </div>
-        <TipButton type="submit" reason={reason} side="below-end" data-task-action="send"
+        <TipButton type="submit" reason={blocked} side="below-end" data-task-action="send"
           className={buttonClasses({ shape: "round" })}>
           <SendGlyph />
           <span className="sr-only">{t("home.send")}</span>

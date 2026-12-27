@@ -61,6 +61,8 @@ export type Preferences = {
   textSize: TextSize | null;
   notifications: boolean | null;
   sidebarCollapsed: boolean | null;
+  /** "Ask before running commands" for new tasks; absent until it was first saved (= off). */
+  askCommands?: boolean | null;
   /** A saved model was dropped because it is no longer offered. */
   modelReset: boolean;
   /** The host has no saved preferences yet (item 7): set by the desktop, never sent back. */
@@ -90,6 +92,8 @@ export type ManagementEvent =
     recentFolders: string[];
     /** Whether a new task may choose its sandbox preset on this host; false from an older bridge. */
     sandboxChoice: boolean;
+    /** Whether the host's chela can ask before commands; absent: not said (an older bridge, Linux, or not checked yet). */
+    askAvailable?: boolean;
     /** The models a new task may choose, default first; [] from an older bridge or without a choice. */
     models: OfferedModel[];
     /** The id of `models[0]`; null exactly when `models` is empty. */
@@ -202,7 +206,10 @@ function offeredModels(value: unknown): OfferedModel[] | null {
 
 function preferencesOf(value: unknown, models: OfferedModel[]): Preferences | null {
   const input = record(value);
-  if (!input || Object.keys(input).length !== 9) return null;
+  // `ask_commands` is there only once the switch was saved.
+  if (!input || Object.keys(input).length !== (Object.hasOwn(input, "ask_commands") ? 10 : 9)) return null;
+  const askCommands = input.ask_commands;
+  if (askCommands !== undefined && typeof askCommands !== "boolean") return null;
   const language = input.language === null ? null : PREFERENCE_LANGUAGES.find((allowed) => allowed === input.language);
   const sandbox = input.sandbox === null ? null : SAFETY_PREFERENCES.find((allowed) => allowed === input.sandbox);
   const model = input.model === null ? null : models.find((offered) => offered.id === input.model)?.id;
@@ -216,7 +223,7 @@ function preferencesOf(value: unknown, models: OfferedModel[]): Preferences | nu
     || typeof input.model_reset !== "boolean" || typeof input.first_run !== "boolean") {
     return null;
   }
-  return { language, sandbox, model, theme, textSize, notifications, sidebarCollapsed, modelReset: input.model_reset, firstRun: input.first_run };
+  return { language, sandbox, model, theme, textSize, notifications, sidebarCollapsed, ...(askCommands !== undefined && { askCommands }), modelReset: input.model_reset, firstRun: input.first_run };
 }
 
 const BOT_KEYS = ["id", "name", "emoji", "folder", "model"];
@@ -336,7 +343,10 @@ export function managementEvent(raw: string): ManagementEvent | null {
   const hasSetupCheck = Object.hasOwn(input, "setup_check");
   const setupCheck = hasSetupCheck ? setupCheckOf(input.setup_check) : null;
   if (hasSetupCheck && !setupCheck) return null;
-  const expected = 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
+  // `ask_available` only from a host that has checked whether its chela can ask before commands.
+  const hasAsk = Object.hasOwn(input, "ask_available");
+  if (hasAsk && typeof input.ask_available !== "boolean") return null;
+  const expected = Number(hasAsk) + 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
     + 2 * Number(hasPreferences) + Number(hasBots) + Number(hasBotsRevision) + Number(hasSetupCheck);
   if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
@@ -350,6 +360,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
   return {
     type: "snapshot", tasks, startupFailures, recentFolders: recent, sandboxChoice: input.sandbox_choice === true,
     models, defaultModel: models[0]?.id ?? null, preferences, preferencesRevision, bots, botsRevision, setupCheck,
+    ...(hasAsk && { askAvailable: input.ask_available === true }),
   };
 }
 

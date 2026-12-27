@@ -34,7 +34,7 @@ import { TaskModelLabel } from "./ModelChip";
 import { usePaletteTasks } from "./Palette";
 import { usePreferences } from "./preferences";
 import { useModelChoice } from "./model-choice";
-import { useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
+import { useAskAvailable, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
@@ -275,7 +275,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const { t } = useTranslation();
   const { section, show, settingsTab } = useSection();
   const safetyMode = useSafetyMode();
-  const { preset } = useSafetyChoice();
+  const { preset, ask } = useSafetyChoice();
+  const askAvailable = useAskAvailable();
   const modelChoice = useModelChoice();
   const [visible, setVisible] = useState<TaskStore | null>(null);
   // Home's draft, folder and the answer to its last create live here, so leaving Home and coming back keeps them.
@@ -601,6 +602,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       ...(fromChat && { folderFromChat: true }),
       ...(safetyMode === "choose" && { sandbox: sandbox ?? preset }),
       ...(model !== null && { model }),
+      // Said only to a host that knows the setting; the host refuses the task, never drops the asking, when its chela cannot.
+      ...(askAvailable !== undefined && ask !== null && { askCommands: ask }),
     }) !== false;
     if (sent) createSent.current = true;
     return sent;
@@ -664,10 +667,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       sending.current = null;
       sendingBot.current = null;
       setHomeSending(false);
-      setHomeError("home.not_started");
+      setHomeError(ask === true ? "home.ask_not_started" : "home.not_started");
     }
     if (added) acceptedAt.current = null;
-  }, [tasks, inFlight, outcome, show]);
+  }, [tasks, inFlight, outcome, show, ask]);
   const welcomeStart = {
     available: connected && tasks.length < 2,
     start: (folder: string, sandbox: SafetyChoice | undefined) => {
@@ -1278,7 +1281,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       {homeOn && viewedClosed && (
         <ClosedTaskView task={viewedClosed} onBack={backFromClosed} load={closedLoad} onRetry={() => setLoadAttempt((n) => n + 1)}
           onContinue={(typed) => sendContinue(viewedClosed, typed)}
-          start={{ folder: continueFolderOf(viewedClosed), recent: chatFolderOf(viewedClosed) !== null && !recent.includes(chatFolderOf(viewedClosed)!) ? [chatFolderOf(viewedClosed)!, ...recent] : recent, onFolder: (folder) => { setContinueFolder({ row: viewedClosed.id, folder }); setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, sending: homeSending, error: homeError,
+          start={{ folder: continueFolderOf(viewedClosed), recent: chatFolderOf(viewedClosed) !== null && !recent.includes(chatFolderOf(viewedClosed)!) ? [chatFolderOf(viewedClosed)!, ...recent] : recent, onFolder: (folder) => { setContinueFolder({ row: viewedClosed.id, folder }); setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, creating: inFlight, sending: homeSending, error: homeError,
             modelOpen: homeModelOpen, onModelOpened: () => setHomeModelOpen(false) }}
           onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}
           onSave={(row) => {
@@ -1317,7 +1320,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
-          full={tasks.length >= 2} connected={connected} busy={busy} sending={homeSending} error={homeError}
+          full={tasks.length >= 2} connected={connected} busy={busy} creating={inFlight} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}
           modelOpen={homeModelOpen} onModelOpened={() => setHomeModelOpen(false)} />
