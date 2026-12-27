@@ -1114,6 +1114,17 @@ async fn ready(
                 "input_rejected" => {
                     return Err(error("chela rejected the readiness probe").into());
                 }
+                // chela sends these only when a preset in its own config applies. 1.64.0 can still
+                // report no active confinement then, so they refuse an Allow all start too.
+                "error"
+                    if allow_all
+                        && matches!(
+                            event["code"].as_str(),
+                            Some("sandbox_confinement_downgraded" | "sandbox_unavailable")
+                        ) =>
+                {
+                    return Err(error(ALLOW_ALL_NOT_APPLIED).into());
+                }
                 // P3: only a fatal error (absent flag counts as fatal) blocks readiness.
                 "error" if event["fatal"] != false => {
                     cause.get_or_insert_with(|| codes::error_code(event["code"].as_str()));

@@ -296,6 +296,18 @@ it.each([
   expect(creates()[0]).toMatchObject({ ...expected, sandbox: "allow-all", confirm_allow_all: true });
 });
 
+it("a folder that changes and changes back does not bring the confirmation back", async () => {
+  const { creates, snapshot } = managed();
+  const user = userEvent.setup();
+  await askWithSnapshotChoices(user);
+  snapshot({ recent_folders: ["~/Other"] });
+  await waitFor(() => expect(dialog()).toBeNull());
+  snapshot();
+  expect(safetyChip().closest("form")).toHaveTextContent("Downloads");
+  expect(dialog()).toBeNull();
+  expect(creates()).toHaveLength(0);
+});
+
 it("a message that changes under the open confirmation closes it", async () => {
   const { creates } = managed();
   const user = userEvent.setup();

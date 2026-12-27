@@ -1780,6 +1780,16 @@ async fn an_allow_all_start_that_would_be_untrue_fails_with_a_fixed_message() {
             r#"{"type":"process_start","seq":0,"version":"1.63.0"}"#,
             wire::ALLOW_ALL_UNCONFIRMED,
         ),
+        (
+            r#"{"type":"process_start","seq":0,"version":"1.64.0","policy":"allow-all","confinement_active":false}
+{"type":"error","seq":1,"code":"sandbox_confinement_downgraded","fatal":false,"message":"x"}"#,
+            wire::ALLOW_ALL_NOT_APPLIED,
+        ),
+        (
+            r#"{"type":"process_start","seq":0,"version":"1.64.0","policy":"allow-all","confinement_active":false}
+{"type":"error","seq":1,"code":"sandbox_unavailable","fatal":false,"message":"x"}"#,
+            wire::ALLOW_ALL_NOT_APPLIED,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let config = allow_all_chela(dir.path(), first, "");
