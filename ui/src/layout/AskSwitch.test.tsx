@@ -130,7 +130,7 @@ it.each([
   act(() => management.frame({ type: "result", operation: "create", id, disposition: "accepted" }));
   // The next list has no new task: it is gone.
   snapshot({ preferences: { ...PREFS, ask_commands: ask } });
-  expect(screen.getByRole("alert")).toHaveTextContent(en[key]);
+  expect(screen.getByText(en[key])).toBeVisible(); // the whole sentence: one of the two begins with the other
   expect(message()).toHaveValue("hello");
 });
 
