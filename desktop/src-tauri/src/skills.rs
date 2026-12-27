@@ -1,5 +1,5 @@
-//! The Skills screen's on/off switches (#225): list and turn skills on or off by running `chela skills ...`. One chat-window
-//! app command, `skills`, gated like `connectors` (`picker::authorize`: window `chat`, the granted bridge origin).
+//! The Skills screen's on/off switches and "Import skill…" (#225): list, turn on or off and import skills by running
+//! `chela skills ...` (import: [`import`]). One chat-window app command, `skills`, gated like `connectors` (`picker::authorize`: window `chat`, the granted bridge origin).
 //!
 //! Trust boundary and invariants (rule #21):
 //! - The page sends a closed [`Request`] (unknown fields and actions fail to decode). A skill name is checked against chela's
@@ -13,6 +13,8 @@
 //!   folder, a path or a value.
 //! - No fake capability: a chela that cannot list (an older one, non-JSON output, a failure) answers `unsupported` /
 //!   `failed` and the page keeps its read-only screen.
+mod import;
+
 use crate::connectors::run::{self, Cancel, Ran};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +51,17 @@ pub(crate) enum Request {
         folder: String,
         name: String,
         enabled: bool,
+    },
+    /// Whether this chela can import a skill at all (no task needed).
+    ImportSupport,
+    /// Open the native dialog. The page sends only what kind of item to choose.
+    Pick { kind: import::Kind },
+    /// Import what was picked into this task's folder.
+    Import {
+        folder: String,
+        pick: u32,
+        name: String,
+        replace: bool,
     },
 }
 
@@ -131,6 +144,25 @@ pub(crate) enum Reply {
         enabled: bool,
         changed: bool,
     },
+    ImportSupport {
+        supported: bool,
+    },
+    /// The chosen item: a number for [`Request::Import`] and its last segment. Never a path.
+    Picked {
+        pick: u32,
+        label: String,
+    },
+    /// The dialog was closed without a choice.
+    Cancelled,
+    Imported {
+        files: u32,
+        replaced: bool,
+        enabled: bool,
+    },
+    /// Nothing was imported (or chela could not finish), with chela's reason.
+    ImportRefused {
+        code: import::ImportCode,
+    },
     /// chela refused the change, or this side did before asking it.
     Refused {
         code: Code,
@@ -150,6 +182,11 @@ impl Reply {
         match self {
             Self::Listed(_) => "listed",
             Self::Done { .. } => "done",
+            Self::ImportSupport { .. } => "import-support",
+            Self::Picked { .. } => "picked",
+            Self::Cancelled => "cancelled",
+            Self::Imported { .. } => "imported",
+            Self::ImportRefused { .. } => "import-refused",
             Self::Refused { .. } => "refused",
             Self::Unsupported => "unsupported",
             Self::Failed => "failed",
@@ -366,12 +403,16 @@ fn gate(window: &WebviewWindow) -> Result<(), &'static str> {
 
 /// Only a change takes the one-at-a-time lock.
 fn one_at_a_time(request: &Request) -> bool {
-    matches!(request, Request::Set { .. })
+    matches!(request, Request::Set { .. } | Request::Import { .. })
 }
 
-fn folder_of(request: &Request) -> &str {
+/// The work folder of a request that runs in one.
+fn folder_of(request: &Request) -> Option<&str> {
     match request {
-        Request::List { folder } | Request::Set { folder, .. } => folder,
+        Request::List { folder } | Request::Set { folder, .. } | Request::Import { folder, .. } => {
+            Some(folder)
+        }
+        Request::ImportSupport | Request::Pick { .. } => None,
     }
 }
 
@@ -379,6 +420,9 @@ fn folder_of(request: &Request) -> &str {
 #[tauri::command]
 pub(crate) async fn skills(window: WebviewWindow, request: Request) -> Result<Reply, &'static str> {
     gate(&window)?;
+    if let Request::Pick { kind } = request {
+        return import::pick(window, kind).await;
+    }
     let handle = window.app_handle().clone();
     let Some(exe) = crate::run::managed(&handle)
         .chela_path()
@@ -386,6 +430,13 @@ pub(crate) async fn skills(window: WebviewWindow, request: Request) -> Result<Re
     else {
         return Ok(Reply::Unavailable);
     };
+    if request == Request::ImportSupport {
+        let done = tauri::async_runtime::spawn_blocking(move || Reply::ImportSupport {
+            supported: import::supported(&exe, &Cancel::default()),
+        })
+        .await;
+        return Ok(done.unwrap_or(Reply::Failed));
+    }
     // Only a change is one at a time. A list only reads, so it never answers "busy" (a second page, or a dev build's double mount,
     // would otherwise lose its switches to a list that happened to overlap another).
     let running = if one_at_a_time(&request) {
@@ -396,17 +447,37 @@ pub(crate) async fn skills(window: WebviewWindow, request: Request) -> Result<Re
     } else {
         None
     };
-    let raw = folder_of(&request).to_owned();
+    let Some(raw) = folder_of(&request).map(str::to_owned) else {
+        return Ok(Reply::Failed);
+    };
     let done = tauri::async_runtime::spawn_blocking(move || {
         let _running = running;
         let Ok(folder) = chela_bridge::folder::resolve(&raw) else {
             return Reply::Failed;
         };
-        execute(&exe, folder.path(), &request, &Cancel::default())
+        match &request {
+            Request::Import {
+                pick,
+                name,
+                replace,
+                ..
+            } => import::import(
+                &exe,
+                folder.path(),
+                import::picked(*pick),
+                name,
+                *replace,
+                &Cancel::default(),
+            ),
+            _ => execute(&exe, folder.path(), &request, &Cancel::default()),
+        }
     })
     .await;
     let reply = done.unwrap_or(Reply::Failed);
-    if !matches!(reply, Reply::Listed(_) | Reply::Done { .. }) {
+    if !matches!(
+        reply,
+        Reply::Listed(_) | Reply::Done { .. } | Reply::Imported { .. }
+    ) {
         crate::stop_log::warning(format!("chela-app: skills {}\n", reply.word()));
     }
     Ok(reply)

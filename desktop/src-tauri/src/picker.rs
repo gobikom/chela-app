@@ -48,10 +48,12 @@ pub(crate) enum Picker {
     ChatImport,
     /// The chat window's file dialog for a connector's token or settings file (the Connectors page).
     ChatConnector,
+    /// The chat window's folder or file dialog for "Import skill…" (#225).
+    ChatSkill,
 }
 
 impl Picker {
-    const COUNT: usize = 6;
+    const COUNT: usize = 7;
 
     fn slot(self) -> usize {
         match self {
@@ -61,6 +63,7 @@ impl Picker {
             Picker::ChatSave => 3,
             Picker::ChatImport => 4,
             Picker::ChatConnector => 5,
+            Picker::ChatSkill => 6,
         }
     }
 }
