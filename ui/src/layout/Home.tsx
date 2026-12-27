@@ -7,7 +7,7 @@ import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
 import { ChatHistoryNotices, type HistoryNotices } from "./chat-history";
 import { AllowAllChip } from "./AllowAll";
-import { HomeComposer } from "./Composer";
+import { HomeComposer, type Confirmed } from "./Composer";
 import { botName } from "./BotMenu";
 import { TaskMenu } from "./TaskMenu";
 import { matches } from "./match";
@@ -66,7 +66,7 @@ export type HomeProps = {
   onDismissNotSent: (task: string) => void;
   /** The i18n key of why the last create was refused; the draft is still here. */
   error: string | null;
-  onSend: (allowAll: boolean) => void;
+  onSend: (confirmed: Confirmed | null) => void;
   /** Raised each time the person opens Home: the message box takes focus (0: it is only the empty state). */
   focusKey: number;
   /** Open the model picker once (an error card sent the person here); `onModelOpened` clears the request. */

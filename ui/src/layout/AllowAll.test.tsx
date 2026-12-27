@@ -2,6 +2,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
+import { managementEvent } from "../bridge/management";
+import failedFixture from "../../../contract/fixtures/management/snapshot_allow_all_failed.json";
 import fixture from "../../../contract/fixtures/management/create_allow_all.json";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
@@ -238,7 +240,7 @@ it("a bot gets no confirmation: it starts at the saved level and says it is a bo
   expect(app.sent("create")[0]).not.toHaveProperty("confirm_allow_all");
 });
 
-it("Settings shows Allow all as a card that cannot be picked", async () => {
+it("Settings shows Allow all as a card that cannot be picked, after what is said about the saved levels", async () => {
   managed();
   const user = userEvent.setup();
   await user.click(document.querySelector<HTMLElement>('[data-rail="settings"]')!);
@@ -247,6 +249,11 @@ it("Settings shows Allow all as a card that cannot be picked", async () => {
   expect(card).toHaveTextContent(en["settings.allow_desc"]);
   expect(card).toHaveTextContent(en["settings.allow_how"]);
   expect(card.querySelector("input, button")).toBeNull();
+  // The lines about the two saved levels stay with them: nothing below the card can be read as remembering it.
+  const panel = card.closest('[role="tabpanel"]')!.textContent!;
+  const at = (text: string) => { expect(panel).toContain(text); return panel.indexOf(text); };
+  expect(at(en["settings.never_outside"])).toBeLessThan(at(en["settings.allow_desc"]));
+  expect(at(en["settings.remembered"])).toBeLessThan(at(en["settings.allow_desc"]));
 });
 
 it("a fresh page starts at Edit in folder", async () => {
@@ -259,4 +266,76 @@ it("a fresh page starts at Edit in folder", async () => {
   await user.click(safetyChip());
   expect(radio(en["safety.workspace_write"])).toBeChecked();
   expect(radio(en["safety.allow_all"])).not.toBeChecked();
+});
+
+/** "+", Allow all and a message, leaving the folder and model as the host's snapshot has them. */
+async function askWithSnapshotChoices(user: User) {
+  await user.click(plusButton());
+  await user.click(safetyChip());
+  await user.click(radio(en["safety.allow_all"]));
+  await user.keyboard("{Escape}");
+  await user.type(message(), "Tidy this folder");
+  await user.click(send());
+  expect(dialog()).toHaveTextContent("~/Downloads");
+}
+
+it.each([
+  ["another folder", { recent_folders: ["~/Other"] }, { folder: "~/Other" }],
+  ["another default model", { models: [{ id: "agent/claude-opus-5", provider: "claude_code" }], default_model: "agent/claude-opus-5" }, {}],
+])("a snapshot that brings %s closes the open confirmation unanswered; the next Send asks about the new one", async (_name, change, expected) => {
+  const { creates, snapshot } = managed();
+  const user = userEvent.setup();
+  await askWithSnapshotChoices(user);
+  snapshot(change);
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(creates()).toHaveLength(0);
+  expect(message()).toHaveValue("Tidy this folder");
+  await user.click(send());
+  await user.click(confirm());
+  expect(creates()).toHaveLength(1);
+  expect(creates()[0]).toMatchObject({ ...expected, sandbox: "allow-all", confirm_allow_all: true });
+});
+
+it("a message that changes under the open confirmation closes it", async () => {
+  const { creates } = managed();
+  const user = userEvent.setup();
+  await askWithSnapshotChoices(user);
+  fireEvent.change(message(), { target: { value: "Delete everything" } });
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(creates()).toHaveLength(0);
+});
+
+it("two tasks becoming open closes the confirmation, and it does not come back by itself", async () => {
+  const { creates, snapshot } = managed();
+  const user = userEvent.setup();
+  await askWithSnapshotChoices(user);
+  snapshot({ tasks: [{ task: "0000000000000007", phase: "ready" }, { task: "0000000000000008", phase: "ready" }] });
+  await waitFor(() => expect(dialog()).toBeNull());
+  snapshot();
+  expect(dialog()).toBeNull();
+  expect(creates()).toHaveLength(0);
+});
+
+it("reads the host's reason codes for an Allow all start that failed, and no other", () => {
+  const read = (frame: object) => managementEvent(JSON.stringify(frame));
+  expect(read(failedFixture)).toMatchObject({ allowAllFailed: [{ task: "0000000000000009", reason: "too_old" }, { task: "0000000000000007", reason: "limited" }] });
+  expect(read({ ...failedFixture, allow_all_failed: [{ task: "0000000000000009", reason: "something else" }] })).toBeNull();
+  expect(read({ ...failedFixture, allow_all_failed: [] })).toBeNull();
+});
+
+it.each([
+  ["too_old", "allow.too_old"],
+  ["limited", "allow.limited"],
+  [null, "allow.not_started"],
+] as const)("a start that failed with %s says %s", async (reason, key) => {
+  const { creates, management, snapshot } = managed();
+  const user = userEvent.setup();
+  await pickAllowAll(user);
+  await user.click(send());
+  await user.click(confirm());
+  const request = creates()[0]!.request;
+  act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+  snapshot({ tasks: [{ task: TASK, request, phase: "starting" }] });
+  snapshot({ failed: TASK, ...(reason && { allow_all_failed: [{ task: TASK, reason }] }) });
+  expect(await screen.findByText(en[key])).toBeVisible();
 });

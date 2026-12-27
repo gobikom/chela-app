@@ -1,7 +1,7 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
 import type { SandboxPreset } from "../protocol";
 import {
-  managementEvent, managementSocket, type Bot, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
+  managementEvent, managementSocket, type AllowAllFailed, type Bot, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
   type Revision, type SetupCheck, type TaskId,
 } from "./management";
 
@@ -41,6 +41,8 @@ export type ManagementState = {
   code?: RejectedReason;
   fault: "protocol" | null;
   startupFailures: TaskId[];
+  /** The last snapshot's reasons for failed Allow all starts. */
+  allowAllFailed?: AllowAllFailed[];
   /** Recently used work folders in display form, most recent first; [] until the first snapshot. */
   recentFolders: string[];
   /** Whether a new task may choose its sandbox preset on this host. */
@@ -284,7 +286,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         };
         unsettle(); // `response` belongs to the command in flight, if any, and keeps running
         publish({
-          tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures,
+          tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures, allowAllFailed: event.allowAllFailed,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
           models: event.models, defaultModel: event.defaultModel, preferences: event.preferences, bots: event.bots, askAvailable: event.askAvailable,
           preferencesRevision: event.preferencesRevision, botsRevision: event.botsRevision,

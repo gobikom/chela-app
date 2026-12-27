@@ -5,7 +5,7 @@ import { useAttentionNotify, taskForNotification } from "../bridge/attention-not
 import { connect, type Client } from "../bridge/client";
 import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from "../bridge/manager-client";
-import { type Bot, BOT_LIMIT, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
+import { type AllowAllFailed, type Bot, BOT_LIMIT, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
@@ -25,7 +25,7 @@ import { BotForm, type BotDraft, type BotPresetDraft } from "./BotForm";
 import { BotPresetPicker } from "./BotPresetPicker";
 import { Bots, type BotRow } from "./Bots";
 import { FolderBar } from "./FolderBar";
-import { SkillsChip } from "./Composer";
+import { type Confirmed, SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
 import { MODEL_ERROR, basename, createErrorKey } from "./folder";
 import { AllowAllChip } from "./AllowAll";
@@ -75,11 +75,18 @@ function AttentionNotifier({ id, number, interactive }: { id: TaskId; number: nu
 /** Phases in which a task will never open its socket (or is leaving), so a held first prompt cannot be sent. */
 const DEFINITE_FAILURE: TaskPhase[] = ["failed", "failed_unconfirmed", "closing"];
 
+/** What to say for an Allow all task that did not start: the reason the host could tell, else only that. */
+const ALLOW_FAILED = { too_old: "allow.too_old", limited: "allow.limited" } as const;
+function allowNotStarted(failed: AllowAllFailed[] | undefined, id: TaskId): string {
+  const reason = failed?.find((one) => one.task === id)?.reason;
+  return reason ? ALLOW_FAILED[reason] : "allow.not_started";
+}
+
 function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, state, folder, onHide, token, open, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, startedAll, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
+function Panel({ task, number, state, folder, onHide, token, open, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -91,7 +98,8 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   selected: boolean;
   initial: boolean;
   /** This task was started with "Allow all" from this window: a failed start says that nothing else was tried. */
-  startedAll: boolean;
+  /** The i18n key to show if this task does not start; null unless it was started with Allow all. */
+  allNotStarted: string | null;
   /** This task belongs to a bot (#356): closing it first asks the bot to save its notes. */
   isBot: boolean;
   /** Why Close does nothing right now (null while it works), in the person's language. */
@@ -192,7 +200,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
           </div>
         </div>
         {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
-        {startedAll && startupFailed(task.phase) && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t("allow.not_started")}</p>}
+        {allNotStarted && startupFailed(task.phase) && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t(allNotStarted)}</p>}
         {/* Mounted for good (a live region inserted already filled is often not announced); only its text comes and goes. */}
         <p role="status" className={notes.saving ? "shrink-0 px-5 py-1.5 text-sm text-muted" : "sr-only"}>{notes.saving ? t("bots.saving_notes") : ""}</p>
         {notes.notSaved && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t("bots.notes_not_saved")}</p>}
@@ -241,6 +249,7 @@ type Props = {
   /** A preferences save is waiting for its result; it never counts as a create result. */
   saving?: boolean;
   startupFailures: TaskId[];
+  allowAllFailed?: AllowAllFailed[];
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
   /** Send the create with the chosen folder (and Safety level, when the host has one); false when it could not be sent. */
@@ -272,7 +281,7 @@ export function ManagedDeck(props: Props) {
   return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
 }
 
-function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = false, startupFailures, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
+function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = false, startupFailures, allowAllFailed, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
   reports: Record<TaskId, TaskReport>;
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
@@ -594,9 +603,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
 
   // Sends a create with the folder plus this session's Safety (or the given one) and model. A bot's task passes the bot:
   // its model goes only while the catalog still offers it and it is not the default; the session's model choice is not used.
-  // `all`: "Allow all", which the person has just confirmed for this one create. Never for a bot's task.
-  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }, home = false, fromChat = false, all = false): boolean {
-    const model = bot
+  // `confirmed`: "Allow all", which the person has just confirmed for this one create. Never for a bot's task.
+  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }, home = false, fromChat = false, confirmed: Confirmed | null = null): boolean {
+    const all = confirmed !== null;
+    const model = confirmed ? confirmed.model : bot
       ? (bot.model !== null && bot.model !== modelChoice.defaultModel && modelChoice.models.some((m) => m.id === bot.model) ? bot.model : null)
       : modelChoice.sendId;
     const sent = create({
@@ -699,6 +709,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
 
   const unlistedFailures = failedNotices.filter((id) =>
     !tasks.some((task) => task.task === id && startupFailed(task.phase)));
+  const unlistedAll = unlistedFailures.find((id) => startedAll.includes(id));
 
   // Home is always reachable: it says itself why Send cannot run (offline, two tasks open, busy), in words.
   const [homeFocus, setHomeFocus] = useState(0);
@@ -1007,13 +1018,13 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const homeFolder = pickedFolder ?? recent[0] ?? null;
   // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.
   // `target` (a bot's task, #356) brings its own folder, Safety and model; it never touches the session's choices.
-  // `confirmedAll`: the composer's dialog was just answered with "Start with Allow all".
-  function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget, folderOverride?: string | null, folderFromChat = false, confirmedAll = false): boolean {
-    const folder = target?.folder ?? folderOverride ?? homeFolder;
+  // `confirmed`: the composer's dialog was just answered with "Start with Allow all"; its folder and model are used.
+  function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget, folderOverride?: string | null, folderFromChat = false, confirmed: Confirmed | null = null): boolean {
+    const folder = target?.folder ?? confirmed?.folder ?? folderOverride ?? homeFolder;
     if (text === "" || folder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return false;
     // A bot's task needs the Safety choice (workspace-write); without it a bot cannot start one.
     if (target && safetyMode !== "choose") return false;
-    const all = confirmedAll && !target && safetyMode === "choose";
+    const all = confirmed !== null && !target && safetyMode === "choose";
     // "Allow all" is picked but was not confirmed: start nothing. Never another level in its place.
     if (!all && !target && allowAll && safetyMode === "choose") return false;
     setHomeError(null);
@@ -1025,7 +1036,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     sendingBot.current = target?.botId ?? null;
     sendingAll.current = all;
     setHomeSending(true);
-    if (!startIn(folder, target?.sandbox, target, true, folderFromChat, all)) {
+    if (!startIn(folder, target?.sandbox, target, true, folderFromChat, all ? confirmed : null)) {
       follow.current = null;
       sending.current = null;
       sendingBot.current = null;
@@ -1035,7 +1046,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     }
     return true;
   }
-  const sendHome = (confirmedAll: boolean) => { startFromHome(draft.trim(), undefined, selectedBot ? targetOf(selectedBot) : undefined, undefined, false, confirmedAll); };
+  const sendHome = (confirmed: Confirmed | null) => { startFromHome((confirmed?.text ?? draft).trim(), undefined, selectedBot ? targetOf(selectedBot) : undefined, undefined, false, confirmed); };
   // The folder an imported chat may prefill: the host looks at the stored path when the chat is opened and answers (in display form, `~/Work/shop`) only
   // for an ordinary folder (no link in it, inside home but not home, no dot folder, still there, accepted by the folder policy). Otherwise it is Home's.
   const chatFolderOf = (row: ClosedTask): string | null => chatFolders[row.id] ?? null;
@@ -1043,8 +1054,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const continueFolderOf = (row: ClosedTask): string | null =>
     (continueFolder?.row === row.id ? continueFolder.folder : chatFolderOf(row)) ?? homeFolder;
   // "Continue in chela" on an Earlier chat (imported #352, or a closed task #509): a new task like Home's, whose first prompt is the chat as context + the request.
-  function sendContinue(row: ClosedTask, typed: string, confirmedAll: boolean) {
-    const request = typed.trim();
+  function sendContinue(row: ClosedTask, typed: string, confirmed: Confirmed | null) {
+    const request = (confirmed?.text ?? typed).trim();
     if (request === "" || row.messages === null || row.unloaded === true) return;
     const source = row.source === "imported-codex" ? "codex" : row.source === "closed" ? "closed" : "claude-code";
     const { prompt, sent, omitted } = buildContinue({ source, messages: row.messages.filter((m) => m.text.trim() !== ""), text: request });
@@ -1056,7 +1067,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const own = chatFolderOf(row);
     const untouched = continueFolder?.row !== row.id && own !== null;
     pendingContinueRow.current = row.id;
-    startFromHome(prompt, { text: request, note: source, earlier: { messages: sent, omitted } }, undefined, continueFolderOf(row), untouched, confirmedAll);
+    startFromHome(prompt, { text: request, note: source, earlier: { messages: sent, omitted } }, undefined, continueFolderOf(row), untouched, confirmed);
     pendingContinueRow.current = null;
   }
   // A definite failure before the receipt (the task failed, is closing, or is gone) turns the held copy into a notice card.
@@ -1250,7 +1261,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         )}
         {unlistedFailures.length > 0 && (
           <p key={unlistedFailures.join(",")} className="text-warn">
-            {unlistedFailures.some((id) => startedAll.includes(id)) ? t("allow.not_started") : unlistedFailures.length === 1
+            {unlistedAll !== undefined ? t(allowNotStarted(allowAllFailed, unlistedAll)) : unlistedFailures.length === 1
               ? t("tabs.phase.failed")
               : t("tabs.startup_failures", { count: unlistedFailures.length })}
           </p>
@@ -1278,7 +1289,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           initial={task.request === null}
           isBot={botByTask[task.task] !== undefined}
           botName={botNameOf(task.task)}
-          startedAll={startedAll.includes(task.task)}
+          allNotStarted={startedAll.includes(task.task) ? allowNotStarted(allowAllFailed, task.task) : null}
           number={numberOf(task.task)}
           state={reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null })}
           folder={folderOf(task.task)}
@@ -1306,7 +1317,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       </TaskView>
       {homeOn && viewedClosed && (
         <ClosedTaskView task={viewedClosed} onBack={backFromClosed} load={closedLoad} onRetry={() => setLoadAttempt((n) => n + 1)}
-          onContinue={(typed, confirmedAll) => sendContinue(viewedClosed, typed, confirmedAll)}
+          onContinue={(typed, confirmed) => sendContinue(viewedClosed, typed, confirmed)}
           start={{ folder: continueFolderOf(viewedClosed), recent: chatFolderOf(viewedClosed) !== null && !recent.includes(chatFolderOf(viewedClosed)!) ? [chatFolderOf(viewedClosed)!, ...recent] : recent, onFolder: (folder) => { setContinueFolder({ row: viewedClosed.id, folder }); setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, creating: inFlight, sending: homeSending, error: homeError,
             modelOpen: homeModelOpen, onModelOpened: () => setHomeModelOpen(false) }}
           onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}

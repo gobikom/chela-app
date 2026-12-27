@@ -9,6 +9,7 @@ import { TipButton } from "../ui/Tooltip";
 import { AllowAllDialog } from "./AllowAll";
 import { useSection } from "./AppShell";
 import { ContextChips } from "./FolderChip";
+import { useModelChoice } from "./model-choice";
 import { ModelChip } from "./ModelChip";
 import { AskNotice } from "./AskNotice";
 import { useAskAvailable, useSafetyChoice, useSafetyMode } from "./safety";
@@ -47,11 +48,14 @@ export function SkillsChip() {
   );
 }
 
+/** What an open "Allow all" dialog is about, taken when it opened; a task it confirms starts with exactly this. */
+export type Confirmed = { folder: string; text: string; model: string | null };
+
 type Props = {
   value: string;
   onChange: (text: string) => void;
-  /** `allowAll` is true only when the person has just confirmed "Allow all" for this task in the dialog. */
-  onSend: (allowAll: boolean) => void;
+  /** `confirmed` is set only when the person has just confirmed "Allow all" for this task in the dialog: what they confirmed. */
+  onSend: (confirmed: Confirmed | null) => void;
   /** Why Send cannot run now (translated, null when it can); shown in its tooltip and as its description. */
   reason: string | null;
   folder: string | null;
@@ -108,16 +112,22 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   const blocked = reason ?? (askBlocked ? t("safety.ask_unavailable") : null);
   const askNoticeId = `${inputId}-ask`;
   const send = useRef<HTMLButtonElement>(null);
-  const [confirming, setConfirming] = useState(false);
-  // What the dialog was about no longer holds (the link dropped, two tasks open, another pick): it closes unanswered.
-  const stale = confirming && (!full || blocked !== null || folder === null);
-  useEffect(() => { if (stale) setConfirming(false); }, [stale]);
+  const { sendId: model, selected } = useModelChoice();
+  const shownModel = selected?.id ?? null;
+  const [confirming, setConfirming] = useState<(Confirmed & { shownModel: string | null }) | null>(null);
+  // What the dialog was about no longer holds (the link dropped, two tasks open, another pick, folder, model or message):
+  // it closes unanswered.
+  const stale = confirming !== null
+    && (!full || blocked !== null || folder !== confirming.folder || shownModel !== confirming.shownModel || value !== confirming.text);
+  useEffect(() => { if (stale) setConfirming(null); }, [stale]);
   const submit = () => {
     if (blocked !== null) return;
-    if (!full) { onSend(false); return; }
+    if (!full) { onSend(null); return; }
+    // Send is unavailable without a folder; nothing to confirm.
+    if (folder === null) return;
     // Safari does not focus a clicked button: focus it, so the dialog gives focus back to Send.
     send.current?.focus();
-    setConfirming(true);
+    setConfirming({ folder, text: value, model, shownModel });
   };
   const picking = useRef(modelOpen);
   picking.current = modelOpen;
@@ -162,9 +172,9 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
           <span className="sr-only">{t("home.send")}</span>
         </TipButton>
       </div>
-      {confirming && !stale && folder !== null && (
-        <AllowAllDialog folder={folder} opener={send.current} onCancel={() => setConfirming(false)}
-          onConfirm={() => { setConfirming(false); onSend(true); }} />
+      {confirming !== null && !stale && (
+        <AllowAllDialog folder={confirming.folder} opener={send.current} onCancel={() => setConfirming(null)}
+          onConfirm={() => { setConfirming(null); onSend({ folder: confirming.folder, text: confirming.text, model: confirming.model }); }} />
       )}
     </form>
   );

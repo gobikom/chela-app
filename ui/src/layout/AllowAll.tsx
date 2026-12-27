@@ -19,7 +19,7 @@ export function AllowAllChip({ className = "" }: { className?: string }) {
 }
 
 /**
- * Asked before every "Allow all" task. Cancel has the first focus and Esc cancels. `opener` (Send) gets focus back.
+ * Asked before every "Allow all" task. Cancel is the first control, so it has the first focus, and Esc cancels. `opener` (Send) gets focus back.
  * Only the confirm button calls `onConfirm`, once: the second click of a double-click is not an answer.
  */
 export function AllowAllDialog({ folder, opener, onCancel, onConfirm }: {
@@ -51,7 +51,7 @@ export function AllowAllDialog({ folder, opener, onCancel, onConfirm }: {
         </Card>
         <p className="m-0 text-xs text-muted">{t("allow.once")}</p>
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="secondary" data-autofocus onClick={onCancel}>{t("safety.cancel")}</Button>
+          <Button variant="secondary" onClick={onCancel}>{t("safety.cancel")}</Button>
           <Button variant="danger" data-allow-all-confirm onClick={(event) => {
             if (event.detail > 1 || answered.current) return;
             answered.current = true;
