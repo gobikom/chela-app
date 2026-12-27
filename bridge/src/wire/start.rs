@@ -28,9 +28,66 @@ const STARTUP: Duration = Duration::from_secs(10);
 /// chela#1008: chela offers `--approval-channel` only on Linux (Yama ptrace_scope >= 1 and
 /// PR_SET_DUMPABLE). Elsewhere it refuses the flag, so the bridge never passes it there: chela
 /// then has no hardening and declines every action that needs approval (#183, accepted trade-off).
+/// Every task gets the channel. Elsewhere it is per task: on macOS when the task asks before
+/// commands and this chela has the channel ([`ask_support`]), never on other hosts.
 pub const APPROVAL_CHANNEL: bool = cfg!(target_os = "linux");
-const APPROVAL_CHANNEL_OFF: &str = "approval channel unavailable on this OS: chela runs without it and declines actions that need approval";
+const APPROVAL_CHANNEL_OFF: &str =
+    "approval channel off: chela runs without it and declines actions that need approval";
 pub const APPROVAL_CHANNEL_REFUSED: &str = "chela refused its approval channel on this host; it needs Linux with kernel.yama.ptrace_scope set to at least 1";
+/// A task that must ask before commands, on a chela or host that cannot: it does not start.
+pub const ASK_UNAVAILABLE: &str = "this chela cannot ask before running commands on this computer";
+/// chela reported the channel and then refused its flags.
+pub const ASK_REFUSED: &str = "chela refused to ask before running commands";
+
+/// The approval flags of one start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Channel {
+    /// No approval flags.
+    Off,
+    /// `--approval-channel`: Linux, chela's own rules decide what asks.
+    Host,
+    /// `--approval-channel --approval-commands ask` (macOS).
+    Ask,
+}
+
+impl Channel {
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Off => &[],
+            Self::Host => &["--approval-channel"],
+            Self::Ask => &["--approval-channel", "--approval-commands", "ask"],
+        }
+    }
+}
+
+/// `os` is `std::env::consts::OS`. `available` is asked only for a macOS task that must ask,
+/// and a "no" refuses the start: such a task never runs without asking.
+fn channel_for(
+    os: &str,
+    ask: bool,
+    available: impl FnOnce() -> bool,
+) -> std::result::Result<Channel, &'static str> {
+    match (os, ask) {
+        ("linux", _) => Ok(Channel::Host),
+        (_, false) => Ok(Channel::Off),
+        ("macos", true) if available() => Ok(Channel::Ask),
+        (_, true) => Err(ASK_UNAVAILABLE),
+    }
+}
+
+/// Whether a new task here may be told to ask before commands. `None`: there is no such choice
+/// (Linux, where every task has the channel). Runs `chela doctor --json` on macOS: blocking,
+/// bounded.
+pub fn ask_support(executable: &Path) -> Option<bool> {
+    match std::env::consts::OS {
+        "linux" => None,
+        "macos" => Some(
+            resolve_chela(executable)
+                .is_some_and(|program| super::probe::available(&program, super::probe::PROBE_WAIT)),
+        ),
+        _ => Some(false),
+    }
+}
 
 /// chela's operator sandbox presets (`chela --sandbox <preset>`, chela 1.47+). A new task may
 /// choose one (`/manage` create); otherwise [`DEFAULT_SANDBOX`] is used. The wire spelling is
@@ -302,9 +359,11 @@ pub async fn start_with(
         &folder,
         model,
         DEFAULT_SANDBOX,
+        false,
         &[],
         write_timeout,
     )?;
+    let approval_channel = handshake.channel != Channel::Off;
     match handshake.run().await {
         Ok((events, start, input)) => Ok(Wire {
             owner,
@@ -312,6 +371,7 @@ pub async fn start_with(
             start,
             input,
             folder,
+            approval_channel,
         }),
         // Every startup failure stops chela and waits for the OS owner to see it exit.
         Err(e) => {
@@ -332,17 +392,21 @@ pub(crate) struct Handshake {
     executable: PathBuf,
     signer: Signer,
     write_timeout: Duration,
+    pub(crate) channel: Channel,
 }
 
 /// Synchronous and runtime-free: spawns chela on its owner OS thread and returns the only
 /// stop-capable `Owner` before anything is awaited.
 /// `sandbox` is passed as given (`None`: no `--sandbox` flag); callers pick
 /// [`DEFAULT_SANDBOX`] when the task chose nothing.
+/// `ask`: the task must ask before commands; [`ASK_UNAVAILABLE`] when it cannot, after at most
+/// one bounded `chela doctor --json` of the very program it is about to run.
 pub(crate) fn prepare(
     executable: &Path,
     folder: &Pinned,
     model: &str,
     sandbox: Option<SandboxPreset>,
+    ask: bool,
     extra_env: &[(&'static str, String)],
     write_timeout: Duration,
 ) -> Result<(Owner, Handshake)> {
@@ -361,18 +425,15 @@ pub(crate) fn prepare(
         .into());
     };
     let executable = &resolved;
+    let channel = channel_for(std::env::consts::OS, ask, || {
+        super::probe::available(executable, super::probe::PROBE_WAIT)
+    })
+    .map_err(error)?;
     #[cfg(unix)]
     let pinned = folder.dir().zip(folder.id());
     #[cfg(not(unix))]
     let pinned = None;
-    let mut cmd = chela_command(
-        executable,
-        folder.path(),
-        pinned,
-        model,
-        sandbox,
-        APPROVAL_CHANNEL,
-    );
+    let mut cmd = chela_command(executable, folder.path(), pinned, model, sandbox, channel);
     apply_launch_env(&mut cmd, extra_env);
     apply_claude_bin(
         &mut cmd,
@@ -386,6 +447,7 @@ pub(crate) fn prepare(
         executable: executable.to_owned(),
         signer: Signer::new(random),
         write_timeout,
+        channel,
     };
     Ok((pending.owner, handshake))
 }
@@ -685,6 +747,22 @@ fn cloexec_inherited_fds(limit: libc::c_int) {
     }
 }
 
+/// For [`super::probe`]: its own process group (so a probe that does not answer is killed
+/// whole) and no inherited descriptor, as for a task's chela.
+#[cfg(unix)]
+pub(crate) fn isolate_probe(cmd: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt as _;
+    let limit = fd_sweep_limit();
+    cmd.process_group(0);
+    // SAFETY: `cloexec_inherited_fds` is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(move || {
+            cloexec_inherited_fds(limit);
+            Ok(())
+        });
+    }
+}
+
 /// The held directory handle and its identity, for the spawn's `pre_exec` (unix).
 #[cfg(unix)]
 type PinnedDir = (std::sync::Arc<std::os::fd::OwnedFd>, crate::folder::DirId);
@@ -706,7 +784,7 @@ fn chela_command(
     pinned: Option<PinnedDir>,
     model: &str,
     sandbox: Option<SandboxPreset>,
-    approval_channel: bool,
+    channel: Channel,
 ) -> Command {
     let mut cmd = Command::new(executable);
     if let Some(home) = chela_home_absolute() {
@@ -718,9 +796,7 @@ fn chela_command(
     if let Some(preset) = sandbox {
         cmd.args(["--sandbox", preset.as_arg()]);
     }
-    if approval_channel {
-        cmd.arg("--approval-channel");
-    }
+    cmd.args(channel.args());
     #[cfg(unix)]
     {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
@@ -796,6 +872,16 @@ fn refuses_approval_channel(v: &Value) -> bool {
             .is_some_and(|m| m.starts_with("--approval-channel refused"))
 }
 
+/// An older chela names the flag it does not know.
+fn refuses_ask_flags(v: &Value) -> bool {
+    refuses_approval_channel(v)
+        || (v["type"] == "error"
+            && v["code"] == "usage"
+            && v["message"]
+                .as_str()
+                .is_some_and(|m| m.starts_with("unrecognised argument: --approval-")))
+}
+
 /// Fail closed: the start fails and is never retried without `--sandbox`.
 fn refuses_sandbox(v: &Value) -> bool {
     v["type"] == "error"
@@ -825,6 +911,7 @@ impl Handshake {
         let ready = ready(
             self.handoff,
             executable,
+            self.channel,
             signer,
             self.write_timeout,
             &mut cause,
@@ -843,6 +930,7 @@ impl Handshake {
 async fn handoff(
     rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
     executable: &Path,
+    channel: Channel,
 ) -> Result<(ChildStdin, ChildStdout, super::Drain)> {
     let handoff = loop {
         match rx.try_recv() {
@@ -860,7 +948,7 @@ async fn handoff(
         io::ErrorKind::StaleNetworkFileHandle => error(crate::folder::FOLDER_CHANGED),
         e => error(&format!("cannot start chela {}: {e}", executable.display())),
     })?;
-    note_approval_channel(APPROVAL_CHANNEL); // only once chela actually spawned
+    note_approval_channel(channel != Channel::Off); // only once chela actually spawned
     let (Some(stdin), Some(stdout), Some(stderr)) = (handoff.stdin, handoff.stdout, handoff.stderr)
     else {
         return Err(error("chela stdin, stdout or stderr is not piped").into());
@@ -876,11 +964,12 @@ async fn handoff(
 async fn ready(
     rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
     executable: &Path,
+    channel: Channel,
     signer: Signer,
     write_timeout: Duration,
     cause: &mut Option<&'static str>,
 ) -> Result<(Events, Value, Input)> {
-    let (stdin, stdout, drain) = handoff(rx, executable).await?;
+    let (stdin, stdout, drain) = handoff(rx, executable, channel).await?;
     let mut input = Input::new(stdin, signer, write_timeout);
     input.drain = Some(drain); // dropped with the driver, or here if the start fails
     let mut lines = BufReader::new(stdout);
@@ -901,6 +990,10 @@ async fn ready(
             .await?
             .ok_or_else(|| error("chela stdout closed before process_start"))?;
         let start = startup_json(&first)?;
+        if channel == Channel::Ask && refuses_ask_flags(&start) {
+            super::probe::refused(executable);
+            return Err(error(ASK_REFUSED).into());
+        }
         if refuses_approval_channel(&start) {
             return Err(error(APPROVAL_CHANNEL_REFUSED).into());
         }
@@ -1093,7 +1186,7 @@ mod tests {
                 "--include-partial-messages",
             ];
             for sandbox in presets {
-                for channel in [false, true] {
+                for channel in [Channel::Off, Channel::Host, Channel::Ask] {
                     let cmd = chela_command(
                         Path::new("chela"),
                         Path::new("/w"),
@@ -1107,15 +1200,19 @@ mod tests {
                     if let Some(p) = sandbox {
                         expected.extend(["--sandbox", p.as_arg()]);
                     }
-                    if channel {
-                        expected.push("--approval-channel");
+                    match channel {
+                        Channel::Off => {}
+                        Channel::Host => expected.push("--approval-channel"),
+                        Channel::Ask => {
+                            expected.extend(["--approval-channel", "--approval-commands", "ask"]);
+                        }
                     }
                     // Unix: chela is started in the folder and told `.` (#196).
                     let cwd = if cfg!(unix) { "." } else { "/w" };
                     expected.extend(["--cwd", cwd]);
                     assert_eq!(
                         args, expected,
-                        "model={model} sandbox={sandbox:?} channel={channel}"
+                        "model={model} sandbox={sandbox:?} channel={channel:?}"
                     );
                     // The fixture contract: the model is `$7` and the cwd is last.
                     assert_eq!(args[6], model);
@@ -1125,6 +1222,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The flags of every platform and switch state, and that only a macOS task that asks looks
+    /// at the chela at all.
+    #[test]
+    fn approval_flags_follow_the_platform_and_the_switch() {
+        let never = || -> bool { panic!("availability asked") };
+        for ask in [false, true] {
+            assert_eq!(channel_for("linux", ask, never), Ok(Channel::Host));
+        }
+        for os in ["macos", "windows", "freebsd"] {
+            assert_eq!(channel_for(os, false, never), Ok(Channel::Off));
+        }
+        assert_eq!(channel_for("macos", true, || true), Ok(Channel::Ask));
+        assert_eq!(channel_for("macos", true, || false), Err(ASK_UNAVAILABLE));
+        for os in ["windows", "freebsd"] {
+            assert_eq!(channel_for(os, true, never), Err(ASK_UNAVAILABLE));
+        }
+        assert_eq!(
+            Channel::Ask.args(),
+            ["--approval-channel", "--approval-commands", "ask"]
+        );
+        assert_eq!(Channel::Host.args(), ["--approval-channel"]);
+        assert!(Channel::Off.args().is_empty());
+    }
+
+    #[test]
+    fn an_older_chelas_unknown_approval_flag_is_recognised() {
+        let frame =
+            |code: &str, message: &str| json!({"type":"error","code":code,"message":message});
+        for message in [
+            "--approval-channel refused: x",
+            "unrecognised argument: --approval-commands",
+            "unrecognised argument: --approval-channel",
+        ] {
+            assert!(refuses_ask_flags(&frame("usage", message)), "{message}");
+        }
+        assert!(!refuses_ask_flags(&frame(
+            "usage",
+            "unrecognised argument: --other"
+        )));
+        assert!(!refuses_ask_flags(&frame(
+            "provider_auth",
+            "unrecognised argument: --approval-commands"
+        )));
     }
 
     /// A relative program path means the bridge's working directory, not the work folder
@@ -1216,8 +1358,16 @@ mod tests {
             std::fs::canonicalize(bin.path().join("chela")).unwrap()
         );
         let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
-        let (owner, _handshake) =
-            prepare(&resolved, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
+        let (owner, _handshake) = prepare(
+            &resolved,
+            &folder,
+            "m",
+            None,
+            false,
+            &[],
+            Duration::from_secs(1),
+        )
+        .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert!(
             work.path().join("legit-ran").exists(),
@@ -1237,7 +1387,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
         let name = Path::new("chela-sec196-no-such-program");
-        let error = prepare(name, &folder, "m", None, &[], Duration::from_secs(1))
+        let error = prepare(name, &folder, "m", None, false, &[], Duration::from_secs(1))
             .err()
             .expect("refused");
         assert!(
@@ -1265,8 +1415,16 @@ pwd -P > ran
         let relative = exe.strip_prefix(&base).unwrap();
         assert!(relative.is_relative() && relative.components().count() > 1);
         let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
-        let (owner, _handshake) =
-            prepare(relative, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
+        let (owner, _handshake) = prepare(
+            relative,
+            &folder,
+            "m",
+            None,
+            false,
+            &[],
+            Duration::from_secs(1),
+        )
+        .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         // It ran, in the work folder.
         let ran = std::fs::read_to_string(work.path().join("ran")).unwrap();
@@ -1293,7 +1451,7 @@ pwd -P > ran
         std::fs::rename(&work, base.join("moved")).unwrap();
         std::os::unix::fs::symlink(victim.path(), &work).unwrap();
         let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
+            prepare(&exe, &folder, "m", None, false, &[], Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert!(!victim.path().join("ran").exists(), "never in the target");
         let ran = std::fs::read_to_string(base.join("moved/ran")).unwrap();
@@ -1313,7 +1471,7 @@ pwd -P > ran
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap().with_other_identity();
         let (owner, handshake) =
-            prepare(&exe, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
+            prepare(&exe, &folder, "m", None, false, &[], Duration::from_secs(1)).unwrap();
         let error = handshake.run().await.err().expect("refused");
         assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
@@ -1336,7 +1494,7 @@ pwd -P > ran
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap();
         let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
+            prepare(&exe, &folder, "m", None, false, &[], Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert_eq!(
             std::fs::read_to_string(work.join("dirfds")).unwrap(),
@@ -1389,7 +1547,7 @@ pwd -P > ran
         }
         let folder = crate::folder::pin(&work).unwrap();
         let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, &[], Duration::from_secs(1)).unwrap();
+            prepare(&exe, &folder, "m", None, false, &[], Duration::from_secs(1)).unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert_eq!(
             std::fs::read_to_string(work.join("leaked")).unwrap(),
@@ -1482,8 +1640,16 @@ pwd -P > ran
             None,
         ] {
             let _ = std::fs::remove_file(&out);
-            let (owner, _handshake) =
-                prepare(&exe, &folder, "m", sandbox, &[], Duration::from_secs(1)).unwrap();
+            let (owner, _handshake) = prepare(
+                &exe,
+                &folder,
+                "m",
+                sandbox,
+                false,
+                &[],
+                Duration::from_secs(1),
+            )
+            .unwrap();
             let teardown = lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await;
             drop(teardown);
             let argv = std::fs::read_to_string(&out).unwrap();
@@ -1524,8 +1690,16 @@ pwd -P > ran
             ("ANTHROPIC_API_KEY", key.clone()),
             ("PATH", "/nowhere".to_owned()),
         ];
-        let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, &extra, Duration::from_secs(1)).unwrap();
+        let (owner, _handshake) = prepare(
+            &exe,
+            &folder,
+            "m",
+            None,
+            false,
+            &extra,
+            Duration::from_secs(1),
+        )
+        .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         let env = std::fs::read_to_string(&env_out).unwrap();
         assert!(env.lines().any(|l| l == format!("ANTHROPIC_API_KEY={key}")));
@@ -1743,6 +1917,79 @@ pwd -P > ran
         }
         let approval = r#"{"seq":0,"ts":"2026-12-09T10:32:08.461Z","agent":"chela","type":"error","code":"usage","fatal":true,"message":"--approval-channel refused: it requires Linux (kernel.yama.ptrace_scope >= 1 and prctl(PR_SET_DUMPABLE, 0)); this OS has neither"}"#;
         assert!(!refuses_sandbox(&startup_json(approval).unwrap()));
+    }
+
+    /// A fake chela for the "ask before running commands" start: it answers `doctor`, then
+    /// records its argv, environment and the auth line, and refuses the flags.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn asking_passes_the_flags_and_a_refusal_is_fixed_text_without_the_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        let at = |name: &str| dir.path().join(name);
+        write_script(
+            &exe,
+            &format!(
+                "#!/bin/sh
+if [ \"$1\" = doctor ]; then
+  printf '%s\\n' '{{\"approval_channel\":{{\"available\":true,\"reason\":null}}}}'
+  exit 1
+fi
+for a do printf '%s\\n' \"$a\"; done > '{argv}'
+env > '{env}'
+read -r auth
+printf '%s\\n' \"$auth\" > '{auth}'
+printf '%s\\n' '{{\"seq\":0,\"type\":\"error\",\"code\":\"usage\",\"fatal\":true,\"message\":\"unrecognised argument: --approval-commands\"}}'
+exec cat > /dev/null
+",
+                argv = at("argv").display(),
+                env = at("env").display(),
+                auth = at("auth").display(),
+            ),
+        );
+        let work = at("work");
+        std::fs::create_dir(&work).unwrap();
+        let folder = crate::folder::pin(&std::fs::canonicalize(&work).unwrap()).unwrap();
+        assert_eq!(ask_support(&exe), Some(true));
+        let (failed, warned) = warnings::during(|| {
+            let (owner, handshake) = prepare(
+                &exe,
+                &folder,
+                "m",
+                Some(SandboxPreset::WorkspaceWrite),
+                true,
+                &[],
+                Duration::from_secs(5),
+            )
+            .unwrap();
+            assert!(handshake.channel == Channel::Ask);
+            let failed = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(handshake.run())
+                .err()
+                .expect("refused")
+                .to_string();
+            drop(owner);
+            failed
+        });
+        assert_eq!(failed, ASK_REFUSED);
+        let argv = std::fs::read_to_string(at("argv")).unwrap();
+        assert!(
+            argv.contains("--approval-channel\n--approval-commands\nask\n"),
+            "{argv}"
+        );
+        let auth: Value =
+            serde_json::from_str(&std::fs::read_to_string(at("auth")).unwrap()).unwrap();
+        let key = auth["key"].as_str().expect("the key travels on stdin");
+        assert_eq!(key.len(), 44);
+        let env = std::fs::read_to_string(at("env")).unwrap();
+        for seen in [&argv, &env, &failed, &warned.join("\n")] {
+            assert!(!seen.contains(key), "the session key left stdin");
+        }
+        // The refusal is remembered for this very binary: the switch is now off the table.
+        assert_eq!(ask_support(&exe), Some(false));
     }
 
     #[test]

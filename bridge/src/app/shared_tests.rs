@@ -627,6 +627,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         bots: None,
         bots_revision: None,
         setup_check: None,
+        ask_available: None,
     }));
     receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001","recent_folders":["~/b"],"sandbox_choice":true,"models":[{"id":"glm-5.2","provider":"zai"}],"default_model":"glm-5.2"})).await;
     timeout(
@@ -1382,6 +1383,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             model_reset: true,
             // `false` is the longer encoding.
             first_run: false,
+            ask_commands: None,
         };
         // `MAX_BOTS` bots: the longest id, a 40-character name of 4-byte characters, the widest
         // emoji, a folder of JSON-escaped characters and a model of `MAX_MODEL_BYTES`.
@@ -1417,6 +1419,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
                 sign_in: SignInCode::NoProblemSeen,
                 folder: FolderCode::NotWritable,
             }),
+            ask_available: None,
         };
         assert!(management.publish(snapshot));
         let frame = next_frame(&mut ws).await;

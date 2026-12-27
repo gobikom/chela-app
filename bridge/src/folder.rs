@@ -112,6 +112,21 @@ pub struct TaskStart {
     pub sandbox: Option<SandboxPreset>,
     /// An offered model ([`crate::models::Catalog::get`]); never free text.
     pub model: Option<crate::models::ModelId>,
+    /// "Ask before running commands" (macOS; Linux tasks always have the approval channel).
+    pub ask: AskCommands,
+}
+
+/// What a new task does about "Ask before running commands".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AskCommands {
+    #[default]
+    Off,
+    /// Start with chela asking, or do not start at all.
+    On,
+    /// Wanted but not possible, for a task that must start anyway (the desktop's launch task,
+    /// which nothing has been sent to): it starts without asking and says so in `task_info`,
+    /// so the page can hold Send until the person turns the setting off.
+    Unmet,
 }
 
 fn home() -> Option<PathBuf> {

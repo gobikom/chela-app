@@ -10,7 +10,7 @@ use crate::{
     admission::StartupFailures,
     auth::Guard,
     bots::{self, Bot},
-    folder::{self, FolderError, TaskStart, WorkFolder},
+    folder::{self, AskCommands, FolderError, TaskStart, WorkFolder},
     manager_owner::{self, Lease, LeaseError, Receipt, SubmitError, Transport},
     models::{self, Catalog, MAX_MODELS, ModelId, Provider},
     preferences::{Language, Preferences, SafetyPreference, TextSize, Theme},
@@ -141,6 +141,9 @@ struct PreferencesEntry<'a> {
     text_size: Option<TextSize>,
     notifications: Option<bool>,
     sidebar_collapsed: Option<bool>,
+    /// Left out until the user has used the switch, so older frames are unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ask_commands: Option<bool>,
     model_reset: bool,
     first_run: bool,
 }
@@ -155,6 +158,7 @@ impl<'a> From<&'a Preferences> for PreferencesEntry<'a> {
             text_size: value.text_size,
             notifications: value.notifications,
             sidebar_collapsed: value.sidebar_collapsed,
+            ask_commands: value.ask_commands,
             model_reset: value.model_reset,
             first_run: value.first_run,
         }
@@ -212,6 +216,8 @@ enum Event<'a> {
         bots_revision: Option<Revision>,
         #[serde(skip_serializing_if = "Option::is_none")]
         setup_check: Option<&'a SetupCheck>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ask_available: Option<bool>,
     },
     Rejected {
         reason: &'static str,
@@ -254,6 +260,7 @@ struct Checking {
     request: WireId,
     sandbox: Option<SandboxPreset>,
     model: Option<ModelId>,
+    ask: AskCommands,
     check: Pin<Box<dyn Future<Output = Result<WorkFolder, FolderError>> + Send>>,
 }
 
@@ -265,6 +272,7 @@ enum Checked {
         from_chat: bool,
         sandbox: Option<SandboxPreset>,
         model: Option<ModelId>,
+        ask: AskCommands,
     },
 }
 
@@ -291,7 +299,7 @@ fn check(
     snapshot: &Snapshot,
 ) -> Result<Checked, &'static str> {
     let catalog = &snapshot.models;
-    let (request, folder, sandbox, confirm, model, from_chat) = match command {
+    let (request, folder, sandbox, confirm, model, from_chat, ask) = match command {
         WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
         WireCommand::Preferences {
             request,
@@ -303,6 +311,7 @@ fn check(
             text_size,
             notifications,
             sidebar_collapsed,
+            ask_commands,
         } => {
             // A host that shows no preferences cannot save them.
             if snapshot.preferences.is_none() || snapshot.preferences_revision.is_none() {
@@ -324,6 +333,7 @@ fn check(
                 text_size,
                 notifications,
                 sidebar_collapsed,
+                ask_commands,
             }));
         }
         WireCommand::Bots {
@@ -349,6 +359,7 @@ fn check(
             confirm_full_access,
             model,
             folder_from_chat,
+            ask_commands,
         } => (
             request,
             folder,
@@ -356,7 +367,14 @@ fn check(
             confirm_full_access,
             model,
             folder_from_chat == Some(true),
+            ask_commands,
         ),
+    };
+    let saved = || snapshot.preferences.as_ref().and_then(|p| p.ask_commands);
+    let ask = if ask.or_else(saved) == Some(true) {
+        AskCommands::On
+    } else {
+        AskCommands::Off
     };
     let full = sandbox == Some(SandboxPreset::DangerFullAccess);
     if confirm.is_some() && !full {
@@ -380,6 +398,7 @@ fn check(
                 folder: None,
                 sandbox,
                 model,
+                ask,
             },
         }),
         Some(raw) => Checked::Folder {
@@ -388,6 +407,7 @@ fn check(
             from_chat,
             sandbox,
             model,
+            ask,
         },
     })
 }
@@ -403,6 +423,7 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         request,
         sandbox,
         model,
+        ask,
         ..
     } = slot.take().expect("a running folder check");
     let (folder, result) = match result {
@@ -413,6 +434,7 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         folder,
         sandbox,
         model,
+        ask,
     };
     (request, start, result)
 }
@@ -645,6 +667,7 @@ where
                 bots: view.snapshot.bots.as_deref(),
                 bots_revision: view.snapshot.bots_revision,
                 setup_check: view.snapshot.setup_check.as_ref(),
+                ask_available: view.snapshot.ask_available,
             };
             if !send_frame(&mut socket, event, pending.is_some()).await {
                 return;
@@ -694,6 +717,7 @@ where
                                 from_chat,
                                 sandbox,
                                 model,
+                                ask,
                             }) => {
                                 // Off this task: the carrier keeps serving snapshots and pings.
                                 let check = folder::resolve_bounded(
@@ -710,6 +734,7 @@ where
                                     request,
                                     sandbox,
                                     model,
+                                    ask,
                                     check: Box::pin(check),
                                 });
                                 continue;

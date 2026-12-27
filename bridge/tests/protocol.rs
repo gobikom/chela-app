@@ -626,6 +626,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
         skills: Some(3),
         connectors: Some(0),
+        ask_commands: None,
+        ask_unmet: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -646,6 +648,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("agent/claude-sonnet-5"),
         skills: None,
         connectors: None,
+        ask_commands: None,
+        ask_unmet: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -675,6 +679,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
         skills: Some(3),
         connectors: Some(0),
+        ask_commands: None,
+        ask_unmet: None,
         skill_list: Some(SkillList {
             items: vec![
                 SkillItem {
@@ -757,6 +763,8 @@ fn task_info_matches_its_contract_fixtures() {
         provider: chela_bridge::models::Provider::for_id("m1"),
         skills: Some(9999),
         connectors: Some(9999),
+        ask_commands: None,
+        ask_unmet: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -817,6 +825,7 @@ fn preferences_frames_match_their_contract_fixtures() {
         text_size,
         notifications,
         sidebar_collapsed,
+        ask_commands: _,
     } = command
     else {
         panic!("preferences command expected")

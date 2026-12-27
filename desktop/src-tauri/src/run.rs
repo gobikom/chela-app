@@ -648,6 +648,7 @@ pub(crate) fn start_bridge(handle: AppHandle) {
         observe_task_terminal(&handle, id);
     }
     managed(&handle).publish(life(&handle));
+    schedule_ask_check(handle.clone());
     schedule_management(handle.clone());
     // The worker's JoinHandle is awaited, never dropped: a panic still reaches `on_ready`. The
     // supervisor below is unobserved; an app exit ends `Life`, which stops what it still holds.
@@ -797,6 +798,16 @@ pub(crate) fn setup_config_dir(handle: &AppHandle) -> (Option<PathBuf>, bool) {
     (config_dir, reads_file)
 }
 
+/// Asks chela off the main thread whether it can ask before running commands, and publishes a
+/// changed answer: after launch, and after each start (a replaced chela, or one that refused).
+fn schedule_ask_check(handle: AppHandle) {
+    tauri::async_runtime::spawn_blocking(move || {
+        if managed(&handle).refresh_ask_availability() {
+            managed(&handle).publish(life(&handle));
+        }
+    });
+}
+
 fn schedule_setup_check(handle: AppHandle, cwd: PathBuf, version: Option<ChelaVersion>) {
     let (config_dir, reads_file) = setup_config_dir(&handle);
     managed(&handle).set_setup_inputs(crate::managed::SetupInputs {
@@ -905,6 +916,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
             text_size,
             notifications,
             sidebar_collapsed,
+            ask_commands,
             ..
         } => {
             let preferences = managed(handle);
@@ -919,6 +931,7 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
                 *text_size,
                 *notifications,
                 *sidebar_collapsed,
+                *ask_commands,
             );
             // A refused save leaves memory alone. A disk failure still keeps the choice in memory.
             if before != preferences.appearance().0 {
@@ -1005,6 +1018,7 @@ fn on_task_ready(
     ready: Result<TaskReady, String>,
     folder: Option<WorkFolder>,
 ) {
+    schedule_ask_check(handle.clone());
     let Ok(ready) = ready else {
         if let Some(stop) = life(handle).fail_task(id) {
             request_task_stop(&stop);
@@ -2109,7 +2123,7 @@ const SIGN_IN_REASONS: [&str; 4] = [
 ];
 
 /// Fixed error texts, matched whole (or followed by the bridge's own `"; "` teardown note).
-const EXACT_REASONS: [(&str, &str); 24] = [
+const EXACT_REASONS: [(&str, &str); 26] = [
     (NO_FILE, "settings_missing"),
     (NO_FILE_INSTALLED, "settings_missing"),
     (PARTIAL, "settings_partial"),
@@ -2129,6 +2143,10 @@ const EXACT_REASONS: [(&str, &str); 24] = [
         "approval_refused",
     ),
     (chela_bridge::wire::SANDBOX_REFUSED, "sandbox_refused"),
+    // "Ask before running commands" was on for the launch task and chela would not take it.
+    // Choosing an updated chela in the settings fixes it.
+    (chela_bridge::wire::ASK_REFUSED, "chela_version"),
+    (chela_bridge::wire::ASK_UNAVAILABLE, "chela_version"),
     ("chela stdout closed before process_start", "chela_ended"),
     ("chela closed stdout before readiness", "chela_ended"),
     ("too many chela events before readiness", "chela_ended"),

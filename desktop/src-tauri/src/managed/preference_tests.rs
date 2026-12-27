@@ -73,6 +73,7 @@ fn record(model: Option<&str>) -> Record {
         recent_folders: vec!["~/gone".into(), "~/shop".into()],
         bots: vec![],
         added_models: vec![],
+        ask_commands: None,
     }
 }
 
@@ -186,6 +187,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
             None,
             None,
             None,
+            None,
             None
         ),
         Disposition::Accepted
@@ -202,6 +204,7 @@ async fn a_stale_model_is_reset_and_written_once_and_recents_are_merged() {
             Some(Language::En),
             None,
             catalog.get(OTHER),
+            None,
             None,
             None,
             None,
@@ -238,6 +241,7 @@ async fn without_a_store_the_snapshot_has_no_preferences_and_nothing_is_written(
         managed.set_preferences(
             pbase(&managed),
             Some(Language::Th),
+            None,
             None,
             None,
             None,
@@ -333,6 +337,7 @@ async fn assert_preferences_command_saved_and_published(tag: &str) {
         *text_size,
         *notifications,
         *sidebar_collapsed,
+        None,
     );
     assert_eq!(disposition, Disposition::Accepted);
     assert!(dispatch.complete(disposition));
@@ -400,6 +405,7 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
             None,
             None,
             None,
+            None,
             None
         ),
         Disposition::Denied
@@ -412,6 +418,7 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
                 pbase(&managed),
                 None,
                 Some(SafetyPreference::ReadOnly),
+                None,
                 None,
                 None,
                 None,
@@ -435,6 +442,7 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
             Some(Theme::Light),
             Some(TextSize::L),
             Some(false),
+            None,
             None
         ),
         Save::Refused
@@ -451,6 +459,7 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
             Some(Theme::Light),
             Some(TextSize::L),
             Some(false),
+            None,
             None
         ),
         Disposition::Denied
@@ -477,6 +486,7 @@ async fn apply_rechecks_and_a_failed_write_changes_nothing_and_is_denied() {
             None,
             None,
             catalog.default_model(),
+            None,
             None,
             None,
             None,
@@ -747,6 +757,7 @@ async fn an_unreadable_file_that_cannot_be_kept_means_no_store_and_no_write() {
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Refused
@@ -784,6 +795,7 @@ async fn a_save_after_an_unreadable_file_keeps_the_old_bytes_in_the_backup() {
             managed.set_preferences(
                 pbase(&managed),
                 Some(Language::Th),
+                None,
                 None,
                 None,
                 None,
@@ -835,6 +847,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
             None,
             None,
             None,
+            None,
             None
         ),
         Disposition::Accepted
@@ -876,6 +889,7 @@ async fn an_unchanged_save_still_writes_and_ends_the_first_run() {
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Written
@@ -911,6 +925,7 @@ async fn a_refused_save_keeps_the_first_run() {
             None,
             None,
             None,
+            None,
             None
         ),
         Disposition::Denied
@@ -942,6 +957,7 @@ async fn a_failed_write_changes_nothing_and_keeps_the_first_run() {
             &life,
             pbase(&managed),
             Some(Language::Th),
+            None,
             None,
             None,
             None,
@@ -1133,6 +1149,7 @@ async fn preferences_save_keeps_bots_and_bots_save_keeps_preferences() {
             None,
             None,
             Some(Theme::Light),
+            None,
             None,
             None,
             None
@@ -1495,6 +1512,7 @@ fn dispatch(managed: &Managed, life: &Life<Startup, TaskDriver, ChildObservation
             *text_size,
             *notifications,
             *sidebar_collapsed,
+            None,
         ),
         TaskCommand::Bots { base, bots, .. } => managed.apply_bots(life, *base, bots),
         _ => panic!("a preferences or bots command expected"),
@@ -1528,6 +1546,7 @@ async fn a_preferences_write_queued_in_the_bridge_before_a_change_and_dispatched
         managed.set_preferences(
             pbase(&managed),
             Some(Language::En),
+            None,
             None,
             None,
             None,
@@ -1655,7 +1674,17 @@ async fn a_setter_waiting_for_the_saving_lock_compares_after_it_has_the_lock() {
     let holding = managed.lock_saving();
     let outcome = std::thread::scope(|scope| {
         let setter = scope.spawn(|| {
-            managed.set_preferences(base, Some(Language::Th), None, None, None, None, None, None)
+            managed.set_preferences(
+                base,
+                Some(Language::Th),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
         });
         // The event, not a delay: the setter found the lock held and is about to wait.
         contended
@@ -1691,6 +1720,7 @@ async fn refused_and_stale_writes_do_not_bump_the_revision() {
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Refused
@@ -1708,6 +1738,7 @@ async fn refused_and_stale_writes_do_not_bump_the_revision() {
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Stale
@@ -1720,6 +1751,7 @@ async fn refused_and_stale_writes_do_not_bump_the_revision() {
         managed.set_preferences(
             before.0,
             Some(Language::Th),
+            None,
             None,
             None,
             None,
@@ -1752,6 +1784,7 @@ async fn a_bots_change_does_not_make_a_preferences_write_stale() {
             None,
             None,
             None,
+            None,
             None
         ),
         Save::Written,
@@ -1762,6 +1795,7 @@ async fn a_bots_change_does_not_make_a_preferences_write_stale() {
         managed.set_preferences(
             preferences,
             Some(Language::En),
+            None,
             None,
             None,
             None,
@@ -1799,7 +1833,7 @@ async fn without_a_store_the_snapshot_has_no_revisions() {
     assert!(snapshot.get("bots_revision").is_none(), "{snapshot}");
     let one = Revision::from(1);
     assert_eq!(
-        managed.set_preferences(one, None, None, None, None, None, None, None),
+        managed.set_preferences(one, None, None, None, None, None, None, None, None),
         Save::Refused
     );
     assert_eq!(managed.set_bots(one, &[]), Save::Refused);
@@ -1877,6 +1911,7 @@ async fn the_welcome_save_after_a_setup_language_writes_it_once_and_ends_the_fir
             None,
             None,
             None,
+            None,
             None
         ),
         Disposition::Accepted
@@ -1898,4 +1933,81 @@ async fn without_a_seed_a_first_run_is_unchanged() {
     assert_eq!(snapshot["preferences"]["language"], Value::Null);
     assert_eq!(snapshot["preferences"]["first_run"], true);
     managed.close_listener();
+}
+
+/// "Ask before running commands" survives a restart, and a save that does not mention it keeps it.
+#[tokio::test(flavor = "current_thread")]
+async fn the_ask_switch_is_saved_reloaded_and_kept_by_saves_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("config");
+    let (exe, _) = fixture(dir.path());
+    let start = |managed: &Managed| {
+        managed
+            .start(
+                config(dir.path(), &exe, DEFAULT),
+                &extras(),
+                Some(PreferencesStore::in_dir(&prefs)),
+            )
+            .unwrap();
+    };
+    let save = |managed: &Managed, ask: Option<bool>| {
+        let base = pbase(managed);
+        let saved = managed.set_preferences(base, None, None, None, None, None, None, None, ask);
+        assert_eq!(saved, Save::Written);
+    };
+    let managed = Managed::default();
+    start(&managed);
+    save(&managed, None);
+    assert_eq!(
+        saved(&prefs).get("ask_commands"),
+        None,
+        "unused: not written"
+    );
+    for on in [true, false, true] {
+        save(&managed, Some(on));
+        assert_eq!(saved(&prefs)["ask_commands"], on);
+        save(&managed, None);
+        assert_eq!(saved(&prefs)["ask_commands"], on);
+    }
+    managed.close_listener();
+    let again = Managed::default();
+    start(&again);
+    assert!(again.saved_ask());
+    again.close_listener();
+}
+
+/// The launch task with the switch saved on: asks where chela can, and otherwise says it could
+/// not (never a silent "off"). Linux ignores the switch.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn the_launch_task_asks_only_where_chela_can_and_says_when_it_cannot() {
+    let answers = [
+        ("echo '{\"approval_channel\":{\"available\":true}}'", true),
+        ("exit 2", false),
+    ];
+    for (doctor, can) in answers {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("config");
+        write(&prefs, json!({"ask_commands":true}));
+        let exe = dir.path().join("fixture");
+        fs::write(&exe, format!("#!/bin/sh\n{doctor}\n")).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let managed = Managed::default();
+        managed
+            .start(
+                config(dir.path(), &exe, DEFAULT),
+                &extras(),
+                Some(PreferencesStore::in_dir(&prefs)),
+            )
+            .unwrap();
+        let want = if !cfg!(target_os = "macos") {
+            AskCommands::Off
+        } else if can {
+            AskCommands::On
+        } else {
+            AskCommands::Unmet
+        };
+        assert_eq!(managed.launch_start().ask, want, "{doctor}");
+        managed.close_listener();
+    }
 }

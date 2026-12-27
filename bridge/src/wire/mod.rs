@@ -1,4 +1,5 @@
 pub mod frame;
+mod probe;
 mod start;
 
 use crate::{
@@ -15,13 +16,14 @@ use tokio::{
 };
 
 pub use start::{
-    AI_SERVICES, APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, DEFAULT_SANDBOX, LAUNCH_ENV_NAMES,
-    LOGIN_GROK, SANDBOX_CHOICE, SANDBOX_REFUSED, SUPPORTED, SandboxPreset, chela_home_absolute,
-    confines, display_version, folder_confined, older_than_supported, resolve_chela, start,
-    start_with, supported_version, supports_ai_services, supports_login_grok, supports_login_json,
+    AI_SERVICES, APPROVAL_CHANNEL, APPROVAL_CHANNEL_REFUSED, ASK_REFUSED, ASK_UNAVAILABLE,
+    DEFAULT_SANDBOX, LAUNCH_ENV_NAMES, LOGIN_GROK, SANDBOX_CHOICE, SANDBOX_REFUSED, SUPPORTED,
+    SandboxPreset, ask_support, chela_home_absolute, confines, display_version, folder_confined,
+    older_than_supported, resolve_chela, start, start_with, supported_version,
+    supports_ai_services, supports_login_grok, supports_login_json,
 };
 pub(crate) use start::{
-    Handshake, prepare, supports, supports_skill_prompts, supports_skills_on_claude_code,
+    Channel, Handshake, prepare, supports, supports_skill_prompts, supports_skills_on_claude_code,
 };
 
 /// One chela stdout line may not exceed this (B15).
@@ -40,6 +42,8 @@ pub struct Wire {
     /// The pinned work folder chela was started in (the very directory it entered, #196): the
     /// folder comparison of #215 is taken from this handle, never from the path again.
     pub(crate) folder: Pinned,
+    /// chela runs with `--approval-channel`.
+    pub(crate) approval_channel: bool,
 }
 
 pub struct Events {

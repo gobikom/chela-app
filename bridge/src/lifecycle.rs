@@ -145,6 +145,8 @@ pub struct TaskInfo {
     /// launch model fails the catalog's id rule ([`crate::models::shown`]).
     pub model: String,
     pub provider: crate::models::Provider,
+    /// Never `On` or `Unmet` on Linux, where every task has the channel.
+    pub ask: crate::folder::AskCommands,
 }
 
 impl TaskInfo {
@@ -155,6 +157,8 @@ impl TaskInfo {
             confined: crate::wire::confines(self.sandbox),
             model: self.model.clone(),
             provider: self.provider,
+            ask_commands: (self.ask == crate::folder::AskCommands::On).then_some(true),
+            ask_unmet: (self.ask == crate::folder::AskCommands::Unmet).then_some(true),
             skills: counts.skills,
             connectors: counts.connectors,
             skill_list: lists.skills.clone(),
@@ -226,7 +230,7 @@ pub struct Handle {
     /// was dropped, still pending or failed): the positive "no rows" decision.
     #[doc(hidden)]
     pub skipped: Option<watch::Sender<u64>>,
-    /// Whether chela was started with `--approval-channel` (Linux only, chela#1008).
+    /// Whether chela was started with `--approval-channel`.
     pub(crate) approval_channel: bool,
     pub(crate) info: TaskInfo,
     /// Read once from chela's `process_start` in [`spawn`]; never changes for a task.
@@ -267,6 +271,7 @@ impl Handle {
                 sandbox: None,
                 model: "m1".into(),
                 provider: crate::models::Provider::Anthropic,
+                ask: Default::default(),
             },
             counts: Counts::default(),
             lists: Lists::default(),
@@ -375,6 +380,7 @@ pub fn spawn_with_preview_limits(
     let (changes, _) = watch::channel(ChangedFiles::default());
     let (turn, _) = watch::channel(crate::turn_view::TurnView::default());
     let closing = Arc::new(AtomicBool::new(false));
+    let approval_channel = wire.approval_channel;
     let owner = Arc::new(wire.owner);
     let task = tokio::spawn(supervise(
         Arc::downgrade(&owner),
@@ -417,7 +423,7 @@ pub fn spawn_with_preview_limits(
         compared,
         dropped,
         skipped,
-        approval_channel: crate::wire::APPROVAL_CHANNEL,
+        approval_channel,
         info,
         counts,
         lists,
@@ -2846,6 +2852,7 @@ mod tests {
                     sandbox: None,
                     model: "m1".into(),
                     provider: crate::models::Provider::Anthropic,
+                    ask: Default::default(),
                 },
                 counts: Counts::default(),
                 lists: Lists::default(),
@@ -2993,6 +3000,7 @@ mod watch_tests {
             sandbox: None,
             model: "m1".into(),
             provider: crate::models::Provider::Anthropic,
+            ask: Default::default(),
         };
         let flag = |yes: bool| {
             let lists = Lists {
@@ -3015,6 +3023,7 @@ mod watch_tests {
             sandbox: None,
             model: "m1".into(),
             provider: crate::models::Provider::Anthropic,
+            ask: Default::default(),
         };
         let id = |history_id: Option<String>| {
             let lists = Lists {
@@ -3037,6 +3046,7 @@ mod watch_tests {
             sandbox: None,
             model: "m1".into(),
             provider: crate::models::Provider::Anthropic,
+            ask: Default::default(),
         };
         let flag = |yes: bool| {
             let lists = Lists {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::folder::AskCommands;
 use futures_util::task::noop_waker_ref;
 use serde_json::{Value, json};
 use std::{
@@ -37,6 +38,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        ask_available: None,
     })
     .unwrap();
     assert_eq!(
@@ -68,6 +70,7 @@ fn setup_check_absent_preserves_snapshot_bytes() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        ask_available: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -1081,6 +1084,7 @@ async fn dispatched_command(owner: &Owner) -> Command {
             text_size,
             notifications,
             sidebar_collapsed,
+            ask_commands,
         } => Command::Preferences {
             request: request.clone(),
             base: *base,
@@ -1091,6 +1095,7 @@ async fn dispatched_command(owner: &Owner) -> Command {
             text_size: *text_size,
             notifications: *notifications,
             sidebar_collapsed: *sidebar_collapsed,
+            ask_commands: *ask_commands,
         },
         Command::Bots {
             request,
@@ -1416,6 +1421,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             confirm_full_access: None,
             model: None,
             folder_from_chat: None,
+            ask_commands: None,
         }
     );
     assert_eq!(
@@ -1427,6 +1433,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             confirm_full_access: None,
             model: None,
             folder_from_chat: None,
+            ask_commands: None,
         }
     );
     assert_eq!(
@@ -1438,6 +1445,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             confirm_full_access: None,
             model: None,
             folder_from_chat: Some(true),
+            ask_commands: None,
         }
     );
     let full = decode("management/create_full_access.json");
@@ -1450,6 +1458,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             confirm_full_access: Some(true),
             model: None,
             folder_from_chat: None,
+            ask_commands: None,
         }
     );
     assert!(matches!(
@@ -1467,6 +1476,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             confirm_full_access: None,
             model: Some("chatgpt-codex/gpt-6.2".into()),
             folder_from_chat: None,
+            ask_commands: None,
         }
     );
     let Ok(Checked::Folder { model, .. }) = check(with_model, true, &with_models()) else {
@@ -1495,6 +1505,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        ask_available: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -1517,6 +1528,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        ask_available: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -1556,6 +1568,7 @@ fn management_contract_fixtures_match_the_rust_types() {
             text_size: Some(TextSize::L),
             notifications: Some(true),
             sidebar_collapsed: Some(true),
+            ask_commands: None,
         }
     );
     let Ok(Checked::Ready(command)) = check(command, true, &with_preferences()) else {
@@ -1576,6 +1589,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         sidebar_collapsed: Some(true),
         model_reset: false,
         first_run: false,
+        ask_commands: None,
     };
     let entries: Vec<_> = catalog
         .entries()
@@ -1596,6 +1610,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        ask_available: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
@@ -2082,6 +2097,7 @@ async fn the_snapshot_shows_preferences_and_resets_an_unoffered_model() {
         sidebar_collapsed: None,
         model_reset: false,
         first_run: false,
+        ask_commands: None,
     };
     assert!(owner.publish(Snapshot {
         preferences: Some(saved.clone()),
@@ -2259,6 +2275,7 @@ fn bots_snapshot_key_is_absent_without_a_store() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        ask_available: None,
     };
     assert!(!serde_json::to_string(&snapshot).unwrap().contains("bots"));
 }
@@ -2448,6 +2465,7 @@ fn stale_is_a_result_word() {
         text_size: None,
         notifications: None,
         sidebar_collapsed: None,
+        ask_commands: None,
     };
     let pending = Pending::new(&command, Instant::now());
     assert_eq!(
@@ -2480,9 +2498,72 @@ fn bots_frames_match_their_contract_fixtures() {
         bots: Some(&[]),
         bots_revision: Some(Revision::from(2)),
         setup_check: None,
+        ask_available: None,
     };
     assert_eq!(
         serde_json::to_string(&snapshot).unwrap(),
         fixture("management/snapshot_bots.json")
     );
+}
+
+/// What a create carries for "Ask before running commands": the command's own value, else the
+/// saved one. An omitted field never turns a saved "on" off, and only `true` turns it on.
+#[tokio::test]
+async fn a_create_asks_as_the_command_or_the_saved_choice_says() {
+    for (saved, sent, want) in [
+        (None, None, AskCommands::Off),
+        (Some(false), None, AskCommands::Off),
+        (Some(true), None, AskCommands::On),
+        (Some(true), Some(false), AskCommands::Off),
+        (None, Some(true), AskCommands::On),
+        (Some(false), Some(true), AskCommands::On),
+    ] {
+        let mut snapshot = with_preferences();
+        snapshot.preferences.as_mut().unwrap().ask_commands = saved;
+        let dir = tempfile::tempdir().unwrap();
+        // Both paths through the carrier: no folder, and a folder checked off its task.
+        for folder in [None, Some(dir.path().display().to_string())] {
+            let (owner, transport) = manager_owner::channel(snapshot.clone());
+            let mut client = Client::start_checked(&transport, host(true), |_| {});
+            client.next().await;
+            let mut frame = json!({"type":"create","request":ID});
+            if let Some(folder) = folder {
+                frame["folder"] = json!(folder);
+            }
+            if let Some(sent) = sent {
+                frame["ask_commands"] = json!(sent);
+            }
+            client.input.send(Message::text(frame.to_string())).unwrap();
+            let Command::Create { start, .. } = dispatched_command(&owner).await else {
+                panic!("create expected")
+            };
+            assert_eq!(start.ask, want, "saved {saved:?} sent {sent:?}");
+            owner.close();
+        }
+    }
+}
+
+/// The switch round-trips: the command reaches the owner, the snapshot shows the saved value and
+/// whether the switch can be offered at all. Neither key exists on a host that never set it.
+#[tokio::test]
+async fn the_ask_switch_is_saved_and_its_availability_shown() {
+    for available in [true, false] {
+        let mut snapshot = with_preferences();
+        snapshot.ask_available = Some(available);
+        snapshot.preferences.as_mut().unwrap().ask_commands = Some(true);
+        let (owner, transport) = manager_owner::channel(snapshot);
+        let mut client = Client::start_checked(&transport, host(true), |_| {});
+        let mut want = preferences_frame();
+        want["ask_available"] = json!(available);
+        want["preferences"]["ask_commands"] = json!(true);
+        assert_eq!(client.next().await, want);
+        let frame = json!({"type":"preferences","request":ID,"base":REV,"language":null,"sandbox":null,"model":null,
+            "theme":null,"text_size":null,"notifications":null,"sidebar_collapsed":null,"ask_commands":false});
+        client.input.send(Message::text(frame.to_string())).unwrap();
+        let Command::Preferences { ask_commands, .. } = dispatched_command(&owner).await else {
+            panic!("preferences expected")
+        };
+        assert_eq!(ask_commands, Some(false));
+        owner.close();
+    }
 }

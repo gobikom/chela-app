@@ -20,6 +20,7 @@ fn full() -> Record {
         recent_folders: vec!["~/shop".into(), "/srv/data".into()],
         bots: vec![],
         added_models: vec!["opencode/glm-5.2".into(), "opencode/gpt-5.5".into()],
+        ask_commands: None,
     }
 }
 
@@ -78,6 +79,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             recent_folders: vec!["~/shop".into()],
             bots: vec![],
             added_models: vec![],
+            ask_commands: None,
         })
     );
     // A future version is read the same way, field by field.
@@ -113,6 +115,7 @@ fn each_field_is_checked_on_its_own_and_unknown_keys_are_ignored() {
             recent_folders: vec!["~/shop".into()],
             bots: vec![],
             added_models: vec![],
+            ask_commands: None,
         };
         match key {
             "language" => expected.language = None,
@@ -408,6 +411,7 @@ fn the_worst_case_record_fits_the_size_limit() {
         added_models: (0..models::MAX_MODELS)
             .map(|i| format!("opencode/{i}{}", "a".repeat(models::MAX_MODEL_BYTES - 10)))
             .collect(),
+        ask_commands: None,
     };
     let bytes = encode(&record).unwrap();
     assert!(bytes.len() <= MAX_BYTES, "{}", bytes.len());

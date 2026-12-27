@@ -1,7 +1,7 @@
 //! The bridge as a library: the startup sequence both `chela-bridge` (CLI) and the desktop
 //! app run. A caller can only reach 127.0.0.1 (invariant (i) of plan
 //! chela-app-p3-tauri-shell); the guard, token and router are the CLI's own.
-pub use crate::folder::{TaskStart, WorkFolder};
+pub use crate::folder::{AskCommands, TaskStart, WorkFolder};
 pub use crate::models::{Catalog, ModelId, Provider};
 pub use crate::preferences::{Language, Preferences, SafetyPreference, TextSize, Theme};
 pub use crate::setup_check::{
@@ -26,7 +26,7 @@ use std::{
 };
 use tokio::task::JoinHandle;
 use tower_http::services::ServeDir;
-pub use wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset};
+pub use wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset, ask_support};
 
 /// Variables a host adds to the environment of a chela it starts, read at each spawn. The
 /// argument is the model the task runs, so the host can supply only that model's provider key.
@@ -602,6 +602,7 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         &cwd,
         model,
         sandbox,
+        start.ask == AskCommands::On,
         &extra_env,
         wire::WRITE_TIMEOUT,
     )?;
@@ -610,8 +611,15 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         attempt: attempt.clone(),
         handshake,
     };
+    // Linux tasks always have the channel: there is no setting to report there.
+    let ask = if wire::APPROVAL_CHANNEL {
+        AskCommands::Off
+    } else {
+        start.ask
+    };
     let info = TaskInfo {
         folder,
+        ask,
         sandbox,
         model: crate::models::shown(model),
         provider: crate::models::Provider::for_id(model),
@@ -736,6 +744,7 @@ impl Startup {
                 start: ready.start,
                 input: ready.input,
                 folder: *self.folder,
+                approval_channel: ready.approval_channel,
             },
             self.info,
             self.root,
@@ -805,8 +814,10 @@ struct PendingDriver {
 
 impl PendingDriver {
     async fn ready(self) -> Result<ReadyDriver> {
+        let approval_channel = self.handshake.channel != wire::Channel::Off;
         let (events, start, input) = self.handshake.run().await?;
         Ok(ReadyDriver {
+            approval_channel,
             attempt: self.attempt,
             events,
             start,
@@ -817,6 +828,7 @@ impl PendingDriver {
 
 struct ReadyDriver {
     attempt: Arc<()>,
+    approval_channel: bool,
     events: wire::Events,
     start: serde_json::Value,
     input: wire::Input,

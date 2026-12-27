@@ -92,6 +92,8 @@ pub struct Preferences {
     pub text_size: Option<TextSize>,
     pub notifications: Option<bool>,
     pub sidebar_collapsed: Option<bool>,
+    /// "Ask before running commands". `None` and `Some(false)` are both off.
+    pub ask_commands: Option<bool>,
     pub model_reset: bool,
     pub first_run: bool,
 }
