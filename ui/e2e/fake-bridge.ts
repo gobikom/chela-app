@@ -178,7 +178,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const preferences = (first: boolean) => ({ language, ...saved, notifications, sidebar_collapsed: sidebarCollapsed, model_reset: false, first_run: first, ...(askCommands !== undefined && { ask_commands: askCommands }) });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     manager = ws;
-    ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks, ...((savedPreferences || ask) && { preferences: preferences(false) }) }));
+    ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: ask?.openTask ? tasks : [], ...((savedPreferences || ask) && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; sidebar_collapsed?: unknown; bots?: unknown;
         sandbox?: unknown; model?: unknown; theme?: unknown; text_size?: unknown; ask_commands?: unknown };
