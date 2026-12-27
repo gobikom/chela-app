@@ -99,7 +99,13 @@ type Options = {
    * The host has checked its chela for "Ask before running commands": the snapshot carries `ask_available` (and, as a host
    * that saves, the preferences, in `language`). A task created while asking is on says so in its `task_info`.
    */
-  ask?: { available: boolean; saved?: boolean; language?: PreferenceLanguage };
+  ask?: {
+    available: boolean; saved?: boolean; language?: PreferenceLanguage;
+    /** A task is already open (the launch task). */
+    openTask?: boolean;
+    /** The task was to ask and was started without asking: its `task_info` says `ask_unmet`. */
+    unmet?: boolean;
+  };
 };
 const CATALOG = [
   { id: "agent/claude-sonnet-5", provider: "claude_code" },
@@ -154,7 +160,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let saved: { sandbox: unknown; model: unknown; theme: unknown; text_size: unknown } = { sandbox: null, model: null, theme: theme ?? null, text_size: null };
   let bots: BotProfile[] | undefined = savedBots;
   /** The tasks the last create/close left, so a bots snapshot does not drop them. */
-  let tasks: object[] = firstRun ? (base.tasks as object[]) : [];
+  let tasks: object[] = firstRun || ask?.openTask ? (base.tasks as object[]) : [];
   let preferencesShown = firstRun || savedPreferences || ask !== undefined;
   /** The current snapshot: tasks, preferences (once the host shows them) and bots, so no reply drops any of them. */
   const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
@@ -172,7 +178,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const preferences = (first: boolean) => ({ language, ...saved, notifications, sidebar_collapsed: sidebarCollapsed, model_reset: false, first_run: first, ...(askCommands !== undefined && { ask_commands: askCommands }) });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     manager = ws;
-    ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: [], ...((savedPreferences || ask) && { preferences: preferences(false) }) }));
+    ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks, ...((savedPreferences || ask) && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; sidebar_collapsed?: unknown; bots?: unknown;
         sandbox?: unknown; model?: unknown; theme?: unknown; text_size?: unknown; ask_commands?: unknown };
@@ -241,7 +247,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
     bridge.push = (frame) => ws.send(JSON.stringify(frame));
     bridge.drop = () => ws.close();
-    ws.send(JSON.stringify(asking ? { ...taskInfo, ask_commands: true } : taskInfo));
+    ws.send(JSON.stringify(ask?.unmet ? { ...taskInfo, ask_unmet: true } : asking ? { ...taskInfo, ask_commands: true } : taskInfo));
     ws.send(JSON.stringify(changedFiles));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as Record<string, unknown>;

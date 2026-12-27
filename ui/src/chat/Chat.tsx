@@ -45,7 +45,7 @@ import { HelperAnnouncer, HelpersContext, type HelpersView } from "./HelperCard"
 import { turnStatus, useProgressAnnouncer, type TurnStatusView } from "./turn-status";
 import { usePacedText } from "./usePacedText";
 import type { Step, TurnSummary } from "../bridge/store";
-import { AskNotice } from "../layout/AskNotice";
+import { AskNotice, useAskHeldReason } from "../layout/AskNotice";
 import { useSafetyChoice } from "../layout/safety";
 
 const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
@@ -463,6 +463,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const { ask } = useSafetyChoice();
   const askBlocked = useOwner((s) => s.taskInfo?.askUnmet === true) && ask !== false;
   askBlockedNow.current = askBlocked;
+  const askReason = useAskHeldReason();
+  const askNoticeId = `${composerId}-ask`;
   const canRetry = connection === "open" && !busy && online && !askBlocked && !messages.some((m) => m.promptStatus === "pending");
   const note =
     !interactive || stopped !== null ? null
@@ -609,7 +611,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             <Notice shape="strip" tone="warn" title={t("status.reconnecting")}>{t("status.reconnecting_body")}</Notice>
           )}
         </div>
-        {askBlocked && <div className="px-4 pb-2"><AskNotice /></div>}
+        {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} /></div>}
         <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => setFailedPrompt(null)} onSkill={(name) => { lastSkill.current = name; }} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
@@ -659,7 +661,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                 </ComposerPrimitive.Cancel>
               </ThreadPrimitive.If>
             ) : !online || askBlocked ? (
-              <TipButton reason={t(online ? "safety.ask_unavailable" : "offline.send_reason")} side="above-end" className={buttonClasses({ shape: "round" })}>
+              <TipButton reason={online ? askReason : t("offline.send_reason")} aria-describedby={online ? askNoticeId : undefined} side="above-end" className={buttonClasses({ shape: "round" })}>
                 <span className="sr-only">{t("chat.send")}</span>
                 <SendGlyph />
               </TipButton>

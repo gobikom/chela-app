@@ -47,6 +47,15 @@ function ringContrast(target: Locator) {
 }
 
 const shot = async (page: Page, name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` }); };
+const shotSizes = async (page: Page, name: string) => {
+  const before = page.viewportSize()!;
+  for (const width of [480, 960, 1280]) {
+    await page.setViewportSize({ width, height: before.height });
+    await shot(page, `${name}-${width}`);
+  }
+  await page.setViewportSize(before);
+};
+const background = (target: Locator) => target.evaluate((el) => getComputedStyle(el).backgroundColor);
 
 for (const [lang, words] of [["en", en], ["th", th]] as const) {
   for (const scheme of ["light", "dark"] as const) {
@@ -131,11 +140,15 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await message.focus();
       await page.keyboard.type("Plan my folder");
       await page.keyboard.press("Enter");
-      await tabTo(page, page.locator('[data-task-action="send"]'));
+      const send = page.locator('[data-task-action="send"]');
+      await expect(send).toHaveAttribute("aria-disabled", "true");
+      await expect(send).toHaveAccessibleDescription(words["safety.ask_unavailable"]);
+      const held = await background(send);
+      await shotSizes(page, `unavailable-home-${lang}-${scheme}`);
+      await tabTo(page, send);
       await page.keyboard.press("Enter");
       expect(bridge.managed.filter((c) => c.type === "create")).toEqual([]);
       await expectAxeClean(page, "cannot ask");
-      await shot(page, `unavailable-${lang}-${scheme}`);
       // The switch is not offered; the notice's button is the way on.
       await page.locator('[data-chip="safety"]').click();
       await expect(page.getByRole("switch")).toHaveCount(0);
@@ -144,12 +157,62 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await off.focus();
       await page.keyboard.press("Enter");
       await expect(alert).toBeHidden();
+      await expect(message).toBeFocused();
       // The box is read-only while the choice is being saved.
       await expect.poll(() => bridge.preferenceResults).toContain("accepted");
       await expect(message).toBeEditable();
-      await message.focus();
+      await expect(message).toBeFocused();
+      expect(await background(send), "a held Send does not look like a working one").not.toBe(held);
       await page.keyboard.press("Enter");
       await expect.poll(() => bridge.managed.find((c) => c.type === "create")).toMatchObject({ ask_commands: false });
+    });
+
+    test(`a task that cannot ask hands focus back to its own box: ${lang} ${scheme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      const bridge = await installFakeBridge(page, { ask: { available: false, saved: true, language: lang, openTask: true, unmet: true } });
+      await page.goto(MANAGED_ROUTE);
+      const alert = page.getByRole("alert").filter({ hasText: words["safety.ask_unavailable"] });
+      await expect(alert).toBeVisible();
+      const send = page.getByRole("button", { name: words["chat.send"], exact: true });
+      await expect(send).toHaveAttribute("aria-disabled", "true");
+      await expect(send).toHaveAccessibleDescription(words["safety.ask_unavailable"]);
+      await expectAxeClean(page, "task cannot ask");
+      await shotSizes(page, `unavailable-task-${lang}-${scheme}`);
+      const message = page.getByRole("textbox", { name: words["chat.input_label"] });
+      await alert.getByRole("button", { name: words["safety.ask_turn_off"] }).focus();
+      await page.keyboard.press("Enter");
+      await expect(alert).toBeHidden();
+      await expect(message).toBeFocused();
+      await page.keyboard.type("Plan my folder");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => bridge.sent.some((c) => c.text === "Plan my folder")).toBe(true);
+    });
+
+    test(`a task started without asking offers a new one: ${lang} ${scheme}`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      const bridge = await installFakeBridge(page, { ask: { available: true, saved: true, language: lang, openTask: true, unmet: true } });
+      await page.goto(MANAGED_ROUTE);
+      const alert = page.getByRole("alert").filter({ hasText: words["safety.ask_started_without"] });
+      await expect(alert).toBeVisible();
+      await expect(alert.getByRole("button", { name: words["safety.ask_turn_off"] })).toHaveCount(0);
+      const send = page.getByRole("button", { name: words["chat.send"], exact: true });
+      await expect(send).toHaveAttribute("aria-disabled", "true");
+      await expect(send).toHaveAccessibleDescription(words["safety.ask_started_without"]);
+      const message = page.getByRole("textbox", { name: words["chat.input_label"] });
+      await message.focus();
+      await page.keyboard.type("Plan my folder");
+      await page.keyboard.press("Enter");
+      await expect(message).toHaveValue("Plan my folder");
+      expect(bridge.sent.filter((c) => c.text === "Plan my folder")).toEqual([]);
+      await expectAxeClean(page, "started without asking");
+      await shotSizes(page, `started-without-${lang}-${scheme}`);
+      await tabTo(page, alert.getByRole("button", { name: words["newtask.title"] }));
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("heading", { name: words["home.title"] })).toBeVisible();
+      await expect(page.locator("#home-input")).toBeFocused();
+      await page.keyboard.type("Plan it again");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => bridge.managed.find((c) => c.type === "create")).toMatchObject({ ask_commands: true });
     });
   }
 }

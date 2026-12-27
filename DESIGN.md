@@ -70,7 +70,7 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `RowButton` | A whole list row as one button, inside `Card variant="list"` (hover `ctl-h`, inset focus ring; `selected` = `ctl-h` fill + `aria-current`). For a row that opens something. |
 | `NavItem` | A sidebar row on the `panel`: icon + label (expanded, 232px sidebar) or icon-only with a tooltip (collapsed, 56px rail). Idle `text2`, hover `ctl`, the open screen `ctl-h` + `aria-current="page"`, inset focus ring. Optional key hint, count badge or dot (drawn by CSS, the accessible `name` carries the count); `wrap` lets a long label take more lines instead of an ellipsis. |
 | `PageTabs` | A tablist with a panel (roving tabindex, arrows, Home / End). |
-| `TipButton` | A button with a hover/focus label and an honest disabled state (`reason`). |
+| `TipButton` | A button with a hover/focus label and an honest disabled state (`reason`). A caller whose reason is already written on the page passes `aria-describedby` to point at it. |
 | `Popover` | A non-modal anchored layer (`shadow-pop`, Esc closes). |
 | `Dialog` | A modal dialog (`rounded-2xl`, `shadow-modal`, `raised` surface, 460px, a dimmed scrim): portal, the page behind is `inert`, Tab stays inside, Esc calls `onEscape` (default `onClose`; a caller whose work cannot be undone passes a no-op), focus goes to `[data-autofocus]` and comes back to the opener when the caller returns it. Used by the sign-in dialog (#434). |
 | `ScrollFade` | A scroll area that shows a fade while more content is below. |

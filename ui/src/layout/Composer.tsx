@@ -101,6 +101,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   const { ask } = useSafetyChoice();
   const askBlocked = useAskAvailable() === false && ask === true;
   const blocked = reason ?? (askBlocked ? t("safety.ask_unavailable") : null);
+  const askNoticeId = `${inputId}-ask`;
   const picking = useRef(modelOpen);
   picking.current = modelOpen;
   useEffect(() => {
@@ -124,7 +125,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   };
   return (
     <form className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); if (blocked === null) onSend(); }}>
-      {askBlocked && <AskNotice />}
+      {askBlocked && <AskNotice id={askNoticeId} composer={inputId} />}
       <label htmlFor={inputId} className="sr-only">{t("chat.input_label")}</label>
       <textarea ref={field} id={inputId} rows={3} value={value} placeholder={placeholder ?? t("home.placeholder")}
         readOnly={busy} aria-readonly={busy || undefined}
@@ -137,6 +138,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
           {!bot && <ModelChip disabled={busy} openRequest={modelOpen} onOpened={onModelOpened} />}
         </div>
         <TipButton type="submit" reason={blocked} side="below-end" data-task-action="send"
+          aria-describedby={askBlocked && reason === null ? askNoticeId : undefined}
           className={buttonClasses({ shape: "round" })}>
           <SendGlyph />
           <span className="sr-only">{t("home.send")}</span>

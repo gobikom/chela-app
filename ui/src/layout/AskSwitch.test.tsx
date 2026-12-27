@@ -114,7 +114,24 @@ it("sends nothing while asking is on and chela cannot ask; turning it off is the
   expect(sent("create")).toHaveLength(0);
   await u.click(screen.getByRole("button", { name: en["safety.ask_turn_off"] }));
   expect(screen.queryByRole("alert")).toBeNull();
+  expect(message()).toHaveFocus();
   expect(sent("preferences")[0]).toMatchObject({ ask_commands: false });
+});
+
+it.each([
+  [true, "home.ask_not_started"],
+  [false, "home.not_started"],
+] as const)("an accepted start whose task never appears (asking %s) keeps the message and says %s", async (ask, key) => {
+  const { management, sent, snapshot } = managed({ ask_available: true, preferences: { ...PREFS, ask_commands: ask } });
+  const u = user();
+  await u.click(plusButton());
+  await u.type(message(), "hello{Enter}");
+  const id = sent("create")[0]!.request;
+  act(() => management.frame({ type: "result", operation: "create", id, disposition: "accepted" }));
+  // The next list has no new task: it is gone.
+  snapshot({ preferences: { ...PREFS, ask_commands: ask } });
+  expect(screen.getByRole("alert")).toHaveTextContent(en[key]);
+  expect(message()).toHaveValue("hello");
 });
 
 const info = (extra: object) => ({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, ...extra });
@@ -150,13 +167,34 @@ it("the running task that was to ask and cannot sends nothing until asking is tu
   await u.type(message(), "hello{Enter}");
   expect(task().sent).toHaveLength(before);
   expect(message()).toHaveValue("hello");
+  expect(send()).toHaveAccessibleDescription(en["safety.ask_unavailable"]);
   await u.click(screen.getByRole("button", { name: en["safety.ask_turn_off"] }));
+  expect(message()).toHaveFocus();
   await u.click(send());
   expect(task().sent.some((line) => line.includes("hello"))).toBe(true);
 });
 
+it("a task started without asking, on a chela that can ask after all, offers a new task and stays held", async () => {
+  const { task, sent } = managed({ ask_available: true, preferences: { ...PREFS, ask_commands: true } });
+  hello(task, { ask_unmet: true });
+  const u = user();
+  expect(screen.getByRole("alert")).toHaveTextContent(en["safety.ask_started_without"]);
+  expect(document.body).not.toHaveTextContent(en["safety.ask_unavailable"]);
+  expect(screen.queryByRole("button", { name: en["safety.ask_turn_off"] })).toBeNull();
+  const before = task().sent.length;
+  await u.type(message(), "hello{Enter}");
+  expect(task().sent).toHaveLength(before);
+  expect(send()).toHaveAttribute("aria-disabled", "true");
+  expect(send()).toHaveAccessibleDescription(en["safety.ask_started_without"]);
+  await u.click(screen.getByRole("button", { name: en["newtask.title"] }));
+  expect(screen.getByRole("heading", { name: en["home.title"] })).toBeVisible();
+  await u.type(message(), "again{Enter}");
+  expect(sent("create")[0]).toMatchObject({ ask_commands: true });
+  expect(sent("preferences")).toHaveLength(0);
+});
+
 it("has the strings in all four languages, and none names the bridge", () => {
-  const keys = ["safety.ask", "safety.ask_edit", "safety.ask_read", "safety.ask_on", "safety.ask_unavailable", "safety.ask_turn_off", "home.ask_not_started"] as const;
+  const keys = ["safety.ask", "safety.ask_edit", "safety.ask_read", "safety.ask_on", "safety.ask_unavailable", "safety.ask_turn_off", "safety.ask_started_without", "workspace.activity.approval_channel_unavailable", "home.ask_not_started"] as const;
   for (const file of [en, th, ja, zh]) {
     for (const key of keys) {
       expect(file[key]).toBeTruthy();

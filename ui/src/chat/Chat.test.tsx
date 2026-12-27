@@ -980,6 +980,17 @@ describe("Chat", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("Retry is held, like Send, in a task that was to ask before commands and cannot", async () => {
+    client.send.mockReturnValueOnce(false);
+    render(<Chat client={client} />, { wrapper });
+    await userEvent.type(screen.getByRole("textbox"), "keep me");
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(screen.getByRole("button", { name: en["chat.retry"] })).toBeEnabled();
+    act(() => { useStore.getState().apply({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", model: null, provider: "claude_code", confined: true, ask_unmet: true } as never); });
+    expect(useStore.getState().taskInfo?.askUnmet).toBe(true);
+    expect(screen.getByRole("button", { name: en["chat.retry"] })).toBeDisabled();
+  });
+
   it("B6: shows interrupt_failed when the interrupt cannot be sent", async () => {
     render(<Chat client={client} />, { wrapper });
     act(() => useStore.getState().apply({ type: "turn_started" }));
