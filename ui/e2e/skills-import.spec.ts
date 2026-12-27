@@ -36,7 +36,7 @@ async function installHost(page: Page) {
 }
 const answer = (page: Page, reply: unknown) => page.evaluate((r) => (window as unknown as HostWindow).__answer!(r), reply);
 
-async function open(page: Page, scheme: "light" | "dark") {
+async function open(page: Page, scheme: "light" | "dark", push?: { bridge?: (info: object) => void }) {
   await page.setViewportSize({ width: 960, height: 640 });
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
   await installHost(page);
@@ -47,6 +47,7 @@ async function open(page: Page, scheme: "light" | "dark") {
   await page.getByRole("textbox").first().press("Enter");
   await expect(page.getByRole("tab", { name: /^(Task|งาน) 1/ })).toBeVisible();
   bridge.push(INFO);
+  if (push) push.bridge = (info) => bridge.push(info);
   await page.locator('[data-rail="skills"]').click();
   return page.getByRole("main");
 }
@@ -138,6 +139,43 @@ for (const enabled of [true, false]) {
       expect(await page.evaluate(() => [...document.querySelectorAll("*")].filter((el) => el.scrollLeft > 0).length)).toBe(0);
       await page.screenshot({ path: test.info().outputPath(`result-${width}.png`) });
       await status.getByRole("button", { name: "Dismiss" }).click();
+    }
+  });
+}
+
+// The task's folder changes while the import runs: how it ended is said on the screen, naming nothing.
+for (const lang of ["en", "th"] as const) {
+  test(`${lang}: an import that ends after the folder changed is still said, axe-clean at 960x640 and 480 wide`, async ({ page }, info) => {
+    const host: { bridge?: (info: object) => void } = {};
+    const panel = await open(page, "light", host);
+    if (lang === "th") {
+      await page.locator('[data-rail="settings"]').click();
+      await page.getByRole("tab", { name: "Language & display" }).click();
+      await page.getByText("ภาษาไทย", { exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("lang", "th");
+      await page.locator('[data-rail="skills"]').click();
+    }
+    await panel.locator("[data-skill-import]").click();
+    await page.locator('[data-pick="folder"]').click();
+    const sheet = page.getByRole("dialog");
+    await sheet.locator('button[type="submit"]').click();
+    await expect(sheet.locator('button[type="submit"]')).toHaveAttribute("aria-busy", "true");
+    host.bridge!({ ...INFO, folder: "~/Other" });
+    await expect(sheet.locator("[data-scope-folder]")).toHaveText("Downloads");
+    await answer(page, { outcome: "imported", files: 2, replaced: false, enabled: true });
+    await expect(sheet).toHaveCount(0);
+    const status = panel.locator("[data-import-status]");
+    await expect(status.locator('[data-import-elsewhere="added"]')).toBeVisible();
+    await expect(status).not.toBeFocused();
+    await expect(status).not.toContainText(/review-pr|Downloads|Other/);
+    await expect(panel.locator("[data-imported]")).toHaveCount(0);
+    for (const width of [960, 480]) {
+      await page.setViewportSize({ width, height: 640 });
+      await status.scrollIntoViewIfNeeded();
+      const { violations } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+      expect(violations.map((v) => `${width} ${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`)).toEqual([]);
+      await page.screenshot({ path: info.outputPath(`elsewhere-${lang}-${width}.png`) });
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/after-${lang}-${width}.png` });
     }
   });
 }

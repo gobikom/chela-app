@@ -22,7 +22,8 @@ export type Sheet = {
 };
 
 export type SheetEvent =
-  | { type: "picked"; folder: string; kind: PickKind; pick: number; label: string; parent?: string }
+  /** `reserved`: the names of chela's built-in skills, as its list gave them. */
+  | { type: "picked"; folder: string; kind: PickKind; pick: number; label: string; parent?: string; reserved?: readonly string[] }
   | { type: "rename"; name: string }
   | { type: "submit" }
   | { type: "ask_replace" }
@@ -57,16 +58,39 @@ export function nameProblem(name: string): NameProblem | null {
 
 const trim = (name: string) => name.replace(/^[-_:]+|[-_:]+$/g, "");
 
-/** A name that passes `nameProblem`, made from what was chosen; "" when nothing usable is left. */
-export function suggestName(raw: string): string {
-  let name = trim(raw.toLowerCase().replace(/[^a-z0-9_:-]+/g, "-").replace(/[-_:]*-[-_:]*/g, "-"));
+/**
+ * The token shapes chela's redactor rewrites that a name can still have with every run at 16 or less: prefixed keys whose length
+ * counts `-` and `_`, and the `key:value` forms (chela 1.64.0 reads `secret:`, `pwd:` or a short `token:` in a name as no secret; the `signature:`/`credential:` form here is a little wider than chela's). Only the suggestion uses this; a typed name is left to chela.
+ */
+const REDACTED = /gh[pousr]_\w{20}|github_pat_\w{20}|glpat-[\w-]{20}|\bsk-[\w-]{20}|sk-(?:ant|proj|svcacct|admin)-[\w-]{20}|xox[abposr]-[a-z0-9-]{10}|xapp-[a-z0-9-]{10}|gl(?:ptt|dt|rt)-[\w-]{20}|(?<![\w-])(?:sq0(?:atp|csp)-[\w-]{22}|dckr_pat_[\w-]{20})|(?:^|[-:])(?:authorization|x-api-key|private-token):[\w:-]|(?:^|[-_:])(?:password|passwd|passphrase):[\w-]|(?:^|[-:])token:[\w-]{16}|(?:^|[-_:])(?:signature|credential):(?=[\w-]*\d)[\w-]{12}/;
+
+const usable = (name: string): boolean => nameProblem(name) === null && !REDACTED.test(name);
+
+/** Latin letters that have no accent to take off. */
+const LETTERS: Record<string, string> = { "ß": "ss", "ẞ": "SS", "æ": "ae", "Æ": "Ae", "œ": "oe", "Œ": "Oe", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ł": "l", "Ł": "L", "þ": "th", "Þ": "Th", "ħ": "h", "Ħ": "H", "ı": "i" };
+
+/** Accented Latin letters as the plain letter, and a "-" where joined words start with a capital (`PDFReader`; not `PDFs`). */
+const words = (raw: string): string => raw
+  .normalize("NFD").replace(/(\p{Script=Latin})\p{M}+/gu, "$1")
+  .replace(/[ßẞæÆœŒøØđĐłŁþÞħĦı]/g, (letter) => LETTERS[letter]!)
+  .replace(/[a-z0-9](?=[A-Z][a-z])|[a-z](?=[A-Z])|[A-Z](?=[A-Z](?!s(?![a-z]))[a-z])/g, "$&-");
+
+/**
+ * What was chosen, when chela takes it as it is; else a name made from it that passes `nameProblem`, is not one of `reserved` and
+ * is left alone by chela's redaction. "" when nothing usable is left.
+ */
+export function suggestName(raw: string, reserved: readonly string[] = []): string {
+  if (usable(raw) && !reserved.includes(raw)) return raw;
+  let name = trim(words(raw).toLowerCase().replace(/[^a-z0-9_:-]+/g, "-").replace(/[-_:]*-[-_:]*/g, "-"));
   // A word too long: split where letters meet numbers, then every 16.
   name = name.replace(/[a-z0-9]{17,}/g, (run) => run.replace(/([a-z])(?=[0-9])|([0-9])(?=[a-z])/g, "$&-").replace(/[a-z0-9]{16}(?=[a-z0-9])/g, "$&-"));
   if (nameProblem(name) === "uuid") return "";
   // Too long with a number: the numbers on their own (dates, years) go first, then words from the end.
   if (nameProblem(name) === "long_number") name = trim(name.replace(/(^|[-_:])[0-9]+(?=$|[-_:])/g, ""));
-  while (name !== "" && (name.length > 64 || nameProblem(name) === "long_number")) name = trim(name.replace(/[a-z0-9]+$/, ""));
-  return nameProblem(name) === null ? name : "";
+  if (REDACTED.test(name)) name = name.replace(/:/g, "-");
+  while (name !== "" && (name.length > 64 || nameProblem(name) === "long_number" || REDACTED.test(name))) name = trim(name.replace(/[a-z0-9]+$/, ""));
+  if (reserved.includes(name)) name = `${name}-skill`;
+  return usable(name) ? name : "";
 }
 
 export const isBusy = (sheet: Sheet): boolean => sheet.view === "busy" || sheet.view === "replacing";
@@ -76,7 +100,7 @@ export function sheetReducer(sheet: Sheet | null, event: SheetEvent): Sheet | nu
     if (sheet && isBusy(sheet)) return sheet;
     const { folder, kind, pick, label, parent } = event;
     const chosen = chosenName(kind, label, parent);
-    const name = suggestName(chosen);
+    const name = suggestName(chosen, event.reserved);
     return { folder, kind, pick, label, name, adjusted: name !== "" && name !== chosen ? name : null, view: "form", nameProblem: null, code: null, replaceRefused: false };
   }
   if (sheet === null) return null;

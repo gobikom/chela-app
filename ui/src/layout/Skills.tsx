@@ -37,7 +37,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   // The on/off switches (#225): only where the desktop can list this folder's skills through chela. Otherwise the screen is the read-only one below.
   const { sw, listError, reload, clearMessage } = useSkillSwitches(info?.folder ?? null, showNames);
   // "Import skill…" (#225): offered only where the desktop says this chela can import.
-  const imp = useImportSkill(info?.folder ?? null, showNames, reload);
+  const imp = useImportSkill(info?.folder ?? null, showNames, reload, sw?.listing.builtins.map((b) => b.name));
   const result = imp.result;
   // "Go to its switch" may be owed to a row that is not drawn yet (its list is being read, or its group is only now opening).
   const owed = useRef<{ name: string; from: Element | null } | null>(null);

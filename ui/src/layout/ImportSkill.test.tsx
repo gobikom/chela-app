@@ -236,15 +236,75 @@ describe("Import skill… (#225, option A)", () => {
     }
   });
 
-  it("drops the sheet's answer when the task's folder changed meanwhile", async () => {
+  it.each([
+    ["moved_added", "an import", imported()], ["moved_added", "a replace that leaves it off", imported({ replaced: true, enabled: false })],
+    ["moved_unfinished", "a refusal", refused("exists")], ["moved_unfinished", "a run that did not finish", { kind: "failed" } as ImportOutcome],
+  ] as const)("says %s after %s ended in the earlier task's folder, naming nothing and taking no focus", async (key, _what, outcome) => {
+    let release!: (value: ImportOutcome) => void;
+    vi.mocked(importSkill).mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    const user = await show();
+    await user.click(button(en["skills.imp.do_import"]));
+    taskInfo("~/other");
+    // Still importing: nothing is known yet.
+    expect(screen.queryByText(en[`skills.imp.${key}`])).toBeNull();
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: withNew("weekly-report") });
+    const status = document.querySelector("[data-import-status]")!;
+    let inertWhenSaid: boolean | null = null;
+    const seen = new MutationObserver(() => { if (inertWhenSaid === null && status.textContent) inertWhenSaid = status.closest("[inert]") !== null; });
+    seen.observe(status, { childList: true, subtree: true });
+    await act(async () => release(outcome));
+    seen.disconnect();
+    expect(dialog()).toBeNull();
+    // Added to a live region that was there before, once the page was live again.
+    expect(inertWhenSaid).toBe(false);
+    expect(status).toHaveAttribute("role", "status");
+    expect(status.textContent).toBe(`${en[`skills.imp.${key}`]}${en["skills.imp.dismiss"]}`);
+    expect(status).not.toHaveFocus();
+    expect(document.querySelector("[data-imported]")).toBeNull();
+    await user.click(button(en["skills.imp.dismiss"]));
+    expect(status).toBeEmptyDOMElement();
+    expect(button(en["skills.imp.btn"])).toHaveFocus();
+  });
+
+  it("drops the notice about the earlier task when the folder changes again", async () => {
     let release!: (value: ImportOutcome) => void;
     vi.mocked(importSkill).mockReturnValue(new Promise((resolve) => { release = resolve; }));
     const user = await show();
     await user.click(button(en["skills.imp.do_import"]));
     taskInfo("~/other");
     await act(async () => release(imported()));
+    screen.getByText(en["skills.imp.moved_added"]);
+    taskInfo("~/shop");
+    expect(screen.queryByText(en["skills.imp.moved_added"])).toBeNull();
+  });
+
+  it.each(["cancel", "Escape"])("closing the sheet by %s never puts its could-not-open alert on the page", async (way) => {
+    vi.mocked(importSkill).mockResolvedValue(refused("too_large"));
+    const user = await show();
+    await user.click(button(en["skills.imp.do_import"]));
+    await screen.findByRole("button", { name: en["skills.imp.choose_another"] });
+    vi.mocked(pickSkill).mockResolvedValue({ kind: "failed" });
+    await user.click(button(en["skills.imp.choose_another"]));
+    await within(dialog()!).findByText(en["skills.imp.e_failed"]);
+    const flashed: string[] = [];
+    const seen = new MutationObserver((records) => {
+      for (const node of records.flatMap((record) => [...record.addedNodes])) {
+        if (node.textContent?.includes(en["skills.imp.e_failed"])) flashed.push(node.textContent);
+      }
+    });
+    seen.observe(document.body, { childList: true, subtree: true });
+    if (way === "cancel") await user.click(button(en["skills.imp.cancel"]));
+    else await user.keyboard("{Escape}");
+    seen.disconnect();
     expect(dialog()).toBeNull();
-    expect(screen.queryByText(en["skills.imp.done"])).toBeNull();
+    expect(flashed).toEqual([]);
+  });
+
+  it("suggests a free name for a folder named like a built-in skill chela listed", async () => {
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: { ...BASE, builtins: [{ name: "plan", enabled: true }] } });
+    await show("plan");
+    expect(field()).toHaveValue("plan-skill");
+    expect(screen.getByText(en["skills.imp.name_adjusted"])).toBeVisible();
   });
 
   const imports = async (user: ReturnType<typeof userEvent.setup>) => {
