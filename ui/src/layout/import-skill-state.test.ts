@@ -29,6 +29,51 @@ describe("import sheet state (#225)", () => {
     }
   });
 
+  const BUILTIN = ["plan", "implement", "review-agents", "review-fix"];
+
+  it("suggests a name chela accepts for a folder named like a built-in skill", () => {
+    for (const name of BUILTIN) {
+      expect(suggestName(name, BUILTIN), name).toBe(`${name}-skill`);
+      expect(run({ type: "picked", folder: "~/shop", kind: "folder", pick: 1, label: name, reserved: BUILTIN })).toMatchObject({ name: `${name}-skill`, adjusted: `${name}-skill` });
+    }
+    expect(suggestName("Plan", BUILTIN)).toBe("plan-skill");
+    expect(suggestName("ReviewFix", BUILTIN)).toBe("review-fix-skill");
+    // Only the exact names are chela's.
+    expect(suggestName("plans", BUILTIN)).toBe("plans");
+  });
+
+  it("leaves a name chela accepts as it is, with no note", () => {
+    for (const name of ["report--x", "my_skill-", "a__b", "team::check_", "x-_-y", "prp-core:prp-plan", "task-force-review-of-the-week", "my-secret-", "token:", "xox-notes"]) {
+      expect(suggestName(name, BUILTIN), name).toBe(name);
+      expect(run({ type: "picked", folder: "~/shop", kind: "folder", pick: 1, label: name, reserved: BUILTIN })).toMatchObject({ name, adjusted: null });
+    }
+  });
+
+  it.each([
+    ["MonthlySalesReport", "monthly-sales-report"], ["PDFReader", "pdf-reader"], ["myPDFs", "my-pdfs"], ["PDFToXML", "pdf-to-xml"], ["Report2024Final", "report2024-final"],
+    ["QuarterlyFinancialSummaryHelper", "quarterly-financial-summary-helper"], ["MonthlyInternationalizationNotes", "monthly-internationaliza-tion-notes"],
+    ["Résumé Writer", "resume-writer"], ["Re\u0301sume\u0301 Writer", "resume-writer"], ["Ærø Straße Łódź", "aero-strasse-lodz"], ["ÉtudeNotes", "etude-notes"], ["Garðar Ðóra", "gardar-dora"], ["Ŋaŋ Notes", "nan-notes"],
+    ["สรุปยอด", ""], ["週報", ""], ["สรุปยอด 2024", "2024"], ["รายงาน report", "report"],
+  ])("suggests from joined and accented words: %s -> %s", (raw, name) => {
+    expect(suggestName(raw)).toBe(name);
+    if (name !== "") expect(nameProblem(name)).toBeNull();
+  });
+
+  // chela 1.64.0 imported each of these as typed.
+  it.each(["secret:santa", "secret:-xox", "pwd:plan", "apikey:api", "my-token:usage", "signature:report-2026", "credential:abc"])("leaves %s alone", (name) => {
+    expect(suggestName(name)).toBe(name);
+  });
+
+  // chela 1.64.0 answered `invalid_name` for each of the first values: its redaction would rewrite them.
+  it.each([
+    ["sk-learn-model-training-helper", "sk-learn-model"], ["glpat-abcdefgh-ijklmnop-qrst", "glpat-abcdefgh-ijklmnop"],
+    ["xapp-release-notes", "xapp-release"], ["xoxb-weekly-report", "xoxb-weekly"], ["ghp_aaaaaaaaaa_bbbbbbbbbb", "ghp_aaaaaaaaaa"],
+    ["authorization:check", "authorization-check"], ["my-password:reset", "my-password-reset"],
+    ["token:abcdefghijklmnop", "token-abcdefghijklmnop"], ["signature:ab1-cd2-ef3-gh4", "signature-ab1-cd2-ef3"],
+  ])("does not suggest what chela's redaction would rewrite: %s -> %s", (raw, name) => {
+    expect(suggestName(raw)).toBe(name);
+  });
+
   // Names chela 1.64.0 itself accepted or refused (QA run and the engine's `start_name` tests), the lowercase ones without ".".
   it.each([
     ["weekly-report-for-finance-department", null], ["report-summary-2026-q4", null], ["a".repeat(16), null], ["accounting-financial-snapshot", null],

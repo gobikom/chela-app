@@ -681,6 +681,8 @@
   "skills.imp.e_long_number": "数字を含む名前は、英数字を合わせて 19 文字までです。数字や日付を削除するか、名前を短くしてください。",
   "skills.imp.e_refused": "chela はこの名前を使えません。もっと短く簡単な名前にしてください。",
   "skills.imp.only_this_file": "コピーされるのはこのファイルだけです。フォルダー内のほかのファイルも含めるには、キャンセルしてフォルダーを選んでください。",
+  "skills.imp.moved_added": "スキルは、取り込みを開始したタスクのフォルダーに追加されました。",
+  "skills.imp.moved_unfinished": "取り込みを開始したタスクのフォルダーへの取り込みは完了しませんでした。",
   "agents.tab": "エージェント",
   "agents.tabs_label": "スキルとエージェント",
   "agents.intro": "chela が作業を任せられるヘルパーです。",

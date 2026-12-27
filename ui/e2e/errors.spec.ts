@@ -16,6 +16,17 @@ async function settle(page: Page, selector: string) {
   }, selector);
 }
 
+/**
+ * The log follows a new card on its own schedule. Scrolling the card into view meanwhile could leave the log short of its end, with
+ * "Jump to latest" floating over the card's button while its pixels were read: go to the end and wait for the pill to be gone.
+ */
+async function atLatest(page: Page) {
+  const pill = page.locator('[role="log"] + div button');
+  await expect(pill).toHaveCount(1);
+  await page.getByRole("log").evaluate((log) => { log.scrollTop = log.scrollHeight; });
+  await expect(pill).toBeHidden();
+}
+
 // v6 batch 5a: the failed-reply cards and the offline state, axe-clean (contrast included) in both languages and at both
 // window sizes, with no horizontal scroll.
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
@@ -70,7 +81,7 @@ for (const lang of ["en", "th"] as const) {
         fail(bridge, reason);
         const cards = page.locator(`[data-error-card="${reason}"]`);
         await expect(cards.last()).toBeVisible();
-        await cards.last().scrollIntoViewIfNeeded();
+        await atLatest(page);
         await expectAxeClean(page, `${reason} ${lang} ${width}x${height}`);
         await expectFits(page, `${reason} ${lang} ${width}x${height}`);
         const box = (await cards.last().boundingBox())!;
@@ -174,7 +185,8 @@ for (const lang of ["en", "th"] as const) {
       for (const reason of ["sign_in_required", "usage_limit"] as const) {
         fail(bridge, reason);
         const card = page.locator(`[data-error-card="${reason}"]`).last();
-        await card.scrollIntoViewIfNeeded();
+        await expect(card).toBeVisible();
+        await atLatest(page);
         await settle(page, `[data-error-card="${reason}"]`);
         const controls = await card.evaluate((root) => {
           const origin = root.getBoundingClientRect();
@@ -215,7 +227,8 @@ for (const lang of ["en", "th"] as const) {
       for (const reason of REASONS) {
         fail(bridge, reason);
         const card = page.locator(`[data-error-card="${reason}"]`).last();
-        await card.scrollIntoViewIfNeeded();
+        await expect(card).toBeVisible();
+        await atLatest(page);
         await settle(page, `[data-error-card="${reason}"]`);
         // axe leaves text on a gradient "incomplete"; do not accept that silently for the card.
         const { incomplete, violations } = await new AxeBuilder({ page }).include(`[data-error-card="${reason}"]`).withRules(["color-contrast"]).analyze();

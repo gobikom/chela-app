@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useReducer, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
+import { create } from "zustand";
 import { canImportSkills, importSkill, pickSkill, type PickKind } from "../bridge/skills-import";
 import { canSwitchSkills, type SkillListing } from "../bridge/skills-switch";
 import { Badge } from "../ui/Badge";
@@ -20,20 +21,28 @@ import { ERRORS, isBusy, isSkillFile, nameProblem, replaceable, sheetReducer, ty
 
 /** What was imported: the notice on the page and the highlighted row. */
 export type Imported = { name: string; files: number; kind: "ok" | "replaced" | "off" | "replaced_off" };
+/** An import that ended after the task's folder had changed: said without naming anything. */
+type Elsewhere = "added" | "unfinished" | null;
+/** How an import ended while no Skills screen was up: kept here, above the screen, and said once by the next one. */
+export const useEndedImport = create<{ ended: Elsewhere }>()(() => ({ ended: null }));
 /** Why the dialog could not be used, before there is a sheet. */
 type PickProblem = "failed" | "wait" | null;
 
-export function useImportSkill(folder: string | null, enabled: boolean, onImported: () => void) {
+export function useImportSkill(folder: string | null, enabled: boolean, onImported: () => void, reserved: readonly string[] = []) {
   const [supported, setSupported] = useState(false);
   const [menu, setMenu] = useState(false);
   const [sheet, dispatch] = useReducer(sheetReducer, null);
   const [result, setResult] = useState<Imported | null>(null);
   const [problem, setProblem] = useState<PickProblem>(null);
+  const [ended, setEnded] = useState<Elsewhere>(null);
+  const [elsewhere, setElsewhere] = useState<Elsewhere>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const notice = useRef<HTMLDivElement>(null);
   const picking = useRef(false);
   const current = useRef(folder);
   current.current = folder;
+  const builtins = useRef(reserved);
+  builtins.current = reserved;
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
@@ -43,7 +52,14 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
     return () => { mine = false; };
   }, [enabled]);
   // Another task's folder: what was said about the last one goes. A sheet that is not importing closes with it.
-  useEffect(() => { setResult(null); setProblem(null); setMenu(false); dispatch({ type: "close" }); }, [folder]);
+  // A folder that only now became known is not another one: what was kept for this screen may already be on it.
+  const shown = useRef(folder);
+  useEffect(() => {
+    const was = shown.current;
+    shown.current = folder;
+    if (was === null || was === folder) return;
+    setResult(null); setProblem(null); setEnded(null); setElsewhere(null); setMenu(false); dispatch({ type: "close" });
+  }, [folder]);
 
   const choose = useCallback(async (kind: PickKind) => {
     const at = current.current;
@@ -54,7 +70,7 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
     const picked = await pickSkill(kind);
     picking.current = false;
     if (!alive.current || current.current !== at) return;
-    if (picked.kind === "picked") dispatch({ type: "picked", folder: at, kind, pick: picked.pick, label: picked.label, parent: picked.parent });
+    if (picked.kind === "picked") dispatch({ type: "picked", folder: at, kind, pick: picked.pick, label: picked.label, parent: picked.parent, reserved: builtins.current });
     else if (picked.kind !== "cancelled") setProblem(picked.kind);
   }, []);
 
@@ -66,9 +82,11 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
     const { folder: at, pick, name, view } = sheet;
     void importSkill(at, pick, name, view === "replacing").then((outcome) => {
       running.current = false;
-      if (!alive.current) return;
-      // The task's folder changed meanwhile: whatever the answer, it is not about what is on the screen.
-      if (current.current !== at) { dispatch({ type: "done" }); return; }
+      const how = outcome.kind === "imported" ? "added" : "unfinished";
+      // The screen is gone (another section was opened meanwhile): the next one says how it ended.
+      if (!alive.current) { useEndedImport.setState({ ended: how }); return; }
+      // The task's folder changed meanwhile: the answer is not about the folder on the screen, so only how it ended is said.
+      if (current.current !== at) { dispatch({ type: "done" }); setEnded(how); return; }
       if (outcome.kind !== "imported") {
         // The list may be out of date (it decides whether Replace is offered; a run that did not finish may still have copied): read it again.
         if (outcome.kind === "failed" || outcome.code === "exists") onImported();
@@ -85,6 +103,23 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
   const phase = sheet === null ? "none" : isBusy(sheet) ? "busy" : "open";
   useEffect(() => { if (phase !== "open") setProblem(null); }, [phase]);
 
+  // Taken only once it can be drawn, and only once.
+  const kept = useEndedImport((state) => state.ended);
+  useEffect(() => {
+    if (kept === null || !supported || !enabled) return;
+    useEndedImport.setState({ ended: null });
+    setEnded(kept);
+    // This screen may have read the list before the import ended.
+    onImported();
+  }, [kept, supported, enabled, onImported]);
+
+  // Said only once the dialog is gone and the page is no longer inert, so the live region is heard. It takes no focus.
+  useEffect(() => {
+    if (ended === null || sheet !== null) return;
+    setElsewhere(ended);
+    setEnded(null);
+  }, [ended, sheet]);
+
   // The result takes focus and is brought into view (the dialog has just handed focus back to the button, so this runs after it). The new
   // row stays highlighted below. Once per result: coming back from a skill's details does not take focus again.
   useEffect(() => {
@@ -96,11 +131,16 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
   }, [result]);
 
   const clearResult = useCallback(() => setResult(null), []);
+  // What the sheet said goes in the same render as the sheet, or it would show on the page for a moment.
+  const send = useCallback((event: SheetEvent) => {
+    if (event.type === "close") setProblem(null);
+    dispatch(event);
+  }, []);
 
   return {
-    supported: supported && enabled, folder, menu, setMenu, sheet, dispatch, result, problem, trigger, notice, choose,
-    open: () => { setResult(null); setProblem(null); setMenu((now) => !now); },
-    dismiss: () => { setResult(null); trigger.current?.focus(); },
+    supported: supported && enabled, folder, menu, setMenu, sheet, dispatch: send, result, elsewhere, problem, trigger, notice, choose,
+    open: () => { setResult(null); setElsewhere(null); setProblem(null); setMenu((now) => !now); },
+    dismiss: () => { setResult(null); setElsewhere(null); trigger.current?.focus(); },
     clearResult,
   };
 }
@@ -161,7 +201,7 @@ export function ImportSkillNotice({ imp, onSwitch }: { imp: ImportSkill; onSwitc
   const off = done?.kind === "off" || done?.kind === "replaced_off";
   return (
     <>
-      <div ref={imp.notice} role="status" tabIndex={-1} data-import-status className={done ? "mt-3 max-w-[calc(100vw-19rem)] rounded-xl" : undefined}>
+      <div ref={imp.notice} role="status" tabIndex={-1} data-import-status className={done || imp.elsewhere ? "mt-3 max-w-[calc(100vw-19rem)] rounded-xl" : undefined}>
         {done && (
           <Notice tone={off ? "warn" : "ok"} icon={off ? "info" : "check"}>
             <span>
@@ -170,6 +210,14 @@ export function ImportSkillNotice({ imp, onSwitch }: { imp: ImportSkill; onSwitc
             <span>{t(`skills.imp.${title}_note`)}</span>
             <span className="mt-1 flex flex-wrap gap-2">
               {off && <Button size="sm" variant="secondary" onClick={() => onSwitch(done.name)}>{t("skills.imp.goto_switch")}</Button>}
+              <Button size="sm" variant="ghost" onClick={imp.dismiss}>{t("skills.imp.dismiss")}</Button>
+            </span>
+          </Notice>
+        )}
+        {imp.elsewhere && (
+          <Notice tone={imp.elsewhere === "added" ? "info" : "warn"} data-import-elsewhere={imp.elsewhere}>
+            <span>{t(`skills.imp.moved_${imp.elsewhere}`)}</span>
+            <span className="mt-1 flex flex-wrap gap-2">
               <Button size="sm" variant="ghost" onClick={imp.dismiss}>{t("skills.imp.dismiss")}</Button>
             </span>
           </Notice>

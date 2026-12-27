@@ -9,6 +9,7 @@ import { canSwitchSkills, listSkills, setSkill, type SkillListing } from "../bri
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { parseEvent } from "../protocol";
+import { useEndedImport } from "./ImportSkill";
 import { Skills } from "./Skills";
 
 vi.mock("../bridge/skills-switch", async (original) => ({
@@ -52,6 +53,7 @@ async function show(label = "weekly-report", kind: "folder" | "file" = "folder")
 
 beforeEach(async () => {
   useStore.setState(useStore.getInitialState(), true);
+  useEndedImport.setState({ ended: null });
   await i18n.changeLanguage("en");
   vi.mocked(canSwitchSkills).mockReturnValue(true);
   vi.mocked(canImportSkills).mockResolvedValue(true);
@@ -236,15 +238,161 @@ describe("Import skill… (#225, option A)", () => {
     }
   });
 
-  it("drops the sheet's answer when the task's folder changed meanwhile", async () => {
+  it.each([
+    ["moved_added", "an import", imported()], ["moved_added", "a replace that leaves it off", imported({ replaced: true, enabled: false })],
+    ["moved_unfinished", "a refusal", refused("exists")], ["moved_unfinished", "a run that did not finish", { kind: "failed" } as ImportOutcome],
+  ] as const)("says %s after %s ended in the earlier task's folder, naming nothing and taking no focus", async (key, _what, outcome) => {
+    let release!: (value: ImportOutcome) => void;
+    vi.mocked(importSkill).mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    const user = await show();
+    await user.click(button(en["skills.imp.do_import"]));
+    taskInfo("~/other");
+    // Still importing: nothing is known yet.
+    expect(screen.queryByText(en[`skills.imp.${key}`])).toBeNull();
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: withNew("weekly-report") });
+    const status = document.querySelector("[data-import-status]")!;
+    expect(status.closest("[inert]")).not.toBeNull();
+    const order: ("inert" | "text")[] = [];
+    const seen = new MutationObserver((records) => {
+      for (const record of records) {
+        const at = record.target as Element;
+        const what = record.type === "attributes"
+          ? (at.contains(status) && !at.hasAttribute("inert") ? "inert" : null)
+          : (status.contains(at) && record.addedNodes.length > 0 ? "text" : null);
+        if (what && !order.includes(what)) order.push(what);
+      }
+    });
+    seen.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["inert"] });
+    await act(async () => release(outcome));
+    seen.disconnect();
+    expect(dialog()).toBeNull();
+    // Added to a live region that was there before, once the page was live again.
+    expect(order).toEqual(["inert", "text"]);
+    expect(status).toHaveAttribute("role", "status");
+    expect(status.textContent).toBe(`${en[`skills.imp.${key}`]}${en["skills.imp.dismiss"]}`);
+    expect(status).not.toHaveFocus();
+    expect(document.querySelector("[data-imported]")).toBeNull();
+    await user.click(button(en["skills.imp.dismiss"]));
+    expect(status).toBeEmptyDOMElement();
+    expect(button(en["skills.imp.btn"])).toHaveFocus();
+  });
+
+  it("drops the notice about the earlier task when the folder changes again", async () => {
     let release!: (value: ImportOutcome) => void;
     vi.mocked(importSkill).mockReturnValue(new Promise((resolve) => { release = resolve; }));
     const user = await show();
     await user.click(button(en["skills.imp.do_import"]));
     taskInfo("~/other");
     await act(async () => release(imported()));
+    screen.getByText(en["skills.imp.moved_added"]);
+    taskInfo("~/shop");
+    expect(screen.queryByText(en["skills.imp.moved_added"])).toBeNull();
+  });
+
+  it("opening the import choices clears the notice about the earlier task", async () => {
+    let release!: (value: ImportOutcome) => void;
+    vi.mocked(importSkill).mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    const user = await show();
+    await user.click(button(en["skills.imp.do_import"]));
+    taskInfo("~/other");
+    await act(async () => release(imported()));
+    screen.getByText(en["skills.imp.moved_added"]);
+    await user.click(button(en["skills.imp.btn"]));
+    expect(screen.queryByText(en["skills.imp.moved_added"])).toBeNull();
+  });
+
+  describe("an import that ends while no Skills screen is up", () => {
+    const start = async () => {
+      let release!: (value: ImportOutcome) => void;
+      vi.mocked(importSkill).mockReturnValue(new Promise((resolve) => { release = resolve; }));
+      const user = await show();
+      await user.click(button(en["skills.imp.do_import"]));
+      cleanup();
+      return (outcome: ImportOutcome) => act(async () => release(outcome));
+    };
+    const mount = async () => {
+      render(<Skills />, { wrapper });
+      await screen.findByRole("button", { name: en["skills.imp.btn"] });
+      await screen.findByRole("switch", { name: "review-pr" });
+      return document.querySelector<HTMLElement>("[data-import-status]")!;
+    };
+
+    it.each([["moved_added", imported()], ["moved_unfinished", { kind: "failed" } as ImportOutcome]] as const)("is said once by the next one, naming nothing: %s", async (key, outcome) => {
+      const end = await start();
+      await end(outcome);
+      const status = await mount();
+      expect(status.textContent).toBe(`${en[`skills.imp.${key}`]}${en["skills.imp.dismiss"]}`);
+      expect(status).not.toHaveFocus();
+      expect(document.querySelector("[data-imported]")).toBeNull();
+      cleanup();
+      expect(await mount()).toBeEmptyDOMElement();
+    });
+
+    it("is said by a screen that is already up again when it ends", async () => {
+      const end = await start();
+      const status = await mount();
+      expect(status).toBeEmptyDOMElement();
+      expect(screen.queryByRole("switch", { name: "weekly-report" })).toBeNull();
+      vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: withNew("weekly-report") });
+      await end(imported());
+      expect(status).toHaveTextContent(en["skills.imp.moved_added"]);
+      await screen.findByRole("switch", { name: "weekly-report" });
+      expect(document.querySelector("[data-imported]")).toBeNull();
+    });
+
+    it("stays when the task's folder only becomes known after the screen is up", async () => {
+      const end = await start();
+      await end(imported());
+      useStore.setState(useStore.getInitialState(), true);
+      render(<Skills />, { wrapper });
+      await screen.findByText(en["skills.imp.moved_added"]);
+      taskInfo();
+      await screen.findByRole("switch", { name: "review-pr" });
+      expect(screen.getByText(en["skills.imp.moved_added"])).toBeVisible();
+      taskInfo("~/other");
+      expect(screen.queryByText(en["skills.imp.moved_added"])).toBeNull();
+    });
+  });
+
+  it("gives the normal result when the folder changes and comes back before the import ends", async () => {
+    let release!: (value: ImportOutcome) => void;
+    vi.mocked(importSkill).mockReturnValue(new Promise((resolve) => { release = resolve; }));
+    const user = await show();
+    await user.click(button(en["skills.imp.do_import"]));
+    taskInfo("~/other");
+    taskInfo("~/shop");
+    await act(async () => release(imported()));
+    expect(document.querySelector("[data-import-status]")).toHaveTextContent(`${en["skills.imp.done"]} · weekly-report`);
+    expect(screen.queryByText(en["skills.imp.moved_added"])).toBeNull();
+  });
+
+  it.each(["cancel", "Escape"])("closing the sheet by %s never puts its could-not-open alert on the page", async (way) => {
+    vi.mocked(importSkill).mockResolvedValue(refused("too_large"));
+    const user = await show();
+    await user.click(button(en["skills.imp.do_import"]));
+    await screen.findByRole("button", { name: en["skills.imp.choose_another"] });
+    vi.mocked(pickSkill).mockResolvedValue({ kind: "failed" });
+    await user.click(button(en["skills.imp.choose_another"]));
+    await within(dialog()!).findByText(en["skills.imp.e_failed"]);
+    const flashed: string[] = [];
+    const seen = new MutationObserver((records) => {
+      for (const node of records.flatMap((record) => [...record.addedNodes])) {
+        if (node.textContent?.includes(en["skills.imp.e_failed"])) flashed.push(node.textContent);
+      }
+    });
+    seen.observe(document.body, { childList: true, subtree: true });
+    if (way === "cancel") await user.click(button(en["skills.imp.cancel"]));
+    else await user.keyboard("{Escape}");
+    seen.disconnect();
     expect(dialog()).toBeNull();
-    expect(screen.queryByText(en["skills.imp.done"])).toBeNull();
+    expect(flashed).toEqual([]);
+  });
+
+  it("suggests a free name for a folder named like a built-in skill chela listed", async () => {
+    vi.mocked(listSkills).mockResolvedValue({ kind: "ok", listing: { ...BASE, builtins: [{ name: "plan", enabled: true }] } });
+    await show("plan");
+    expect(field()).toHaveValue("plan-skill");
+    expect(screen.getByText(en["skills.imp.name_adjusted"])).toBeVisible();
   });
 
   const imports = async (user: ReturnType<typeof userEvent.setup>) => {

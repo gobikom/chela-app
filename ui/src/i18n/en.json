@@ -681,6 +681,8 @@
   "skills.imp.e_long_number": "A name with a number can have at most 19 letters and numbers in all. Remove the number or date, or make the name shorter.",
   "skills.imp.e_refused": "chela can't use this name. Try a shorter or simpler one.",
   "skills.imp.only_this_file": "Only this file is copied. To include the other files in its folder, cancel and choose the folder instead.",
+  "skills.imp.moved_added": "The skill was added to the folder of the task you started the import from.",
+  "skills.imp.moved_unfinished": "The import into the folder of the task you started it from did not finish.",
   "agents.tab": "Agents",
   "agents.tabs_label": "Skills and agents",
   "agents.intro": "Helpers chela can hand work to.",
