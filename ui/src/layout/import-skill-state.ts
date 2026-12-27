@@ -2,7 +2,8 @@ import type { ImportCode, ImportOutcome, PickKind } from "../bridge/skills-impor
 import { SKILL_NAME, type SkillListing } from "../bridge/skills-switch";
 
 /** The confirm sheet of "Import skill…" (#225) as a pure state machine. `null`: no sheet. */
-export type NameProblem = "empty" | "invalid_name" | "reserved";
+/** `long_run`, `uuid`, `long_number`: chela's guard against names shaped like secrets. `refused`: chela refused a name that passed here. */
+export type NameProblem = "empty" | "invalid_name" | "long_run" | "uuid" | "long_number" | "reserved" | "refused";
 export type Sheet = {
   /** The task folder the sheet was opened for: the import runs there. */
   folder: string;
@@ -11,6 +12,8 @@ export type Sheet = {
   /** The chosen item's last segment (a token, never a sentence). */
   label: string;
   name: string;
+  /** The suggestion, when it is not what was chosen as it stands: said next to the field while the name is still it. */
+  adjusted: string | null;
   view: "form" | "busy" | "exists" | "confirm" | "replacing" | "error";
   nameProblem: NameProblem | null;
   code: ImportCode | "failed" | null;
@@ -19,7 +22,7 @@ export type Sheet = {
 };
 
 export type SheetEvent =
-  | { type: "picked"; folder: string; kind: PickKind; pick: number; label: string }
+  | { type: "picked"; folder: string; kind: PickKind; pick: number; label: string; parent?: string }
   | { type: "rename"; name: string }
   | { type: "submit" }
   | { type: "ask_replace" }
@@ -31,12 +34,39 @@ export type SheetEvent =
   | { type: "done" }
   | { type: "close" };
 
-/** The name the sheet starts with: what was chosen, without a file's `.md`. */
-export const defaultName = (kind: PickKind, label: string): string => (kind === "file" ? label.replace(/\.md$/i, "") : label);
+/** The single file chosen is a skill folder's main file. */
+export const isSkillFile = (kind: PickKind, label: string): boolean => kind === "file" && label.toLowerCase() === "skill.md";
 
+/** What the suggestion is made from: a file's name without `.md`; for `SKILL.md`, the folder it is in. */
+export const chosenName = (kind: PickKind, label: string, parent?: string): string =>
+  isSkillFile(kind, label) ? (parent ?? "") : kind === "file" ? label.replace(/\.md$/i, "") : label;
+
+/**
+ * The parts of chela's `start_name` rule that apply to a lowercase name (its redaction check cannot be copied here: chela may still refuse).
+ * This never widens what chela accepts.
+ */
 export function nameProblem(name: string): NameProblem | null {
   if (name === "") return "empty";
-  return SKILL_NAME.test(name) ? null : "invalid_name";
+  if (!SKILL_NAME.test(name)) return "invalid_name";
+  const runs = name.split(/[^a-z0-9]+/);
+  if (name.length === 36 && /^[0-9a-f-]+$/.test(name) && runs.map((run) => run.length).join() === "8,4,4,4,12") return "uuid";
+  if (runs.some((run) => run.length > 16)) return "long_run";
+  if (/[0-9]/.test(name) && runs.join("").length >= 20) return "long_number";
+  return null;
+}
+
+const trim = (name: string) => name.replace(/^[-_:]+|[-_:]+$/g, "");
+
+/** A name that passes `nameProblem`, made from what was chosen; "" when nothing usable is left. */
+export function suggestName(raw: string): string {
+  let name = trim(raw.toLowerCase().replace(/[^a-z0-9_:-]+/g, "-").replace(/[-_:]*-[-_:]*/g, "-"));
+  // A word too long: split where letters meet numbers, then every 16.
+  name = name.replace(/[a-z0-9]{17,}/g, (run) => run.replace(/([a-z])(?=[0-9])|([0-9])(?=[a-z])/g, "$&-").replace(/[a-z0-9]{16}(?=[a-z0-9])/g, "$&-"));
+  if (nameProblem(name) === "uuid") return "";
+  // Too long with a number: the numbers on their own (dates, years) go first, then words from the end.
+  if (nameProblem(name) === "long_number") name = trim(name.replace(/(^|[-_:])[0-9]+(?=$|[-_:])/g, ""));
+  while (name !== "" && (name.length > 64 || nameProblem(name) === "long_number")) name = trim(name.replace(/[a-z0-9]+$/, ""));
+  return nameProblem(name) === null ? name : "";
 }
 
 export const isBusy = (sheet: Sheet): boolean => sheet.view === "busy" || sheet.view === "replacing";
@@ -44,8 +74,10 @@ export const isBusy = (sheet: Sheet): boolean => sheet.view === "busy" || sheet.
 export function sheetReducer(sheet: Sheet | null, event: SheetEvent): Sheet | null {
   if (event.type === "picked") {
     if (sheet && isBusy(sheet)) return sheet;
-    const { folder, kind, pick, label } = event;
-    return { folder, kind, pick, label, name: defaultName(kind, label), view: "form", nameProblem: null, code: null, replaceRefused: false };
+    const { folder, kind, pick, label, parent } = event;
+    const chosen = chosenName(kind, label, parent);
+    const name = suggestName(chosen);
+    return { folder, kind, pick, label, name, adjusted: name !== "" && name !== chosen ? name : null, view: "form", nameProblem: null, code: null, replaceRefused: false };
   }
   if (sheet === null) return null;
   const busy = isBusy(sheet);
@@ -66,7 +98,7 @@ export function sheetReducer(sheet: Sheet | null, event: SheetEvent): Sheet | nu
     case "result": {
       if (!busy) return sheet;
       const code = event.result.kind === "refused" ? event.result.code : "failed";
-      if (code === "invalid_name" || code === "reserved") return { ...sheet, view: "form", nameProblem: code, code: null };
+      if (code === "invalid_name" || code === "reserved") return { ...sheet, view: "form", nameProblem: code === "reserved" ? code : "refused", code: null };
       // A link holds the name: taken, and never replaced.
       if (code === "name_link") return { ...sheet, view: "exists", code: null, replaceRefused: true };
       if (code === "exists") return { ...sheet, view: "exists", code: null, replaceRefused: sheet.view === "replacing" };

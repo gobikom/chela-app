@@ -10,7 +10,7 @@ import { Icon } from "../ui/icons";
 import { Notice } from "../ui/Notice";
 import { RowButton } from "../ui/RowButton";
 import { PopoverPanel } from "./PopoverPanel";
-import { ERRORS, isBusy, nameProblem, replaceable, sheetReducer, type Sheet, type SheetEvent } from "./import-skill-state";
+import { ERRORS, isBusy, isSkillFile, nameProblem, replaceable, sheetReducer, type Sheet, type SheetEvent } from "./import-skill-state";
 
 /**
  * "Import skill…" (#225, design option A): header button, folder / file choice, the native dialog (in the desktop), a confirm sheet, then
@@ -30,6 +30,7 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
   const [result, setResult] = useState<Imported | null>(null);
   const [problem, setProblem] = useState<PickProblem>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const notice = useRef<HTMLDivElement>(null);
   const picking = useRef(false);
   const current = useRef(folder);
   current.current = folder;
@@ -53,7 +54,7 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
     const picked = await pickSkill(kind);
     picking.current = false;
     if (!alive.current || current.current !== at) return;
-    if (picked.kind === "picked") dispatch({ type: "picked", folder: at, kind, pick: picked.pick, label: picked.label });
+    if (picked.kind === "picked") dispatch({ type: "picked", folder: at, kind, pick: picked.pick, label: picked.label, parent: picked.parent });
     else if (picked.kind !== "cancelled") setProblem(picked.kind);
   }, []);
 
@@ -84,10 +85,20 @@ export function useImportSkill(folder: string | null, enabled: boolean, onImport
   const phase = sheet === null ? "none" : isBusy(sheet) ? "busy" : "open";
   useEffect(() => { if (phase !== "open") setProblem(null); }, [phase]);
 
+  // The result takes focus and is brought into view (the dialog has just handed focus back to the button, so this runs after it). The new
+  // row stays highlighted below. Once per result: coming back from a skill's details does not take focus again.
+  useEffect(() => {
+    if (result === null) return;
+    notice.current?.focus({ preventScroll: true });
+    notice.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    // Below the shell's smallest width (zoom) the window can be left scrolled sideways towards the button: show the sidebar and the result again.
+    for (let el: HTMLElement | null = notice.current; el; el = el.parentElement) el.scrollLeft = 0;
+  }, [result]);
+
   const clearResult = useCallback(() => setResult(null), []);
 
   return {
-    supported: supported && enabled, folder, menu, setMenu, sheet, dispatch, result, problem, trigger, choose,
+    supported: supported && enabled, folder, menu, setMenu, sheet, dispatch, result, problem, trigger, notice, choose,
     open: () => { setResult(null); setProblem(null); setMenu((now) => !now); },
     dismiss: () => { setResult(null); trigger.current?.focus(); },
     clearResult,
@@ -103,7 +114,10 @@ export function ImportSkillButton({ imp }: { imp: ImportSkill }) {
   return (
     <div className="flex shrink-0 flex-col items-end gap-1">
       <Button ref={imp.trigger} variant="secondary" data-skill-import aria-haspopup="dialog" aria-expanded={imp.menu}
-        aria-disabled={off || undefined} aria-describedby={off ? why : undefined} onClick={() => { if (!off) imp.open(); }}>
+        aria-disabled={off || undefined} aria-describedby={off ? why : undefined} onClick={(event) => {
+          // The second click of a double click would close what the first one opened.
+          if (!off && event.detail <= 1) imp.open();
+        }}>
         <Icon name="import" size={14} />{t("skills.imp.btn")}
       </Button>
       {off && <p id={why} className="m-0 max-w-64 text-end text-13 text-muted">{t("skills.imp.btn_why")}</p>}
@@ -147,9 +161,9 @@ export function ImportSkillNotice({ imp, onSwitch }: { imp: ImportSkill; onSwitc
   const off = done?.kind === "off" || done?.kind === "replaced_off";
   return (
     <>
-      <div role="status" data-import-status>
+      <div ref={imp.notice} role="status" tabIndex={-1} data-import-status className={done ? "mt-3 max-w-[calc(100vw-19rem)] rounded-xl" : undefined}>
         {done && (
-          <Notice tone={off ? "warn" : "ok"} icon={off ? "info" : "check"} className="mt-3">
+          <Notice tone={off ? "warn" : "ok"} icon={off ? "info" : "check"}>
             <span>
               <span className="font-semibold">{t(`skills.imp.${title}`)}</span> · <bdi dir="ltr" className="font-mono">{done.name}</bdi>
             </span>
@@ -204,6 +218,9 @@ function SheetDialog({ imp, sheet, listing }: { imp: ImportSkill; sheet: Sheet; 
 }
 
 const ACTIONS = "mt-1 flex flex-wrap justify-end gap-2";
+
+/** The folder's last part, drawn as a token only. */
+const folderName = (folder: string): string => folder.split(/[/\\]/).filter(Boolean).pop() ?? folder;
 
 function Working() {
   const { t } = useTranslation();
@@ -265,6 +282,7 @@ function SheetBody({ imp, sheet, listing }: { imp: ImportSkill; sheet: Sheet; li
     );
   }
   const problem = sheet.nameProblem;
+  const suggested = !problem && sheet.adjusted !== null && sheet.name === sheet.adjusted;
   const submit = (event: FormEvent) => {
     event.preventDefault();
     // A name that can't be used puts focus back on the field (typing alone never moves it).
@@ -278,11 +296,12 @@ function SheetBody({ imp, sheet, listing }: { imp: ImportSkill; sheet: Sheet; li
         <label htmlFor={id} className="text-13 font-semibold">{t("skills.imp.name_label")}</label>
         <Field id={id} dir="ltr" type="text" autoComplete="off" spellCheck={false} autoCapitalize="off" value={sheet.name} readOnly={busy}
           data-autofocus="" data-step-focus={busy || error ? undefined : ""} aria-invalid={problem ? true : undefined}
-          aria-describedby={problem ? `${id}h ${id}e` : `${id}h`} className="w-full font-mono"
+          aria-describedby={problem ? `${id}h ${id}e` : suggested ? `${id}h ${id}a` : `${id}h`} className="w-full font-mono"
           onChange={(event) => send({ type: "rename", name: event.target.value })} />
         <p id={`${id}h`} className="m-0 text-13 text-muted">
           {t("skills.imp.name_hint")} <code dir="ltr" className="font-mono text-xs">weekly-report</code> <code dir="ltr" className="font-mono text-xs">review_pr</code>
         </p>
+        {suggested && <p id={`${id}a`} className="m-0 text-13 text-fg">{t("skills.imp.name_adjusted")}</p>}
         {problem && (
           <p id={`${id}e`} role="alert" className="m-0 flex items-start gap-1.5 text-13 text-bad">
             <span aria-hidden="true" className="mt-0.5 shrink-0"><Icon name="alert" size={14} /></span>
@@ -290,7 +309,10 @@ function SheetBody({ imp, sheet, listing }: { imp: ImportSkill; sheet: Sheet; li
           </p>
         )}
       </div>
-      <Notice tone="info" title={t("skills.imp.scope_title")}><span>{t("skills.imp.scope_body")}</span></Notice>
+      {isSkillFile(sheet.kind, sheet.label) && <Notice tone="warn" data-only-this-file><span>{t("skills.imp.only_this_file")}</span></Notice>}
+      <Notice tone="info" title={<>{t("skills.imp.scope_title")} <bdi dir="ltr" data-scope-folder className="ms-1 font-mono">{folderName(sheet.folder)}</bdi></>}>
+        <span>{t("skills.imp.scope_body")}</span>
+      </Notice>
       <div className={ACTIONS}>
         {cancel}
         {/* One button from "Import" / "Try again" to "Importing…", so focus stays on it. */}

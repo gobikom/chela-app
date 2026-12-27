@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { IMPORT_CODES, type ImportCode } from "../bridge/skills-import";
 import type { SkillListing } from "../bridge/skills-switch";
-import { defaultName, ERRORS, nameProblem, replaceable, sheetReducer, type Sheet, type SheetEvent } from "./import-skill-state";
+import { ERRORS, nameProblem, suggestName, replaceable, sheetReducer, type Sheet, type SheetEvent } from "./import-skill-state";
 
 const picked: SheetEvent = { type: "picked", folder: "~/shop", kind: "file", pick: 3, label: "weekly-report.md" };
 const run = (...events: SheetEvent[]) => events.reduce<Sheet | null>(sheetReducer, null);
@@ -9,15 +9,42 @@ const refused = (code: ImportCode): SheetEvent => ({ type: "result", result: { k
 const busy = () => run(picked, { type: "submit" });
 
 describe("import sheet state (#225)", () => {
-  it("starts with the chosen item's name, without a file's .md", () => {
-    expect(run(picked)).toMatchObject({ view: "form", name: "weekly-report", label: "weekly-report.md", pick: 3 });
-    expect(defaultName("folder", "notes.md")).toBe("notes.md");
-    expect(defaultName("file", "Review.MD")).toBe("Review");
+  it("starts with a usable suggestion made from the chosen item, and says when it is not the item's own name", () => {
+    expect(run(picked)).toMatchObject({ view: "form", name: "weekly-report", adjusted: null, label: "weekly-report.md", pick: 3 });
+    const from = (kind: "folder" | "file", label: string, parent?: string) => run({ type: "picked", folder: "~/shop", kind, pick: 1, label, parent });
+    expect(from("folder", "My Weekly Report")).toMatchObject({ name: "my-weekly-report", adjusted: "my-weekly-report" });
+    expect(from("folder", "สรุปยอด")).toMatchObject({ name: "", adjusted: null });
+    expect(from("file", "SKILL.md", "Weekly Report")).toMatchObject({ name: "weekly-report", adjusted: "weekly-report" });
+    expect(from("file", "SKILL.md", "notes")).toMatchObject({ name: "notes", adjusted: null });
+    expect(from("file", "SKILL.md")).toMatchObject({ name: "" });
   });
 
-  it("accepts only chela's name rule", () => {
-    for (const good of ["a", "weekly-report", "review_pr", "deploy:staging", "7", "a".repeat(64)]) expect(nameProblem(good), good).toBeNull();
-    for (const bad of ["Weekly", "-a", "_a", ":a", "a b", "a.md", "a/b", "ก", "a".repeat(65)]) expect(nameProblem(bad), bad).toBe("invalid_name");
+  it("suggests only names that pass, or nothing", () => {
+    for (const [raw, name] of [
+      ["-Leading - and__trailing_", "leading-and__trailing"], ["สรุป report", "report"], ["monthly-sales-report-2026", "monthly-sales-report"],
+      ["quarterlyreport2025", "quarterlyreport-2025"], ["internationalization", "internationaliza-tion"], ["123e4567-e89b-12d3-a456-426614174000", ""], ["___", ""],
+    ] as const) expect(suggestName(raw), raw).toBe(name);
+    for (const raw of ["a".repeat(200), "word ".repeat(40), "v2 ".repeat(40), "weekly-report-2026-12-27", "expense claims form 2026 final copy (3)"]) {
+      expect(nameProblem(suggestName(raw)), raw).toBeNull();
+    }
+  });
+
+  // Names chela 1.64.0 itself accepted or refused (QA run and the engine's `start_name` tests), the lowercase ones without ".".
+  it.each([
+    ["weekly-report-for-finance-department", null], ["report-summary-2026-q4", null], ["a".repeat(16), null], ["accounting-financial-snapshot", null],
+    ["marketing:competitive-brief", null], ["code-reviewer", null], ["gpt4-helper", null], [`${"ab-".repeat(21)}a`, null],
+    ["monthlysalesreport", "long_run"], ["internationalization", "long_run"], ["quarterlyreport2025", "long_run"], ["a".repeat(17), "long_run"], ["a".repeat(64), "long_run"],
+    ["monthly-sales-report-2026", "long_number"], ["expense-claims-form-2026", "long_number"], ["weekly-report-2026-12-27", "long_number"],
+    ["meeting_notes_to_email_v2", "long_number"], ["k3y-9f8e7d6c5b4a-3210fedcba98-7654", "long_number"],
+    ["123e4567-e89b-12d3-a456-426614174000", "uuid"], ["abcdefab-cdef-abcd-efab-cdefabcdefab", "uuid"],
+    [`${"ab-".repeat(21)}ab`, "invalid_name"],
+  ] as const)("chela's name rule: %s -> %s", (name, problem) => {
+    expect(nameProblem(name)).toBe(problem);
+  });
+
+  it("accepts only the allowed characters and start", () => {
+    for (const good of ["a", "review_pr", "deploy:staging", "7"]) expect(nameProblem(good), good).toBeNull();
+    for (const bad of ["Weekly", "-a", "_a", ":a", "a b", "a.md", "a/b", "ก"]) expect(nameProblem(bad), bad).toBe("invalid_name");
     expect(nameProblem("")).toBe("empty");
   });
 
@@ -39,7 +66,7 @@ describe("import sheet state (#225)", () => {
   it("maps every refusal to a view", () => {
     for (const code of [...IMPORT_CODES, "failed" as const]) {
       const after = sheetReducer(busy(), code === "failed" ? { type: "result", result: { kind: "failed" } } : refused(code));
-      if (code === "invalid_name" || code === "reserved") expect(after).toMatchObject({ view: "form", nameProblem: code });
+      if (code === "invalid_name" || code === "reserved") expect(after).toMatchObject({ view: "form", nameProblem: code === "reserved" ? code : "refused" });
       else if (code === "exists") expect(after).toMatchObject({ view: "exists", replaceRefused: false });
       else if (code === "name_link") expect(after).toMatchObject({ view: "exists", replaceRefused: true });
       else {

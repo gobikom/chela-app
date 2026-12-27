@@ -266,3 +266,13 @@ fn a_link_where_the_copy_would_go_is_not_blamed_on_the_chosen_skill() {
         assert_eq!(ImportCode::from_chela(word), ImportCode::Unknown);
     }
 }
+
+#[test]
+fn only_a_chosen_skill_md_also_names_its_folder() {
+    for file in ["/a/b/weekly/SKILL.md", "/a/b/weekly/skill.MD"] {
+        assert_eq!(parent_label(Path::new(file)), Some("weekly".to_owned()));
+    }
+    for other in ["/a/b/weekly/notes.md", "/SKILL.md", "/a/weekly"] {
+        assert_eq!(parent_label(Path::new(other)), None, "{other}");
+    }
+}

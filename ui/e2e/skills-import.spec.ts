@@ -16,7 +16,8 @@ async function installHost(page: Page) {
   await page.addInitScript(() => {
     const w = window as unknown as HostWindow;
     w.__calls = [];
-    const skills = [{ name: "review-pr", source: "project_skills", enabled: true }];
+    // Enough rows that the new one is far below the notice.
+    const skills = ["review-pr", ...Array.from({ length: 14 }, (_, i) => `skill-${i}`)].map((name) => ({ name, source: "project_skills", enabled: true }));
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: Record<string, unknown> }) => {
         if (command !== "skills" || !args?.request) throw "unavailable";
@@ -27,7 +28,7 @@ async function installHost(page: Page) {
         if (request.action === "pick") return { outcome: "picked", pick: 1, label: "review-pr" };
         // Each import waits until the test answers it.
         const reply = (await new Promise<unknown>((resolve) => { w.__answer = resolve; })) as { outcome: string };
-        if (reply.outcome === "imported") skills.push({ name: request.name as string, source: "project_skills", enabled: true });
+        if (reply.outcome === "imported") skills.push({ name: request.name as string, source: "project_skills", enabled: (reply as { enabled?: boolean }).enabled !== false });
         return reply;
       },
     };
@@ -105,11 +106,38 @@ for (const scheme of ["light", "dark"] as const) {
     const row = panel.locator("[data-imported]");
     await expect(row).toContainText("New");
     await expect(row).toContainText("2 files");
-    await expect(row.locator('[data-row="review-two"]')).toBeFocused();
+    await expect(panel.locator("[data-import-status]")).toBeFocused();
+    await expect(panel.locator("[data-import-status]")).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await axe("8-done");
     const calls = await page.evaluate(() => (window as unknown as HostWindow).__calls);
     expect(calls.filter((c) => c.action === "pick")).toEqual([{ action: "pick", kind: "folder" }]);
     expect(calls.filter((c) => c.action === "import").at(-1)).toEqual({ action: "import", folder: "~/Downloads", pick: 1, name: "review-two", replace: false });
+  });
+}
+
+for (const enabled of [true, false]) {
+  test(`the ${enabled ? "on" : "off"} result stays on screen at 960x640 and 480 wide`, async ({ page }) => {
+    const panel = await open(page, "light");
+    for (const width of [960, 480]) {
+      await page.setViewportSize({ width, height: 640 });
+      await panel.getByRole("button", { name: "Import skill…" }).click();
+      await page.getByRole("button", { name: /^Choose a folder…/ }).click();
+      const sheet = page.getByRole("dialog");
+      await sheet.getByRole("textbox", { name: "Name" }).fill(`new-${width}`);
+      await page.keyboard.press("Enter");
+      // A click beside the dialog while importing leaves focus in it.
+      await page.mouse.click(4, 4);
+      await expect(sheet.getByRole("button", { name: "Importing…" })).toBeFocused();
+      await answer(page, { outcome: "imported", files: 2, replaced: false, enabled });
+      const status = panel.locator("[data-import-status]");
+      await expect(status).toBeFocused();
+      await expect(status).toBeInViewport({ ratio: 1 });
+      if (!enabled) await expect(status.getByRole("button", { name: "Go to its switch" })).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => window.scrollX)).toBe(0);
+      expect(await page.evaluate(() => [...document.querySelectorAll("*")].filter((el) => el.scrollLeft > 0).length)).toBe(0);
+      await page.screenshot({ path: test.info().outputPath(`result-${width}.png`) });
+      await status.getByRole("button", { name: "Dismiss" }).click();
+    }
   });
 }

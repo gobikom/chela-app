@@ -17,7 +17,7 @@ export const IMPORT_CODES: readonly ImportCode[] = [
 ];
 
 /** `wait`: not opened (another dialog is open, or this one closed just now). */
-export type PickOutcome = { kind: "picked"; pick: number; label: string } | { kind: "cancelled" } | { kind: "wait" } | { kind: "failed" };
+export type PickOutcome = { kind: "picked"; pick: number; label: string; parent?: string } | { kind: "cancelled" } | { kind: "wait" } | { kind: "failed" };
 /** `failed`: it did not finish, or the answer was not one of these; nothing is known about what was copied. */
 export type ImportOutcome = { kind: "imported"; files: number; replaced: boolean; enabled: boolean } | { kind: "refused"; code: ImportCode } | { kind: "failed" };
 
@@ -43,7 +43,8 @@ export async function pickSkill(kind: PickKind): Promise<PickOutcome> {
     const reply = await call({ action: "pick", kind });
     if (reply.outcome === "cancelled") return { kind: "cancelled" };
     if (reply.outcome === "picked" && Number.isSafeInteger(reply.pick) && typeof reply.label === "string" && reply.label !== "") {
-      return { kind: "picked", pick: reply.pick as number, label: reply.label };
+      const parent = typeof reply.parent === "string" && reply.parent !== "" ? { parent: reply.parent } : {};
+      return { kind: "picked", pick: reply.pick as number, label: reply.label, ...parent };
     }
     return { kind: "failed" };
   } catch (error) {

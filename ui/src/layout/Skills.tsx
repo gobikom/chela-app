@@ -35,26 +35,27 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set<string>(["other"]));
   const root = useRef<HTMLDivElement>(null);
   // The on/off switches (#225): only where the desktop can list this folder's skills through chela. Otherwise the screen is the read-only one below.
-  const { sw, listError, reload } = useSkillSwitches(info?.folder ?? null, showNames);
+  const { sw, listError, reload, clearMessage } = useSkillSwitches(info?.folder ?? null, showNames);
   // "Import skill…" (#225): offered only where the desktop says this chela can import.
   const imp = useImportSkill(info?.folder ?? null, showNames, reload);
   const result = imp.result;
-  // Focus owed to a row that may not be drawn yet (its list is being read, or its group is only now opening).
-  const owed = useRef<{ name: string; on: "row" | "switch"; from: Element | null } | null>(null);
-  // The new row is focused once it is listed, and its group is opened for it. No result (dismissed, another folder, a switch change): nothing owed.
+  // "Go to its switch" may be owed to a row that is not drawn yet (its list is being read, or its group is only now opening).
+  const owed = useRef<{ name: string; from: Element | null } | null>(null);
+  // A result: the new row's group is opened, and an older on/off confirmation goes (one confirmation at a time).
   useEffect(() => {
-    owed.current = result === null ? null : { name: result.name, on: "row", from: null };
-    if (result !== null) setClosed((now) => { const next = new Set(now); next.delete("project_skills"); return next; });
-  }, [result]);
+    owed.current = null;
+    if (result === null) return;
+    clearMessage();
+    setClosed((now) => { const next = new Set(now); next.delete("project_skills"); return next; });
+  }, [result, clearMessage]);
   const { trigger } = imp;
   useEffect(() => {
     const want = owed.current;
     if (want === null) return;
-    const all = root.current?.querySelectorAll<HTMLElement>(want.on === "row" ? "[data-skill-switches] [data-row]" : "[data-switch]") ?? [];
-    const el = [...all].find((item) => (want.on === "row" ? item.dataset.row : item.dataset.switch) === want.name);
+    const el = [...(root.current?.querySelectorAll<HTMLElement>("[data-switch]") ?? [])].find((item) => item.dataset.switch === want.name);
     if (!el) return;
     owed.current = null;
-    // Only if the person is still where the import left them: never pull focus from somewhere they went.
+    // Only if the person is still where they asked from: never pull focus from somewhere they went.
     const at = document.activeElement;
     if (at === null || at === document.body || at === trigger.current || at === want.from) el.focus();
   });
@@ -63,7 +64,7 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   const switching = sw?.saving ?? null;
   useEffect(() => { if (switching !== null) clearResult(); }, [switching, clearResult]);
   const toSwitch = (name: string) => {
-    owed.current = { name, on: "switch", from: document.activeElement };
+    owed.current = { name, from: document.activeElement };
     setClosed((now) => { const next = new Set(now); next.delete("project_skills"); return next; });
   };
   // The row to give focus back to when the details close (Back or Esc).

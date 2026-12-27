@@ -168,9 +168,19 @@ pub(crate) fn label(path: &Path) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-fn keep(path: PathBuf) -> Reply {
+/// A skill's main file says nothing about the skill: its folder's name does. Only for that file, only that one segment.
+pub(crate) fn parent_label(path: &Path) -> Option<String> {
+    path.file_name()?
+        .to_str()?
+        .eq_ignore_ascii_case("SKILL.md")
+        .then(|| path.parent().and_then(label))
+        .flatten()
+}
+
+fn keep(path: PathBuf, kind: Kind) -> Reply {
     match label(&path) {
         Some(label) if usable(&path) => Reply::Picked {
+            parent: (kind == Kind::File).then(|| parent_label(&path)).flatten(),
             pick: picks().remember(path),
             label,
         },
@@ -192,7 +202,9 @@ pub(crate) async fn pick(window: WebviewWindow, kind: Kind) -> Result<Reply, &'s
         };
         match chosen {
             None => Reply::Cancelled,
-            Some(chosen) => chosen.into_path().map_or(Reply::Failed, keep),
+            Some(chosen) => chosen
+                .into_path()
+                .map_or(Reply::Failed, |path| keep(path, kind)),
         }
     })
     .await;

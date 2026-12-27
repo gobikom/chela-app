@@ -52,7 +52,7 @@ export type Switches = {
  * The switches of one work folder, or `null` where they must not be drawn: not the desktop, no folder, or chela cannot list
  * (an older chela, no JSON, a failure). Nothing is guessed: no list, no switch.
  */
-export function useSkillSwitches(folder: string | null, active: boolean): { sw: Switches | null; listError: SkillCode | null; reload: () => void } {
+export function useSkillSwitches(folder: string | null, active: boolean): { sw: Switches | null; listError: SkillCode | null; reload: () => void; clearMessage: () => void } {
   const [listing, setListing] = useState<SkillListing | null>(null);
   // chela answered the list with a reason (its settings file cannot be read, ...): the read-only screen says it.
   const [listError, setListError] = useState<SkillCode | null>(null);
@@ -68,6 +68,7 @@ export function useSkillSwitches(folder: string | null, active: boolean): { sw: 
   // A read asked for while a change is saving waits for it (the list would show the setting before it is written) and runs once it settles.
   const reload = useRef(false);
   const loadNow = useRef<() => void>(() => {});
+  const clearMessage = useCallback(() => setMessage(null), []);
   // A read that got "busy" or failed is asked once more (not a loop); any answer about this chela, or a new folder, starts the count again.
   const retried = useRef(false);
   useEffect(() => () => { alive.current = false; }, []);
@@ -143,7 +144,7 @@ export function useSkillSwitches(folder: string | null, active: boolean): { sw: 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [folder, load]);
 
-  if (!active || listing === null) return { sw: null, listError, reload: load };
+  if (!active || listing === null) return { sw: null, listError, reload: load, clearMessage };
   const sw: Switches = {
     listing, saving, message, errors, unknownOpen, setUnknownOpen,
     toggle: (name, enabled) => change(name, enabled, "toggle"),
@@ -153,7 +154,7 @@ export function useSkillSwitches(folder: string | null, active: boolean): { sw: 
     dismissError: (name) => setErrors((now) => { const next = { ...now }; delete next[name]; return next; }),
     showUnknown: () => { setUnknownOpen(true); window.setTimeout(() => focusOn("[data-unknown-remove]"), 0); },
   };
-  return { sw, listError, reload: load };
+  return { sw, listError, reload: load, clearMessage };
 }
 
 /** The plain message for a list chela refused, above the read-only list. */

@@ -151,6 +151,9 @@ pub(crate) enum Reply {
     Picked {
         pick: u32,
         label: String,
+        /// Only when the chosen file is `SKILL.md`: the last segment of the folder it is in, for the name to suggest.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
     },
     /// The dialog was closed without a choice.
     Cancelled,
