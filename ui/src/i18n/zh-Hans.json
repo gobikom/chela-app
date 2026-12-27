@@ -1395,6 +1395,7 @@
   "recover.banner_body": "它们在“之前的聊天”中，已保存到最后一条完整的回复。正在写的回复可能缺失。",
   "recover.row_note": "应用重新打开时已恢复",
   "recover.last_active": "最近活动 {{time}}",
+  "recover.task_label": "任务 {{number}}（已恢复）",
   "recover.chat_title": "已从应用关闭时的状态恢复",
   "recover.chat_body": "这是保存到最后一条完整回复为止的内容。正在写的回复可能缺失，chela 也无法从中断处继续。",
   "recover.chat_files": "chela 已对您的文件所做的更改仍然保留。",

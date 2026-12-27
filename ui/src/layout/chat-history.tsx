@@ -194,8 +194,10 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
       modeRef.current = "kept";
       generation.current = result.generation;
       setHostNotice(result.notice);
-      setRestoredIds(result.restored ?? []);
-      setRestoredAtLaunch((result.restored ?? []).length);
+      // A chat "too long to keep" is not counted or listed as restored (#547): it keeps its own notice inside the chat.
+      const counted = (result.restored ?? []).filter((id) => result.entries.some((entry) => entry.id === id && !entry.tooLong));
+      setRestoredIds(counted);
+      setRestoredAtLaunch(counted.length);
       closedTasks.load(result.entries.map(rowOf));
       setMode("kept");
       listed.current?.done();
@@ -317,7 +319,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   const kept = mode === "kept";
   const control = useMemo<ChatHistoryControl>(() => ({ kept, clear }), [kept, clear]);
   const ready = mode !== "pending";
-  return useMemo(() => ({ kept, ready, load, notices, dismiss, remove, clear, closeTask, imported: persistImported, refreshed: persistImported, quit, control, restored, hideRestored, viewedRestored, label }), [kept, ready, load, notices, dismiss, remove, clear, closeTask, persistImported, quit, control, restored, hideRestored, viewedRestored, label]);
+  return useMemo(() => ({ kept, ready, load, notices, dismiss, remove, clear, closeTask, imported: persistImported, refreshed: persistImported, quit, control, restored, startOnHome: restoredAtLaunch > 0, hideRestored, viewedRestored, label }), [kept, ready, load, notices, dismiss, remove, clear, closeTask, persistImported, quit, control, restored, restoredAtLaunch, hideRestored, viewedRestored, label]);
 }
 
 const lines = (notices: HistoryNotices, t: (key: string) => string): { key: string; text: string; dismiss?: boolean }[] => [

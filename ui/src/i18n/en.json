@@ -1395,6 +1395,7 @@
   "recover.banner_body": "They're in Earlier chats, saved up to the last finished reply. A reply that was still being written may be missing.",
   "recover.row_note": "Restored when the app reopened",
   "recover.last_active": "Last active {{time}}",
+  "recover.task_label": "Task {{number}} (restored)",
   "recover.chat_title": "Restored from when the app closed",
   "recover.chat_body": "This is what was saved up to the last finished reply. A reply that was still being written may be missing, and chela can't carry on from where it stopped.",
   "recover.chat_files": "Changes it already made to your files are still there.",

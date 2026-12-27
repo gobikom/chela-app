@@ -1395,6 +1395,7 @@
   "recover.banner_body": "「以前のチャット」にあります。最後に完了した返信まで保存されています。書き込み中だった返信は含まれない場合があります。",
   "recover.row_note": "アプリの再起動時に復元",
   "recover.last_active": "最終操作 {{time}}",
+  "recover.task_label": "タスク {{number}}(復元)",
   "recover.chat_title": "アプリが閉じたときの状態から復元しました",
   "recover.chat_body": "最後に完了した返信までの内容です。書き込み中だった返信は含まれない場合があり、chela は止まった地点から続きを行うことはできません。",
   "recover.chat_files": "chela がすでに行ったファイルの変更は、そのまま残っています。",

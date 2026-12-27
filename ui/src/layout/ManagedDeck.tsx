@@ -447,6 +447,14 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   tasksRef.current = tasks;
   const sectionRef = useRef(section);
   sectionRef.current = section;
+  // Chats restored at this launch (#547): the app starts on Home that one time, so the banner is on the first screen. Only while the person is
+  // still on the start screen (they may already have moved on), and only once; a normal launch has nothing restored and is unchanged.
+  const startedOnHome = useRef(false);
+  useEffect(() => {
+    if (!history.startOnHome || startedOnHome.current) return;
+    startedOnHome.current = true;
+    if (sectionRef.current === "tasks") show("home");
+  }, [history.startOnHome, show]);
   // A clicked background notification (#277) opens its task; one that closed meanwhile only brings the window forward.
   useEffect(() => onNotificationClick((id) => {
     const task = taskForNotification(id);
