@@ -38,7 +38,7 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 - **No gap.** The ring takes the control's own place; a keyboard ring never floats off the control.
 - Bordered controls (secondary Button, Field, Select, card): the border turns `ring` and a 1px ring edge sits outside it (`shadow-focus-edge`; Field warns with `shadow-focus-edge-warn`).
 - Filled primary Button: an inset `accent-fg` ring (`shadow-focus-inset-fg`). Ghost, IconButton, chips, rows: an inset 2px ring (`shadow-focus-inset`).
-- Switch: an inset 2px outline inside the track (`-outline-offset-2`), `fg` on the off track and the thumb ink (`switch-on-thumb`) on the on track, because `--switch-on` is the ring colour. forced-colors: `.switch-track` in `index.css` takes system colours.
+- Switch: a 2px outline. Off: inset inside the track (`-outline-offset-2`), in `fg`. On: outside the track with a 2px gap, in `ring` (`--switch-on` is the ring colour, so an inset line cannot be `ring`, and one in the thumb ink is lost against a dark surface). forced-colors: `.switch-track` in `index.css` takes system colours.
 - Checkbox: like a Field, the border turns `ring` with a 1px edge outside it (`shadow-focus-edge`), no gap; forced-colors keeps a transparent outline (`Highlight`) and `.checkbox-input` / `.checkbox-tick` in `index.css` take system colours.
 - Selectable Card (a radio card): the border turns `ring` when checked and again on keyboard focus with the 1px edge, as above; the radio dot keeps it from being colour alone.
 - Segmented items: an inset 2px outline (`-outline-offset-2`), in the pill's ink on the selected item and `ring` on an idle one.

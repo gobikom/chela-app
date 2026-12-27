@@ -282,13 +282,13 @@ body:lang(zh-Hans) {
   [role="switch"][aria-checked="true"] > .switch-track::after {
     background-color: HighlightText !important;
   }
-  /* The focus outline sits inside the track, so it takes the system colour that contrasts with the track: ButtonText on the
-     ButtonFace off track, HighlightText on the Highlight on track (CanvasText on Highlight is ~1.4:1). */
+  /* Off, the focus outline sits inside the ButtonFace track, so it is ButtonText. On, it sits outside the track on the page
+     surface, so it is CanvasText. */
   [role="switch"]:focus-visible > .switch-track {
     outline-color: ButtonText !important;
   }
   [role="switch"][aria-checked="true"]:focus-visible > .switch-track {
-    outline-color: HighlightText !important;
+    outline-color: CanvasText !important;
   }
   /* Checkbox primitive (ui/Checkbox.tsx): the painted box and tick take system colours. Off = Field with a ButtonText edge; on = Highlight
      with a HighlightText tick. The focus outline is the OS-repainted transparent one set in the component. */
