@@ -328,7 +328,7 @@
   "safety.ask_on": "运行命令前先询问：已开启",
   "safety.ask_unavailable": "“运行命令前先询问”已开启，但此版本的 chela 无法询问。关闭该选项后才能发送。",
   "safety.ask_turn_off": "关闭",
-  "safety.ask_started_without": "此任务启动时未开启询问。请新建一个任务，以便在运行命令前先询问。",
+  "safety.ask_started_without": "此任务启动时没有先询问。请新建一个任务，以便在运行命令前先询问。",
   "folder.bar": "文件夹：",
   "newtask.title": "开始新任务",
   "newtask.folder": "工作文件夹",
