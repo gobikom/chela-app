@@ -4,9 +4,12 @@ import { useVisibleTask } from "../bridge/visible-task";
 import { NameList } from "./NameList";
 import { NOTE, SECTION, skillsOffered } from "./screen";
 import { Card } from "../ui/Card";
+import { Notice } from "../ui/Notice";
+import { BuiltinRow, SkillListError, SkillStatus, SwitchRow, UnknownRow, useSkillSwitches } from "./skill-switches";
 import { Disclosure } from "../ui/Disclosure";
 import type { SkillSource } from "../protocol";
 import { SkillDetails } from "./SkillDetails";
+import type { Switches } from "./skill-switches";
 
 /**
  * Rule #21: skill names are user or third-party text. chela sends them in `process_start` (#222); the bridge and the
@@ -28,8 +31,10 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   const count = info?.skills ?? null;
   const list = info?.skillList ?? null;
   // "Other source" starts collapsed; the rest open.
-  const [closed, setClosed] = useState<ReadonlySet<SkillSource>>(new Set<SkillSource>(["other"]));
+  const [closed, setClosed] = useState<ReadonlySet<string>>(new Set<string>(["other"]));
   const root = useRef<HTMLDivElement>(null);
+  // The on/off switches (#225): only where the desktop can list this folder's skills through chela. Otherwise the screen is the read-only one below.
+  const { sw, listError } = useSkillSwitches(info?.folder ?? null, showNames);
   // The row to give focus back to when the details close (Back or Esc).
   const returnTo = useRef<string | null>(null);
   const detailOpen = showNames && skill !== null;
@@ -43,13 +48,13 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
   }, [detailOpen]);
   // Leaving the tab (or the task) closes an open details view: the row to return to and the groups' open state go with this panel.
   useEffect(() => () => store?.getState().skillClose(), [store]);
-  const sourceOf = (name: string): SkillSource => list?.items.find((item) => item.name === name)?.source ?? "other";
+  const sourceOf = (name: string): SkillSource => sw?.listing.skills.find((item) => item.name === name)?.source ?? list?.items.find((item) => item.name === name)?.source ?? "other";
   const open = (name: string) => {
     returnTo.current = name;
     store?.getState().skillAsk(name, sourceOf(name) !== "other");
   };
   const back = () => store?.getState().skillClose();
-  if (detailOpen) return <div ref={root}><SkillDetails detail={skill} source={sourceOf(skill.name)} onBack={back} /></div>;
+  if (detailOpen) return <div ref={root}><SkillDetails detail={skill} source={sourceOf(skill.name)} onBack={back} sw={sw} /></div>;
   const groups = GROUPS.map((source) => ({ source, names: list?.items.filter((item) => item.source === source).map((item) => item.name) ?? [] })).filter((g) => g.names.length > 0);
   return (
     <div ref={root}>
@@ -61,9 +66,11 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
         </p>
         {!skillsOffered(info) && <p className="text-muted">{t("skills.agent_model")}</p>}
       </Card>
-      {showNames && (
+      {showNames && sw && <Switched sw={sw} closed={closed} setClosed={setClosed} open={open} />}
+      {showNames && !sw && (
         <>
           <h2 className={SECTION}>{t("skills.names_title")}</h2>
+          {listError !== null && <SkillListError code={listError} />}
           {list ? (
             <>
               {groups.map(({ source, names }) => (
@@ -90,6 +97,45 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
       )}
       <p className={NOTE}>{t("skills.builtin")}</p>
       {!showNames && <p className={NOTE}>{t("skills.names_hidden")}</p>}
+    </div>
+  );
+}
+
+/**
+ * The list with switches (#225, design option A): the global notice, the confirmation line, the source groups with a switch on every row,
+ * the names that are off but no longer installed (Remove from list), and chela's built-in skills (always on). A name opens its details.
+ */
+function Switched({ sw, closed, setClosed, open }: { sw: Switches; closed: ReadonlySet<string>; setClosed: (update: (now: ReadonlySet<string>) => ReadonlySet<string>) => void; open: (name: string) => void }) {
+  const { t } = useTranslation();
+  const { listing } = sw;
+  const flip = (key: string) => setClosed((now) => { const next = new Set(now); if (!next.delete(key)) next.add(key); return next; });
+  const groups = GROUPS.map((source) => ({ source, rows: listing.skills.filter((item) => item.source === source) })).filter((g) => g.rows.length > 0);
+  return (
+    <div data-skill-switches>
+      <h2 className={`${SECTION} outline-none`} tabIndex={-1} data-skill-switches-heading>{t("skills.title")}</h2>
+      <Notice tone="info" icon="info" title={t("skills.sw.global_title")} className="mb-3">{t("skills.sw.global_note")}</Notice>
+      <SkillStatus sw={sw} />
+      {groups.map(({ source, rows }) => (
+        <Disclosure key={source} className="mb-3" label={t(`skills.group_${source}`)} count={rows.length} open={!closed.has(source)} onToggle={() => flip(source)}>
+          <Card as="ul" variant="list" size="sm">
+            {rows.map((row) => <SwitchRow key={row.name} name={row.name} enabled={row.enabled} sw={sw} onOpen={() => open(row.name)} />)}
+          </Card>
+        </Disclosure>
+      ))}
+      {listing.unknown.length > 0 && (
+        <Disclosure className="mb-3" label={t("skills.sw.g_unknown")} count={listing.unknown.length} open={sw.unknownOpen} onToggle={() => sw.setUnknownOpen(!sw.unknownOpen)}>
+          <p className="mb-2 ms-2 text-13 text-muted">{t("skills.sw.unknown_help")}</p>
+          <Card as="ul" variant="list" size="sm">{listing.unknown.map((name) => <UnknownRow key={name} name={name} sw={sw} />)}</Card>
+        </Disclosure>
+      )}
+      {listing.builtins.length > 0 && (
+        <Disclosure className="mb-3" label={t("skills.sw.g_builtin")} count={listing.builtins.length} open={!closed.has("builtin")} onToggle={() => flip("builtin")}>
+          <Card as="ul" variant="list" size="sm">{listing.builtins.map((b) => <BuiltinRow key={b.name} name={b.name} />)}</Card>
+          <p className={NOTE}>{t("skills.sw.builtin_why")}</p>
+        </Disclosure>
+      )}
+      {listing.hidden > 0 && <p className={NOTE}>{t("skills.sw.hidden", { count: listing.hidden })}</p>}
+      {listing.truncated && <p className={NOTE}>{t("skills.sw.truncated")}</p>}
     </div>
   );
 }

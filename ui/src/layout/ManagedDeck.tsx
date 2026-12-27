@@ -447,6 +447,24 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   tasksRef.current = tasks;
   const sectionRef = useRef(section);
   sectionRef.current = section;
+  // Chats restored at this launch (#547): the app starts on Home that one time, so the banner is on the first screen. Only while the person is
+  // still on the start screen (they may already have moved on), and only once; a normal launch has nothing restored and is unchanged.
+  const startedOnHome = useRef(false);
+  // "Still untouched": no key or pointer press since the page opened, no message in any task and no draft on Home. A late result
+  // never pulls the person out of a task they have already started.
+  const touched = useRef(false);
+  useEffect(() => {
+    const mark = () => { touched.current = true; };
+    document.addEventListener("keydown", mark, true);
+    document.addEventListener("pointerdown", mark, true);
+    return () => { document.removeEventListener("keydown", mark, true); document.removeEventListener("pointerdown", mark, true); };
+  }, []);
+  useEffect(() => {
+    if (!history.startOnHome || startedOnHome.current) return;
+    startedOnHome.current = true;
+    const started = touched.current || draft !== "" || [...stores.current.values()].some((store) => store.getState().messages.length > 0);
+    if (sectionRef.current === "tasks" && !started) show("home");
+  }, [history.startOnHome, show, draft]);
   // A clicked background notification (#277) opens its task; one that closed meanwhile only brings the window forward.
   useEffect(() => onNotificationClick((id) => {
     const task = taskForNotification(id);
@@ -724,7 +742,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       const title = row.source !== "closed"
         ? imported.title === null ? t(row.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code")
           : t("closed.imported_row", { name: imported.folder === null ? imported.title : t("closed.imported_folder", { title: imported.title, folder: imported.folder }), source: sourceName })
-        : name !== null || folder !== null ? t("tabs.titled", { number: row.number, folder: name ?? folder }) : t("tabs.named", { number: row.number });
+        : row.recovered === true && row.number > 0
+          // A restored chat's number is the earlier run's, not the live "Task N" beside it (#547): it says so here too.
+          ? name !== null || folder !== null ? `${t("recover.task_label", { number: row.number })} · ${name ?? folder}` : t("recover.task_label", { number: row.number })
+          : name !== null || folder !== null ? t("tabs.titled", { number: row.number, folder: name ?? folder }) : t("tabs.named", { number: row.number });
       return { id: row.id, title, closed: true, current: false, open: () => { setViewing(row.id); show("home"); } };
     });
     return [...open, ...earlier];

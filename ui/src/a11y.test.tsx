@@ -625,6 +625,42 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       await rail(key);
       await check();
     });
+    it("Skills with on/off switches (#225): the list, a saving row, an error, the confirmation line and the details switch", async () => {
+      let release: (reply: unknown) => void = () => {};
+      let call = 0;
+      stubIpc(async (...args: unknown[]) => {
+        if (args[0] !== "skills") return null;
+        const request = (args[1] as { request?: { action?: string; name?: string } } | undefined)?.request;
+        if (request?.action === "list") {
+          return {
+            outcome: "listed", hidden: 1, truncated: false, builtins: [{ name: "plan", enabled: true }], unknown: ["old-importer"],
+            skills: [{ name: "format", source: "project_skills", enabled: true }, { name: "lint", source: "project_commands", enabled: false }],
+          };
+        }
+        call += 1;
+        if (call === 1) return new Promise((resolve) => { release = resolve; });
+        if (call === 2) return { outcome: "refused", code: "config_locked" };
+        return { outcome: "done", enabled: false, changed: true };
+      });
+      const { task } = managed();
+      act(() => task(first).frame({ ...info, skills: 2, connectors: 0, skill_details: true, skill_list: { items: [{ name: "format", source: "project_skills" }], hidden: 0 } }));
+      await rail("skills");
+      const user = userEvent.setup();
+      const format = await screen.findByRole("switch", { name: "format" });
+      await check();
+      await user.click(format);
+      expect(format).toHaveAttribute("aria-busy", "true");
+      await check();
+      await act(async () => release({ outcome: "done", enabled: false, changed: true }));
+      await screen.findByText(i18n.t("skills.sw.done_off"));
+      await check();
+      await user.click(screen.getByRole("switch", { name: "lint" }));
+      await screen.findByRole("alert");
+      await check();
+      await user.click(screen.getByRole("button", { name: "format" }));
+      await screen.findByRole("switch", { name: i18n.t("skills.sw.use_label") });
+      await check();
+    });
     it("Skills and Connectors screens when counts are not reported", async () => {
       const { task } = managed();
       act(() => task(first).frame({ ...info, skills: null, connectors: null }));

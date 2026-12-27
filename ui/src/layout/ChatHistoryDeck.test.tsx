@@ -282,7 +282,7 @@ it("a launch that restored chats shows one info banner on Home that counts them,
   // Each View has a name of its own: the visible word first, then the chat it opens.
   expect(within(box).getByRole("button", { name: /^View.*Task 2.*Invoices/ })).toBeVisible();
   expect(within(box).getByRole("button", { name: /^View.*Task 1.*Weekly report/ })).toBeVisible();
-  expect(box).toHaveTextContent("Task 2 · Invoices");
+  expect(box).toHaveTextContent("Task 2 (restored) · Invoices");
   expect(box).toHaveTextContent(/Last active .*\d/);
   expect(box).not.toHaveTextContent("proj3");
   // The wording is neutral: the app may have been quit, not only crashed.
@@ -393,4 +393,133 @@ it("an open task is saved under the id the desktop made for its safety copy, and
   expect(vi.mocked(putHistory).mock.calls[0]![0]).toMatchObject({ id: historyId, source: "closed" });
   // A second `task_info` (a reconnect) does not repeat the label.
   expect(vi.mocked(labelHistory).mock.calls.filter(([id]) => id === historyId)).toHaveLength(1);
+});
+
+// #547: the restore must be seen, counted honestly, dated, and told apart from the live run.
+it("with restored chats at launch and a task already open, the app starts on Home once so the banner is seen", async () => {
+  host(restoredChats());
+  const { management } = app([initial]);
+  await waitFor(() => expect(banner()).not.toBeNull());
+  expect(document.querySelector("[data-home]")).not.toBeNull();
+  // Once only: going back to the task is not undone by a later list.
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  expect(document.querySelector("[data-home]")).not.toBeNull();
+});
+
+it("a normal launch with a task open stays on the task (nothing restored)", async () => {
+  host([stored(1), stored(2)]);
+  app([initial]);
+  await waitFor(() => expect(listHistory).toHaveBeenCalled());
+  await waitFor(() => expect(document.querySelector(`#panel-${first}`)).not.toBeNull());
+  expect(document.querySelector("[data-home]")).toBeNull();
+});
+
+it("a restored chat that is too long to keep is not counted in the banner and has no line there", async () => {
+  host([
+    stored(1, { number: 2, name: "Invoices", recovered: true }),
+    stored(2, { number: 1, name: "Huge", recovered: true, tooLong: true, messages: [] }),
+  ]);
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  expect(within(banner()!).getByText(en["recover.banner_title_one"].replace("{{count}}", "1"))).toBeVisible();
+  expect(within(banner()!).getAllByRole("button", { name: OPEN_ROW })).toHaveLength(1);
+  expect(banner()).not.toHaveTextContent("Huge");
+  expect(document.querySelector("[data-history-status]")).toHaveTextContent(en["recover.banner_title_one"].replace("{{count}}", "1"));
+});
+
+it("a launch whose only restored chat is too long to keep shows no banner and does not leave Task 1", async () => {
+  host([stored(1, { number: 1, recovered: true, tooLong: true, messages: [] })]);
+  app([initial]);
+  await waitFor(() => expect(listHistory).toHaveBeenCalled());
+  await waitFor(() => expect(document.querySelector(`#panel-${first}`)).not.toBeNull());
+  expect(banner()).toBeNull();
+  expect(document.querySelector("[data-home]")).toBeNull();
+});
+
+it("a restored chat from another day shows its date; one from today shows only the time", async () => {
+  const yesterday = Date.now() - 36 * 3_600_000;
+  host([stored(1, { number: 2, name: "Old", recovered: true, closedAt: yesterday }), stored(2, { number: 1, name: "New", recovered: true, closedAt: Date.now() - 1000 })]);
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  // Newest first: today's chat, then the older one.
+  const lines = Array.from(banner()!.querySelectorAll("li")).reverse();
+  const dated = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(yesterday);
+  expect(lines[0]).toHaveTextContent(en["recover.last_active"].replace("{{time}}", dated));
+  expect(lines[1]).toHaveTextContent(/Last active \d{1,2}:\d{2}\s?[AP]M$|Last active \d{1,2}:\d{2}\s?[AP]M/);
+  expect(lines[1]!.textContent).not.toMatch(/\d{4}/);
+  // The same words on the Earlier chats rows.
+  expect(rows()[1]).toHaveTextContent(dated);
+});
+
+it("restored labels say so, so they never read as the live Task N", async () => {
+  host(restoredChats());
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  expect(rows()[0]).toHaveTextContent("Task 2 (restored) · Invoices");
+  // A chat closed normally keeps the plain label.
+  expect(rows()[2]).not.toHaveTextContent("(restored)");
+  await userEvent.click(rows()[0]!);
+  expect(document.querySelector("[data-closed-view] h1")).toHaveTextContent("Task 2 (restored)");
+});
+
+it("the date of a restored chat follows the language (Thai)", async () => {
+  await i18n.changeLanguage("th");
+  const earlier = Date.now() - 48 * 3_600_000;
+  host([stored(1, { number: 1, name: "Old", recovered: true, closedAt: earlier })]);
+  app();
+  await waitFor(() => expect(banner()).not.toBeNull());
+  const dated = new Intl.DateTimeFormat("th", { dateStyle: "medium", timeStyle: "short" }).format(earlier);
+  expect(banner()).toHaveTextContent(th["recover.last_active"].replace("{{time}}", dated));
+});
+
+it("a restored chat that is too long to keep is not labelled restored in its row or its view, which say only that it is too long", async () => {
+  host([
+    stored(1, { number: 2, name: "Invoices", recovered: true, closedAt: Date.now() - 60_000 }),
+    stored(2, { number: 1, name: "Huge", recovered: true, tooLong: true, messages: [], closedAt: Date.now() - 120_000 }),
+  ]);
+  app();
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  const [normal, huge] = rows();
+  expect(normal).toHaveTextContent(en["recover.row_note"]);
+  expect(huge).toHaveTextContent("Huge");
+  expect(huge).not.toHaveTextContent(en["recover.row_note"]);
+  expect(huge).not.toHaveTextContent("(restored)");
+  expect(huge!.querySelector("[data-recovered-note]")).toBeNull();
+  expect(huge).not.toHaveTextContent(/Last active/);
+  await userEvent.click(huge!);
+  const view = document.querySelector("[data-closed-view]") as HTMLElement;
+  expect(view.querySelector("[data-closed-too-long]")).not.toBeNull();
+  expect(view.querySelector("[data-recover-chat-notice]")).toBeNull();
+  expect(view).not.toHaveTextContent(en["recover.chat_body"]);
+  expect(view.querySelector("h1")).not.toHaveTextContent("(restored)");
+});
+
+// QA minor 3: a restore result that lands late never pulls the person out of a task they have already started.
+it("a late restore result leaves a person who has already started typing in their task", async () => {
+  let arrive!: () => void;
+  const entries = restoredChats();
+  vi.mocked(listHistory).mockImplementation(() => new Promise((resolve) => {
+    arrive = () => resolve({ generation: 1, notice: "none", entries: entries.map(summaryOf), restored: entries.filter((c) => c.recovered === true).map((c) => c.id) });
+  }));
+  vi.mocked(getHistory).mockImplementation(async (id) => entries.find((c) => c.id === id) ?? "failed");
+  const { sockets } = app([initial]);
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => { task.onopen?.(); task.frame({ type: "task_info", folder: "~/shop", sandbox: null, confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null }); });
+  await userEvent.type(await screen.findByRole("textbox", { name: "Message to chela" }), "Next I want");
+  expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("Next I want");
+  await act(async () => arrive());
+  // The list is in (the Earlier chats are known) but the person stays where they typed; the draft is still there.
+  await waitFor(() => expect(vi.mocked(listHistory)).toHaveBeenCalled());
+  expect(document.querySelector("[data-home]")).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("Next I want");
+});
+
+// QA minor 1: the sidebar's Recent list says "(restored)" too, so a restored "Task 1" is not mistaken for the live one.
+it("the sidebar Recent list labels a restored chat as restored, and a normal closed chat as before", async () => {
+  host(restoredChats());
+  app([initial]);
+  const recent = await screen.findByRole("button", { name: /Task 2 \(restored\) · Invoices/ });
+  expect(recent).toBeVisible();
+  expect(screen.getByRole("button", { name: /Task 1 \(restored\) · Weekly report/ })).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Task 3 \(restored\)/ })).toBeNull();
 });

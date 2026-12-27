@@ -73,7 +73,7 @@ impl Cancel {
 
 /// How a run ended. Never carries stderr.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Ran {
+pub(crate) enum Ran {
     /// It exited. `code` is `None` when a signal ended it.
     Exited { code: Option<i32>, stdout: Vec<u8> },
     /// It did not finish within the wait, or was cancelled; its process group was stopped.
@@ -83,8 +83,13 @@ pub(super) enum Ran {
 }
 
 #[cfg(not(unix))]
-pub(super) fn run(_: &Path, _: &[OsString], _: Duration, _: &Cancel) -> Ran {
+pub(crate) fn run_in(_: &Path, _: &[OsString], _: Duration, _: &Cancel, _: Option<&Path>) -> Ran {
     Ran::NotRun // `chela mcp` is Unix-only
+}
+
+/// [`run_in`] from the system temp folder (no work folder matters to `chela mcp`).
+pub(super) fn run(exe: &Path, args: &[OsString], wait: Duration, cancel: &Cancel) -> Ran {
+    run_in(exe, args, wait, cancel, None)
 }
 
 #[cfg(unix)]
@@ -156,8 +161,15 @@ pub(crate) fn stop(mut child: std::process::Child) {
     reap_bounded(child);
 }
 
+/// One run with `cwd` as its working folder (the system temp folder when `None`): `chela skills` reads project skills from there.
 #[cfg(unix)]
-pub(super) fn run(exe: &Path, args: &[OsString], wait: Duration, cancel: &Cancel) -> Ran {
+pub(crate) fn run_in(
+    exe: &Path,
+    args: &[OsString],
+    wait: Duration,
+    cancel: &Cancel,
+    cwd: Option<&Path>,
+) -> Ran {
     // Counted before the shutdown check: either shutdown sees this run and waits for it, or this run sees shutdown.
     let _active = Active::enter();
     if SHUTDOWN.load(Ordering::SeqCst) {
@@ -169,7 +181,7 @@ pub(super) fn run(exe: &Path, args: &[OsString], wait: Duration, cancel: &Cancel
     }
     command
         .args(args)
-        .current_dir(std::env::temp_dir())
+        .current_dir(cwd.map_or_else(std::env::temp_dir, Path::to_path_buf))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

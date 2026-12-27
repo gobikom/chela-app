@@ -30,6 +30,7 @@ mod save_chat;
 mod settings;
 mod setup_check;
 mod setup_cmd;
+mod skills;
 mod stop_log;
 
 use tauri::{Manager, RunEvent, WindowEvent, webview::PageLoadEvent};
@@ -203,6 +204,7 @@ pub fn run() {
         picker::pick_folder,
         connectors::connectors,
         connectors::connectors_exec,
+        skills::skills,
         ai_services::ai_services,
         ai_login::ai_login,
         chat_history::chat_history,
@@ -227,6 +229,7 @@ pub fn run() {
         picker::pick_folder,
         connectors::connectors,
         connectors::connectors_exec,
+        skills::skills,
         ai_services::ai_services,
         ai_login::ai_login,
         chat_history::chat_history,

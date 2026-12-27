@@ -22,6 +22,7 @@ fn main() {
             "recheck_setup",
             "connectors",
             "connectors_exec",
+            "skills",
             "ai_services",
             "ai_login",
             "chat_history",

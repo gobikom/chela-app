@@ -255,6 +255,22 @@ function shown(format: Intl.DateTimeFormat, ms: number): string {
 }
 
 /**
+ * When a restored chat was last active: the time alone when that was today, otherwise the date and the time (#547), both in the
+ * person's language. A value a `Date` cannot hold shows as nothing.
+ */
+function useLastActive(): (ms: number) => string {
+  const { i18n } = useTranslation();
+  const formats = useMemo(() => ({
+    today: new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }),
+    other: new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }),
+  }), [i18n.language]);
+  return (ms) => {
+    if (!Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return "";
+    return new Date(ms).toDateString() === new Date().toDateString() ? formats.today.format(ms) : formats.other.format(ms);
+  };
+}
+
+/**
  * What a closed row is called: "Task 2 · name", or the name or folder alone for a chat restored with no number (#488: the page's label never
  * reached the desktop), or the fixed word "Chat" when it has neither. A name and a folder come from the computer and get the usual safe drawing.
  */
@@ -263,10 +279,12 @@ function ClosedWords({ task }: { task: ClosedTask }) {
   const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
   const name = task.name && !unsafeName(task.name) ? task.name : null;
   const numbered = task.number > 0;
-  const prefix = numbered ? <span className="shrink-0">{t("tabs.named", { number: task.number })}{name !== null || folder !== null ? " · " : ""}</span> : null;
+  // A restored chat's number belongs to the run that ended, not to the live "Task N" of this one (#547): it says so in its label.
+  const numberWords = task.recovered === true ? t("recover.task_label", { number: task.number }) : t("tabs.named", { number: task.number });
+  const prefix = numbered ? <span className="shrink-0">{numberWords}{name !== null || folder !== null ? " · " : ""}</span> : null;
   if (name !== null) return <>{prefix}<bdi dir="auto" title={name} className="block min-w-0 truncate" data-task-name>{name}</bdi></>;
   if (folder !== null) return <>{prefix}<bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{folder}</bdi></>;
-  return <>{numbered ? t("tabs.named", { number: task.number }) : t("closed.recovered_untitled")}</>;
+  return <>{numbered ? numberWords : t("closed.recovered_untitled")}</>;
 }
 
 /**
@@ -274,8 +292,8 @@ function ClosedWords({ task }: { task: ClosedTask }) {
  * focus and needs no answer. Its announcement is `ChatHistoryStatus`'s (always mounted); View opens one chat read-only and its line leaves.
  */
 function RestoredBanner({ chats, onOpen, onDismiss }: { chats: readonly ClosedTask[]; onOpen: (id: TaskId) => void; onDismiss: () => void }) {
-  const { t, i18n } = useTranslation();
-  const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
+  const { t } = useTranslation();
+  const lastActive = useLastActive();
   return (
     <Notice data-recover-banner as="section" tone="info" icon="info" aria-labelledby="recover-banner-title"
       title={<span id="recover-banner-title">{t("recover.banner_title", { count: chats.length })}</span>}
@@ -285,7 +303,7 @@ function RestoredBanner({ chats, onOpen, onDismiss }: { chats: readonly ClosedTa
         {chats.map((task) => (
           <li key={task.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
             <span id={`recover-words-${task.id}`} className="flex min-w-0 flex-1 whitespace-pre text-13 font-medium"><ClosedWords task={task} /></span>
-            <span className="shrink-0 whitespace-nowrap text-13 text-text2">{t("recover.last_active", { time: shown(time, task.closedAt) })}</span>
+            <span className="shrink-0 whitespace-nowrap text-13 text-text2">{t("recover.last_active", { time: lastActive(task.closedAt) })}</span>
             {/* "View" then the chat's own words, so each button has a name of its own (the visible word comes first). */}
             <Button id={`recover-open-${task.id}`} aria-labelledby={`recover-open-${task.id} recover-words-${task.id}`} variant="secondary" size="sm" data-recover-open={task.id} onClick={() => onOpen(task.id)}>{t("home.closed.open")}</Button>
           </li>
@@ -298,6 +316,7 @@ function RestoredBanner({ chats, onOpen, onDismiss }: { chats: readonly ClosedTa
 function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { tasks: readonly ClosedTask[]; onOpen?: (id: TaskId) => void; kept: boolean; notices?: HistoryNotices; onDismissNotice?: () => void }) {
   const { t, i18n } = useTranslation();
   const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
+  const lastActive = useLastActive();
   return (
     <section aria-labelledby="closed-tasks-title" data-home-closed className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2.5">
@@ -320,7 +339,7 @@ function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { ta
                   {task.recovered === true && <span className="text-xs text-muted" data-recovered-note>{t("recover.row_note")}</span>}
                 </span>
                 {task.source !== "closed" && importedParts(task).title !== null && <Badge tone="neutral" className="shrink-0" data-closed-source>{t(task.source === "imported-codex" ? "chat.codex" : "chat.claude_code")}</Badge>}
-                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.recovered === true ? "recover.last_active" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: shown(time, task.closedAt) })}</span>
+                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.recovered === true ? "recover.last_active" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: task.recovered === true ? lastActive(task.closedAt) : shown(time, task.closedAt) })}</span>
                 {task.unsaved && <Badge tone="warn" className="shrink-0">{t("closed.unsaved")}</Badge>}
                 <Badge tone="accent" className="shrink-0">{t("home.closed.open")}</Badge>
               </button>
