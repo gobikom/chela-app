@@ -56,7 +56,11 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
 /** Right pane for the selected task: Changed files, Helpers (when there are any), then Activity. */
 export function Workspace({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}) {
   const { t } = useTranslation();
-  const activity = useOwner((s) => s.activity);
+  // chela has no approval channel whenever a Mac task does not ask, which is the normal state and no news there. It is news
+  // only for a task that was to ask and cannot (`askUnmet`); with no `task_info` to tell, the line stays.
+  const quiet = useOwner((s) => s.taskInfo !== null && !s.taskInfo.askUnmet);
+  const all = useOwner((s) => s.activity);
+  const activity = quiet ? all.filter((entry) => entry.category !== "approval_channel_unavailable") : all;
   return (
     <aside
       aria-label={t("workspace.label")}

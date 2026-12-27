@@ -61,6 +61,8 @@ export type FakeBridge = {
   quietTurn: boolean;
   releaseTurn: () => void;
   /** While true, the next `preferences` write is applied by the host but its result (and snapshot) are held until `releasePreferences()`. */
+  /** The next `create` is answered with a task that could not start; "limited" also says "Allow all" was refused. */
+  failStart: false | "plain" | "limited";
   holdPreferences: boolean;
   releasePreferences: () => void;
   /** How the host answered each `preferences` write, in order of receipt (`accepted` / `stale`). */
@@ -129,7 +131,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     holdPreviews: false, releasePreviews: () => {},
     skills: new Map(),
     refuse: null, holdAnswer: false, releaseAnswer: () => {}, duplicate: false, holdTurn: false, quietTurn: false, releaseTurn: () => {},
-    holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
+    failStart: false, holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
     setModels: (next) => {
       base = { ...base, models: next, default_model: next[0]?.id ?? null };
       manager?.send(current());
@@ -165,7 +167,9 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let tasks: object[] = firstRun || ask?.openTask ? (base.tasks as object[]) : [];
   let preferencesShown = firstRun || savedPreferences || ask !== undefined;
   /** The current snapshot: tasks, preferences (once the host shows them) and bots, so no reply drops any of them. */
-  const current = () => frame({ ...base, tasks, ...(preferencesShown && { preferences: preferences(false) }) });
+  const current = () => frame({ ...base, tasks, ...failed, ...(preferencesShown && { preferences: preferences(false) }) });
+  /** What the snapshot says of a task that could not start. */
+  let failed: object = {};
   /** The host's opaque revision tokens (#369), one per kind; a full write built from another one is answered `stale`. */
   let preferencesRevision = 1;
   let botsRevision = 1;
@@ -231,9 +235,12 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         allowAll = command.sandbox === "allow-all";
         const answer = () => {
           ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
+          const phase = bridge.failStart ? "failed" : "ready";
+          const id = second ? TASK2 : TASK;
+          if (bridge.failStart) failed = { failed: id, ...(bridge.failStart === "limited" && { allow_all_failed: [{ task: id, reason: "limited" }] }) };
           tasks = second
-            ? [...tasks.filter((t) => (t as { task: string }).task !== TASK2), { task: TASK2, request: command.request, phase: "ready" }]
-            : [{ task: TASK, request: command.request, phase: "ready" }];
+            ? [...tasks.filter((t) => (t as { task: string }).task !== TASK2), { task: TASK2, request: command.request, phase }]
+            : [{ task: TASK, request: command.request, phase }];
           ws.send(current());
         };
         if (bridge.hold) bridge.release = () => { bridge.hold = false; answer(); };

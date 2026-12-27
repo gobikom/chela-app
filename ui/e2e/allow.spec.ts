@@ -156,3 +156,27 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
     }
   }
 }
+
+// A held Enter opens the confirmation and then repeats onto Cancel, which would close it at once.
+test("holding Enter leaves the confirmation open; a fresh Enter answers it", async ({ page }) => {
+  const bridge = await installFakeBridge(page, { ask: { available: true, language: "en" } });
+  await page.goto(MANAGED_ROUTE);
+  await page.locator('[data-chip="safety"]').click();
+  await page.locator('[data-focus-key="safety:workspace-write"]').press("ArrowDown");
+  await page.keyboard.press("Escape");
+  const message = page.getByRole("textbox").first();
+  await message.fill("Plan my folder");
+  const dialog = page.getByRole("dialog", { name: en["allow.title"] });
+  const cancel = dialog.getByRole("button", { name: en["safety.cancel"] });
+  await message.focus();
+  await page.keyboard.down("Enter");
+  await expect(cancel).toBeFocused();
+  // Held: each further keydown carries `repeat`, and the browser would click the focused button with it.
+  for (let i = 0; i < 3; i++) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(dialog).toBeVisible();
+  expect(creates(bridge)).toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  expect(creates(bridge)).toEqual([]);
+});

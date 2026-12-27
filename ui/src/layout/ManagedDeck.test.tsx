@@ -1283,9 +1283,8 @@ it("answers an approval end to end: Settings, ask on a task, marker, card, Allow
   await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
   const card = screen.getByRole("group", { name: "chela wants to run a command" });
   expect(card).toBeVisible();
-  expect(document.body.textContent).not.toMatch(/secret-reason|mkdir/);
+  expect(document.body.textContent).not.toContain("secret-reason");
   if (SHOW_APPROVAL_DETAILS) {
-    await user.click(within(card).getByRole("button", { name: "Show the actual command" }));
     expect(within(card).getByText("mkdir -p 2026-01")).toBeVisible();
   }
   await vi.waitFor(() => expect(card).toHaveAttribute("data-armed"), { timeout: 3000 });
@@ -1384,4 +1383,23 @@ it("#366: a starting task's tab says Starting in words, once for the eyes and on
   expect(tab).toHaveAccessibleName(/, Starting$/);
   act(() => management.frame({ type: "snapshot", tasks: [initial] }));
   expect([...screen.getByRole("tab", { name: /^Task 1/ }).querySelectorAll("span[aria-hidden=true]")].some((node) => node.textContent === "Starting")).toBe(false);
+});
+
+it.each([false, true])("says a failed start once, in one notice, with no greeting (selected: %s)", (selected) => {
+  const sockets: FixtureSocket[] = [];
+  render(<ManagedApp token="fixture" open={() => {
+    const socket = new FixtureSocket();
+    sockets.push(socket);
+    return socket as unknown as WebSocket;
+  }} />);
+  act(() => sockets[0]!.frame({ type: "snapshot", tasks: selected ? [{ ...initial, phase: "failed" }] : [initial, { ...other, phase: "failed" }] }));
+  const panel = document.querySelector<HTMLElement>("[data-start-failed]")!;
+  expect(panel).toHaveTextContent("Task could not start");
+  const panels = document.querySelectorAll("[data-start-failed]");
+  expect(panels).toHaveLength(1);
+  const line = within(screen.getByRole("status", { name: "Task updates" })).getByText(`Task ${selected ? 1 : 2}: Task could not start`);
+  // On screen once: the announced line is drawn only for a task the person is not looking at.
+  expect(line.classList.contains("sr-only")).toBe(selected);
+  const failed = panel.closest<HTMLElement>('[role="tabpanel"]')!;
+  expect(within(failed).queryByRole("heading", { name: "What can I help with today?", hidden: true })).toBeNull();
 });

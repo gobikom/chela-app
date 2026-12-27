@@ -17,6 +17,7 @@ import { MAX_MANAGED_PROMPT_BYTES } from "../bridge/client";
 import { promptWireBytes } from "../bridge/prompt-limit";
 import { Chat } from "../chat/Chat";
 import { iconButtonClasses } from "../ui/IconButton";
+import { Notice } from "../ui/Notice";
 import { Icon } from "../ui/icons";
 import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
@@ -199,8 +200,12 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
           </TipButton>
           </div>
         </div>
-        {task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
-        {allNotStarted && startupFailed(task.phase) && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t(allNotStarted)}</p>}
+        {startupFailed(task.phase) ? (
+          // One notice says it: what happened, and why when the host could tell (only that part is new to a screen reader).
+          <Notice shape="strip" tone="warn" data-start-failed="" title={allNotStarted ? t(`tabs.phase.${task.phase}`) : undefined}>
+            {allNotStarted ? <span role="alert">{t(allNotStarted)}</span> : t(`tabs.phase.${task.phase}`)}
+          </Notice>
+        ) : task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
         {/* Mounted for good (a live region inserted already filled is often not announced); only its text comes and goes. */}
         <p role="status" className={notes.saving ? "shrink-0 px-5 py-1.5 text-sm text-muted" : "sr-only"}>{notes.saving ? t("bots.saving_notes") : ""}</p>
         {notes.notSaved && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t("bots.notes_not_saved")}</p>}
@@ -212,6 +217,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
               interactive={ready && client !== null}
               visible={selected && section === "tasks"}
               taskScoped
+              startFailed={startupFailed(task.phase)}
               showStopHint={ready || task.phase === "stopped"}
               bar={<><TaskContextChip /><SkillsChip /><TaskModelLabel /></>}
               firstPrompt={firstPrompt}
@@ -1243,7 +1249,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       <ChatHistoryStatus notices={history.notices} />
       <div role="status" aria-label={t("tabs.updates")} className="px-3 text-sm">
         {tasks.map((task) => (
-          <p key={task.task} className={task.phase === "ready" ? "sr-only" : "text-warn"}>
+          // A failed start on screen says so in its own panel: here it is only announced, not drawn a second time.
+          <p key={task.task} className={task.phase === "ready" || (startupFailed(task.phase) && section === "tasks" && current?.task === task.task) ? "sr-only" : "text-warn"}>
             {t("tabs.task_status", { number: numberOf(task.task), status: t(`tabs.phase.${task.phase}`) })}
           </p>
         ))}

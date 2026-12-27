@@ -470,7 +470,7 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
         act(() => task(first).frame(ask()));
         return task(first);
       };
-      it.each(["command", "file", "web", "connector", "other"])("collapsed, %s", async (kind) => {
+      it.each(["command", "file", "web", "connector", "other"])("as it appears, %s", async (kind) => {
         const tool = { command: "bash", file: "edit_file", web: "web_fetch", connector: "mcp__a__b", other: "x" }[kind]!;
         const { task } = managed(choice, [initial]);
         act(() => task(first).frame({ type: "turn_started" }));
@@ -489,7 +489,6 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       it("expanded (when details are on), then sending", async () => {
         waiting();
         if (SHOW_APPROVAL_DETAILS) {
-          await press(i18n.t("approval.show"));
           screen.getByText(/mkdir -p/);
           await check();
         }
@@ -509,7 +508,6 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
         act(() => again.task(first).frame({ type: "turn_started" }));
         act(() => again.task(first).frame(ask("ap2", "bash", "x".repeat(2100))));
         screen.getByText(i18n.t("approval.partial"));
-        await press(i18n.t("approval.show"));
         screen.getByText(i18n.t("approval.hidden_chars", { count: 100 }));
         await check();
       });
@@ -517,7 +515,6 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
         const { task } = managed(choice, [initial]);
         act(() => task(first).frame({ type: "turn_started" }));
         act(() => task(first).frame({ ...ask(), action_masked: false }));
-        await press(i18n.t("approval.show"));
         screen.getByText(i18n.t("approval.raw_note"));
         await check();
       });

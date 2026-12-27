@@ -268,13 +268,15 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, showStopHint = true, bar, firstPrompt = null, firstPromptDisplay, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, showStopHint = true, startFailed = false, bar, firstPrompt = null, firstPromptDisplay, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   composerId?: string;
   interactive?: boolean;
   visible?: boolean;
   taskScoped?: boolean;
   showStopHint?: boolean;
+  /** The task never started: an empty chat does not offer to help. */
+  startFailed?: boolean;
   /** The chips under the message box (a task's locked folder and Safety, its model, Skills). */
   bar?: ReactNode;
   /** The message Home started this task with: sent once when the connection opens, or put back as a draft. */
@@ -564,12 +566,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           aria-busy={running}
           className={`flex-1 overflow-y-auto px-4 pt-4 ${LOG_ROOM} focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2`}
         >
-          <ThreadPrimitive.Empty>
-            <div className="flex min-h-full flex-col items-center justify-center py-16 text-center">
-              <h2 className="text-2xl font-semibold">{t("chat.empty_title")}</h2>
-              <p className="mt-2 text-sm text-muted">{t("chat.empty")}</p>
-            </div>
-          </ThreadPrimitive.Empty>
+          {!startFailed && (
+            <ThreadPrimitive.Empty>
+              <div className="flex min-h-full flex-col items-center justify-center py-16 text-center">
+                <h2 className="text-2xl font-semibold">{t("chat.empty_title")}</h2>
+                <p className="mt-2 text-sm text-muted">{t("chat.empty")}</p>
+              </div>
+            </ThreadPrimitive.Empty>
+          )}
           <ThreadPrimitive.Messages components={components} />
           {/* One card at a time (#251): the oldest open ask, with how many wait behind it. Keyed by id, so the next
               ask is a fresh card that arms itself again before it takes a click. */}

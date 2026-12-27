@@ -103,13 +103,20 @@ it("Send asks first with Cancel focused; Cancel and Escape send nothing, keep th
   expect(sent("preferences")).toHaveLength(0);
 });
 
-it("Enter in the message opens the confirmation and a held key does not answer it", async () => {
+it("Enter in the message opens the confirmation; a held key does not answer it and a fresh Enter does", async () => {
   const { creates } = managed();
   const user = userEvent.setup();
   await pickAllowAll(user);
   fireEvent.keyDown(message(), { key: "Enter", repeat: true });
   expect(dialog()).toBeNull();
   await user.type(message(), "{Enter}");
+  expect(dialog()).not.toBeNull();
+  // In a browser a key still held down repeats on the button that now has focus, and its default action presses it: only
+  // preventing that default stops it (user-event presses on every keydown it sends, so the check is the event's own).
+  for (const button of [within(dialog()!).getByRole("button", { name: en["safety.cancel"] }), confirm()]) {
+    expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+  }
+  expect(fireEvent.keyDown(within(dialog()!).getByRole("button", { name: en["safety.cancel"] }), { key: "a", repeat: true })).toBe(true);
   expect(dialog()).not.toBeNull();
   await user.keyboard("{Enter}");
   expect(dialog()).toBeNull();

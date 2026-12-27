@@ -351,8 +351,9 @@ for (const size of SIZES) test.describe(`${size.width}x${size.height}`, () => {
     await expect(card).toBeVisible();
     await card.scrollIntoViewIfNeeded();
     await check(page, "task-approval-card");
+    await card.getByRole("button", { name: "ซ่อนคำสั่งจริง" }).click();
+    await check(page, "task-approval-card-hidden");
     await card.getByRole("button", { name: "ดูคำสั่งจริง" }).click();
-    await check(page, "task-approval-card-open");
     bridge.push({ type: "approval_asked", id: "a2", nonce: "n-a2", tool: "web_fetch", action: "https://example.com", action_masked: false, reason: "never-shown" });
     await expect(card.getByText("1 จาก 2")).toBeVisible();
     await check(page, "task-approval-card-two");

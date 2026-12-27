@@ -586,7 +586,6 @@ describe("Chat", () => {
       expect(document.body.textContent).not.toContain("secret-tool");
       expect(document.body.textContent).not.toContain("secret-reason");
       expect(document.body.textContent).not.toContain("secret-id");
-      expect(document.body.textContent).not.toContain("secret-action");
       if (SHOW_APPROVAL_DETAILS) {
         await userEvent.click(screen.getByRole("button", { name: "Show the actual command" }));
         expect(document.body.textContent).toContain("secret-action");
