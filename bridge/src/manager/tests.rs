@@ -38,6 +38,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     })
     .unwrap();
@@ -70,6 +71,7 @@ fn setup_check_absent_preserves_snapshot_bytes() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -1515,6 +1517,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -1538,6 +1541,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -1620,6 +1624,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -1665,6 +1670,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         bots,
         bots_revision,
         setup_check,
+        allow_all_failed: &[],
         ask_available: Some(true),
     };
     assert_eq!(
@@ -2330,6 +2336,7 @@ fn bots_snapshot_key_is_absent_without_a_store() {
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert!(!serde_json::to_string(&snapshot).unwrap().contains("bots"));
@@ -2553,6 +2560,7 @@ fn bots_frames_match_their_contract_fixtures() {
         bots: Some(&[]),
         bots_revision: Some(Revision::from(2)),
         setup_check: None,
+        allow_all_failed: &[],
         ask_available: None,
     };
     assert_eq!(
@@ -2703,5 +2711,51 @@ fn allow_all_cannot_be_sent_as_a_preference() {
     assert!(serde_json::from_str::<WireCommand>(&saved).is_ok());
     assert!(
         serde_json::from_str::<crate::preferences::SafetyPreference>(r#""allow-all""#).is_err()
+    );
+}
+
+/// Only the bridge's own fixed texts give a reason, and the page gets the code, never the text.
+#[test]
+fn a_failed_allow_all_start_is_reported_as_a_fixed_code() {
+    use crate::wire::{ALLOW_ALL_NOT_APPLIED, ALLOW_ALL_REFUSED, ALLOW_ALL_UNCONFIRMED};
+    for (error, reason) in [
+        (ALLOW_ALL_REFUSED, Some(AllowAllFailure::TooOld)),
+        (ALLOW_ALL_UNCONFIRMED, Some(AllowAllFailure::TooOld)),
+        (ALLOW_ALL_NOT_APPLIED, Some(AllowAllFailure::Limited)),
+        ("chela readiness timed out: no cause reported", None),
+    ] {
+        assert_eq!(AllowAllFailure::of(error), reason, "{error}");
+        let noted = format!("{error}; chela may still be running");
+        assert_eq!(AllowAllFailure::of(&noted), reason, "{noted}");
+    }
+    let failed = [
+        AllowAllFailed {
+            task: 9.into(),
+            reason: AllowAllFailure::TooOld,
+        },
+        AllowAllFailed {
+            task: 7.into(),
+            reason: AllowAllFailure::Limited,
+        },
+    ];
+    let id = WireId::from(9);
+    let snapshot = Event::Snapshot {
+        tasks: &[],
+        failed: Some(FailureIds::One(&id)),
+        allow_all_failed: &failed,
+        recent_folders: &[],
+        sandbox_choice: true,
+        models: Vec::new(),
+        default_model: None,
+        preferences: None,
+        preferences_revision: None,
+        bots: None,
+        bots_revision: None,
+        setup_check: None,
+        ask_available: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap(),
+        fixture("management/snapshot_allow_all_failed.json")
     );
 }

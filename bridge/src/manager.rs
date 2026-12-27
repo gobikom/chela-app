@@ -4,7 +4,8 @@
 #[cfg(test)]
 pub(crate) mod tests;
 pub use crate::manager_owner::{
-    Command, Disposition, Owner, Phase, Revision, Snapshot, Task, WireCommand, WireId,
+    AllowAllFailed, AllowAllFailure, Command, Disposition, Owner, Phase, Revision, Snapshot, Task,
+    WireCommand, WireId,
 };
 use crate::{
     admission::StartupFailures,
@@ -196,6 +197,8 @@ enum Event<'a> {
         tasks: &'a [Task],
         #[serde(skip_serializing_if = "Option::is_none")]
         failed: Option<FailureIds<'a>>,
+        #[serde(skip_serializing_if = "<[AllowAllFailed]>::is_empty")]
+        allow_all_failed: &'a [AllowAllFailed],
         recent_folders: &'a [String],
         sandbox_choice: bool,
         models: Vec<ModelEntry<'a>>,
@@ -664,6 +667,7 @@ where
                     StartupFailures::One(id) => Some(FailureIds::One(id)),
                     StartupFailures::Two(ids) => Some(FailureIds::Two(ids)),
                 },
+                allow_all_failed: &view.snapshot.allow_all_failed,
                 recent_folders: recent,
                 sandbox_choice: view.snapshot.sandbox_choice,
                 models: catalog

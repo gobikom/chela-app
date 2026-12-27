@@ -14,7 +14,7 @@ use chela_bridge::{
         WorkFolder, ask_support,
     },
     bots::{self, Bot},
-    manager_owner::Revision,
+    manager_owner::{AllowAllFailed, AllowAllFailure, Revision},
     models::{self, Provider},
 };
 use std::path::PathBuf;
@@ -80,6 +80,8 @@ struct Session {
     /// Whether the configured chela can ask before running commands (macOS, and Windows as
     /// `Some(false)`). `None`: not asked yet, or Linux, where every task already has the channel.
     ask_available: Option<bool>,
+    /// The latest Allow all starts that failed for a known reason, oldest first (at most 2).
+    allow_all_failed: Vec<AllowAllFailed>,
     setup_inputs: Option<SetupInputs>,
     /// The one-time "settings were reset" notice; cleared by Dismiss (#366).
     reset_notice: Option<ResetNotice>,
@@ -507,6 +509,7 @@ impl Managed {
             bots,
             setup_check: None,
             ask_available: None,
+            allow_all_failed: Vec::new(),
             setup_inputs: None,
             reset_notice,
             preferences_revision: 1,
@@ -1235,6 +1238,24 @@ impl Managed {
         true
     }
 
+    /// Keeps the fixed reason of a failed Allow all start for the snapshots; `error` itself goes
+    /// nowhere. Call before publishing the failure.
+    pub(crate) fn note_start_failure(&self, id: TaskId, error: &str) {
+        let Some(reason) = AllowAllFailure::of(error) else {
+            return;
+        };
+        if let Some(session) = self.session().as_mut() {
+            let failed = &mut session.allow_all_failed;
+            if failed.len() == 2 {
+                failed.remove(0);
+            }
+            failed.push(AllowAllFailed {
+                task: id.value().into(),
+                reason,
+            });
+        }
+    }
+
     pub(crate) fn publish(&self, life: &Life<Startup, TaskDriver, ChildObservation>) {
         let _ = life.with_snapshot(
             |id, request, phase| TaskStatus {
@@ -1279,6 +1300,7 @@ impl Managed {
                             .map(|_| Revision::from(session.bots_revision)),
                         setup_check: session.setup_check,
                         ask_available: session.ask_available,
+                        allow_all_failed: session.allow_all_failed.clone(),
                     });
                 }
             },

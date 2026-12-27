@@ -146,6 +146,10 @@ fn preset_args(preset: SandboxPreset) -> [&'static str; 2] {
 /// it is never retried at another level.
 pub const ALLOW_ALL_REFUSED: &str =
     "chela refused to start with Allow all; update chela and try again";
+/// chela started without saying that nothing limits the task: before 1.64.0 it reports too little
+/// to rule out a `sandbox.preset` in its own config. The start fails.
+pub const ALLOW_ALL_UNCONFIRMED: &str =
+    "chela is too old to confirm that nothing limits an Allow all task; update chela";
 /// chela started, but its own settings still confine commands or pick another policy, so
 /// "Allow all" would be untrue. The start fails.
 pub const ALLOW_ALL_NOT_APPLIED: &str = "chela's own settings keep it from running with Allow all";
@@ -942,15 +946,24 @@ fn refuses_allow_all(v: &Value) -> bool {
         })
 }
 
-/// What `process_start` says about an Allow all task. A `sandbox.preset` in chela's own config
-/// still applies when no `--sandbox` is passed, and would confine a task the page calls "Allow
-/// all"; a policy other than the one asked for is refused the same way. A chela too old to report
-/// these facts has no config preset to report.
-fn runs_allow_all(start: &Value) -> bool {
+/// Why `process_start` does not bear out an Allow all task, `None` when it does. It must say so:
+/// the allow-all policy and no active confinement (`sandbox`, where reported, `danger-full-access`).
+/// A `sandbox.preset` in chela's own config still applies when no `--sandbox` is passed, and a chela
+/// that does not report these facts (releases before 1.64.0) could be confining the task unsaid.
+fn allow_all_problem(start: &Value) -> Option<&'static str> {
     let policy = start["policy"].as_str();
-    let sandbox = start["sandbox"].as_str();
-    policy.is_none_or(|p| p == "allow-all")
-        && sandbox.is_none_or(|s| s == SandboxPreset::DangerFullAccess.as_arg())
+    let confinement = start["confinement_active"].as_bool();
+    let sandbox = &start["sandbox"];
+    let limited = policy.is_some_and(|p| p != "allow-all")
+        || confinement == Some(true)
+        || !(sandbox.is_null() || sandbox == SandboxPreset::DangerFullAccess.as_arg());
+    if limited {
+        Some(ALLOW_ALL_NOT_APPLIED)
+    } else if policy.is_none() || confinement.is_none() {
+        Some(ALLOW_ALL_UNCONFIRMED)
+    } else {
+        None
+    }
 }
 
 /// Names an unexpected first frame with fixed words only (#200): a known chela event name, and
@@ -1079,8 +1092,8 @@ async fn ready(
             .into());
         }
         check_version(&start)?;
-        if allow_all && !runs_allow_all(&start) {
-            return Err(error(ALLOW_ALL_NOT_APPLIED).into());
+        if allow_all && let Some(refusal) = allow_all_problem(&start) {
+            return Err(error(refusal).into());
         }
         while let Some(line) = startup_line(&mut lines).await? {
             let event = startup_json(&line)?;
@@ -1409,21 +1422,42 @@ mod tests {
 
     #[test]
     fn an_allow_all_start_is_checked_against_what_chela_says_it_runs() {
+        let off = |sandbox: Value| json!({"policy":"allow-all","confinement_active":false,"sandbox":sandbox});
         for ok in [
-            json!({"policy":"allow-all"}),
-            json!({"policy":"allow-all","sandbox":"danger-full-access"}),
-            json!({"policy":"allow-all","sandbox":null}),
-            json!({}), // a chela too old to report either
+            json!({"policy":"allow-all","confinement_active":false}),
+            off(json!("danger-full-access")),
+            off(Value::Null),
         ] {
-            assert!(runs_allow_all(&ok), "{ok}");
+            assert_eq!(allow_all_problem(&ok), None, "{ok}");
         }
-        for untrue in [
+        for unconfirmed in [
+            json!({}), // releases before 1.64.0 report neither
+            json!({"policy":"allow-all"}),
+            json!({"confinement_active":false}),
+            json!({"policy":"allow-all","confinement_active":"false"}),
+            json!({"policy":"allow-all","confinement_active":null}),
+        ] {
+            assert_eq!(
+                allow_all_problem(&unconfirmed),
+                Some(ALLOW_ALL_UNCONFIRMED),
+                "{unconfirmed}"
+            );
+        }
+        for limited in [
+            json!({"policy":"headless","confinement_active":false}),
             json!({"policy":"headless"}),
-            json!({"policy":"allow-all","sandbox":"workspace-write"}),
-            json!({"policy":"allow-all","sandbox":"read-only"}),
+            // A 1.63.0 build that reports the policy and the confinement, but no `sandbox`.
+            json!({"policy":"allow-all","confinement_active":true}),
+            off(json!("workspace-write")),
+            off(json!("read-only")),
+            off(json!(1)),
             json!({"sandbox":"workspace-write"}),
         ] {
-            assert!(!runs_allow_all(&untrue), "{untrue}");
+            assert_eq!(
+                allow_all_problem(&limited),
+                Some(ALLOW_ALL_NOT_APPLIED),
+                "{limited}"
+            );
         }
         let usage = |m: &str| json!({"type":"error","code":"usage","message":m});
         for message in [

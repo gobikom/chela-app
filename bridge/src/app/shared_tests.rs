@@ -627,6 +627,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         bots: None,
         bots_revision: None,
         setup_check: None,
+        allow_all_failed: Vec::new(),
         ask_available: None,
     }));
     receive(&mut manager, json!({"type":"snapshot","tasks":[{"task":"0000000000000002","request":"0000000000000987","phase":"closing"}],"failed":"0000000000000001","recent_folders":["~/b"],"sandbox_choice":true,"models":[{"id":"glm-5.2","provider":"zai"}],"default_model":"glm-5.2"})).await;
@@ -1419,6 +1420,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
                 sign_in: SignInCode::NoProblemSeen,
                 folder: FolderCode::NotWritable,
             }),
+            allow_all_failed: Vec::new(),
             ask_available: None,
         };
         assert!(management.publish(snapshot));
@@ -1674,7 +1676,7 @@ async fn an_allow_all_task_runs_with_the_policy_flag_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
         let config = allow_all_chela(
             dir.path(),
-            r#"{"type":"process_start","seq":0,"version":"1.50.0","policy":"allow-all"}"#,
+            r#"{"type":"process_start","seq":0,"version":"1.64.0","policy":"allow-all","confinement_active":false}"#,
             // Sent once the test says a socket is attached: notes are not replayed to one.
             &format!(
                 r#"read -r go < '{fifo}'
@@ -1769,6 +1771,14 @@ async fn an_allow_all_start_that_would_be_untrue_fails_with_a_fixed_message() {
         (
             r#"{"type":"process_start","seq":0,"version":"1.50.0","policy":"headless"}"#,
             wire::ALLOW_ALL_NOT_APPLIED,
+        ),
+        (
+            r#"{"type":"process_start","seq":0,"version":"1.63.0","policy":"allow-all","confinement_active":true}"#,
+            wire::ALLOW_ALL_NOT_APPLIED,
+        ),
+        (
+            r#"{"type":"process_start","seq":0,"version":"1.63.0"}"#,
+            wire::ALLOW_ALL_UNCONFIRMED,
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();

@@ -2080,7 +2080,7 @@ async fn allow_all_is_never_remembered_or_restored() {
     // As the real chela answers an Allow all start.
     let answering = fs::read_to_string(&exe).unwrap().replace(
         r#""version":"1.50.0""#,
-        r#""version":"1.50.0","policy":"allow-all""#,
+        r#""version":"1.64.0","policy":"allow-all","confinement_active":false"#,
     );
     fs::write(&exe, answering).unwrap();
     let _ = fs::remove_file(&record);
@@ -2127,4 +2127,57 @@ async fn allow_all_is_never_remembered_or_restored() {
     let again = launch_argv(dir.path(), Some(PreferencesStore::in_dir(&prefs))).await;
     assert!(!again.contains("allow-all"), "{again}");
     assert_eq!(again.contains("--sandbox read-only"), SANDBOX_CHOICE);
+}
+
+/// The snapshot says why an Allow all start failed as a fixed code, and nothing of the error.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_allow_all_start_publishes_its_reason_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, _) = fixture(dir.path());
+    let managed = Managed::default();
+    managed
+        .start(config(dir.path(), &exe, DEFAULT), &extras(), None)
+        .unwrap();
+    let life = life();
+    let mut socket = manage(&managed).await;
+    let launch = life
+        .prepare(|| managed.prepare(managed.launch_start()))
+        .unwrap()
+        .unwrap();
+    // The launch task reports no facts either, and needs none.
+    let ready = timeout(LIMIT, launch.ready()).await.unwrap().unwrap();
+    let initial = life.initial_id().unwrap();
+    assert!(matches!(
+        life.activate(|startup| managed.attach(initial, startup, ready)),
+        crate::life::Activated::Published
+    ));
+    assert!(life.revealed());
+    let start = TaskStart {
+        sandbox: Some(chela_bridge::wire::SandboxPreset::AllowAll),
+        ..TaskStart::default()
+    };
+    // The fixture reports neither the policy nor the confinement, as releases before 1.64.0.
+    let (id, pending) = managed
+        .create_task(&life, 1, &start, || panic!("the start was refused"))
+        .unwrap();
+    let error = timeout(LIMIT, pending.ready())
+        .await
+        .unwrap()
+        .err()
+        .expect("refused")
+        .to_string();
+    let stop = life.fail_task(id).expect("starting");
+    managed.note_start_failure(id, &error);
+    managed.publish(&life);
+    let snapshot = receive(&mut socket, |v| {
+        v["type"] == "snapshot" && v.get("allow_all_failed").is_some()
+    })
+    .await;
+    let task = snapshot["failed"].clone();
+    assert_eq!(
+        snapshot["allow_all_failed"],
+        json!([{"task": task, "reason": "too_old"}])
+    );
+    drop(stop);
+    managed.close_listener();
 }
