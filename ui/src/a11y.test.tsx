@@ -637,6 +637,7 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
             skills: [{ name: "format", source: "project_skills", enabled: true }, { name: "lint", source: "project_commands", enabled: false }],
           };
         }
+        if (request?.action === "import_support") return { outcome: "import_support", supported: false };
         call += 1;
         if (call === 1) return new Promise((resolve) => { release = resolve; });
         if (call === 2) return { outcome: "refused", code: "config_locked" };
@@ -659,6 +660,45 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
       await check();
       await user.click(screen.getByRole("button", { name: "format" }));
       await screen.findByRole("switch", { name: i18n.t("skills.sw.use_label") });
+      await check();
+    });
+    it("Skills \"Import skill…\" (#225): the button, the choices, the sheet, importing, exists, confirm, an error and the result", async () => {
+      let release: (reply: unknown) => void = () => {};
+      stubIpc(async (...args: unknown[]) => {
+        if (args[0] !== "skills") return null;
+        const action = (args[1] as { request?: { action?: string } } | undefined)?.request?.action;
+        if (action === "list") return { outcome: "listed", hidden: 0, truncated: false, builtins: [], unknown: [], skills: [{ name: "format", source: "project_skills", enabled: true }] };
+        if (action === "import_support") return { outcome: "import_support", supported: true };
+        if (action === "pick") return { outcome: "picked", pick: 1, label: "format" };
+        return new Promise((resolve) => { release = resolve; });
+      });
+      const { task } = managed();
+      act(() => task(first).frame({ ...info, skills: 1, connectors: 0, skill_details: true, skill_list: { items: [{ name: "format", source: "project_skills" }], hidden: 0 } }));
+      await rail("skills");
+      const user = userEvent.setup();
+      const button = (key: string) => screen.getByRole("button", { name: i18n.t(`skills.imp.${key}`) });
+      await user.click(await screen.findByRole("button", { name: i18n.t("skills.imp.btn") }));
+      await check();
+      await user.click(screen.getByRole("button", { name: new RegExp(`^${i18n.t("skills.imp.pick_folder")}`) }));
+      await screen.findByRole("dialog", { name: i18n.t("skills.imp.sheet_title") });
+      await check();
+      await user.clear(screen.getByRole("textbox", { name: i18n.t("skills.imp.name_label") }));
+      await user.click(button("do_import"));
+      await check();
+      await user.type(screen.getByRole("textbox", { name: i18n.t("skills.imp.name_label") }), "format");
+      await user.click(button("do_import"));
+      await check();
+      await act(async () => release({ outcome: "import_refused", code: "exists" }));
+      await check();
+      await user.click(button("replace"));
+      await check();
+      await user.click(button("rep_do"));
+      await act(async () => release({ outcome: "import_refused", code: "too_large" }));
+      await check();
+      await user.click(button("choose_another"));
+      await user.click(await screen.findByRole("button", { name: i18n.t("skills.imp.do_import") }));
+      await act(async () => release({ outcome: "imported", files: 2, replaced: false, enabled: false }));
+      await screen.findByRole("button", { name: i18n.t("skills.imp.goto_switch") });
       await check();
     });
     it("Skills and Connectors screens when counts are not reported", async () => {
