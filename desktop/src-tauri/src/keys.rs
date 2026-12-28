@@ -817,5 +817,21 @@ pub(crate) fn launch_env_with(stage: &'static Stage) -> chela_bridge::app::Launc
     Arc::new(move |model: &str| stage.take(model))
 }
 
+/// The closure for a chela the bridge starts again during a task (a Safety change): the start's
+/// ticket is spent, so the key is read from the store for this one start and not kept.
+pub(crate) fn relaunch_env() -> chela_bridge::app::LaunchEnv {
+    Arc::new(|model: &str| {
+        let stage = Stage {
+            staged: Mutex::new(Vec::new()),
+        };
+        if supported()
+            && let Some(provider) = KeyProvider::of_model(model)
+        {
+            stage.stage(default_store().as_ref(), &[provider]);
+        }
+        stage.take(model)
+    })
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

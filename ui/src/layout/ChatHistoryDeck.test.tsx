@@ -210,6 +210,43 @@ it("Quit closes every open task through the close path: both are saved as Earlie
   expect(vi.mocked(putHistory).mock.calls.every(([entry]) => entry.source === "closed")).toBe(true);
 });
 
+it.each(["close", "quit"])("a message given back as not sent, or maybe not, is in the chat saved at %s, in its place", async (how) => {
+  host([], "none");
+  const { management, sockets } = app([initial]);
+  const task = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => { task.onopen?.(); task.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "agent/claude-sonnet-5", provider: "claude_code", skills: null, connectors: null }); });
+  const box = await screen.findByRole("textbox", { name: "Message to chela" });
+  const send = async (text: string) => {
+    await userEvent.type(box, `${text}{Enter}`);
+    const ids = task.sent.map((line) => JSON.parse(line) as { type: string; id?: number }).filter((c) => c.type === "managed_prompt");
+    const id = ids.at(-1)!.id!;
+    act(() => { task.frame({ type: "managed_prompt_queued", id }); });
+    return id;
+  };
+  const reply = (text: string) => act(() => { task.frame({ type: "turn_started" }); task.frame({ type: "text", text }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
+  await send("first");
+  reply("one");
+  const never = await send("never sent");
+  act(() => { task.frame({ type: "managed_prompt_state", id: never, state: "not_sent" }); });
+  const maybe = await send("maybe sent");
+  act(() => { task.frame({ type: "managed_prompt_state", id: maybe, state: "unsure" }); });
+  await send("last");
+  reply("two");
+  await screen.findByText("two");
+  if (how === "quit") {
+    await waitFor(() => expect("__chelaQuitSave" in window).toBe(true));
+    act(() => quitSave());
+  } else {
+    await userEvent.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
+    act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+    act(() => management.frame({ type: "snapshot", tasks: [] }));
+  }
+  await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(putHistory).mock.calls[0]![0].messages!.map((m) => [m.text, m.promptStatus])).toEqual([
+    ["first", "queued"], ["one", undefined], ["never sent", "unknown"], ["maybe sent", "unknown"], ["last", "queued"], ["two", undefined],
+  ]);
+});
+
 it("Quit still completes when a write fails: that chat is just not kept", async () => {
   host([], "none");
   const { sockets } = app([initial]);

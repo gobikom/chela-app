@@ -3,12 +3,12 @@ use crate::{
     Result,
     auth::Guard,
     changes::ChangedFiles,
-    child_owner::Observer,
+    child_owner::Watched,
     error,
     lifecycle::{Handle, SANDBOX_NOTICE},
     preview::Refusal,
     protocol::{
-        ActivityCategory, MAX_TEXT, ModelSwitchCode, UiCommand, UiEvent, parse_command,
+        ActivityCategory, MAX_TEXT, ModelSwitchCode, Ticket, UiCommand, UiEvent, parse_command,
         valid_skill_prompt,
     },
 };
@@ -29,7 +29,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -43,7 +43,7 @@ struct App {
 }
 
 pub(crate) struct Controller {
-    child: Observer,
+    child: Watched,
     busy: AtomicBool,
     commands: mpsc::Sender<UiCommand>,
     events: broadcast::Sender<UiEvent>,
@@ -52,14 +52,13 @@ pub(crate) struct Controller {
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
     turn: watch::Sender<crate::turn_view::TurnView>,
-    /// Whether to say that this task cannot ask for approval: chela runs without
-    /// `--approval-channel`, and not because the task is Allow all (which never asks and may do
-    /// everything, so the notice would be untrue).
-    no_approval_notice: bool,
-    /// The fixed `task_info` frame, sent once per socket on attach.
-    info: String,
-    /// The start model and the host's catalog, when the model can be changed during the task.
-    switch: Option<(String, crate::models::Offered)>,
+    /// The `task_info` frame and what goes with it, sent on attach and again when a Safety change
+    /// gave the task a new chela.
+    published: watch::Receiver<crate::lifecycle::Published>,
+    /// The Safety state (#559), for a task that has something to say about it.
+    safety: watch::Receiver<Option<UiEvent>>,
+    /// The host's catalog; with a model to switch from, the model can be changed during the task.
+    offered: Option<crate::models::Offered>,
     closing: Arc<AtomicBool>,
     managed_stopping: AtomicBool,
     managed_active: watch::Sender<bool>,
@@ -70,7 +69,7 @@ impl Controller {
     /// where no switch is accepted.
     pub(crate) fn new(handle: &Handle, offered: Option<crate::models::Offered>) -> Arc<Self> {
         Arc::new(Self {
-            switch: handle.lists.switch_from.clone().zip(offered),
+            offered,
             child: handle.child_observer(),
             busy: AtomicBool::new(false),
             commands: handle.commands.clone(),
@@ -80,21 +79,27 @@ impl Controller {
             sandbox_unavailable: handle.sandbox_unavailable.clone(),
             changes: handle.changes.clone(),
             turn: handle.turn.clone(),
-            no_approval_notice: !handle.approval_channel
-                && handle.info.sandbox != Some(crate::wire::SandboxPreset::AllowAll),
-            info: to_json(&handle.info.event(handle.counts, &handle.lists)),
+            published: handle.published.subscribe(),
+            safety: handle.safety.subscribe(),
             closing: handle.closing.clone(),
             managed_stopping: AtomicBool::new(false),
             managed_active: watch::channel(false).0,
         })
     }
 
+    /// The model chela was started with and the host's catalog, when the model can be changed.
+    fn switch(&self) -> Option<(String, &crate::models::Offered)> {
+        let start = self.published.borrow().switch_from.clone();
+        start.zip(self.offered.as_ref())
+    }
+
     /// The host's own check of a `set_model`, whatever the page showed. `Err`: the code to
     /// answer with; nothing is written to chela.
     fn may_switch(&self, model: &str) -> std::result::Result<(), ModelSwitchCode> {
-        let Some((start, offered)) = &self.switch else {
+        let Some((start, offered)) = self.switch() else {
             return Err(ModelSwitchCode::Refused);
         };
+        let start = &start;
         // The model in use is always accepted (it undoes a queued change), even one turned off
         // in Settings since.
         if self
@@ -476,7 +481,19 @@ fn parse_controller_command(
             && shown
                 .as_ref()
                 .is_none_or(|s| s.text.len() <= crate::journal::SHOWN_MAX))
-        .then_some((UiCommand::Prompt { text, skill, shown }, Some(id)))
+        .then_some((
+            UiCommand::Prompt {
+                text,
+                skill,
+                shown,
+                // The socket is filled in by the loop that read it.
+                ticket: Some(Ticket {
+                    socket: 0,
+                    id: id.get(),
+                }),
+            },
+            Some(id),
+        ))
         .ok_or("bad_command");
     }
     parse_command(raw).map(|command| (command, None))
@@ -514,6 +531,9 @@ async fn serve_controller<S, E>(
     S: Stream<Item = std::result::Result<Message, E>> + Sink<Message, Error = E> + Unpin,
     E: std::fmt::Display,
 {
+    // Tells this socket's own prompts from another's in what the task broadcasts (#559).
+    static SOCKETS: AtomicU64 = AtomicU64::new(1);
+    let socket_id = SOCKETS.fetch_add(1, Ordering::Relaxed);
     // A legacy socket attached after chela's stop (a re-attach) is not offered a preview (#268, S15);
     // only the socket that was open at the stop keeps one. A managed generation cannot re-attach at all.
     // The child may be OS-retired before the driver has published `stopped`: that window counts too.
@@ -538,10 +558,13 @@ async fn serve_controller<S, E>(
     // Read the running turn after subscribing: an event queued for this socket may repeat a replayed
     // step (the UI keeps one row per call id), but none is missed.
     let turn = slot.0.turn.borrow().clone();
-    // The task's folder and preset never change: once per socket, on attach only. The model is the
-    // one that is current (a switch is mirrored here), with its provider (#467).
+    // The task's folder never changes; its Safety level does only with a new chela (#559), and
+    // then this is sent again. The model is the one that is current (a switch is mirrored here),
+    // with its provider (#467).
+    let mut published = slot.0.published.clone();
+    let info = published.borrow_and_update().clone();
     if socket
-        .send(Message::text(info_frame(&slot.0.info, &turn)))
+        .send(Message::text(info_frame(&info.info, &turn)))
         .await
         .is_err()
     {
@@ -554,6 +577,13 @@ async fn serve_controller<S, E>(
             return;
         }
     }
+    let mut safety = slot.0.safety.clone();
+    let state = safety.borrow_and_update().as_ref().map(to_json);
+    if let Some(state) = state
+        && socket.send(Message::text(state)).await.is_err()
+    {
+        return;
+    }
     // The changed-files list (item 5): the current snapshot on attach, then on every change.
     if socket
         .send(Message::text(changes_frame(&mut changes)))
@@ -564,7 +594,7 @@ async fn serve_controller<S, E>(
     }
     // Without its approval channel (chela#1008): tell each socket once,
     // on attach only (Activity is not cleared on lag, so a resend there would duplicate it).
-    if slot.0.no_approval_notice
+    if info.no_approval_notice
         && socket
             .send(Message::text(to_json(&UiEvent::Activity {
                 category: ActivityCategory::ApprovalChannelUnavailable,
@@ -608,7 +638,10 @@ async fn serve_controller<S, E>(
                     Ok((command, _)) if slot.0.switch_refusal(&command).is_some() => {
                         slot.0.switch_refusal(&command).into_iter().collect()
                     }
-                    Ok((command, receipt)) => {
+                    Ok((mut command, receipt)) => {
+                        if let UiCommand::Prompt { ticket: Some(ticket), .. } = &mut command {
+                            ticket.socket = socket_id;
+                        }
                         // A `preview` or `skill_info` carries its own id: an error that answers it echoes it.
                         let tie = command.read_only_id();
                         let preview = tie.is_some();
@@ -654,12 +687,22 @@ async fn serve_controller<S, E>(
                 Ok(()) => vec![approval_frame(&mut approval)],
                 Err(_) => break, // the bridge is gone
             },
+            // These two senders live in the task's handle: once it is gone there is nothing
+            // more to say, and the branches below still deliver how the task ended.
+            Ok(()) = published.changed() => {
+                let info = published.borrow_and_update().info.clone();
+                vec![info_frame(&info, &slot.0.turn.borrow())]
+            },
+            Ok(()) = safety.changed() => {
+                safety.borrow_and_update().as_ref().map(to_json).into_iter().collect()
+            },
             changed = changes.changed() => match changed {
                 Ok(()) => vec![changes_frame(&mut changes)],
                 Err(_) => break, // the bridge is gone
             },
             event = events.recv() => match event {
                 Ok(event) if event == SANDBOX_NOTICE && std::mem::replace(&mut sandbox_sent, true) => vec![],
+                Ok(UiEvent::ManagedPromptState { socket: owner, .. }) if owner != socket_id => vec![],
                 // Replies on the task-wide broadcast answer the old socket's requests: this one asked for none.
                 Ok(UiEvent::Preview { .. } | UiEvent::SkillInfo { .. }) if attached_after_stop => vec![],
                 Ok(event) => {
@@ -690,8 +733,8 @@ async fn serve_controller<S, E>(
                     // what is still pending are told again. A task that cannot switch and
                     // never did has nothing to tell.
                     let turn = slot.0.turn.borrow();
-                    if slot.0.switch.is_some() || turn.model.is_some() {
-                        replies.push(info_frame(&slot.0.info, &turn));
+                    if slot.0.switch().is_some() || turn.model.is_some() {
+                        replies.push(info_frame(&published.borrow().info, &turn));
                     }
                     drop(turn);
                     replies
@@ -726,7 +769,7 @@ async fn serve_controller<S, E>(
     }
 }
 
-fn to_json(event: &UiEvent) -> String {
+pub(crate) fn to_json(event: &UiEvent) -> String {
     serde_json::to_string(event).unwrap_or_else(|e| {
         tracing::error!("cannot serialize a UI event: {e}");
         error_json("serialize_failed")

@@ -179,7 +179,7 @@ fn observation_does_not_retire_unconfirmed_owner() {
     use crate::child_owner::{Failure, Policy, StopCause, Terminal, pair};
 
     let (owner, supervisor) = pair(Policy::default()).unwrap();
-    let observation = ChildObservation(owner.observer());
+    let observation = ChildObservation(Watched::of(owner.observer()));
     drop(observation.clone());
     assert!(!owner.stop_requested());
     assert!(!observation.confirmed_gone());
@@ -196,7 +196,7 @@ fn observation_retires_confirmed_spawn_failure() {
     use crate::child_owner::{Policy, Terminal, pair};
 
     let (owner, supervisor) = pair(Policy::default()).unwrap();
-    let observation = ChildObservation(owner.observer());
+    let observation = ChildObservation(Watched::of(owner.observer()));
     assert!(supervisor.publish(State::Terminal(Terminal::SpawnFailed(
         std::io::ErrorKind::NotFound,
     ))));
@@ -269,7 +269,7 @@ async fn running_stop_request_does_not_take_listener_and_keeps_startup_observati
         matches!(retry, Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == 503)
     );
     assert!(matches!(
-        lifecycle::observe(&observation.0, Duration::from_secs(4)).await,
+        lifecycle::observe(&observation.0.current(), Duration::from_secs(4)).await,
         Teardown::Exited(_)
     ));
     let exited = observation.exit().expect("requested stop must be reaped");
@@ -351,7 +351,7 @@ async fn driver_cleanup(mode: &str, expected: ChildStopCause, reason: crate::pro
     // The requested stop after the exit deadline is logged; the state holds the fixed reason.
     assert_eq!(reported, Some(reason));
     assert!(matches!(
-        lifecycle::observe(&observation.0, FIXTURE_LIMIT).await,
+        lifecycle::observe(&observation.0.current(), FIXTURE_LIMIT).await,
         Teardown::Exited(_)
     ));
     let exited = observation

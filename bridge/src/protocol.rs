@@ -62,6 +62,27 @@ pub(crate) fn valid_skill_prompt(text: &str, skill: Option<&str>) -> bool {
     }
 }
 
+/// Which window sent a prompt and that window's own number for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ticket {
+    pub(crate) socket: u64,
+    pub(crate) id: u32,
+}
+
+/// What became of a prompt that did not go straight to chela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptFate {
+    /// Waiting here for a Safety change to be over.
+    Held,
+    /// It waited and has now been written to chela.
+    Sent,
+    /// chela never got it.
+    NotSent,
+    /// Written, or partly written, to a chela that was replaced before it started a turn for it.
+    Unsure,
+}
+
 /// UI -> bridge commands. Closed set; `deny_unknown_fields` rejects extras (B5).
 /// The UI never supplies a wire frame, a hash or a frame id (Invariant b).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -76,6 +97,9 @@ pub enum UiCommand {
         /// journal only; chela never gets it. Only the managed envelope can set it.
         #[serde(skip)]
         shown: Option<crate::journal::Shown>,
+        /// Whom to tell if it does not go straight to chela (#559); only the managed envelope sets it.
+        #[serde(skip)]
+        ticket: Option<Ticket>,
     },
     /// `nonce`: the card nonce of the `approval_asked` this answers (#251). A reply whose nonce
     /// is not that of the card pending for `id` is refused with `stale_approval`.
@@ -107,6 +131,46 @@ pub enum UiCommand {
         model: String,
         request: String,
     },
+    /// Change the task's Safety level (#559). It takes effect when nothing is running: chela is
+    /// started again on the same conversation. The level in use cancels a waiting change.
+    SetSafety {
+        sandbox: SandboxPreset,
+        #[serde(default)]
+        ask: bool,
+        /// Required to pick Allow all, at every pick.
+        #[serde(default)]
+        confirm_allow_all: bool,
+    },
+    /// Drop the waiting Safety change.
+    CancelSafety {},
+    /// Stop what is running and make the waiting change now.
+    SafetyNow {},
+    /// Close the notice of a change that failed.
+    DismissSafety {},
+}
+
+/// A Safety level: chela's preset (Allow all included) and "Ask before running commands".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SafetyLevel {
+    pub sandbox: SandboxPreset,
+    pub ask: bool,
+}
+
+/// What became of the chat after a change that did not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyOutcome {
+    /// Open again at the level it had.
+    Kept,
+    /// It could not be opened again; its transcript stays readable.
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SafetyFailure {
+    /// The level that was asked for.
+    pub level: SafetyLevel,
+    pub outcome: SafetyOutcome,
 }
 
 /// Parse one UI text frame; any failure is `bad_command` (B5, B6). The decision
@@ -610,6 +674,33 @@ pub enum UiEvent {
     /// `skills` / `connectors`: chela's own `process_start` counts of folder skills and connected
     /// MCP servers, at most 9999 (`null`: chela did not report a usable number). Numbers only.
     /// `confined`: true only when chela runs confined to the folder on this platform (#239).
+    /// The task's Safety state (#559), read-only: sent on attach and on every change.
+    Safety {
+        /// `false`: this chat cannot change its level; a new task can.
+        changeable: bool,
+        /// The level the running chela was started with and reported.
+        level: SafetyLevel,
+        /// Waiting for the reply (and background work) to finish.
+        pending: Option<SafetyLevel>,
+        /// Being made now: Send is off.
+        changing: Option<SafetyLevel>,
+        failed: Option<SafetyFailure>,
+    },
+    /// The level changed; a line for the transcript.
+    /// What became of a prompt of one window that did not go straight to chela (#559).
+    ManagedPromptState {
+        /// Which socket sent it; only that one is told.
+        #[serde(skip)]
+        socket: u64,
+        /// The window's own number of the `managed_prompt`.
+        id: u32,
+        state: PromptFate,
+    },
+    SafetyChanged {
+        /// The task had Allow all before: a command it started then may still be running.
+        left_allow_all: bool,
+        level: SafetyLevel,
+    },
     TaskInfo {
         folder: String,
         sandbox: Option<SandboxPreset>,
@@ -811,6 +902,7 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"type":"prompt","text":"hi"}"#),
             Ok(UiCommand::Prompt {
+                ticket: None,
                 shown: None,
                 text: "hi".into(),
                 skill: None
@@ -819,6 +911,7 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"type":"prompt","text":"fix it","skill":"review:quick"}"#),
             Ok(UiCommand::Prompt {
+                ticket: None,
                 shown: None,
                 text: "fix it".into(),
                 skill: Some("review:quick".into())

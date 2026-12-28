@@ -295,6 +295,40 @@ impl Session {
         self.agent_names = names;
     }
 
+    /// Closes every request still open before chela is replaced (#559): none is answered.
+    pub(crate) fn retire_approvals(&mut self) -> Vec<UiEvent> {
+        let mut out = Vec::new();
+        self.clear_pending("chela restarted", &mut out);
+        out
+    }
+
+    /// The task's chela was started again (#559): everything tied to the old process (ids,
+    /// approvals, helpers, switches) is forgotten; the changed files and the helper and step
+    /// numbers go on. The model the new one runs is the one in `task_info`.
+    pub(crate) fn new_process(&mut self, allow_all: bool) {
+        let old = std::mem::take(self);
+        self.changes = old.changes;
+        self.agent_names = old.agent_names;
+        self.next_helper = old.next_helper;
+        self.next_skill_step = old.next_skill_step;
+        self.auto_denied = old.auto_denied;
+        self.allow_all = allow_all;
+    }
+
+    /// The model chela switched to, when it did.
+    pub(crate) fn switched_model(&self) -> Option<&str> {
+        self.model.as_ref().map(|(model, _)| model.as_str())
+    }
+
+    /// Takes the `set_model` requests chela never answered.
+    pub(crate) fn take_switches(&mut self) -> Vec<crate::protocol::PendingSwitch> {
+        std::mem::take(&mut self.switches)
+    }
+
+    pub(crate) fn switching(&self) -> bool {
+        !self.switches.is_empty()
+    }
+
     /// The task was started with Allow all.
     pub fn set_allow_all(&mut self, allow_all: bool) {
         self.allow_all = allow_all;

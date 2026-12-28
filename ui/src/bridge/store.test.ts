@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseEvent } from "../protocol";
-import { ACTIVITY_LIMIT, HELPER_LIMIT, STEP_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf } from "./store";
+import { ACTIVITY_LIMIT, HELPER_LIMIT, STEP_LIMIT, MALFORMED_APPROVAL_ID, answerable, approvalReply, createTaskStore, kindOf, savedMessages } from "./store";
 
 const useStore = createTaskStore();
 
@@ -1158,6 +1158,43 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "tool_finished", id: "t0", ok: true, code: "ok" }); // a repeat for a gone row does not count
     apply({ type: "turn_ended", stop_reason: "done" }, 1000);
     expect(useStore.getState().turnSummary).toEqual({ seconds: 1, steps: 40 + STEP_LIMIT + 1, failed: 3 });
+  });
+
+  it.each([
+    ["cancelled", { sandbox: "workspace-write", ask: false }],
+    ["applied", { sandbox: "read-only", ask: false }],
+  ] as const)("keeps a switched model when a waiting Safety change is %s", (outcome, level) => {
+    const info = { type: "task_info", folder: "~", sandbox: "workspace-write", model: "a", provider: "chatgpt", skills: null, connectors: null, confined: true } as const;
+    const safety = { type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: null, changing: null, failed: null } as const;
+    const same = () => {
+      expect(useStore.getState().taskInfo).toMatchObject({ model: "b", provider: "anthropic" });
+      expect(useStore.getState().modelNotes).toEqual([expect.objectContaining({ from: "a", model: "b" })]);
+    };
+    apply(info);
+    apply(safety);
+    apply({ type: "model_switched", model: "b", provider: "anthropic" });
+    apply({ ...safety, pending: { sandbox: "read-only", ask: false } });
+    same();
+    if (outcome === "applied") apply({ ...safety, pending: null, changing: level });
+    apply({ ...safety, level });
+    same();
+    // The new process, or a new socket, then reports itself: still no second line.
+    apply({ ...info, sandbox: level.sandbox, model: "b", provider: "anthropic" });
+    same();
+    expect(useStore.getState().taskInfo?.sandbox).toBe(level.sandbox);
+  });
+
+  it("keeps a given-back message, with the files it carried, in its place in the saved chat", () => {
+    const s = useStore.getState();
+    s.addUser("one");
+    const id = useStore.getState().addUser("two", "queued", undefined, undefined, { typed: "two", list: [{ name: "plan.md", nameOnly: false }] });
+    useStore.getState().addUser("three");
+    useStore.getState().promptFate(id, "not_sent");
+    const saved = savedMessages(useStore.getState());
+    expect(saved.map((m) => m.text.split("\n")[0])).toEqual(["one", "two", "three"]);
+    expect(saved[1]).toMatchObject({ role: "user", promptStatus: "unknown" });
+    expect(saved[1]!.text).toContain('- "plan.md"');
+    expect(useStore.getState().messages).toHaveLength(2);
   });
 
   it("model_switched updates the model and its provider together", () => {

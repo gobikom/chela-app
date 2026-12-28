@@ -116,6 +116,8 @@ pub struct TaskStart {
     pub ask: AskCommands,
     /// What chela's `doctor` said, when the host asked before the start ([`crate::app::check_chela`]).
     pub checked: Option<crate::wire::ChelaCheck>,
+    /// The task runs for a bot: its Safety level cannot be changed while it runs.
+    pub bot: bool,
 }
 
 /// What a new task does about "Ask before running commands".

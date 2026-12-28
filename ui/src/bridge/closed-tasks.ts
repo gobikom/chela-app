@@ -97,7 +97,7 @@ export function createClosedTasks(): ClosedTasks {
       if (!messages.some((message) => message.text.trim() !== "")) return;
       const kept = messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
         .map(({ id, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
-          id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus }), ...(note && { note }),
+          id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus: promptStatus === "held" ? "unknown" as const : promptStatus }), ...(note && { note }),
         }));
       const entry: ClosedTask = { ...row, source: "closed", closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
       set([entry, ...list.filter((old) => old.id !== row.id)].sort(newestFirst).slice(0, CLOSED_LIMIT));

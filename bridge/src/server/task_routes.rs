@@ -238,7 +238,7 @@ mod tests {
 
     fn fixture_with(approval_channel: bool) -> Fixture {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
-        let child = owner.observer();
+        let child = crate::child_owner::Watched::of(owner.observer());
         let (commands, received) = mpsc::channel(4);
         let (events, _) = broadcast::channel(4);
         let (stopped, _) = watch::channel(None);
@@ -257,9 +257,14 @@ mod tests {
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(Default::default()).0,
                 turn: watch::channel(Default::default()).0,
-                no_approval_notice: !approval_channel,
-                info: TASK_INFO.into(),
-                switch: None,
+                published: watch::channel(crate::lifecycle::Published {
+                    info: TASK_INFO.into(),
+                    no_approval_notice: !approval_channel,
+                    switch_from: None,
+                })
+                .1,
+                safety: watch::channel(None).1,
+                offered: None,
                 closing: closing.clone(),
                 managed_stopping: AtomicBool::new(false),
                 managed_active: watch::channel(false).0,
@@ -451,14 +456,12 @@ mod tests {
             next(timeout(LIMIT, socket.next()).await.unwrap()),
             serde_json::json!({"type":"managed_prompt_queued","id":1})
         );
-        assert_eq!(
+        // The managed envelope's own number goes with it, for what may be said about it later.
+        assert!(matches!(
             task.received.try_recv(),
-            Ok(UiCommand::Prompt {
-                shown: None,
-                text: "live".into(),
-                skill: None,
-            })
-        );
+            Ok(UiCommand::Prompt { text, skill: None, shown: None, ticket: Some(t) })
+                if text == "live" && t.id == 1 && t.socket != 0
+        ));
 
         task.publish_natural_exit();
         assert!(task.controller.child.try_terminal().is_some());
@@ -649,10 +652,11 @@ mod tests {
             "chatgpt-codex/gpt-6.2",
             "agent/claude-sonnet-5",
         ];
-        Arc::get_mut(&mut task.controller).unwrap().switch = Some((
-            "glm-5.2".into(),
-            Arc::new(move |model: &str| offered.contains(&model)),
-        ));
+        let controller = Arc::get_mut(&mut task.controller).unwrap();
+        let mut published = controller.published.borrow().clone();
+        published.switch_from = Some("glm-5.2".into());
+        controller.published = watch::channel(published).1;
+        controller.offered = Some(Arc::new(move |model: &str| offered.contains(&model)));
         assert!(
             routes
                 .publish(1, true, task.controller.clone(), |c| (c, ()))
@@ -789,6 +793,7 @@ mod tests {
         assert_eq!(
             task.received.try_recv(),
             Ok(UiCommand::Prompt {
+                ticket: None,
                 shown: None,
                 text: "live".into(),
                 skill: None,
@@ -1003,6 +1008,7 @@ mod tests {
         let controller = fixture.controller.clone();
         let controller = &controller;
         let queued = UiCommand::Prompt {
+            ticket: None,
             shown: None,
             text: "already queued".into(),
             skill: None,

@@ -1,3 +1,4 @@
+import type { UiCommand } from "../protocol";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -24,6 +25,7 @@ import { NotSentCard } from "../layout/NotSent";
 import { SwitchModelProvider } from "../layout/TaskModelMenu";
 import { newRequest } from "../bridge/manager-client";
 import { ModelNotes, ModelSwitchStatus } from "./ModelSwitch";
+import { SafetyChangeProvider, SafetyNotes, SafetyStatus } from "./SafetyChange";
 import { switchable } from "../layout/model-switch";
 import { modelLabel, useModelChoice } from "../layout/model-choice";
 import { useOnline } from "../layout/online";
@@ -223,9 +225,11 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
       {note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(note))}</p>}
       {/* Status by exception (#467): a sent message says nothing. Only "not sure it was sent" is worth a line. */}
       {promptStatus === "unknown" && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
+      {promptStatus === "held" && <p data-prompt-held className="text-xs text-muted">{t("chat.prompt_held")}</p>}
       {finished && <ReplyActions beginCopy={beginCopy} getText={() => textOf(aui.message().getState())} />}
     </MessagePrimitive.Root>
     <ModelNotes after={messageId} />
+    <SafetyNotes after={messageId} />
     </>
   );
 }
@@ -286,6 +290,33 @@ function WordsNeeded({ needed, children }: { needed: boolean; children: ReactNod
       <span className="sr-only">{t("chat.send")}</span>
       <SendGlyph />
     </TipButton>
+  );
+}
+
+/** The prompts the bridge gave back (#559), each to copy, put back in the message box, or dismiss. */
+function GivenBack({ composerId, restore, files, onFiles }: { composerId: string; restore: { current: ((text: string) => void) | null }; files: readonly AttachedFile[]; onFiles: (files: readonly AttachedFile[]) => void }) {
+  const { t } = useTranslation();
+  const notSent = useOwner((s) => s.notSent);
+  const stopped = useOwner((s) => s.stopped !== null);
+  const dismiss = useOwner((s) => s.dismissNotSent);
+  const noWords = useAuiState((s) => s.composer.text.trim() === "");
+  if (notSent.length === 0) return null;
+  const toBox = () => document.getElementById(composerId)?.focus();
+  return (
+    <div data-given-back className="max-h-64 min-h-14 overflow-y-auto">
+      {notSent.map((p) => (
+        <NotSentCard key={p.id} id={`${composerId}-given-${p.id}`} text={p.text} files={p.files} written={p.written}
+          body={p.written && !stopped ? t("notsent.restarted_body") : undefined}
+          boxEmpty={noWords && files.length === 0} filesOnly={noWords && files.length > 0}
+          onPut={() => {
+            restore.current?.(p.text);
+            if (p.files) onFiles(p.files);
+            dismiss(p.id);
+            toBox();
+          }}
+          onDismiss={() => { dismiss(p.id); toBox(); }} />
+      ))}
+    </div>
   );
 }
 
@@ -414,6 +445,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const onlineNow = useRef(online);
   onlineNow.current = online;
   const askBlockedNow = useRef(false);
+  // A Safety change is being made (#559): chela is starting again, so nothing is sent for that moment.
+  const changingSafety = useOwner((s) => s.safety?.changing != null);
+  const changingNow = useRef(false);
+  changingNow.current = changingSafety;
   // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
   // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
   const busy = running || waiting;
@@ -427,10 +462,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const raw = textOf(message);
       const text = raw.trim();
       if (!text) return;
-      if (!onlineNow.current || askBlockedNow.current) {
+      if (!onlineNow.current || askBlockedNow.current || changingNow.current) {
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(raw), 0);
-        throw new Error(onlineNow.current ? "ask_unavailable" : "offline");
+        throw new Error(!onlineNow.current ? "offline" : changingNow.current ? "changing_safety" : "ask_unavailable");
       }
       const sent = sendTyped(client, owner, text, (name) => { lastSkill.current = name; }, attach.files);
       if (sent !== true) {
@@ -504,9 +539,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const { ask } = useSafetyChoice();
   const askBlocked = useOwner((s) => s.taskInfo?.askUnmet === true) && ask !== false;
   askBlockedNow.current = askBlocked;
-  const askReason = useAskHeldReason();
+  const canChangeSafety = useOwner((s) => s.safety?.changeable === true);
+  const askReason = useAskHeldReason(canChangeSafety);
   const askNoticeId = `${composerId}-ask`;
-  const canRetry = connection === "open" && !busy && online && !askBlocked && !messages.some((m) => m.promptStatus === "pending");
+  const canRetry = connection === "open" && !busy && online && !askBlocked && !changingSafety && !messages.some((m) => m.promptStatus === "pending");
   const note =
     !interactive || stopped !== null ? null
       : connection !== "open" ? (reconnecting ? null : t(`status.${connection}`))
@@ -577,6 +613,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (sent === true) owner.getState().noteSwitch(request, model);
     else owner.getState().switchNotSent(model);
   }, [client, owner]);
+  const sendSafety = useCallback((command: UiCommand) => client.send(command) === true, [client]);
   const sendAgain = (message: Message) => {
     if (!canRetry) return;
     if (sendTyped(client, owner, message.files?.typed ?? message.text, (name) => { lastSkill.current = name; }, message.files?.list ?? []) === true) setFailedPrompt(null);
@@ -641,6 +678,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
       <SwitchModelProvider send={switchModel}>
+      <SafetyChangeProvider send={sendSafety}>
       <ThreadPrimitive.Root className="relative flex h-full flex-col">
         <DropOverlay attach={attach} />
         <h2 className="sr-only">{t("chat.log")}</h2>
@@ -666,6 +704,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             </ThreadPrimitive.Empty>
           )}
           <ModelNotes after={null} />
+          <SafetyNotes after={null} />
           <ThreadPrimitive.Messages components={components} />
           {/* One card at a time (#251): the oldest open ask, with how many wait behind it. Keyed by id, so the next
               ask is a fresh card that arms itself again before it takes a click. */}
@@ -709,7 +748,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             <Notice shape="strip" tone="warn" title={t("status.reconnecting")}>{t("status.reconnecting_body")}</Notice>
           )}
         </div>
-        {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} /></div>}
+        <GivenBack composerId={composerId} restore={restoreDraft} files={attach.files} onFiles={(files) => setAttachments({ folder: taskFolder, files })} />
+        <SafetyStatus composer={composerId} compact={cards.length > 0} />
+        {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} /></div>}
         <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />
         <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => { setFailedPrompt(null); attach.clear(); }} onSkill={(name) => { lastSkill.current = name; }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
@@ -762,8 +803,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                   </Button>
                 </ComposerPrimitive.Cancel>
               </ThreadPrimitive.If>
-            ) : !online || askBlocked ? (
-              <TipButton reason={online ? askReason : t("offline.send_reason")} aria-describedby={online ? askNoticeId : undefined} side="above-end" className={buttonClasses({ shape: "round" })}>
+            ) : !online || askBlocked || changingSafety ? (
+              <TipButton reason={!online ? t("offline.send_reason") : changingSafety ? t("safety.change.changing") : askReason} aria-describedby={online && !changingSafety ? askNoticeId : undefined} side="above-end" className={buttonClasses({ shape: "round" })}>
                 <span className="sr-only">{t("chat.send")}</span>
                 <SendGlyph />
               </TipButton>
@@ -780,6 +821,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           </div>
         </ComposerPrimitive.Root>
       </ThreadPrimitive.Root>
+      </SafetyChangeProvider>
       </SwitchModelProvider>
         )}
       </FindProvider>

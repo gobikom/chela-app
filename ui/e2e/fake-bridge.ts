@@ -61,6 +61,8 @@ export type FakeBridge = {
   holdTurn: boolean;
   /** While true, a `managed_prompt`'s turn starts but sends no reply text: the test pushes the frames itself (#467). */
   quietTurn: boolean;
+  /** While true, a `managed_prompt` is only receipted: the test says what became of it (#559). */
+  holdPrompt: boolean;
   releaseTurn: () => void;
   /** While true, the next `preferences` write is applied by the host but its result (and snapshot) are held until `releasePreferences()`. */
   /** The next `create` is answered with a task that could not start; "limited" also says "Allow all" was refused. */
@@ -132,7 +134,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
     skills: new Map(),
-    refuse: null, holdAnswer: false, releaseAnswer: () => {}, duplicate: false, holdTurn: false, quietTurn: false, releaseTurn: () => {},
+    refuse: null, holdAnswer: false, releaseAnswer: () => {}, duplicate: false, holdTurn: false, quietTurn: false, holdPrompt: false, releaseTurn: () => {},
     failStart: false, holdPreferences: false, releasePreferences: () => {}, preferenceResults: [], manage: () => {},
     setModels: (next) => {
       base = { ...base, models: next, default_model: next[0]?.id ?? null };
@@ -271,6 +273,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       }
       if (command.type === "managed_prompt") {
         ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
+        // A prompt the host is holding is receipted and nothing else: no turn runs until the test says so.
+        if (bridge.holdPrompt) return;
         const answer = bridge.refuse !== null ? { type: "error", code: bridge.refuse } : bridge.duplicate ? { type: "turn_ended", stop_reason: "duplicate_skipped" } : null;
         if (answer !== null) {
           if (bridge.holdAnswer) bridge.releaseAnswer = () => { bridge.holdAnswer = false; ws.send(JSON.stringify(answer)); };

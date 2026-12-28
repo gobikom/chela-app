@@ -22,8 +22,10 @@ export function AllowAllChip({ className = "" }: { className?: string }) {
  * Asked before every "Allow all" task. Cancel is the first control, so it has the first focus, and Esc cancels. `opener` (Send) gets focus back.
  * Only the confirm button calls `onConfirm`, once: the second click of a double-click is not an answer.
  */
-export function AllowAllDialog({ folder, opener, onCancel, onConfirm }: {
+export function AllowAllDialog({ folder, opener, onCancel, onConfirm, change = false }: {
   folder: string; opener: HTMLElement | null; onCancel: () => void; onConfirm: () => void;
+  /** Asked for an open chat changing to "Allow all", not for a new task. */
+  change?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -36,7 +38,7 @@ export function AllowAllDialog({ folder, opener, onCancel, onConfirm }: {
       }}>
         <h2 id={`${id}-title`} className="m-0 flex items-start gap-2.5 text-lg font-bold">
           <span className="mt-1 text-warn"><Icon name="alert" size={20} /></span>
-          {t("allow.title")}
+          {t(change ? "safety.change.confirm_title" : "allow.title")}
         </h2>
         <div id={`${id}-what`} className="flex flex-col gap-2 text-13.5">
           <p className="m-0">{t("allow.lead")}</p>
@@ -52,14 +54,14 @@ export function AllowAllDialog({ folder, opener, onCancel, onConfirm }: {
             {spoofable(folder) ? t("ctx.folder_unshown") : <bdi dir="ltr">{folder}</bdi>}
           </span>
         </Card>
-        <p className="m-0 text-xs text-muted">{t("allow.once")}</p>
+        <p className="m-0 text-xs text-muted">{change ? <>{t("safety.change.confirm_until")}<br />{t("safety.change.note")}</> : t("allow.once")}</p>
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" onClick={onCancel}>{t("safety.cancel")}</Button>
           <Button variant="danger" data-allow-all-confirm onClick={(event) => {
             if (event.detail > 1 || answered.current) return;
             answered.current = true;
             onConfirm();
-          }}>{t("allow.confirm")}</Button>
+          }}>{t(change ? "safety.change.confirm" : "allow.confirm")}</Button>
         </div>
       </div>
     </Dialog>

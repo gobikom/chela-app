@@ -14,9 +14,9 @@ import { SentFiles } from "./AttachFiles";
  *   (it may already have run; never claimed as "not sent").
  * The held text is read-only; nothing is merged into any message box. "Put in message box" fills it only when empty.
  */
-export function NotSentCard({ text, files = [], written, boxEmpty, boxElsewhere = false, filesOnly = false, onPut, onDismiss, id }: {
+export function NotSentCard({ text, files = [], written, boxEmpty, boxElsewhere = false, filesOnly = false, onPut, onDismiss, id, body }: {
   /** `text` is what was typed; `files` are the added files the message carried. Copy takes both, as sent. */
-  text: string; files?: readonly AttachedFile[]; written: boolean; boxEmpty: boolean; /** The message box meant is on New task, not on this screen. */ boxElsewhere?: boolean; /** It has no words: only files are in the way. */ filesOnly?: boolean; onPut: () => void; onDismiss: () => void; id: string;
+  text: string; files?: readonly AttachedFile[]; written: boolean; boxEmpty: boolean; /** The message box meant is on New task, not on this screen. */ boxElsewhere?: boolean; /** It has no words: only files are in the way. */ filesOnly?: boolean; onPut: () => void; onDismiss: () => void; id: string; /** Why, when it is not what the two variants say. */ body?: string;
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -32,7 +32,7 @@ export function NotSentCard({ text, files = [], written, boxEmpty, boxElsewhere 
         </IconButton>
       </div>}>
       <div className="flex flex-col gap-2">
-        <p className="text-13 text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
+        <p className="text-13 text-muted">{body ?? t(written ? "notsent.maybe_body" : "notsent.body")}</p>
         {files.length > 0 && <SentFiles files={files} label={t("attach.held_list")} />}
         <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-card px-3 py-2 text-13 text-fg">{text}</p>
         <div className="flex flex-wrap items-center gap-2">

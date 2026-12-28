@@ -4,10 +4,12 @@ import { hasNativePicker, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../brid
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
 import { Icon } from "../ui/icons";
+import { useSafetyActions } from "../chat/SafetyChange";
 import { AllowAllChip } from "./AllowAll";
 import { useSection } from "./AppShell";
 import { basename, midTrunc } from "./folder";
 import { PopoverPanel } from "./PopoverPanel";
+import { TaskSafetyMenu } from "./TaskSafetyMenu";
 import { usePickerWait } from "./usePickerWait";
 import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useAskAvailable, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
@@ -85,7 +87,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
     same.focus();
     if (saved.caret && same instanceof HTMLInputElement) same.setSelectionRange(saved.caret[0], saved.caret[1]);
   }, [columns]);
-  const { preset, setPreset, ask, setAsk, allowAll, setAllowAll } = useSafetyChoice();
+  const { preset, setPreset, ask, setAsk, allowAll, setAllowAll, menuAsked, menuShown } = useSafetyChoice();
   const askAvailable = useAskAvailable();
   const preferences = usePreferences();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
@@ -103,6 +105,25 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
   }, []);
   // A create froze the choice: the popover has nothing left to offer.
   useEffect(() => { if (disabled) closeToChip(true); }, [disabled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const safetyChip = useRef<HTMLButtonElement>(null);
+  const toAllowAll = useRef(false);
+  // Settings asked for this menu: it opens with "Allow all" focused and nothing picked. Put off one tick, after Home's own focus.
+  useEffect(() => {
+    if (!menuAsked || disabled) return;
+    const timer = setTimeout(() => {
+      menuShown();
+      if (!safetyChip.current) return;
+      toAllowAll.current = true;
+      setAnchor(safetyChip.current);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [menuAsked, disabled, menuShown]);
+  useEffect(() => {
+    if (!anchor || !toAllowAll.current) return;
+    toAllowAll.current = false;
+    document.querySelector<HTMLElement>('[data-focus-key="safety:allow-all"]')?.focus();
+  }, [anchor]);
 
   const toggle = (event: { currentTarget: HTMLElement }) => {
     const next = event.currentTarget;
@@ -296,7 +317,7 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
         {mode === "choose" && (
           <>
             <span aria-hidden="true" className="text-xs text-dim">·</span>
-            <button type="button" data-chip="safety" aria-haspopup="dialog" aria-expanded={open && anchor?.dataset.chip === "safety"}
+            <button ref={safetyChip} type="button" data-chip="safety" aria-haspopup="dialog" aria-expanded={open && anchor?.dataset.chip === "safety"}
               aria-disabled={disabled || undefined} onClick={disabled ? undefined : toggle}
               aria-label={`${t("ctx.safety_label")}: ${level}`} className={CHIP_BUTTON}>
               <span className={allowAll ? "text-warn" : undefined}><Icon name={allowAll ? "alert" : "shield"} size={14} /></span>
@@ -323,10 +344,18 @@ export function ContextChips({ folder, recent, onFolder, disabled = false, descr
 }
 
 /**
- * A running task's folder and Safety (v6 P0-2, deviation D3): shown as they were when the task started, with a lock.
- * Its popover says why they cannot change and offers a new task. Nothing here changes the task.
+ * A running task's folder and Safety. Where the bridge says the level can change (#559), the Safety menu changes it.
+ * Otherwise (a bot's chat, a chela with no way back into its conversation, a stopped or disconnected task) both are shown
+ * locked, and the popover offers a new task.
  */
 export function TaskContextChip(): ReactNode {
+  const folder = useOwner((s) => s.taskInfo?.folder ?? null);
+  const safety = useOwner((s) => (s.safety?.changeable && s.connection === "open" && s.stopped === null ? s.safety : null));
+  const actions = useSafetyActions();
+  return folder !== null && safety !== null && actions !== null ? <TaskSafetyMenu folder={folder} safety={safety} /> : <LockedContextChip />;
+}
+
+function LockedContextChip(): ReactNode {
   const { t } = useTranslation();
   const info = useOwner((s) => s.taskInfo);
   const { newTask } = useSection();

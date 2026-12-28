@@ -6,22 +6,24 @@ import { usePreferences } from "./preferences";
 import { useAskAvailable, useSafetyChoice } from "./safety";
 
 /** Why Send is held: chela cannot ask, or (it can again) this task started without asking. */
-export function useAskHeldReason(): string {
+/** `changeable`: this chat's Safety button can turn asking on (#559). */
+export function useAskHeldReason(changeable = false): string {
   const { t } = useTranslation();
-  return t(useAskAvailable() === true ? "safety.ask_started_without" : "safety.ask_unavailable");
+  const available = useAskAvailable() === true;
+  return t(!available ? "safety.ask_unavailable" : changeable ? "safety.ask_started_without_change" : "safety.ask_started_without");
 }
 
 /**
  * Asking is on but cannot be done here: says so before anything is sent, with the one way on. Nothing runs unasked by itself.
  * `id` names the sentence, so the held Send can point at it; `composer` is the message box this notice belongs to.
  */
-export function AskNotice({ id, composer }: { id: string; composer: string }) {
+export function AskNotice({ id, composer, changeable = false }: { id: string; composer: string; changeable?: boolean }) {
   const { t } = useTranslation();
   const { setAsk } = useSafetyChoice();
   const preferences = usePreferences();
   const { newTask } = useSection();
   const canAsk = useAskAvailable() === true;
-  const reason = useAskHeldReason();
+  const reason = useAskHeldReason(changeable);
   const turnOff = () => {
     // The button goes away with the notice: hand focus to the message box before it does.
     document.getElementById(composer)?.focus();

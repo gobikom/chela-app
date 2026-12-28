@@ -122,10 +122,10 @@ it("Settings Safety: two radio cards, Recommended preselected, described, hint, 
   expect(radios).toHaveLength(2);
   const recommended = within(group).getByRole("radio", { name: "Edit inside the work folder Recommended" });
   expect(recommended).toBeChecked();
-  expect(recommended).toHaveAccessibleDescription("Can change files only in the folder you chose.");
+  expect(recommended).toHaveAccessibleDescription("Can change files only in the folder you chose. Commands have no internet access.");
   expect(within(group).getByRole("radio", { name: "Read only" })).toHaveAccessibleDescription(
-    "Can read files in the work folder, but can't create, edit, move or delete them.");
-  expect(screen.getByText("Applies to new tasks. Tasks already open keep their setting.")).toHaveClass("text-muted");
+    "Can read files in the work folder, but can't create, edit, move or delete them. Commands have no internet access.");
+  expect(screen.getByText("Applies to new tasks. To change an open chat, use its Safety button.")).toHaveClass("text-muted");
   expect(document.body).not.toHaveTextContent("Full access");
   await u.click(within(group).getByRole("radio", { name: "Read only" }));
   expect(within(group).getByRole("radio", { name: "Read only" })).toBeChecked();

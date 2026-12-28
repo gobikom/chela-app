@@ -40,7 +40,7 @@ fn fixture_pid(dir: &Path) -> u32 {
 
 async fn child(dir: &Path, label: &str, guard: auth::Guard) -> (Driver, axum::Router, u32) {
     let config = fixture_config(dir, label);
-    let (startup, pending) = prepare_driver(&config, &TaskStart::default()).unwrap();
+    let (startup, pending) = prepare_driver(&config, &TaskStart::default(), None).unwrap();
     let ready = pending.ready().await.unwrap();
     startup.check_ready(&ready).unwrap();
     let handle = startup.into_handle(ready);
@@ -1157,7 +1157,7 @@ fn a_shared_or_missing_launch_folder_fails_the_start_with_a_fixed_message() {
     std::fs::create_dir(&shared).unwrap();
     std::fs::set_permissions(&shared, Permissions::from_mode(0o777)).unwrap();
     let config = fixture_config(&shared, "A");
-    let error = prepare_driver(&config, &TaskStart::default())
+    let error = prepare_driver(&config, &TaskStart::default(), None)
         .err()
         .expect("refused");
     assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_SHARED);
@@ -1165,7 +1165,7 @@ fn a_shared_or_missing_launch_folder_fails_the_start_with_a_fixed_message() {
     assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_SHARED);
     assert!(!shared.join("pid").exists(), "nothing was spawned");
     let config = fixture_config(&dir.path().join("gone"), "A");
-    let error = prepare_driver(&config, &TaskStart::default())
+    let error = prepare_driver(&config, &TaskStart::default(), None)
         .err()
         .expect("refused");
     assert_eq!(error.to_string(), crate::folder::LAUNCH_FOLDER_UNAVAILABLE);
@@ -1188,7 +1188,7 @@ fn a_chosen_folder_swapped_after_validation_is_refused_before_the_spawn() {
         folder: Some(folder),
         ..TaskStart::default()
     };
-    let error = prepare_driver(&fixture_config(launch.path(), "A"), &start)
+    let error = prepare_driver(&fixture_config(launch.path(), "A"), &start, None)
         .err()
         .expect("refused");
     assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
@@ -1506,7 +1506,7 @@ async fn launch_env_is_read_at_every_prepare() {
         ..fixture_config(&cwd, "A")
     };
     for expected in 1..=2 {
-        let (startup, _pending) = prepare_driver(&config, &TaskStart::default()).unwrap();
+        let (startup, _pending) = prepare_driver(&config, &TaskStart::default(), None).unwrap();
         assert_eq!(reads.load(Ordering::SeqCst), expected);
         startup.owner.stop();
     }
@@ -1521,7 +1521,7 @@ fn a_refused_launch_folder_fails_the_start_with_a_fixed_message() {
             cwd: cwd.clone(),
             ..fixture_config(Path::new("/unused"), "A")
         };
-        let error = prepare_driver(&config, &TaskStart::default())
+        let error = prepare_driver(&config, &TaskStart::default(), None)
             .err()
             .expect("refused");
         assert_eq!(
@@ -1580,7 +1580,7 @@ exec cat > /dev/null
             ask,
             ..TaskStart::default()
         };
-        let (startup, pending) = prepare_driver(&config, &start).unwrap();
+        let (startup, pending) = prepare_driver(&config, &start, None).unwrap();
         let ready = pending.ready().await.unwrap();
         startup.check_ready(&ready).unwrap();
         let handle = startup.into_handle(ready);
@@ -1689,7 +1689,7 @@ printf '%s\n' '{{"type":"error","fatal":false,"code":"something_else","message":
         let fifo = dir.path().join("go");
         let made = std::process::Command::new("mkfifo").arg(&fifo).status();
         assert!(made.unwrap().success());
-        let (startup, pending) = prepare_driver(&config, &allow_all_start(ask)).unwrap();
+        let (startup, pending) = prepare_driver(&config, &allow_all_start(ask), None).unwrap();
         let ready = pending.ready().await.unwrap();
         startup.check_ready(&ready).unwrap();
         let handle = startup.into_handle(ready);
@@ -1795,7 +1795,7 @@ async fn an_allow_all_start_that_would_be_untrue_fails_with_a_fixed_message() {
         let dir = tempfile::tempdir().unwrap();
         let config = allow_all_chela(dir.path(), first, "");
         let (startup, pending) =
-            prepare_driver(&config, &allow_all_start(AskCommands::Off)).unwrap();
+            prepare_driver(&config, &allow_all_start(AskCommands::Off), None).unwrap();
         let error = timeout(LIMIT, pending.ready())
             .await
             .unwrap()

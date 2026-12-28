@@ -133,6 +133,9 @@ impl SandboxPreset {
     }
 }
 
+/// The environment variable naming the file chela writes its session id to.
+const SESSION_ID_FILE: &str = "CHELA_SESSION_ID_FILE";
+
 /// The flags that carry a task's Safety level: `--sandbox <preset>`, except Allow all, which is
 /// `--policy allow-all` and never a `--sandbox`.
 fn preset_args(preset: SandboxPreset) -> [&'static str; 2] {
@@ -396,7 +399,7 @@ pub async fn preflight(
 ) -> Result<()> {
     let wire = start_env(executable, cwd, model, extra_env, super::WRITE_TIMEOUT).await?;
     wire.owner.stop();
-    let teardown = lifecycle::observe(&wire.owner.observer(), lifecycle::STOP_DEADLINE).await;
+    let teardown = lifecycle::observe(&wire.owner.current(), lifecycle::STOP_DEADLINE).await;
     teardown
         .into_result()
         .map_err(|e| error(&e.to_string()).into())
@@ -436,7 +439,7 @@ async fn start_env(
     let set_model = handshake.set_model;
     match handshake.run().await {
         Ok((events, start, input)) => Ok(Wire {
-            owner,
+            owner: crate::child_owner::Slot::new(owner),
             events,
             start,
             input,
@@ -498,6 +501,41 @@ pub(crate) fn prepare(
     write_timeout: Duration,
     checked: Option<super::probe::ChelaCheck>,
 ) -> Result<(Owner, Handshake)> {
+    prepare_resumable(
+        executable,
+        folder,
+        model,
+        sandbox,
+        ask,
+        extra_env,
+        write_timeout,
+        checked,
+        Resume::default(),
+    )
+}
+
+/// What ties a start to chela's own record of the conversation (#559).
+#[derive(Default)]
+pub(crate) struct Resume<'a> {
+    /// Where chela writes the session id; the file must not exist yet.
+    pub(crate) id_file: Option<&'a Path>,
+    /// Continue this conversation instead of starting one.
+    pub(crate) session: Option<&'a str>,
+}
+
+/// [`prepare`] that can continue a conversation and learn its id.
+#[allow(clippy::too_many_arguments)] // as `prepare`
+pub(crate) fn prepare_resumable(
+    executable: &Path,
+    folder: &Pinned,
+    model: &str,
+    sandbox: Option<SandboxPreset>,
+    ask: bool,
+    extra_env: &[(&'static str, String)],
+    write_timeout: Duration,
+    checked: Option<super::probe::ChelaCheck>,
+    resume: Resume<'_>,
+) -> Result<(Owner, Handshake)> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
     // A relative program path (`--chela ./chela`) means the bridge's own working directory,
@@ -534,6 +572,15 @@ pub(crate) fn prepare(
         channel,
         set_model == Some(true),
     );
+    // The same command line as the start, continuing the conversation it opened.
+    if let Some(session) = resume.session {
+        cmd.args(["--continue", session]);
+    }
+    // Never inherited: only a file this start chose is ever written or read.
+    cmd.env_remove(SESSION_ID_FILE);
+    if let Some(path) = resume.id_file {
+        cmd.env(SESSION_ID_FILE, path);
+    }
     apply_launch_env(&mut cmd, extra_env);
     apply_claude_bin(
         &mut cmd,
@@ -911,6 +958,7 @@ fn chela_command(
     if set_model && channel == Channel::Off {
         cmd.arg("--allow-set-model");
     }
+    // Before `--cwd`, which stays last.
     #[cfg(unix)]
     {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
@@ -1123,10 +1171,10 @@ async fn ready(
     let mut buffered = VecDeque::new();
     let start: Result<Value> = async {
         let written = async {
-            input
-                .stdin
-                .write_all(input.signer.auth_init().as_bytes())
-                .await?;
+            let auth = input.signer.auth_init();
+            if let Some(stdin) = input.stdin.as_mut() {
+                stdin.write_all(auth.as_bytes()).await?;
+            }
             input.send("interrupt", Some("probe-0"), json!({})).await
         }
         .await;
@@ -2263,7 +2311,7 @@ pwd -P > ran
         std::fs::create_dir(&work).unwrap();
         let wire = start(&exe, &work, "m").await.unwrap();
         let drain = wire.input.drain.as_ref().unwrap().0.abort_handle();
-        let observer = wire.owner.observer();
+        let observer = wire.owner.current();
         // NEG grace: cannot false-fail; detects a regression that finishes the drain early.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!drain.is_finished(), "the drain must run while chela lives");

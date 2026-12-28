@@ -423,6 +423,7 @@ async fn a_start_whose_model_was_removed_before_prepare_is_refused_and_spawns_no
         model: Some(model.clone()),
         ask: Default::default(),
         checked: None,
+        bot: false,
     };
     let (go_tx, go_rx) = mpsc::channel::<()>();
     let (done_tx, done_rx) = mpsc::channel();
