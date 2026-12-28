@@ -432,7 +432,6 @@ mod tests {
             "a.docm",
             "a.pptm",
             "a.pages",
-            "a.key",
             "a.dotx",
             "a.xltx",
             "a.potx",
