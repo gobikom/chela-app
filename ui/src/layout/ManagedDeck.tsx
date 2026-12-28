@@ -8,7 +8,7 @@ import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from
 import { type AllowAllFailed, type Bot, BOT_LIMIT, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
-import { createTaskStore, type PromptDisplay, type TaskStore } from "../bridge/store";
+import { createTaskStore, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
@@ -446,11 +446,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const store = stores.current.get(id);
     const info = meta.current.get(id);
     if (!store || !info) return null;
-    const { messages, running, taskInfo } = store.getState();
+    const { messages, running, taskInfo, notSent } = store.getState();
     const last = messages.length - 1;
     // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
-    return { id, ...info, ...(taskInfo?.historyId !== undefined && { historyId: taskInfo.historyId }), messages: running && messages[last]?.role === "assistant"
-      ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages };
+    return { id, ...info, ...(taskInfo?.historyId !== undefined && { historyId: taskInfo.historyId }), messages: savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
+      ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }) };
   }, []);
   // Quit (#483): the desktop asks the page to close every open task through the normal close path (no bot-notes request) and write the chats
   // before it stops anything. Cmd+Q, the app menu's Quit and closing the window reach it (not the Dock's Quit or a system shutdown).

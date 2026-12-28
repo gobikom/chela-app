@@ -1,6 +1,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
 import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { composeWithFiles } from "../chat/files-prompt";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -311,7 +312,7 @@ export type State = {
    * The level as the bridge last said it, in `task_info` and in the Safety state. `taskInfo` and `safety` above are
    * these two made to agree, so every place that shows the level shows the same one.
    */
-  reportedTask: State["taskInfo"];
+  reportedLevel: ReportedLevel | null;
   reportedSafety: SafetyState | null;
   /** Prompts the bridge gave back, oldest first, until dismissed. */
   notSent: NotSentPrompt[];
@@ -374,20 +375,29 @@ function unsureIfHeld(messages: Message[]): Message[] {
 /** How far a preset lets chela go. */
 const REACH: Record<SandboxPreset, number> = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2, "allow-all": 2 };
 
+/** What the running process reported about its level. The model and provider live in `taskInfo` alone. */
+type ReportedLevel = Pick<NonNullable<State["taskInfo"]>, "sandbox" | "askCommands" | "askUnmet">;
+
 /**
  * One level for every place that shows it. `task_info` and the Safety state both report the running chela; should they
  * ever differ, the looser of the two is shown, never the stricter.
  */
-function agreed(task: State["taskInfo"], safety: SafetyState | null): { taskInfo: State["taskInfo"]; safety: SafetyState | null } {
-  if (!task || !safety) return { taskInfo: task, safety };
+function agreed(info: State["taskInfo"], reported: ReportedLevel | null, safety: SafetyState | null): { taskInfo: State["taskInfo"]; safety: SafetyState | null } {
+  if (!info || !reported) return { taskInfo: info, safety };
+  const task = { ...info, sandbox: reported.sandbox };
+  delete task.askCommands;
+  delete task.askUnmet;
+  if (reported.askCommands) task.askCommands = true;
+  if (reported.askUnmet) task.askUnmet = true;
+  if (!safety) return { taskInfo: task, safety };
   const told = safety.level.sandbox;
   const sandbox = task.sandbox !== null && REACH[task.sandbox] > REACH[told] ? task.sandbox : told;
   const asks = task.askCommands === true && task.askUnmet !== true;
   const ask = safety.level.ask && asks;
-  const info = { ...task, sandbox: task.sandbox === null ? null : sandbox };
+  const shown = { ...task, sandbox: task.sandbox === null ? null : sandbox };
   // Asking that the Safety state says is off is not claimed; one that is wanted and cannot be has its own notice.
-  if (info.askCommands && !info.askUnmet && !safety.level.ask) delete info.askCommands;
-  return { taskInfo: info, safety: { ...safety, level: { sandbox, ask } } };
+  if (shown.askCommands && !shown.askUnmet && !safety.level.ask) delete shown.askCommands;
+  return { taskInfo: shown, safety: { ...safety, level: { sandbox, ask } } };
 }
 
 /** The reply without the marks a lost connection gave it (the turn it continues is running again). */
@@ -506,6 +516,20 @@ export function approvalReply(s: Pick<State, "approvalNonces">, id: string, deci
   return nonce === undefined ? null : { type: "approval_reply", id, nonce, decision };
 }
 
+/**
+ * The conversation as a saved chat keeps it: the messages, and each one given back as not sent in the place it was sent.
+ * Ids are numbered in the order messages are made, which is what gives the place.
+ */
+export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[] {
+  const order = (id: string) => Number(id.slice(1));
+  const all = [...s.messages];
+  for (const given of s.notSent) {
+    const at = all.findIndex((m) => order(m.id) > order(given.id));
+    all.splice(at === -1 ? all.length : at, 0, { id: given.id, role: "user", text: composeWithFiles(given.text, given.files ?? []), promptStatus: "unknown" });
+  }
+  return all;
+}
+
 /** One task's store. Everything a task owns lives here, including its message and Activity counters. */
 export type TaskStore = StoreApi<State>;
 
@@ -586,7 +610,7 @@ export function createTaskStore(): TaskStore {
     modelNotes: [],
     safety: null,
     safetyNotes: [],
-    reportedTask: null,
+    reportedLevel: null,
     reportedSafety: null,
     notSent: [],
     promptFate: (id, fate) => set((s) => {
@@ -783,7 +807,7 @@ export function createTaskStore(): TaskStore {
           case "safety": {
             const { changeable, level, pending, changing, failed } = event;
             const reportedSafety = { changeable, level, pending, changing, failed };
-            return { reportedSafety, ...agreed(s.reportedTask, reportedSafety) };
+            return { reportedSafety, ...agreed(s.taskInfo, s.reportedLevel, reportedSafety) };
           }
           case "safety_changed": {
             // A reply that ended with nothing in it is not drawn: a line placed after it would not be drawn either.
@@ -913,7 +937,8 @@ export function createTaskStore(): TaskStore {
             // it since is not known either, so no "no answer" is read from the next failure.
             const shown = s.taskInfo?.model;
             const missed = shown && info.model && info.model !== shown ? { ...switchedTo(s, info.model, info.provider), switched: null } : {};
-            return { ...missed, reportedTask: info, ...agreed(info, s.reportedSafety), switching, asked };
+            const reportedLevel = { sandbox: info.sandbox, ...(info.askCommands && { askCommands: true as const }), ...(info.askUnmet && { askUnmet: true as const }) };
+            return { ...missed, reportedLevel, ...agreed(info, reportedLevel, s.reportedSafety), switching, asked };
           }
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
