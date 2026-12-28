@@ -3,7 +3,10 @@ use crate::{
     changes::{ChangeSet, ChangedFiles},
     codes,
     helper_text::{AgentCall, AgentName},
-    protocol::{ActivityCategory, HelperKind, HelperStatus, HelperTool, StopReason, UiEvent},
+    protocol::{
+        ActivityCategory, HelperKind, HelperStatus, HelperTool, ModelSwitchCode, StopReason,
+        UiEvent,
+    },
     tool_detail::{ToolDetail, ToolKind},
 };
 use serde_json::{Value, json};
@@ -71,6 +74,8 @@ pub struct Session {
     /// their result and policy block are swallowed too. Bounded, cleared with `steps`.
     quiet_ids: HashSet<String>,
     model: Option<(String, crate::models::Provider)>,
+    /// `set_model` requests chela has not answered, oldest first.
+    switches: Vec<crate::protocol::PendingSwitch>,
     /// Steps dropped at the cap, and how many of those failed (totals only; see `TurnView::earlier`).
     earlier: (u32, u32),
     active: bool,
@@ -189,6 +194,12 @@ fn helper_status(raw: &Value) -> HelperStatus {
 /// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
 pub const AUTO_DENY_PREFIX: &str = "bridge-deny-";
 
+/// The most unanswered `set_model` requests kept.
+const MAX_PENDING_SWITCHES: usize = 32;
+
+/// Frame ids of `set_model` frames: their `input_ack` and `model_switch_result` carry it back.
+pub const MODEL_FRAME_PREFIX: &str = "bridge-model-";
+
 /// Shown to the UI in place of an approval id that is not a short token (#200). chela still gets
 /// its own id back in the denial; the UI and the logs never see it.
 pub const MALFORMED_APPROVAL_ID: &str = "bridge-malformed-approval";
@@ -274,6 +285,7 @@ impl Session {
             steps: self.steps.clone(),
             earlier: self.earlier,
             model: self.model.clone(),
+            switches: self.switches.clone(),
             phase: self.phase,
         }
     }
@@ -289,6 +301,26 @@ impl Session {
     }
 
     /// Keeps `step` for a socket that attaches mid-turn, dropping the oldest at the cap (counted in `earlier`).
+    /// A `set_model` was written to chela: it is pending until chela answers it.
+    pub fn switch_sent(&mut self, request: String, model: String) {
+        // chela's queue is far smaller; this only bounds frames it never answers.
+        if self.switches.len() >= MAX_PENDING_SWITCHES {
+            self.switches.remove(0);
+        }
+        self.switches
+            .push(crate::protocol::PendingSwitch { request, model });
+    }
+
+    /// The answer to the frame `id` (`bridge-model-<n>-<request>`), if this bridge sent it.
+    fn switch_answered(&mut self, id: &str, code: ModelSwitchCode) -> Option<UiEvent> {
+        let (_, request) = id.strip_prefix(MODEL_FRAME_PREFIX)?.split_once('-')?;
+        self.switches.retain(|s| s.request != request);
+        Some(UiEvent::ModelSwitchResult {
+            code,
+            request: request.to_owned(),
+        })
+    }
+
     fn record_step(&mut self, step: crate::turn_view::StepView) {
         self.phase = None;
         if self.steps.len() >= crate::turn_view::MAX_STEPS {
@@ -478,6 +510,7 @@ impl Session {
         self.helpers.clear();
         self.forget_agent_calls();
         self.pending_skill = None;
+        self.switches.clear();
         self.active = false;
         self.phase = None;
         self.commands_blocked = false;
@@ -679,6 +712,22 @@ impl Session {
             }
             "approval_request" => self.on_approval(v, &mut out),
             "approval_cancelled" => self.on_cancelled(v, &mut out),
+            // chela's one answer to an accepted `set_model`; only to a frame this bridge sent.
+            "model_switch_result" => {
+                let code = ModelSwitchCode::from_result(v["code"].as_str());
+                out.extend(self.switch_answered(&s(v, "id"), code));
+            }
+            "input_ack" if s(v, "input_id").starts_with(MODEL_FRAME_PREFIX) => {
+                // Accepted: the result follows at the turn boundary.
+                if v["status"] != "accepted" {
+                    let code = if v["reason"] == "queue_full" {
+                        ModelSwitchCode::QueueFull
+                    } else {
+                        ModelSwitchCode::Refused
+                    };
+                    out.extend(self.switch_answered(&s(v, "input_id"), code));
+                }
+            }
             "input_ack" => {
                 let input_id = s(v, "input_id");
                 self.ended.remove(&input_id);
@@ -1169,6 +1218,95 @@ mod tests {
         feed(&mut s, &[json!({"type":"turn_end","stop_reason":"done"})]);
         assert!(s.view().replay().is_empty(), "no turn is running");
         assert!(s.view().model.is_some(), "the model stays");
+    }
+
+    /// Every `model_switch_result` code and every refused `set_model` frame becomes one of the
+    /// fixed codes; one this bridge does not know is `unknown`, never passed through.
+    #[test]
+    fn set_model_answers_map_to_fixed_codes() {
+        use ModelSwitchCode::*;
+        let id = format!("{MODEL_FRAME_PREFIX}1-r1");
+        let mut s = Session::default();
+        for (code, want) in [
+            ("switched", Switched),
+            ("already_active", AlreadyActive),
+            ("invalid_model", InvalidModel),
+            ("restart_required", RestartRequired),
+            ("sign_in_required", SignInRequired),
+            ("build_failed", BuildFailed),
+            ("something_new", Unknown),
+        ] {
+            assert_eq!(
+                feed(
+                    &mut s,
+                    &[json!({"type":"model_switch_result","id":id,"code":code})]
+                ),
+                [UiEvent::ModelSwitchResult {
+                    code: want,
+                    request: "r1".into()
+                }],
+                "{code}"
+            );
+        }
+        let ack = |status: &str, reason: &str| json!({"type":"input_ack","input_id":id,"status":status,"reason":reason});
+        assert!(feed(&mut s, &[ack("accepted", "")]).is_empty());
+        for (reason, want) in [
+            ("queue_full", QueueFull),
+            ("not_permitted", Refused),
+            ("malformed", Refused),
+            ("something_new", Refused),
+        ] {
+            assert_eq!(
+                feed(&mut s, &[ack("rejected", reason)]),
+                [UiEvent::ModelSwitchResult {
+                    code: want,
+                    request: "r1".into()
+                }],
+                "{reason}"
+            );
+        }
+        // Not an answer to a frame of this bridge.
+        assert!(
+            feed(
+                &mut s,
+                &[json!({"type":"model_switch_result","id":"other","code":"switched"})]
+            )
+            .is_empty()
+        );
+        assert!(s.view().model.is_none(), "a result alone changes no model");
+    }
+
+    /// A result names the request it answers, by the id in its frame, never by position; an
+    /// answered request is no longer pending, the others still are.
+    #[test]
+    fn a_result_answers_the_request_its_id_names() {
+        let mut s = Session::default();
+        s.switch_sent("aa".into(), "m-a".into());
+        s.switch_sent("bb".into(), "m-b".into());
+        s.switch_sent("cc".into(), "m-c".into());
+        let pending = |s: &Session| {
+            let view = s.view();
+            view.switches
+                .into_iter()
+                .map(|p| p.request)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pending(&s), ["aa", "bb", "cc"]);
+        // The newest is refused first: the two older ones are not blamed for it.
+        let refused = json!({"type":"input_ack","input_id":format!("{MODEL_FRAME_PREFIX}3-cc"),
+            "status":"rejected","reason":"queue_full"});
+        assert_eq!(
+            feed(&mut s, &[refused]),
+            [UiEvent::ModelSwitchResult {
+                code: ModelSwitchCode::QueueFull,
+                request: "cc".into()
+            }]
+        );
+        assert_eq!(pending(&s), ["aa", "bb"]);
+        let done = json!({"type":"model_switch_result","id":format!("{MODEL_FRAME_PREFIX}2-bb"),
+            "code":"already_active"});
+        feed(&mut s, &[done]);
+        assert_eq!(pending(&s), ["aa"]);
     }
 
     #[test]

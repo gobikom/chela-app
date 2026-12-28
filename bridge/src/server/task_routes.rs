@@ -259,6 +259,7 @@ mod tests {
                 turn: watch::channel(Default::default()).0,
                 no_approval_notice: !approval_channel,
                 info: TASK_INFO.into(),
+                switch: None,
                 closing: closing.clone(),
                 managed_stopping: AtomicBool::new(false),
                 managed_active: watch::channel(false).0,
@@ -631,6 +632,146 @@ mod tests {
             barrier(&mut late).await; // a queued broadcast copy is skipped too
             server.abort();
         }
+    }
+
+    /// The host checks a `set_model` itself: only a model of the catalog that this task's chela
+    /// can run is queued for chela, whatever the page sends.
+    #[tokio::test]
+    async fn set_model_is_checked_by_the_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes = Arc::new(Routes::default());
+        let mut task = fixture();
+        let offered = [
+            "glm-5.2",
+            "glm-5.3",
+            "moonshot/kimi-k3",
+            "chatgpt-codex/gpt-6.2",
+            "agent/claude-sonnet-5",
+        ];
+        Arc::get_mut(&mut task.controller).unwrap().switch = Some((
+            "glm-5.2".into(),
+            Arc::new(move |model: &str| offered.contains(&model)),
+        ));
+        assert!(
+            routes
+                .publish(1, true, task.controller.clone(), |c| (c, ()))
+                .is_ok()
+        );
+        let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        for _ in 0..3 {
+            frame(&mut socket).await;
+        }
+        let set = |model: &str| {
+            let request = model.replace(['/', '.'], "-");
+            ClientMessage::text(
+                serde_json::json!({"type":"set_model","model":model,"request":request}).to_string(),
+            )
+        };
+        for (model, code) in [
+            // Another service that needs its own API key: chela was given only the start one.
+            ("moonshot/kimi-k3", "restart_required"),
+            ("agent/claude-sonnet-5", "restart_required"),
+            ("not-in-the-catalog", "invalid_model"),
+        ] {
+            socket.send(set(model)).await.unwrap();
+            assert_eq!(
+                frame(&mut socket).await,
+                serde_json::json!({"type":"model_switch_result","code":code,
+                    "request":model.replace(['/', '.'], "-")}),
+                "{model}"
+            );
+        }
+        barrier(&mut socket).await;
+        assert!(task.received.try_recv().is_err(), "nothing reaches chela");
+        for model in ["glm-5.3", "chatgpt-codex/gpt-6.2", "glm-5.2"] {
+            socket.send(set(model)).await.unwrap();
+            barrier(&mut socket).await;
+            assert_eq!(
+                timeout(LIMIT, task.received.recv()).await.unwrap(),
+                Some(UiCommand::SetModel {
+                    model: model.into(),
+                    request: model.replace(['/', '.'], "-"),
+                })
+            );
+        }
+        // The model in use is always a way back, also when it is no longer offered.
+        task.controller
+            .turn
+            .send_replace(crate::turn_view::TurnView {
+                model: Some((
+                    "turned-off".into(),
+                    crate::models::Provider::for_id("glm-5.2"),
+                )),
+                ..Default::default()
+            });
+        socket.send(set("turned-off")).await.unwrap();
+        barrier(&mut socket).await;
+        assert!(matches!(
+            timeout(LIMIT, task.received.recv()).await.unwrap(),
+            Some(UiCommand::SetModel { model, .. }) if model == "turned-off"
+        ));
+        server.abort();
+    }
+
+    /// A socket that lags loses `model_switched` for good. What follows `events_lost` names the
+    /// model in use and what is still pending, from the turn state. One thread and no await
+    /// between the sends: the socket cannot read before the 4-event channel dropped the first.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_dropped_model_switch_is_told_again_after_events_lost() {
+        let (task, port, server) = legacy_fixture().await;
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        for _ in 0..3 {
+            frame(&mut socket).await;
+        }
+        barrier(&mut socket).await;
+        let (model, provider) = (
+            "chatgpt-codex/gpt-6.2".to_owned(),
+            crate::models::Provider::for_id("chatgpt-codex/gpt-6.2"),
+        );
+        task.controller
+            .turn
+            .send_replace(crate::turn_view::TurnView {
+                model: Some((model.clone(), provider)),
+                switches: vec![crate::protocol::PendingSwitch {
+                    request: "next".into(),
+                    model: "glm-5.3".into(),
+                }],
+                ..Default::default()
+            });
+        let events = &task.controller.events;
+        events
+            .send(UiEvent::ModelSwitched {
+                model: model.clone(),
+                provider,
+            })
+            .unwrap();
+        for _ in 0..4 {
+            events.send(UiEvent::TurnStarted).unwrap();
+        }
+        assert_eq!(
+            frame(&mut socket).await,
+            serde_json::json!({"type":"error","code":"events_lost"})
+        );
+        let mut seen = Vec::new();
+        for _ in 0..7 {
+            seen.push(frame(&mut socket).await);
+        }
+        barrier(&mut socket).await;
+        assert!(
+            seen.iter().all(|f| f["type"] != "model_switched"),
+            "really dropped: {seen:?}"
+        );
+        let info = seen.iter().find(|f| f["type"] == "task_info").unwrap();
+        assert_eq!(info["model"], model);
+        assert_eq!(info["provider"], serde_json::to_value(provider).unwrap());
+        assert_eq!(
+            info["switch_pending"],
+            serde_json::json!([{"request":"next","model":"glm-5.3"}])
+        );
+        server.abort();
     }
 
     #[tokio::test]

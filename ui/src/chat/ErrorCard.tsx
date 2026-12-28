@@ -16,7 +16,7 @@ import { CopyCommand } from "../ui/CopyCommand";
  * claim about the folder or about when a limit resets (the app cannot know), signs nobody in, and replays nothing:
  * "send your message again" means the person sends it.
  */
-export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTask, startingReason = null, managed = true, replyNumber = null }: {
+export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTask, startingReason = null, managed = true, replyNumber = null, canChangeHere = false }: {
   reason: TurnFailureReason;
   /** The fixed class the bridge gave a generic failure (`unknown`, `claude_code_failed`): shown as "Details: <class>" so it can be reported. Never text from chela. */
   detail?: FailureClass | null;
@@ -32,6 +32,8 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
   managed?: boolean;
   /** Set when the chat holds several cards of this reason (#518): the card's landmark name then carries the number of the reply it belongs to, so no two are named alike. */
   replyNumber?: number | null;
+  /** This task's model can be changed, and there is another one to change to. */
+  canChangeHere?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -72,7 +74,7 @@ export function ErrorCard({ reason, detail = null, provider, canSwitch, onNewTas
     ? fixKey === "fix_app_key" ? t("err.sign_in_required.fix_app_key", { settings: t("settings.title"), ai: t("settings.tab.ai") })
     : t(`err.sign_in_required.${fixKey}`, { service })
     : reason === "usage_limit" ? t(canSwitch ? "err.usage_limit.fix" : "err.usage_limit.fix_wait")
-      : reason === "model_unavailable" ? t(canSwitch ? "err.model_unavailable.fix" : "err.model_unavailable.fix_none")
+      : reason === "model_unavailable" ? t(canChangeHere ? "err.model_unavailable.fix_here" : canSwitch ? "err.model_unavailable.fix" : "err.model_unavailable.fix_none")
         : reason === "unknown" ? t(managed ? "err.unknown.fix" : "err.unknown.fix_single")
           : reason === "context_too_long" || reason === "claude_code_failed" ? t(managed ? `err.${reason}.fix` : `err.${reason}.fix_single`)
           : t(`err.${reason}.fix`);

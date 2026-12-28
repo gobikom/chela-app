@@ -383,6 +383,23 @@ impl State {
     }
 }
 
+impl Owner {
+    /// Reads the catalog of the latest published snapshot: the one list of models a task may be
+    /// switched to.
+    pub(crate) fn offered(&self) -> crate::models::Offered {
+        let state = self.0.clone();
+        Arc::new(move |model| {
+            state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .snapshot
+                .models
+                .get(model)
+                .is_some()
+        })
+    }
+}
+
 impl Transport {
     pub fn view(&self) -> View {
         self.0.lock().unwrap().view()

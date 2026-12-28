@@ -20,6 +20,7 @@ import { PageTabs } from "../src/ui/PageTabs";
 import { Popover } from "../src/ui/Popover";
 import { Dialog } from "../src/ui/Dialog";
 import { ScrollFade } from "../src/ui/ScrollFade";
+import { RadioRow } from "../src/ui/RadioRow";
 import { RowButton } from "../src/ui/RowButton";
 import { Progress } from "../src/ui/Progress";
 import { Segmented } from "../src/ui/Segmented";
@@ -291,6 +292,14 @@ function NavItems() {
 
 function RowButtons() {
   return (
+    <>
+    <Section primitive="RadioRow">
+      <div role="radiogroup" aria-label="RadioRow" className="flex w-80 flex-col gap-px">
+        <RadioRow checked name="claude-sonnet-5" note="Claude" />
+        <RadioRow checked={false} tabIndex={-1} name="gpt-6.2" note="ChatGPT" />
+        <RadioRow checked={false} tabIndex={-1} blocked name="claude-opus-5" note="Claude" tag={<Badge tone="inert">New task only</Badge>} />
+      </div>
+    </Section>
     <Section primitive="RowButton">
       <Row label="in a list">
         <Card as="ul" variant="list" size="sm" className="w-80">
@@ -302,6 +311,7 @@ function RowButtons() {
       </Row>
       <Row label="focus (Tab)"><span className="text-13 text-muted">Hover: ctl-h fill. Tab: an inset 2px ring, no gap.</span></Row>
     </Section>
+    </>
   );
 }
 

@@ -319,7 +319,7 @@ fn existing_url_file_is_refused() {
 fn pid_recording_chela(dir: &Path, fake: &Path, pidfile: &Path) -> std::path::PathBuf {
     let wrapper = dir.join("wrapper");
     let script = format!(
-        "#!/bin/sh\necho $$ > '{}'\nexec '{}' 2>/dev/null\n",
+        "#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\necho $$ > '{}'\nexec '{}' 2>/dev/null\n",
         pidfile.display(),
         fake.display()
     );

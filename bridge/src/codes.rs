@@ -93,6 +93,7 @@ const EVENT_TYPES: &[&str] = &[
     "message_delta",
     "message_delta_reset",
     "model_switch",
+    "model_switch_result",
     "phase_change",
     "plan_progress",
     "plan_proposed",

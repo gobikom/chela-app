@@ -68,6 +68,7 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `Checkbox` | A choice that waits for a button (pick chats, then Import). Native checkbox, 20px box, `control` border, checked = `switch-on` fill + `switch-on-thumb` tick; optional `label` + `description`; `aria-disabled` keeps it focusable but blocks the change. Never for a setting that applies at once (use `Switch`). |
 | `Card` | Every boxed surface (`rounded-xl`, hairline edge, no shadow). `variant` plain / list (rows with hairlines) / interactive (button card) / selectable (label around a radio) / dashed (empty state, add tile); `pad` xs / sm / md / lg; optional `header`. |
 | `Disclosure` | A collapsible group: a full-width header button (`aria-expanded`, chevron, label, optional count Badge) and a body shown only while open. `variant="row"` is one quiet list row (a chat step) that opens to its body, chevron last. `describedBy` names an element whose text is the button's description (a changing line kept out of its name). |
+| `RadioRow` | One choice in a popover `radiogroup`, as a button: tile, name, note, an optional `tag`; checked = `ctl-h` fill and a tick; `blocked` = `aria-disabled` with `dim` text, its `tag` saying why. A press chooses; arrows only move focus. |
 | `RowButton` | A whole list row as one button, inside `Card variant="list"` (hover `ctl-h`, inset focus ring; `selected` = `ctl-h` fill + `aria-current`). For a row that opens something. |
 | `NavItem` | A sidebar row on the `panel`: icon + label (expanded, 232px sidebar) or icon-only with a tooltip (collapsed, 56px rail). Idle `text2`, hover `ctl`, the open screen `ctl-h` + `aria-current="page"`, inset focus ring. Optional key hint, count badge or dot (drawn by CSS, the accessible `name` carries the count); `wrap` lets a long label take more lines instead of an ellipsis; `sub` is a second line under the label (a chip), which the `name` must say too. |
 | `PageTabs` | A tablist with a panel (roving tabindex, arrows, Home / End). |
@@ -80,6 +81,8 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `DropSurface` | Where files being dragged would land (`rounded-xl`, 2px dashed `ring` edge, `title` and optional `hint`). It takes no events; the caller shows it only while a drag is over. |
 | `ChelaMark`, `Icon` | The brand mark (no tile in the app) and stroke icons. |
 | `ProviderTile` | The 16px tile with the first letter of an AI service, beside a model name. Tokens only (accent tint, `accent-t`); flat inside an `aria-disabled` chip. Decoration: the service is also named in words. |
+
+**Change of model in a task** (`layout/TaskModelMenu.tsx`, `chat/ModelSwitch.tsx`): the menu and the buttons of its notices all call `SwitchModelContext`, the one path that sends `set_model`; it asks in a `Dialog` first when the model is another company's, so no new button may send around it. The status line above the message box is one line, with no buttons, while an approval waits (the approval card keeps the room).
 
 Pass `className` for **layout only** (margin, width, shrink); colour, size, radius and weight come from props.
 

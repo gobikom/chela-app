@@ -54,7 +54,8 @@ pub(super) async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> boo
     .unwrap()
 }
 
-/// A fake chela that records its argv `$7` (the model) and then idles.
+/// A fake chela that records its argv `$7` (the model) and then idles. It does not answer
+/// `doctor`, the capability probe a task start runs first.
 pub(super) fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let record = dir.join("model.rec");
     let exe = dir.join("fixture");
@@ -62,6 +63,7 @@ pub(super) fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         &exe,
         format!(
             r#"#!/bin/sh
+[ "$1" = doctor ] && exit 2
 printf '%s\n' "$7" >> '{}'
 read -r _init && read -r _probe || exit 1
 printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.50.0"}}'
@@ -224,4 +226,44 @@ async fn a_legacy_default_offers_no_models() {
     assert_eq!(rejected["reason"], "model_not_offered");
     assert_eq!(managed.has_queued(), Some(false));
     managed.close_listener();
+}
+
+/// One start runs `chela doctor` once, before the lifecycle lock: with its answer (or none, from
+/// a doctor that never ends) in [`TaskStart::checked`], `prepare` does not run it again. A lack
+/// of an answer is not remembered, so without `checked` the second case would count two runs.
+#[tokio::test(flavor = "current_thread")]
+async fn a_start_runs_doctor_once_and_not_again_under_the_lock() {
+    for (doctor, answered, wait) in [
+        (r#"printf '{"allow_set_model":true}'; exit 0"#, true, LIMIT),
+        ("exec sleep 30", false, Duration::from_millis(500)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, _record) = fixture(dir.path());
+        let runs = dir.path().join("doctor.rec");
+        let script = fs::read_to_string(&exe).unwrap().replace(
+            r#"[ "$1" = doctor ] && exit 2"#,
+            &format!(
+                "if [ \"$1\" = doctor ]; then echo run >> '{}'; {doctor}; fi",
+                runs.display()
+            ),
+        );
+        fs::write(&exe, script).unwrap();
+        let managed = Managed::default();
+        managed
+            .start(config(dir.path(), &exe, "agent/claude-sonnet-5"), &[], None)
+            .unwrap();
+        let checked = managed.check_chela(wait);
+        assert_eq!(checked.map(|c| c.answered()), Some(answered), "{doctor}");
+        let start = TaskStart {
+            checked,
+            ..managed.launch_start_checked(checked)
+        };
+        let life = life();
+        let pending = life
+            .prepare(|| managed.prepare(start.clone()))
+            .unwrap()
+            .unwrap();
+        let _ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
+        assert_eq!(fs::read_to_string(&runs).unwrap(), "run\n", "{doctor}");
+    }
 }

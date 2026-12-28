@@ -1,0 +1,21 @@
+[
+  ["agent/sonnet", "agent/sonnet", true],
+  ["agent/sonnet", "agent/opus", false],
+  ["agent/sonnet", "chatgpt-codex/gpt-6.2", true],
+  ["agent/sonnet", "grok-sub/grok-4.7", true],
+  ["agent/sonnet", "claude-sonnet-5", false],
+  ["agent/sonnet", "gpt-6.2", false],
+  ["agent/sonnet", "deepseek-chat", false],
+  ["agent/sonnet", "glm-5.3", false],
+  ["agent/sonnet", "opencode/glm-5.3", false],
+  ["chatgpt-codex/gpt-6.2", "agent/sonnet", false],
+  ["chatgpt-codex/gpt-6.2", "chatgpt-codex/gpt-6.2-mini", true],
+  ["chatgpt-codex/gpt-6.2", "gpt-6.2", false],
+  ["opencode/glm-5.3", "opencode/deepseek-v4.1-flash", true],
+  ["opencode/glm-5.3", "glm-5.3", false],
+  ["claude-sonnet-5", "claude-opus-5", true],
+  ["gpt-6.2", "o3-mini", true],
+  ["gpt-6.2", "claude-sonnet-5", false],
+  ["chela/gpt-6.2", "chela/gpt-6.2", false],
+  ["gpt-6.2", "chela/gpt-6.2", false]
+]

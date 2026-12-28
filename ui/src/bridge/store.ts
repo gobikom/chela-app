@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
-import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -155,6 +155,8 @@ function withoutPreview(m: Message): Message {
 
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
 
+export type ModelNote = { after: string | null; from: string; model: string; provider: Provider };
+
 export type State = {
   activity: { id: number; category: ActivityCategory }[];
   connection: Connection;
@@ -281,7 +283,25 @@ export type State = {
     /** This chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0, chela#536); without it skills stay off there. */
     skillsOnClaudeCode?: true;
     /** The id this open chat is saved under when its task closes (#488): the desktop also keeps a safety copy of it under the same id. */
-    historyId?: string } | null;
+    historyId?: string;
+    /** The task's model can be changed; this is the one it was started with. */
+    switchFrom?: string; /** This task's chela is too old to change models. */ switchUnmet?: true; /** Whether it can was not found out. */ switchUnchecked?: true } | null;
+  /** The `set_model` requests not answered yet, oldest first: the last one is what the next turn gets. The host's `task_info` restores them. */
+  switching: PendingSwitch[];
+  /** The model each request this page knows of asked for: a result is matched by its request, never by position. */
+  asked: Record<string, string>;
+  /** The last change that did not happen, until the next one or the next message. */
+  switchFailure: { code: ModelSwitchCode; to: string } | null;
+  /** A change the engine confirmed and no reply has finished since. */
+  switched: { from: string; to: string } | null;
+  /** The first reply after a change failed with nothing to show: the message is still in the chat. */
+  unanswered: { from: string; to: string } | null;
+  /** "Now using X" lines: each stands after message `after` (null: before any message). Only the engine's confirmation adds one. */
+  modelNotes: ModelNote[];
+  /** A `set_model` for `to` was written to the socket. */
+  noteSwitch: (request: string, to: string) => void;
+  /** It could not be written. */
+  switchNotSent: (to: string) => void;
   /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
   stopped: StopReason | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
@@ -389,7 +409,11 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     : s.steps;
   // A recorded failure overrides a clean stop reason (fail closed) and any later "interrupted" cause.
   const failed = s.failure !== null;
+  // The first reply on a new model: a failure with no words and no steps is told as the model's.
+  const reply = [...s.messages].reverse().find((m) => m.role === "assistant" || m.role === "user");
+  const silent = s.stepTotal === 0 && (reply?.role !== "assistant" || (reply.text === "" && reply.preview === undefined));
   return {
+    ...(s.switched && { switched: null, ...(failed && silent && { unanswered: s.switched }) }),
     running: false,
     turnOwner: [...s.messages].reverse().find((m) => m.role === "assistant")?.id ?? null,
     turnStartedAt: null,
@@ -424,6 +448,29 @@ export function approvalReply(s: Pick<State, "approvalNonces">, id: string, deci
 
 /** One task's store. Everything a task owns lives here, including its message and Activity counters. */
 export type TaskStore = StoreApi<State>;
+
+/** The model and its provider change together, so the tile never shows the old service beside the new model. */
+function switchedTo(s: State, model: string, provider: Provider): Partial<State> {
+  const info = s.taskInfo;
+  if (!info || info.model === model) return info ? { taskInfo: { ...info, provider } } : {};
+  const taskInfo = { ...info, model, provider };
+  const from = info.model ?? "";
+  // Between turns: under the last reply, above a message already waiting for the new model.
+  const anchor = [...s.messages].reverse().find((m) => m.role === "assistant") ?? s.messages.at(-1);
+  const after = anchor?.id ?? null;
+  const before = s.modelNotes.at(-1);
+  // Two changes with nothing between them are one line, and none when the first model is back.
+  const same = before !== undefined && before.after === after;
+  const origin = same ? before.from : from;
+  const rest = same ? s.modelNotes.slice(0, -1) : s.modelNotes;
+  const back = origin === model;
+  return {
+    taskInfo,
+    modelNotes: back ? rest : [...rest, { after, from: origin, model, provider }],
+    switched: back || from === "" ? null : { from: origin, to: model },
+    unanswered: null,
+  };
+}
 
 /**
  * Build one task's store, fed only by protocol events and by the user's own sent prompts. There is no
@@ -471,6 +518,14 @@ export function createTaskStore(): TaskStore {
     skillOut: null,
     skillSeq: 0,
     taskInfo: null,
+    switching: [],
+    asked: {},
+    switchFailure: null,
+    switched: null,
+    unanswered: null,
+    modelNotes: [],
+    noteSwitch: (request, to) => set((s) => ({ switching: [...s.switching, { request, model: to }], asked: { ...s.asked, [request]: to }, switchFailure: null, unanswered: null })),
+    switchNotSent: (to) => set({ switchFailure: { code: "refused", to } }),
     stopped: null,
     error: null,
     // A reconnect cannot know whether a turn is still streaming (the bridge sends no snapshot
@@ -486,6 +541,9 @@ export function createTaskStore(): TaskStore {
         preview: null,
         previewOut: null,
         previewNext: null,
+        // The new socket's `task_info` says which model is in use and which requests are still pending.
+        switching: [],
+        asked: {},
         // A request is per socket: one in flight is lost with it, and the open details read as unavailable, not as loading forever.
         skillOut: null,
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
@@ -494,7 +552,7 @@ export function createTaskStore(): TaskStore {
     addUser: (text, promptStatus, note, earlier, files) => {
       const id = nextId();
       const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
-      set((s) => ({ messages: [...s.messages, message], error: null }));
+      set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null }));
       return id;
     },
     settlePrompt: (id, promptStatus) => set((s) => ({
@@ -641,8 +699,15 @@ export function createTaskStore(): TaskStore {
             // A replay's steps older than the ones it carries: they count in the turn's totals, though no row shows them.
             return s.running ? { stepTotal: s.stepTotal + event.steps, stepFailed: s.stepFailed + event.failed } : {};
           case "model_switched":
-            // The model and its provider change together, so the tile never shows the old service beside the new model.
-            return s.taskInfo ? { taskInfo: { ...s.taskInfo, model: event.model, provider: event.provider } } : {};
+            return switchedTo(s, event.model, event.provider);
+          case "model_switch_result": {
+            const to = s.asked[event.request];
+            if (to === undefined) return {};
+            const asked = Object.fromEntries(Object.entries(s.asked).filter(([request]) => request !== event.request));
+            const switching = s.switching.filter((pending) => pending.request !== event.request);
+            const fine = event.code === "switched" || event.code === "already_active";
+            return { switching, asked, ...(!fine && { switchFailure: { code: event.code, to } }) };
+          }
           case "turn_ended":
             // chela skipped a prompt that repeats the one just sent: no turn ran, so the person is told by one fixed line (the refusal line's place), never by chela's text.
             return { ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now), helpers: stopHelpers(s.helpers, now, CLEAN.has(event.stop_reason) && s.failure === null && !s.stopSent), ...(event.stop_reason === "duplicate_skipped" && { error: "duplicate_skipped" }) };
@@ -656,6 +721,8 @@ export function createTaskStore(): TaskStore {
               ...endTurn(s, false, undefined, now),
               helpers: stopHelpers(s.helpers, now),
               stopped: event.reason,
+              switching: [],
+              asked: {},
             };
           case "error":
             // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
@@ -739,8 +806,17 @@ export function createTaskStore(): TaskStore {
               skillDetail: event.status === "ok" ? { name: out.name, status: "ok", description: event.description } : { name: out.name, status: event.status },
             };
           }
-          case "task_info":
-            return { taskInfo: { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.history_id && { historyId: event.history_id }) } };
+          case "task_info": {
+            const info = { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.history_id && { historyId: event.history_id }), ...(event.switch_from && { switchFrom: event.switch_from }), ...(event.switch_unmet && { switchUnmet: true as const }), ...(event.switch_unchecked && { switchUnchecked: true as const }) };
+            // The host's list replaces this page's: after a reconnect or lost events it is what is still pending.
+            const switching = event.switch_pending ?? [];
+            const asked = { ...s.asked, ...Object.fromEntries(switching.map((pending) => [pending.request, pending.model])) };
+            // A model other than the one shown: it changed while the event of that was lost. Whether a reply answered on
+            // it since is not known either, so no "no answer" is read from the next failure.
+            const shown = s.taskInfo?.model;
+            const missed = shown && info.model && info.model !== shown ? { ...switchedTo(s, info.model, info.provider), switched: null } : {};
+            return { ...missed, taskInfo: info, switching, asked };
+          }
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI
             // must not answer (the bridge's malformed placeholder, or not a short token) still counts as a wait,

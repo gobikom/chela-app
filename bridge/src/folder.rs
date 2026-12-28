@@ -114,6 +114,8 @@ pub struct TaskStart {
     pub model: Option<crate::models::ModelId>,
     /// "Ask before running commands" (macOS; Linux tasks always have the approval channel).
     pub ask: AskCommands,
+    /// What chela's `doctor` said, when the host asked before the start ([`crate::app::check_chela`]).
+    pub checked: Option<crate::wire::ChelaCheck>,
 }
 
 /// What a new task does about "Ask before running commands".
