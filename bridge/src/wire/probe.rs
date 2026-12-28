@@ -9,7 +9,7 @@ use std::{
     io::Read as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, MutexGuard, mpsc},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
     time::{Duration, SystemTime},
 };
 
@@ -80,6 +80,7 @@ fn put(known: &mut Vec<(Key, bool)>, key: Key, available: bool) {
 }
 
 /// `program` is the resolved path the task launch executes.
+#[cfg(test)]
 pub(crate) fn available(program: &Path, wait: Duration) -> bool {
     let Some(before) = key(program) else {
         return false;
@@ -90,8 +91,9 @@ pub(crate) fn available(program: &Path, wait: Duration) -> bool {
     ask(program, wait, before).is_some_and(|out| says_available(&out))
 }
 
-/// What one task start needs to know about its chela, from at most one `doctor` run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What one task start needs to know about its chela, from at most one `doctor` run. The
+/// default is no answer about no file.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ChelaCheck {
     /// The approval channel. `None`: no answer.
     pub(crate) available: Option<bool>,
@@ -99,6 +101,18 @@ pub struct ChelaCheck {
     /// end in time, or output that is not a report). A chela with no `doctor` at all ends with
     /// nothing on stdout: that is a "no".
     pub(crate) set_model: Option<bool>,
+    /// The file that was asked, as it was before it was asked.
+    of: Option<Key>,
+}
+
+/// Without the file: its path goes into no log.
+impl std::fmt::Debug for ChelaCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChelaCheck")
+            .field("available", &self.available)
+            .field("set_model", &self.set_model)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ChelaCheck {
@@ -106,35 +120,59 @@ impl ChelaCheck {
     pub fn answered(&self) -> bool {
         self.set_model.is_some()
     }
+
+    /// Whether a new task here may be told to ask before commands. `None`: there is no such
+    /// choice (Linux, where every task has the channel).
+    pub fn ask_support(&self) -> Option<bool> {
+        match std::env::consts::OS {
+            "linux" => None,
+            "macos" => Some(self.available == Some(true)),
+            _ => Some(false),
+        }
+    }
+
+    /// A "cannot ask" that is only the lack of an answer: chela is to be asked again.
+    pub fn ask_unanswered(&self) -> bool {
+        cfg!(target_os = "macos") && self.available != Some(true) && !self.answered()
+    }
+
+    /// This answer if `program` is still the file that gave it, else no answer.
+    pub(crate) fn of_program(self, program: &Path) -> Self {
+        if self.of.is_some() && self.of == key(program) {
+            self
+        } else {
+            Self::default()
+        }
+    }
 }
 
 /// `program` is the resolved path the task launch executes.
 pub(crate) fn look(program: &Path, wait: Duration) -> ChelaCheck {
-    let none = ChelaCheck {
-        available: None,
-        set_model: None,
-    };
     let Some(before) = key(program) else {
-        return none;
+        return ChelaCheck::default();
     };
     let cached = |list: &[(Key, bool)]| list.iter().find(|(k, _)| *k == before).map(|(_, a)| *a);
     let available = cached(&known());
     let set_model = cached(&set_model_known());
+    let of = Some(before.clone());
     if available.is_some() && set_model.is_some() {
         return ChelaCheck {
             available,
             set_model,
+            of,
         };
     }
     let Some(out) = ask(program, wait, before) else {
         return ChelaCheck {
             available,
             set_model,
+            of,
         };
     };
     ChelaCheck {
         available: available.or_else(|| Some(says_available(&out))),
         set_model: set_model.or_else(|| read_set_model(&out)),
+        of,
     }
 }
 
@@ -159,7 +197,7 @@ fn read_set_model(stdout: &[u8]) -> Option<bool> {
 /// One `doctor` run, remembering what it answered. Nothing is remembered when the file changed
 /// while it answered.
 fn ask(program: &Path, wait: Duration, before: Key) -> Option<Vec<u8>> {
-    let out = report(program, wait)?;
+    let out = shared_report(program, wait, &before)?;
     if key(program).as_ref() == Some(&before) {
         if says_available(&out) {
             remember(before.clone(), true);
@@ -170,6 +208,59 @@ fn ask(program: &Path, wait: Duration, before: Key) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// A `doctor` run that others can wait for: its output, once it has ended.
+#[derive(Default)]
+struct Flight {
+    out: Mutex<Option<Option<Vec<u8>>>>,
+    ended: Condvar,
+}
+
+/// The runs under way, at most one per file.
+static FLIGHTS: Mutex<Vec<(Key, Arc<Flight>)>> = Mutex::new(Vec::new());
+
+fn flights() -> MutexGuard<'static, Vec<(Key, Arc<Flight>)>> {
+    FLIGHTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`report`], run once for callers that ask about the same file at the same time. A caller that
+/// joins waits no longer than its own `wait`.
+fn shared_report(program: &Path, wait: Duration, key: &Key) -> Option<Vec<u8>> {
+    let (flight, leads) = {
+        let mut flights = flights();
+        match flights.iter().find(|(k, _)| k == key) {
+            Some((_, flight)) => (flight.clone(), false),
+            None => {
+                let flight = Arc::new(Flight::default());
+                flights.push((key.clone(), flight.clone()));
+                (flight, true)
+            }
+        }
+    };
+    if leads {
+        let out = report(program, wait);
+        flights().retain(|(_, other)| !Arc::ptr_eq(other, &flight));
+        *flight.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(out.clone());
+        flight.ended.notify_all();
+        return out;
+    }
+    let out = flight.out.lock().unwrap_or_else(PoisonError::into_inner);
+    let (out, _) = flight
+        .ended
+        .wait_timeout_while(out, wait, |out| out.is_none())
+        .unwrap_or_else(PoisonError::into_inner);
+    out.clone().flatten()
+}
+
+/// How many callers hold the run now under way for `program`.
+#[cfg(test)]
+fn callers(program: &Path) -> usize {
+    let key = key(program);
+    flights()
+        .iter()
+        .find(|(k, _)| Some(k) == key.as_ref())
+        .map_or(0, |(_, flight)| Arc::strong_count(flight) - 1)
 }
 
 /// chela refused the flags at a start although it said it had them: "no" for this file.

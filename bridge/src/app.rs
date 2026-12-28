@@ -26,7 +26,7 @@ use std::{
 };
 use tokio::task::JoinHandle;
 use tower_http::services::ServeDir;
-pub use wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset, ask_support};
+pub use wire::{DEFAULT_SANDBOX, SANDBOX_CHOICE, SandboxPreset};
 
 /// Variables a host adds to the environment of a chela it starts, read at each spawn. The
 /// argument is the model the task runs, so the host can supply only that model's provider key.
@@ -540,6 +540,11 @@ pub fn check_chela(executable: &Path, wait: std::time::Duration) -> wire::ChelaC
     wire::check(executable, wait)
 }
 
+/// `check` if `executable` is still the file that gave it, else no answer. It runs nothing.
+pub fn current_check(executable: &Path, check: wire::ChelaCheck) -> wire::ChelaCheck {
+    wire::current(executable, check)
+}
+
 /// Stage one of a staged start, synchronous and runtime-free: binds 127.0.0.1 (B18), then
 /// spawns chela. A bind failure spawns nothing. Once it returns `Ok`, the [`Startup`] is
 /// the only stop-capable handle on chela; the [`Pending`] work holds none.
@@ -644,7 +649,7 @@ fn prepare_driver(
         wants_ask == AskCommands::On,
         &extra_env,
         wire::WRITE_TIMEOUT,
-        start.checked,
+        start.checked.clone(),
         wire::Resume {
             id_file: id_path.as_deref(),
             session: None,

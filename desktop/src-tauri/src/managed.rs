@@ -12,7 +12,7 @@ use chela_bridge::{
         Language, MAX_RECENT_FOLDERS, Management, ModelId, Preferences, SANDBOX_CHOICE,
         SafetyPreference, SetupCheck, Startup, TaskCommand, TaskDriver, TaskPending, TaskPhase,
         TaskReady, TaskServer, TaskSnapshot, TaskStart, TaskStatus, Teardown, TextSize, Theme,
-        WorkFolder, ask_support,
+        WorkFolder,
     },
     bots::{self, Bot},
     manager_owner::{AllowAllFailed, AllowAllFailure, Revision},
@@ -81,6 +81,10 @@ struct Session {
     /// Whether the configured chela can ask before running commands (macOS, and Windows as
     /// `Some(false)`). `None`: not asked yet, or Linux, where every task already has the channel.
     ask_available: Option<bool>,
+    /// The "cannot" above is only the lack of an answer, so chela is to be asked again.
+    ask_unanswered: bool,
+    /// Something is already asking again ([`Managed::check_ask_until_answered`]).
+    ask_retrying: bool,
     /// The latest Allow all starts that failed for a known reason, oldest first (at most 2).
     allow_all_failed: Vec<AllowAllFailed>,
     setup_inputs: Option<SetupInputs>,
@@ -132,6 +136,12 @@ impl Session {
         }
     }
 }
+
+/// How long the `doctor` run of the launch task, and of a later check, may take.
+pub(crate) const LAUNCH_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The first and the longest pause before a chela that gave no answer is asked again.
+pub(crate) const ASK_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const ASK_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Logged once when a legacy default turns model choice off. Fixed text: never the id (#21).
 const LEGACY_MODEL: &str =
@@ -511,6 +521,8 @@ impl Managed {
             bots,
             setup_check: None,
             ask_available: None,
+            ask_unanswered: false,
+            ask_retrying: false,
             allow_all_failed: Vec::new(),
             setup_inputs: None,
             reset_notice,
@@ -530,30 +542,32 @@ impl Managed {
     /// `TaskStart::default()`, so the argv is unchanged. The folder stays the configured one.
     #[cfg(test)]
     pub(crate) fn launch_start(&self) -> TaskStart {
-        self.launch_start_checked(None)
+        let checked = self.check_chela(LAUNCH_CHECK_WAIT);
+        TaskStart {
+            checked: None,
+            ..self.launch_start_checked(checked)
+        }
     }
 
-    /// [`Self::launch_start`] after [`Self::check_chela`]: a chela that gave that check no answer
-    /// is not asked a second time about asking before commands: the wish counts as unmet.
+    /// [`Self::launch_start`] from what [`check_chela`](chela_bridge::app::check_chela) found. It
+    /// runs no chela: it is called on the acting thread, under the lifecycle lock. Without an
+    /// answer from the chela file as it is now, a saved wish to be asked is unmet.
     pub(crate) fn launch_start_checked(&self, checked: Option<ChelaCheck>) -> TaskStart {
-        // Asked before the session lock is taken again: it runs chela. A launch must not fail
-        // on the saved switch, so an unmet wish starts without asking and the task says so.
-        let ask = if self.saved_ask() {
-            if checked.is_none_or(|check| check.answered()) {
-                self.refresh_ask_availability();
-                match self.ask_available() {
-                    Some(true) => AskCommands::On,
-                    Some(false) => AskCommands::Unmet,
-                    None => AskCommands::Off,
-                }
-            } else if cfg!(any(target_os = "macos", windows)) {
-                AskCommands::Unmet
-            } else {
-                // This system has no such switch.
-                AskCommands::Off
-            }
-        } else {
-            AskCommands::Off
+        let current = self
+            .chela_path()
+            .zip(checked.clone())
+            .map_or_else(ChelaCheck::default, |(chela, check)| {
+                chela_bridge::app::current_check(&chela, check)
+            });
+        self.note_ask_check(&current);
+        // A launch must not fail on the saved switch, so an unmet wish starts without asking
+        // flags; the task says so and nothing is sent to it.
+        let ask = match current.ask_support() {
+            _ if !self.saved_ask() => AskCommands::Off,
+            Some(true) => AskCommands::On,
+            Some(false) => AskCommands::Unmet,
+            // This system has no such switch.
+            None => AskCommands::Off,
         };
         let session = self.session();
         let Some(session) = session.as_ref() else {
@@ -591,24 +605,69 @@ impl Managed {
             .is_some_and(|session| session.preferences.ask_commands == Some(true))
     }
 
-    fn ask_available(&self) -> Option<bool> {
+    /// Records what a check said about asking. `true`: what the page is told changed.
+    fn note_ask_check(&self, check: &ChelaCheck) -> bool {
+        let mut session = self.session();
+        let Some(session) = session.as_mut() else {
+            return false;
+        };
+        let found = check.ask_support();
+        let changed = session.ask_available != found;
+        session.ask_available = found;
+        session.ask_unanswered = check.ask_unanswered();
+        changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ask_available(&self) -> Option<bool> {
         self.session().as_ref().and_then(|s| s.ask_available)
     }
 
     /// Asks the configured chela again (cheap while the same binary said yes) and records the
     /// answer. Blocking, never under the session lock. `true`: it changed, so publish.
-    pub(crate) fn refresh_ask_availability(&self) -> bool {
-        let Some(chela) = self.session().as_ref().map(|s| s.config.chela.clone()) else {
-            return false;
-        };
-        let found = ask_support(&chela);
-        let mut session = self.session();
-        let Some(session) = session.as_mut() else {
-            return false;
-        };
-        let changed = session.ask_available != found;
-        session.ask_available = found;
-        changed
+    pub(crate) fn refresh_ask_availability(&self, wait: std::time::Duration) -> bool {
+        self.check_chela(wait)
+            .is_some_and(|check| self.note_ask_check(&check))
+    }
+
+    /// Asks once; while chela gives no answer, asks again after `pause`, twice as long each
+    /// time and never more than [`ASK_RETRY_MAX`], until it answers or the app closes. One such
+    /// loop at a time: a call made while one runs only asks once.
+    pub(crate) async fn check_ask_until_answered<A, P>(
+        &self,
+        mut ask: impl FnMut() -> A,
+        mut pause: impl FnMut(std::time::Duration) -> P,
+    ) where
+        A: std::future::Future<Output = ()>,
+        P: std::future::Future<Output = ()>,
+    {
+        ask().await;
+        {
+            let mut session = self.session();
+            match session.as_mut() {
+                Some(session) if session.ask_unanswered && !session.ask_retrying => {
+                    session.ask_retrying = true;
+                }
+                _ => return,
+            }
+        }
+        let mut wait = ASK_RETRY_FIRST;
+        loop {
+            pause(wait).await;
+            ask().await;
+            // Decided and given up under one lock, so no unanswered check is left unattended.
+            let mut session = self.session();
+            match session.as_mut() {
+                Some(session) if session.ask_unanswered => {}
+                Some(session) => {
+                    session.ask_retrying = false;
+                    return;
+                }
+                None => return,
+            }
+            drop(session);
+            wait = (wait * 2).min(ASK_RETRY_MAX);
+        }
     }
 
     /// Applies a checked `preferences` command (plan AC7): the carrier's checks again (defence in
@@ -1354,6 +1413,9 @@ mod tests;
 
 #[cfg(all(test, unix))]
 mod model_tests;
+
+#[cfg(all(test, unix))]
+mod launch_check_tests;
 
 #[cfg(test)]
 mod recent_tests {

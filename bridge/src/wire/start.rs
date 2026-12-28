@@ -29,7 +29,7 @@ const STARTUP: Duration = Duration::from_secs(10);
 /// PR_SET_DUMPABLE). Elsewhere it refuses the flag, so the bridge never passes it there: chela
 /// then has no hardening and declines every action that needs approval (#183, accepted trade-off).
 /// Every task gets the channel. Elsewhere it is per task: on macOS when the task asks before
-/// commands and this chela has the channel ([`ask_support`]), never on other hosts.
+/// commands and this chela has the channel ([`super::probe::ChelaCheck::ask_support`]), never on other hosts.
 pub const APPROVAL_CHANNEL: bool = cfg!(target_os = "linux");
 const APPROVAL_CHANNEL_OFF: &str =
     "approval channel off: chela runs without it and declines actions that need approval";
@@ -87,20 +87,6 @@ fn channel_of(
         return Ok(Channel::Off);
     }
     channel_for(os, ask, available)
-}
-
-/// Whether a new task here may be told to ask before commands. `None`: there is no such choice
-/// (Linux, where every task has the channel). Runs `chela doctor --json` on macOS: blocking,
-/// bounded.
-pub fn ask_support(executable: &Path) -> Option<bool> {
-    match std::env::consts::OS {
-        "linux" => None,
-        "macos" => Some(
-            resolve_chela(executable)
-                .is_some_and(|program| super::probe::available(&program, super::probe::PROBE_WAIT)),
-        ),
-        _ => Some(false),
-    }
 }
 
 /// chela's operator sandbox presets (`chela --sandbox <preset>`, chela 1.47+). A new task may
@@ -484,6 +470,14 @@ pub(crate) fn check(executable: &Path, wait: Duration) -> super::probe::ChelaChe
     super::probe::look(resolved.as_deref().unwrap_or(executable), wait)
 }
 
+/// [`super::probe::ChelaCheck::of_program`] for the program a start of `executable` would run.
+pub(crate) fn current(
+    executable: &Path,
+    check: super::probe::ChelaCheck,
+) -> super::probe::ChelaCheck {
+    resolve_chela(executable).map_or_else(Default::default, |program| check.of_program(&program))
+}
+
 /// Synchronous and runtime-free: spawns chela on its owner OS thread and returns the only
 /// stop-capable `Owner` before anything is awaited.
 /// `sandbox` is passed as given (`None`: no `--sandbox` flag); callers pick
@@ -553,7 +547,11 @@ pub(crate) fn prepare_resumable(
     let executable = &resolved;
     // One `doctor` answers both questions. A host that must not wait here (its task list is
     // locked) asked before, with [`check`].
-    let check = checked.unwrap_or_else(|| super::probe::look(executable, super::probe::PROBE_WAIT));
+    // An answer from another file, or from this one before it changed, is no answer.
+    let check = match checked {
+        Some(check) => check.of_program(executable),
+        None => super::probe::look(executable, super::probe::PROBE_WAIT),
+    };
     let channel = channel_of(std::env::consts::OS, sandbox, ask, || {
         check.available == Some(true)
     })
@@ -2375,6 +2373,41 @@ pwd -P > ran
         assert!(!refuses_sandbox(&startup_json(approval).unwrap()));
     }
 
+    /// A "yes" from before the chela file changed never starts a task that must ask.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_yes_from_a_file_that_has_changed_since_starts_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("fake-chela");
+        let ran = dir.path().join("ran");
+        let body = format!(
+            "#!/bin/sh\nif [ \"$1\" = doctor ]; then\n  echo '{{\"approval_channel\":{{\"available\":true}}}}'\n  exit 0\nfi\n: > '{}'\n",
+            ran.display()
+        );
+        write_script(&exe, &body);
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let folder = crate::folder::pin(&std::fs::canonicalize(&work).unwrap()).unwrap();
+        let checked = check(&exe, Duration::from_secs(20));
+        assert_eq!(checked.ask_support(), Some(true));
+        write_script(&exe, &format!("{body}# replaced\n"));
+        let failed = prepare(
+            &exe,
+            &folder,
+            "m",
+            Some(SandboxPreset::WorkspaceWrite),
+            true,
+            &[],
+            Duration::from_secs(5),
+            Some(checked),
+        )
+        .err()
+        .expect("refused")
+        .to_string();
+        assert_eq!(failed, ASK_UNAVAILABLE);
+        assert!(!ran.exists());
+    }
+
     /// A fake chela for the "ask before running commands" start: it answers `doctor`, then
     /// records its argv, environment and the auth line, and refuses the flags.
     #[cfg(target_os = "macos")]
@@ -2406,7 +2439,10 @@ exec cat > /dev/null
         let work = at("work");
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&std::fs::canonicalize(&work).unwrap()).unwrap();
-        assert_eq!(ask_support(&exe), Some(true));
+        assert_eq!(
+            check(&exe, Duration::from_secs(20)).ask_support(),
+            Some(true)
+        );
         let (failed, warned) = warnings::during(|| {
             let (owner, handshake) = prepare(
                 &exe,
@@ -2446,7 +2482,10 @@ exec cat > /dev/null
             assert!(!seen.contains(key), "the session key left stdin");
         }
         // The refusal is remembered for this very binary: the switch is now off the table.
-        assert_eq!(ask_support(&exe), Some(false));
+        assert_eq!(
+            check(&exe, Duration::from_secs(20)).ask_support(),
+            Some(false)
+        );
     }
 
     #[test]

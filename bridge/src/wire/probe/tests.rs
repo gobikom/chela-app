@@ -197,16 +197,83 @@ fn a_report_answers_both_questions_from_one_run_and_is_remembered_for_that_file(
             ran.display()
         );
         let exe = script(dir.path(), "chela", &body);
-        let want = ChelaCheck {
-            available: Some(true),
-            set_model: Some(set_model),
+        let want = (Some(true), Some(set_model));
+        let look = |exe: &Path| {
+            let check = look(exe, WAIT);
+            (check.available, check.set_model)
         };
-        assert_eq!(look(&exe, WAIT), want);
-        assert_eq!(look(&exe, WAIT), want);
+        assert_eq!(look(&exe), want);
+        assert_eq!(look(&exe), want);
         assert_eq!(count(), 1);
         // A rewritten file is asked again.
         script(dir.path(), "chela", &format!("{body}\n# changed"));
-        assert_eq!(look(&exe, WAIT), want);
+        assert_eq!(look(&exe), want);
         assert_eq!(count(), 2);
     }
+}
+
+/// A script that records each run, then waits to be released before it says yes.
+fn gated(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (ran, release) = (dir.join("ran"), dir.join("release"));
+    let body = format!(
+        "echo >> '{ran}'; while [ ! -f '{release}' ]; do sleep 0.02; done; \
+         echo '{{\"approval_channel\":{{\"available\":true}},\"allow_set_model\":true}}'",
+        ran = ran.display(),
+        release = release.display()
+    );
+    (script(dir, "chela", &body), ran, release)
+}
+
+fn until(mut done: impl FnMut() -> bool) {
+    while !done() {
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn checks_of_one_file_at_once_share_one_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, ran, release) = gated(dir.path());
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| look(&exe, WAIT));
+        let second = scope.spawn(|| look(&exe, WAIT));
+        // Both hold the one run, or each made its own.
+        until(|| {
+            callers(&exe) == 2 || std::fs::read_to_string(&ran).is_ok_and(|s| s.lines().count() > 1)
+        });
+        std::fs::write(&release, "").unwrap();
+        for check in [first.join().unwrap(), second.join().unwrap()] {
+            assert_eq!(check.available, Some(true));
+        }
+    });
+    assert_eq!(std::fs::read_to_string(&ran).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn a_caller_that_joins_a_run_waits_no_longer_than_its_own_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (exe, _ran, release) = gated(dir.path());
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| look(&exe, WAIT));
+        until(|| callers(&exe) == 1);
+        let joined = look(&exe, Duration::from_millis(100));
+        assert!(!first.is_finished(), "the joiner waited out the first run");
+        assert_eq!(joined.available, None);
+        std::fs::write(&release, "").unwrap();
+        assert_eq!(first.join().unwrap().available, Some(true));
+    });
+}
+
+#[test]
+fn an_answer_counts_only_for_the_file_that_gave_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"echo '{"approval_channel":{"available":true},"allow_set_model":true}'"#;
+    let exe = script(dir.path(), "chela", body);
+    let check = look(&exe, WAIT);
+    assert_eq!(check.clone().of_program(&exe), check);
+    let other = script(dir.path(), "other", body);
+    assert_eq!(check.clone().of_program(&other), ChelaCheck::default());
+    // Replaced while the answer was on its way, or since.
+    script(dir.path(), "chela", &format!("{body}\n# changed"));
+    assert_eq!(check.of_program(&exe), ChelaCheck::default());
 }

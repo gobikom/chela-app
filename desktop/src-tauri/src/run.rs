@@ -7,7 +7,7 @@
 use crate::{
     diag::{self, Notice},
     life::{Activated, Life, Stop},
-    managed::Managed,
+    managed::{LAUNCH_CHECK_WAIT, Managed},
     nav,
     preferences::PreferencesStore,
     settings::{SettingsError, SettingsStore},
@@ -587,10 +587,7 @@ fn start_after_keys(handle: AppHandle) {
         crate::keys::stage_for(&crate::keys::KeyProvider::ALL);
         let target = handle.clone();
         if handle
-            .run_on_main_thread(move || {
-                start_bridge(target);
-                crate::keys::stage().clear();
-            })
+            .run_on_main_thread(move || start_bridge(target))
             .is_err()
         {
             stop_log::warning("chela-app: the app loop ended before bridge preparation\n".into());
@@ -601,6 +598,8 @@ fn start_after_keys(handle: AppHandle) {
 /// Also the in-app setup's start after it saved `config.json` (`setup_cmd::setup_save`): the
 /// launch had stopped before `prepare`, so `Life` is still idle.
 pub(crate) fn start_bridge(handle: AppHandle) {
+    // Keys staged for this launch live until its task is prepared, or it is given up.
+    let staged = StagedKeys;
     let (cfg, models) = match launch_config(&handle) {
         Ok(launch) => launch,
         Err(msg) => {
@@ -618,16 +617,78 @@ pub(crate) fn start_bridge(handle: AppHandle) {
     }
     // The configured executable, for a sign-in failure's commands (`setup_cmd::sign_in_help`).
     let chela = cfg.chela.clone();
-    // Before `prepare`, which holds the lifecycle lock: the one `doctor` run of this start.
-    let checked = Some(chela_bridge::app::check_chela(&chela, LAUNCH_CHECK_WAIT));
-    let pending = match life(&handle).prepare(|| {
+    // The one `doctor` run of this start, before `prepare` takes the lifecycle lock.
+    check_off_thread(chela.clone(), LAUNCH_CHECK_WAIT, move |checked| {
+        let target = handle.clone();
+        if handle
+            .run_on_main_thread(move || {
+                let _staged = staged;
+                launch(target, cfg, models, chela, checked);
+            })
+            .is_err()
+        {
+            stop_log::warning("chela-app: the app loop ended before bridge preparation\n".into());
+        }
+    });
+}
+
+struct StagedKeys;
+
+impl Drop for StagedKeys {
+    fn drop(&mut self) {
+        crate::keys::stage().clear();
+    }
+}
+
+/// Asks chela on a worker, holding no lock, and hands the answer to `then`.
+pub(crate) fn check_off_thread(
+    chela: PathBuf,
+    wait: Duration,
+    then: impl FnOnce(ChelaCheck) + Send + 'static,
+) {
+    tauri::async_runtime::spawn_blocking(move || {
+        then(chela_bridge::app::check_chela(&chela, wait));
+    });
+}
+
+/// Prepares the launch task from the check's answer. `Ok(None)`: an end (a close, a quit) came
+/// first and nothing was spawned.
+pub(crate) fn prepare_launch(
+    life: &Life<Startup, TaskDriver, ChildObservation>,
+    managed: &Managed,
+    cfg: Config,
+    models: &[String],
+    store: impl FnOnce() -> Option<PreferencesStore>,
+    checked: ChelaCheck,
+) -> Result<Option<TaskPending>, AdmissionError<Box<dyn std::error::Error + Send + Sync>>> {
+    life.prepare(|| {
         let rt = tauri::async_runtime::handle();
         let _runtime = rt.inner().enter();
-        managed(&handle).start(cfg, &models, preferences_store(&handle))?;
+        managed.start(cfg, models, store())?;
         // The remembered Safety and model (plan D6); nothing remembered is `TaskStart::default()`.
-        let start = managed(&handle).launch_start_checked(checked);
-        managed(&handle).prepare(start)
-    }) {
+        // The setting is read now, after the check.
+        let start = managed.launch_start_checked(Some(checked));
+        managed.prepare(start)
+    })
+}
+
+/// The rest of [`start_bridge`], on the main thread once chela was asked.
+fn launch(
+    handle: AppHandle,
+    cfg: Config,
+    models: Vec<String>,
+    chela: PathBuf,
+    checked: ChelaCheck,
+) {
+    let store = || preferences_store(&handle);
+    let pending = match prepare_launch(
+        life(&handle),
+        managed(&handle),
+        cfg,
+        &models,
+        store,
+        checked,
+    ) {
         Ok(Some(pending)) => pending,
         Ok(None) => return, // an end came first: nothing was spawned
         Err(AdmissionError::Prepare(e)) => {
@@ -803,11 +864,23 @@ pub(crate) fn setup_config_dir(handle: &AppHandle) -> (Option<PathBuf>, bool) {
 
 /// Asks chela off the main thread whether it can ask before running commands, and publishes a
 /// changed answer: after launch, and after each start (a replaced chela, or one that refused).
+/// A chela that gives no answer is asked again until it does.
 fn schedule_ask_check(handle: AppHandle) {
-    tauri::async_runtime::spawn_blocking(move || {
-        if managed(&handle).refresh_ask_availability() {
-            managed(&handle).publish(life(&handle));
-        }
+    tauri::async_runtime::spawn(async move {
+        let ask = || {
+            let app = handle.clone();
+            async move {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if managed(&app).refresh_ask_availability(LAUNCH_CHECK_WAIT) {
+                        managed(&app).publish(life(&app));
+                    }
+                })
+                .await;
+            }
+        };
+        managed(&handle)
+            .check_ask_until_answered(ask, tokio::time::sleep)
+            .await;
     });
 }
 
@@ -830,9 +903,7 @@ fn schedule_setup_check(handle: AppHandle, cwd: PathBuf, version: Option<ChelaVe
     });
 }
 
-/// How long the `doctor` run of the launch task may take.
-const LAUNCH_CHECK_WAIT: Duration = Duration::from_secs(3);
-/// The same for a queued task start: inside the management command's 2-second receipt wait.
+/// How long the `doctor` run of a queued task start may take: inside the management command's 2-second receipt wait.
 const QUEUED_CHECK_WAIT: Duration = Duration::from_millis(1500);
 
 fn schedule_management(handle: AppHandle) {
@@ -895,6 +966,18 @@ fn schedule_management(handle: AppHandle) {
     });
 }
 
+/// The queued start with what its check found. Never `None`: the start would then run `doctor`
+/// on the main thread and under the lifecycle lock. No answer refuses a task that must ask.
+pub(crate) fn with_check(
+    start: &chela_bridge::app::TaskStart,
+    checked: Option<ChelaCheck>,
+) -> chela_bridge::app::TaskStart {
+    chela_bridge::app::TaskStart {
+        checked: Some(checked.unwrap_or_default()),
+        ..start.clone()
+    }
+}
+
 fn apply_management(
     handle: &AppHandle,
     command: &TaskCommand,
@@ -910,10 +993,7 @@ fn apply_management(
                 return Disposition::Denied;
             }
             let recheck = || schedule_ask_check(handle.clone());
-            let start = chela_bridge::app::TaskStart {
-                checked,
-                ..start.clone()
-            };
+            let start = with_check(start, checked);
             match managed(handle).create_task(life(handle), request.value(), &start, recheck) {
                 Ok((id, pending)) => {
                     observe_task_terminal(handle, id);
