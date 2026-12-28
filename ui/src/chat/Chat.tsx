@@ -16,6 +16,9 @@ import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
+import { AttachContext, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, SentFiles, useAttachments, type Attachments } from "../layout/AttachFiles";
+import type { AttachedFile } from "../bridge/attach";
+import { composeWithFiles } from "./files-prompt";
 import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
 import { modelLabel, useModelChoice } from "../layout/model-choice";
@@ -68,8 +71,8 @@ function StreamingText({ received }: { received: string }) {
 const convert = (m: Message, replyNumber: number | null = null): ThreadMessageLike => ({
   id: m.id,
   role: m.role,
-  content: [{ type: "text", text: m.text }],
-  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, failureDetail: m.failureDetail, note: m.note, earlier: m.earlier, replyNumber } },
+  content: [{ type: "text", text: m.files ? m.files.typed : m.text }],
+  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, failureDetail: m.failureDetail, note: m.note, earlier: m.earlier, files: m.files?.list, replyNumber } },
 });
 
 const textOf = (message: Pick<AppendMessage, "content">) =>
@@ -173,6 +176,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const failureDetail = useAuiState((s) => s.message.metadata.custom?.failureDetail as Message["failureDetail"]);
   const replyNumber = useAuiState((s) => (s.message.metadata.custom?.replyNumber as number | null | undefined) ?? null);
   const note = useAuiState((s) => s.message.metadata.custom?.note as Message["note"]);
+  const files = useAuiState((s) => s.message.metadata.custom?.files as readonly AttachedFile[] | undefined);
   const earlier = useAuiState((s) => s.message.metadata.custom?.earlier as Message["earlier"]);
   const { newTask } = useSection();
   const { canChoose, models } = useModelChoice();
@@ -198,6 +202,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
       {lastReply && <TurnSteps steps={turn.steps} summary={turn.summary} running={turn.running} since={turn.since} status={turn.status} clean={turn.clean} />}
       <div className={user ? "max-w-[80%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-line bg-raised px-4 py-3 text-sm"
         : "min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere]"}>
+        {user && files && <SentFiles files={files} />}
         <CopyResultContext.Provider value={beginCopy}>
           <MessagePrimitive.Parts components={{ Text: MessageText }} />
         </CopyResultContext.Provider>
@@ -226,24 +231,28 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
  * (the name in `skill`, the rest as its arguments); any other goes as typed. The bubble shows what was typed either way.
  * Returns what the client returned; the bubble is added here when the client does not add it itself.
  */
-function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void): boolean | "too_long" {
+function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void, files: readonly AttachedFile[]): boolean | "too_long" {
   const info = owner.getState().taskInfo;
   const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info));
   onSkill(skill ?? null);
-  if (client.sendPrompt) return client.sendPrompt(text, skill === undefined ? undefined : { text: typed }, skill);
-  const sent = client.send({ type: "prompt", text, ...(skill !== undefined && { skill }) });
-  if (sent === true) owner.getState().addUser(typed);
+  const body = composeWithFiles(text, files);
+  // With files the message keeps what was sent; the bubble draws the typed words and the files.
+  const display: PromptDisplay | undefined = files.length > 0 ? { text: composeWithFiles(typed, files), files: { typed, list: files } }
+    : skill === undefined ? undefined : { text: typed };
+  if (client.sendPrompt) return client.sendPrompt(body, display, skill);
+  const sent = client.send({ type: "prompt", text: body, ...(skill !== undefined && { skill }) });
+  if (sent === true) owner.getState().addUser(display?.text ?? typed, undefined, undefined, undefined, display?.files);
   return sent;
 }
 
-function SendFailed({ held, canRetry, client, onSent, onSkill }: { held: string | null; canRetry: boolean; client: Pick<Client, "send" | "sendPrompt">; onSent: () => void; onSkill: (name: string | null) => void }) {
+function SendFailed({ held, canRetry, client, onSent, onSkill, files }: { held: string | null; canRetry: boolean; client: Pick<Client, "send" | "sendPrompt">; onSent: () => void; onSkill: (name: string | null) => void; files: readonly AttachedFile[] }) {
   const { t } = useTranslation();
   const aui = useAui();
   const owner = useOwnerStore();
   if (held === null) return null;
   const retry = () => {
     if (!canRetry) return;
-    if (sendTyped(client, owner, held, onSkill) !== true) return;
+    if (sendTyped(client, owner, held, onSkill, files) !== true) return;
     onSent();
     if (aui.composer().getState().text.trim() === held.trim()) aui.composer().setText("");
   };
@@ -366,6 +375,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     UserMessage: () => <Bubble who="chat.you" taskScoped={taskScoped} beginCopy={beginCopy} />,
     AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} beginCopy={beginCopy} />,
   }), [taskScoped, beginCopy]);
+  // The files added in this task's composer; they stay until the message is sent.
+  const taskFolder = useOwner((s) => s.taskInfo?.folder ?? null);
+  const [attachments, setAttachments] = useState<Attachments>(NO_ATTACHMENTS);
+  const attach = useAttachments({ folder: taskFolder, value: attachments, onChange: setAttachments, active: visible && section === "tasks",
+    disabled: !interactive || stopped !== null || connection !== "open" });
   const restoreDraft = useRef<((text: string) => void) | null>(null);
   // The listed skill the last message named, for the refusal line ("chela doesn't have the X skill"). A name chela listed: allowed on screen, never logged.
   const lastSkill = useRef<string | null>(null);
@@ -394,7 +408,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error(onlineNow.current ? "ask_unavailable" : "offline");
       }
-      const sent = sendTyped(client, owner, text, (name) => { lastSkill.current = name; });
+      const sent = sendTyped(client, owner, text, (name) => { lastSkill.current = name; }, attach.files);
       if (sent !== true) {
         const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
         setFailedPrompt(reason === "send_failed" ? text : null);
@@ -404,6 +418,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         throw new Error(reason);
       }
       setFailedPrompt(null);
+      attach.clear();
     },
     onCancel: async () => {
       if (client.send({ type: "interrupt" })) owner.getState().noteStop();
@@ -432,7 +447,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (sent !== true) onFirstPromptFailed?.();
     else if (client.sendPrompt) onFirstPromptSent?.(owner.getState().messages.at(-1)?.id ?? null);
     else {
-      owner.getState().addUser(firstPromptDisplay?.text ?? firstPrompt, undefined, firstPromptDisplay?.note, firstPromptDisplay?.earlier);
+      owner.getState().addUser(firstPromptDisplay?.text ?? firstPrompt, undefined, firstPromptDisplay?.note, firstPromptDisplay?.earlier, firstPromptDisplay?.files);
       onFirstPromptDone?.("queued");
     }
   }, [firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, interactive, connection, online, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
@@ -551,7 +566,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <DraftKeeper keep={restoreDraft} />
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
-      <ThreadPrimitive.Root className="flex h-full flex-col">
+      <ThreadPrimitive.Root className="relative flex h-full flex-col">
+        <DropOverlay attach={attach} />
         <h2 className="sr-only">{t("chat.log")}</h2>
         {findBar}
         <ThreadPrimitive.Viewport
@@ -606,7 +622,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
         </p>
         {firstPrompt !== null && firstPromptFailed && (
-          <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.text ?? firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
+          <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
             onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
         )}
         {/* Always mounted, like the other live regions: the banner and the alert appear only when something is wrong. */}
@@ -616,7 +632,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           )}
         </div>
         {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} /></div>}
-        <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => setFailedPrompt(null)} onSkill={(name) => { lastSkill.current = name; }} />
+        <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => { setFailedPrompt(null); attach.clear(); }} onSkill={(name) => { lastSkill.current = name; }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
           {note}
@@ -646,7 +662,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div role="status" className={toast ? `mx-4 self-end rounded-md border border-line bg-raised px-2 py-1 text-xs ${toast === "failed" ? "text-warn" : "text-fg"}` : "sr-only"}>
           {toast === "copied" ? t("copy.copied") : toast === "failed" ? t("copy.failed") : ""}
         </div>
-        <ComposerPrimitive.Root className={`m-3 ${COMPOSER_BOX}`}>
+        <div className={attach.refused ? "px-3" : undefined}><AttachNotices attach={attach} /></div>
+        <ComposerPrimitive.Root data-composer className={`m-3 ${COMPOSER_BOX}`}>
+          <FileChips attach={attach} />
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>
@@ -654,7 +672,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             ? <ComposerInput id="composer-input" {...composerProps} />
             : <ComposerInput id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">{bar}</div>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><AttachContext.Provider value={attach}>{bar}</AttachContext.Provider></div>
             {busy ? (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>

@@ -8,6 +8,7 @@ import { CopyCommand } from "../ui/CopyCommand";
 import { ChatHistoryNotices, type HistoryNotices } from "./chat-history";
 import { AllowAllChip } from "./AllowAll";
 import { HomeComposer, type Confirmed } from "./Composer";
+import { DropOverlay, NO_ATTACHMENTS, useAttachments, type Attachments } from "./AttachFiles";
 import { botName } from "./BotMenu";
 import { TaskMenu } from "./TaskMenu";
 import { matches } from "./match";
@@ -48,6 +49,9 @@ export type HomeProps = {
   onHideTask?: () => void;
   draft: string;
   onDraft: (text: string) => void;
+  /** The files added to the draft; kept with it by the deck. */
+  attachments?: Attachments;
+  onAttachments?: (next: Attachments) => void;
   folder: string | null;
   recent: string[];
   onFolder: (folder: string) => void;
@@ -96,7 +100,7 @@ const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-t
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, creating, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, restored = [], onDismissRestored, bots = null, selectedBotId = null, onSelectBot }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, creating, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, restored = [], onDismissRestored, bots = null, selectedBotId = null, onSelectBot, attachments = NO_ATTACHMENTS, onAttachments }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
@@ -106,7 +110,10 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
   // While a message is being created or handed to its task, the cards cannot replace what is held.
   const holding = sending;
   const selectedBot = bots?.find((bot) => bot.id === selectedBotId) ?? null;
+  const attach = useAttachments({ folder: selectedBot?.folder ?? folder, value: attachments, onChange: onAttachments ?? (() => {}), active: true, disabled: sending || busy });
   return (
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <DropOverlay attach={attach} />
     <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-home>
       <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10">
         <h1 className="text-center text-28 font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
@@ -133,7 +140,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
             <p className="text-text2">{t("ai.keys.note")}</p>
           </Notice>
         )}
-        <HomeComposer value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
+        <HomeComposer attach={onAttachments ? attach : undefined} value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
           onFolder={onFolder} busy={sending || busy} frozen={sending || (creating ?? busy)} focusKey={focusKey} modelOpen={modelOpen} onModelOpened={onModelOpened}
           folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined}
           bot={selectedBot ? { emoji: selectedBot.emoji, name: botName(selectedBot, t("bots.unshown")), onClear: () => onSelectBot?.(null) } : undefined} />
@@ -155,6 +162,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
         <OpenTasks tasks={openTasks} onOpen={onOpenTask} hiddenCount={hiddenCount} onHide={onHideTask} />
         {onOpenClosed && <ClosedTasksList tasks={closedTasks} onOpen={onOpenClosed} kept={historyKept} notices={historyNotices} onDismissNotice={onDismissHistoryNotice} />}
       </div>
+    </div>
     </div>
   );
 }

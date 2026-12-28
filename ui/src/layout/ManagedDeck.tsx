@@ -28,6 +28,8 @@ import { Bots, type BotRow } from "./Bots";
 import { FolderBar } from "./FolderBar";
 import { type Confirmed, SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
+import { NO_ATTACHMENTS, TaskAttachButton, type Attachments } from "./AttachFiles";
+import { composeWithFiles } from "../chat/files-prompt";
 import { MODEL_ERROR, basename, createErrorKey } from "./folder";
 import { AllowAllChip } from "./AllowAll";
 import { ClosedTaskView } from "./ClosedTaskView";
@@ -219,7 +221,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
               taskScoped
               startFailed={startupFailed(task.phase)}
               showStopHint={ready || task.phase === "stopped"}
-              bar={<><TaskContextChip /><SkillsChip /><TaskModelLabel /></>}
+              bar={<><TaskContextChip /><TaskAttachButton /><SkillsChip /><TaskModelLabel /></>}
               firstPrompt={firstPrompt}
               firstPromptDisplay={firstPromptDisplay}
               firstPromptFailed={firstPromptFailed}
@@ -300,6 +302,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const [visible, setVisible] = useState<TaskStore | null>(null);
   // Home's draft, folder and the answer to its last create live here, so leaving Home and coming back keeps them.
   const [draft, setDraft] = useState("");
+  const [homeFiles, setHomeFiles] = useState<Attachments>(NO_ATTACHMENTS);
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
   // Continue in chela on an imported chat starts in the folder that chat was started in. `folder` is what the person picked on that chat's page (or
   // null after the bridge refused the chat's own folder), which then wins over it; without an entry the chat's folder is the default.
@@ -676,8 +679,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         setAllowAll(false);
         setStartedAll((ids) => [...ids, added.task]);
       }
-      // Continue in chela (shown set) leaves Home's own draft alone.
-      if (!shown) setDraft("");
+      // Continue in chela and a bot's setup (shown set, no files) leave Home's own draft alone.
+      if (!shown || shown.files) { setDraft(""); setHomeFiles(NO_ATTACHMENTS); }
       setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
     }
     if (followedRow) {
@@ -1052,7 +1055,15 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     }
     return true;
   }
-  const sendHome = (confirmed: Confirmed | null) => { startFromHome((confirmed?.text ?? draft).trim(), undefined, selectedBot ? targetOf(selectedBot) : undefined, undefined, false, confirmed); };
+  const sendHome = (confirmed: Confirmed | null) => {
+    const typed = (confirmed?.text ?? draft).trim();
+    // Added files belong to the folder they were checked in; under another folder they are not sent.
+    const folder = selectedBot?.folder ?? homeFolder;
+    const files = confirmed ? confirmed.files ?? [] : homeFiles.folder === folder ? homeFiles.files : [];
+    const text = composeWithFiles(typed, files);
+    const shown = files.length > 0 ? { text, files: { typed, list: files, folder } } : undefined;
+    if (typed !== "") startFromHome(text, shown, selectedBot ? targetOf(selectedBot) : undefined, undefined, false, confirmed);
+  };
   // The folder an imported chat may prefill: the host looks at the stored path when the chat is opened and answers (in display form, `~/Work/shop`) only
   // for an ordinary folder (no link in it, inside home but not home, no dot folder, still there, accepted by the folder policy). Otherwise it is Home's.
   const chatFolderOf = (row: ClosedTask): string | null => chatFolders[row.id] ?? null;
@@ -1090,11 +1101,17 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // Cards of tasks that are gone live on Home; a listed task shows its own in its view.
   const homeNotices = Object.entries(held)
     .filter(([id, copy]) => copy.failed && !tasks.some((task) => task.task === id))
-    .map(([task, copy]) => ({ task, text: copy.shown?.text ?? copy.text, written: copy.sent === true }));
+    .map(([task, copy]) => ({ task, text: copy.shown?.files?.typed ?? copy.shown?.text ?? copy.text, written: copy.sent === true }));
   const putNoticeInBox = (task: string) => {
     const copy = held[task];
     if (!copy || draft !== "") return;
-    setDraft(copy.shown?.text ?? copy.text);
+    setDraft(copy.shown?.files?.typed ?? copy.shown?.text ?? copy.text);
+    // The files come back with the words, and the folder they belong to.
+    const files = copy.shown?.files;
+    if (files?.folder) {
+      setHomeFiles({ folder: files.folder, files: files.list });
+      if (!selectedBot) setPickedFolder(files.folder);
+    }
     patchHeld(task, () => null);
     setViewing(null);
     show("home");
@@ -1365,6 +1382,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
+          attachments={homeFiles} onAttachments={setHomeFiles}
           full={tasks.length >= 2} connected={connected} busy={busy} creating={inFlight} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}
