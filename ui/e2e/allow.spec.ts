@@ -148,7 +148,9 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
         await page.getByRole("tab", { name: words["settings.tab.safety"] }).click();
         const card = page.locator("[data-allow-all-card]");
         await expect(card).toContainText(words["settings.allow_how"]);
-        await expect(card.locator("input, button")).toHaveCount(0);
+        // No control that turns it on here: the one button goes to a new task, where it is picked and confirmed.
+        await expect(card.locator("input")).toHaveCount(0);
+        await expect(card.locator("button")).toHaveText([words["settings.allow_start"]]);
         await card.scrollIntoViewIfNeeded();
         await expectAxeClean(page, "settings");
         await shot(page, `settings-${lang}-${scheme}-${width}`);

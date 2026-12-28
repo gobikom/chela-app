@@ -175,3 +175,12 @@ it("Settings starts a new task with the Safety menu on Allow all, nothing picked
   expect(all).not.toBeChecked();
   expect(plusButton()).toBeInTheDocument();
 });
+
+it("shows the changed line after a reply that ended with nothing in it", () => {
+  const { state, frame } = managed();
+  state();
+  frame({ type: "turn_started" });
+  frame({ type: "turn_ended", stop_reason: "done" });
+  frame({ type: "safety_changed", level: ALL });
+  expect(document.querySelector("[data-safety-changed]")).toHaveTextContent("Safety changed to Allow all");
+});

@@ -714,8 +714,12 @@ export function createTaskStore(): TaskStore {
             const { changeable, level, pending, changing, failed } = event;
             return { safety: { changeable, level, pending, changing, failed } };
           }
-          case "safety_changed":
-            return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: s.messages.at(-1)?.id ?? null, level: event.level }] };
+          case "safety_changed": {
+            // A reply that ended with nothing in it is not drawn: a line placed after it would not be drawn either.
+            const tail = s.messages.at(-1);
+            const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
+            return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? s.messages.at(-2) : tail)?.id ?? null, level: event.level }] };
+          }
           case "model_switched":
             return switchedTo(s, event.model, event.provider);
           case "model_switch_result": {
