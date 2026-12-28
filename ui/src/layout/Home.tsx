@@ -28,7 +28,7 @@ import { Notice, noticeClasses, NoticeIcon } from "../ui/Notice";
 /** The four starting points chela really does (plan Q14). Each fills the draft; none sends anything. */
 export const SUGGESTIONS = [
   { key: "sort", icon: "folder" },
-  { key: "pdf", icon: "doc" },
+  { key: "docs", icon: "doc" },
   { key: "translate", icon: "translate" },
   { key: "rename", icon: "edit" },
 ] as const satisfies readonly { key: string; icon: IconName }[];
