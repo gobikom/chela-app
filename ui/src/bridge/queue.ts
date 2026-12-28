@@ -6,24 +6,31 @@
  * when it is its turn it is handed to the one path that already makes that change (`set_model`, `set_safety`), and the
  * line waits for what that path reports.
  *
+ * Safety is not an ordered list: there is at most one waiting choice, and the latest pick replaces it. Whatever the choice
+ * tightens (compared, when it is handed over, with the level then in force) goes as soon as the running reply ends, before
+ * every waiting message, also in a paused line. Whatever it loosens keeps its place: after the messages that waited when it
+ * was picked.
+ *
  * Invariants: only the head is ever sent; it leaves the line before it is written (so it is sent at most once); nothing
- * is sent while a reply is owed or running; anything but a clean end of a reply pauses the line.
+ * is sent while a reply is owed or running or chela waits for an approval; anything but a clean end of a reply pauses the
+ * line.
  */
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { composeWithFiles } from "../chat/files-prompt";
+import { approvalWaiting } from "./attention";
 import type { SafetyLevel, SandboxPreset } from "../protocol";
 import type { AttachedFile } from "./attach";
 import type { ClosedMessage } from "./closed-tasks";
-import type { State, TaskStore } from "./store";
+import type { SafetyState, State, TaskStore } from "./store";
 
 /** The most messages that wait in one task (chela itself holds 64; a saved chat holds 2 MiB of text). */
 export const MAX_QUEUED = 20;
 
 export type MessageItem = { kind: "message"; id: string; text: string; files: readonly AttachedFile[] };
 export type ModelItem = { kind: "model"; id: string; model: string; failed?: true };
-export type SafetyItem = { kind: "safety"; id: string; level: SafetyLevel; confirmed: boolean; /** Tighter than what was in force before it. */ stricter: boolean; failed?: true };
+export type SafetyItem = { kind: "safety"; id: string; level: SafetyLevel; confirmed: boolean; failed?: true };
 export type QueueItem = MessageItem | ModelItem | SafetyItem;
-export type PauseReason = "stopped" | "failed" | "ended" | "lost" | "closing" | "change";
+export type PauseReason = "stopped" | "failed" | "unsent" | "ended" | "lost" | "closing" | "change";
 /** One short line for a screen reader; `n` makes the same words said twice two announcements. */
 export type Said = { n: number; key: string; count?: number };
 
@@ -32,11 +39,22 @@ export type QueueState = {
   paused: PauseReason | null;
   /** The message open for editing: it is not sent, and nothing behind it goes first. */
   editing: string | null;
-  /** The change row handed over and not settled yet; `seen`: the Safety state has said it has it. */
-  applying: { id: string; seen: boolean } | null;
+  /** The change row handed over and not settled yet. */
+  applying: Applying | null;
   /** A prompt was written and its reply has not started. */
   owed: boolean;
   said: Said | null;
+};
+
+type Applying = {
+  id: string;
+  /** The Safety state has said it has the change. */
+  seen: boolean;
+  /** The level asked for: the row's own, or only the part of it that tightens. */
+  level?: SafetyLevel;
+  /** What the Safety state already said before the hand-over, so only something newer fails the row. */
+  failed?: SafetyState["failed"];
+  askUnmet?: boolean;
 };
 
 export type Sender = {
@@ -57,16 +75,25 @@ export type Queue = {
   pause: (reason: PauseReason) => void;
   /** A change picked while messages wait: true when the line took it (the caller then sends nothing). */
   takeModel: (model: string) => boolean;
-  takeSafety: (level: SafetyLevel, confirmed: boolean) => boolean;
+  /** `cancelPending` takes back a level that already waits in the bridge: the line now holds the latest pick. */
+  takeSafety: (level: SafetyLevel, confirmed: boolean, cancelPending?: () => void) => boolean;
   /** Send what may be sent now: at most one message or one change. */
   step: (send: Sender) => void;
 };
 
 const RANK: Record<SandboxPreset, number> = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2, "allow-all": 3 };
 const same = (a: SafetyLevel, b: SafetyLevel) => a.sandbox === b.sandbox && a.ask === b.ask;
-/** Tighter in at least one way and looser in none. */
-export const stricterThan = (to: SafetyLevel, from: SafetyLevel): boolean =>
-  !same(to, from) && RANK[to.sandbox] <= RANK[from.sandbox] && (to.ask || !from.ask || to.sandbox !== from.sandbox);
+/**
+ * The part of going from `from` to `to` that must not wait: the tighter sandbox of the two, asking when either asks. Null
+ * when nothing tightens. It equals `to` when nothing loosens; otherwise (one tighter, one looser) the rest comes later.
+ */
+export function tightenFirst(to: SafetyLevel, from: SafetyLevel): SafetyLevel | null {
+  const sandbox = RANK[to.sandbox] < RANK[from.sandbox] ? to.sandbox : from.sandbox;
+  const first = { sandbox, ask: sandbox !== "allow-all" && (to.ask || from.ask) };
+  return same(first, from) ? null : first;
+}
+/** Error codes that refuse a `set_safety`. */
+const REFUSED = new Set(["safety_unavailable", "confirm_required"]);
 
 const isMessage = (item: QueueItem): item is MessageItem => item.kind === "message";
 export const messagesWaiting = (items: readonly QueueItem[]): number => items.filter(isMessage).length;
@@ -77,6 +104,8 @@ export const waitsItsTurn = (busy: boolean, queue: Pick<QueueState, "owed" | "it
 
 /** The level the Safety state itself reports. The one shown waits for `task_info` to agree and errs looser until then. */
 const levelNow = (s: State): SafetyLevel | null => s.reportedSafety?.level ?? s.safety?.level ?? null;
+/** The level a waiting choice is judged against: one being made now counts as made. */
+export const levelInForce = (s: State): SafetyLevel | null => s.safety?.changing ?? levelNow(s);
 
 let ids = 0;
 
@@ -123,6 +152,8 @@ function createQueue(task: TaskStore): Queue {
     }
     const dropped = was.connection === "open" && s.connection !== "open";
     if (dropped) owed = false;
+    // The wait for an approval ended with no turn shown (its events were lost): chela may still be replying.
+    const unseen = !s.running && !was.running && was.approvalStatus === true && s.approvalStatus === false && s.lastEnd !== "clean";
     if (owed !== q.owed) store.setState({ owed });
     // What was handed over may have been lost with the socket or the events: the row stays and is made again.
     if (dropped) store.setState({ applying: null });
@@ -131,7 +162,7 @@ function createQueue(task: TaskStore): Queue {
     else if (dropped) pause("lost");
     else if (s.stopSent && !was.stopSent) pause("stopped");
     else if (ended && (was.stopSent || s.lastEnd !== "clean")) pause(was.stopSent || s.stoppedByYou ? "stopped" : "failed");
-    else if (lost || s.notSent.length > was.notSent.length || (s.error === "events_lost" && was.error !== "events_lost")) pause("failed");
+    else if (lost || unseen || s.notSent.length > was.notSent.length || (s.error === "events_lost" && was.error !== "events_lost")) pause("failed");
     else if ((s.safety?.failed && !was.safety?.failed) || (s.switchFailure && !was.switchFailure)) pause("change");
   });
 
@@ -153,14 +184,21 @@ function createQueue(task: TaskStore): Queue {
       return false;
     }
     const safety = s.safety;
-    if (!safety) return true;
-    if (safety.failed || (row.level.ask && s.taskInfo?.askUnmet) || (s.error !== null && !q.applying.seen)) { fail(row.id); return false; }
+    const { level, seen, failed, askUnmet } = q.applying;
+    if (!safety || !level) return true;
+    if ((safety.failed && safety.failed !== failed) || (level.ask && s.taskInfo?.askUnmet && !askUnmet) || (!seen && s.error !== null && REFUSED.has(s.error))) {
+      fail(row.id);
+      return false;
+    }
     if (safety.pending || safety.changing) {
-      if (!q.applying.seen) store.setState({ applying: { id: row.id, seen: true } });
+      if (!seen) store.setState({ applying: { ...q.applying, seen: true } });
       return true;
     }
+    const made = same(levelNow(s)!, level);
+    // Only the tightening part was asked for: the row stays in its place for the rest.
+    if (made && !same(level, row.level)) { store.setState({ applying: null }); return false; }
     // In force, or taken back with "Cancel change": either way the row is done.
-    if (same(levelNow(s)!, row.level) || q.applying.seen) { drop(row.id); return false; }
+    if (made || seen) { drop(row.id); return false; }
     return true;
   };
 
@@ -172,10 +210,14 @@ function createQueue(task: TaskStore): Queue {
       send.model(row.model);
       return;
     }
-    const level = levelNow(s);
-    if (level && same(level, row.level)) return drop(row.id);
-    store.setState({ applying: { id: row.id, seen: false } });
-    if (!send.safety(row.level, row.confirmed)) fail(row.id);
+    const now = levelNow(s);
+    if (!now) return;
+    if (same(now, row.level)) return drop(row.id);
+    const level = tightenFirst(row.level, now) ?? row.level;
+    // An earlier refusal is over with this new try; left there, a second one could not be told from it.
+    if (s.error !== null && REFUSED.has(s.error)) task.setState({ error: null });
+    store.setState({ applying: { id: row.id, seen: false, level, failed: s.safety?.failed ?? null, askUnmet: s.taskInfo?.askUnmet === true } });
+    if (!send.safety(level, row.confirmed && same(level, row.level))) fail(row.id);
   };
 
   let stepping = false;
@@ -186,44 +228,43 @@ function createQueue(task: TaskStore): Queue {
       const s = task.getState();
       if (s.connection !== "open" || s.stopped !== null) return;
       if (settle(s)) return;
+      if (approvalWaiting(s, true)) return;
       const q = store.getState();
-      // A paused line sends nothing, but a tighter Safety level is not left waiting behind it: a message typed now is sent
-      // at once, and must not run at the looser level. The bridge itself holds it until the reply is over.
-      if (q.paused !== null) {
-        const tighter = q.items.find((item): item is SafetyItem => item.kind === "safety" && item.stricter && !item.failed);
-        if (tighter && !s.safety?.pending && !s.safety?.changing) hand(tighter, send);
+      const inForce = levelInForce(s);
+      const changing = s.switching.length > 0 || s.safety?.pending || s.safety?.changing;
+      // What a choice tightens does not wait behind messages, nor for a paused line: a message typed then is sent at once.
+      const tighter = q.items.find((item): item is SafetyItem => item.kind === "safety" && !item.failed);
+      if (tighter && inForce && tightenFirst(tighter.level, inForce)) {
+        if (!s.running && !q.owed && !changing) hand(tighter, send);
         return;
       }
+      if (q.paused !== null) return;
       const head = q.items[0];
       if (!head || head.id === q.editing) return;
-      if (s.running || q.owed || s.switching.length > 0 || s.safety?.pending || s.safety?.changing) return;
-      if (s.approvalStatus === true && s.pendingApprovals.length > 0) return;
+      if (s.running || q.owed || changing) return;
       if (s.messages.some((m) => m.promptStatus === "pending" || m.promptStatus === "held")) return;
       if (head.kind !== "message") return hand(head, send);
       put(q.items.slice(1), { owed: true, said: say("queue.said.sending") });
       if (send.message(head)) return;
       put([head, ...store.getState().items], { owed: false });
-      pause("failed");
+      const { paused } = store.getState();
+      // Why it was not written, unless something larger (chela ended, the connection went) already says.
+      if (paused === null || paused === "failed") store.setState({ paused: "unsent", said: say("queue.paused.unsent") });
     } finally {
       stepping = false;
     }
   };
 
-  /** What would be in force for a message added at the end of the line. */
-  const safetyAtEnd = (items: readonly QueueItem[]): SafetyLevel | null => {
-    const row = [...items].reverse().find((item): item is SafetyItem => item.kind === "safety");
-    const safety = task.getState().safety;
-    return row?.level ?? safety?.pending ?? safety?.changing ?? safety?.level ?? null;
-  };
-
-  /** Puts a change row at the end; two changes of one thing with no message between are one, or none. */
-  const change = <T extends ModelItem | SafetyItem>(row: T, isBack: (before: readonly QueueItem[]) => boolean) => {
+  /** Puts a model row at the end; two changes with no message between are one, or none. */
+  const lineUpModel = (row: ModelItem) => {
     const { items, applying } = store.getState();
     let at = items.length;
     while (at > 0 && !isMessage(items[at - 1]!)) at--;
-    const trailing = items.slice(at).filter((item) => item.kind !== row.kind || item.id === applying?.id);
+    const trailing = items.slice(at).filter((item) => item.kind !== "model" || item.id === applying?.id);
     const before = [...items.slice(0, at), ...trailing];
-    const back = isBack(before);
+    const prior = [...before].reverse().find((item): item is ModelItem => item.kind === "model");
+    const s = task.getState();
+    const back = row.model === (prior?.model ?? s.switching.at(-1)?.model ?? s.taskInfo?.model);
     put(back ? before : [...before, row], { said: say(back ? "queue.said.change_removed" : "queue.said.change_added") });
   };
 
@@ -246,36 +287,45 @@ function createQueue(task: TaskStore): Queue {
       if (!row) return;
       put(items.filter((item) => item.id !== id), { said: say(row.kind === "message" ? "queue.said.removed" : "queue.said.change_removed") });
     },
-    clear: () => put([], { said: say("queue.said.cleared") }),
+    // A choice that tightens stays: clearing messages must not leave the next one typed at the looser level.
+    clear: () => {
+      const inForce = levelInForce(task.getState());
+      put(store.getState().items.filter((item) => item.kind === "safety" && inForce !== null && tightenFirst(item.level, inForce) !== null), { said: say("queue.said.cleared") });
+    },
     resume: () => {
       if (task.getState().stopped !== null) return;
       // A change that failed is tried again, before anything behind it.
       put(store.getState().items.map((item) => (item.kind === "message" ? item : { ...item, failed: undefined })), { paused: null, said: say("queue.said.resumed") });
     },
     takeModel: (model) => {
-      const { items } = store.getState();
-      if (messagesWaiting(items) === 0) return false;
-      change<ModelItem>({ kind: "model", id: `q${++ids}`, model }, (before) => {
-        const row = [...before].reverse().find((item): item is ModelItem => item.kind === "model");
+      const { items, applying } = store.getState();
+      if (messagesWaiting(items) === 0) {
+        // It goes straight to chela: an older one not sent yet must not follow it.
+        const kept = items.filter((item) => item.kind !== "model" || item.id === applying?.id);
+        if (kept.length === items.length) return false;
+        put(kept);
         const s = task.getState();
-        return model === (row?.model ?? s.switching.at(-1)?.model ?? s.taskInfo?.model);
-      });
+        return s.switching.length === 0 && model === s.taskInfo?.model;
+      }
+      lineUpModel({ kind: "model", id: `q${++ids}`, model });
       return true;
     },
-    takeSafety: (level, confirmed) => {
-      const { items } = store.getState();
-      if (messagesWaiting(items) === 0) return false;
-      change<SafetyItem>({ kind: "safety", id: `q${++ids}`, level, confirmed, stricter: false }, (before) => {
-        const from = safetyAtEnd(before);
-        return from !== null && same(from, level);
-      });
-      // Judged against what was in force before the row, once the line is settled.
-      const after = store.getState().items;
-      const last = after.at(-1);
-      if (last?.kind === "safety") {
-        const from = safetyAtEnd(after.slice(0, -1));
-        put([...after.slice(0, -1), { ...last, stricter: from !== null && stricterThan(last.level, from) }]);
+    takeSafety: (level, confirmed, cancelPending) => {
+      const { items, applying } = store.getState();
+      const others = items.filter((item) => item.kind !== "safety");
+      const had = others.length < items.length;
+      const handed = items.some((item) => item.kind === "safety" && item.id === applying?.id);
+      const inBridge = handed || task.getState().safety?.pending != null;
+      const replaced = handed ? { applying: null } : {};
+      const inForce = levelInForce(task.getState());
+      const back = inForce !== null && same(inForce, level);
+      // With no message waiting the bridge keeps the order itself (latest replaces), and the level in use cancels there.
+      if (back || messagesWaiting(items) === 0) {
+        if (had) put(others, { ...replaced, said: say("queue.said.change_removed") });
+        return back && had && !inBridge;
       }
+      if (inBridge) cancelPending?.();
+      put([...others, { kind: "safety", id: `q${++ids}`, level, confirmed }], { ...replaced, said: say("queue.said.change_added") });
       return true;
     },
   };

@@ -459,16 +459,26 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
   const queue = useQueue();
   const holding = useQueueState((q) => waitsItsTurn(busy, q));
+  // "After this reply" is said only when there is one: the line can also wait on a change with no reply running.
+  const owedReply = useQueueState((q) => q.owed);
+  const addLabel = busy || owedReply ? "queue.add" : "queue.add_waiting";
   const [queueFull, setQueueFull] = useState(false);
   const waiting_count = useQueueState((q) => q.items.length);
   useEffect(() => { setQueueFull(false); }, [waiting_count]);
+  /** Whether the words and files of a message fit one prompt; says why when they do not. */
+  const fitsPrompt = (text: string, files: readonly AttachedFile[]): boolean => {
+    const info = owner.getState().taskInfo;
+    const body = composeWithFiles(promptFor(text, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info)).text, files);
+    if (promptWireBytes(wellFormed(body)) <= MAX_PROMPT_WIRE_BYTES) return true;
+    owner.getState().fail("prompt_too_long");
+    return false;
+  };
+  const fits = (item: MessageItem, text: string) => fitsPrompt(text, item.files);
   /** Adds what was written to the queue. False leaves it where it is, with the reason said. */
   const enqueue = (raw: string): boolean => {
     const text = raw.trim();
     if (!text || !onlineNow.current || askBlockedNow.current) return false;
-    const info = owner.getState().taskInfo;
-    const body = composeWithFiles(promptFor(text, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info)).text, attach.files);
-    if (promptWireBytes(wellFormed(body)) > MAX_PROMPT_WIRE_BYTES) { owner.getState().fail("prompt_too_long"); return false; }
+    if (!fitsPrompt(text, attach.files)) return false;
     if (queue.add(text, attach.files) === "full") { setQueueFull(true); return false; }
     setFailedPrompt(null);
     attach.clear();
@@ -506,7 +516,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       attach.clear();
     },
     onCancel: async () => {
-      if (client.send({ type: "interrupt" })) owner.getState().noteStop();
+      // The queue is paused here too: with no turn shown (a lost approval) `noteStop` records nothing.
+      if (client.send({ type: "interrupt" })) { owner.getState().noteStop(); queue.pause("stopped"); }
       else owner.getState().fail("interrupt_failed");
     },
   });
@@ -643,7 +654,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const sendSafety = useCallback((command: UiCommand) => client.send(command) === true, [client]);
   // A change picked while messages wait takes its place in the line; the line makes it through the same two paths.
   const pickModel = useCallback((model: string) => { if (!queue.takeModel(model)) switchModel(model); }, [queue, switchModel]);
-  const pickSafety = useCallback((command: UiCommand) => (command.type === "set_safety" && queue.takeSafety({ sandbox: command.sandbox, ask: command.ask }, command.confirm_allow_all)) || sendSafety(command), [queue, sendSafety]);
+  const pickSafety = useCallback((command: UiCommand) => (command.type === "set_safety" && queue.takeSafety({ sandbox: command.sandbox, ask: command.ask }, command.confirm_allow_all, () => sendSafety({ type: "cancel_safety" }))) || sendSafety(command), [queue, sendSafety]);
   useQueueRunner({
     message: (item: MessageItem) => sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files) === true,
     model: switchModel,
@@ -819,10 +830,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </div>
         {/* A waiting approval needs the room, so the refusals step aside until it is answered. */}
         <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} /></div>
-        <QueuePanel composer={composerId} compact={cards.length > 0} />
+        <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} />
         {/* While a reply runs the library leaves Enter alone (a new line): here it adds the message to the queue instead. */}
         <ComposerPrimitive.Root data-composer className={`m-3 ${COMPOSER_BOX}`} onKeyDown={(event) => {
-          if (!busy || inputDisabled || event.key !== "Enter" || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing) return;
+          if (!busy || inputDisabled || event.key !== "Enter" || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
           if ((event.target as HTMLElement).id !== composerId) return;
           event.preventDefault();
           if (!event.repeat && enqueue(runtime.thread.composer.getState().text)) void runtime.thread.composer.setText("");
@@ -847,7 +858,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                   if (enqueue(runtime.thread.composer.getState().text)) void runtime.thread.composer.setText("");
                   document.getElementById(composerId)?.focus();
                 }}>
-                  <span className="sr-only">{t("queue.add")}</span>
+                  <span className="sr-only">{t(addLabel)}</span>
                   <SendGlyph />
                 </Button>
               </WordsNeeded>

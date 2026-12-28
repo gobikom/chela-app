@@ -1,9 +1,10 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearHistory, dismissHistoryNotice, dismissRestored, labelHistory, listHistory, putHistory, quitReady, removeHistory } from "../bridge/chat-history";
 import i18n from "../i18n";
+import { MAX_PROMPT_WIRE_BYTES } from "../bridge/prompt-limit";
 import en from "../i18n/en.json";
 import { ManagedApp } from "../ManagedApp";
 import { FixtureSocket } from "../test/fixture-socket";
@@ -222,7 +223,7 @@ it.each(["close", "quit"])("what still waits is in the chat saved at %s, marked 
 
 const EDIT = { sandbox: "workspace-write", ask: false };
 
-it("a Safety level picked while messages wait is a row in their order, made by the same command, and can be cancelled", async () => {
+it("a looser Safety level picked while messages wait is a row in their order, made by the same command, and can be cancelled", async () => {
   const world = app();
   const u = userEvent.setup();
   const safety = (more: object = {}) => world.frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, ...more });
@@ -231,24 +232,29 @@ it("a Safety level picked while messages wait is a row in their order, made by t
   await replying(world, u);
   await u.type(world.box(), "second{Enter}");
   const chip = () => screen.getByRole("button", { name: /^Safety for this task:/ });
-  const pick = async (name: RegExp) => { await u.click(chip()); await u.click(within(screen.getByRole("dialog", { name: en["ctx.safety_label"] })).getByRole("radio", { name })); };
-  await pick(/^Read only/);
+  const pick = async () => {
+    await u.click(chip());
+    await u.click(within(screen.getByRole("dialog", { name: en["ctx.safety_label"] })).getByRole("radio", { name: /^Allow all/ }));
+    await u.click(within(screen.getByRole("dialog", { name: en["safety.change.confirm_title"] })).getByRole("button", { name: en["safety.change.confirm"] }));
+  };
+  await pick();
   expect(sent()).toEqual([]);
-  expect(world.rows()).toEqual(["second", "Then change Safety to Read only"]);
+  expect(world.rows()).toEqual(["second", "Then change Safety to Allow all"]);
   await u.click(chip());
-  expect(screen.getByRole("radio", { name: /^Read only/ })).toHaveAccessibleName(new RegExp(en["queue.after_waiting"]));
+  expect(screen.getByRole("radio", { name: /^Allow all/ })).toHaveAccessibleName(new RegExp(en["queue.after_waiting"]));
+  expect(screen.getByRole("dialog", { name: en["ctx.safety_label"] })).toHaveTextContent(en["queue.safety_note"]);
   await u.keyboard("{Escape}");
-  await u.click(world.panel().getByRole("button", { name: "Cancel: Then change Safety to Read only" }));
+  await u.click(world.panel().getByRole("button", { name: "Cancel: Then change Safety to Allow all" }));
   expect(world.rows()).toEqual(["second"]);
-  await pick(/^Read only/);
+  await pick();
   await u.type(world.box(), "third{Enter}");
   world.end();
   await waitFor(() => expect(world.prompts()).toHaveLength(2));
   expect(sent()).toEqual([]);
   world.received(); world.start(); world.end();
-  await waitFor(() => expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask: false, confirm_allow_all: false }]));
+  await waitFor(() => expect(sent()).toEqual([{ type: "set_safety", sandbox: "allow-all", ask: false, confirm_allow_all: true }]));
   expect(world.prompts()).toHaveLength(2);
-  safety({ level: { sandbox: "read-only", ask: false } });
+  safety({ level: { sandbox: "allow-all", ask: false } });
   await waitFor(() => expect(world.prompts().map((p) => p.text)).toEqual(["first", "second", "third"]));
 });
 
@@ -274,4 +280,142 @@ it("a model picked while messages wait is a row in their order, made by the same
   expect(switches()).toEqual([]);
   world.received(); world.start(); world.end();
   await waitFor(() => expect(switches()).toHaveLength(1));
+});
+
+/** A task in "Edit inside the work folder" with a reply running, and its Safety menu. */
+async function safetyWorld(level: { sandbox: string; ask: boolean } = EDIT) {
+  const world = app();
+  const u = userEvent.setup();
+  const safety = (now: { sandbox: string; ask: boolean }, more: object = {}) => world.frame({ type: "safety", changeable: true, level: now, pending: null, changing: null, failed: null, ...more });
+  safety(level);
+  await replying(world, u);
+  const sent = () => world.commands().filter((c) => c.type === "set_safety") as unknown as { sandbox: string }[];
+  const chip = () => screen.getByRole("button", { name: /^Safety for this task:/ });
+  const pick = async (name: RegExp) => {
+    await u.click(chip());
+    await u.click(within(screen.getByRole("dialog", { name: en["ctx.safety_label"] })).getByRole("radio", { name }));
+    if (String(name).includes("Allow all")) await u.click(within(screen.getByRole("dialog", { name: en["safety.change.confirm_title"] })).getByRole("button", { name: en["safety.change.confirm"] }));
+  };
+  const removeFirst = () => u.click(world.panel().getByRole("button", { name: "Remove waiting message 1" }));
+  return { world, u, safety, sent, pick, removeFirst, chip };
+}
+
+it("with only a Safety row left, a new pick replaces it: the old Allow all is never sent", async () => {
+  const { world, u, safety, sent, pick, removeFirst } = await safetyWorld();
+  await u.type(world.box(), "second{Enter}");
+  await pick(/^Allow all/);
+  await removeFirst();
+  await pick(/^Read only/);
+  expect(world.rows()).toEqual([]);
+  safety(EDIT, { pending: { sandbox: "read-only", ask: false } });
+  world.end();
+  await act(async () => {});
+  safety({ sandbox: "read-only", ask: false });
+  await act(async () => {});
+  expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]);
+});
+
+it("with only a model row left, a new pick replaces it: the old model is never sent", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  act(() => world.management.frame({
+    type: "snapshot", tasks: [{ task: first, request: null, phase: "ready" }], models: [CLAUDE, { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }], default_model: CLAUDE.id,
+    preferences: { language: null, sandbox: null, model: null, theme: null, text_size: null, notifications: null, sidebar_collapsed: null, model_reset: false, first_run: false }, preferences_revision: "0000000000000001",
+  }));
+  world.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, switch_from: CLAUDE.id });
+  await replying(world, u);
+  await u.type(world.box(), "second{Enter}");
+  const choose = async (name: RegExp) => {
+    await u.click(document.querySelector<HTMLElement>(`#panel-${first} [data-chip="task-model"]`)!);
+    await u.click(screen.getByRole("radio", { name }));
+  };
+  await choose(/gpt-6.2/);
+  await u.click(screen.getByRole("button", { name: /^Use gpt-6.2/ }));
+  expect(world.rows()).toHaveLength(2);
+  await u.click(world.panel().getByRole("button", { name: "Remove waiting message 1" }));
+  await choose(/sonnet-5|Sonnet 5/);
+  expect(world.rows()).toEqual([]);
+  for (const c of world.commands().filter((c) => c.type === "set_model") as unknown as { request: string }[]) world.frame({ type: "model_switch_result", request: c.request, code: "switched" });
+  world.end();
+  await act(async () => {});
+  expect(world.commands().filter((c) => c.type === "set_model").map((c) => (c as unknown as { model: string }).model)).not.toContain("chatgpt-codex/gpt-6.2");
+});
+
+it("a stricter pick goes before every waiting message, and the looser one it replaces is never sent", async () => {
+  const { world, u, safety, sent, pick } = await safetyWorld();
+  await u.type(world.box(), "second{Enter}");
+  await pick(/^Allow all/);
+  await u.type(world.box(), "third{Enter}");
+  await pick(/^Read only/);
+  expect(world.rows()).toEqual([`First change Safety to Read only${en["queue.before_note"]}`, "second", "third"]);
+  world.end();
+  await waitFor(() => expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]));
+  expect(world.prompts()).toHaveLength(1);
+  safety({ sandbox: "read-only", ask: false });
+  for (const n of [2, 3]) {
+    await waitFor(() => expect(world.prompts()).toHaveLength(n));
+    world.received(); world.start(); world.end();
+  }
+  await act(async () => {});
+  expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]);
+});
+
+it("after lost events nothing is written while chela still waits for an approval, and Stop holds the queue", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  world.frame({ type: "approval_status", waiting: true });
+  world.frame({ type: "error", code: "events_lost" });
+  await u.type(world.box(), "second{Enter}");
+  await act(async () => {});
+  expect(world.prompts()).toHaveLength(1);
+  expect(world.rows()).toEqual(["second"]);
+  // The answer given elsewhere: whether chela's turn has ended is not known, so the queue holds.
+  world.frame({ type: "approval_status", waiting: false });
+  await act(async () => {});
+  expect(world.prompts()).toHaveLength(1);
+  expect(world.queue()).toHaveAttribute("data-queue", "paused");
+});
+
+it("Stop while no turn is shown (a lost approval) pauses the queue", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  world.frame({ type: "approval_status", waiting: true });
+  world.frame({ type: "error", code: "events_lost" });
+  await u.type(world.box(), "second{Enter}");
+  await u.click(world.panel().getByRole("button", { name: en["chat.interrupt"] }));
+  expect(world.queue()).toHaveTextContent("Paused (1): you pressed Stop");
+});
+
+it("the Enter that confirms an input method (keyCode 229) neither queues nor saves", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  await u.type(world.box(), "ka");
+  fireEvent.keyDown(world.box(), { key: "Enter", keyCode: 229 });
+  expect(world.queue()).toBeNull();
+  expect(world.box()).toHaveValue("ka");
+  await u.type(world.box(), "{Enter}");
+  await u.click(world.panel().getByRole("button", { name: "Edit waiting message 1" }));
+  const field = world.panel().getByRole("textbox", { name: "Waiting message 1" });
+  fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+  expect(field).toBeInTheDocument();
+});
+
+it("an edit too long to send is refused on Save, and the words stay in the editor", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  await u.type(world.box(), "second{Enter}");
+  await u.click(world.panel().getByRole("button", { name: "Edit waiting message 1" }));
+  const field = world.panel().getByRole("textbox", { name: "Waiting message 1" });
+  const long = "x".repeat(MAX_PROMPT_WIRE_BYTES + 1);
+  fireEvent.change(field, { target: { value: long } });
+  await u.click(world.panel().getByRole("button", { name: en["queue.save"] }));
+  expect(field).toHaveValue(long);
+  expect(screen.getByText(en["error.prompt_too_long"])).toBeInTheDocument();
+  world.end();
+  await act(async () => {});
+  expect(world.prompts()).toHaveLength(1);
 });

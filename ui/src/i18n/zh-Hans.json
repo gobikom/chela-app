@@ -1928,5 +1928,17 @@
   "queue.paused.lost": "队列已暂停：连接已断开。",
   "queue.paused.closing": "队列已暂停：任务正在关闭。",
   "queue.paused.change": "队列已暂停：更改未生效。",
-  "queue.placeholder": "输入下一条消息…"
+  "queue.placeholder": "输入下一条消息…",
+  "queue.add_waiting": "加入队列",
+  "queue.title_change": "等待中的更改",
+  "queue.reason.unsent": "有一条消息未能发送",
+  "queue.paused.unsent": "队列已暂停：有一条消息未能发送。",
+  "queue.first_safety": "先将安全级别改为{{level}}",
+  "queue.first_ask_on": "先开启运行命令前询问",
+  "queue.first_ask_off": "先关闭运行命令前询问",
+  "queue.before_note": "此设置更严格，即使队列已暂停，也会在本次回复结束时生效。",
+  "queue.split_note": "其中更严格的部分会在本次回复结束时先生效。",
+  "queue.before_waiting": "在等待的消息之前",
+  "queue.split_tag": "严格部分先生效",
+  "queue.safety_note": "有消息在等待时：更严格的级别在它们之前生效，更宽松的级别在它们之后生效。"
 }

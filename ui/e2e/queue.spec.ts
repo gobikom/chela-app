@@ -74,6 +74,13 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await expect(rows).toHaveCount(4);
       await expectAxeClean(page, "change row");
       await shot("b4-change-row");
+      // The menu says when the waiting level applies: this one is stricter, so before the messages.
+      await page.locator('[data-chip="safety"]').click();
+      await expect(page.locator('[data-level="read-only"]')).toContainText(words["queue.before_waiting"]);
+      await expect(page.getByRole("dialog", { name: words["ctx.safety_label"] })).toContainText(words["queue.safety_note"]);
+      await expectAxeClean(page, "safety menu with messages waiting");
+      await shot("b4-safety-menu");
+      await page.keyboard.press("Escape");
       await queue.locator('[data-change="safety"] [data-action="remove"]').click();
       await expect(rows).toHaveCount(3);
 

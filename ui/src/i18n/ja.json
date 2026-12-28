@@ -1928,5 +1928,17 @@
   "queue.paused.lost": "一時停止：接続が切れました。",
   "queue.paused.closing": "一時停止：タスクを閉じようとしました。",
   "queue.paused.change": "一時停止：変更できませんでした。",
-  "queue.placeholder": "次のメッセージを入力…"
+  "queue.placeholder": "次のメッセージを入力…",
+  "queue.add_waiting": "キューに追加",
+  "queue.title_change": "待機中の変更",
+  "queue.reason.unsent": "メッセージを送信できませんでした",
+  "queue.paused.unsent": "キューを一時停止しました: メッセージを送信できませんでした。",
+  "queue.first_safety": "最初に安全性を{{level}}に変更",
+  "queue.first_ask_on": "最初にコマンド実行前の確認をオンにする",
+  "queue.first_ask_off": "最初にコマンド実行前の確認をオフにする",
+  "queue.before_note": "より厳しい設定のため、一時停止中でもこの返信が終わると適用されます。",
+  "queue.split_note": "厳しくなる部分は、この返信が終わると先に適用されます。",
+  "queue.before_waiting": "待機中のメッセージの前",
+  "queue.split_tag": "厳しい部分を先に適用",
+  "queue.safety_note": "待機中のメッセージがある場合、厳しいレベルはその前に、緩いレベルはその後に適用されます。"
 }

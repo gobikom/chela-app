@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SafetyLevel } from "../protocol";
-import { MAX_QUEUED, queuedAsMessages, queueOf, stricterThan, waitsItsTurn, type Queue, type Sender } from "./queue";
+import { MAX_QUEUED, queuedAsMessages, queueOf, tightenFirst, waitsItsTurn, type Queue, type Sender } from "./queue";
 import { createTaskStore, type TaskStore } from "./store";
 
 const EDIT: SafetyLevel = { sandbox: "workspace-write", ask: false };
@@ -13,6 +13,7 @@ let log: string[];
 let refuse: boolean;
 let send: Sender;
 
+const same = (a: SafetyLevel, b: SafetyLevel) => a.sandbox === b.sandbox && a.ask === b.ask;
 const step = () => queue.step(send);
 const items = () => queue.store.getState().items.map((i) => (i.kind === "message" ? i.text : i.kind === "model" ? `model:${i.model}` : `safety:${i.level.sandbox}`));
 const paused = () => queue.store.getState().paused;
@@ -170,7 +171,7 @@ describe("pausing", () => {
     refuse = true;
     end(); step();
     expect(items()).toEqual(["a", "b"]);
-    expect(paused()).toBe("failed");
+    expect(paused()).toBe("unsent");
   });
 
   it("with no message left there is nothing paused", () => {
@@ -341,12 +342,217 @@ describe("a change picked while messages wait", () => {
     expect(items()).toEqual(["a", "safety:allow-all"]);
   });
 
-  it("knows which levels are stricter", () => {
-    expect(stricterThan(READ, EDIT)).toBe(true);
-    expect(stricterThan({ ...EDIT, ask: true }, EDIT)).toBe(true);
-    expect(stricterThan(EDIT, ALL)).toBe(true);
-    expect(stricterThan(ALL, EDIT)).toBe(false);
-    expect(stricterThan(EDIT, { ...EDIT, ask: true })).toBe(false);
-    expect(stricterThan(EDIT, EDIT)).toBe(false);
+  it("a level still waiting in chela is taken back when the line takes a newer pick", () => {
+    safety(EDIT, { pending: ALL });
+    add("a");
+    let cancelled = 0;
+    expect(queue.takeSafety({ ...EDIT, ask: true }, false, () => cancelled++)).toBe(true);
+    expect(cancelled).toBe(1);
+  });
+
+  it("one choice that tightens one thing and loosens another: the tighter part first, the rest after what waited", () => {
+    const from = READ;
+    const to = { ...EDIT, ask: true };
+    safety(from);
+    const asked: SafetyLevel[] = [];
+    send = { ...send, safety: (level) => { asked.push(level); return true; } };
+    add("a");
+    queue.takeSafety(to, false);
+    add("b");
+    end(); step();
+    expect(asked).toEqual([{ ...READ, ask: true }]);
+    expect(log).toEqual([]);
+    safety(from, { pending: asked[0]! });
+    step();
+    safety(asked[0]!);
+    step();
+    expect(log).toEqual(["a"]);
+    expect(items()).toEqual(["safety:workspace-write", "b"]);
+    reply(); step();
+    expect(asked).toEqual([{ ...READ, ask: true }, to]);
+    safety(to);
+    step();
+    expect(log).toEqual(["a", "b"]);
+  });
+
+  it("clearing the messages keeps a choice that tightens, and drops one that loosens", () => {
+    add("a");
+    queue.takeSafety(READ, false);
+    queue.clear();
+    expect(items()).toEqual(["safety:read-only"]);
+    queue.remove(queue.store.getState().items[0]!.id);
+    add("a");
+    queue.takeSafety(ALL, true);
+    queue.clear();
+    expect(items()).toEqual([]);
+  });
+
+  it("knows what a choice tightens, to be made before the messages", () => {
+    expect(tightenFirst(READ, EDIT)).toEqual(READ);
+    expect(tightenFirst({ ...EDIT, ask: true }, EDIT)).toEqual({ ...EDIT, ask: true });
+    expect(tightenFirst(EDIT, ALL)).toEqual(EDIT);
+    expect(tightenFirst(ALL, EDIT)).toBeNull();
+    expect(tightenFirst(EDIT, { ...EDIT, ask: true })).toBeNull();
+    expect(tightenFirst(EDIT, EDIT)).toBeNull();
+    // Looser sandbox, stricter asking: the asking first, in the sandbox in use.
+    expect(tightenFirst({ ...EDIT, ask: true }, READ)).toEqual({ ...READ, ask: true });
+    // Stricter sandbox, asking off: the sandbox first, still asking.
+    expect(tightenFirst(READ, { ...EDIT, ask: true })).toEqual({ ...READ, ask: true });
+  });
+});
+
+describe("an error that was already there", () => {
+  for (const code of ["unknown_skill", "safety_unavailable"]) {
+    it(`does not make a new Safety change read as refused, and a newer refusal does (${code})`, () => {
+      safety(EDIT);
+      add("a");
+      queue.takeSafety(ALL, true);
+      add("b");
+      end(); step(); reply();
+      task.setState({ error: code });
+      step(); step();
+      expect(log).toEqual(["a", "safety:allow-all"]);
+      expect(items()).toEqual(["safety:allow-all", "b"]);
+      expect(paused()).toBeNull();
+      task.getState().apply({ type: "error", code: "safety_unavailable" } as never);
+      step();
+      expect(queue.store.getState().items[0]).toMatchObject({ kind: "safety", failed: true });
+      expect(paused()).toBe("change");
+    });
+  }
+});
+
+it("a send that could not be written says so, not that the reply did not finish", () => {
+  add("a", "b");
+  refuse = true;
+  end(); step();
+  expect(paused()).toBe("unsent");
+});
+
+/**
+ * Random sequences of what a person and chela do, against a stand-in bridge that keeps the real one's rules (latest pick
+ * replaces, the level in use cancels, a change is made between replies, Allow all needs its confirmation).
+ */
+describe("no message runs looser than what was picked (random sequences)", () => {
+  const LEVELS: SafetyLevel[] = [];
+  for (const sandbox of ["read-only", "workspace-write", "allow-all"] as const) {
+    for (const ask of sandbox === "allow-all" ? [false] : [false, true]) LEVELS.push({ sandbox, ask });
+  }
+  const rank = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2, "allow-all": 3 };
+  /** `a` lets chela do nothing that `b` would not. */
+  const within = (a: SafetyLevel, b: SafetyLevel) => rank[a.sandbox] <= rank[b.sandbox] && (a.ask || !b.ask);
+
+  function random(seed: number) {
+    let x = seed;
+    return (n: number) => { x = (x * 48271) % 2147483647; return x % n; };
+  }
+
+  it.each(Array.from({ length: 600 }, (_, i) => i + 1))("sequence %i", (seed) => {
+    const roll = random(seed * 7919);
+    task = createTaskStore();
+    queue = queueOf(task);
+    task.getState().setConnection("open");
+    let level = LEVELS[roll(LEVELS.length)]!;
+    let pending: SafetyLevel | null = null;
+    let running = false;
+    /** A change was refused: the line holds, and Resume says "send at the level on screen". */
+    let refusal = false;
+    let latest: { level: SafetyLevel; refused: boolean } | null = null;
+    /** Per message: the level shown when it was queued, and every pick made since (each replaces the one before). */
+    const shownFor = new Map<string, SafetyLevel[]>();
+    const history: string[] = [];
+    /** Whether `next` is the latest pick, or the part of it that only tightens what is in force: never an older pick. */
+    const current = (next: SafetyLevel) => !latest || same(next, latest.level)
+      || (rank[next.sandbox] === Math.min(rank[level.sandbox], rank[latest.level.sandbox]) && next.ask === (next.sandbox !== "allow-all" && (level.ask || latest.level.ask)));
+    const publish = () => task.setState({ safety: { changeable: true, level, pending, changing: null, failed: null } });
+    const bridgePick = (next: SafetyLevel, confirmed: boolean) => {
+      history.push(`bridge ${next.sandbox}/${next.ask}`);
+      expect(current(next), history.join("\n")).toBe(true);
+      if (same(next, level)) { pending = null; publish(); return; }
+      expect(next.sandbox !== "allow-all" || confirmed, history.join("\n")).toBe(true);
+      pending = next;
+      publish();
+    };
+    publish();
+    const sender: Sender = {
+      message: (item) => {
+        history.push(`send ${item.text} at ${level.sandbox}/${level.ask}`);
+        const about = history.join("\n");
+        expect(pending, about).toBeNull();
+        expect(shownFor.get(item.text)!.some((shown) => within(level, shown)), about).toBe(true);
+        if (latest && !latest.refused) expect(within(level, latest.level), about).toBe(true);
+        task.getState().addUser(item.text, "pending");
+        return true;
+      },
+      model: () => {},
+      safety: (next, confirmed) => { bridgePick(next, confirmed); return true; },
+    };
+    /** What the bridge does once nothing runs. */
+    const make = () => {
+      if (running || !pending) return;
+      if (roll(8) === 0) {
+        history.push("refused");
+        refusal = true;
+        if (latest) latest.refused = true;
+        pending = null;
+        task.setState({ safety: { changeable: true, level, pending: null, changing: null, failed: { level: LEVELS[0]!, outcome: "kept" } } });
+        return;
+      }
+      expect(current(pending), history.join("\n")).toBe(true);
+      level = pending;
+      pending = null;
+      history.push(`made ${level.sandbox}/${level.ask}`);
+      publish();
+    };
+    const begin = () => { running = true; task.getState().messages.forEach((m) => task.getState().settlePrompt(m.id, "queued")); start(); };
+    const finish = (reason = "done") => { running = false; end(reason); };
+    const prompted = () => task.getState().messages.some((m) => m.promptStatus === "pending");
+    let written = 0;
+    for (let turn = 0; turn < 60; turn++) {
+      switch (roll(10)) {
+        case 0: case 1: {
+          // Typed while it waits its turn: it is shown the waiting choice, if any, or what is in force.
+          if (!running && !waitsItsTurn(false, queue.store.getState())) {
+            if (prompted() || pending) break;
+            history.push(`direct at ${level.sandbox}/${level.ask}`);
+            if (latest && !latest.refused) expect(within(level, latest.level), history.join("\n")).toBe(true);
+            task.getState().addUser("direct", "pending");
+            break;
+          }
+          const text = `m${++written}`;
+          const row = queue.store.getState().items.find((i) => i.kind === "safety");
+          shownFor.set(text, [row?.kind === "safety" ? row.level : pending ?? level]);
+          history.push(`queue ${text}`);
+          queue.add(text, []);
+          break;
+        }
+        case 2: case 3: {
+          const next = LEVELS[roll(LEVELS.length)]!;
+          latest = { level: next, refused: false };
+          shownFor.forEach((picks) => picks.push(next));
+          history.push(`pick ${next.sandbox}/${next.ask}`);
+          if (!queue.takeSafety(next, next.sandbox === "allow-all", () => { history.push("cancel"); pending = null; publish(); })) bridgePick(next, next.sandbox === "allow-all");
+          break;
+        }
+        case 4: if (running) { history.push("stop"); task.getState().noteStop(); finish("interrupted"); } break;
+        case 5:
+          history.push("resume");
+          if (refusal) { refusal = false; shownFor.forEach((shown) => shown.push(level)); }
+          queue.resume();
+          break;
+        case 6: {
+          if (roll(6) === 0) { history.push("clear"); queue.clear(); break; }
+          const items = queue.store.getState().items.filter((i) => i.kind === "message");
+          if (!items.length) break;
+          const item = items[roll(items.length)]!;
+          if (roll(2)) { history.push("remove"); queue.remove(item.id); } else { history.push("edit"); queue.edit(item.id); }
+          break;
+        }
+        case 7: queue.edit(null); break;
+        default: if (running) finish(); else if (prompted()) begin(); else make(); break;
+      }
+      queue.step(sender);
+      if (!running && prompted() && roll(2)) begin();
+    }
   });
 });

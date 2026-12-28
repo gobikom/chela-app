@@ -1,5 +1,6 @@
 import { useId, useState, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
-import { useQueuedSafety } from "../chat/QueuePanel";
+import { safetyOrder, useQueuedSafety, useQueueState } from "../chat/QueuePanel";
+import { levelInForce, messagesWaiting } from "../bridge/queue";
 import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
@@ -53,6 +54,11 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   // A level waiting in the message queue is shown and taken back like one waiting in the bridge.
   const queued = useQueuedSafety();
   const pending = queued ?? safety.pending;
+  const inLine = useQueueState((q) => messagesWaiting(q.items) > 0);
+  const inForce = useOwner(levelInForce);
+  // Where a waiting choice stands, said as it is: before the waiting messages, after them, or both.
+  const order = queued && inLine && inForce ? safetyOrder(queued, inForce) : null;
+  const waitsTag = !queued ? "safety.change.pending_tag" : order === "before" ? "queue.before_waiting" : order === "split" ? "queue.split_tag" : order === "after" ? "queue.after_waiting" : "safety.change.pending_tag";
   const cancel = () => { if (queued) actions.request(level, anchor); else actions.send({ type: "cancel_safety" }); };
   // Opened from the Safety chip: the focus starts on the level in use. The panel's own first focus runs before this.
   const levels = useRef<HTMLDivElement>(null);
@@ -123,7 +129,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
                     aria-describedby={`${id}-${row.value}`}
                     icon={row.value === "allow-all" && <span aria-hidden="true" className="text-warn"><Icon name="alert" size={14} /></span>}
                     name={t(row.title)} note={<span id={`${id}-${row.value}`}>{t(row.desc)}</span>}
-                    tag={waits ? <Badge>{t(queued ? "queue.after_waiting" : "safety.change.pending_tag")}</Badge>
+                    tag={waits ? <Badge>{t(waitsTag)}</Badge>
                       : row.value === "workspace-write" ? <Badge tone="accent">{t("safety.recommended")}</Badge> : null} />
                 </div>
               );
@@ -136,7 +142,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
                 <span className="flex min-w-0 flex-1 flex-col leading-[1.4]">
                   <label htmlFor={`${id}-ask`} className="cursor-pointer text-13 font-semibold">{t("safety.ask")}</label>
                   <span id={`${id}-ask-d`} className="text-xs text-muted">{t(target.sandbox === "read-only" ? "safety.ask_read" : "safety.ask_edit")}</span>
-                  {askWaits && <span id={`${id}-ask-w`} className="mt-1"><Badge>{t(queued ? "queue.after_waiting" : "safety.change.pending_tag")}</Badge></span>}
+                  {askWaits && <span id={`${id}-ask-w`} className="mt-1"><Badge>{t(waitsTag)}</Badge></span>}
                 </span>
                 <Switch id={`${id}-ask`} size="sm" className="-my-1.5 shrink-0" aria-describedby={askWaits ? `${id}-ask-d ${id}-ask-w` : `${id}-ask-d`}
                   checked={level.ask} onChange={flipAsk} />
@@ -145,6 +151,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
           )}
           {all && <p data-ask-none className={NOTE}>{t("safety.ask_none")} {t("ctx.boundary_all")}</p>}
           <p className={NOTE}>{t("safety.change.note")}</p>
+          {inLine && <p className={NOTE}>{t("queue.safety_note")}</p>}
           <div aria-hidden="true" className={LINE} />
           <span className="flex items-start gap-2 px-2.5 py-1 text-13" title={hidden ? undefined : folder}>
             <span className="mt-0.5 text-accent-t"><Icon name="folder" size={16} /></span>

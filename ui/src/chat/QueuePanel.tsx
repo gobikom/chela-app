@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useOwner, useOwnerStore } from "../bridge/owner";
-import { messagesWaiting, queueOf, type MessageItem, type Queue, type QueueState, type SafetyItem, type Sender } from "../bridge/queue";
+import { levelInForce, messagesWaiting, queueOf, tightenFirst, type MessageItem, type Queue, type QueueState, type SafetyItem, type Sender } from "../bridge/queue";
 import { SentFiles } from "../layout/AttachFiles";
 import { modelLabel } from "../layout/model-choice";
+import type { SafetyLevel } from "../protocol";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { FieldArea } from "../ui/Field";
@@ -21,8 +22,18 @@ export function useQueueState<T>(select: (state: QueueState) => T): T {
 }
 
 /** The level and the model waiting in the line, for the menus that show what was picked. */
-export const useQueuedSafety = () => useQueueState((q) => [...q.items].reverse().find((item): item is SafetyItem => item.kind === "safety")?.level ?? null);
+export const useQueuedSafety = () => useQueueState((q) => q.items.find((item): item is SafetyItem => item.kind === "safety")?.level ?? null);
 export const useQueuedModel = () => useQueueState((q) => [...q.items].reverse().flatMap((item) => (item.kind === "model" ? [item.model] : []))[0] ?? null);
+
+/**
+ * When a waiting Safety level applies, as it stands now: before the waiting messages (it only tightens), after them (it
+ * only loosens), or both (the tightening part first).
+ */
+export function safetyOrder(to: SafetyLevel, from: SafetyLevel): "before" | "after" | "split" {
+  const first = tightenFirst(to, from);
+  if (!first) return "after";
+  return first.sandbox === to.sandbox && first.ask === to.ask ? "before" : "split";
+}
 
 /**
  * Sends the next in line whenever the task or the line changes and nothing stands in the way. `ready`: this window may send
@@ -45,7 +56,7 @@ export function useQueueRunner(send: Sender, ready: boolean) {
 }
 
 /** Above the message box: what waits to be sent, in order, with what can be done about it. */
-export function QueuePanel({ composer, compact = false }: { composer: string; compact?: boolean }) {
+export function QueuePanel({ composer, fits, compact = false }: { composer: string; /** False says why and keeps the edit open. */ fits: (item: MessageItem, text: string) => boolean; compact?: boolean }) {
   const { t } = useTranslation();
   const queue = useQueue();
   const items = useQueueState((q) => q.items);
@@ -55,6 +66,7 @@ export function QueuePanel({ composer, compact = false }: { composer: string; co
   const said = useQueueState((q) => q.said);
   const open = useOwner((s) => s.connection === "open" && s.stopped === null);
   const level = useOwner((s) => s.safety?.level ?? null);
+  const inForce = useOwner(levelInForce);
   const name = useLevelName();
   const list = useRef<HTMLOListElement>(null);
   // Where the focus goes once the row or button that had it is gone or back.
@@ -77,11 +89,17 @@ export function QueuePanel({ composer, compact = false }: { composer: string; co
     queue.remove(id);
   };
   const finish = (id: string, text?: string) => {
+    const item = items.find((row): row is MessageItem => row.id === id && row.kind === "message");
+    if (text !== undefined && item && !fits(item, text)) return;
     focusNext.current = { row: id, action: "edit" };
     if (text === undefined) queue.edit(null);
     else queue.save(id, text);
   };
   let number = 0;
+  // A level that only tightens is shown first: that is when it applies.
+  const order = (item: SafetyItem) => (inForce ? safetyOrder(item.level, inForce) : "after");
+  const early = items.find((item) => item.kind === "safety" && count > 0 && order(item) === "before");
+  const shown = early ? [early, ...items.filter((item) => item !== early)] : items;
 
   return (
     <>
@@ -94,9 +112,9 @@ export function QueuePanel({ composer, compact = false }: { composer: string; co
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
               <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
                 <h2 id={`${composer}-queue-title`} className={`m-0 text-13 font-semibold ${paused ? "text-warn" : ""}`}>
-                  {paused ? t("queue.paused_title", { count, reason: t(`queue.reason.${paused}`) }) : t("queue.title", { count })}
+                  {paused ? t("queue.paused_title", { count, reason: t(`queue.reason.${paused}`) }) : count === 0 ? t("queue.title_change") : t("queue.title", { count })}
                 </h2>
-                <p className="m-0 text-xs text-muted">{t(paused ? "queue.paused_note" : "queue.note")}</p>
+                {count > 0 && <p className="m-0 text-xs text-muted">{t(paused ? "queue.paused_note" : "queue.note")}</p>}
               </div>
               {paused && (
                 <span className="flex gap-2">
@@ -106,7 +124,7 @@ export function QueuePanel({ composer, compact = false }: { composer: string; co
               )}
             </div>
             <ol ref={list} className={`m-0 list-none divide-y divide-row-line overflow-y-auto p-0 ${compact ? "max-h-20" : "max-h-[min(13rem,24vh)]"}`}>
-              {items.map((item) => {
+              {shown.map((item) => {
                 if (item.kind === "message") {
                   const at = ++number;
                   return (
@@ -131,15 +149,18 @@ export function QueuePanel({ composer, compact = false }: { composer: string; co
                     </li>
                   );
                 }
+                const when = item.kind === "safety" && count > 0 ? order(item) : "after";
+                const then = when === "before" ? "queue.first" : "queue.then";
                 const words = item.kind === "model" ? t("queue.then_model", { model: modelLabel(item.model) })
-                  : level && item.level.sandbox === level.sandbox ? t(item.level.ask ? "queue.then_ask_on" : "queue.then_ask_off")
-                    : t("queue.then_safety", { level: name(item.level.sandbox) });
+                  : level && item.level.sandbox === level.sandbox ? t(item.level.ask ? `${then}_ask_on` : `${then}_ask_off`)
+                    : t(`${then}_safety`, { level: name(item.level.sandbox) });
                 return (
                   <li key={item.id} data-row={item.id} data-change={item.kind} className="flex items-center gap-2 bg-ctl px-3 py-1 text-text2">
                     <span aria-hidden="true" className="grid w-4 shrink-0 place-items-center"><Icon name="settings" size={14} /></span>
                     <p className="m-0 min-w-0 flex-1 py-1.5 text-13 [overflow-wrap:anywhere]">
                       {words}
                       {item.failed && <span className="ms-2 text-warn">{t("queue.change_failed")}</span>}
+                      {!item.failed && when !== "after" && <span className="block text-xs text-muted">{t(when === "before" ? "queue.before_note" : "queue.split_note")}</span>}
                     </p>
                     <IconButton data-action="remove" aria-label={t("queue.cancel_change", { change: words })} title={t("queue.cancel_change", { change: words })}
                       disabled={applying === item.id} onClick={() => remove(item.id)}>
@@ -168,7 +189,8 @@ function Editor({ item, number, onSave, onCancel }: { item: MessageItem; number:
   }, []);
   const fine = text.trim() !== "";
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    // In macOS WebKit the Enter that confirms an input method comes after composition ended, as keyCode 229.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onCancel(); }
     else if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (fine && !event.repeat) onSave(text.trim()); }
   };
