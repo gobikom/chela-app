@@ -387,6 +387,32 @@ describe("a change picked while messages wait", () => {
     expect(items()).toEqual([]);
   });
 
+  it("clearing while the connection is lost drops a choice that loosens, so it is not made on the way back", () => {
+    safety(EDIT);
+    add("a");
+    queue.takeSafety(ALL, true);
+    end("interrupted");
+    task.getState().setConnection("reconnecting" as never);
+    task.setState({ safety: null, reportedSafety: null } as never);
+    queue.clear();
+    expect(items()).toEqual([]);
+    task.getState().setConnection("open");
+    safety(EDIT);
+    step(); step();
+    expect(log).toEqual([]);
+  });
+
+  it("clearing while the connection is lost keeps a choice that tightens", () => {
+    safety(EDIT);
+    add("a");
+    queue.takeSafety(READ, false);
+    end("interrupted");
+    task.getState().setConnection("reconnecting" as never);
+    task.setState({ safety: null, reportedSafety: null } as never);
+    queue.clear();
+    expect(items()).toEqual(["safety:read-only"]);
+  });
+
   it("knows what a choice tightens, to be made before the messages", () => {
     expect(tightenFirst(READ, EDIT)).toEqual(READ);
     expect(tightenFirst({ ...EDIT, ask: true }, EDIT)).toEqual({ ...EDIT, ask: true });

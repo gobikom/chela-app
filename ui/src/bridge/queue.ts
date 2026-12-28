@@ -119,6 +119,8 @@ let ids = 0;
 function createQueue(task: TaskStore): Queue {
   const store = createStore<QueueState>(() => ({ items: [], paused: null, editing: null, applying: null, owed: false, said: null }));
   let spoken = 0;
+  /** The level last known to be in force: a lost socket leaves the present one unknown until the bridge says it again. */
+  let lastKnown = levelInForce(task.getState());
   const say = (key: string, count?: number): Said => ({ n: ++spoken, key, ...(count !== undefined && { count }) });
   /** Every change of the line goes through here: with no message left there is nothing to pause, and a failed change goes. */
   const put = (items: readonly QueueItem[], more: Partial<QueueState> = {}) => {
@@ -143,6 +145,7 @@ function createQueue(task: TaskStore): Queue {
   };
 
   task.subscribe((s, was) => {
+    lastKnown = levelInForce(s) ?? lastKnown;
     const q = store.getState();
     const prompt = [...s.messages].reverse().find((m) => m.role === "user");
     let owed = q.owed;
@@ -297,11 +300,10 @@ function createQueue(task: TaskStore): Queue {
       if (!row) return;
       put(items.filter((item) => item.id !== id), { said: say(row.kind === "message" ? "queue.said.removed" : "queue.said.change_removed") });
     },
-    // A choice that tightens stays: clearing messages must not leave the next one typed at the looser level. With the
-    // level in force unknown it may be one, so it stays.
+    // A choice that tightens stays: clearing messages must not leave the next one typed at the looser level. One that only
+    // loosens goes, also while the connection is lost: it must not come into force after the line was cleared.
     clear: () => {
-      const inForce = levelInForce(task.getState());
-      put(store.getState().items.filter((item) => item.kind === "safety" && (inForce === null || tightenFirst(item.level, inForce) !== null)), { said: say("queue.said.cleared") });
+      put(store.getState().items.filter((item) => item.kind === "safety" && (lastKnown === null || tightenFirst(item.level, lastKnown) !== null)), { said: say("queue.said.cleared") });
     },
     resume: () => {
       if (task.getState().stopped !== null) return;

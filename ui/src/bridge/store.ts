@@ -305,11 +305,11 @@ export type State = {
   unanswered: { from: string; to: string } | null;
   /** "Now using X" lines: each stands after message `after` (null: before any message). Only the engine's confirmation adds one. */
   modelNotes: ModelNote[];
-  /** The bridge's Safety state for this socket; null until it says one (the level then cannot be changed). */
   /** The turn was ended here without its `turn_ended`, or by an error that chela may follow with one: that one is expected. */
   endDue: boolean;
   /** Counts each `turn_ended` that found no turn and was not expected (the message queue reads it). */
   strayEnds: number;
+  /** The bridge's Safety state for this socket; null until it says one (the level then cannot be changed). */
   safety: SafetyState | null;
   safetyNotes: SafetyNote[];
   /**
