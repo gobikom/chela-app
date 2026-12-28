@@ -4,6 +4,7 @@
 
 mod ai_login;
 mod ai_services;
+mod attach;
 mod chat_history;
 mod chat_sources;
 // Test-only contract: `life` owns the one launch; `cycle` models a future retrying launch.
@@ -142,6 +143,8 @@ pub fn run() {
                 }
                 stop_for_exit(window.app_handle());
             }
+            // Files dropped on the chat window ("Add files"): the paths stay on this side.
+            ("chat", WindowEvent::DragDrop(event)) => attach::drag(window, event),
             ("chat", WindowEvent::ThemeChanged(theme)) => {
                 run::chat_theme_changed(window.app_handle(), *theme);
             }
@@ -214,6 +217,7 @@ pub fn run() {
         prefs_notice::preferences_notice,
         setup_check::recheck_setup,
         save_chat::save_chat,
+        attach::attach_files,
         import_chat::import_chat,
         import_chat::reread_chat,
         import_chat::forget_chat,
@@ -239,6 +243,7 @@ pub fn run() {
         prefs_notice::preferences_notice,
         setup_check::recheck_setup,
         save_chat::save_chat,
+        attach::attach_files,
         import_chat::import_chat,
         import_chat::reread_chat,
         import_chat::forget_chat,

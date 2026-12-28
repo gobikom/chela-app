@@ -1,4 +1,5 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
+import type { AttachedFile } from "./attach";
 import { APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
@@ -18,12 +19,20 @@ export type Message = {
   note?: PromptNote;
   /** With `note`: the earlier messages that were actually sent as context (oldest first), shown dimmed above this message. In memory only; never saved. */
   earlier?: EarlierContext;
+  /** A user message that went out with added files. */
+  files?: PromptFiles;
 };
 /** What a prompt shows when it is not what was sent (#352): the typed text, and which imported chat was attached. */
 export type PromptNote = "claude-code" | "codex" | "closed";
 /** The part of an earlier chat that went out with a continued task: exactly the sent messages, and whether older ones were left out. */
 export type EarlierContext = { messages: { role: "user" | "assistant"; text: string }[]; omitted: boolean };
-export type PromptDisplay = { text: string; note?: PromptNote; earlier?: EarlierContext };
+/**
+ * A message with added files: what the person typed and the files, which the bubble draws as chips. The message's own
+ * `text` is the whole of what was sent (typed words and the name list), so a saved or kept chat says it too.
+ * `folder`: the task folder the names belong to, kept only to put an unsent message back.
+ */
+export type PromptFiles = { typed: string; list: readonly AttachedFile[]; folder?: string | null };
+export type PromptDisplay = { text: string; note?: PromptNote; earlier?: EarlierContext; files?: PromptFiles };
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
 /**
  * The file preview of one task (#214): the listed `path` it is for and what is known of it. The text is untrusted file
@@ -278,7 +287,7 @@ export type State = {
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
   setConnection: (connection: Connection) => void;
-  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext) => string;
+  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
@@ -482,9 +491,9 @@ export function createTaskStore(): TaskStore {
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
         ...(connection === "open" ? { error: null } : { ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()), ...(s.running && { dropped: true }) }),
       })),
-    addUser: (text, promptStatus, note, earlier) => {
+    addUser: (text, promptStatus, note, earlier, files) => {
       const id = nextId();
-      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }) };
+      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
       set((s) => ({ messages: [...s.messages, message], error: null }));
       return id;
     },

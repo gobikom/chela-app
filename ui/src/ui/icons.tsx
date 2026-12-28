@@ -1,5 +1,6 @@
 // Stroke icons from mockup v6 (24px grid, one path string each), drawn with currentColor.
 const PATHS = {
+  clip: "M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8",
   compose: "M11 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-6 M17.5 2.5a2.1 2.1 0 0 1 3 3L12 14l-4 1 1-4z",
   diff: "M8 3h8l4 4v14H8z M14 3v4h4 M4 7v14h4 M11 12h6 M14 9v6 M11 18h6",
   sliders: "M4 6h9 M17 6h3 M4 12h3 M11 12h9 M4 18h11 M19 18h1 M15 4v4 M9 10v4 M17 16v4",
