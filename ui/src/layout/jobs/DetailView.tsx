@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   cancelJob, continueJobList, denyJob, dropJobList, jobAnswer, jobListDetail, removeJobList, stopJobList,
-  type Detail, type Failed, type Job, type Problem as ProblemCode,
+  type Detail, type Failed, type Job, type Problem as ProblemCode, type Shortened,
 } from "../../bridge/job-lists";
 import { notifyLang } from "../../bridge/desktop";
 import { Badge } from "../../ui/Badge";
@@ -14,19 +14,20 @@ import { Progress } from "../../ui/Progress";
 import { modelLabel } from "../model-choice";
 import { Confirm, Problem, ViewPage } from "./frame";
 import { useJobLists } from "./provider";
-import { atOnceLabel, cancellable, count, folderLabel, problemText, reasonText, STATUS, statusLabel } from "./text";
+import { atOnceLabel, cancellable, count, folderLabel, priceText, problemText, reasonText, STATUS, statusLabel } from "./text";
 import { usePolled } from "./usePolled";
 import { useBlocked } from "./useBlocked";
 
-/** Whether anything can still change without the person: chela is running it, or is about to stop. */
-const moving = (list: Detail) => list.state === "running" || list.driver !== "none" || list.jobs.some((job) => job.status === "cancelling");
+/** Whether anything can still change without the person: chela is running it (started here or before), or is about to stop. */
+const moving = (list: Detail) => list.state === "running" || list.state === "elsewhere" || list.runProblem === "busy_elsewhere"
+  || list.driver !== "none" || list.jobs.some((job) => job.status === "cancelling");
 
 type Ask = { kind: "stop" } | { kind: "drop" } | { kind: "remove" } | { kind: "anyway" } | { kind: "cancel"; n: number };
 
 function Answer({ id, n }: { id: string; n: number }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [answer, setAnswer] = useState<{ text: string } | Failed | null>(null);
+  const [answer, setAnswer] = useState<{ text: string; shortened: Shortened | null } | Failed | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -45,6 +46,9 @@ function Answer({ id, n }: { id: string; n: number }) {
       <p role="status" className="m-0 max-h-64 overflow-y-auto whitespace-pre-wrap px-1 py-1 text-13 text-text2 [overflow-wrap:anywhere]" tabIndex={0}>
         {answer === null ? t("jobs.loading") : "problem" in answer ? problemText(answer.problem, t) : answer.text === "" ? t("jobs.job.no_answer") : answer.text}
       </p>
+      {answer !== null && !("problem" in answer) && answer.shortened && (
+        <p className="m-0 px-1 pb-1 text-13 text-muted">{t(`jobs.job.shortened_${answer.shortened}`)}</p>
+      )}
     </Disclosure>
   );
 }
@@ -223,6 +227,12 @@ export function DetailView({ id }: { id: string }) {
           </div>
         </Notice>
       )}
+      {list.state === "elsewhere" && (
+        <Notice tone="info" title={t("jobs.else.title")}>
+          <span>{t("jobs.else.body")}</span>
+          <Button variant="secondary" className="mt-1 self-start" onClick={() => setAsk({ kind: "drop" })}>{t("jobs.re.drop")}</Button>
+        </Notice>
+      )}
       {finished && (
         <Notice tone="info" title={doneTitle}>
           {cancelled > 0 && <span>{t("jobs.done.cancelled", { n: cancelled })}</span>}
@@ -230,7 +240,7 @@ export function DetailView({ id }: { id: string }) {
         </Notice>
       )}
       <Card as="ol" variant="list" className="m-0 list-none">{list.jobs.map(row)}</Card>
-      {bad + cancelled > 0 && <p className="m-0 text-13 text-muted">{t("jobs.fail.partial")}</p>}
+      {list.cutShort && <p className="m-0 text-13 text-muted">{t("jobs.fail.partial")}</p>}
       {finished && retry.length > 0 && !blocked && (
         <Button variant="secondary" className="self-start" onClick={anew}>{t("jobs.fail.newlist")}</Button>
       )}
@@ -241,7 +251,7 @@ export function DetailView({ id }: { id: string }) {
             <dt className="text-muted">{t("jobs.done.tokens")}</dt>
             <dd className="m-0 text-end">{list.tokens.toLocaleString(i18n.language)}</dd>
             <dt className="text-muted">{t("jobs.done.cost")}</dt>
-            <dd className="m-0 text-end">{list.usd === null || list.usd <= 0 ? t("jobs.done.noprice") : `US$ ${list.usd.toFixed(2)}`}</dd>
+            <dd className="m-0 text-end">{priceText(list.usd, list.usdPartial, t)}</dd>
           </dl>
         </Card>
       )}

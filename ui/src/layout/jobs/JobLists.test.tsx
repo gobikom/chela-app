@@ -46,9 +46,9 @@ beforeEach(async () => {
         case "list": if (none) return { outcome: "lists", lists: [] };
         if (unreadable) {
           const gone = calls.some((c) => c.action === "remove");
-          return { outcome: "lists", lists: gone ? [] : [{ id: ID, name: "", folder: "", state: "unreadable", total: 0, done: 0, failed: 0, waiting: 0 }] };
+          return { outcome: "lists", lists: gone ? [] : [{ id: ID, name: "", folder: "", state: "unreadable", total: 0, done: 0, failed: 0, cancelled: 0, waiting: 0 }] };
         }
-        return { outcome: "lists", lists: [{ id: ID, name: "Notes", folder: "/w/notes", state: list().state, total: 1, done: 0, failed: 0, waiting: 0 }] };
+        return { outcome: "lists", lists: [{ id: ID, name: "Notes", folder: "/w/notes", state: list().state, total: 1, done: 0, failed: 0, cancelled: 0, waiting: 0 }] };
         case "detail": return { outcome: "detail", list: list() };
         default: return { outcome: "ok" };
       }
@@ -154,7 +154,7 @@ it("says what every helper may do: web access too, and no commands", async () =>
     await userEvent.click(screen.getByRole("button", { name: "Check and start" }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryAllByText(/search the web/), helper).toHaveLength(web);
-    expect(within(dialog).getByText(/They can’t run commands\. Hooks you set up/)).toBeVisible();
+    expect(within(dialog).getByText(/They can’t run commands\. Actions you set up/)).toBeVisible();
     await userEvent.click(within(dialog).getByRole("button", { name: "Back" }));
   }
 });
@@ -366,4 +366,95 @@ it("chela's refusal that arrives after the run started moves focus to why", asyn
   await screen.findByText(STUCK, undefined, { timeout: POLL_MS * 3 });
   refusedState();
   await vi.waitFor(() => expect(focused()).toBe(STUCK));
+});
+
+it("a list chela still works on from before says so, offers no Continue and is read until it is over", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  let state = "elsewhere";
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), state, stop_cause: undefined,
+    jobs: [{ n: 1, text: "Fix the spelling", status: state === "elsewhere" ? "active" : "done" }] } });
+  mount();
+  await flush();
+  act(() => rail()!.click());
+  await flush();
+  act(() => screen.getByRole("button", { name: /Notes/ }).click());
+  await flush();
+  expect(screen.getByText("chela is still working on this list from before")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Cancel the rest" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Continue list" })).toBeNull();
+  expect(screen.queryByText("Interrupted")).toBeNull();
+  const read = asked("detail");
+  await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+  expect(asked("detail")).toBe(read + 1);
+  state = "finished";
+  await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+  expect(screen.queryByText("chela is still working on this list from before")).toBeNull();
+  const settled = asked("detail");
+  await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS * 3); });
+  expect(asked("detail")).toBe(settled);
+});
+
+it("after a Continue that found chela busy, the list is read until the message is over", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: false });
+  let problemNow: string | undefined = "busy_elsewhere";
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), run_problem: problemNow } });
+  mount();
+  await flush();
+  act(() => rail()!.click());
+  await flush();
+  act(() => screen.getByRole("button", { name: /Notes/ }).click());
+  await flush();
+  const BUSY = /chela is still working on this list from before/;
+  expect(screen.getByText(BUSY)).toBeVisible();
+  // Continue stays in reach: the other chela may be gone.
+  expect(screen.getByRole("button", { name: "Continue list" })).toBeVisible();
+  problemNow = undefined;
+  await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+  expect(screen.queryByText(BUSY)).toBeNull();
+});
+
+const finishedList = (more: object) => () => ({ outcome: "detail", list: { ...list(), state: "finished", stop_cause: undefined,
+  jobs: [{ n: 1, text: "Fix the spelling", status: "done" }, { n: 2, text: "Sort", status: "failed", reason: "other" }], ...more } });
+
+it.each([
+  [{ usd: 0.0075018, usd_partial: true }, "At least US$ 0.0075"],
+  [{ usd: 1.239, usd_partial: true }, "At least US$ 1.23"],
+  [{ usd: 0.29, usd_partial: true }, "At least US$ 0.29"],
+  [{ usd: 0.00001, usd_partial: true }, "Your AI service didn’t report a price"],
+  [{ usd: 0.25 }, "US$ 0.25"],
+  [{}, "Your AI service didn’t report a price"],
+])("says the price chela gave: %o", async (price, said) => {
+  answers.detail = finishedList(price);
+  await open();
+  await openNotes();
+  expect(await screen.findByText(said)).toBeVisible();
+});
+
+it.each([true, false])("says files stay changed only when something was stopped (%s)", async (cut) => {
+  answers.detail = finishedList({ cut_short: cut });
+  await open();
+  await openNotes();
+  await screen.findByText("Usage");
+  expect(screen.queryByText("Files it changed before stopping are still changed.") !== null).toBe(cut);
+});
+
+it.each([
+  ["kept", "This answer is shortened. chela keeps more of it in its own record, which this app can’t show."],
+  ["lost", "This answer is shortened. The rest wasn’t kept."],
+  [undefined, null],
+])("marks an answer chela cut: %s", async (shortened, said) => {
+  answers.detail = finishedList({});
+  answers.answer = () => ({ outcome: "answer", text: "Part of an ans", shortened });
+  await open();
+  await openNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "Helper’s answer" }));
+  await screen.findByText("Part of an ans");
+  if (said) expect(screen.getByText(said)).toBeVisible();
+  else expect(screen.queryByText(/This answer is shortened/)).toBeNull();
+});
+
+it("the overview says how many failed or were cancelled", async () => {
+  answers.list = () => ({ outcome: "lists", lists: [{ id: ID, name: "Notes", folder: "/w/notes", state: "finished", total: 3, done: 1, failed: 1, cancelled: 1, waiting: 0 }] });
+  await open();
+  expect(await screen.findByText("Finished · 1 couldn’t finish · 1 cancelled")).toBeVisible();
 });

@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
-import { ENDED_EARLY, FINISHED, installFakeJobs, REOPENED, RUNNING, UNREADABLE, WAITING, type JobsWindow } from "./fake-jobs";
+import { ELSEWHERE, ENDED_EARLY, FINISHED, installFakeJobs, REOPENED, RUNNING, UNREADABLE, WAITING, type JobsWindow } from "./fake-jobs";
 import { openRail } from "./nav";
 
 // Job lists in the desktop shell, with the desktop's `job_lists` command faked in the page. Every wait is on what the page shows.
@@ -217,6 +217,26 @@ for (const scheme of ["light", "dark"] as const) {
     await expectAxeClean(page, "refused list");
     await page.keyboard.press("Tab");
     await expect(page.getByRole("button", { name: "Cancel the rest" })).toBeFocused();
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`${scheme}: a list chela still works on from before is followed until it finishes`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, { lists: [ELSEWHERE] });
+    await expect(page.getByRole("button", { name: /Stock count.*Still working/s })).toBeVisible();
+    await expectAxeClean(page, "overview, still working");
+    await page.getByRole("button", { name: /Stock count/ }).click();
+    await expect(page.getByText("chela is still working on this list from before")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue list" })).toHaveCount(0);
+    await expectAxeClean(page, "still working");
+    await page.evaluate(() => {
+      const [list] = (window as unknown as JobsWindow).__jobs.lists;
+      list!.state = "finished";
+      list!.jobs.forEach((j) => { j.status = "done"; });
+    });
+    await expect(page.getByText("Finished: 4 done, 0 couldn’t finish").first()).toBeVisible();
+    await expect(page.getByText("chela is still working on this list from before")).toHaveCount(0);
   });
 }
 

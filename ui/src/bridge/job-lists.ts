@@ -8,7 +8,7 @@ import { desktopInvoke, type NotifyLang } from "./desktop";
 
 export const AVAILABILITY = ["ready", "unsupported", "no_chela", "old_chela", "read_only"] as const;
 export type Availability = (typeof AVAILABILITY)[number];
-export const LIST_STATES = ["running", "stopped", "waiting", "finished", "unknown", "unreadable"] as const;
+export const LIST_STATES = ["running", "stopped", "waiting", "finished", "unknown", "elsewhere", "unreadable"] as const;
 export type ListState = (typeof LIST_STATES)[number];
 export const DRIVER_STATES = ["none", "starting", "running", "stopping"] as const;
 export type DriverState = (typeof DRIVER_STATES)[number];
@@ -35,7 +35,7 @@ export const MAX_JOB_BYTES = 64 * 1024;
 export const MAX_LIST_BYTES = 1024 * 1024;
 export const MAX_NAME = 200;
 
-export type Summary = { id: string; name: string; folder: string; state: ListState; total: number; done: number; failed: number; waiting: number };
+export type Summary = { id: string; name: string; folder: string; state: ListState; total: number; done: number; failed: number; cancelled: number; waiting: number };
 export type Job = { n: number; text: string; status: JobStatus; reason: Reason | null };
 export type Detail = {
   id: string; name: string; folder: string; model: string; helper: Helper; atOnce: number;
@@ -43,7 +43,14 @@ export type Detail = {
   /** The app's own check, made at this read: Continue would be refused for the folder. */
   folderRefused: boolean;
   jobs: Job[]; tokens: number; usd: number | null;
+  /** chela priced only some of the work: `usd` is the least it was. */
+  usdPartial: boolean;
+  /** A job was stopped or cancelled after it had started. */
+  cutShort: boolean;
 };
+export const SHORTENED = ["kept", "lost"] as const;
+/** chela keeps only the start of a long answer: whether it has the rest. */
+export type Shortened = (typeof SHORTENED)[number];
 export type NewList = { name: string; folder: string; model: string | null; helper: Helper; atOnce: AtOnce; jobs: string[]; lang: NotifyLang };
 
 type Request =
@@ -90,9 +97,9 @@ function summary(value: unknown): Summary | null {
   const raw = object(value);
   if (!raw) return null;
   const id = text(raw.id), name = text(raw.name), folder = text(raw.folder), state = word(LIST_STATES, raw.state);
-  const total = count(raw.total), done = count(raw.done), bad = count(raw.failed), waiting = count(raw.waiting);
-  if (id === null || name === null || folder === null || state === null || total === null || done === null || bad === null || waiting === null) return null;
-  return { id, name, folder, state, total, done, failed: bad, waiting };
+  const total = count(raw.total), done = count(raw.done), bad = count(raw.failed), cancelled = count(raw.cancelled), waiting = count(raw.waiting);
+  if (id === null || name === null || folder === null || state === null || total === null || done === null || bad === null || cancelled === null || waiting === null) return null;
+  return { id, name, folder, state, total, done, failed: bad, cancelled, waiting };
 }
 
 export async function jobLists(): Promise<Summary[] | Failed> {
@@ -124,6 +131,8 @@ function detail(value: unknown): Detail | null {
     runProblem: word(RUN_PROBLEMS, raw.run_problem),
     folderRefused: raw.folder_refused === true,
     usd: typeof raw.usd === "number" && Number.isFinite(raw.usd) ? raw.usd : null,
+    usdPartial: raw.usd_partial === true,
+    cutShort: raw.cut_short === true,
   };
 }
 
@@ -146,11 +155,11 @@ export async function jobFolderRefused(folder: string): Promise<boolean> {
   return failed(reply) && reply.problem === "folder_settings";
 }
 
-export async function jobAnswer(id: string, n: number): Promise<{ text: string } | Failed> {
+export async function jobAnswer(id: string, n: number): Promise<{ text: string; shortened: Shortened | null } | Failed> {
   const reply = await call({ action: "answer", id, job: n }, "answer");
   if (failed(reply)) return reply;
   const body = text(reply.text);
-  return body === null ? FAILED : { text: body };
+  return body === null ? FAILED : { text: body, shortened: word(SHORTENED, reply.shortened) };
 }
 
 const done = async (request: Request): Promise<Failed | null> => {

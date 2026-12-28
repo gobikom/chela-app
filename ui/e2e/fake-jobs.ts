@@ -6,7 +6,7 @@ import type { Page } from "@playwright/test";
 export type FakeJob = { n: number; text: string; status: string; reason?: string };
 export type FakeList = {
   id: string; name: string; folder: string; model: string; helper: string; at_once: number;
-  state: string; driver: string; stop_cause?: string; folder_refused?: boolean; jobs: FakeJob[]; tokens: number; usd?: number;
+  state: string; driver: string; stop_cause?: string; folder_refused?: boolean; jobs: FakeJob[]; tokens: number; usd?: number; usd_partial?: boolean; cut_short?: boolean; run_problem?: string;
 };
 export type FakeJobs = { availability: string; lists: FakeList[]; calls: Record<string, unknown>[]; problems: Record<string, string> };
 export type JobsWindow = typeof window & { __jobs: FakeJobs; __TAURI_INTERNALS__?: unknown };
@@ -18,7 +18,7 @@ export async function installFakeJobs(page: Page, { availability = "ready", list
     w.__jobs = state;
     const summary = (l: FakeList) => {
       const n = (s: string) => l.jobs.filter((j) => j.status === s).length;
-      return { id: l.id, name: l.name, folder: l.folder, state: l.state, total: l.jobs.length, done: n("done"), failed: n("failed"), waiting: n("waiting") };
+      return { id: l.id, name: l.name, folder: l.folder, state: l.state, total: l.jobs.length, done: n("done"), failed: n("failed"), cancelled: n("cancelled"), waiting: n("waiting") };
     };
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: Record<string, unknown> }) => {
@@ -48,7 +48,7 @@ export async function installFakeJobs(page: Page, { availability = "ready", list
           case "stop":
             if (list) {
               list.driver = "none"; list.state = "stopped"; list.stop_cause = "stopped";
-              list.jobs.forEach((j) => { if (j.status === "active") { j.status = "failed"; j.reason = "stopped"; } });
+              list.jobs.forEach((j) => { if (j.status === "active") { j.status = "failed"; j.reason = "stopped"; list.cut_short = true; } });
             }
             return { outcome: "ok" };
           case "continue":
@@ -85,5 +85,8 @@ export const FINISHED = list(4, "Translate the manual", "/Users/me/manual", {
 });
 export const ENDED_EARLY = list(5, "Sort the receipts", "/Users/me/receipts", {
   state: "finished", driver: "none", jobs: [job(1, TEXTS[0]!, "done"), job(2, TEXTS[1]!, "failed", "ended_early")],
+});
+export const ELSEWHERE = list(7, "Stock count", "/Users/me/stock", {
+  state: "elsewhere", driver: "none", jobs: TEXTS.map((t, i) => job(i + 1, t, ["done", "active", "queued", "queued"][i]!)),
 });
 export const UNREADABLE = list(6, "", "", { state: "unreadable", driver: "none", jobs: [] });
