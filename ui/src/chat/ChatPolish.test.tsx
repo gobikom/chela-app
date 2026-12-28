@@ -506,6 +506,7 @@ describe("a skill chosen or typed is sent as a skill", () => {
     await u.keyboard("{Escape}{Enter}");
     expect(sent()).toEqual([{ type: "prompt", text: "now", skill: "review" }]);
     client.send.mockClear();
+    start(); end();
     apply({ type: "model_switched", model: "claude-sonnet-5", provider: "claude_code" });
     await u.type(box(), "/review again");
     await u.keyboard("{Enter}");
@@ -555,6 +556,7 @@ describe("a skill chosen or typed is sent as a skill", () => {
     for (const text of ["/zzz now", "/Review", "/rev", "please run /review", "//review"]) {
       await u.type(box(), text);
       await u.keyboard("{Escape}{Enter}");
+      start(); end();
     }
     expect(sent()).toEqual([
       { type: "prompt", text: "/zzz now" }, { type: "prompt", text: "/Review" }, { type: "prompt", text: "/rev" },
@@ -578,6 +580,7 @@ describe("a skill chosen or typed is sent as a skill", () => {
     await u.type(box(), "/review the login page");
     await u.keyboard("{Enter}");
     expect(sent()).toEqual([{ type: "prompt", text: "/review the login page" }]);
+    start(); end();
     await u.type(box(), "/plan");
     await u.keyboard("{Enter}{Enter}");
     expect(sent().at(-1)).toEqual({ type: "prompt", text: "/plan" });

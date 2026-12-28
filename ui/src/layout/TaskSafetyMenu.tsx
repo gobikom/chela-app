@@ -1,4 +1,5 @@
 import { useId, useState, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
+import { useQueuedSafety } from "../chat/QueuePanel";
 import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
@@ -48,7 +49,11 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   const askAvailable = useAskAvailable();
   const confined = useOwner((s) => s.taskInfo?.confined === true);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const { level, pending } = safety;
+  const { level } = safety;
+  // A level waiting in the message queue is shown and taken back like one waiting in the bridge.
+  const queued = useQueuedSafety();
+  const pending = queued ?? safety.pending;
+  const cancel = () => { if (queued) actions.request(level, anchor); else actions.send({ type: "cancel_safety" }); };
   // Opened from the Safety chip: the focus starts on the level in use. The panel's own first focus runs before this.
   const levels = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -67,7 +72,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
     // What already waits is not asked for again; the level in use, with something waiting, cancels it.
     if (sandbox === pending?.sandbox) return;
     if (sandbox === level.sandbox) {
-      if (pending) actions.send({ type: "cancel_safety" });
+      if (pending) cancel();
       return;
     }
     // Coming from "Allow all", which never asks, the person's own choice for new tasks says whether to ask.
@@ -80,7 +85,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   const askWaits = pending !== null && pending.sandbox !== "allow-all" && pending.ask !== level.ask;
   const flipAsk = () => {
     const next: SafetyLevel = { sandbox: target.sandbox, ask: !target.ask };
-    if (next.sandbox === level.sandbox && next.ask === level.ask) actions.send({ type: "cancel_safety" });
+    if (next.sandbox === level.sandbox && next.ask === level.ask) cancel();
     else actions.request(next, anchor);
   };
 
@@ -118,7 +123,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
                     aria-describedby={`${id}-${row.value}`}
                     icon={row.value === "allow-all" && <span aria-hidden="true" className="text-warn"><Icon name="alert" size={14} /></span>}
                     name={t(row.title)} note={<span id={`${id}-${row.value}`}>{t(row.desc)}</span>}
-                    tag={waits ? <Badge>{t("safety.change.pending_tag")}</Badge>
+                    tag={waits ? <Badge>{t(queued ? "queue.after_waiting" : "safety.change.pending_tag")}</Badge>
                       : row.value === "workspace-write" ? <Badge tone="accent">{t("safety.recommended")}</Badge> : null} />
                 </div>
               );
@@ -131,7 +136,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
                 <span className="flex min-w-0 flex-1 flex-col leading-[1.4]">
                   <label htmlFor={`${id}-ask`} className="cursor-pointer text-13 font-semibold">{t("safety.ask")}</label>
                   <span id={`${id}-ask-d`} className="text-xs text-muted">{t(target.sandbox === "read-only" ? "safety.ask_read" : "safety.ask_edit")}</span>
-                  {askWaits && <span id={`${id}-ask-w`} className="mt-1"><Badge>{t("safety.change.pending_tag")}</Badge></span>}
+                  {askWaits && <span id={`${id}-ask-w`} className="mt-1"><Badge>{t(queued ? "queue.after_waiting" : "safety.change.pending_tag")}</Badge></span>}
                 </span>
                 <Switch id={`${id}-ask`} size="sm" className="-my-1.5 shrink-0" aria-describedby={askWaits ? `${id}-ask-d ${id}-ask-w` : `${id}-ask-d`}
                   checked={level.ask} onChange={flipAsk} />

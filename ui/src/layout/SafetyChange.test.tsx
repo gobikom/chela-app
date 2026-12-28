@@ -221,8 +221,9 @@ it("offers back a message chela never got, and one it may not have, each in its 
   const u = user();
   const first_ = await sendOne(world, u, "never got this");
   frame({ type: "managed_prompt_state", id: first_, state: "held" });
-  const second = await sendOne(world, u, "maybe got this");
   frame({ type: "managed_prompt_state", id: first_, state: "not_sent" });
+  // One prompt at a time is written: the next goes once the first is known not to have been (it would wait in the queue).
+  const second = await sendOne(world, u, "maybe got this");
   frame({ type: "managed_prompt_state", id: second, state: "unsure" });
 
   const log = screen.getByRole("log", { name: en["chat.log"] });

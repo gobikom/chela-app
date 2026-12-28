@@ -117,7 +117,9 @@ describe("Chat", () => {
     expect(prompt).toEqual({ type: "managed_prompt", id: 1, text: "accepted prompt" });
     await userEvent.type(screen.getByRole("textbox"), "next draft");
     expect(screen.getByRole("textbox")).toHaveValue("next draft");
-    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+    // Nothing else is written until that reply is over: Send now adds to the queue (#message queue).
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.getByRole("button", { name: en["queue.add"] })).toBeEnabled();
     const mutations = new MutationObserver(() => {});
     mutations.observe(progress, { characterData: true, childList: true, subtree: true });
     receive({ type: "managed_prompt_queued", id: prompt.id + 1 });

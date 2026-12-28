@@ -1,0 +1,122 @@
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+import en from "../src/i18n/en.json" with { type: "json" };
+import th from "../src/i18n/th.json" with { type: "json" };
+import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+
+// Messages written while chela replies: they wait above the message box, can be changed or removed, are sent one at a
+// time after each reply, and stop when Stop is pressed. English and Thai, light and dark, at the window's smallest size too.
+const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
+const SHOTS = process.env.QUEUE_SHOTS;
+const EDIT = { sandbox: "workspace-write", ask: false };
+
+async function expectAxeClean(page: Page, step: string) {
+  const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
+  expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
+  expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`), `axe at: ${step}`).toEqual([]);
+}
+
+const TEXTS = {
+  en: ["Sort the receipts by month", "Then add up each month", "Put the totals in a new sheet", "List what is missing"],
+  th: ["เรียงใบเสร็จตามเดือน", "แล้วรวมยอดของแต่ละเดือน", "ใส่ยอดรวมในชีตใหม่", "บอกว่ามีอะไรขาดบ้าง"],
+} as const;
+
+for (const [lang, words] of [["en", en], ["th", th]] as const) {
+  for (const scheme of ["light", "dark"] as const) {
+    test(`queue messages while chela replies: ${lang} ${scheme}`, async ({ page }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
+      const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${lang}-${scheme}.png` }); };
+      const prompts = () => bridge.sent.filter((c) => c.type === "managed_prompt").map((c) => c.text);
+      const [first, second, third, fourth] = TEXTS[lang];
+      await page.goto(MANAGED_ROUTE);
+      const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
+      const queue = page.locator("[data-queue]");
+      const rows = queue.locator("li");
+      await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
+      bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null });
+
+      bridge.holdTurn = true;
+      await composer.fill(first);
+      await composer.press("Enter");
+      await expect(page.getByRole("button", { name: words["chat.interrupt"] })).toBeVisible();
+      for (const text of [second, third]) {
+        await composer.fill(text);
+        await composer.press("Enter");
+        await expect(composer).toHaveValue("");
+      }
+      await composer.fill(fourth);
+      await page.getByRole("button", { name: words["queue.add"] }).click();
+      await expect(composer).toBeFocused();
+      await expect(rows).toHaveCount(3);
+      expect(prompts()).toEqual([first]);
+      await expect(page.getByRole("button", { name: words["chat.interrupt"] })).toBeVisible();
+      await expectAxeClean(page, "waiting");
+      await shot("b1-waiting");
+
+      await rows.nth(1).locator('[data-action="edit"]').press("Enter");
+      const field = queue.getByRole("textbox");
+      await expect(field).toBeFocused();
+      await expectAxeClean(page, "editing");
+      await shot("b2-editing");
+      await field.press("Escape");
+      await expect(rows.nth(1).locator('[data-action="edit"]')).toBeFocused();
+
+      // A Safety level picked while messages wait takes its place in the line.
+      await rows.nth(2).locator('[data-action="remove"]').press("Enter");
+      await expect(rows).toHaveCount(2);
+      await page.locator('[data-chip="safety"]').click();
+      await page.locator('[data-level="read-only"]').press("Enter");
+      await expect(queue.locator('[data-change="safety"]')).toBeVisible();
+      await composer.fill(fourth);
+      await composer.press("Enter");
+      await expect(rows).toHaveCount(4);
+      await expectAxeClean(page, "change row");
+      await shot("b4-change-row");
+      await queue.locator('[data-change="safety"] [data-action="remove"]').click();
+      await expect(rows).toHaveCount(3);
+
+      await page.getByRole("button", { name: words["chat.interrupt"] }).click();
+      await expect.poll(() => bridge.sent.some((c) => c.type === "interrupt")).toBe(true);
+      bridge.holdTurn = false;
+      bridge.push({ type: "turn_ended", stop_reason: "interrupted" });
+      await expect(queue).toHaveAttribute("data-queue", "paused");
+      await expect(queue.getByRole("button", { name: words["queue.resume"] })).toBeVisible();
+      expect(prompts()).toEqual([first]);
+      await expectAxeClean(page, "paused");
+      await shot("b3-paused");
+
+      await queue.getByRole("button", { name: words["queue.resume"] }).press("Enter");
+      await expect.poll(prompts).toEqual([first, second, third, fourth]);
+      await expect(queue).toHaveCount(0);
+      await expect(composer).toBeFocused();
+    });
+  }
+
+  test(`a long queue leaves the message box on a 960x640 window: ${lang}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
+    await page.goto(MANAGED_ROUTE);
+    const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
+    await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
+    bridge.holdTurn = true;
+    await composer.fill("go");
+    await composer.press("Enter");
+    await expect(page.getByRole("button", { name: words["chat.interrupt"] })).toBeVisible();
+    for (let i = 0; i < 20; i++) {
+      await composer.fill(`${TEXTS[lang][i % 4]} ${i + 1}`);
+      await composer.press("Enter");
+    }
+    await composer.fill("one more");
+    await composer.press("Enter");
+    await expect(page.getByText(words["queue.full"].replace("{{max}}", "20"))).toBeVisible();
+    await expect(composer).toHaveValue("one more");
+    await expect(composer).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: words["chat.interrupt"] })).toBeInViewport({ ratio: 1 });
+    await expect(page.locator("[data-queue] li").first()).toBeInViewport();
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/long-960x640-${lang}.png` });
+    await expectAxeClean(page, "long queue");
+  });
+}

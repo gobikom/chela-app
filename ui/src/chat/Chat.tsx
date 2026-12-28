@@ -56,6 +56,9 @@ import { usePacedText } from "./usePacedText";
 import type { Step, TurnSummary } from "../bridge/store";
 import { AskNotice, useAskHeldReason } from "../layout/AskNotice";
 import { useSafetyChoice } from "../layout/safety";
+import { MAX_QUEUED, waitsItsTurn, type MessageItem } from "../bridge/queue";
+import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "../bridge/prompt-limit";
+import { QueuePanel, useQueue, useQueueRunner, useQueueState } from "./QueuePanel";
 
 const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
 
@@ -453,6 +456,24 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
   const busy = running || waiting;
   const convertShown = useReplyConverter(shown, convert);
+  // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
+  const queue = useQueue();
+  const holding = useQueueState((q) => waitsItsTurn(busy, q));
+  const [queueFull, setQueueFull] = useState(false);
+  const waiting_count = useQueueState((q) => q.items.length);
+  useEffect(() => { setQueueFull(false); }, [waiting_count]);
+  /** Adds what was written to the queue. False leaves it where it is, with the reason said. */
+  const enqueue = (raw: string): boolean => {
+    const text = raw.trim();
+    if (!text || !onlineNow.current || askBlockedNow.current) return false;
+    const info = owner.getState().taskInfo;
+    const body = composeWithFiles(promptFor(text, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info)).text, attach.files);
+    if (promptWireBytes(wellFormed(body)) > MAX_PROMPT_WIRE_BYTES) { owner.getState().fail("prompt_too_long"); return false; }
+    if (queue.add(text, attach.files) === "full") { setQueueFull(true); return false; }
+    setFailedPrompt(null);
+    attach.clear();
+    return true;
+  };
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
     isRunning: busy,
@@ -462,6 +483,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const raw = textOf(message);
       const text = raw.trim();
       if (!text) return;
+      if (waitsItsTurn(busy, queue.store.getState()) && onlineNow.current && !askBlockedNow.current) {
+        // assistant-ui has cleared the composer: put the draft back when the queue could not take it.
+        if (!enqueue(raw)) setTimeout(() => restoreDraft.current?.(raw), 0);
+        return;
+      }
       if (!onlineNow.current || askBlockedNow.current || changingNow.current) {
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(raw), 0);
@@ -542,9 +568,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const canChangeSafety = useOwner((s) => s.safety?.changeable === true);
   const askReason = useAskHeldReason(canChangeSafety);
   const askNoticeId = `${composerId}-ask`;
-  const canRetry = connection === "open" && !busy && online && !askBlocked && !changingSafety && !messages.some((m) => m.promptStatus === "pending");
+  const canRetry = connection === "open" && !holding && online && !askBlocked && !changingSafety && !messages.some((m) => m.promptStatus === "pending");
   const note =
-    !interactive || stopped !== null ? null
+    queueFull ? t("queue.full", { max: MAX_QUEUED })
+    : !interactive || stopped !== null ? null
       : connection !== "open" ? (reconnecting ? null : t(`status.${connection}`))
         : error && error !== "send_failed" ? t(`error.${error}${(error === "unknown_skill" || error === "skill_unreadable") && lastSkill.current === null ? "_unnamed" : ""}`, { code: error, name: lastSkill.current ?? "", defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
@@ -614,6 +641,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     else owner.getState().switchNotSent(model);
   }, [client, owner]);
   const sendSafety = useCallback((command: UiCommand) => client.send(command) === true, [client]);
+  // A change picked while messages wait takes its place in the line; the line makes it through the same two paths.
+  const pickModel = useCallback((model: string) => { if (!queue.takeModel(model)) switchModel(model); }, [queue, switchModel]);
+  const pickSafety = useCallback((command: UiCommand) => (command.type === "set_safety" && queue.takeSafety({ sandbox: command.sandbox, ask: command.ask }, command.confirm_allow_all)) || sendSafety(command), [queue, sendSafety]);
+  useQueueRunner({
+    message: (item: MessageItem) => sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files) === true,
+    model: switchModel,
+    safety: (level, confirmed) => sendSafety({ type: "set_safety", ...level, confirm_allow_all: confirmed }),
+  }, interactive && online && !askBlocked);
   const sendAgain = (message: Message) => {
     if (!canRetry) return;
     if (sendTyped(client, owner, message.files?.typed ?? message.text, (name) => { lastSkill.current = name; }, message.files?.list ?? []) === true) setFailedPrompt(null);
@@ -664,7 +699,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     rows: 1,
     // A long draft grows to six lines, then scrolls inside the box: it must never push the page past the window.
     maxRows: cards.length > 0 ? 2 : 6,
-    placeholder: t("chat.placeholder"),
+    placeholder: t(holding ? "queue.placeholder" : "chat.placeholder"),
     className: `min-h-[3rem] ${cards.length > 0 ? "max-h-[3.25rem]" : "max-h-[10rem] [@media(max-height:700px)]:max-h-24"} w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none forced-colors:focus:[outline-style:none]`,
   };
 
@@ -677,8 +712,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <DraftKeeper keep={restoreDraft} />
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
-      <SwitchModelProvider send={switchModel}>
-      <SafetyChangeProvider send={sendSafety}>
+      <SwitchModelProvider send={pickModel}>
+      <SafetyChangeProvider send={pickSafety}>
       <ThreadPrimitive.Root className="relative flex h-full flex-col">
         <DropOverlay attach={attach} />
         <h2 className="sr-only">{t("chat.log")}</h2>
@@ -784,7 +819,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </div>
         {/* A waiting approval needs the room, so the refusals step aside until it is answered. */}
         <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} /></div>
-        <ComposerPrimitive.Root data-composer className={`m-3 ${COMPOSER_BOX}`}>
+        <QueuePanel composer={composerId} compact={cards.length > 0} />
+        {/* While a reply runs the library leaves Enter alone (a new line): here it adds the message to the queue instead. */}
+        <ComposerPrimitive.Root data-composer className={`m-3 ${COMPOSER_BOX}`} onKeyDown={(event) => {
+          if (!busy || inputDisabled || event.key !== "Enter" || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing) return;
+          if ((event.target as HTMLElement).id !== composerId) return;
+          event.preventDefault();
+          if (!event.repeat && enqueue(runtime.thread.composer.getState().text)) void runtime.thread.composer.setText("");
+        }}>
           <FileChips attach={attach} compact={cards.length > 0} />
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
@@ -794,21 +836,22 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             : <ComposerInput id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><AttachContext.Provider value={attach}>{bar}</AttachContext.Provider></div>
-            {busy ? (
-              <ThreadPrimitive.If running>
-                <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
-                  <Button variant="secondary" shape="round">
-                    <span className="sr-only">{t("chat.interrupt")}</span>
-                    <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
-                  </Button>
-                </ComposerPrimitive.Cancel>
-              </ThreadPrimitive.If>
-            ) : !online || askBlocked || changingSafety ? (
+            {!online || askBlocked || (changingSafety && !holding) ? (
               <TipButton reason={!online ? t("offline.send_reason") : changingSafety ? t("safety.change.changing") : askReason} aria-describedby={online && !changingSafety ? askNoticeId : undefined} side="above-end" className={buttonClasses({ shape: "round" })}>
                 <span className="sr-only">{t("chat.send")}</span>
                 <SendGlyph />
               </TipButton>
-            ) : (
+            ) : holding ? (
+              <WordsNeeded needed={attach.files.length > 0 && !inputDisabled}>
+                <Button shape="round" disabled={inputDisabled} onClick={() => {
+                  if (enqueue(runtime.thread.composer.getState().text)) void runtime.thread.composer.setText("");
+                  document.getElementById(composerId)?.focus();
+                }}>
+                  <span className="sr-only">{t("queue.add")}</span>
+                  <SendGlyph />
+                </Button>
+              </WordsNeeded>
+            ) : !busy ? (
               <WordsNeeded needed={attach.files.length > 0 && !inputDisabled}>
                 <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
                   <Button shape="round">
@@ -817,6 +860,16 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                   </Button>
                 </ComposerPrimitive.Send>
               </WordsNeeded>
+            ) : null}
+            {busy && (
+              <ThreadPrimitive.If running>
+                <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
+                  <Button variant="secondary" shape="round">
+                    <span className="sr-only">{t("chat.interrupt")}</span>
+                    <svg aria-hidden="true" focusable="false" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect width="12" height="12" rx="2" /></svg>
+                  </Button>
+                </ComposerPrimitive.Cancel>
+              </ThreadPrimitive.If>
             )}
           </div>
         </ComposerPrimitive.Root>

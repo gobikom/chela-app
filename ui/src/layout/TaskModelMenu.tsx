@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
+import { messagesWaiting } from "../bridge/queue";
+import { useQueuedModel, useQueueState } from "../chat/QueuePanel";
 import type { Provider } from "../protocol";
 import { Badge } from "../ui/Badge";
 import { Button, CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
@@ -75,7 +77,11 @@ export function TaskModelMenu({ model, provider, start }: { model: string; provi
   const { models } = useModelChoice();
   const send = useContext(SwitchModelContext);
   const running = useOwner((s) => s.running);
-  const queued = useOwner((s) => s.switching.at(-1)?.model ?? null);
+  const sent = useOwner((s) => s.switching.at(-1)?.model ?? null);
+  // A model waiting in the message queue counts like one already sent to chela.
+  const lined = useQueuedModel();
+  const queued = lined ?? sent;
+  const inLine = useQueueState((q) => messagesWaiting(q.items) > 0);
   const helpers = useOwner((s) => s.helpers.length > 0);
   const chip = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -129,12 +135,12 @@ export function TaskModelMenu({ model, provider, start }: { model: string; provi
                   icon={row.provider !== "other" && <ProviderTile letter={PROVIDER_LETTER[row.provider]} />}
                   name={modelLabel(row.id)} note={company(row.provider)}
                   tag={off ? <Badge tone="inert">{t("model.new_only")}</Badge>
-                    : row.id === queued && row.id !== model ? <Badge>{t("model.after_reply")}</Badge>
+                    : row.id === queued && row.id !== model ? <Badge>{t(inLine ? "queue.after_waiting" : "model.after_reply")}</Badge>
                       : row.id === model ? <span className="sr-only">{t("model.in_use")}</span> : null} />
               );
             })}
           </div>
-          {running ? (
+          {inLine ? <p className={NOTE}>{t("queue.change_note")}</p> : running ? (
             <>
               <p className={NOTE}>{t("model.after_reply")}</p>
               <p className={NOTE}>{t("model.stop_now")}</p>
