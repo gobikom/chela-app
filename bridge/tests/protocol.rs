@@ -620,6 +620,8 @@ fn task_info_matches_its_contract_fixtures() {
     let event = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
         switch_from: None,
+        switch_unchecked: None,
+        switch_pending: Vec::new(),
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -644,6 +646,8 @@ fn task_info_matches_its_contract_fixtures() {
     let none = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
         switch_from: None,
+        switch_unchecked: None,
+        switch_pending: Vec::new(),
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
@@ -677,6 +681,8 @@ fn task_info_matches_its_contract_fixtures() {
     let listed = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
         switch_from: None,
+        switch_unchecked: None,
+        switch_pending: Vec::new(),
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -765,6 +771,8 @@ fn task_info_matches_its_contract_fixtures() {
     let event = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
         switch_from: None,
+        switch_unchecked: None,
+        switch_pending: Vec::new(),
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -787,6 +795,8 @@ fn task_info_matches_its_contract_fixtures() {
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
         switch_from: None,
+        switch_unchecked: None,
+        switch_pending: Vec::new(),
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,

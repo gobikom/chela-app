@@ -17,6 +17,7 @@ use crate::{
 use chela_bridge::app::TaskStart;
 #[cfg(all(test, target_os = "linux"))]
 use chela_bridge::app::{self, Running};
+use chela_bridge::wire::ChelaCheck;
 use chela_bridge::{
     admission::{AdmissionError, TaskId},
     app::{
@@ -617,12 +618,14 @@ pub(crate) fn start_bridge(handle: AppHandle) {
     }
     // The configured executable, for a sign-in failure's commands (`setup_cmd::sign_in_help`).
     let chela = cfg.chela.clone();
+    // Before `prepare`, which holds the lifecycle lock: the one `doctor` run of this start.
+    let checked = Some(chela_bridge::app::check_chela(&chela, LAUNCH_CHECK_WAIT));
     let pending = match life(&handle).prepare(|| {
         let rt = tauri::async_runtime::handle();
         let _runtime = rt.inner().enter();
         managed(&handle).start(cfg, &models, preferences_store(&handle))?;
         // The remembered Safety and model (plan D6); nothing remembered is `TaskStart::default()`.
-        let start = managed(&handle).launch_start();
+        let start = managed(&handle).launch_start_checked(checked);
         managed(&handle).prepare(start)
     }) {
         Ok(Some(pending)) => pending,
@@ -827,6 +830,11 @@ fn schedule_setup_check(handle: AppHandle, cwd: PathBuf, version: Option<ChelaVe
     });
 }
 
+/// How long the `doctor` run of the launch task may take.
+const LAUNCH_CHECK_WAIT: Duration = Duration::from_secs(3);
+/// The same for a queued task start: inside the management command's 2-second receipt wait.
+const QUEUED_CHECK_WAIT: Duration = Duration::from_millis(1500);
+
 fn schedule_management(handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
@@ -841,13 +849,23 @@ fn schedule_management(handle: AppHandle) {
             // A task start's key is read here, off the acting thread and outside the lifecycle and
             // session locks (file I/O). The claim below still
             // checks lease and deadline, so a start that went away first never takes the key.
-            if let Some(model) = managed(&handle).queued_start_model()
-                && let Some(provider) = crate::keys::KeyProvider::of_model(&model)
-            {
-                let _ = tauri::async_runtime::spawn_blocking(move || {
-                    crate::keys::stage_for(&[provider]);
+            // The `doctor` run of that start is made here too: the start itself holds the lock of
+            // the task list, which closing another task takes.
+            let mut checked = None;
+            if let Some(model) = managed(&handle).queued_start_model() {
+                if let Some(provider) = crate::keys::KeyProvider::of_model(&model) {
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        crate::keys::stage_for(&[provider]);
+                    })
+                    .await;
+                }
+                let app = handle.clone();
+                checked = tauri::async_runtime::spawn_blocking(move || {
+                    managed(&app).check_chela(QUEUED_CHECK_WAIT)
                 })
-                .await;
+                .await
+                .ok()
+                .flatten();
             }
             let (finished, wait) = tokio::sync::oneshot::channel();
             let app = handle.clone();
@@ -855,7 +873,8 @@ fn schedule_management(handle: AppHandle) {
                 .run_on_main_thread(move || {
                     // A delayed callback never owns a stale reservation. Claim, check
                     // the mailbox deadline, apply and complete on the acting thread.
-                    let ran = managed(&app).run_next(|command| apply_management(&app, command));
+                    let ran =
+                        managed(&app).run_next(|command| apply_management(&app, command, checked));
                     // A staged key lives for this one callback, whether or not a task started.
                     crate::keys::stage().clear();
                     if ran == Some(false) {
@@ -876,7 +895,11 @@ fn schedule_management(handle: AppHandle) {
     });
 }
 
-fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
+fn apply_management(
+    handle: &AppHandle,
+    command: &TaskCommand,
+    checked: Option<ChelaCheck>,
+) -> Disposition {
     match command {
         TaskCommand::Create { request, start } => {
             if let Some(model) = &start.model
@@ -887,7 +910,11 @@ fn apply_management(handle: &AppHandle, command: &TaskCommand) -> Disposition {
                 return Disposition::Denied;
             }
             let recheck = || schedule_ask_check(handle.clone());
-            match managed(handle).create_task(life(handle), request.value(), start, recheck) {
+            let start = chela_bridge::app::TaskStart {
+                checked,
+                ..start.clone()
+            };
+            match managed(handle).create_task(life(handle), request.value(), &start, recheck) {
                 Ok((id, pending)) => {
                     observe_task_terminal(handle, id);
                     managed(handle).publish(life(handle));

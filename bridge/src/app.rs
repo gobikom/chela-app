@@ -20,7 +20,7 @@ pub use manager::{
 };
 use std::{
     fmt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -522,6 +522,12 @@ async fn fail(startup: Startup, e: Box<dyn std::error::Error + Send + Sync>) -> 
     }
 }
 
+/// Asks the chela a start will run what it can do, before that start: hand the answer to it in
+/// [`TaskStart::checked`]. Blocks for at most `wait`; take no lock around it.
+pub fn check_chela(executable: &Path, wait: std::time::Duration) -> wire::ChelaCheck {
+    wire::check(executable, wait)
+}
+
 /// Stage one of a staged start, synchronous and runtime-free: binds 127.0.0.1 (B18), then
 /// spawns chela. A bind failure spawns nothing. Once it returns `Ok`, the [`Startup`] is
 /// the only stop-capable handle on chela; the [`Pending`] work holds none.
@@ -615,6 +621,7 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         wants_ask == AskCommands::On,
         &extra_env,
         wire::WRITE_TIMEOUT,
+        start.checked,
     )?;
     // What the header says follows the channel chela was actually started with, not the wish: it
     // cannot say "asks" without the flags. Linux tasks always have their own channel: no setting.

@@ -403,6 +403,7 @@ pub async fn start_with(
         false,
         &[],
         write_timeout,
+        None,
     )?;
     let approval_channel = handshake.channel != Channel::Off;
     let set_model = handshake.set_model;
@@ -444,6 +445,15 @@ pub(crate) struct Handshake {
     allow_all: bool,
 }
 
+/// What [`prepare`] will need to know about `executable`, asked ahead of it: `doctor` can take
+/// up to `wait`, so a host asks before it takes a lock that closing a task needs.
+pub(crate) fn check(executable: &Path, wait: Duration) -> super::probe::ChelaCheck {
+    let resolved = std::env::current_dir()
+        .ok()
+        .and_then(|base| program_path(executable, &base, std::env::var_os("PATH").as_deref()));
+    super::probe::look(resolved.as_deref().unwrap_or(executable), wait)
+}
+
 /// Synchronous and runtime-free: spawns chela on its owner OS thread and returns the only
 /// stop-capable `Owner` before anything is awaited.
 /// `sandbox` is passed as given (`None`: no `--sandbox` flag); callers pick
@@ -458,6 +468,7 @@ pub(crate) fn prepare(
     ask: bool,
     extra_env: &[(&'static str, String)],
     write_timeout: Duration,
+    checked: Option<super::probe::ChelaCheck>,
 ) -> Result<(Owner, Handshake)> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(std::io::Error::other)?; // before any child exists
@@ -474,16 +485,18 @@ pub(crate) fn prepare(
         .into());
     };
     let executable = &resolved;
+    // One `doctor` answers both questions. A host that must not wait here (its task list is
+    // locked) asked before, with [`check`].
+    let check = checked.unwrap_or_else(|| super::probe::look(executable, super::probe::PROBE_WAIT));
     let channel = channel_of(std::env::consts::OS, sandbox, ask, || {
-        super::probe::available(executable, super::probe::PROBE_WAIT)
+        check.available == Some(true)
     })
     .map_err(error)?;
     #[cfg(unix)]
     let pinned = folder.dir().zip(folder.id());
     #[cfg(not(unix))]
     let pinned = None;
-    // Asked of every start, after the channel's own question (one `doctor` run answers both).
-    let set_model = super::probe::allows_set_model(executable, super::probe::PROBE_WAIT);
+    let set_model = check.set_model;
     let mut cmd = chela_command(
         executable,
         folder.path(),
@@ -1670,6 +1683,7 @@ mod tests {
             false,
             &[],
             Duration::from_secs(1),
+            None,
         )
         .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
@@ -1691,9 +1705,18 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let folder = crate::folder::pin(&std::fs::canonicalize(work.path()).unwrap()).unwrap();
         let name = Path::new("chela-sec196-no-such-program");
-        let error = prepare(name, &folder, "m", None, false, &[], Duration::from_secs(1))
-            .err()
-            .expect("refused");
+        let error = prepare(
+            name,
+            &folder,
+            "m",
+            None,
+            false,
+            &[],
+            Duration::from_secs(1),
+            None,
+        )
+        .err()
+        .expect("refused");
         assert!(
             error.to_string().starts_with("cannot start chela "),
             "{error}"
@@ -1728,6 +1751,7 @@ pwd -P > ran
             false,
             &[],
             Duration::from_secs(1),
+            None,
         )
         .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
@@ -1758,8 +1782,17 @@ pwd -P > ran
         // The test hook: the swap lands after the pin, right before the spawn.
         std::fs::rename(&work, base.join("moved")).unwrap();
         std::os::unix::fs::symlink(victim.path(), &work).unwrap();
-        let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, false, &[], Duration::from_secs(1)).unwrap();
+        let (owner, _handshake) = prepare(
+            &exe,
+            &folder,
+            "m",
+            None,
+            false,
+            &[],
+            Duration::from_secs(1),
+            None,
+        )
+        .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert!(!victim.path().join("ran").exists(), "never in the target");
         let ran = std::fs::read_to_string(base.join("moved/ran")).unwrap();
@@ -1781,8 +1814,17 @@ pwd -P > ran
         let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap().with_other_identity();
-        let (owner, handshake) =
-            prepare(&exe, &folder, "m", None, false, &[], Duration::from_secs(1)).unwrap();
+        let (owner, handshake) = prepare(
+            &exe,
+            &folder,
+            "m",
+            None,
+            false,
+            &[],
+            Duration::from_secs(1),
+            None,
+        )
+        .unwrap();
         let error = handshake.run().await.err().expect("refused");
         assert_eq!(error.to_string(), crate::folder::FOLDER_CHANGED);
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
@@ -1804,8 +1846,17 @@ pwd -P > ran
         let work = std::fs::canonicalize(dir.path()).unwrap().join("work");
         std::fs::create_dir(&work).unwrap();
         let folder = crate::folder::pin(&work).unwrap();
-        let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, false, &[], Duration::from_secs(1)).unwrap();
+        let (owner, _handshake) = prepare(
+            &exe,
+            &folder,
+            "m",
+            None,
+            false,
+            &[],
+            Duration::from_secs(1),
+            None,
+        )
+        .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert_eq!(
             std::fs::read_to_string(work.join("dirfds")).unwrap(),
@@ -1857,8 +1908,17 @@ pwd -P > ran
             std::fs::set_permissions(owned, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let folder = crate::folder::pin(&work).unwrap();
-        let (owner, _handshake) =
-            prepare(&exe, &folder, "m", None, false, &[], Duration::from_secs(1)).unwrap();
+        let (owner, _handshake) = prepare(
+            &exe,
+            &folder,
+            "m",
+            None,
+            false,
+            &[],
+            Duration::from_secs(1),
+            None,
+        )
+        .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         assert_eq!(
             std::fs::read_to_string(work.join("leaked")).unwrap(),
@@ -1960,6 +2020,7 @@ pwd -P > ran
                 false,
                 &[],
                 Duration::from_secs(1),
+                None,
             )
             .unwrap();
             let teardown = lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await;
@@ -2010,6 +2071,7 @@ pwd -P > ran
             false,
             &extra,
             Duration::from_secs(1),
+            None,
         )
         .unwrap();
         drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
@@ -2272,6 +2334,7 @@ exec cat > /dev/null
                 true,
                 &[],
                 Duration::from_secs(5),
+                None,
             )
             .unwrap();
             assert!(handshake.channel == Channel::Ask);

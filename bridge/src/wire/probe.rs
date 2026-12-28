@@ -90,15 +90,70 @@ pub(crate) fn available(program: &Path, wait: Duration) -> bool {
     ask(program, wait, before).is_some_and(|out| says_available(&out))
 }
 
-/// Whether `program` takes `--allow-set-model` and the `set_model` frame. `None`: it did not
-/// answer (no run, no end in time), so nothing is known. A chela with no `doctor` at all ends
-/// with nothing on stdout: that is a "no".
-pub(crate) fn allows_set_model(program: &Path, wait: Duration) -> Option<bool> {
-    let before = key(program)?;
-    if let Some((_, answer)) = set_model_known().iter().find(|(k, _)| *k == before) {
-        return Some(*answer);
+/// What one task start needs to know about its chela, from at most one `doctor` run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChelaCheck {
+    /// The approval channel. `None`: no answer.
+    pub(crate) available: Option<bool>,
+    /// `--allow-set-model` and the `set_model` frame. `None`: the check did not work (no run, no
+    /// end in time, or output that is not a report). A chela with no `doctor` at all ends with
+    /// nothing on stdout: that is a "no".
+    pub(crate) set_model: Option<bool>,
+}
+
+impl ChelaCheck {
+    /// Whether `doctor` gave a report (or showed there is none).
+    pub fn answered(&self) -> bool {
+        self.set_model.is_some()
     }
-    ask(program, wait, before).map(|out| says_set_model(&out))
+}
+
+/// `program` is the resolved path the task launch executes.
+pub(crate) fn look(program: &Path, wait: Duration) -> ChelaCheck {
+    let none = ChelaCheck {
+        available: None,
+        set_model: None,
+    };
+    let Some(before) = key(program) else {
+        return none;
+    };
+    let cached = |list: &[(Key, bool)]| list.iter().find(|(k, _)| *k == before).map(|(_, a)| *a);
+    let available = cached(&known());
+    let set_model = cached(&set_model_known());
+    if available.is_some() && set_model.is_some() {
+        return ChelaCheck {
+            available,
+            set_model,
+        };
+    }
+    let Some(out) = ask(program, wait, before) else {
+        return ChelaCheck {
+            available,
+            set_model,
+        };
+    };
+    ChelaCheck {
+        available: available.or_else(|| Some(says_available(&out))),
+        set_model: set_model.or_else(|| read_set_model(&out)),
+    }
+}
+
+/// [`look`]'s answer about `set_model` alone.
+#[cfg(test)]
+pub(crate) fn allows_set_model(program: &Path, wait: Duration) -> Option<bool> {
+    look(program, wait).set_model
+}
+
+/// Nothing at all is a chela without `doctor`; a JSON object is its report; anything else is not
+/// an answer.
+fn read_set_model(stdout: &[u8]) -> Option<bool> {
+    if stdout.iter().all(u8::is_ascii_whitespace) {
+        return Some(false);
+    }
+    serde_json::from_slice::<serde_json::Value>(stdout)
+        .ok()
+        .filter(serde_json::Value::is_object)
+        .map(|v| v["allow_set_model"] == serde_json::Value::Bool(true))
 }
 
 /// One `doctor` run, remembering what it answered. Nothing is remembered when the file changed
@@ -109,17 +164,12 @@ fn ask(program: &Path, wait: Duration, before: Key) -> Option<Vec<u8>> {
         if says_available(&out) {
             remember(before.clone(), true);
         }
-        if serde_json::from_slice::<serde_json::Value>(&out).is_ok_and(|v| v.is_object()) {
-            put(&mut set_model_known(), before, says_set_model(&out));
+        // Only a report is remembered; a chela that printed nothing is asked again.
+        if let Some(answer) = read_set_model(&out).filter(|_| !out.is_empty()) {
+            put(&mut set_model_known(), before, answer);
         }
     }
     Some(out)
-}
-
-/// `true` only for a JSON object whose `allow_set_model` is the boolean `true`.
-fn says_set_model(stdout: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(stdout)
-        .is_ok_and(|v| v["allow_set_model"] == serde_json::Value::Bool(true))
 }
 
 /// chela refused the flags at a start although it said it had them: "no" for this file.

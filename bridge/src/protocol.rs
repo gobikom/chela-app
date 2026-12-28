@@ -101,9 +101,11 @@ pub enum UiCommand {
     },
     /// Change the task's model from the next turn (chela `set_model`). The host checks `model`
     /// against its own catalog and [`crate::models::switchable`] before anything is written.
-    /// Every request is answered with one `UiEvent::ModelSwitchResult`.
+    /// Every request is answered with one `UiEvent::ModelSwitchResult` carrying its `request`,
+    /// an id the page chose.
     SetModel {
         model: String,
+        request: String,
     },
 }
 
@@ -128,7 +130,11 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         {
             Err("bad_command")
         }
-        UiCommand::SetModel { model } if crate::models::check(model).is_err() => Err("bad_command"),
+        UiCommand::SetModel { model, request }
+            if crate::models::check(model).is_err() || !valid_preview_id(request) =>
+        {
+            Err("bad_command")
+        }
         _ => Ok(command),
     }
 }
@@ -159,6 +165,13 @@ pub enum ActivityCategory {
     HelperFinished,
     /// chela blocked an action and said so without naming the call: a turn-level notice, attached to no step.
     ActionBlocked,
+}
+
+/// A `set_model` written to chela and not answered yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingSwitch {
+    pub request: String,
+    pub model: String,
 }
 
 /// How a `set_model` request ended: chela's `model_switch_result` codes, the reasons it (or
@@ -511,9 +524,11 @@ pub enum UiEvent {
         model: String,
         provider: Provider,
     },
-    /// The one answer to a `set_model`. A switch itself is reported by `ModelSwitched`.
+    /// The one answer to a `set_model`, with that command's `request`. A switch itself is
+    /// reported by `ModelSwitched`.
     ModelSwitchResult {
         code: ModelSwitchCode,
+        request: String,
     },
     /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error`,
     /// `blocked`, `unknown` (a shell result chela cut or the bridge could not read: ok, but with no mark), or for a failed shell command `exit`, `timeout`, `interrupted`, `signal`,
@@ -646,6 +661,13 @@ pub enum UiEvent {
         /// Present (`true`) when this chela cannot change the model during a task.
         #[serde(skip_serializing_if = "Option::is_none")]
         switch_unmet: Option<bool>,
+        /// Present (`true`) when the check for that did not work, so nothing is known.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        switch_unchecked: Option<bool>,
+        /// The `set_model` requests chela has not answered yet, oldest first: a page that
+        /// reattaches, or lost events, takes them from here.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        switch_pending: Vec<PendingSwitch>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

@@ -95,6 +95,17 @@ impl Controller {
         let Some((start, offered)) = &self.switch else {
             return Err(ModelSwitchCode::Refused);
         };
+        // The model in use is always accepted (it undoes a queued change), even one turned off
+        // in Settings since.
+        if self
+            .turn
+            .borrow()
+            .model
+            .as_ref()
+            .is_some_and(|(used, _)| used == model)
+        {
+            return Ok(());
+        }
         // The start model is always a way back, even when the menu no longer lists it.
         if model != start && !offered(model) {
             return Err(ModelSwitchCode::InvalidModel);
@@ -107,11 +118,14 @@ impl Controller {
 
     /// The reply to a `set_model` the host will not send.
     fn switch_refusal(&self, command: &UiCommand) -> Option<String> {
-        let UiCommand::SetModel { model } = command else {
+        let UiCommand::SetModel { model, request } = command else {
             return None;
         };
         let code = self.may_switch(model).err()?;
-        Some(to_json(&UiEvent::ModelSwitchResult { code }))
+        Some(to_json(&UiEvent::ModelSwitchResult {
+            code,
+            request: request.clone(),
+        }))
     }
 
     fn is_closing(&self) -> bool {
@@ -392,18 +406,26 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
 }
 
 /// The changed-files snapshot as the latest value, read at send time (like [`approval_frame`]).
-/// The fixed `task_info` frame with the model (and its provider) the task has switched to, if it has.
-fn info_frame(info: &str, model: Option<&(String, crate::models::Provider)>) -> String {
-    let Some((model, provider)) = model else {
+/// The fixed `task_info` frame as the task is now: the model it has switched to (and its
+/// provider), and the `set_model` requests still unanswered.
+fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
+    if turn.model.is_none() && turn.switches.is_empty() {
         return info.to_owned();
-    };
+    }
     let Ok(mut frame) = serde_json::from_str::<serde_json::Value>(info) else {
         return info.to_owned();
     };
     if let Some(map) = frame.as_object_mut() {
-        map.insert("model".into(), model.clone().into());
-        if let Ok(p) = serde_json::to_value(provider) {
-            map.insert("provider".into(), p);
+        if let Some((model, provider)) = &turn.model {
+            map.insert("model".into(), model.clone().into());
+            if let Ok(p) = serde_json::to_value(provider) {
+                map.insert("provider".into(), p);
+            }
+        }
+        if !turn.switches.is_empty()
+            && let Ok(pending) = serde_json::to_value(&turn.switches)
+        {
+            map.insert("switch_pending".into(), pending);
         }
     }
     frame.to_string()
@@ -519,7 +541,7 @@ async fn serve_controller<S, E>(
     // The task's folder and preset never change: once per socket, on attach only. The model is the
     // one that is current (a switch is mirrored here), with its provider (#467).
     if socket
-        .send(Message::text(info_frame(&slot.0.info, turn.model.as_ref())))
+        .send(Message::text(info_frame(&slot.0.info, &turn)))
         .await
         .is_err()
     {
@@ -664,6 +686,9 @@ async fn serve_controller<S, E>(
                         sandbox_sent = true;
                         replies.push(to_json(&SANDBOX_NOTICE));
                     }
+                    // A lost `model_switched` or `model_switch_result`: the model in use and
+                    // what is still pending are told again.
+                    replies.push(info_frame(&slot.0.info, &slot.0.turn.borrow()));
                     replies
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -754,17 +779,29 @@ pub(crate) mod task_routes;
 #[cfg(test)]
 mod info_frame_tests {
     use super::info_frame;
-    use crate::models::Provider;
+    use crate::{models::Provider, protocol::PendingSwitch, turn_view::TurnView};
 
-    /// A socket that attaches after a change (a reload) is told the model in use, and still the one the task started with.
+    /// A socket that attaches after a change (a reload) is told the model in use, still the one
+    /// the task started with, and what is still unanswered.
     #[test]
-    fn a_reattach_after_a_switch_names_the_model_in_use() {
+    fn a_reattach_after_a_switch_names_the_model_in_use_and_the_pending_request() {
         let info = r#"{"type":"task_info","model":"chatgpt-codex/gpt-6.2","provider":"chatgpt","switch_from":"chatgpt-codex/gpt-6.2"}"#;
-        let now = ("grok-sub/grok-4.7".to_owned(), Provider::Grok);
-        let frame: serde_json::Value = serde_json::from_str(&info_frame(info, Some(&now))).unwrap();
+        assert_eq!(info_frame(info, &TurnView::default()), info);
+        let turn = TurnView {
+            model: Some(("grok-sub/grok-4.7".to_owned(), Provider::Grok)),
+            switches: vec![PendingSwitch {
+                request: "r2".into(),
+                model: "chatgpt-codex/gpt-6.2".into(),
+            }],
+            ..TurnView::default()
+        };
+        let frame: serde_json::Value = serde_json::from_str(&info_frame(info, &turn)).unwrap();
         assert_eq!(frame["model"], "grok-sub/grok-4.7");
         assert_eq!(frame["provider"], "grok");
         assert_eq!(frame["switch_from"], "chatgpt-codex/gpt-6.2");
-        assert_eq!(info_frame(info, None), info);
+        assert_eq!(
+            frame["switch_pending"],
+            serde_json::json!([{"request":"r2","model":"chatgpt-codex/gpt-6.2"}])
+        );
     }
 }

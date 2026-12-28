@@ -410,6 +410,7 @@ fn check(
         None => Checked::Ready(Command::Create {
             request,
             start: TaskStart {
+                checked: None,
                 folder: None,
                 sandbox,
                 model,
@@ -446,6 +447,7 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         Err(error) => (None, Err(error)),
     };
     let start = TaskStart {
+        checked: None,
         folder,
         sandbox,
         model,

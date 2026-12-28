@@ -170,6 +170,9 @@ impl TaskInfo {
             history_id: lists.history_id.clone(),
             switch_from: lists.switch_from.clone(),
             switch_unmet: lists.switch_unmet.then_some(true),
+            switch_unchecked: lists.switch_unchecked.then_some(true),
+            // Added to the frame from the running state (`server::info_frame`).
+            switch_pending: Vec::new(),
         }
     }
 }
@@ -369,7 +372,7 @@ pub fn spawn_with_preview_limits(
             lists.switch_from = Some(info.model.clone()).filter(|model| !model.is_empty());
         }
         Some(false) => lists.switch_unmet = true,
-        None => {}
+        None => lists.switch_unchecked = true,
     }
     let skill_root = launch_pin(&wire.folder, slots, wait);
     let skill_launch = Arc::new(match (&skill_root, &lists.skills) {
@@ -1161,9 +1164,14 @@ async fn drive(
                     }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
                     // Checked by the controller (catalog and task rule) before it got here.
-                    UiCommand::SetModel { model } => {
-                        let id = format!("{MODEL_FRAME_PREFIX}{n}");
-                        input.send_claimed(claim, "set_model", Some(&id), json!({"model": model})).await
+                    UiCommand::SetModel { model, request } => {
+                        // The id carries the page's request back in chela's answer.
+                        let id = format!("{MODEL_FRAME_PREFIX}{n}-{request}");
+                        let result = input.send_claimed(claim, "set_model", Some(&id), json!({"model": model})).await;
+                        if result.is_ok() {
+                            session.switch_sent(request, model);
+                        }
+                        result
                     }
                     // Answered above, before any claim: nothing is written to chela for it.
                     UiCommand::Preview { .. } | UiCommand::SkillInfo { .. } => Ok(()),
