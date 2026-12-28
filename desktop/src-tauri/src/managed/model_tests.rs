@@ -54,7 +54,8 @@ pub(super) async fn receive(socket: &mut Socket, matches: impl Fn(&Value) -> boo
     .unwrap()
 }
 
-/// A fake chela that records its argv `$7` (the model) and then idles.
+/// A fake chela that records its argv `$7` (the model) and then idles. It does not answer
+/// `doctor`, the capability probe a task start runs first.
 pub(super) fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let record = dir.join("model.rec");
     let exe = dir.join("fixture");
@@ -62,6 +63,7 @@ pub(super) fn fixture(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
         &exe,
         format!(
             r#"#!/bin/sh
+[ "$1" = doctor ] && exit 2
 printf '%s\n' "$7" >> '{}'
 read -r _init && read -r _probe || exit 1
 printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.50.0"}}'

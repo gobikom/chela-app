@@ -21,6 +21,9 @@ import type { AttachedFile } from "../bridge/attach";
 import { composeWithFiles } from "./files-prompt";
 import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
+import { SwitchModelContext } from "../layout/TaskModelMenu";
+import { ModelNotes, ModelSwitchStatus } from "./ModelSwitch";
+import { switchable } from "../layout/model-switch";
 import { modelLabel, useModelChoice } from "../layout/model-choice";
 import { useOnline } from "../layout/online";
 import { answerable, type Message, type PromptDisplay } from "../bridge/store";
@@ -170,6 +173,7 @@ function AuthorLine({ pinch }: { pinch: boolean }) {
 function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"; taskScoped: boolean; beginCopy: () => (result: CopyResult) => void }) {
   const { t } = useTranslation();
   const aui = useAui();
+  const messageId = useAuiState((s) => s.message.id);
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
@@ -181,8 +185,11 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const { newTask } = useSection();
   const { canChoose, models } = useModelChoice();
   const provider = useOwner((o) => o.taskInfo?.provider ?? null);
+  const current = useOwner((o) => o.taskInfo?.model ?? null);
+  const startedOn = useOwner((o) => o.taskInfo?.switchFrom ?? null);
   // A new task helps only if the catalog offers a service other than this task's (an unknown one: more than one service).
   const known = provider !== null && provider !== "other";
+  const canChangeHere = startedOn !== null && models.some((m) => m.id !== current && switchable(startedOn, m.id));
   const otherService = known ? models.some((m) => m.provider !== provider) : new Set(models.map((m) => m.provider)).size > 1;
   const empty = useAuiState((s) => s.message.content.every((c) => c.type !== "text" || c.text === ""));
   const isLast = useAuiState((s) => s.message.isLast);
@@ -194,6 +201,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const lastReply = !user && turn !== null && (turn.running || turn.owner === null ? isLast : id === turn.owner);
   const finished = !user && !empty && !(isLast && turn?.running === true);
   return (
+    <>
     <MessagePrimitive.Root className={`${user ? "mb-4 flex flex-col items-end" : "group mb-4"}`}>
       {user && note && earlier && <EarlierMessages earlier={earlier} source={note} status={promptStatus} />}
       {user ? <p className="sr-only">{t(who)}</p> : (
@@ -209,13 +217,15 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
       </div>
       {failure ? (
         <ErrorCard reason={failure} detail={failureDetail ?? null} replyNumber={replyNumber} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
-          onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} />
+          onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} canChangeHere={canChangeHere} />
       ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(note))}</p>}
       {/* Status by exception (#467): a sent message says nothing. Only "not sure it was sent" is worth a line. */}
       {promptStatus === "unknown" && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
       {finished && <ReplyActions beginCopy={beginCopy} getText={() => textOf(aui.message().getState())} />}
     </MessagePrimitive.Root>
+    <ModelNotes after={messageId} />
+    </>
   );
 }
 
@@ -546,6 +556,16 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     seen.shown = card?.id ?? null;
   }, [cards, card, running, t]);
   const inputDisabled = !interactive || connection === "terminal";
+  // The host answers every `set_model` with one `model_switch_result`; a socket that takes nothing says so here.
+  const switchModel = useCallback((model: string) => {
+    const sent = client.send({ type: "set_model", model });
+    if (sent === true) owner.getState().noteSwitch(model);
+    else owner.getState().switchNotSent(model);
+  }, [client, owner]);
+  const sendAgain = (message: Message) => {
+    if (!canRetry) return;
+    if (sendTyped(client, owner, message.files?.typed ?? message.text, (name) => { lastSkill.current = name; }, message.files?.list ?? []) === true) setFailedPrompt(null);
+  };
   const composerProps = {
     disabled: inputDisabled,
     // #259: Esc never stops the reply; Stop is the visible button.
@@ -590,6 +610,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
               </div>
             </ThreadPrimitive.Empty>
           )}
+          <ModelNotes after={null} />
           <ThreadPrimitive.Messages components={components} />
           {/* One card at a time (#251): the oldest open ask, with how many wait behind it. Keyed by id, so the next
               ask is a fresh card that arms itself again before it takes a click. */}
@@ -632,6 +653,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           )}
         </div>
         {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} /></div>}
+        <ModelSwitchStatus canSend={canRetry} onChoose={switchModel} onRetry={sendAgain} />
         <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => { setFailedPrompt(null); attach.clear(); }} onSkill={(name) => { lastSkill.current = name; }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
@@ -672,7 +694,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             ? <ComposerInput id="composer-input" {...composerProps} />
             : <ComposerInput id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><AttachContext.Provider value={attach}>{bar}</AttachContext.Provider></div>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><SwitchModelContext.Provider value={switchModel}><AttachContext.Provider value={attach}>{bar}</AttachContext.Provider></SwitchModelContext.Provider></div>
             {busy ? (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>

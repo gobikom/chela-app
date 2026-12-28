@@ -750,3 +750,21 @@ mod headers;
 #[doc(hidden)]
 pub use headers::INLINE_STYLE_HASH;
 pub(crate) mod task_routes;
+
+#[cfg(test)]
+mod info_frame_tests {
+    use super::info_frame;
+    use crate::models::Provider;
+
+    /// A socket that attaches after a change (a reload) is told the model in use, and still the one the task started with.
+    #[test]
+    fn a_reattach_after_a_switch_names_the_model_in_use() {
+        let info = r#"{"type":"task_info","model":"chatgpt-codex/gpt-6.2","provider":"chatgpt","switch_from":"chatgpt-codex/gpt-6.2"}"#;
+        let now = ("grok-sub/grok-4.7".to_owned(), Provider::Grok);
+        let frame: serde_json::Value = serde_json::from_str(&info_frame(info, Some(&now))).unwrap();
+        assert_eq!(frame["model"], "grok-sub/grok-4.7");
+        assert_eq!(frame["provider"], "grok");
+        assert_eq!(frame["switch_from"], "chatgpt-codex/gpt-6.2");
+        assert_eq!(info_frame(info, None), info);
+    }
+}
