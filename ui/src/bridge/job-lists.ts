@@ -40,6 +40,8 @@ export type Job = { n: number; text: string; status: JobStatus; reason: Reason |
 export type Detail = {
   id: string; name: string; folder: string; model: string; helper: Helper; atOnce: number;
   state: ListState; driver: DriverState; stopCause: StopCause | null; runProblem: RunProblem | null;
+  /** The app's own check, made at this read: Continue would be refused for the folder. */
+  folderRefused: boolean;
   jobs: Job[]; tokens: number; usd: number | null;
 };
 export type NewList = { name: string; folder: string; model: string | null; helper: Helper; atOnce: AtOnce; jobs: string[]; lang: NotifyLang };
@@ -120,6 +122,7 @@ function detail(value: unknown): Detail | null {
     id, name, folder, model, helper, atOnce, state, driver, jobs, tokens,
     stopCause: word(STOP_CAUSES, raw.stop_cause),
     runProblem: word(RUN_PROBLEMS, raw.run_problem),
+    folderRefused: raw.folder_refused === true,
     usd: typeof raw.usd === "number" && Number.isFinite(raw.usd) ? raw.usd : null,
   };
 }

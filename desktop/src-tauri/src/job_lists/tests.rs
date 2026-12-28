@@ -1120,6 +1120,31 @@ fn chelas_own_refusal_of_a_folder_is_said_as_such() {
 }
 
 #[test]
+fn detail_looks_again_whether_the_folder_is_refused() {
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    let refused = |rig: &Rig| rig.detail(&id).folder_refused;
+    assert!(!refused(&rig));
+    rig.settings.claude_config = Some(rig.path("work/cfg").into_os_string());
+    assert!(refused(&rig));
+    // Put right: the next read offers it again, with nothing kept from before.
+    rig.settings.claude_config = None;
+    assert!(!refused(&rig));
+    // A run in progress offers no Continue: nothing to take away.
+    rig.pipe();
+    let reply = rig.call(Request::Continue {
+        id: id.clone(),
+        lang: Lang::En,
+    });
+    assert!(matches!(reply, Reply::Ok));
+    let gone = rig.worker();
+    rig.settings.claude_config = Some(rig.path("work/cfg").into_os_string());
+    assert!(!refused(&rig));
+    rig.drivers.kill_all();
+    gone.recv_timeout(Duration::from_secs(30)).unwrap();
+}
+
+#[test]
 fn a_refused_list_stores_and_runs_nothing() {
     let mut rig = Rig::new();
     let many = vec!["x"; MAX_JOBS + 1];

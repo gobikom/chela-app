@@ -242,6 +242,9 @@ pub(crate) struct Detail {
     stop_cause: Option<StopCause>,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_problem: Option<RunProblem>,
+    /// The folder of an unfinished list now holds settings, so Continue would be refused. Looked
+    /// up at every read and never stored: a folder since put right is offered again.
+    folder_refused: bool,
     jobs: Vec<Job>,
     tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

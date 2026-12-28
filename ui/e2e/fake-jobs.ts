@@ -6,7 +6,7 @@ import type { Page } from "@playwright/test";
 export type FakeJob = { n: number; text: string; status: string; reason?: string };
 export type FakeList = {
   id: string; name: string; folder: string; model: string; helper: string; at_once: number;
-  state: string; driver: string; stop_cause?: string; jobs: FakeJob[]; tokens: number; usd?: number;
+  state: string; driver: string; stop_cause?: string; folder_refused?: boolean; jobs: FakeJob[]; tokens: number; usd?: number;
 };
 export type FakeJobs = { availability: string; lists: FakeList[]; calls: Record<string, unknown>[]; problems: Record<string, string> };
 export type JobsWindow = typeof window & { __jobs: FakeJobs; __TAURI_INTERNALS__?: unknown };

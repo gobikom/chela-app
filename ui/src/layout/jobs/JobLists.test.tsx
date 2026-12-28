@@ -278,24 +278,92 @@ it("a folder that holds settings is refused as soon as it is chosen, and the sta
 
 const STUCK = "This list can’t continue. Its folder holds chela’s settings, so jobs can’t run there. Make a new list in another folder.";
 
-it("a Continue the app refuses says the list can't continue, not to choose a folder", async () => {
+const WHY = "Continue to do the interrupted job again from the beginning, then the rest. It can take about a minute to start.";
+const openNotes = async () => userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
+const goOn = () => screen.queryByRole("button", { name: "Continue list" });
+const focused = () => document.activeElement?.textContent;
+const back = async () => userEvent.click(screen.getByRole("button", { name: /All job lists/ }));
+/** Refused: the reason once, nothing offering to continue, and the two ways on that are left. */
+const refusedState = () => {
+  expect(screen.getAllByText(STUCK)).toHaveLength(1);
+  expect(screen.queryByText(FOLDER)).toBeNull();
+  expect(goOn()).toBeNull();
+  expect(screen.queryByText(WHY)).toBeNull();
+  expect(screen.getByRole("button", { name: "Cancel the rest" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Remove list" })).toBeVisible();
+};
+
+it("a Continue the app refuses takes the offer away and moves focus to why", async () => {
   answers.continue = () => problem("folder_settings");
   await open();
-  await userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
-  await userEvent.click(await screen.findByRole("button", { name: "Continue list" }));
-  expect(await screen.findByText(STUCK)).toBeVisible();
-  expect(screen.queryByText(FOLDER)).toBeNull();
+  await openNotes();
+  expect(await screen.findByText(WHY)).toBeVisible();
+  await userEvent.click(goOn()!);
+  await screen.findByText(STUCK);
+  refusedState();
+  await vi.waitFor(() => expect(focused()).toBe(STUCK));
 });
 
-it("chela's own refusal of a list's folder reads the same, and only once", async () => {
-  answers.detail = () => ({ outcome: "detail", list: { ...list(), run_problem: "folder_settings" } });
-  answers.continue = () => problem("folder_settings");
+it("a folder refused at opening is said without taking focus, and offered again once put right", async () => {
+  let holds = true;
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), folder_refused: holds } });
   await open();
-  await userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
-  expect(await screen.findByText(STUCK)).toBeVisible();
-  expect(screen.queryByText(FOLDER)).toBeNull();
-  const reads = asked("detail");
-  await userEvent.click(screen.getByRole("button", { name: "Continue list" }));
-  await vi.waitFor(() => expect(asked("detail")).toBeGreaterThan(reads)); // read again once the refusal is in
-  expect(screen.getAllByText(STUCK)).toHaveLength(1);
+  await openNotes();
+  await screen.findByText(STUCK);
+  refusedState();
+  expect(focused()).not.toBe(STUCK);
+  holds = false;
+  await back();
+  await openNotes();
+  expect(await screen.findByText(WHY)).toBeVisible();
+  expect(goOn()).toBeVisible();
+  expect(screen.queryByText(STUCK)).toBeNull();
+});
+
+it("chela's own refusal holds until the list is left, then Continue is tried again", async () => {
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), run_problem: "folder_settings" } });
+  await open();
+  await openNotes();
+  await screen.findByText(STUCK);
+  refusedState();
+  await back();
+  await openNotes();
+  expect(await screen.findByText(WHY)).toBeVisible();
+  expect(screen.queryByText(STUCK)).toBeNull();
+  // Pressed, and chela refuses again.
+  await userEvent.click(goOn()!);
+  await screen.findByText(STUCK);
+  refusedState();
+  await vi.waitFor(() => expect(focused()).toBe(STUCK));
+});
+
+it("a refusal that arrives while focus is elsewhere leaves it there", async () => {
+  let run: "idle" | "starting" | "refused" = "idle";
+  answers.continue = () => { run = "starting"; return undefined; };
+  answers.detail = () => ({ outcome: "detail", list: { ...list(),
+    ...(run === "starting" ? { state: "running", driver: "starting" } : run === "refused" ? { run_problem: "folder_settings" } : {}) } });
+  await open();
+  await openNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "Continue list" }));
+  await screen.findByText("Starting…");
+  const elsewhere = screen.getByRole("button", { name: /All job lists/ });
+  elsewhere.focus();
+  run = "refused";
+  await screen.findByText(STUCK, undefined, { timeout: POLL_MS * 3 });
+  expect(document.activeElement).toBe(elsewhere);
+});
+
+it("chela's refusal that arrives after the run started moves focus to why", async () => {
+  let run: "idle" | "starting" | "refused" = "idle";
+  answers.continue = () => { run = "starting"; return undefined; };
+  answers.detail = () => ({ outcome: "detail", list: { ...list(),
+    ...(run === "starting" ? { state: "running", driver: "starting" } : run === "refused" ? { run_problem: "folder_settings" } : {}) } });
+  await open();
+  await openNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "Continue list" }));
+  await screen.findByText("Starting…");
+  run = "refused";
+  await screen.findByText(STUCK, undefined, { timeout: POLL_MS * 3 });
+  refusedState();
+  await vi.waitFor(() => expect(focused()).toBe(STUCK));
 });

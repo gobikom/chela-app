@@ -442,6 +442,8 @@ impl Cx<'_> {
             Some(Exit::Refused) => Some(RunProblem::FolderSettings),
             Some(Exit::Ran) | None => None,
         };
+        let folder_refused =
+            !view.running && state != ListState::Finished && self.holds_settings(&meta.folder);
         Ok(Reply::Detail {
             list: Box::new(Detail {
                 id: id.to_owned(),
@@ -454,6 +456,7 @@ impl Cx<'_> {
                 driver,
                 stop_cause,
                 run_problem,
+                folder_refused,
                 jobs,
                 tokens,
                 usd: report.and_then(|r| r.usd),

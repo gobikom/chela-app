@@ -51,7 +51,7 @@ function Answer({ id, n }: { id: string; n: number }) {
 
 export function DetailView({ id }: { id: string }) {
   const { t, i18n } = useTranslation();
-  const { go, draft, refresh } = useJobLists();
+  const { go, draft, refresh, seenRefusals } = useJobLists();
   const blocked = useBlocked();
   const { value: list, problem, reload } = usePolled(() => jobListDetail(id), moving);
   const [ask, setAsk] = useState<Ask | null>(null);
@@ -62,6 +62,34 @@ export function DetailView({ id }: { id: string }) {
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
+
+  // chela's own refusal can only be checked again by trying. Once the person has left the list it is not held against
+  // them: Continue is offered again, and chela refuses again if nothing changed. The app's own check is made at every read.
+  const [forgiven, setForgiven] = useState(() => seenRefusals.current.has(id));
+  const chelaRefused = list?.runProblem === "folder_settings";
+  const chelaShown = useRef(false);
+  useEffect(() => { chelaShown.current = chelaRefused; }, [chelaRefused]);
+  useEffect(() => {
+    const seen = seenRefusals.current;
+    return () => { if (chelaShown.current) seen.add(id); };
+  }, [id, seenRefusals]);
+  const cantContinue = list !== null && !(list.state === "finished" && list.driver === "none")
+    && (list.folderRefused || refused === "folder_settings" || (chelaRefused && !forgiven));
+  // The button pressed goes away with the refusal (or earlier, as the run starts): focus moves to why, unless it is
+  // already somewhere else.
+  const why = useRef<HTMLDivElement>(null);
+  const pressed = useRef(false);
+  useEffect(() => {
+    if (!cantContinue || !pressed.current) return;
+    pressed.current = false;
+    if (document.activeElement === null || document.activeElement === document.body) why.current?.focus();
+  }, [cantContinue]);
+  const goOn = () => {
+    pressed.current = true;
+    setForgiven(false);
+    seenRefusals.current.delete(id);
+    void act(() => continueJobList(id, notifyLang(i18n.language)));
+  };
 
   /** One action at a time; the list is read again after it, whatever it said. */
   const act = async (action: () => Promise<Failed | null>, then?: () => void) => {
@@ -118,7 +146,7 @@ export function DetailView({ id }: { id: string }) {
   const stopped = list.driver === "none" && (list.state === "stopped" || list.state === "waiting");
   const progress = t("jobs.run.progress", { n: done, m: total });
   // A list's folder can't be changed, so a refused Continue has its own words, whether the app or chela refused.
-  const runProblem = refused === "folder_settings" ? refused : list.runProblem;
+  const runProblem = cantContinue ? "folder_settings" : list.runProblem === "folder_settings" ? null : list.runProblem;
   const retry = list.jobs.filter((job) => job.status === "failed" || job.status === "stuck" || job.status === "cancelled");
   const intro = [folderLabel(list.folder, t), finished ? t("jobs.lists.finished") : progress, atOnceLabel(list.atOnce, t), modelLabel(list.model)].join(" · ");
   const anew = () => {
@@ -168,7 +196,11 @@ export function DetailView({ id }: { id: string }) {
       {blocked && <Notice tone="info">{t(blocked)}</Notice>}
       {problem && <Problem>{problemText(problem, t)}</Problem>}
       {refused && refused !== "folder_settings" && <Problem>{problemText(refused, t)}</Problem>}
-      {runProblem && <Problem>{t(`jobs.run.${runProblem}`)}</Problem>}
+      {runProblem && (
+        <div ref={why} tabIndex={-1} className="rounded-card">
+          <Problem>{t(`jobs.run.${runProblem}`)}</Problem>
+        </div>
+      )}
       {(list.driver === "starting" || list.driver === "stopping") && (
         <p role="status" className="m-0 text-13 text-muted">{t(list.driver === "starting" ? "jobs.run.starting" : "jobs.run.stopping")}</p>
       )}
@@ -180,10 +212,10 @@ export function DetailView({ id }: { id: string }) {
       )}
       {stopped && (
         <Notice tone="info" title={t(list.stopCause === "closed" ? "jobs.re.title" : list.stopCause === "stopped" ? "jobs.re.title_stopped" : "jobs.re.title_ended")}>
-          <span>{t(interrupted ? "jobs.re.body" : "jobs.re.body_rest")}</span>
+          {!cantContinue && <span>{t(interrupted ? "jobs.re.body" : "jobs.re.body_rest")}</span>}
           <div className="mt-1 flex flex-wrap gap-2">
-            {!blocked && (
-              <Button variant="primary" aria-disabled={acting || undefined} onClick={() => void act(() => continueJobList(id, notifyLang(i18n.language)))}>
+            {!blocked && !cantContinue && (
+              <Button variant="primary" aria-disabled={acting || undefined} onClick={goOn}>
                 {t("jobs.re.continue")}
               </Button>
             )}

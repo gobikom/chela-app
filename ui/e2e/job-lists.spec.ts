@@ -202,6 +202,24 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+for (const scheme of ["light", "dark"] as const) {
+  test(`${scheme}: a list whose folder is refused offers no Continue, keeps focus and is axe-clean`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, { lists: [REOPENED], problems: { continue: "folder_settings" } });
+    await page.getByRole("button", { name: /Price table for July/ }).click();
+    await page.getByRole("button", { name: "Continue list" }).press("Enter");
+    const why = page.getByRole("alert").filter({ hasText: "This list can’t continue." });
+    await expect(why).toBeVisible();
+    await expect(why.locator("..")).toBeFocused();
+    await expect(page.getByRole("button", { name: "Continue list" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Cancel the rest" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Remove list" })).toBeVisible();
+    await expectAxeClean(page, "refused list");
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name: "Cancel the rest" })).toBeFocused();
+  });
+}
+
 test("no chela and no lists: no sidebar item", async ({ page }) => {
   await installFakeBridge(page);
   await installFakeJobs(page, { availability: "no_chela" });

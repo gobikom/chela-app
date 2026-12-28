@@ -14,6 +14,8 @@ type JobLists = {
   refresh: () => void;
   recentFolders: string[];
   draft: MutableRefObject<Draft>;
+  /** Lists whose refusal by chela the person has seen and left. Memory only. */
+  seenRefusals: MutableRefObject<Set<string>>;
   view: View;
   /** True once the person has moved between views: the next view then takes focus on its heading. */
   moved: boolean;
@@ -21,7 +23,7 @@ type JobLists = {
 };
 
 const Context = createContext<JobLists>({
-  availability: "unsupported", refresh: () => {}, recentFolders: [], draft: { current: EMPTY_DRAFT },
+  availability: "unsupported", refresh: () => {}, recentFolders: [], draft: { current: EMPTY_DRAFT }, seenRefusals: { current: new Set() },
   view: { kind: "lists" }, moved: false, go: () => {},
 });
 export const useJobLists = () => useContext(Context);
@@ -40,6 +42,7 @@ export function JobListsProvider({ recentFolders, connected, safety, children }:
   const [kept, setKept] = useState(false);
   const [{ view, moved }, setShown] = useState<{ view: View; moved: boolean }>({ view: { kind: "lists" }, moved: false });
   const draft = useRef<Draft>(EMPTY_DRAFT);
+  const seenRefusals = useRef(new Set<string>());
   const alive = useRef(true);
   const asked = useRef(0);
   const refresh = useCallback(() => {
@@ -61,6 +64,6 @@ export function JobListsProvider({ recentFolders, connected, safety, children }:
   }, [connected, safety, refresh]);
   useJobListsSlot(offered(availability) || (availability === "no_chela" && kept));
   const go = useCallback((next: View) => setShown({ view: next, moved: true }), []);
-  const value = useMemo(() => ({ availability, refresh, recentFolders, draft, view, moved, go }), [availability, refresh, recentFolders, view, moved, go]);
+  const value = useMemo(() => ({ availability, refresh, recentFolders, draft, seenRefusals, view, moved, go }), [availability, refresh, recentFolders, view, moved, go]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

@@ -370,6 +370,7 @@ mod tests {
             "allow-connectors-exec",
             "allow-skills",
             "allow-chat-history",
+            "allow-job-lists",
             "allow-attach-files",
         ] {
             assert!(!perms.iter().any(|p| p == name), "{name}");
@@ -570,6 +571,7 @@ mod tests {
             "connectors_exec",
             "skills",
             "chat_history",
+            "job_lists",
             "attach_files",
         ] {
             assert!(
