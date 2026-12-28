@@ -27,10 +27,10 @@ const PICTURES: [&str; 11] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif",
 ];
 /// Files chela's `read_file` (UTF-8 text) cannot read: only their names are of use.
-const NAME_ONLY: [&str; 30] = [
+const NAME_ONLY: [&str; 29] = [
     "pdf", "xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "xltm", "doc", "docx", "docm", "dot",
     "dotx", "dotm", "ppt", "pptx", "pptm", "pps", "ppsx", "ppsm", "pot", "potx", "potm", "odt",
-    "ods", "odp", "ott", "numbers", "pages", "key",
+    "ods", "odp", "ott", "numbers", "pages",
 ];
 
 /// The files of the latest drop on the chat window, held until the page asks for them (once) or the next drag.
@@ -204,8 +204,21 @@ fn gate(label: &str, url: Option<&url::Url>, granted: Option<u16>) -> Result<(),
     crate::picker::authorize(label, url, granted).map_err(|_| FAILED)
 }
 
+/// The task folder, checked within [`CHECK_LIMIT`]. `Err`: the fixed folder code, so the page can say what is wrong
+/// with the folder. `ReadOnly`: naming a file needs no more than a read-only task may already do.
+async fn task_folder(raw: String) -> Result<chela_bridge::folder::WorkFolder, &'static str> {
+    chela_bridge::folder::resolve_bounded(
+        raw,
+        Some(chela_bridge::wire::SandboxPreset::ReadOnly),
+        CHECK_LIMIT,
+        chela_bridge::folder::resolve,
+    )
+    .await
+    .map_err(chela_bridge::folder::FolderError::as_code)
+}
+
 /// Files for a message of the task working in `folder` (as the page shows it, `~` allowed). `Ok(None)`: the dialog was
-/// closed. `Err`: a fixed code (refused, folder unusable, a dialog already open).
+/// closed. `Err`: a fixed code (refused, a `folder_*` code, a dialog already open).
 #[tauri::command]
 pub async fn attach_files(
     window: WebviewWindow,
@@ -226,15 +239,7 @@ pub async fn attach_files(
         return Ok(None);
     }
     // Bounded, and before the dialog guard: a slow folder must not leave every other system dialog blocked.
-    // `ReadOnly`: naming a file needs no more than a read-only task may already do.
-    let folder = chela_bridge::folder::resolve_bounded(
-        folder,
-        Some(chela_bridge::wire::SandboxPreset::ReadOnly),
-        CHECK_LIMIT,
-        chela_bridge::folder::resolve,
-    )
-    .await
-    .map_err(|_| FAILED)?;
+    let folder = task_folder(folder).await?;
     let start = folder.path().to_owned();
     let paths = match source {
         Source::Drop => held,
@@ -546,5 +551,28 @@ mod tests {
         assert_eq!(gate("setup", Some(&ok), Some(4321)), Err(FAILED));
         assert_eq!(gate("chat", Some(&ok), None), Err(FAILED));
         assert_eq!(gate("chat", None, Some(4321)), Err(FAILED));
+    }
+
+    #[test]
+    fn a_private_key_is_not_name_only() {
+        let (_root, folder) = task();
+        let found = check(&folder, &[make(&folder, "server.key")]);
+        assert_eq!(names(&found), [("server.key", false)]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_used_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, folder) = task();
+        let code = |path: &Path| {
+            let raw = path.to_str().unwrap().to_owned();
+            async move { task_folder(raw).await.map(|_| ()) }
+        };
+        assert_eq!(code(&folder.join("gone")).await, Err("folder_missing"));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(code(&folder).await, Err("folder_shared"));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(code(&folder).await, Ok(()));
     }
 }
