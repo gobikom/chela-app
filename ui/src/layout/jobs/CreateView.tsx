@@ -233,7 +233,10 @@ export function CreateView() {
           <Card pad="sm" className="flex flex-col gap-1">
             <h3 className="m-0 text-14 font-bold">{t("jobs.confirm.may")}</h3>
             <ul className="m-0 flex list-none flex-col gap-1 p-0">
-              {([["✓", "jobs.confirm.files"], ["✓", "jobs.confirm.web"], ["✕", "jobs.confirm.nocmd"]] as const).map(([glyph, key]) => (
+              {([["✓", "jobs.confirm.files"], ["✓", "jobs.confirm.web"], ["✕", "jobs.confirm.nocmd"]] as const)
+                // chela's Explore helper has a fixed tool list with no web tools.
+                .filter(([, key]) => key !== "jobs.confirm.web" || form.helper === "general")
+                .map(([glyph, key]) => (
                 <li key={key} className="flex gap-2"><span aria-hidden="true">{glyph}</span><span>{t(key)}</span></li>
               ))}
             </ul>

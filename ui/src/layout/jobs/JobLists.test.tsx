@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44131"}
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
@@ -121,4 +121,22 @@ it("says what is too big before asking the host", () => {
   expect(jobsProblem(Array<string>(501).fill("a"))).toBe("too_many_jobs");
   expect(jobsProblem(["x".repeat(64 * 1024 + 1)])).toBe("job_too_big");
   expect(jobsProblem(Array<string>(20).fill("x".repeat(60 * 1024)))).toBe("list_too_big");
+});
+
+it("says web access only for the helper that has it", async () => {
+  availability = "ready";
+  mount();
+  await userEvent.click(await screen.findByRole("button", { name: "Job lists" }));
+  await userEvent.click(await screen.findByRole("button", { name: "New job list" }));
+  await userEvent.type(screen.getByLabelText("Name"), "Notes");
+  await userEvent.selectOptions(screen.getByLabelText("Work folder"), "/w/notes");
+  await userEvent.type(screen.getByRole("textbox", { name: "Describe one job" }), "Fix the spelling");
+  for (const [helper, web] of [["general", 1], ["explore", 0]] as const) {
+    await userEvent.selectOptions(screen.getByLabelText("Helper"), helper);
+    await userEvent.click(screen.getByRole("button", { name: "Check and start" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryAllByText(/search the web/), helper).toHaveLength(web);
+    expect(within(dialog).getByText(/They can’t run commands/)).toBeVisible();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Back" }));
+  }
 });
