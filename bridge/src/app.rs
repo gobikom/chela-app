@@ -545,6 +545,11 @@ pub fn current_check(executable: &Path, check: wire::ChelaCheck) -> wire::ChelaC
     wire::current(executable, check)
 }
 
+/// Ends every run of [`check_chela`] and starts no more: the app is quitting.
+pub fn stop_checks() {
+    wire::stop_checks();
+}
+
 /// Stage one of a staged start, synchronous and runtime-free: binds 127.0.0.1 (B18), then
 /// spawns chela. A bind failure spawns nothing. Once it returns `Ok`, the [`Startup`] is
 /// the only stop-capable handle on chela; the [`Pending`] work holds none.

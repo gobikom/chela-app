@@ -2350,6 +2350,8 @@ pub fn stop(handle: &AppHandle) -> bool {
     crate::ai_login::shutdown();
     // A running job list is killed outright: its job stays resumable.
     crate::job_lists::shutdown();
+    // A `doctor` run still waiting for its answer goes too.
+    chela_bridge::app::stop_checks();
     let bridge = handle.state::<Bridge>();
     let cutoff = bridge.shutdown_deadline(Instant::now());
     smoke_reveal_cutoff("Quit wait", Some(cutoff));

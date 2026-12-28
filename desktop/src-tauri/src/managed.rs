@@ -553,12 +553,7 @@ impl Managed {
     /// runs no chela: it is called on the acting thread, under the lifecycle lock. Without an
     /// answer from the chela file as it is now, a saved wish to be asked is unmet.
     pub(crate) fn launch_start_checked(&self, checked: Option<ChelaCheck>) -> TaskStart {
-        let current = self
-            .chela_path()
-            .zip(checked.clone())
-            .map_or_else(ChelaCheck::default, |(chela, check)| {
-                chela_bridge::app::current_check(&chela, check)
-            });
+        let current = self.still_current(checked.clone());
         self.note_ask_check(&current);
         // A launch must not fail on the saved switch, so an unmet wish starts without asking
         // flags; the task says so and nothing is sent to it.
@@ -605,6 +600,15 @@ impl Managed {
             .is_some_and(|session| session.preferences.ask_commands == Some(true))
     }
 
+    /// `check` if the configured chela is still the file that gave it, else no answer.
+    fn still_current(&self, check: Option<ChelaCheck>) -> ChelaCheck {
+        self.chela_path()
+            .zip(check)
+            .map_or_else(ChelaCheck::default, |(chela, check)| {
+                chela_bridge::app::current_check(&chela, check)
+            })
+    }
+
     /// Records what a check said about asking. `true`: what the page is told changed.
     fn note_ask_check(&self, check: &ChelaCheck) -> bool {
         let mut session = self.session();
@@ -627,7 +631,7 @@ impl Managed {
     /// answer. Blocking, never under the session lock. `true`: it changed, so publish.
     pub(crate) fn refresh_ask_availability(&self, wait: std::time::Duration) -> bool {
         self.check_chela(wait)
-            .is_some_and(|check| self.note_ask_check(&check))
+            .is_some_and(|check| self.note_ask_check(&self.still_current(Some(check))))
     }
 
     /// Asks once; while chela gives no answer, asks again after `pause`, twice as long each

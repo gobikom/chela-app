@@ -1,5 +1,7 @@
 #!/bin/sh
 # The Bridge passes the model as argument seven and --cwd as the final argument.
+# A chela with no `doctor`.
+[ "$1" != doctor ] || exit 2
 case "$7" in
     A|B|exit|N) label=$7 ;;
     *) exit 1 ;;

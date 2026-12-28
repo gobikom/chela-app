@@ -1,6 +1,7 @@
 pub mod frame;
 mod probe;
 pub use probe::ChelaCheck;
+pub(crate) use probe::shutdown as stop_checks;
 mod start;
 
 use crate::{

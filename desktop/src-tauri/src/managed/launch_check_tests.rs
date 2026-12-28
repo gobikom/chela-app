@@ -37,6 +37,8 @@ impl Rig {
 cd '{}' || exit 1
 if [ "$1" = doctor ]; then
   echo run >> doctor.rec
+  [ -f crash ] && kill -9 $$
+  if [ -f replace ]; then mv replace "$0"; echo '{{"approval_channel":{{"available":false}}}}'; exit 0; fi
   [ -f garbage ] && {{ echo garbage; exit 0; }}
   while [ ! -f recovered ]; do [ -f doctor.rec ] || exit 1; sleep 0.02; done
   echo '{{"approval_channel":{{"available":true}},"allow_set_model":true}}'
@@ -249,11 +251,10 @@ impl Loop {
             let ask = || {
                 let managed = managed.clone();
                 // Only a check that is to hang gets the short limit.
-                let wait = if dir.join("recovered").exists() {
-                    LIMIT * 4
-                } else {
-                    SHORT
-                };
+                let ends = ["recovered", "crash", "garbage"]
+                    .iter()
+                    .any(|name| dir.join(name).exists());
+                let wait = if ends { LIMIT * 4 } else { SHORT };
                 async move {
                     tokio::task::spawn_blocking(move || managed.refresh_ask_availability(wait))
                         .await
@@ -338,4 +339,40 @@ async fn the_pauses_grow_to_a_limit_and_end_with_the_app_or_a_new_loop_can_start
     managed.close_listener();
     go.send(()).unwrap();
     again.ended().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_chela_whose_doctor_crashes_is_asked_again() {
+    let rig = Rig::new(true);
+    rig.touch("crash");
+    let managed = Arc::new(Managed::default());
+    rig.start(&managed);
+    let mut checking = Loop::run(&rig, &managed);
+    let (_, go) = checking.pause().await;
+    fs::remove_file(rig.dir.path().join("crash")).unwrap();
+    rig.touch("recovered");
+    go.send(()).unwrap();
+    checking.ended().await;
+    assert_eq!(managed.ask_available(), Some(true));
+    managed.close_listener();
+}
+
+/// The old file's "no" is not the new file's answer.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_no_from_a_chela_replaced_meanwhile_is_asked_again() {
+    let rig = Rig::new(true);
+    rig.touch("recovered");
+    let managed = Arc::new(Managed::default());
+    rig.start(&managed);
+    // While it answers "no", the next chela takes its place.
+    let next = rig.dir.path().join("replace");
+    fs::copy(&rig.exe, &next).unwrap();
+    let mut checking = Loop::run(&rig, &managed);
+    let (_, go) = checking.pause().await;
+    go.send(()).unwrap();
+    checking.ended().await;
+    assert_eq!(managed.ask_available(), Some(true));
+    managed.close_listener();
 }
