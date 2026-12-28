@@ -188,7 +188,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.getByRole("heading", { name: "Give chela several jobs at once" })).toBeVisible();
     await page.getByRole("button", { name: "New job list" }).click();
     await page.getByRole("button", { name: "Choose folder…" }).click();
-    await expect(page.getByRole("alert")).toContainText("it holds chela’s settings");
+    await expect(page.getByRole("alert")).toContainText("it is used for chela’s or Claude’s settings");
     await expect(page.getByRole("button", { name: "Check and start" })).toHaveAttribute("aria-disabled", "true");
     await expectAxeClean(page, "refused folder");
   });

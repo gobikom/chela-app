@@ -255,7 +255,7 @@ it("cancelling the rest says helpers take a moment, and says so when it is not c
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-const FOLDER = "Choose a folder inside your home folder, such as Documents. Job lists can’t use this one because it holds chela’s settings.";
+const FOLDER = "Choose a folder inside your home folder, such as Documents. Job lists can’t use this one because it is used for chela’s or Claude’s settings.";
 
 it("a folder that holds settings is refused as soon as it is chosen, and the start button says why", async () => {
   answers.folder = (request) => (request.folder === "/w/notes" ? problem("folder_settings") : undefined);
@@ -276,7 +276,7 @@ it("a folder that holds settings is refused as soon as it is chosen, and the sta
   expect(start).not.toHaveAttribute("aria-disabled");
 });
 
-const STUCK = "This list can’t continue. Its folder holds chela’s settings, so jobs can’t run there. Make a new list in another folder.";
+const STUCK = "This list can’t continue. Its folder is used for chela’s or Claude’s settings, so jobs can’t run there. Make a new list in another folder.";
 
 const WHY = "Continue to do the interrupted job again from the beginning, then the rest. It can take about a minute to start.";
 const openNotes = async () => userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
