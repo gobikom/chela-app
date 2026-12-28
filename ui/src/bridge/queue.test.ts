@@ -672,6 +672,16 @@ describe("a change the bridge holds, when the line takes a newer pick", () => {
     expect(queue.takeSafety(EDIT, false, tell)).toBe(false);
     expect(items()).toEqual(["a"]);
   });
+
+  it("asking for the level in use while chela could not ask is still told to the bridge", () => {
+    task.setState({ taskInfo: { sandbox: "workspace-write", askCommands: true, askUnmet: true } as never });
+    queue.takeSafety(READ, false, tell);
+    expect(queue.takeSafety(EDIT, false, tell)).toBe(false);
+    expect(items()).toEqual(["a"]);
+    task.setState({ taskInfo: { sandbox: "workspace-write" } as never });
+    queue.takeSafety(READ, false, tell);
+    expect(queue.takeSafety(EDIT, false, tell)).toBe(true);
+  });
 });
 
 it("the line saying the level changed stands before a message sent on the state that arrived first", () => {
