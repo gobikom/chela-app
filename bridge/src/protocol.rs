@@ -62,6 +62,27 @@ pub(crate) fn valid_skill_prompt(text: &str, skill: Option<&str>) -> bool {
     }
 }
 
+/// Which window sent a prompt and that window's own number for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ticket {
+    pub(crate) socket: u64,
+    pub(crate) id: u32,
+}
+
+/// What became of a prompt that did not go straight to chela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptFate {
+    /// Waiting here for a Safety change to be over.
+    Held,
+    /// It waited and has now been written to chela.
+    Sent,
+    /// chela never got it.
+    NotSent,
+    /// Written, or partly written, to a chela that was replaced before it started a turn for it.
+    Unsure,
+}
+
 /// UI -> bridge commands. Closed set; `deny_unknown_fields` rejects extras (B5).
 /// The UI never supplies a wire frame, a hash or a frame id (Invariant b).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -76,6 +97,9 @@ pub enum UiCommand {
         /// journal only; chela never gets it. Only the managed envelope can set it.
         #[serde(skip)]
         shown: Option<crate::journal::Shown>,
+        /// Whom to tell if it does not go straight to chela (#559); only the managed envelope sets it.
+        #[serde(skip)]
+        ticket: Option<Ticket>,
     },
     /// `nonce`: the card nonce of the `approval_asked` this answers (#251). A reply whose nonce
     /// is not that of the card pending for `id` is refused with `stale_approval`.
@@ -663,7 +687,18 @@ pub enum UiEvent {
         failed: Option<SafetyFailure>,
     },
     /// The level changed; a line for the transcript.
+    /// What became of a prompt of one window that did not go straight to chela (#559).
+    ManagedPromptState {
+        /// Which socket sent it; only that one is told.
+        #[serde(skip)]
+        socket: u64,
+        /// The window's own number of the `managed_prompt`.
+        id: u32,
+        state: PromptFate,
+    },
     SafetyChanged {
+        /// The task had Allow all before: a command it started then may still be running.
+        left_allow_all: bool,
         level: SafetyLevel,
     },
     TaskInfo {
@@ -867,6 +902,7 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"type":"prompt","text":"hi"}"#),
             Ok(UiCommand::Prompt {
+                ticket: None,
                 shown: None,
                 text: "hi".into(),
                 skill: None
@@ -875,6 +911,7 @@ mod tests {
         assert_eq!(
             parse_command(r#"{"type":"prompt","text":"fix it","skill":"review:quick"}"#),
             Ok(UiCommand::Prompt {
+                ticket: None,
                 shown: None,
                 text: "fix it".into(),
                 skill: Some("review:quick".into())

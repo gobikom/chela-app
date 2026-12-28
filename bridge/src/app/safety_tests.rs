@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     folder::TaskStart,
     lifecycle::Handle,
-    protocol::{SafetyOutcome, UiCommand, UiEvent},
+    protocol::{PromptFate, SafetyOutcome, Ticket, UiCommand, UiEvent},
     wire::SandboxPreset::{self, AllowAll, ReadOnly, WorkspaceWrite},
 };
 use serde_json::Value;
@@ -14,7 +14,7 @@ use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 use tokio::sync::broadcast;
 
 /// What the fake chela does is steered by files in its folder (`fail-<level>`, `lie-<level>`,
-/// `no-id`) and by words in a prompt. It records its starts and what it was sent.
+/// `slow-<level>`, `no-id`, `end-helper`) and by words in a prompt. It records its starts and what it was sent.
 const FAKE: &str = r#"#!/bin/sh
 [ "$1" = doctor ] && exit 2
 D='@DIR@'
@@ -31,6 +31,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 printf '%s %s %s\n' "$model" "$level" "$session" >> "$D/starts"
+[ ! -e "$D/slow-$level" ] || sleep 1
 [ ! -e "$D/fail-$level" ] || exit 1
 [ ! -e "$D/pid" ] || ! kill -0 "$(cat "$D/pid")" 2>/dev/null || echo two >> "$D/overlap"
 echo $$ > "$D/pid"
@@ -63,10 +64,17 @@ while IFS= read -r line; do
             say '"type":"approval_request","id":"a1","action_hash":"h","tool":"bash","action":"ls"' ;;
         *HELPER*) say '"type":"turn_start"'
             say '"type":"subagent_start","call_id":"c1","agent":"general"'
-            say '"type":"turn_end","stop_reason":"done"' ;;
-        *DONE*) say '"type":"turn_start"'
-            say '"type":"subagent_end","call_id":"c1","status":"ok"'
-            say '"type":"turn_end","stop_reason":"done"' ;;
+            say '"type":"turn_end","stop_reason":"done"'
+            # The helper ends by itself once the test lets it.
+            seq=$((seq+1))
+            ( i=0; while [ ! -e "$D/end-helper" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+              printf '{"seq":%s,"type":"subagent_end","call_id":"c1","status":"ok"}\n' "$seq" ) & ;;
+        *STRAY*) say '"type":"turn_start"'
+            say '"type":"subagent_start","call_id":"c1","agent":"general"'
+            say '"type":"turn_end","stop_reason":"done"'
+            say '"type":"approval_request","id":"a1","action_hash":"h","tool":"bash","action":"ls"' ;;
+        *QUEUED*) : ;;
+        *AGAIN*) say '"type":"turn_end","stop_reason":"duplicate_skipped"' ;;
         *) say '"type":"turn_start"'; say '"type":"turn_end","stop_reason":"done"' ;;
     esac
 done
@@ -121,11 +129,55 @@ impl Task {
 
     async fn prompt(&self, text: &str) {
         self.send(UiCommand::Prompt {
+            ticket: None,
             text: text.into(),
             skill: None,
             shown: None,
         })
         .await;
+    }
+
+    /// A window's prompt, numbered `id`: the bridge says what became of it.
+    async fn managed(&self, id: u32, text: &str) {
+        self.send(UiCommand::Prompt {
+            ticket: Some(Ticket { socket: 7, id }),
+            text: text.into(),
+            skill: None,
+            shown: None,
+        })
+        .await;
+    }
+
+    async fn fate(&mut self, number: u32, want: PromptFate) {
+        self.until(&format!("prompt {number} {want:?}"), |e| {
+            matches!(e, UiEvent::ManagedPromptState { socket: 7, id, state }
+                if *id == number && *state == want)
+        })
+        .await;
+    }
+
+    fn fates(&self) -> Vec<(u32, PromptFate)> {
+        self.seen
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::ManagedPromptState { id, state, .. } => Some((*id, *state)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn touch(&self, name: &str) {
+        std::fs::write(self.dir.path().join(name), "").unwrap();
+    }
+
+    async fn starts(&self, count: usize) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while self.lines("starts").len() < count {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("chela was not started again");
     }
 
     async fn pick(&self, sandbox: SandboxPreset) {
@@ -330,17 +382,165 @@ async fn an_open_approval_is_never_answered_and_change_now_ends_the_turn() {
 }
 
 #[tokio::test]
-async fn a_helper_still_running_keeps_the_change_waiting() {
+async fn messages_wait_while_a_helper_keeps_the_change_waiting_and_go_after_it_in_order() {
     let mut task = Task::start(&[], false).await;
     task.prompt("HELPER").await;
     task.turn_ends().await;
     task.pick(ReadOnly).await;
-    // Reaches the old process: the change has not been made while the helper ran.
-    task.prompt("DONE").await;
+    task.managed(1, "first meanwhile").await;
+    task.managed(2, "second meanwhile").await;
+    task.fate(1, PromptFate::Held).await;
+    task.fate(2, PromptFate::Held).await;
+    // The reply is over, yet nothing reached the old process.
+    assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
+
+    task.touch("end-helper");
     task.until("changed", |e| matches!(e, UiEvent::SafetyChanged { .. }))
         .await;
-    assert_eq!(task.sent_to("DONE"), ["workspace-write"]);
+    task.fate(1, PromptFate::Sent).await;
+    task.fate(2, PromptFate::Sent).await;
+    task.turn_ends().await;
+    task.turn_ends().await;
+    assert_eq!(task.sent_to("meanwhile"), ["read-only", "read-only"]);
+    let received = task.lines("received");
+    let at = |word: &str| received.iter().position(|line| line.contains(word));
+    assert!(at("first meanwhile") < at("second meanwhile"));
     task.one_at_a_time();
+}
+
+#[tokio::test]
+async fn a_cancelled_change_lets_the_waiting_message_go_at_the_level_in_use() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("HELPER").await;
+    task.turn_ends().await;
+    task.pick(ReadOnly).await;
+    task.managed(1, "meanwhile").await;
+    task.fate(1, PromptFate::Held).await;
+    task.send(UiCommand::CancelSafety {}).await;
+    task.fate(1, PromptFate::Sent).await;
+    task.turn_ends().await;
+    assert_eq!(task.sent_to("meanwhile"), ["workspace-write"]);
+    assert_eq!(task.lines("starts").len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_change_to_a_stricter_level_gives_the_waiting_messages_back() {
+    let mut task = Task::start(&["fail-read-only", "slow-read-only"], false).await;
+    task.prompt("HOLD").await;
+    task.until("turn", |e| frame(e)["type"] == "turn_started")
+        .await;
+    task.pick(ReadOnly).await;
+    task.managed(1, "held meanwhile").await;
+    task.fate(1, PromptFate::Held).await;
+    task.send(UiCommand::Interrupt {}).await;
+    // Sent while chela is being started again: it waits in the channel, not behind the change.
+    task.starts(2).await;
+    task.managed(2, "during meanwhile").await;
+    task.fate(1, PromptFate::NotSent).await;
+    task.fate(2, PromptFate::NotSent).await;
+    let state = task.state("kept", |s| !s["failed"].is_null()).await;
+    assert_eq!(state["failed"]["outcome"], "kept");
+
+    // A new one, sent knowing the level, goes.
+    task.prompt("after").await;
+    task.turn_ends().await;
+    assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
+    assert_eq!(task.sent_to("after"), ["workspace-write"]);
+}
+
+#[tokio::test]
+async fn a_failed_change_to_a_looser_level_sends_the_waiting_message_at_the_stricter_one() {
+    let mut task = Task::start(&["fail-allow-all"], false).await;
+    task.prompt("HOLD").await;
+    task.until("turn", |e| frame(e)["type"] == "turn_started")
+        .await;
+    task.pick(AllowAll).await;
+    task.managed(1, "meanwhile").await;
+    task.fate(1, PromptFate::Held).await;
+    task.send(UiCommand::Interrupt {}).await;
+    task.fate(1, PromptFate::Sent).await;
+    task.turn_ends().await;
+    assert_eq!(task.sent_to("meanwhile"), ["workspace-write"]);
+}
+
+#[tokio::test]
+async fn a_lost_chat_gives_the_waiting_message_back_before_it_stops() {
+    let mut task = Task::start(&[], false).await;
+    for flag in ["fail-read-only", "fail-workspace-write"] {
+        task.touch(flag);
+    }
+    task.prompt("HOLD").await;
+    task.until("turn", |e| frame(e)["type"] == "turn_started")
+        .await;
+    task.pick(ReadOnly).await;
+    task.managed(1, "meanwhile").await;
+    task.fate(1, PromptFate::Held).await;
+    task.send(UiCommand::Interrupt {}).await;
+    task.until("the stop", |e| matches!(e, UiEvent::AgentStopped { .. }))
+        .await;
+    assert_eq!(
+        task.fates(),
+        [(1, PromptFate::Held), (1, PromptFate::NotSent)]
+    );
+}
+
+#[tokio::test]
+async fn a_message_chela_had_not_started_is_not_dropped_silently_by_change_now() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("HOLD").await;
+    task.until("turn", |e| frame(e)["type"] == "turn_started")
+        .await;
+    // chela takes it and queues it behind the running turn.
+    task.managed(1, "QUEUED one").await;
+    task.pick(ReadOnly).await;
+    task.send(UiCommand::SafetyNow {}).await;
+    task.fate(1, PromptFate::Unsure).await;
+    task.until("changed", |e| matches!(e, UiEvent::SafetyChanged { .. }))
+        .await;
+    // Never sent again by itself: chela may have acted on it.
+    assert_eq!(task.sent_to("QUEUED"), ["workspace-write"]);
+}
+
+#[tokio::test]
+async fn an_approval_a_helper_opened_outside_a_turn_is_closed_by_change_now() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("STRAY").await;
+    task.until("the card", |e| frame(e)["type"] == "approval_asked")
+        .await;
+    task.pick(ReadOnly).await;
+    task.send(UiCommand::SafetyNow {}).await;
+    let resolved = task
+        .until("the card closes", |e| {
+            matches!(e, UiEvent::ApprovalResolved { .. })
+        })
+        .await;
+    assert_eq!(frame(&resolved)["decision"], "reject");
+    task.until("changed", |e| matches!(e, UiEvent::SafetyChanged { .. }))
+        .await;
+    assert_eq!(task.sent_to("approval_answer"), Vec::<String>::new());
+    assert!(!*task.handle.approval.borrow());
+}
+
+#[tokio::test]
+async fn a_prompt_chela_skipped_as_repeated_does_not_keep_a_change_waiting() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("AGAIN").await;
+    task.pick(ReadOnly).await;
+    task.until("changed", |e| matches!(e, UiEvent::SafetyChanged { .. }))
+        .await;
+}
+
+#[tokio::test]
+async fn only_leaving_allow_all_says_a_started_command_may_still_run() {
+    let mut task = Task::start(&[], false).await;
+    for (to, left) in [(ReadOnly, false), (AllowAll, false), (ReadOnly, true)] {
+        task.pick(to).await;
+        let changed = task
+            .until("changed", |e| matches!(e, UiEvent::SafetyChanged { .. }))
+            .await;
+        assert_eq!(frame(&changed)["left_allow_all"], left);
+        task.state("done", |s| s["changing"].is_null()).await;
+    }
 }
 
 #[tokio::test]

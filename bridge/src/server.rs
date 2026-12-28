@@ -8,7 +8,7 @@ use crate::{
     lifecycle::{Handle, SANDBOX_NOTICE},
     preview::Refusal,
     protocol::{
-        ActivityCategory, MAX_TEXT, ModelSwitchCode, UiCommand, UiEvent, parse_command,
+        ActivityCategory, MAX_TEXT, ModelSwitchCode, Ticket, UiCommand, UiEvent, parse_command,
         valid_skill_prompt,
     },
 };
@@ -29,7 +29,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -481,7 +481,19 @@ fn parse_controller_command(
             && shown
                 .as_ref()
                 .is_none_or(|s| s.text.len() <= crate::journal::SHOWN_MAX))
-        .then_some((UiCommand::Prompt { text, skill, shown }, Some(id)))
+        .then_some((
+            UiCommand::Prompt {
+                text,
+                skill,
+                shown,
+                // The socket is filled in by the loop that read it.
+                ticket: Some(Ticket {
+                    socket: 0,
+                    id: id.get(),
+                }),
+            },
+            Some(id),
+        ))
         .ok_or("bad_command");
     }
     parse_command(raw).map(|command| (command, None))
@@ -519,6 +531,9 @@ async fn serve_controller<S, E>(
     S: Stream<Item = std::result::Result<Message, E>> + Sink<Message, Error = E> + Unpin,
     E: std::fmt::Display,
 {
+    // Tells this socket's own prompts from another's in what the task broadcasts (#559).
+    static SOCKETS: AtomicU64 = AtomicU64::new(1);
+    let socket_id = SOCKETS.fetch_add(1, Ordering::Relaxed);
     // A legacy socket attached after chela's stop (a re-attach) is not offered a preview (#268, S15);
     // only the socket that was open at the stop keeps one. A managed generation cannot re-attach at all.
     // The child may be OS-retired before the driver has published `stopped`: that window counts too.
@@ -623,7 +638,10 @@ async fn serve_controller<S, E>(
                     Ok((command, _)) if slot.0.switch_refusal(&command).is_some() => {
                         slot.0.switch_refusal(&command).into_iter().collect()
                     }
-                    Ok((command, receipt)) => {
+                    Ok((mut command, receipt)) => {
+                        if let UiCommand::Prompt { ticket: Some(ticket), .. } = &mut command {
+                            ticket.socket = socket_id;
+                        }
                         // A `preview` or `skill_info` carries its own id: an error that answers it echoes it.
                         let tie = command.read_only_id();
                         let preview = tie.is_some();
@@ -684,6 +702,7 @@ async fn serve_controller<S, E>(
             },
             event = events.recv() => match event {
                 Ok(event) if event == SANDBOX_NOTICE && std::mem::replace(&mut sandbox_sent, true) => vec![],
+                Ok(UiEvent::ManagedPromptState { socket: owner, .. }) if owner != socket_id => vec![],
                 // Replies on the task-wide broadcast answer the old socket's requests: this one asked for none.
                 Ok(UiEvent::Preview { .. } | UiEvent::SkillInfo { .. }) if attached_after_stop => vec![],
                 Ok(event) => {

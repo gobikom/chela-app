@@ -9,7 +9,10 @@
 use crate::{
     changes::ChangedFiles,
     child_owner::{Observer, Slot, Terminal, Watched},
-    protocol::{ModelSwitchCode, SafetyLevel, SafetyOutcome, StopReason, UiCommand, UiEvent},
+    protocol::{
+        ModelSwitchCode, PromptFate, SafetyLevel, SafetyOutcome, StopReason, Ticket, UiCommand,
+        UiEvent,
+    },
     safety::{Background, Fresh, LaunchFailed, Relaunch, Replaceable, Safety, SessionId},
     session::{AUTO_DENY_PREFIX, MODEL_FRAME_PREFIX, ReplyError, Session},
     start_lists::{Lists, lists_from_start},
@@ -1104,8 +1107,10 @@ async fn drive(
     let (mut reader_done, mut write_failed) = (false, false);
     // For a Safety change (#559): prompts written whose turn has not started (closing chela would
     // lose them), prompts held back to be sent after the change, and work that outlives a turn.
-    let mut in_flight = Vec::<String>::new();
+    let mut in_flight = Vec::<(String, Option<Ticket>)>::new();
     let mut held = VecDeque::<UiCommand>::new();
+    // Other commands that arrived while chela was being started again, still to be acted on.
+    let mut backlog = VecDeque::<UiCommand>::new();
     let mut background = Background::default();
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = event {
@@ -1153,6 +1158,31 @@ async fn drive(
             id: None,
         })
     };
+    // What became of a prompt that did not go straight to chela: told to the window that sent it.
+    let tell = |ticket: Option<Ticket>, state: PromptFate| match ticket {
+        Some(Ticket { socket, id }) => emit(UiEvent::ManagedPromptState { socket, id, state }),
+        None if state == PromptFate::NotSent => emit(UiEvent::Error {
+            code: "input_rejected".into(),
+            id: None,
+        }),
+        None => {}
+    };
+    // Held prompts, and those waiting in the channel, go back to the person: none reaches chela.
+    let give_back = |held: &mut VecDeque<UiCommand>,
+                     commands: &mut mpsc::Receiver<UiCommand>,
+                     backlog: &mut VecDeque<UiCommand>| {
+        while let Ok(command) = commands.try_recv() {
+            match command {
+                UiCommand::Prompt { .. } => held.push_back(command),
+                other => backlog.push_back(other),
+            }
+        }
+        for command in held.drain(..) {
+            if let UiCommand::Prompt { ticket, .. } = command {
+                tell(ticket, PromptFate::NotSent);
+            }
+        }
+    };
     // The same, for a command that carries its own id (a `preview`): the error is tied to it.
     let fail_for = |code: &str, id: String| {
         emit(UiEvent::Error {
@@ -1168,8 +1198,10 @@ async fn drive(
         let waiting_change = changer
             .as_ref()
             .is_some_and(|c| c.safety.pending().is_some());
-        // A message sent while a change waits for the reply goes out after the change.
-        let holding = waiting_change && (session.is_active() || !in_flight.is_empty());
+        // While a change waits, every message waits with it: it goes out after the change, at the
+        // new level. This is the same "a change is pending" that the check below acts on, so
+        // nothing that keeps the change waiting can let a message through to the old process.
+        let holding = waiting_change;
         let monitor_end = background.next_end().filter(|_| waiting_change);
         tokio::select! {
             () = tokio::time::sleep_until(monitor_end.unwrap_or_else(tokio::time::Instant::now)),
@@ -1234,7 +1266,7 @@ async fn drive(
                 {
                     let held = sent.len();
                     sent.retain(|s| s.id != id);
-                    in_flight.retain(|frame| frame != id);
+                    in_flight.retain(|(frame, _)| frame != id);
                     if sent.len() != held && let Some(watch) = &state.watch {
                         watch.dropped.send_modify(|n| *n += 1);
                     }
@@ -1251,7 +1283,11 @@ async fn drive(
                     }
                 }
                 background.observe(&event, tokio::time::Instant::now());
-                if starts && !in_flight.is_empty() {
+                // chela skipped a repeated prompt: no turn starts for it, only this end.
+                let skipped = !session.is_active()
+                    && event["type"] == "turn_end"
+                    && event["stop_reason"] == "duplicate_skipped";
+                if (starts || skipped) && !in_flight.is_empty() {
                     in_flight.remove(0);
                 }
                 let uis = session.on_event(&event);
@@ -1263,7 +1299,14 @@ async fn drive(
                         denial_notice = Some(ui);
                         continue;
                     }
-                    stopped |= matches!(ui, UiEvent::AgentStopped { .. });
+                    if matches!(ui, UiEvent::AgentStopped { .. }) {
+                        stopped = true;
+                        // Ahead of the stop, which ends a window's socket. With no change
+                        // waiting, what is queued is refused as stopped, as it always was.
+                        if waiting_change {
+                            give_back(&mut held, &mut commands, &mut backlog);
+                        }
+                    }
                     emit(ui);
                 }
                 if starts && state.watch.is_some() {
@@ -1313,13 +1356,15 @@ async fn drive(
                     watch.compared.send_modify(|n| *n += 1);
                 }
             }
-            command = next_command(&mut commands, &mut held, holding) => {
-                let Some(command) = command else { break };
-                if holding && matches!(command, UiCommand::Prompt { .. }) {
+            command = next_command(&mut commands, &mut backlog, &mut held, holding) => {
+                let Some((command, was_held)) = command else { break };
+                if holding && let UiCommand::Prompt { ticket, .. } = &command {
+                    let ticket = *ticket;
                     if held.len() < MAX_HELD {
                         held.push_back(command);
+                        tell(ticket, PromptFate::Held);
                     } else {
-                        fail("bad_command");
+                        tell(ticket, PromptFate::NotSent);
                     }
                     continue;
                 }
@@ -1345,12 +1390,15 @@ async fn drive(
                     other => other,
                 };
                 let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
+                    if was_held && let UiCommand::Prompt { ticket, .. } = &command {
+                        tell(*ticket, PromptFate::NotSent);
+                    }
                     fail("agent_stopped");
                     continue;
                 };
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text, skill, shown } => {
+                    UiCommand::Prompt { text, skill, shown, ticket } => {
                         // What the journal keeps if the prompt reaches chela (#488): never the attachment.
                         let journaled = state.journal.as_ref().map(|_| (text.clone(), shown));
                         // Bound to this frame's id, so only an ack for it can drop its baseline.
@@ -1373,7 +1421,16 @@ async fn drive(
                         let body = prompt_body(text, skill, state.skill_prompts);
                         let result = input.send_claimed(claim, "prompt", Some(&id), body).await;
                         if result.is_ok() && in_flight.len() < MAX_SENT {
-                            in_flight.push(id.clone());
+                            in_flight.push((id.clone(), ticket));
+                        }
+                        if was_held {
+                            tell(ticket, match &result {
+                                Ok(()) => PromptFate::Sent,
+                                // Over chela's line cap: nothing was written.
+                                Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => PromptFate::NotSent,
+                                // Part of the line may be in the pipe.
+                                Err(_) => PromptFate::Unsure,
+                            });
                         }
                         if result.is_err() {
                             // Never delivered: no turn will start for it.
@@ -1468,6 +1525,9 @@ async fn drive(
             // A failed or timed-out write is terminal: `Input` is poisoned (a partial line
             // may be in the pipe), so the agent stops instead of failing every later command.
             fail("write_failed");
+            if waiting_change {
+                give_back(&mut held, &mut commands, &mut backlog);
+            }
             for ui in session.stop(StopReason::WriteFailed) {
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
@@ -1513,6 +1573,14 @@ async fn drive(
             to,
         )
         .await;
+        // Written to the old chela with no turn started: it may or may not have run, so it is
+        // neither sent again nor called sent.
+        for (_, ticket) in in_flight.drain(..) {
+            if ticket.is_some() {
+                tell(ticket, PromptFate::Unsure);
+            }
+        }
+        let from = c.safety.level;
         let (fresh, level, changed) = match replaced {
             Replaced::Changed(fresh) => (fresh, to, true),
             Replaced::Kept(fresh) => (fresh, c.safety.level, false),
@@ -1522,6 +1590,7 @@ async fn drive(
                 state.safety.send_replace(Some(event.clone()));
                 // On the broadcast too, so it is ahead of the stop for every socket.
                 emit(event);
+                give_back(&mut held, &mut commands, &mut backlog);
                 for ui in session.stop(StopReason::ChelaEnded) {
                     emit(ui);
                 }
@@ -1545,10 +1614,20 @@ async fn drive(
                 request: dropped.request,
             });
         }
+        // A request still open was the old process's: its card closes, unanswered.
+        for ui in session.retire_approvals() {
+            emit(ui);
+        }
+        // A message waiting is never sent by itself at a level looser than the one asked for: the
+        // old level kept after a failed change to a stricter one, or asking that is not in force.
+        let unmet = changed
+            && crate::safety::ask_of(fresh.channel, level.ask) == crate::folder::AskCommands::Unmet;
+        if unmet || (!changed && from.allows_more_than(to)) {
+            give_back(&mut held, &mut commands, &mut backlog);
+        }
         let allow_all = level.sandbox == SandboxPreset::AllowAll;
         session.new_process(allow_all);
         state.allow_all = allow_all;
-        in_flight.clear();
         sent.clear();
         open = None;
         background.clear();
@@ -1585,7 +1664,11 @@ async fn drive(
             .send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
         if changed {
             c.safety.changed(level, true);
-            emit(UiEvent::SafetyChanged { level });
+            let left_allow_all = from.sandbox == SandboxPreset::AllowAll && !allow_all;
+            emit(UiEvent::SafetyChanged {
+                level,
+                left_allow_all,
+            });
         } else {
             c.safety.fail(to, SafetyOutcome::Kept, true);
         }
@@ -1596,16 +1679,21 @@ async fn drive(
     stop(StopRequest::DriverEnded);
 }
 
-/// The next command: one held back once nothing holds it, else the next to arrive.
+/// The next command, and whether it is a prompt that was held: first what arrived while chela was
+/// being started again, then one held back once nothing holds it, else the next to arrive.
 async fn next_command(
     commands: &mut mpsc::Receiver<UiCommand>,
+    backlog: &mut VecDeque<UiCommand>,
     held: &mut VecDeque<UiCommand>,
     holding: bool,
-) -> Option<UiCommand> {
-    if !holding && let Some(command) = held.pop_front() {
-        return Some(command);
+) -> Option<(UiCommand, bool)> {
+    if let Some(command) = backlog.pop_front() {
+        return Some((command, false));
     }
-    commands.recv().await
+    if !holding && let Some(command) = held.pop_front() {
+        return Some((command, true));
+    }
+    commands.recv().await.map(|command| (command, false))
 }
 
 /// Test-only: the WARN events the calling thread emits while a closure runs, captured by
@@ -2338,6 +2426,7 @@ mod tests {
             None,
         )));
         send.send(UiCommand::Prompt {
+            ticket: None,
             shown: None,
             text: "go".into(),
             skill: None,
@@ -2418,6 +2507,7 @@ mod tests {
             None,
         )));
         send.send(UiCommand::Prompt {
+            ticket: None,
             text: "ATTACHED EARLIER CHAT then typed".into(),
             skill: None,
             shown: Some(Shown {
@@ -2533,6 +2623,7 @@ mod tests {
             }
         }
         send.send(UiCommand::Prompt {
+            ticket: None,
             text: "never delivered".into(),
             skill: None,
             shown: Some(Shown {
@@ -2616,6 +2707,7 @@ mod tests {
             None,
         )));
         send.send(UiCommand::Prompt {
+            ticket: None,
             shown: None,
             text: "x".into(),
             skill: Some("nope".into()),
@@ -2642,6 +2734,7 @@ mod tests {
         assert_eq!(*dropped.borrow(), 1);
         // A turn that follows starts clean: the next prompt runs and the count does not move again.
         send.send(UiCommand::Prompt {
+            ticket: None,
             shown: None,
             text: "again".into(),
             skill: None,
@@ -2684,6 +2777,7 @@ mod tests {
                 None,
             )));
             let prompt = || UiCommand::Prompt {
+                ticket: None,
                 shown: None,
                 text: "fixture".into(),
                 skill: None,

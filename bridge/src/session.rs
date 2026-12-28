@@ -295,6 +295,13 @@ impl Session {
         self.agent_names = names;
     }
 
+    /// Closes every request still open before chela is replaced (#559): none is answered.
+    pub(crate) fn retire_approvals(&mut self) -> Vec<UiEvent> {
+        let mut out = Vec::new();
+        self.clear_pending("chela restarted", &mut out);
+        out
+    }
+
     /// The task's chela was started again (#559): everything tied to the old process (ids,
     /// approvals, helpers, switches) is forgotten; the changed files and the helper and step
     /// numbers go on. The model the new one runs is the one in `task_info`.

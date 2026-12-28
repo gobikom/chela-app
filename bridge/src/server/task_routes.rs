@@ -456,14 +456,12 @@ mod tests {
             next(timeout(LIMIT, socket.next()).await.unwrap()),
             serde_json::json!({"type":"managed_prompt_queued","id":1})
         );
-        assert_eq!(
+        // The managed envelope's own number goes with it, for what may be said about it later.
+        assert!(matches!(
             task.received.try_recv(),
-            Ok(UiCommand::Prompt {
-                shown: None,
-                text: "live".into(),
-                skill: None,
-            })
-        );
+            Ok(UiCommand::Prompt { text, skill: None, shown: None, ticket: Some(t) })
+                if text == "live" && t.id == 1 && t.socket != 0
+        ));
 
         task.publish_natural_exit();
         assert!(task.controller.child.try_terminal().is_some());
@@ -795,6 +793,7 @@ mod tests {
         assert_eq!(
             task.received.try_recv(),
             Ok(UiCommand::Prompt {
+                ticket: None,
                 shown: None,
                 text: "live".into(),
                 skill: None,
@@ -1009,6 +1008,7 @@ mod tests {
         let controller = fixture.controller.clone();
         let controller = &controller;
         let queued = UiCommand::Prompt {
+            ticket: None,
             shown: None,
             text: "already queued".into(),
             skill: None,

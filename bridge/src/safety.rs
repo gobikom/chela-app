@@ -231,6 +231,19 @@ impl Relaunch {
     }
 }
 
+impl SafetyLevel {
+    /// Whether this level lets chela do anything `other` would not: a looser sandbox, or running
+    /// commands without the asking `other` has.
+    pub(crate) fn allows_more_than(self, other: Self) -> bool {
+        let rank = |preset| match preset {
+            SandboxPreset::ReadOnly => 0,
+            SandboxPreset::WorkspaceWrite => 1,
+            SandboxPreset::AllowAll | SandboxPreset::DangerFullAccess => 2,
+        };
+        rank(self.sandbox) > rank(other.sandbox) || (other.ask && !self.ask)
+    }
+}
+
 /// The level a task runs at, and the change that waits or failed.
 #[derive(Debug)]
 pub(crate) struct Safety {
@@ -344,6 +357,16 @@ const MONITOR_MAX: u64 = 3600;
 /// The most calls remembered; past it the oldest is forgotten.
 const MAX_TRACKED: usize = 256;
 
+/// A `monitor_start` call's time limit, as chela applies it.
+fn monitor_limit(input: Option<&str>) -> Duration {
+    let secs = input
+        .and_then(|input| serde_json::from_str::<Value>(input).ok())
+        .and_then(|input| input["timeoutSecs"].as_u64())
+        .unwrap_or(MONITOR_DEFAULT)
+        .clamp(1, MONITOR_MAX);
+    Duration::from_secs(secs)
+}
+
 /// Work chela runs that can outlive a turn and that closing the process would cut off: helpers
 /// (their start and end events) and monitors (their tool calls; chela reports no end for one, so
 /// each counts until it is stopped or its time limit passes).
@@ -376,17 +399,18 @@ impl Background {
                 let Some(id) = text("id") else { return };
                 match event["name"].as_str() {
                     Some("monitor_start") if self.starting.len() < MAX_TRACKED => {
-                        let secs = text("input")
-                            .and_then(|input| serde_json::from_str::<Value>(input).ok())
-                            .and_then(|input| input["timeoutSecs"].as_u64())
-                            .unwrap_or(MONITOR_DEFAULT)
-                            .clamp(1, MONITOR_MAX);
                         self.starting
-                            .insert(id.to_owned(), Duration::from_secs(secs));
+                            .insert(id.to_owned(), monitor_limit(text("input")));
                     }
                     Some("monitor_stop") if self.stopping.len() < MAX_TRACKED => {
                         self.stopping.insert(id.to_owned());
                     }
+                    // An `agent/` model calls chela's tools over MCP: the call is reported
+                    // under a shared id and no result follows, so it counts from the call.
+                    Some("mcp__chela__monitor_start") if self.monitors.len() < MAX_TRACKED => {
+                        self.monitors.push(now + monitor_limit(text("input")));
+                    }
+                    Some("mcp__chela__monitor_stop") => self.drop_one_monitor(),
                     _ => {}
                 }
             }
@@ -400,15 +424,19 @@ impl Background {
                     self.monitors.push(now + limit);
                 }
                 if self.stopping.remove(id) && ok {
-                    // Which one is not said: drop the one that would end first, so the others
-                    // are still waited for in full.
-                    self.monitors.sort_unstable();
-                    if !self.monitors.is_empty() {
-                        self.monitors.remove(0);
-                    }
+                    self.drop_one_monitor();
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Which one stopped is not said: drop the one that would end first, so the others are
+    /// still waited for in full.
+    fn drop_one_monitor(&mut self) {
+        self.monitors.sort_unstable();
+        if !self.monitors.is_empty() {
+            self.monitors.remove(0);
         }
     }
 
@@ -451,6 +479,21 @@ pub(crate) struct Replaceable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looser_is_judged_on_the_sandbox_and_on_asking() {
+        let level = |sandbox, ask| SafetyLevel { sandbox, ask };
+        use SandboxPreset::{AllowAll, ReadOnly, WorkspaceWrite};
+        assert!(level(WorkspaceWrite, false).allows_more_than(level(ReadOnly, false)));
+        assert!(level(AllowAll, false).allows_more_than(level(WorkspaceWrite, false)));
+        assert!(!level(ReadOnly, false).allows_more_than(level(WorkspaceWrite, false)));
+        // The same sandbox without the asking that was wanted.
+        assert!(level(WorkspaceWrite, false).allows_more_than(level(WorkspaceWrite, true)));
+        assert!(!level(WorkspaceWrite, true).allows_more_than(level(WorkspaceWrite, false)));
+        assert!(!level(ReadOnly, true).allows_more_than(level(ReadOnly, true)));
+        // A stricter sandbox that asks no more is still looser in that one way.
+        assert!(level(ReadOnly, false).allows_more_than(level(WorkspaceWrite, true)));
+    }
     use serde_json::json;
 
     const ASK_NOT: bool = false;
@@ -551,6 +594,22 @@ mod tests {
         let file = IdFile::new().unwrap();
         std::fs::create_dir(file.path()).unwrap();
         assert!(file.read().is_none());
+    }
+
+    #[test]
+    fn a_monitor_an_agent_model_starts_counts_from_its_call() {
+        let mut work = Background::default();
+        let now = Instant::now();
+        let call = |name: &str, input: &str| json!({"type":"tool_call","id":"subprocess","name":name,"input":input});
+        work.observe(
+            &call("mcp__chela__monitor_start", r#"{"timeoutSecs":45}"#),
+            now,
+        );
+        assert!(work.busy(now + Duration::from_secs(44)));
+        assert!(!work.busy(now + Duration::from_secs(45)));
+        work.observe(&call("mcp__chela__monitor_start", "{}"), now);
+        work.observe(&call("mcp__chela__monitor_stop", "{}"), now);
+        assert!(!work.busy(now));
     }
 
     #[test]
