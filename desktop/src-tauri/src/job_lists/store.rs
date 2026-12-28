@@ -194,10 +194,9 @@ impl Store {
     /// Writes a new list: the batch first, so a meta file never names a list without one.
     pub(super) fn create(&self, id: &str, batch: &[u8], meta: &Meta) -> io::Result<()> {
         crate::keys::create_folder(&self.0)?;
-        // Stages a crash left behind hold job text: gone before the next write.
-        crate::keys::sweep_staged(&self.0, STAGE_PREFIX, "");
         // Nobody lists a list half written.
         let _writing = writing();
+        self.sweep();
         self.replace(&self.batch_path(id), batch)?;
         self.save_meta(id, meta)
     }
@@ -235,6 +234,9 @@ impl Store {
     /// Deletes both files. The meta file goes last: a list whose job text could not be deleted
     /// stays listed, so the person can try again.
     pub(super) fn remove(&self, id: &str) -> io::Result<()> {
+        // No write of this list is under way, so none can bring a file back.
+        let _writing = writing();
+        self.sweep();
         for path in [self.batch_path(id), self.meta_path(id)] {
             match std::fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -242,6 +244,14 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// Stages a crash left behind hold job text. Only under [`writing`]: every write holds it, so
+    /// any stage found then is left over.
+    fn sweep(&self) {
+        if crate::keys::folder_state(&self.0) == crate::keys::Folder::Real {
+            crate::keys::sweep_staged(&self.0, STAGE_PREFIX, "");
+        }
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {

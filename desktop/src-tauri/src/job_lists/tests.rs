@@ -3,6 +3,7 @@ use super::drivers::Drivers;
 use super::engine::{self, Status};
 use super::quit::{Gate, Step};
 use super::service::{Cx, MAX_JOBS};
+use super::settings::Settings;
 use super::store::{self, Store, TooBig};
 use super::{
     Availability, Detail, DriverState, Helper, JobStatus, ListState, Problem, Reply, Request,
@@ -52,6 +53,7 @@ orchestrate)
   done) exit 0 ;;
   busy) echo "chela: another chela orchestrate is driving batch x" >&2; exit 2 ;;
   fail) echo "SECRET-STDERR" >&2; exit 1 ;;
+  refuses) echo "chela: $(cat "$dir/refusal") SECRET-STDERR" >&2; exit 2 ;;
   hang)
     # A worker in a process group of its own, holding a pipe open for as long as it lives.
     set -m
@@ -73,6 +75,9 @@ struct Rig {
     read_only: bool,
     saved_keys: bool,
     preflight: Option<Problem>,
+    settings: Settings,
+    /// Run inside a start, after its checks and right before the spawn.
+    during_preflight: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Drop for Rig {
@@ -89,6 +94,8 @@ impl Rig {
             read_only: false,
             saved_keys: true,
             preflight: None,
+            settings: Settings::default(),
+            during_preflight: None,
         };
         for name in ["fake", "work"] {
             std::fs::create_dir(rig.path(name)).unwrap();
@@ -167,11 +174,11 @@ impl Rig {
             self.saved_keys
                 .then(|| format!("SECRET-KEY-{}", provider.env()))
         };
-        let preflight = |_: &Path, _: &Path, _: &str, _: &Option<(&'static str, String)>| match self
-            .preflight
-        {
-            Some(problem) => Err(problem),
-            None => Ok(()),
+        let preflight = |_: &Path, _: &Path, _: &str, _: &Option<(&'static str, String)>| {
+            if let Some(during) = &self.during_preflight {
+                during();
+            }
+            self.preflight.map_or(Ok(()), Err)
         };
         Cx {
             store: self.store(),
@@ -179,6 +186,7 @@ impl Rig {
             exe: Some(self.exe()),
             claude_bin: None,
             home: Some(self.path("home")),
+            settings: self.settings.clone(),
             read_only: self.read_only,
             default_model: "gpt-test".to_owned(),
             offered: &|model| model != "gpt-not-offered",
@@ -232,6 +240,24 @@ impl Rig {
         names.sort();
         names
     }
+}
+
+fn remove(id: &str) -> Request {
+    Request::Remove {
+        id: id.to_owned(),
+        anyway: false,
+    }
+}
+
+fn anyway(id: &str) -> Request {
+    Request::Remove {
+        id: id.to_owned(),
+        anyway: true,
+    }
+}
+
+fn drop_rest(id: &str) -> Request {
+    Request::Drop { id: id.to_owned() }
 }
 
 fn problem(reply: &Reply) -> Option<Problem> {
@@ -394,10 +420,7 @@ fn stop_asks_chela_to_end_and_says_the_person_stopped_it() {
     rig.pipe();
     let id = rig.create(&["one", "two"]);
     let gone = rig.worker();
-    refused(
-        rig.call(Request::Remove { id: id.clone() }),
-        Problem::Running,
-    );
+    refused(rig.call(remove(&id)), Problem::Running);
     refused(
         rig.call(Request::Continue {
             id: id.clone(),
@@ -520,15 +543,23 @@ fn cancel_deny_and_answer_name_chelas_task() {
         "tasks cancel 11 --force\ntasks deny 12\ntasks show 13 --json\n"
     );
 
+    // Jobs chela still shows as open: not dropped, and nothing is written.
     rig.set("tasks", "");
-    assert!(matches!(
-        rig.call(Request::Drop { id: id.clone() }),
-        Reply::Ok
-    ));
+    let before = json(&rig.store().meta(&id).unwrap());
+    refused(rig.call(drop_rest(&id)), Problem::StillOpen);
     assert_eq!(
         rig.got("tasks"),
         "tasks cancel 11 --force\ntasks cancel 12\n"
     );
+    assert_eq!(json(&rig.store().meta(&id).unwrap()), before);
+
+    let closed = serde_json::json!({"tasks": [
+        {"id": 11, "key": "j1", "status": "cancelled"},
+        {"id": 12, "key": "j2", "status": "cancelled"},
+        {"id": 13, "key": "j3", "status": "done"},
+    ]});
+    rig.set("after_cancel.json", &closed.to_string());
+    assert!(matches!(rig.call(drop_rest(&id)), Reply::Ok));
 }
 
 #[test]
@@ -557,21 +588,13 @@ fn remove_deletes_the_lists_files() {
     rig.drivers.wait_idle(&keep);
     rig.drivers.wait_idle(&id);
     assert_eq!(rig.stored().len(), 4);
-    assert!(matches!(
-        rig.call(Request::Remove { id: id.clone() }),
-        Reply::Ok
-    ));
+    assert!(matches!(rig.call(remove(&id)), Reply::Ok));
     assert_eq!(
         rig.stored(),
         [format!("{keep}.batch.json"), format!("{keep}.meta.json")]
     );
     refused(rig.call(Request::Detail { id }), Problem::NotFound);
-    refused(
-        rig.call(Request::Remove {
-            id: "../work".to_owned(),
-        }),
-        Problem::NotFound,
-    );
+    refused(rig.call(remove("../work")), Problem::NotFound);
 }
 
 #[test]
@@ -597,7 +620,7 @@ fn read_only_offers_no_list_and_starts_none() {
     );
     assert_eq!(rig.got("argv"), "");
     // What is there can still be read and removed.
-    assert!(matches!(rig.call(Request::Remove { id }), Reply::Ok));
+    assert!(matches!(rig.call(remove(&id)), Reply::Ok));
 }
 
 #[test]
@@ -719,7 +742,7 @@ fn removing_a_cut_off_list_cancels_its_jobs_first() {
         {"id": 12, "key": "j2", "status": "cancelled"},
     ]});
     rig.set("after_cancel.json", &closed.to_string());
-    assert!(matches!(rig.call(Request::Remove { id }), Reply::Ok));
+    assert!(matches!(rig.call(remove(&id)), Reply::Ok));
     let mut asked: Vec<String> = rig.got("tasks").lines().map(str::to_owned).collect();
     asked.sort();
     assert_eq!(asked, ["tasks cancel 11 --force", "tasks cancel 12"]);
@@ -736,13 +759,186 @@ fn a_cut_off_list_is_kept_when_its_jobs_cannot_be_confirmed_closed() {
         if let Some(text) = report {
             rig.set("report.json", text);
         }
-        refused(
-            rig.call(Request::Remove { id: id.clone() }),
-            Problem::NotConfirmed,
-        );
+        refused(rig.call(remove(&id)), Problem::NotConfirmed);
         assert_eq!(rig.stored().len(), 2);
         assert!(rig.store().meta(&id).unwrap().running);
     }
+}
+
+#[test]
+fn cancel_the_rest_that_is_not_confirmed_does_not_open_the_way_to_remove() {
+    // The cancel fails (the report does not move); then it "works" but the report still says
+    // a job is active.
+    let still_active = serde_json::json!({"tasks": [
+        {"id": 11, "key": "j1", "status": "active", "attempt": 1},
+        {"id": 12, "key": "j2", "status": "cancelled"},
+    ]});
+    for after in [None, Some(still_active.to_string())] {
+        let mut rig = Rig::new();
+        let id = cut_off(&mut rig);
+        rig.report(&[("active", 1, None), ("queued", 0, None)]);
+        if let Some(after) = &after {
+            rig.set("after_cancel.json", after);
+        }
+        refused(rig.call(drop_rest(&id)), Problem::StillOpen);
+        assert!(rig.store().meta(&id).unwrap().running);
+        refused(rig.call(remove(&id)), Problem::NotConfirmed);
+        assert_eq!(rig.stored().len(), 2);
+    }
+}
+
+#[test]
+fn a_moved_folder_with_a_link_left_behind_confirms_nothing() {
+    let closed = serde_json::json!({"tasks": [{"id": 11, "key": "j1", "status": "cancelled"}]});
+    let moved = |rig: &Rig| {
+        std::fs::rename(rig.path("work"), rig.path("moved")).unwrap();
+        std::os::unix::fs::symlink(rig.path("moved"), rig.path("work")).unwrap();
+    };
+    // Whatever chela says from the folder's new place is about another record.
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    rig.set("report.json", &closed.to_string());
+    moved(&rig);
+    refused(rig.call(drop_rest(&id)), Problem::StillOpen);
+    refused(rig.call(remove(&id)), Problem::NotConfirmed);
+    assert_eq!(rig.stored().len(), 2);
+
+    // A run that ended: "no such batch" there must not mark the list dropped either.
+    let rig = Rig::new();
+    rig.set("mode", "fail");
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    moved(&rig);
+    refused(rig.call(drop_rest(&id)), Problem::StillOpen);
+    assert!(!rig.store().meta(&id).unwrap().dropped);
+}
+
+#[test]
+fn no_such_batch_proves_nothing_while_a_runs_end_is_unrecorded() {
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    refused(rig.call(drop_rest(&id)), Problem::StillOpen);
+    refused(rig.call(remove(&id)), Problem::NotConfirmed);
+    assert_eq!(rig.stored().len(), 2);
+}
+
+#[test]
+fn remove_anyway_is_only_for_a_cut_off_list_this_app_is_not_running() {
+    // Running here.
+    let rig = Rig::new();
+    rig.set("mode", "hang");
+    rig.pipe();
+    let id = rig.create(&["a"]);
+    let _gone = rig.worker();
+    refused(rig.call(anyway(&id)), Problem::Running);
+    assert_eq!(rig.stored().len(), 2);
+
+    // Its run ended: the ordinary Remove is the way.
+    let rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    refused(rig.call(anyway(&id)), Problem::Invalid);
+    assert_eq!(rig.stored().len(), 2);
+
+    // Cut off, with no folder left to ask about: it goes, and chela is not touched.
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    rig.report(&[("active", 1, None)]);
+    std::fs::remove_dir_all(rig.path("work")).unwrap();
+    refused(rig.call(remove(&id)), Problem::NotConfirmed);
+    assert!(matches!(rig.call(anyway(&id)), Reply::Ok));
+    assert!(rig.stored().is_empty());
+    assert_eq!(rig.got("tasks"), "");
+}
+
+#[test]
+fn a_continue_that_cannot_spawn_leaves_the_list_as_it_was() {
+    let mut rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    rig.store().update(&id, |m| m.stopped = true).unwrap();
+    rig.report(&[("queued", 0, None)]);
+    let before = json(&rig.store().meta(&id).unwrap());
+    let exe = rig.exe();
+    // chela goes away between the checks and the spawn.
+    rig.during_preflight = Some(Box::new(move || std::fs::remove_file(&exe).unwrap()));
+    refused(
+        rig.call(Request::Continue {
+            id: id.clone(),
+            lang: Lang::En,
+        }),
+        Problem::StartFailed,
+    );
+    assert_eq!(json(&rig.store().meta(&id).unwrap()), before);
+}
+
+#[test]
+fn a_remove_waits_for_a_continue_under_way() {
+    #[derive(Debug, PartialEq)]
+    enum Event {
+        Starting,
+        Waiting,
+        Removed(&'static str),
+    }
+    let mut rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("queued", 0, None)]);
+    rig.set("mode", "hang");
+    rig.pipe();
+
+    let (events, seen) = mpsc::channel();
+    let (go, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let started = events.clone();
+    rig.during_preflight = Some(Box::new(move || {
+        started.send(Event::Starting).unwrap();
+        let _ = gate.lock().unwrap().recv();
+    }));
+    let waiting = events.clone();
+    *rig.drivers.waiting.lock().unwrap() = Some(Box::new(move || {
+        waiting.send(Event::Waiting).unwrap();
+    }));
+    let next = || seen.recv_timeout(Duration::from_secs(60)).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let reply = rig.call(Request::Continue {
+                id: id.clone(),
+                lang: Lang::En,
+            });
+            assert!(matches!(reply, Reply::Ok));
+        });
+        assert_eq!(next(), Event::Starting);
+        scope.spawn(|| {
+            let reply = rig.call(remove(&id));
+            let said = match problem(&reply) {
+                Some(Problem::Running) => "running",
+                Some(_) => "refused",
+                None => "gone",
+            };
+            events.send(Event::Removed(said)).unwrap();
+        });
+        let first = next();
+        go.send(()).unwrap();
+        assert_eq!(first, Event::Waiting, "Remove did not wait");
+        assert_eq!(next(), Event::Removed("running"));
+    });
+    assert_eq!(rig.stored().len(), 2);
+}
+
+#[test]
+fn stages_a_crash_left_are_swept_when_a_list_is_made_or_removed() {
+    let rig = Rig::new();
+    let first = rig.create(&["a"]);
+    rig.drivers.wait_idle(&first);
+    let stage = rig.path("store").join(".stage-left");
+    std::fs::write(&stage, "SECRET-JOB").unwrap();
+    let second = rig.create(&["b"]);
+    rig.drivers.wait_idle(&second);
+    assert!(!stage.exists(), "create");
+    std::fs::write(&stage, "SECRET-JOB").unwrap();
+    assert!(matches!(rig.call(remove(&second)), Reply::Ok));
+    assert!(!stage.exists(), "remove");
 }
 
 #[test]
@@ -752,7 +948,7 @@ fn a_list_another_chela_drives_is_not_taken_as_still() {
     let id = rig.create(&["a"]);
     rig.drivers.wait_idle(&id);
     rig.report(&[("active", 1, None)]);
-    refused(rig.call(Request::Remove { id }), Problem::NotConfirmed);
+    refused(rig.call(remove(&id)), Problem::NotConfirmed);
 }
 
 #[test]
@@ -761,7 +957,7 @@ fn a_list_whose_run_ended_is_removed_even_when_chela_cannot_be_asked() {
     let id = rig.create(&["a"]);
     rig.drivers.wait_idle(&id);
     rig.set("report.json", "not a report");
-    assert!(matches!(rig.call(Request::Remove { id }), Reply::Ok));
+    assert!(matches!(rig.call(remove(&id)), Reply::Ok));
     assert!(rig.stored().is_empty());
 }
 
@@ -804,9 +1000,123 @@ fn an_unreadable_list_is_listed_and_can_be_removed_with_its_text() {
         };
         assert!(lists.len() == 1, "{broken}");
         assert!(lists[0].state == ListState::Unreadable, "{broken}");
-        assert!(matches!(rig.call(Request::Remove { id }), Reply::Ok));
+        assert!(matches!(rig.call(remove(&id)), Reply::Ok));
         assert!(rig.stored().is_empty(), "{broken}");
     }
+}
+
+fn create_in(rig: &Rig, folder: &Path) -> Reply {
+    rig.call(Request::Create {
+        name: "SECRET-NAME".to_owned(),
+        folder: folder.to_str().unwrap().to_owned(),
+        model: None,
+        helper: Helper::General,
+        at_once: 1,
+        jobs: vec!["SECRET-JOB".to_owned()],
+        lang: Lang::En,
+    })
+}
+
+/// The check the Create page makes, and Create itself, agree; a refusal stores nothing.
+fn folder_refused(rig: &Rig, folder: &Path) {
+    let raw = folder.to_str().unwrap().to_owned();
+    let asked = rig.call(Request::Folder { folder: raw });
+    assert_eq!(problem(&asked), Some(Problem::FolderSettings), "{folder:?}");
+    refused(create_in(rig, folder), Problem::FolderSettings);
+    assert!(rig.stored().is_empty());
+    assert_eq!(rig.got("argv"), "");
+}
+
+fn folder_allowed(rig: &Rig, folder: &Path) {
+    let raw = folder.to_str().unwrap().to_owned();
+    let asked = rig.call(Request::Folder { folder: raw });
+    assert!(matches!(asked, Reply::Ok), "{folder:?}");
+}
+
+#[test]
+fn a_folder_with_settings_in_or_around_it_is_refused() {
+    let rig = Rig::new();
+    let home = rig.path("home");
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    // Neither settings folder exists yet: where they would be counts.
+    folder_refused(&rig, &home);
+    folder_refused(&rig, &rig.path(""));
+    folder_refused(&rig, &rig.path("HOME"));
+    for folder in [".chela", ".claude/projects"] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    std::os::unix::fs::symlink(&home, rig.path("link")).unwrap();
+    for folder in [
+        "home",
+        "home/.chela",
+        "home/.claude/projects",
+        "home/.CLAUDE/Projects",
+        "link",
+        "link/.claude",
+    ] {
+        folder_refused(&rig, &rig.path(folder));
+    }
+    folder_allowed(&rig, &home.join("Documents"));
+    assert!(matches!(
+        create_in(&rig, &home.join("Documents")),
+        Reply::Created { .. }
+    ));
+}
+
+#[test]
+fn settings_that_were_moved_are_still_kept_out_of_reach() {
+    let mut rig = Rig::new();
+    for folder in ["kept/chela/logs", "away", "dotfiles", "home"] {
+        std::fs::create_dir_all(rig.path(folder)).unwrap();
+    }
+    rig.settings.chela_home = Some(rig.path("kept/CHELA").into_os_string());
+    for folder in ["kept", "kept/chela", "kept/chela/logs"] {
+        folder_refused(&rig, &rig.path(folder));
+    }
+    // Not made yet, and reached by another spelling: what is there is still the same folder.
+    rig.settings.chela_home = Some(rig.path("KEPT/not-yet").into_os_string());
+    folder_refused(&rig, &rig.path("kept"));
+    // A link to a folder not made yet, and a link that is inside the work folder.
+    std::os::unix::fs::symlink(rig.path("away/claude"), rig.path("home/.claude")).unwrap();
+    folder_refused(&rig, &rig.path("away"));
+    std::fs::remove_file(rig.path("home/.claude")).unwrap();
+    std::os::unix::fs::symlink(rig.path("away"), rig.path("dotfiles/claude")).unwrap();
+    rig.settings.claude_config = Some(rig.path("dotfiles/claude").into_os_string());
+    folder_refused(&rig, &rig.path("dotfiles"));
+    folder_refused(&rig, &rig.path("away"));
+    folder_allowed(&rig, &rig.path("work"));
+    // A relative one is inside whatever folder the run starts in.
+    rig.settings.claude_config = Some("cfg".into());
+    folder_refused(&rig, &rig.path("work"));
+}
+
+#[test]
+fn continue_refuses_a_folder_that_now_holds_settings() {
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    let before = std::fs::read(rig.path("store").join(format!("{id}.meta.json"))).unwrap();
+    std::fs::remove_file(rig.path("fake").join("argv")).unwrap();
+    rig.settings.claude_config = Some(rig.path("work/cfg").into_os_string());
+    let reply = rig.call(Request::Continue {
+        id: id.clone(),
+        lang: Lang::En,
+    });
+    refused(reply, Problem::FolderSettings);
+    assert_eq!(rig.got("argv"), "");
+    let after = std::fs::read(rig.path("store").join(format!("{id}.meta.json"))).unwrap();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn chelas_own_refusal_of_a_folder_is_said_as_such() {
+    let rig = Rig::new();
+    rig.set("mode", "refuses");
+    rig.set("refusal", engine::FOLDER_REFUSED);
+    let id = rig.create(&["one"]);
+    rig.drivers.wait_idle(&id);
+    let list = rig.detail(&id);
+    assert!(list.run_problem == Some(RunProblem::FolderSettings));
+    assert!(list.stop_cause == Some(StopCause::Ended));
 }
 
 #[test]

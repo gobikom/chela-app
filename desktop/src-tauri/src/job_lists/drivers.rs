@@ -27,6 +27,8 @@ pub(super) enum Exit {
     Ran,
     /// It ended with an error of its own.
     Failed,
+    /// chela refused the work folder; it did nothing.
+    Refused,
 }
 
 struct Driver {
@@ -52,6 +54,11 @@ struct Inner {
 pub(super) struct Drivers {
     inner: Mutex<Inner>,
     changed: Condvar,
+    /// One per list, see [`Drivers::list_lock`].
+    lists: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Called when a request finds its list held by another.
+    #[cfg(test)]
+    pub(super) waiting: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 #[derive(Default, Clone)]
@@ -76,6 +83,27 @@ pub(super) type OnEnd = Box<dyn FnOnce(Exit) + Send>;
 impl Drivers {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Held by whatever starts, drops or removes one list, from its first check to its last
+    /// write, so none of them acts on what another is changing.
+    pub(super) fn list_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        let mut lists = self.lists.lock().unwrap_or_else(PoisonError::into_inner);
+        lists.entry(id.to_owned()).or_default().clone()
+    }
+
+    pub(super) fn hold<'a>(&self, lock: &'a Mutex<()>) -> MutexGuard<'a, ()> {
+        #[cfg(test)]
+        if lock.try_lock().is_err()
+            && let Some(waiting) = self
+                .waiting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+        {
+            waiting();
+        }
+        lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn view(&self, id: &str) -> View {
@@ -157,9 +185,9 @@ impl Drivers {
             wait_exited(pid);
             // A process chela started may still hold the pipe: what was said by now is enough.
             let _ = at_end.recv_timeout(Duration::from_millis(500));
-            let busy =
+            let said =
                 String::from_utf8_lossy(&said.lock().unwrap_or_else(PoisonError::into_inner))
-                    .contains(BUSY);
+                    .into_owned();
             let mut inner = drivers.lock();
             if inner.running.get(&id).map(|d| d.generation) != Some(generation) {
                 return; // killed at Quit, which already took it
@@ -169,8 +197,10 @@ impl Drivers {
             };
             // Anything it left in its group goes with it, before the group id is free.
             kill_tree(driver.child.id());
-            let exit = match driver.child.wait().ok().and_then(|s| s.code()) {
-                Some(2) if busy => Exit::Busy,
+            let code = driver.child.wait().ok().and_then(|s| s.code());
+            let exit = match code {
+                _ if super::engine::refused_folder(code, &said) => Exit::Refused,
+                Some(2) if said.contains(BUSY) => Exit::Busy,
                 Some(0 | 7 | 10 | 130) => Exit::Ran,
                 _ if driver.stopping => Exit::Ran,
                 _ => Exit::Failed,

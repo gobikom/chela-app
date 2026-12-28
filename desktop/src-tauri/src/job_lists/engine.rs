@@ -18,6 +18,14 @@ const DEADLINE: Duration = Duration::from_secs(20);
 /// A report of 500 jobs is well under this; output past it is refused, never cut and parsed.
 const CAP: usize = 4 * 1024 * 1024;
 const NO_BATCH: &str = "no such batch";
+/// What chela says when it will not run in the work folder because of where its settings are.
+/// A stand-in until the engine's text is final.
+pub(super) const FOLDER_REFUSED: &str = "orchestrate_folder_refused";
+
+/// Whether a run ended because chela refused the folder. The one place that knows how it says so.
+pub(super) fn refused_folder(code: Option<i32>, stderr: &str) -> bool {
+    code != Some(0) && stderr.contains(FOLDER_REFUSED)
+}
 
 /// The oldest chela with `orchestrate --batch/--report`, forced `tasks cancel` and
 /// `CHELA_REQUIRE_CONFINEMENT` that the app's behaviour was checked against.

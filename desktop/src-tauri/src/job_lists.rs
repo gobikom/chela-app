@@ -25,6 +25,8 @@ pub(crate) mod quit;
 #[cfg(unix)]
 mod service;
 #[cfg(unix)]
+mod settings;
+#[cfg(unix)]
 mod store;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -62,6 +64,10 @@ pub(crate) enum Request {
         jobs: Vec<String>,
         lang: crate::notify::Lang,
     },
+    /// Whether a folder just chosen can be a list's work folder, as far as settings go.
+    Folder {
+        folder: String,
+    },
     Detail {
         id: String,
     },
@@ -90,6 +96,9 @@ pub(crate) enum Request {
     },
     Remove {
         id: String,
+        /// "Remove anyway": delete the app's files of a cut-off list without asking chela.
+        #[serde(default)]
+        anyway: bool,
     },
 }
 
@@ -106,6 +115,8 @@ pub(crate) enum Problem {
     FolderNotAllowed,
     FolderShared,
     FolderUnavailable,
+    /// The folder holds, or is inside, chela's or Claude's settings.
+    FolderSettings,
     ModelUnavailable,
     SignIn,
     StartFailed,
@@ -117,6 +128,8 @@ pub(crate) enum Problem {
     Running,
     /// Remove: chela could not confirm that the list's helpers have ended.
     NotConfirmed,
+    /// Cancel the rest: chela could not confirm that every job is closed.
+    StillOpen,
     Failed,
 }
 
@@ -171,6 +184,8 @@ pub(crate) enum RunProblem {
     /// Another chela is still working on this list.
     BusyElsewhere,
     CouldNotRun,
+    /// chela refused the work folder ([`Problem::FolderSettings`]).
+    FolderSettings,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]

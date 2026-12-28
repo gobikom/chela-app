@@ -2,6 +2,7 @@
 //! drive the same code with a fake chela.
 use super::drivers::{Drivers, Exit, STOP_WAIT, StartError, View};
 use super::engine::{self, Reported, Row, Status};
+use super::settings::Settings;
 use super::store::{self, Ended, Meta, Store, TooBig};
 use super::{
     Availability, Detail, DriverState, Helper, Job, JobStatus, ListState, Problem, Reply, Request,
@@ -20,6 +21,17 @@ const MAX_NAME: usize = 200;
 
 const STOPPED: &str = "stopped";
 
+/// What chela says about the jobs of a list this app is not running.
+#[derive(PartialEq, Eq)]
+enum Closed {
+    /// Some job is, or may be, still open.
+    Unconfirmed,
+    /// chela never took the list in.
+    NeverTaken,
+    /// Every job in its record is closed.
+    All,
+}
+
 type Env = Option<(&'static str, String)>;
 type Preflight<'a> = &'a dyn Fn(&Path, &Path, &str, &Env) -> Result<(), Problem>;
 
@@ -30,6 +42,7 @@ pub(super) struct Cx<'a> {
     /// The app's own `CLAUDE_BIN` and home folder, from which a run's `claude` is found as a chat's is.
     pub claude_bin: Option<std::ffi::OsString>,
     pub home: Option<PathBuf>,
+    pub settings: Settings,
     pub read_only: bool,
     pub default_model: String,
     pub offered: &'a dyn Fn(&str) -> bool,
@@ -63,6 +76,7 @@ pub(super) fn live(handle: &tauri::AppHandle, request: Request) -> Reply {
             .and_then(|p| chela_bridge::wire::resolve_chela(&p)),
         claude_bin: std::env::var_os("CLAUDE_BIN"),
         home: chela_bridge::wire::home_dir(),
+        settings: Settings::from_env(),
         read_only: managed.safety_read_only(),
         default_model,
         offered: &|model| model == fallback || managed.catalog_has(model),
@@ -156,6 +170,7 @@ impl Cx<'_> {
                 "create",
                 self.create(name, &folder, model, helper, at_once, jobs, lang),
             ),
+            Request::Folder { folder } => ("folder", self.folder(&folder)),
             Request::Detail { id } => ("detail", self.detail(&id)),
             Request::Answer { id, job } => ("answer", self.answer(&id, job)),
             Request::Continue { id, lang } => ("continue", self.go_on(&id, lang)),
@@ -163,7 +178,7 @@ impl Cx<'_> {
             Request::Cancel { id, job } => ("cancel", self.cancel(&id, job)),
             Request::Deny { id, job } => ("deny", self.deny(&id, job)),
             Request::Drop { id } => ("drop", self.drop_rest(&id)),
-            Request::Remove { id } => ("remove", self.remove(&id)),
+            Request::Remove { id, anyway } => ("remove", self.remove(&id, anyway)),
         };
         done.unwrap_or_else(|code| {
             log(action, code_word(code));
@@ -184,6 +199,27 @@ impl Cx<'_> {
             Some(true) if self.read_only => Availability::ReadOnly,
             Some(true) => Availability::Ready,
         }
+    }
+
+    fn holds_settings(&self, raw: &str) -> bool {
+        folder::resolve(raw).is_ok_and(|f| self.settings.inside(f.path(), self.home.as_deref()))
+    }
+
+    /// The folder a run may start in: a chat's rules, and none of the settings.
+    fn start_folder(&self, raw: &str) -> Result<PathBuf, Problem> {
+        // First, so that the home folder is refused for this reason and not as a chat would.
+        if self.holds_settings(raw) {
+            return Err(Problem::FolderSettings);
+        }
+        work_folder(raw)
+    }
+
+    /// Every other fault of a folder is said when the list is started.
+    fn folder(&self, raw: &str) -> Result<Reply, Problem> {
+        if self.holds_settings(raw) {
+            return Err(Problem::FolderSettings);
+        }
+        Ok(Reply::Ok)
     }
 
     fn may_start(&self) -> Result<&Path, Problem> {
@@ -403,6 +439,7 @@ impl Cx<'_> {
         let run_problem = match view.exit {
             Some(Exit::Busy) => Some(RunProblem::BusyElsewhere),
             Some(Exit::Failed) => Some(RunProblem::CouldNotRun),
+            Some(Exit::Refused) => Some(RunProblem::FolderSettings),
             Some(Exit::Ran) | None => None,
         };
         Ok(Reply::Detail {
@@ -455,7 +492,7 @@ impl Cx<'_> {
         if model.is_empty() || !(self.offered)(&model) {
             return Err(Problem::ModelUnavailable);
         }
-        let cwd = work_folder(folder)?;
+        let cwd = self.start_folder(folder)?;
         let shown = cwd.to_str().ok_or(Problem::FolderUnavailable)?.to_owned();
         let ids = self.store.ids().map_err(|_| Problem::SaveFailed)?;
         if ids.len() >= store::MAX_LISTS {
@@ -483,6 +520,9 @@ impl Cx<'_> {
             stopped_jobs: Vec::new(),
             ended: None,
         };
+        // The list is visible from its first file on: nothing removes it before its run exists.
+        let lock = self.drivers.list_lock(&id);
+        let _held = self.drivers.hold(&lock);
         if self.store.create(&id, &batch, &meta).is_err() {
             let _ = self.store.remove(&id);
             return Err(Problem::SaveFailed);
@@ -544,8 +584,10 @@ impl Cx<'_> {
                     .is_ok()
             },
             Box::new(move |exit| {
-                if exit == Exit::Failed {
-                    log("run", "failed");
+                match exit {
+                    Exit::Failed => log("run", "failed"),
+                    Exit::Refused => log("run", "folder_settings"),
+                    Exit::Busy | Exit::Ran => {}
                 }
                 // Busy: another chela still drives the list, so it is not known to be still.
                 if exit != Exit::Busy && store.update(&ended_id, |m| m.running = false).is_err() {
@@ -554,6 +596,17 @@ impl Cx<'_> {
             }),
         );
         drop(pinned);
+        // No run exists: the list is as it was, not one cut off while running.
+        if matches!(started, Err(StartError::Spawn)) {
+            let restored = self.store.update(id, |m| {
+                m.running = meta.running;
+                m.stopped = meta.stopped;
+                m.ended = meta.ended;
+            });
+            if restored.is_err() {
+                log("run", "save_failed");
+            }
+        }
         started.map_err(|e| match e {
             StartError::Running => Problem::Running,
             StartError::Closed | StartError::Spawn => Problem::StartFailed,
@@ -561,6 +614,11 @@ impl Cx<'_> {
     }
 
     fn go_on(&self, id: &str, lang: Lang) -> Result<Reply, Problem> {
+        if !store::valid_id(id) {
+            return Err(Problem::NotFound);
+        }
+        let lock = self.drivers.list_lock(id);
+        let _held = self.drivers.hold(&lock);
         let exe = self.may_start()?;
         let Loaded { meta, jobs } = self.load(id)?;
         if self.drivers.view(id).running {
@@ -572,7 +630,7 @@ impl Cx<'_> {
         if !(self.offered)(&meta.model) {
             return Err(Problem::ModelUnavailable);
         }
-        let cwd = work_folder(&meta.folder)?;
+        let cwd = self.start_folder(&meta.folder)?;
         // chela keys the tasks by folder: under another path the whole list would run again.
         if cwd.to_str() != Some(meta.folder.as_str()) {
             return Err(Problem::FolderUnavailable);
@@ -641,49 +699,38 @@ impl Cx<'_> {
     }
 
     fn drop_rest(&self, id: &str) -> Result<Reply, Problem> {
+        if !store::valid_id(id) {
+            return Err(Problem::NotFound);
+        }
+        let lock = self.drivers.list_lock(id);
+        let _held = self.drivers.hold(&lock);
         let Loaded { meta, jobs } = self.load(id)?;
         if self.drivers.view(id).running {
             return Err(Problem::Running);
         }
-        let cwd = work_folder(&meta.folder)?;
-        let exe = self.exe()?;
-        let mut left = false;
-        match engine::report(exe, &cwd, id) {
-            Reported::NoBatch => {
-                let total = jobs.len() as u32;
-                self.store
-                    .update(id, |m| {
-                        m.dropped = true;
-                        m.running = false;
-                        m.ended = Some(Ended {
-                            done: 0,
-                            failed: 0,
-                            total,
-                        });
-                    })
-                    .map_err(|_| Problem::SaveFailed)?;
-            }
-            Reported::Report(report) => {
-                for n in 1..=jobs.len() as u32 {
-                    match report.rows.get(&store::key(n)) {
-                        Some(row) if !row.status.is_final() => {
-                            left |=
-                                !engine::cancel(exe, &cwd, row.id, row.status == Status::Active);
-                        }
-                        Some(_) => {}
-                        // chela never took this one in: nothing to cancel, nothing to resume.
-                        None => left = true,
-                    }
-                }
-                self.store
-                    .update(id, |m| m.running = false)
-                    .map_err(|_| Problem::SaveFailed)?;
-            }
-            Reported::Failed => return Err(Problem::Failed),
+        work_folder(&meta.folder)?;
+        self.exe()?;
+        let total = jobs.len() as u32;
+        // Nothing is written unless chela confirms it: Remove relies on `running`.
+        match self.close_jobs(id, &meta) {
+            Closed::Unconfirmed => Err(Problem::StillOpen),
+            Closed::NeverTaken => self.save(id, |m| {
+                m.dropped = true;
+                m.running = false;
+                m.ended = Some(Ended {
+                    done: 0,
+                    failed: 0,
+                    total,
+                });
+            }),
+            Closed::All => self.save(id, |m| m.running = false),
         }
-        if left {
-            return Err(Problem::Failed);
-        }
+    }
+
+    fn save(&self, id: &str, change: impl FnOnce(&mut Meta)) -> Result<Reply, Problem> {
+        self.store
+            .update(id, change)
+            .map_err(|_| Problem::SaveFailed)?;
         Ok(Reply::Ok)
     }
 
@@ -693,22 +740,31 @@ impl Cx<'_> {
         Ok(Reply::Answer { text })
     }
 
-    fn remove(&self, id: &str) -> Result<Reply, Problem> {
+    fn remove(&self, id: &str, anyway: bool) -> Result<Reply, Problem> {
         if !store::valid_id(id) {
             return Err(Problem::NotFound);
         }
+        let lock = self.drivers.list_lock(id);
+        let _held = self.drivers.hold(&lock);
         if self.drivers.view(id).running {
             return Err(Problem::Running);
         }
+        let meta = self.store.meta(id);
+        if anyway {
+            // Only for a cut-off list, the one kind that can be kept for want of chela's word.
+            if !meta.is_ok_and(|m| m.running && m.ended.is_none()) {
+                return Err(Problem::Invalid);
+            }
         // Without a readable meta there is no folder to ask chela about.
-        if let Ok(meta) = self.store.meta(id)
+        } else if let Ok(meta) = meta
             && meta.ended.is_none()
         {
             // A run whose end was never recorded (the app crashed or was quit, or another chela
-            // drives the list) may still have helpers at work: the list stays until chela says
-            // every job is closed. After a recorded end none can be, so chela's answer is not
-            // needed to remove it.
-            if !self.close_jobs(id, &meta) && meta.running {
+            // drives the list) may still have helpers at work: the list stays until chela's record
+            // shows every job closed. A helper notices a forced cancel at its next lease check, so
+            // it can go on for a few seconds after that. After a recorded end none can be at work,
+            // so chela's answer is not needed to remove the list.
+            if self.close_jobs(id, &meta) == Closed::Unconfirmed && meta.running {
                 return Err(Problem::NotConfirmed);
             }
         }
@@ -717,28 +773,39 @@ impl Cx<'_> {
     }
 
     /// Cancels every job of a list this app is not running that is not closed, and asks again.
-    /// `true`: chela says they all are (or it never took the list in).
-    fn close_jobs(&self, id: &str, meta: &Meta) -> bool {
+    /// chela keys its record by folder, so only the folder the list was started in can answer;
+    /// and while a run's end is not recorded, "no such batch" proves nothing about its helpers.
+    fn close_jobs(&self, id: &str, meta: &Meta) -> Closed {
         let (Some(exe), Ok(cwd)) = (self.exe.as_deref(), work_folder(&meta.folder)) else {
-            return false;
+            return Closed::Unconfirmed;
         };
+        if cwd.to_str() != Some(meta.folder.as_str()) {
+            return Closed::Unconfirmed;
+        }
         let report = match engine::report(exe, &cwd, id) {
             Reported::Report(report) => report,
-            Reported::NoBatch => return true,
-            Reported::Failed => return false,
+            Reported::NoBatch if !meta.running => return Closed::NeverTaken,
+            Reported::NoBatch | Reported::Failed => return Closed::Unconfirmed,
         };
-        let mut open = report.rows.values().filter(|r| !r.status.is_final());
-        let Some(first) = open.next() else {
-            return true;
-        };
-        for row in std::iter::once(first).chain(open) {
+        let mut open: Vec<&Row> = report
+            .rows
+            .values()
+            .filter(|r| !r.status.is_final())
+            .collect();
+        if open.is_empty() {
+            return Closed::All;
+        }
+        open.sort_by_key(|r| r.id);
+        for row in open {
             // A refusal can be a job that just ended: the next report decides.
             engine::cancel(exe, &cwd, row.id, row.status == Status::Active);
         }
-        matches!(
-            engine::report(exe, &cwd, id),
-            Reported::Report(after) if after.rows.values().all(|r| r.status.is_final())
-        )
+        match engine::report(exe, &cwd, id) {
+            Reported::Report(after) if after.rows.values().all(|r| r.status.is_final()) => {
+                Closed::All
+            }
+            _ => Closed::Unconfirmed,
+        }
     }
 }
 
@@ -777,6 +844,7 @@ fn code_word(problem: Problem) -> &'static str {
         Problem::FolderNotAllowed => "folder_not_allowed",
         Problem::FolderShared => "folder_shared",
         Problem::FolderUnavailable => "folder_unavailable",
+        Problem::FolderSettings => "folder_settings",
         Problem::ModelUnavailable => "model_unavailable",
         Problem::SignIn => "sign_in",
         Problem::StartFailed => "start_failed",
@@ -787,6 +855,7 @@ fn code_word(problem: Problem) -> &'static str {
         Problem::NotFound => "not_found",
         Problem::Running => "running",
         Problem::NotConfirmed => "not_confirmed",
+        Problem::StillOpen => "still_open",
         Problem::Failed => "failed",
     }
 }
