@@ -265,7 +265,6 @@ function SendFailed({ held, canRetry, client, onSent, onSkill, files }: { held: 
   );
 }
 
-/** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
 /** Files but no words: a message still needs text, and Send says so (as Home does) rather than only greying out. */
 function WordsNeeded({ needed, children }: { needed: boolean; children: ReactNode }) {
   const { t } = useTranslation();
@@ -279,6 +278,7 @@ function WordsNeeded({ needed, children }: { needed: boolean; children: ReactNod
   );
 }
 
+/** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
 function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
   const aui = useAui();
   useEffect(() => {
