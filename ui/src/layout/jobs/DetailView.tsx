@@ -19,7 +19,7 @@ import { usePolled } from "./usePolled";
 import { useBlocked } from "./useBlocked";
 
 /** Whether anything can still change without the person: chela is running it (started here or before), or is about to stop. */
-const moving = (list: Detail) => list.state === "running" || list.state === "elsewhere" || list.runProblem === "busy_elsewhere"
+const moving = (list: Detail) => list.state === "running" || list.state === "elsewhere" || list.checking || list.runProblem === "busy_elsewhere"
   || list.driver !== "none" || list.jobs.some((job) => job.status === "cancelling");
 
 type Ask = { kind: "stop" } | { kind: "drop" } | { kind: "remove" } | { kind: "anyway" } | { kind: "cancel"; n: number };
@@ -231,6 +231,11 @@ export function DetailView({ id }: { id: string }) {
         <Notice tone="info" title={t("jobs.else.title")}>
           <span>{t("jobs.else.body")}</span>
           <Button variant="secondary" className="mt-1 self-start" onClick={() => setAsk({ kind: "drop" })}>{t("jobs.re.drop")}</Button>
+        </Notice>
+      )}
+      {list.state === "unknown" && list.driver === "none" && (
+        <Notice tone="info" title={t("jobs.lists.unknown")}>
+          <Button variant="secondary" className="mt-1 self-start" onClick={reload}>{t("status.retry")}</Button>
         </Notice>
       )}
       {finished && (

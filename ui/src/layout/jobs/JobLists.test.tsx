@@ -420,7 +420,7 @@ it.each([
   [{ usd: 0.0075018, usd_partial: true }, "At least US$ 0.0075"],
   [{ usd: 1.239, usd_partial: true }, "At least US$ 1.23"],
   [{ usd: 0.29, usd_partial: true }, "At least US$ 0.29"],
-  [{ usd: 0.00001, usd_partial: true }, "Your AI service didn’t report a price"],
+  [{ usd: 0.00001, usd_partial: true }, "The part reported is under US$ 0.0001"],
   [{ usd: 0.25 }, "US$ 0.25"],
   [{}, "Your AI service didn’t report a price"],
 ])("says the price chela gave: %o", async (price, said) => {
@@ -435,7 +435,7 @@ it.each([true, false])("says files stay changed only when something was stopped 
   await open();
   await openNotes();
   await screen.findByText("Usage");
-  expect(screen.queryByText("Files it changed before stopping are still changed.") !== null).toBe(cut);
+  expect(screen.queryByText("Any files changed by jobs that didn’t finish are still changed.") !== null).toBe(cut);
 });
 
 it.each([
@@ -457,4 +457,38 @@ it("the overview says how many failed or were cancelled", async () => {
   answers.list = () => ({ outcome: "lists", lists: [{ id: ID, name: "Notes", folder: "/w/notes", state: "finished", total: 3, done: 1, failed: 1, cancelled: 1, waiting: 0 }] });
   await open();
   expect(await screen.findByText("Finished · 1 couldn’t finish · 1 cancelled")).toBeVisible();
+});
+
+it("keeps reading while the host is still looking, on the list and in the overview", async () => {
+  vi.useFakeTimers();
+  let checking = true;
+  const shown = () => ({ ...list(), checking });
+  answers.detail = () => ({ outcome: "detail", list: shown() });
+  answers.list = () => ({ outcome: "lists", lists: [{ id: ID, name: "Notes", folder: "/w/notes", state: "stopped", total: 1, done: 0, failed: 0, cancelled: 0, waiting: 0, checking }] });
+  mount();
+  await flush();
+  act(() => rail()!.click());
+  await flush();
+  for (const action of ["list", "detail"]) {
+    checking = true;
+    if (action === "detail") act(() => screen.getByRole("button", { name: /Notes/ }).click());
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+    checking = false;
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+    const reads = asked(action);
+    await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS * 3); });
+    expect(asked(action)).toBe(reads);
+    expect(reads).toBeGreaterThan(1);
+  }
+});
+
+it("offers to read again a list whose progress can't be read", async () => {
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), state: "unknown", stop_cause: undefined } });
+  await open();
+  await openNotes();
+  const reads = asked("detail");
+  await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  expect(asked("detail")).toBe(reads + 1);
+  expect(screen.queryByRole("button", { name: "Continue list" })).toBeNull();
 });

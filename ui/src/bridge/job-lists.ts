@@ -35,7 +35,10 @@ export const MAX_JOB_BYTES = 64 * 1024;
 export const MAX_LIST_BYTES = 1024 * 1024;
 export const MAX_NAME = 200;
 
-export type Summary = { id: string; name: string; folder: string; state: ListState; total: number; done: number; failed: number; cancelled: number; waiting: number };
+export type Summary = { id: string; name: string; folder: string; state: ListState; total: number; done: number; failed: number; cancelled: number; waiting: number;
+  /** Another read may still find a run from before: keep reading. */
+  checking: boolean;
+};
 export type Job = { n: number; text: string; status: JobStatus; reason: Reason | null };
 export type Detail = {
   id: string; name: string; folder: string; model: string; helper: Helper; atOnce: number;
@@ -47,6 +50,8 @@ export type Detail = {
   usdPartial: boolean;
   /** A job was stopped or cancelled after it had started. */
   cutShort: boolean;
+  /** As `Summary.checking`. */
+  checking: boolean;
 };
 export const SHORTENED = ["kept", "lost"] as const;
 /** chela keeps only the start of a long answer: whether it has the rest. */
@@ -99,7 +104,7 @@ function summary(value: unknown): Summary | null {
   const id = text(raw.id), name = text(raw.name), folder = text(raw.folder), state = word(LIST_STATES, raw.state);
   const total = count(raw.total), done = count(raw.done), bad = count(raw.failed), cancelled = count(raw.cancelled), waiting = count(raw.waiting);
   if (id === null || name === null || folder === null || state === null || total === null || done === null || bad === null || cancelled === null || waiting === null) return null;
-  return { id, name, folder, state, total, done, failed: bad, cancelled, waiting };
+  return { id, name, folder, state, total, done, failed: bad, cancelled, waiting, checking: raw.checking === true };
 }
 
 export async function jobLists(): Promise<Summary[] | Failed> {
@@ -133,6 +138,7 @@ function detail(value: unknown): Detail | null {
     usd: typeof raw.usd === "number" && Number.isFinite(raw.usd) ? raw.usd : null,
     usdPartial: raw.usd_partial === true,
     cutShort: raw.cut_short === true,
+    checking: raw.checking === true,
   };
 }
 

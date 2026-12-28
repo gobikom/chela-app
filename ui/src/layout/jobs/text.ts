@@ -38,7 +38,7 @@ export function priceText(usd: number | null, partial: boolean, t: TFunction) {
   const scale = usd < 0.01 ? 10_000 : 100;
   const least = Math.floor(usd * scale + 1e-6) / scale;
   // Under the smallest amount shown there is no figure to give.
-  return least > 0 ? t("jobs.done.atleast", { price: `US$ ${least.toFixed(scale === 100 ? 2 : 4)}` }) : t("jobs.done.noprice");
+  return least > 0 ? t("jobs.done.atleast", { price: `US$ ${least.toFixed(scale === 100 ? 2 : 4)}` }) : t("jobs.done.tiny");
 }
 
 /** "Finished", and what of it was not done. */
