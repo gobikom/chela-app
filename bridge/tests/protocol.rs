@@ -589,7 +589,7 @@ async fn attach_notice_matches_the_host() {
     let sandbox = chela_bridge::wire::DEFAULT_SANDBOX.map(|p| p.as_arg());
     assert_eq!(
         next_any(&mut ws).await,
-        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"confined":chela_bridge::wire::confines(chela_bridge::wire::DEFAULT_SANDBOX),"model":"m1","provider":"anthropic","skills":null,"connectors":null,"skill_details":true})
+        json!({"type":"task_info","folder":"/tmp","sandbox":sandbox,"confined":chela_bridge::wire::confines(chela_bridge::wire::DEFAULT_SANDBOX),"model":"m1","provider":"anthropic","skills":null,"connectors":null,"skill_details":true,"switch_unmet":true})
     );
     assert_eq!(
         next_any(&mut ws).await,
@@ -619,6 +619,8 @@ fn task_info_matches_its_contract_fixtures() {
     };
     let event = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
+        switch_from: None,
+        switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
         confined: true,
@@ -641,6 +643,8 @@ fn task_info_matches_its_contract_fixtures() {
     );
     let none = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
+        switch_from: None,
+        switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
         confined: false,
@@ -672,6 +676,8 @@ fn task_info_matches_its_contract_fixtures() {
     };
     let listed = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
+        switch_from: None,
+        switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
         confined: true,
@@ -758,6 +764,8 @@ fn task_info_matches_its_contract_fixtures() {
         serde_json::from_str(golden("task_info_ask.json").trim_end()).unwrap();
     let event = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
+        switch_from: None,
+        switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
         confined: true,
@@ -778,6 +786,8 @@ fn task_info_matches_its_contract_fixtures() {
     // The largest count a frame can carry.
     let max = chela_bridge::protocol::UiEvent::TaskInfo {
         history_id: None,
+        switch_from: None,
+        switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
         confined: false,

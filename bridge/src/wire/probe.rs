@@ -1,5 +1,6 @@
-//! Whether the chela a task runs offers its approval channel with `--approval-commands`:
-//! `chela doctor --json` reports `approval_channel.available`. Anything but a literal `true`
+//! What the chela a task runs says it can do: `chela doctor --json` reports
+//! `approval_channel.available` (the approval channel with `--approval-commands`) and
+//! `allow_set_model` (the model can be changed during a task). Anything but a literal `true`
 //! is "no": an older chela (exit 2, nothing on stdout), JSON without the field, other text, too
 //! much text, no answer in time, a failed spawn. The exit code is not read. Nothing chela wrote
 //! is logged or kept.
@@ -56,8 +57,21 @@ fn known() -> MutexGuard<'static, Vec<(Key, bool)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// `allow_set_model` per file. It is a fact of the program itself, so a "no" in a report is
+/// remembered too; a probe that got no report is asked again.
+static SET_MODEL: Mutex<Vec<(Key, bool)>> = Mutex::new(Vec::new());
+
+fn set_model_known() -> MutexGuard<'static, Vec<(Key, bool)>> {
+    SET_MODEL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn remember(key: Key, available: bool) {
-    let mut known = known();
+    put(&mut known(), key, available);
+}
+
+fn put(known: &mut Vec<(Key, bool)>, key: Key, available: bool) {
     known.retain(|(k, _)| k.path != key.path);
     if known.len() >= CACHE_MAX {
         known.remove(0);
@@ -73,12 +87,39 @@ pub(crate) fn available(program: &Path, wait: Duration) -> bool {
     if let Some((_, answer)) = known().iter().find(|(k, _)| *k == before) {
         return *answer;
     }
-    let answer = report(program, wait).is_some_and(|out| says_available(&out));
-    // Not remembered when the file changed while it answered.
-    if answer && key(program).as_ref() == Some(&before) {
-        remember(before, true);
+    ask(program, wait, before).is_some_and(|out| says_available(&out))
+}
+
+/// Whether `program` takes `--allow-set-model` and the `set_model` frame. `None`: it did not
+/// answer (no run, no end in time), so nothing is known. A chela with no `doctor` at all ends
+/// with nothing on stdout: that is a "no".
+pub(crate) fn allows_set_model(program: &Path, wait: Duration) -> Option<bool> {
+    let before = key(program)?;
+    if let Some((_, answer)) = set_model_known().iter().find(|(k, _)| *k == before) {
+        return Some(*answer);
     }
-    answer
+    ask(program, wait, before).map(|out| says_set_model(&out))
+}
+
+/// One `doctor` run, remembering what it answered. Nothing is remembered when the file changed
+/// while it answered.
+fn ask(program: &Path, wait: Duration, before: Key) -> Option<Vec<u8>> {
+    let out = report(program, wait)?;
+    if key(program).as_ref() == Some(&before) {
+        if says_available(&out) {
+            remember(before.clone(), true);
+        }
+        if serde_json::from_slice::<serde_json::Value>(&out).is_ok_and(|v| v.is_object()) {
+            put(&mut set_model_known(), before, says_set_model(&out));
+        }
+    }
+    Some(out)
+}
+
+/// `true` only for a JSON object whose `allow_set_model` is the boolean `true`.
+fn says_set_model(stdout: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(stdout)
+        .is_ok_and(|v| v["allow_set_model"] == serde_json::Value::Bool(true))
 }
 
 /// chela refused the flags at a start although it said it had them: "no" for this file.

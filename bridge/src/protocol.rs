@@ -99,6 +99,12 @@ pub enum UiCommand {
         id: String,
         name: String,
     },
+    /// Change the task's model from the next turn (chela `set_model`). The host checks `model`
+    /// against its own catalog and [`crate::models::switchable`] before anything is written.
+    /// Every request is answered with one `UiEvent::ModelSwitchResult`.
+    SetModel {
+        model: String,
+    },
 }
 
 /// Parse one UI text frame; any failure is `bad_command` (B5, B6). The decision
@@ -122,6 +128,7 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         {
             Err("bad_command")
         }
+        UiCommand::SetModel { model } if crate::models::check(model).is_err() => Err("bad_command"),
         _ => Ok(command),
     }
 }
@@ -152,6 +159,39 @@ pub enum ActivityCategory {
     HelperFinished,
     /// chela blocked an action and said so without naming the call: a turn-level notice, attached to no step.
     ActionBlocked,
+}
+
+/// How a `set_model` request ended: chela's `model_switch_result` codes, the reasons it (or
+/// the host) can refuse the frame, and `unknown` for a code this app does not know. Never
+/// carries chela's text or a model name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelSwitchCode {
+    Switched,
+    AlreadyActive,
+    InvalidModel,
+    RestartRequired,
+    SignInRequired,
+    BuildFailed,
+    QueueFull,
+    /// The frame was not taken: the task cannot switch, or chela refused it.
+    Refused,
+    Unknown,
+}
+
+impl ModelSwitchCode {
+    /// A `model_switch_result.code`.
+    pub(crate) fn from_result(code: Option<&str>) -> Self {
+        match code {
+            Some("switched") => Self::Switched,
+            Some("already_active") => Self::AlreadyActive,
+            Some("invalid_model") => Self::InvalidModel,
+            Some("restart_required") => Self::RestartRequired,
+            Some("sign_in_required") => Self::SignInRequired,
+            Some("build_failed") => Self::BuildFailed,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// What kind of helper chela started, from a closed set. Never carries chela's own `subagent_type`
@@ -471,6 +511,10 @@ pub enum UiEvent {
         model: String,
         provider: Provider,
     },
+    /// The one answer to a `set_model`. A switch itself is reported by `ModelSwitched`.
+    ModelSwitchResult {
+        code: ModelSwitchCode,
+    },
     /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error`,
     /// `blocked`, `unknown` (a shell result chela cut or the bridge could not read: ok, but with no mark), or for a failed shell command `exit`, `timeout`, `interrupted`, `signal`,
     /// `output_limit`); `exit` is the exit status 1..=255 when `code` is `exit` (#476).
@@ -595,6 +639,13 @@ pub enum UiEvent {
         /// under when the task closes, so the saved chat and the copy are one. Never changes for a task.
         #[serde(skip_serializing_if = "Option::is_none")]
         history_id: Option<String>,
+        /// Present when the model can be changed during this task: the model it was started
+        /// with (chela's chain and API key are that model's).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        switch_from: Option<String>,
+        /// Present (`true`) when this chela cannot change the model during a task.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        switch_unmet: Option<bool>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

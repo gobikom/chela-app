@@ -45,6 +45,8 @@ pub struct Wire {
     pub(crate) folder: Pinned,
     /// chela runs with `--approval-channel`.
     pub(crate) approval_channel: bool,
+    /// Whether the model can be changed during the task (`set_model`); `None` if not known.
+    pub(crate) set_model: Option<bool>,
 }
 
 pub struct Events {

@@ -32,6 +32,11 @@ pub(crate) struct Lists {
     pub(crate) skill_prompts: bool,
     /// This chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0, chela#536); same rule as above.
     pub(crate) skills_on_claude_code: bool,
+    /// The start model, when the model can be changed during the task (set by the lifecycle,
+    /// not read from `process_start`).
+    pub(crate) switch_from: Option<String>,
+    /// This chela cannot change the model during a task.
+    pub(crate) switch_unmet: bool,
     /// The id the host's open-chat journal keeps this task under (#488); set by `spawn`, never read from chela.
     pub(crate) history_id: Option<String>,
 }
@@ -211,6 +216,8 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
             .as_str()
             .is_some_and(crate::wire::supports_skills_on_claude_code),
         history_id: None,
+        switch_from: None,
+        switch_unmet: false,
     }
 }
 

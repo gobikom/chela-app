@@ -9,6 +9,9 @@ pub const MAX_MODELS: usize = 8;
 /// Longest accepted model id, in bytes.
 pub const MAX_MODEL_BYTES: usize = 128;
 
+/// Whether the host's current catalog offers a model.
+pub(crate) type Offered = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// A model id that passed [`check`] and, for a chosen one, catalog membership. No
 /// `Deserialize`: only [`Catalog`] builds one, so a [`crate::folder::TaskStart`] can only hold
 /// an offered id.
@@ -114,6 +117,25 @@ impl Provider {
         } else {
             Self::Anthropic
         }
+    }
+}
+
+/// Whether a running task that was started on `start` can take `target` without a restart.
+/// chela gets one API key at a start (the start model's service), and never builds an `agent/`
+/// or `chela/` model at runtime; only the start model is already in its chain. The subscription
+/// sign-ins need no key. The UI greys by the same rule (`switchable` in model-choice.tsx; both
+/// are run on `ui/src/layout/switchable-cases.json`).
+pub fn switchable(start: &str, target: &str) -> bool {
+    if target.starts_with("chela/") {
+        return false;
+    }
+    if target == start {
+        return true;
+    }
+    match Provider::for_id(target) {
+        Provider::ClaudeCode => false,
+        Provider::Grok | Provider::Chatgpt => true,
+        keyed => keyed == Provider::for_id(start),
     }
 }
 
@@ -559,5 +581,23 @@ mod tests {
         assert_eq!(json(Chatgpt), "chatgpt");
         assert_eq!(json(Zai), "zai");
         assert_eq!(json(Opencode), "opencode");
+    }
+}
+
+#[cfg(test)]
+mod switch_tests {
+    #[test]
+    fn switchable_matches_the_shared_cases() {
+        let cases: Vec<(String, String, bool)> =
+            serde_json::from_str(include_str!("../../ui/src/layout/switchable-cases.json"))
+                .unwrap();
+        assert!(!cases.is_empty());
+        for (start, target, expected) in cases {
+            assert_eq!(
+                super::switchable(&start, &target),
+                expected,
+                "{start} -> {target}"
+            );
+        }
     }
 }

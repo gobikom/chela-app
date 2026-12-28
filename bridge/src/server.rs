@@ -7,7 +7,10 @@ use crate::{
     error,
     lifecycle::{Handle, SANDBOX_NOTICE},
     preview::Refusal,
-    protocol::{ActivityCategory, MAX_TEXT, UiCommand, UiEvent, parse_command, valid_skill_prompt},
+    protocol::{
+        ActivityCategory, MAX_TEXT, ModelSwitchCode, UiCommand, UiEvent, parse_command,
+        valid_skill_prompt,
+    },
 };
 use axum::{
     Router,
@@ -55,14 +58,19 @@ pub(crate) struct Controller {
     no_approval_notice: bool,
     /// The fixed `task_info` frame, sent once per socket on attach.
     info: String,
+    /// The start model and the host's catalog, when the model can be changed during the task.
+    switch: Option<(String, crate::models::Offered)>,
     closing: Arc<AtomicBool>,
     managed_stopping: AtomicBool,
     managed_active: watch::Sender<bool>,
 }
 
 impl Controller {
-    pub(crate) fn new(handle: &Handle) -> Arc<Self> {
+    /// `offered`: the host's catalog; `None` on a host without one (the single-task bridge),
+    /// where no switch is accepted.
+    pub(crate) fn new(handle: &Handle, offered: Option<crate::models::Offered>) -> Arc<Self> {
         Arc::new(Self {
+            switch: handle.lists.switch_from.clone().zip(offered),
             child: handle.child_observer(),
             busy: AtomicBool::new(false),
             commands: handle.commands.clone(),
@@ -79,6 +87,31 @@ impl Controller {
             managed_stopping: AtomicBool::new(false),
             managed_active: watch::channel(false).0,
         })
+    }
+
+    /// The host's own check of a `set_model`, whatever the page showed. `Err`: the code to
+    /// answer with; nothing is written to chela.
+    fn may_switch(&self, model: &str) -> std::result::Result<(), ModelSwitchCode> {
+        let Some((start, offered)) = &self.switch else {
+            return Err(ModelSwitchCode::Refused);
+        };
+        // The start model is always a way back, even when the menu no longer lists it.
+        if model != start && !offered(model) {
+            return Err(ModelSwitchCode::InvalidModel);
+        }
+        if !crate::models::switchable(start, model) {
+            return Err(ModelSwitchCode::RestartRequired);
+        }
+        Ok(())
+    }
+
+    /// The reply to a `set_model` the host will not send.
+    fn switch_refusal(&self, command: &UiCommand) -> Option<String> {
+        let UiCommand::SetModel { model } = command else {
+            return None;
+        };
+        let code = self.may_switch(model).err()?;
+        Some(to_json(&UiEvent::ModelSwitchResult { code }))
     }
 
     fn is_closing(&self) -> bool {
@@ -168,7 +201,8 @@ pub fn bind(addr: &str, port: u16) -> Result<std::net::TcpListener> {
 pub fn router(handle: &Handle, guard: Guard, ui_dir: Option<PathBuf>) -> Router {
     let app = Arc::new(App {
         guard: Arc::new(guard),
-        controller: Controller::new(handle),
+        // No catalog on the single-task host, so it accepts no model switch.
+        controller: Controller::new(handle, None),
     });
     if let Some(dir) = &ui_dir
         && !dir.is_dir()
@@ -548,6 +582,9 @@ async fn serve_controller<S, E>(
                     Err(_) if route.managed() && route.rejects(&slot.0) => vec![],
                     Ok((command, _)) if attached_after_stop && command.read_only_id().is_some() => {
                         vec![error_json_for("agent_stopped", command.read_only_id())]
+                    }
+                    Ok((command, _)) if slot.0.switch_refusal(&command).is_some() => {
+                        slot.0.switch_refusal(&command).into_iter().collect()
                     }
                     Ok((command, receipt)) => {
                         // A `preview` or `skill_info` carries its own id: an error that answers it echoes it.

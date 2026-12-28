@@ -51,6 +51,8 @@ pub struct TaskServer {
     routes: Arc<server::task_routes::Routes>,
     url: String,
     port: u16,
+    /// The catalog a task's model may be changed within.
+    offered: crate::models::Offered,
 }
 
 pub struct TaskPending(PendingDriver);
@@ -109,6 +111,7 @@ impl TaskServer {
                 routes,
                 url,
                 port,
+                offered: owner.offered(),
             },
             owner,
         ))
@@ -143,7 +146,7 @@ impl TaskServer {
         }
         let published = self.routes.publish(task, initial, startup, |startup| {
             let handle = startup.into_handle(ready.0);
-            let controller = server::Controller::new(&handle);
+            let controller = server::Controller::new(&handle, Some(self.offered.clone()));
             (controller, Driver(Some(handle)))
         });
         match published {
@@ -754,6 +757,7 @@ impl Startup {
                 input: ready.input,
                 folder: *self.folder,
                 approval_channel: ready.approval_channel,
+                set_model: ready.set_model,
             },
             self.info,
             self.root,
@@ -824,9 +828,11 @@ struct PendingDriver {
 impl PendingDriver {
     async fn ready(self) -> Result<ReadyDriver> {
         let approval_channel = self.handshake.channel != wire::Channel::Off;
+        let set_model = self.handshake.set_model;
         let (events, start, input) = self.handshake.run().await?;
         Ok(ReadyDriver {
             approval_channel,
+            set_model,
             attempt: self.attempt,
             events,
             start,
@@ -838,6 +844,7 @@ impl PendingDriver {
 struct ReadyDriver {
     attempt: Arc<()>,
     approval_channel: bool,
+    set_model: Option<bool>,
     events: wire::Events,
     start: serde_json::Value,
     input: wire::Input,

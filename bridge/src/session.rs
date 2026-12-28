@@ -3,7 +3,10 @@ use crate::{
     changes::{ChangeSet, ChangedFiles},
     codes,
     helper_text::{AgentCall, AgentName},
-    protocol::{ActivityCategory, HelperKind, HelperStatus, HelperTool, StopReason, UiEvent},
+    protocol::{
+        ActivityCategory, HelperKind, HelperStatus, HelperTool, ModelSwitchCode, StopReason,
+        UiEvent,
+    },
     tool_detail::{ToolDetail, ToolKind},
 };
 use serde_json::{Value, json};
@@ -188,6 +191,9 @@ fn helper_status(raw: &Value) -> HelperStatus {
 
 /// Frame ids of the bridge's own auto-denials: they answer requests that were never shown.
 pub const AUTO_DENY_PREFIX: &str = "bridge-deny-";
+
+/// Frame ids of `set_model` frames: their `input_ack` and `model_switch_result` carry it back.
+pub const MODEL_FRAME_PREFIX: &str = "bridge-model-";
 
 /// Shown to the UI in place of an approval id that is not a short token (#200). chela still gets
 /// its own id back in the denial; the UI and the logs never see it.
@@ -679,6 +685,25 @@ impl Session {
             }
             "approval_request" => self.on_approval(v, &mut out),
             "approval_cancelled" => self.on_cancelled(v, &mut out),
+            // chela's one answer to an accepted `set_model`; only to a frame this bridge sent.
+            "model_switch_result" => {
+                if s(v, "id").starts_with(MODEL_FRAME_PREFIX) {
+                    out.push(UiEvent::ModelSwitchResult {
+                        code: ModelSwitchCode::from_result(v["code"].as_str()),
+                    });
+                }
+            }
+            "input_ack" if s(v, "input_id").starts_with(MODEL_FRAME_PREFIX) => {
+                // Accepted: the result follows at the turn boundary.
+                if v["status"] != "accepted" {
+                    let code = if v["reason"] == "queue_full" {
+                        ModelSwitchCode::QueueFull
+                    } else {
+                        ModelSwitchCode::Refused
+                    };
+                    out.push(UiEvent::ModelSwitchResult { code });
+                }
+            }
             "input_ack" => {
                 let input_id = s(v, "input_id");
                 self.ended.remove(&input_id);
@@ -1169,6 +1194,56 @@ mod tests {
         feed(&mut s, &[json!({"type":"turn_end","stop_reason":"done"})]);
         assert!(s.view().replay().is_empty(), "no turn is running");
         assert!(s.view().model.is_some(), "the model stays");
+    }
+
+    /// Every `model_switch_result` code and every refused `set_model` frame becomes one of the
+    /// fixed codes; one this bridge does not know is `unknown`, never passed through.
+    #[test]
+    fn set_model_answers_map_to_fixed_codes() {
+        use ModelSwitchCode::*;
+        let id = format!("{MODEL_FRAME_PREFIX}1");
+        let mut s = Session::default();
+        for (code, want) in [
+            ("switched", Switched),
+            ("already_active", AlreadyActive),
+            ("invalid_model", InvalidModel),
+            ("restart_required", RestartRequired),
+            ("sign_in_required", SignInRequired),
+            ("build_failed", BuildFailed),
+            ("something_new", Unknown),
+        ] {
+            assert_eq!(
+                feed(
+                    &mut s,
+                    &[json!({"type":"model_switch_result","id":id,"code":code})]
+                ),
+                [UiEvent::ModelSwitchResult { code: want }],
+                "{code}"
+            );
+        }
+        let ack = |status: &str, reason: &str| json!({"type":"input_ack","input_id":id,"status":status,"reason":reason});
+        assert!(feed(&mut s, &[ack("accepted", "")]).is_empty());
+        for (reason, want) in [
+            ("queue_full", QueueFull),
+            ("not_permitted", Refused),
+            ("malformed", Refused),
+            ("something_new", Refused),
+        ] {
+            assert_eq!(
+                feed(&mut s, &[ack("rejected", reason)]),
+                [UiEvent::ModelSwitchResult { code: want }],
+                "{reason}"
+            );
+        }
+        // Not an answer to a frame of this bridge.
+        assert!(
+            feed(
+                &mut s,
+                &[json!({"type":"model_switch_result","id":"other","code":"switched"})]
+            )
+            .is_empty()
+        );
+        assert!(s.view().model.is_none(), "a result alone changes no model");
     }
 
     #[test]

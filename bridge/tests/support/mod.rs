@@ -145,7 +145,7 @@ pub fn fake_chela(dir: &Path, rec: &Path, body: &str) -> PathBuf {
 pub fn fake_chela_with_start(dir: &Path, rec: &Path, start: &str, body: &str) -> PathBuf {
     assert!(!start.contains('\'') && !start.contains('\n'));
     let script = format!(
-        "#!/bin/sh\nREC='{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
+        "#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\nREC='{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
         rec.display(),
         start,
         r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#,

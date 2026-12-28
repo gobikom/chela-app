@@ -259,6 +259,7 @@ mod tests {
                 turn: watch::channel(Default::default()).0,
                 no_approval_notice: !approval_channel,
                 info: TASK_INFO.into(),
+                switch: None,
                 closing: closing.clone(),
                 managed_stopping: AtomicBool::new(false),
                 managed_active: watch::channel(false).0,
@@ -631,6 +632,67 @@ mod tests {
             barrier(&mut late).await; // a queued broadcast copy is skipped too
             server.abort();
         }
+    }
+
+    /// The host checks a `set_model` itself: only a model of the catalog that this task's chela
+    /// can run is queued for chela, whatever the page sends.
+    #[tokio::test]
+    async fn set_model_is_checked_by_the_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let routes = Arc::new(Routes::default());
+        let mut task = fixture();
+        let offered = [
+            "glm-5.2",
+            "glm-5.3",
+            "moonshot/kimi-k3",
+            "chatgpt-codex/gpt-6.2",
+            "agent/claude-sonnet-5",
+        ];
+        Arc::get_mut(&mut task.controller).unwrap().switch = Some((
+            "glm-5.2".into(),
+            Arc::new(move |model: &str| offered.contains(&model)),
+        ));
+        assert!(
+            routes
+                .publish(1, true, task.controller.clone(), |c| (c, ()))
+                .is_ok()
+        );
+        let app = router(Arc::new(Guard::new(TOKEN.into(), port)), routes);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut socket = connect_path(port, "ws", true).await.unwrap();
+        for _ in 0..3 {
+            frame(&mut socket).await;
+        }
+        let set = |model: &str| {
+            ClientMessage::text(serde_json::json!({"type":"set_model","model":model}).to_string())
+        };
+        for (model, code) in [
+            // Another service that needs its own API key: chela was given only the start one.
+            ("moonshot/kimi-k3", "restart_required"),
+            ("agent/claude-sonnet-5", "restart_required"),
+            ("not-in-the-catalog", "invalid_model"),
+        ] {
+            socket.send(set(model)).await.unwrap();
+            assert_eq!(
+                frame(&mut socket).await,
+                serde_json::json!({"type":"model_switch_result","code":code}),
+                "{model}"
+            );
+        }
+        barrier(&mut socket).await;
+        assert!(task.received.try_recv().is_err(), "nothing reaches chela");
+        for model in ["glm-5.3", "chatgpt-codex/gpt-6.2", "glm-5.2"] {
+            socket.send(set(model)).await.unwrap();
+            barrier(&mut socket).await;
+            assert_eq!(
+                timeout(LIMIT, task.received.recv()).await.unwrap(),
+                Some(UiCommand::SetModel {
+                    model: model.into()
+                })
+            );
+        }
+        server.abort();
     }
 
     #[tokio::test]

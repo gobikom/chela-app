@@ -240,7 +240,10 @@ fn stalled_chela(dir: &Path, then: &str) -> (std::path::PathBuf, std::path::Path
     let (record, pidfile) = pid_body(dir);
     let record = record.lines().next().unwrap().to_owned();
     let script = dir.join("stalled-chela");
-    support::write_script(&script, &format!("#!/bin/sh\n{record}\n{then}\n"));
+    support::write_script(
+        &script,
+        &format!("#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\n{record}\n{then}\n"),
+    );
     (script, pidfile)
 }
 
@@ -384,8 +387,9 @@ async fn task_info_carries_chela_s_skill_and_connector_counts() {
         .collect();
     assert_eq!(
         keys.len(),
-        9,
-        "type, folder, sandbox, confined, model, provider, skills, connectors, skill_details: {counted}"
+        10,
+        "type, folder, sandbox, confined, model, provider, skills, connectors, skill_details, \
+         switch_unmet (this chela has no `doctor`): {counted}"
     );
     let text = counted.to_string();
     assert!(
