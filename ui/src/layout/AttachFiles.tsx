@@ -6,6 +6,8 @@ import { spoofable } from "../bridge/management";
 import { MAX_FILES } from "../chat/files-prompt";
 import { plainText } from "../i18n/plain";
 import { FOCUS_INSET } from "../ui/Button";
+import { DropSurface } from "../ui/DropSurface";
+import { FileChip } from "../ui/FileChip";
 import { IconButton } from "../ui/IconButton";
 import { Icon } from "../ui/icons";
 import { Notice } from "../ui/Notice";
@@ -21,6 +23,14 @@ const NO_FILES: readonly AttachedFile[] = [];
 /** What the last "Add files" refused, as counts (never a name). */
 type Refused = { folder: string; pictures: number; outside: number; unusable: number; over: number; problem: "failed" | "wait" | null };
 const nothing = (folder: string): Refused => ({ folder, pictures: 0, outside: 0, unusable: 0, over: 0, problem: null });
+
+/** One notice above the message box; each is closed on its own. */
+type NoticeKey = "failed" | "wait" | "picture" | "outside" | "unusable" | "limit";
+const COUNT_OF = { picture: "pictures", outside: "outside", unusable: "unusable", limit: "over" } as const;
+function without(refused: Refused, key: NoticeKey): Refused | null {
+  const next = key === "failed" || key === "wait" ? { ...refused, problem: null } : { ...refused, [COUNT_OF[key]]: 0 };
+  return next.problem !== null || next.pictures + next.outside + next.unusable + next.over > 0 ? next : null;
+}
 
 export type Attach = ReturnType<typeof useAttachments>;
 
@@ -44,18 +54,32 @@ export function useAttachments({ folder, value, onChange, active, disabled }: {
   const [added, setAdded] = useState(0);
   const now = useRef({ folder, files, disabled });
   now.current = { folder, files, disabled };
-  const asking = useRef(false);
+  // The request in flight; `null` when none is. `message` moves on when the message the files were for is gone.
+  const asking = useRef<symbol | null>(null);
+  const message = useRef(0);
+  const forget = () => {
+    message.current += 1;
+    asking.current = null;
+    setRefused(null);
+    setAdded(0);
+  };
 
   const add = async (source: AttachSource) => {
     const at = now.current.folder;
-    if (!available || at === null || at === "" || now.current.disabled || asking.current) return;
-    asking.current = true;
+    if (!available || at === null || at === "" || now.current.disabled || asking.current !== null) return;
+    const request = Symbol();
+    const forMessage = message.current;
+    asking.current = request;
     setRefused(null);
     setAdded(0);
-    const result = await attachFiles(at, source);
-    asking.current = false;
-    // The folder changed while the dialog was open: these names are not for it.
-    if (now.current.folder !== at || result.kind === "cancelled") return;
+    let result: Awaited<ReturnType<typeof attachFiles>>;
+    try {
+      result = await attachFiles(at, source);
+    } finally {
+      if (asking.current === request) asking.current = null;
+    }
+    // Sent meanwhile, or the folder changed while the dialog was open: these names are not for what is here now.
+    if (message.current !== forMessage || now.current.folder !== at || result.kind === "cancelled") return;
     if (result.kind !== "found") {
       setRefused({ ...nothing(at), problem: result.kind });
       return;
@@ -65,7 +89,7 @@ export function useAttachments({ folder, value, onChange, active, disabled }: {
     const taken = fresh.slice(0, Math.max(0, MAX_FILES - held.length));
     if (taken.length > 0) onChange({ folder: at, files: [...held, ...taken] });
     setAdded(taken.length);
-    const over = fresh.length - taken.length;
+    const over = fresh.length - taken.length + result.over;
     if (result.pictures + result.outside + result.unusable + over > 0) {
       setRefused({ folder: at, pictures: result.pictures, outside: result.outside, unusable: result.unusable, over, problem: null });
     }
@@ -98,12 +122,14 @@ export function useAttachments({ folder, value, onChange, active, disabled }: {
       setAdded(0);
       onChange({ folder, files: files.filter((file) => file.name !== name) });
     },
+    /** The message was sent: a slower answer is not for the next one. */
+    forget,
+    /** As `forget`, and takes the files out too. */
     clear: () => {
-      setRefused(null);
-      setAdded(0);
+      forget();
       onChange(NO_ATTACHMENTS);
     },
-    dismiss: () => setRefused(null),
+    dismiss: (key: NoticeKey) => setRefused((held) => (held === null ? null : without(held, key))),
   };
 }
 
@@ -129,21 +155,13 @@ export function TaskAttachButton() {
   return attach === null ? null : <AttachButton attach={attach} />;
 }
 
-/** One added file: icon, name, "Name only" when chela cannot read inside it, and remove (when `onRemove` is given). */
-function FileChip({ file, onRemove }: { file: AttachedFile; onRemove?: () => void }) {
+/** One added file as a chip: "Name only" when chela cannot read inside it, and remove when `onRemove` is given. */
+function AddedFile({ file, onRemove }: { file: AttachedFile; onRemove?: () => void }) {
   const { t } = useTranslation();
-  return (
-    <li data-file className={`inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md border border-line-subtle bg-bg ps-2 text-12.5 text-fg ${onRemove ? "pe-0.5" : "pe-2"}`}>
-      <span className={file.nameOnly ? "shrink-0 text-warn" : "shrink-0 text-muted"}><Icon name={file.nameOnly ? "alert" : "doc"} size={14} /></span>
-      <bdi dir="auto" title={file.name} className="block min-w-0 truncate">{file.name}</bdi>
-      {file.nameOnly && <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-warn">{t("attach.name_only")}</span>}
-      {onRemove && (
-        <IconButton data-file-remove aria-label={plainText(t("attach.remove", { name: file.name }))} onClick={onRemove}>
-          <Icon name="x" size={12} />
-        </IconButton>
-      )}
-    </li>
-  );
+  const tag = file.nameOnly ? t("attach.name_only") : undefined;
+  return onRemove
+    ? <FileChip name={file.name} tag={tag} onRemove={onRemove} removeLabel={plainText(t("attach.remove", { name: file.name }))} />
+    : <FileChip name={file.name} tag={tag} />;
 }
 
 /** The files at the top of the message box, with what will happen to them. */
@@ -166,7 +184,7 @@ export function FileChips({ attach }: { attach: Attach }) {
       {attach.available && attach.files.length > 0 && (
         <div ref={list} data-attached className="flex flex-col gap-1 px-1 pb-0.5">
           <ul aria-label={t("attach.list")} className="m-0 flex max-h-32 list-none flex-wrap items-center gap-1.5 overflow-y-auto p-0">
-            {attach.files.map((file, index) => <FileChip key={file.name} file={file} onRemove={() => remove(file.name, index)} />)}
+            {attach.files.map((file, index) => <AddedFile key={file.name} file={file} onRemove={() => remove(file.name, index)} />)}
           </ul>
           <p className="m-0 text-xs text-muted">{t("attach.note")}</p>
           {attach.files.some((file) => file.nameOnly) && <p className="m-0 text-xs text-warn">{t("attach.name_only_long")}</p>}
@@ -176,12 +194,12 @@ export function FileChips({ attach }: { attach: Attach }) {
   );
 }
 
-/** The files a sent message carried, above its text. */
-export function SentFiles({ files }: { files: readonly AttachedFile[] }) {
+/** The files a message carried (or carries, on a "not sent" card: give its own `label`), above its text. */
+export function SentFiles({ files, label }: { files: readonly AttachedFile[]; label?: string }) {
   const { t } = useTranslation();
   return (
-    <ul aria-label={t("attach.sent_list")} data-sent-files className="m-0 mb-2 flex list-none flex-wrap gap-1.5 whitespace-normal p-0">
-      {files.map((file) => <FileChip key={file.name} file={file} />)}
+    <ul aria-label={label ?? t("attach.sent_list")} data-sent-files className="m-0 mb-2 flex list-none flex-wrap gap-1.5 whitespace-normal p-0">
+      {files.map((file) => <AddedFile key={file.name} file={file} />)}
     </ul>
   );
 }
@@ -189,21 +207,34 @@ export function SentFiles({ files }: { files: readonly AttachedFile[] }) {
 /** What was not added, and why, above the message box. */
 export function AttachNotices({ attach }: { attach: Attach }) {
   const { t } = useTranslation();
+  const region = useRef<HTMLDivElement>(null);
   const { refused, folder } = attach;
   const name = folder === null ? "" : spoofable(folder) ? t("attach.this_folder") : basename(folder);
   const notices = refused === null ? [] : [
     refused.problem !== null && { key: refused.problem, title: t(refused.problem === "wait" ? "newtask.picker_wait" : "attach.failed"), body: null },
-    refused.pictures > 0 && { key: "picture", title: t("attach.picture_title"), body: t("attach.picture_body", { count: refused.pictures }) },
-    refused.outside > 0 && { key: "outside", title: t("attach.outside_title", { folder: name }), body: t("attach.outside_body", { count: refused.outside, folder: name }) },
-    refused.unusable > 0 && { key: "unusable", title: t("attach.unusable_title"), body: t("attach.unusable_body", { count: refused.unusable }) },
-    refused.over > 0 && { key: "limit", title: t("attach.limit_title", { max: MAX_FILES }), body: t("attach.limit_body", { count: refused.over }) },
+    refused.pictures > 0 && { key: "picture" as const, title: t("attach.picture_title"), body: t("attach.picture_body", { count: refused.pictures }) },
+    refused.outside > 0 && { key: "outside" as const, title: t("attach.outside_title", { folder: name }), body: t("attach.outside_body", { count: refused.outside, folder: name }) },
+    refused.unusable > 0 && { key: "unusable" as const, title: t("attach.unusable_title"), body: t("attach.unusable_body", { count: refused.unusable }) },
+    refused.over > 0 && { key: "limit" as const, title: t("attach.limit_title", { max: MAX_FILES }), body: t("attach.limit_body", { count: refused.over }) },
   ].filter((notice) => notice !== false);
+  // Closing a notice removes its button: focus goes to the next notice's, or back to this composer's "Add files".
+  const dismiss = (key: NoticeKey, index: number) => {
+    attach.dismiss(key);
+    requestAnimationFrame(() => {
+      const left = region.current?.querySelectorAll<HTMLElement>("[data-attach-dismiss]") ?? [];
+      let target = left[Math.min(index, left.length - 1)];
+      for (let box = region.current?.parentElement; !target && box; box = box.parentElement) {
+        target = box.querySelector<HTMLElement>("[data-attach]") ?? undefined;
+      }
+      target?.focus();
+    });
+  };
   return (
     // Always mounted: a region that appears already filled is often not announced.
-    <div role="status" data-attach-notices className={notices.length === 0 ? "sr-only" : "flex flex-col gap-2"}>
-      {notices.map(({ key, title, body }) => (
+    <div ref={region} role="status" data-attach-notices className={notices.length === 0 ? "sr-only" : "flex flex-col gap-2"}>
+      {notices.map(({ key, title, body }, index) => (
         <Notice key={key} tone="warn" data-attach-notice={key} title={title}
-          action={<IconButton aria-label={t("attach.dismiss")} onClick={attach.dismiss}><Icon name="x" size={14} /></IconButton>}>
+          action={<IconButton data-attach-dismiss aria-label={t("attach.dismiss")} onClick={() => dismiss(key, index)}><Icon name="x" size={14} /></IconButton>}>
           {body !== null && <p className="m-0 text-text2">{body}</p>}
         </Notice>
       ))}
@@ -216,11 +247,5 @@ export function DropOverlay({ attach }: { attach: Attach }) {
   const { t } = useTranslation();
   if (!attach.dragging || attach.folder === null) return null;
   const folder = spoofable(attach.folder) ? t("attach.this_folder") : basename(attach.folder);
-  return (
-    <div data-drop className="absolute inset-2 z-40 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-ring bg-bg px-4 text-center">
-      <span className="text-accent-t"><Icon name="import" size={28} /></span>
-      <p className="m-0 text-base font-semibold text-fg">{t("attach.drop_title")}</p>
-      <p className="m-0 text-13 text-muted">{t("attach.drop_sub", { folder, max: MAX_FILES })}</p>
-    </div>
-  );
+  return <DropSurface data-drop className="absolute inset-2 z-40" title={t("attach.drop_title")} hint={t("attach.drop_sub", { folder, max: MAX_FILES })} />;
 }

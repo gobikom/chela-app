@@ -7,9 +7,9 @@ afterEach(() => { delete (window as unknown as Host).__TAURI_INTERNALS__; });
 
 describe("attachFiles", () => {
   it("asks the desktop with the folder and the source, never a path of its own", async () => {
-    const invoke = vi.fn(async () => ({ files: [{ name: "a.txt", nameOnly: false }], pictures: 1, outside: 2, unusable: 3 }));
+    const invoke = vi.fn(async () => ({ files: [{ name: "a.txt", nameOnly: false }], pictures: 1, outside: 2, unusable: 3, over: 4 }));
     host(invoke);
-    await expect(attachFiles("~/Work", "drop")).resolves.toEqual({ kind: "found", files: [{ name: "a.txt", nameOnly: false }], pictures: 1, outside: 2, unusable: 3 });
+    await expect(attachFiles("~/Work", "drop")).resolves.toEqual({ kind: "found", files: [{ name: "a.txt", nameOnly: false }], pictures: 1, outside: 2, unusable: 3, over: 4 });
     expect(invoke).toHaveBeenCalledWith("attach_files", { folder: "~/Work", source: "drop" });
   });
 
@@ -24,7 +24,7 @@ describe("attachFiles", () => {
     await expect(attachFiles("~/Work", "dialog")).resolves.toEqual({ kind: "failed" });
   });
 
-  it.each([undefined, {}, { files: "a", pictures: 0, outside: 0, unusable: 0 }, { files: [{ name: "" }], pictures: 0, outside: 0, unusable: 0 }, { files: [], pictures: -1, outside: 0, unusable: 0 }])(
+  it.each([undefined, {}, { files: "a", pictures: 0, outside: 0, unusable: 0 }, { files: [{ name: "" }], pictures: 0, outside: 0, unusable: 0 }, { files: [], pictures: -1, outside: 0, unusable: 0, over: 0 }, { files: [], pictures: 0, outside: 0, unusable: 0 }])(
     "refuses an answer of another shape: %j", async (answer) => {
       host(async () => answer);
       await expect(attachFiles("~/Work", "dialog")).resolves.toEqual({ kind: "failed" });

@@ -1630,6 +1630,7 @@
   "attach.remove": "移除 {{name}}",
   "attach.list": "待发送的文件",
   "attach.sent_list": "随此消息发送的文件",
+  "attach.held_list": "此消息中的文件",
   "attach.note": "chela 会在需要时打开这些文件。",
   "attach.name_only": "仅名称",
   "attach.name_only_long": "chela 无法直接读取 PDF、Excel 或 Word 文件的内容，但仍可以移动或重命名它们。",

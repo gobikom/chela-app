@@ -6,7 +6,7 @@ import { FILE_DRAG } from "../bridge/attach";
 import { AttachButton, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, useAttachments, type Attachments } from "./AttachFiles";
 
 type Host = { __TAURI_INTERNALS__?: unknown };
-const found = (...names: string[]) => ({ files: names.map((name) => ({ name, nameOnly: false })), pictures: 0, outside: 0, unusable: 0 });
+const found = (...names: string[]) => ({ files: names.map((name) => ({ name, nameOnly: false })), pictures: 0, outside: 0, unusable: 0, over: 0 });
 function host(invoke: () => Promise<unknown>) {
   const spy = vi.fn(invoke);
   (window as unknown as Host).__TAURI_INTERNALS__ = { invoke: spy };
@@ -17,7 +17,7 @@ afterEach(() => { delete (window as unknown as Host).__TAURI_INTERNALS__; });
 function Harness({ folder, active = true, disabled = false }: { folder: string | null; active?: boolean; disabled?: boolean }) {
   const [value, setValue] = useState<Attachments>(NO_ATTACHMENTS);
   const attach = useAttachments({ folder, value, onChange: setValue, active, disabled });
-  return <div data-composer><DropOverlay attach={attach} /><AttachNotices attach={attach} /><FileChips attach={attach} /><AttachButton attach={attach} /></div>;
+  return <div data-composer><DropOverlay attach={attach} /><AttachNotices attach={attach} /><FileChips attach={attach} /><AttachButton attach={attach} />{attach.available && <button type="button" onClick={attach.clear}>Sent</button>}</div>;
 }
 const add = () => screen.getByRole("button", { name: "Add files" });
 const drag = (detail: string) => act(() => { window.dispatchEvent(new CustomEvent(FILE_DRAG, { detail })); });
@@ -55,6 +55,66 @@ describe("Add files", () => {
     await act(async () => answer(found("a.txt")));
     view.rerender(<Harness folder="~/Work" />);
     expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  const close = () => screen.getAllByRole("button", { name: "Close this message" });
+  const notice = (key: string) => document.querySelector(`[data-attach-notice="${key}"]`);
+
+  it("closes one notice at a time and keeps focus: the next notice, then \"Add files\"", async () => {
+    host(async () => ({ ...found("a.txt"), pictures: 1, outside: 2, over: 4 }));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByRole("button", { name: "Remove a.txt" });
+    expect(close()).toHaveLength(3);
+    fireEvent.click(close()[0]!);
+    expect(notice("picture")).toBeNull();
+    expect(notice("outside")).not.toBeNull();
+    expect(notice("limit")).not.toBeNull();
+    await waitFor(() => expect(close()[0]).toHaveFocus());
+    // The last in the list: focus goes to the one before it.
+    fireEvent.click(close()[1]!);
+    await waitFor(() => expect(close()[0]).toHaveFocus());
+    expect(notice("outside")).not.toBeNull();
+    fireEvent.click(close()[0]!);
+    await waitFor(() => expect(add()).toHaveFocus());
+    expect(screen.queryByRole("button", { name: "Close this message" })).toBeNull();
+  });
+
+  it("counts what the desktop did not look at into the limit", async () => {
+    host(async () => ({ ...found(...Array.from({ length: 12 }, (_, i) => `f${i}.txt`)), over: 150 }));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByText(/^152 files were not added/);
+    expect(notice("unusable")).toBeNull();
+  });
+
+  it("ignores an answer that arrives after the message was sent, and can ask again at once", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const invoke = host(() => new Promise((resolve) => { answer = resolve; }));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    const late = answer;
+    fireEvent.click(screen.getByRole("button", { name: "Sent" }));
+    fireEvent.click(add());
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => late({ ...found("old.txt"), pictures: 1 }));
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(notice("picture")).toBeNull();
+    // The old answer did not release the new request: a third press still asks nothing.
+    fireEvent.click(add());
+    expect(invoke).toHaveBeenCalledTimes(2);
+    await act(async () => answer(found("new.txt")));
+    expect(screen.getByRole("button", { name: "Remove new.txt" })).toBeInTheDocument();
+  });
+
+  it("can ask again after a failure", async () => {
+    const invoke = host(async () => { throw "attach_failed"; });
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByText("The files couldn't be added. Try again.");
+    fireEvent.click(add());
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+    await screen.findByText("The files couldn't be added. Try again.");
   });
 
   it("says when the dialog could not open", async () => {

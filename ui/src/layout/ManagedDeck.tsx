@@ -1101,16 +1101,19 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // Cards of tasks that are gone live on Home; a listed task shows its own in its view.
   const homeNotices = Object.entries(held)
     .filter(([id, copy]) => copy.failed && !tasks.some((task) => task.task === id))
-    .map(([task, copy]) => ({ task, text: copy.shown?.files?.typed ?? copy.shown?.text ?? copy.text, written: copy.sent === true }));
+    .map(([task, copy]) => ({ task, text: copy.shown?.files?.typed ?? copy.shown?.text ?? copy.text, files: copy.shown?.files?.list, written: copy.sent === true }));
+  // Home's box holds words and the files shown with them (those of the folder it is on).
+  const homeBoxEmpty = draft === "" && !(homeFiles.folder === (selectedBot?.folder ?? homeFolder) && homeFiles.files.length > 0);
   const putNoticeInBox = (task: string) => {
     const copy = held[task];
-    if (!copy || draft !== "") return;
+    if (!copy || !homeBoxEmpty) return;
     setDraft(copy.shown?.files?.typed ?? copy.shown?.text ?? copy.text);
-    // The files come back with the words, and the folder they belong to.
+    // The files come back with the words, and the folder they belong to; a message without files gets none.
     const files = copy.shown?.files;
-    if (files?.folder) {
-      setHomeFiles({ folder: files.folder, files: files.list });
-      if (!selectedBot) setPickedFolder(files.folder);
+    setHomeFiles(files?.folder ? { folder: files.folder, files: files.list } : NO_ATTACHMENTS);
+    if (files?.folder && selectedBot?.folder !== files.folder) {
+      setSelectedBotId(null); // a bot in another folder would hide the files
+      setPickedFolder(files.folder);
     }
     patchHeld(task, () => null);
     setViewing(null);
@@ -1324,7 +1327,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           firstPromptSent={held[task.task]?.sent === true}
           firstPromptFailed={held[task.task]?.failed === true}
           firstPromptWritten={held[task.task]?.sent === true}
-          boxEmpty={draft === ""}
+          boxEmpty={homeBoxEmpty}
           onPutFirstPrompt={() => putNoticeInBox(task.task)}
           onFirstPromptFailed={() => patchHeld(task.task, (now) => (now.failed ? now : { ...now, failed: true }))}
           firstPromptMessage={held[task.task]?.message ?? null}

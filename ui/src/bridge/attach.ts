@@ -8,7 +8,7 @@ import { desktopInvoke } from "./desktop";
 export type AttachedFile = { name: string; nameOnly: boolean };
 export type AttachSource = "dialog" | "drop";
 export type AttachResult =
-  | { kind: "found"; files: AttachedFile[]; pictures: number; outside: number; unusable: number }
+  | { kind: "found"; files: AttachedFile[]; pictures: number; outside: number; unusable: number; over: number }
   | { kind: "cancelled" }
   /** Another system dialog is open, or this one closed a moment ago. */
   | { kind: "wait" }
@@ -29,11 +29,11 @@ export async function attachFiles(folder: string, source: AttachSource): Promise
   try {
     const answer = await invoke("attach_files", { folder, source });
     if (answer === null) return { kind: "cancelled" };
-    const found = answer as { files?: unknown; pictures?: unknown; outside?: unknown; unusable?: unknown } | undefined;
-    if (!found || !Array.isArray(found.files) || !found.files.every(file) || !count(found.pictures) || !count(found.outside) || !count(found.unusable)) {
+    const found = answer as { files?: unknown; pictures?: unknown; outside?: unknown; unusable?: unknown; over?: unknown } | undefined;
+    if (!found || !Array.isArray(found.files) || !found.files.every(file) || !count(found.pictures) || !count(found.outside) || !count(found.unusable) || !count(found.over)) {
       return { kind: "failed" };
     }
-    return { kind: "found", files: found.files.map((f) => ({ name: f.name, nameOnly: f.nameOnly })), pictures: found.pictures, outside: found.outside, unusable: found.unusable };
+    return { kind: "found", files: found.files.map((f) => ({ name: f.name, nameOnly: f.nameOnly })), pictures: found.pictures, outside: found.outside, unusable: found.unusable, over: found.over };
   } catch (e) {
     return typeof e === "string" && WAIT_CODES.includes(e) ? { kind: "wait" } : { kind: "failed" };
   }

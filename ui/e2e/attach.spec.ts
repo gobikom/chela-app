@@ -6,9 +6,9 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 // ten-file limit, and what is actually sent. The host's checks are tested in desktop/src-tauri/src/attach.rs.
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 
-type Found = { files: { name: string; nameOnly: boolean }[]; pictures: number; outside: number; unusable: number };
+type Found = { files: { name: string; nameOnly: boolean }[]; pictures: number; outside: number; unusable: number; over: number };
 type HostWindow = typeof window & { __TAURI_INTERNALS__?: unknown; __asked: { folder: string; source: string }[]; __found: unknown };
-const found = (names: string[], more: Partial<Found> = {}): Found => ({ files: names.map((name) => ({ name, nameOnly: name.endsWith(".pdf") })), pictures: 0, outside: 0, unusable: 0, ...more });
+const found = (names: string[], more: Partial<Found> = {}): Found => ({ files: names.map((name) => ({ name, nameOnly: name.endsWith(".pdf") })), pictures: 0, outside: 0, unusable: 0, over: 0, ...more });
 const answerWith = (page: Page, reply: Found) => page.evaluate((r) => { (window as unknown as HostWindow).__found = r; }, reply);
 const asked = (page: Page) => page.evaluate(() => (window as unknown as HostWindow).__asked);
 const drag = (page: Page, what: string) => page.evaluate((detail) => window.dispatchEvent(new CustomEvent("chela-files", { detail })), what);
@@ -64,6 +64,13 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(home.getByRole("button", { name: "Remove reports/invoice 0412.pdf" })).toBeFocused();
     await home.getByRole("button", { name: "Remove notes.txt" }).press("Enter");
     await expect(home.getByRole("button", { name: "Remove reports/invoice 0412.pdf" })).toBeFocused();
+    await expect(chips).toHaveCount(1);
+    // With the last chip gone, focus is back on "Add files", which adds them again for the send.
+    await home.getByRole("button", { name: "Remove reports/invoice 0412.pdf" }).press("Enter");
+    await expect(chips).toHaveCount(0);
+    await expect(add).toBeFocused();
+    await answerWith(page, found(["reports/invoice 0412.pdf"]));
+    await page.keyboard.press("Enter");
     await expect(chips).toHaveCount(1);
 
     await page.locator("#home-input").fill("Sum these");

@@ -1630,6 +1630,7 @@
   "attach.remove": "Remove {{name}}",
   "attach.list": "Files to send",
   "attach.sent_list": "Files sent with this message",
+  "attach.held_list": "Files in this message",
   "attach.note": "chela opens these files when it needs them.",
   "attach.name_only": "Name only",
   "attach.name_only_long": "chela can't read inside PDF, Excel or Word files directly. It can still move or rename them.",

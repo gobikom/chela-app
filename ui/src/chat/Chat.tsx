@@ -622,7 +622,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
         </p>
         {firstPrompt !== null && firstPromptFailed && (
-          <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} written={firstPromptWritten} boxEmpty={boxEmpty}
+          <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} files={firstPromptDisplay?.files?.list} written={firstPromptWritten} boxEmpty={boxEmpty}
             onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
         )}
         {/* Always mounted, like the other live regions: the banner and the alert appear only when something is wrong. */}

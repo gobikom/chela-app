@@ -8,6 +8,7 @@ import { CopyCommand } from "../ui/CopyCommand";
 import { ChatHistoryNotices, type HistoryNotices } from "./chat-history";
 import { AllowAllChip } from "./AllowAll";
 import { HomeComposer, type Confirmed } from "./Composer";
+import type { AttachedFile } from "../bridge/attach";
 import { DropOverlay, NO_ATTACHMENTS, useAttachments, type Attachments } from "./AttachFiles";
 import { botName } from "./BotMenu";
 import { TaskMenu } from "./TaskMenu";
@@ -65,7 +66,7 @@ export type HomeProps = {
   /** This Home's own create is waiting. */
   sending: boolean;
   /** Held first messages of tasks that are gone, never taken by the bridge: read-only cards, each owned by its task. */
-  notSent: { task: string; text: string; written: boolean }[];
+  notSent: { task: string; text: string; files?: readonly AttachedFile[]; written: boolean }[];
   onPutNotSent: (task: string) => void;
   onDismissNotSent: (task: string) => void;
   /** The i18n key of why the last create was refused; the draft is still here. */
@@ -118,8 +119,8 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
       <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10">
         <h1 className="text-center text-28 font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
         {restored.length > 0 && onOpenClosed && onDismissRestored && <RestoredBanner chats={restored} onOpen={onOpenClosed} onDismiss={onDismissRestored} />}
-        {notSent.map(({ task, text, written }) => (
-          <NotSentCard key={task} id={`home-notsent-${task}`} text={text} written={written} boxEmpty={draft === ""}
+        {notSent.map(({ task, text, files, written }) => (
+          <NotSentCard key={task} id={`home-notsent-${task}`} text={text} files={files} written={written} boxEmpty={draft === "" && attach.files.length === 0}
             onPut={() => onPutNotSent(task)} onDismiss={() => onDismissNotSent(task)} />
         ))}
         <p role="status" className={full ? noticeClasses({ tone: "warn", className: "[overflow-wrap:anywhere]" }) : "sr-only"} data-home-full={full ? "" : undefined}>
@@ -140,7 +141,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
             <p className="text-text2">{t("ai.keys.note")}</p>
           </Notice>
         )}
-        <HomeComposer attach={onAttachments ? attach : undefined} value={draft} onChange={onDraft} onSend={onSend} reason={reason} folder={folder} recent={recent}
+        <HomeComposer attach={onAttachments ? attach : undefined} value={draft} onChange={onDraft} onSend={(confirmed) => { attach.forget(); onSend(confirmed); }} reason={reason} folder={folder} recent={recent}
           onFolder={onFolder} busy={sending || busy} frozen={sending || (creating ?? busy)} focusKey={focusKey} modelOpen={modelOpen} onModelOpened={onModelOpened}
           folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined}
           bot={selectedBot ? { emoji: selectedBot.emoji, name: botName(selectedBot, t("bots.unshown")), onClear: () => onSelectBot?.(null) } : undefined} />

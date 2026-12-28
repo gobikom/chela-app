@@ -75,6 +75,8 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `Dialog` | A modal dialog (`rounded-2xl`, `shadow-modal`, `raised` surface, 460px, a dimmed scrim): portal, the page behind is `inert`, Tab stays inside, Esc calls `onEscape` (default `onClose`; a caller whose work cannot be undone passes a no-op), focus goes to `[data-autofocus]` and comes back to the opener when the caller returns it. Used by the sign-in dialog (#434). |
 | `ScrollFade` | A scroll area that shows a fade while more content is below. |
 | `CopyCommand` | A fixed command with a Copy button. Never pass user or chela text. |
+| `FileChip` | A file by name in a list (`li`, `rounded-md`): plain, with a `tag` (a limit of this file, such as "Name only": warn label and alert glyph), and removable (`onRemove` + `removeLabel`). A long name is truncated, whole in its tooltip. |
+| `DropSurface` | Where files being dragged would land (`rounded-xl`, 2px dashed `ring` edge, `title` and optional `hint`). It takes no events; the caller shows it only while a drag is over. |
 | `ChelaMark`, `Icon` | The brand mark (no tile in the app) and stroke icons. |
 | `ProviderTile` | The 16px tile with the first letter of an AI service, beside a model name. Tokens only (accent tint, `accent-t`); flat inside an `aria-disabled` chip. Decoration: the service is also named in words. |
 
