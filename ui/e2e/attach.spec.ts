@@ -88,6 +88,22 @@ for (const scheme of ["light", "dark"] as const) {
     await axe(page, "sent");
   });
 
+  test(`${scheme}: files held for another folder are named on Home, and can be removed`, async ({ page }) => {
+    await start(page, scheme);
+    const home = page.locator("[data-home]");
+    await answerWith(page, found(["a.csv", "notes.txt"]));
+    await home.getByRole("button", { name: "Add files" }).click();
+    await expect(home.locator("[data-file]")).toHaveCount(2);
+    await page.locator('[data-chips="home"] [data-chip="folder"]').click();
+    await page.getByText("~/Documents/shop").last().click();
+    await page.keyboard.press("Escape");
+    await expect(home.locator("[data-held-elsewhere]")).toContainText("2 files from Downloads are not in this message.");
+    await axe(page, "held line");
+    await home.getByRole("button", { name: "Remove", exact: true }).press("Enter");
+    await expect(home.locator("[data-held-elsewhere]")).toHaveCount(0);
+    await expect(home.getByRole("button", { name: "Add files" })).toBeFocused();
+  });
+
   test(`${scheme}: in a task, drop files, stop at ten, send`, async ({ page }) => {
     const bridge = await start(page, scheme);
     await page.locator("#home-input").fill("Plan my folder");
@@ -119,6 +135,98 @@ for (const scheme of ["light", "dark"] as const) {
     expect(text.split("\n").filter((line) => line.startsWith('- "'))).toHaveLength(10);
     expect(prompts(bridge.sent)[1]).not.toHaveProperty("shown");
     await expect(composer.locator("[data-file]")).toHaveCount(0);
+  });
+}
+
+// The smallest window with everything "Add files" can put above the message box: ten files (some name-only), all four
+// refusals, and a card. The box, "Add files" and Send stay on screen and the app frame never scrolls.
+const CROWD = found(Array.from({ length: 10 }, (_, i) => (i % 2 === 0 ? `invoice-${i}.pdf` : `a rather long report about the month ${i}.txt`)), { pictures: 1, outside: 1, unusable: 1, over: 2 });
+
+async function fits(page: Page, step: string) {
+  const composer = page.locator("[data-composer]:visible");
+  const parts = { box: composer.locator("textarea"), add: composer.locator("[data-attach]"), send: composer.locator("button.rounded-full, [data-task-action=send]").last() };
+  for (const [name, part] of Object.entries(parts)) {
+    await expect(part, `${step}: ${name}`).toBeInViewport({ ratio: 1 });
+  }
+  // Nothing that frames the app has moved; Home's own page is the one thing that may scroll.
+  const moved = await composer.evaluate((form) => {
+    const out: string[] = [];
+    for (let el = form.parentElement; el; el = el.parentElement) if (el.scrollTop !== 0 && !el.matches("[data-home]")) out.push(el.tagName + " " + el.className);
+    return out;
+  });
+  expect(moved, `${step}: scrolled`).toEqual([]);
+}
+const LINES = Array.from({ length: 12 }, (_, i) => `line ${i}`).join("\n");
+
+for (const lang of ["en", "th"] as const) {
+  test.describe(`${lang}: a crowded message box at 960x640`, () => {
+    test.beforeEach(async ({ page }) => { await page.addInitScript((code) => localStorage.setItem("lang", code), lang); });
+
+    test("on Home, alone and under a not-sent card", async ({ page }) => {
+      const bridge = await start(page, "light");
+      const add = page.locator("[data-home] [data-attach]");
+      await answerWith(page, CROWD);
+      await add.click();
+      await expect(page.locator("[data-attach-notice]")).toHaveCount(4);
+      await page.locator("#home-input").fill(LINES);
+      await fits(page, "Home");
+      await axe(page, "crowded Home");
+      // Every notice's close button can be reached by keyboard: focus scrolls it into its area.
+      for (const close of await page.locator("[data-attach-dismiss]").all()) {
+        await close.focus();
+        await expect(close).toBeInViewport({ ratio: 1 });
+      }
+      // A first message whose task vanishes leaves its card above a second crowd.
+      bridge.failStart = "plain";
+      await page.locator("#home-input").press("Enter");
+      // The card is first on the failed task's own view; once the task is gone it is on Home.
+      await expect(page.locator("[data-not-sent]")).toBeVisible();
+      bridge.manage({ type: "snapshot", tasks: [], recent_folders: ["~/Downloads"], sandbox_choice: true });
+      await page.locator('[data-task-action="new"]').first().click();
+      await expect(page.locator("[data-not-sent]")).toBeVisible();
+      await add.click();
+      await expect(page.locator("[data-attach-notice]")).toHaveCount(4);
+      await page.locator("#home-input").fill(LINES);
+      await fits(page, "Home with a not-sent card");
+    });
+
+    test("in a task, with an approval card", async ({ page }) => {
+      const bridge = await start(page, "light");
+      bridge.holdTurn = true;
+      await page.locator("#home-input").fill("Plan my folder");
+      await page.locator("#home-input").press("Enter");
+      await expect.poll(() => prompts(bridge.sent).length).toBe(1);
+      const composer = page.locator("[data-composer]:visible");
+      await expect(composer.locator("[data-attach]")).toBeEnabled();
+      await answerWith(page, CROWD);
+      await composer.locator("[data-attach]").click();
+      await expect(page.locator("[data-attach-notice]")).toHaveCount(4);
+      await composer.locator("textarea").fill(LINES);
+      await fits(page, "task");
+      bridge.push({ type: "approval_asked", id: "a1", nonce: "n-a1", tool: "bash", action: "mkdir -p 2026-01", action_masked: true, reason: "r" });
+      await expect(page.getByRole("log")).toContainText("mkdir -p 2026-01");
+      await fits(page, "task with an approval card");
+      // The answer buttons stay reachable without scrolling the log.
+      for (const answer of await page.getByRole("log").locator("button").filter({ has: page.locator("kbd") }).all()) {
+        await expect(answer).toBeInViewport({ ratio: 1 });
+      }
+      await axe(page, "crowded task");
+      // Answered: the refusals are still there.
+      await page.getByRole("log").locator("button[aria-keyshortcuts]").last().click();
+      bridge.push({ type: "approval_resolved", id: "a1", decision: "reject", error: null });
+      await expect(page.locator("[data-attach-notice]").first()).toBeVisible();
+    });
+
+    test("in a task that could not start, with its not-sent card", async ({ page }) => {
+      const bridge = await start(page, "light");
+      await answerWith(page, CROWD);
+      await page.locator("[data-home] [data-attach]").click();
+      bridge.failStart = "plain";
+      await page.locator("#home-input").fill("Plan my folder");
+      await page.locator("#home-input").press("Enter");
+      await expect(page.locator("[data-not-sent]")).toBeVisible();
+      await fits(page, "failed task with a not-sent card");
+    });
   });
 }
 

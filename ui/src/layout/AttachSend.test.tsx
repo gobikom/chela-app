@@ -82,6 +82,20 @@ describe("a task's composer", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("says why Send does nothing while there are files and no words", async () => {
+    const user = userEvent.setup();
+    chat();
+    expect(send()).not.toHaveAccessibleDescription();
+    await user.click(add());
+    expect(send()).toHaveAttribute("aria-disabled", "true");
+    expect(send()).toHaveAccessibleDescription(en["home.reason.empty"]);
+    await user.click(send());
+    expect(client.send).not.toHaveBeenCalled();
+    await user.type(message(), "Sum");
+    expect(send()).toBeEnabled();
+    expect(send()).not.toHaveAttribute("aria-disabled");
+  });
+
   it("sends the files with a /skill, and the bubble shows what was typed", async () => {
     await typeAndSend("/review these two");
     expect(client.send).toHaveBeenLastCalledWith({ type: "prompt", text: composeWithFiles("these two", files("a.csv", "b.txt")), skill: "review" });
@@ -193,6 +207,33 @@ describe("the app", () => {
     expect(chips()).toEqual(["a.csv", "b.txt"]);
   });
 
+  it("says on Home that another folder's files are held, sends without them, and keeps them", async () => {
+    const { started } = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    await user.click(add());
+    await chooseFolder(user, "~/other");
+    const held = () => document.querySelector("[data-held-elsewhere]");
+    expect(held()).toHaveTextContent("2 files from shop are not in this message. Adding files here replaces them.");
+    await sendFromHome(user, "one");
+    const socket = started();
+    await waitFor(() => expect(prompts(socket)).toHaveLength(1));
+    expect(prompts(socket)[0]!.text).toBe("one");
+    await user.click(plusButton());
+    expect(held()).toHaveTextContent("2 files from shop");
+    await chooseFolder(user, "~/shop");
+    expect(held()).toBeNull();
+    expect(chips()).toEqual(["a.csv", "b.txt"]);
+    // Adding in the other folder replaces the held ones, as the line said.
+    await chooseFolder(user, "~/other");
+    answer = async () => found("newer.md");
+    await user.click(add());
+    expect(held()).toBeNull();
+    await chooseFolder(user, "~/shop");
+    expect(chips()).toEqual([]);
+    expect(held()).toHaveTextContent("1 file from other is not in this message. Adding files here replaces it.");
+  });
+
   it("keeps the files through the \"Allow all\" confirmation", async () => {
     const { creates, started } = app();
     const user = userEvent.setup();
@@ -295,7 +336,7 @@ describe("the app", () => {
     expect(chips()).toEqual([]);
     await showCard(user, where);
     expect(put()).toHaveAttribute("aria-disabled", "true");
-    expect(put()).toHaveAccessibleDescription(expect.stringContaining(en["notsent.put_reason"]));
+    expect(put()).toHaveAccessibleDescription(expect.stringContaining(en[where === "task" ? "notsent.put_reason_new_task" : "notsent.put_reason"]));
     await user.click(put());
     if (where === "task") await user.click(plusButton());
     expect(message()).toHaveValue("");

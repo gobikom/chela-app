@@ -266,6 +266,19 @@ function SendFailed({ held, canRetry, client, onSent, onSkill, files }: { held: 
 }
 
 /** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
+/** Files but no words: a message still needs text, and Send says so (as Home does) rather than only greying out. */
+function WordsNeeded({ needed, children }: { needed: boolean; children: ReactNode }) {
+  const { t } = useTranslation();
+  const empty = useAuiState((s) => s.composer.text.trim() === "");
+  if (!needed || !empty) return children;
+  return (
+    <TipButton reason={t("home.reason.empty")} side="above-end" className={buttonClasses({ shape: "round" })}>
+      <span className="sr-only">{t("chat.send")}</span>
+      <SendGlyph />
+    </TipButton>
+  );
+}
+
 function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
   const aui = useAui();
   useEffect(() => {
@@ -554,7 +567,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     // A long draft grows to six lines, then scrolls inside the box: it must never push the page past the window.
     maxRows: 6,
     placeholder: t("chat.placeholder"),
-    className: "min-h-[3rem] max-h-[10rem] w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none forced-colors:focus:[outline-style:none]",
+    className: "min-h-[3rem] max-h-[10rem] [@media(max-height:700px)]:max-h-24 w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none forced-colors:focus:[outline-style:none]",
   };
 
   return (
@@ -580,7 +593,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           aria-label={t("chat.log")}
           aria-live="off"
           aria-busy={running}
-          className={`flex-1 overflow-y-auto px-4 pt-4 ${LOG_ROOM} focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2`}
+          className={`min-h-16 flex-1 overflow-y-auto px-4 pt-4 ${LOG_ROOM} focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2`}
         >
           {!startFailed && (
             <ThreadPrimitive.Empty>
@@ -622,8 +635,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
         </p>
         {firstPrompt !== null && firstPromptFailed && (
-          <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} files={firstPromptDisplay?.files?.list} written={firstPromptWritten} boxEmpty={boxEmpty}
-            onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
+          <div className="min-h-14 overflow-y-auto">
+            <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} files={firstPromptDisplay?.files?.list} written={firstPromptWritten} boxEmpty={boxEmpty} boxElsewhere
+              onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
+          </div>
         )}
         {/* Always mounted, like the other live regions: the banner and the alert appear only when something is wrong. */}
         <div role="status">
@@ -662,7 +677,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div role="status" className={toast ? `mx-4 self-end rounded-md border border-line bg-raised px-2 py-1 text-xs ${toast === "failed" ? "text-warn" : "text-fg"}` : "sr-only"}>
           {toast === "copied" ? t("copy.copied") : toast === "failed" ? t("copy.failed") : ""}
         </div>
-        <div className={attach.refused ? "px-3" : undefined}><AttachNotices attach={attach} /></div>
+        {/* In a short window a waiting approval needs the room, so the refusals step aside until it is answered. */}
+        <div className={attach.refused ? `flex min-h-14 flex-col px-3 ${cards.length > 0 ? "[@media(max-height:700px)]:hidden" : ""}` : undefined}><AttachNotices attach={attach} /></div>
         <ComposerPrimitive.Root data-composer className={`m-3 ${COMPOSER_BOX}`}>
           <FileChips attach={attach} />
           <label htmlFor={composerId} className="sr-only">
@@ -688,12 +704,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                 <SendGlyph />
               </TipButton>
             ) : (
-              <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
-                <Button shape="round">
-                  <span className="sr-only">{t("chat.send")}</span>
-                  <SendGlyph />
-                </Button>
-              </ComposerPrimitive.Send>
+              <WordsNeeded needed={attach.files.length > 0 && !inputDisabled}>
+                <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
+                  <Button shape="round">
+                    <span className="sr-only">{t("chat.send")}</span>
+                    <SendGlyph />
+                  </Button>
+                </ComposerPrimitive.Send>
+              </WordsNeeded>
             )}
           </div>
         </ComposerPrimitive.Root>

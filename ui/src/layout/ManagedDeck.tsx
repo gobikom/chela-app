@@ -681,8 +681,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         setAllowAll(false);
         setStartedAll((ids) => [...ids, added.task]);
       }
-      // Continue in chela and a bot's setup (shown set, no files) leave Home's own draft alone.
-      if (!shown || shown.files) { setDraft(""); setHomeFiles(NO_ATTACHMENTS); }
+      // Continue in chela and a bot's setup (shown set, no files) leave Home's own draft alone. Only files that went with
+      // the message are taken out: ones held for another folder stay.
+      if (!shown || shown.files) setDraft("");
+      if (shown?.files) setHomeFiles(NO_ATTACHMENTS);
       setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
     }
     if (followedRow) {

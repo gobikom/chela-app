@@ -118,7 +118,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
     <DropOverlay attach={attach} />
     <div className="min-h-0 min-w-0 flex-1 overflow-auto" data-home>
-      <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10">
+      <div className="mx-auto flex min-h-full w-full max-w-[780px] flex-col gap-5 px-8 pb-16 pt-10 [@media(max-height:700px)]:gap-3 [@media(max-height:700px)]:pt-4">
         <h1 className="text-center text-28 font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
         {restored.length > 0 && onOpenClosed && onDismissRestored && <RestoredBanner chats={restored} onOpen={onOpenClosed} onDismiss={onDismissRestored} />}
         {notSent.map(({ task, text, files, written }) => (

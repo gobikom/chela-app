@@ -81,6 +81,56 @@ describe("Add files", () => {
     expect(screen.queryByRole("button", { name: "Close this message" })).toBeNull();
   });
 
+  it("keeps the notices when a chip is removed", async () => {
+    host(async () => ({ ...found("a.txt", "b.txt"), pictures: 1 }));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    fireEvent.click(await screen.findByRole("button", { name: "Remove a.txt" }));
+    expect(notice("picture")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Remove b.txt" }));
+    expect(notice("picture")).not.toBeNull();
+  });
+
+  it.each([["~/Work", "Work"], ["~/bad\u202Ename", en["attach.other_folder"]]])("shows that files of %j are held, and removes them", async (folder, shown) => {
+    host(async () => found("a.txt"));
+    const view = render(<Harness folder={folder} />);
+    fireEvent.click(add());
+    await screen.findByRole("button", { name: "Remove a.txt" });
+    view.rerender(<Harness folder="~/Other" />);
+    const held = document.querySelector("[data-held-elsewhere]")!;
+    expect(held).toHaveTextContent(`1 file from ${shown} is not in this message.`);
+    expect(held.textContent).not.toContain("\u202E");
+    const remove = screen.getByRole("button", { name: en["attach.elsewhere_remove"] });
+    expect(remove).toHaveAccessibleDescription(expect.stringContaining("is not in this message"));
+    fireEvent.click(remove);
+    await waitFor(() => expect(add()).toHaveFocus());
+    view.rerender(<Harness folder={folder} />);
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("keeps the whole name of a chip whose middle is cut", async () => {
+    const name = "reports/a very long name for the quarterly expenses.xlsx";
+    host(async () => found(name));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByRole("button", { name: `Remove ${name}` });
+    const shown = document.querySelector("[data-file] bdi")!;
+    expect(shown).toHaveAttribute("title", name);
+    expect(shown.textContent).toBe(name);
+    // The end, with the extension, is its own piece: only what is before it shrinks.
+    expect(shown.lastElementChild).toHaveTextContent("nses.xlsx");
+  });
+
+  it.each(["data-palette", "role"])("adds nothing from a drop while something covers the box (%s)", (attribute) => {
+    const invoke = host(async () => found("a.txt"));
+    const cover = attribute === "role" ? { role: "dialog" } : { [attribute]: true };
+    render(<><div {...cover} /><Harness folder="~/Work" /></>);
+    drag("enter");
+    expect(screen.queryByText("Drop files to add them")).toBeNull();
+    drag("drop");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("counts what the desktop did not look at into the limit", async () => {
     host(async () => ({ ...found(...Array.from({ length: 12 }, (_, i) => `f${i}.txt`)), over: 150 }));
     render(<Harness folder="~/Work" />);
@@ -141,15 +191,6 @@ describe("Add files", () => {
   it.each([{ active: false }, { disabled: true }])("ignores a drag when %j", (props) => {
     const invoke = host(async () => found("a.txt"));
     render(<Harness folder="~/Work" {...props} />);
-    drag("enter");
-    expect(screen.queryByText("Drop files to add them")).toBeNull();
-    drag("drop");
-    expect(invoke).not.toHaveBeenCalled();
-  });
-
-  it("ignores a drag while a dialog is open", () => {
-    const invoke = host(async () => found("a.txt"));
-    render(<><div role="dialog" /><Harness folder="~/Work" /></>);
     drag("enter");
     expect(screen.queryByText("Drop files to add them")).toBeNull();
     drag("drop");
