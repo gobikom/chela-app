@@ -19,7 +19,7 @@ import { usePolled } from "./usePolled";
 import { useBlocked } from "./useBlocked";
 
 /** Whether anything can still change without the person: chela is running it (started here or before), or is about to stop. */
-const moving = (list: Detail) => list.state === "running" || list.state === "elsewhere" || list.checking || list.runProblem === "busy_elsewhere"
+const moving = (list: Detail) => list.state === "running" || list.checking || list.runProblem === "busy_elsewhere"
   || list.driver !== "none" || list.jobs.some((job) => job.status === "cancelling");
 
 type Ask = { kind: "stop" } | { kind: "drop" } | { kind: "remove" } | { kind: "anyway" } | { kind: "cancel"; n: number };
@@ -229,7 +229,11 @@ export function DetailView({ id }: { id: string }) {
       )}
       {list.state === "elsewhere" && (
         <Notice tone="info" title={t("jobs.else.title")}>
-          <span>{t("jobs.else.body")}</span>
+          <span>{t(list.checking ? "jobs.else.body" : "jobs.else.stale")}</span>
+          {/* No longer checked: Continue is offered, and says so if chela is still at it. */}
+          {!list.checking && counted && !blocked && !cantContinue && (
+            <Button variant="primary" className="mt-1 self-start" aria-disabled={acting || undefined} onClick={goOn}>{t("jobs.re.continue")}</Button>
+          )}
           <Button variant="secondary" className="mt-1 self-start" onClick={() => setAsk({ kind: "drop" })}>{t("jobs.re.drop")}</Button>
         </Notice>
       )}

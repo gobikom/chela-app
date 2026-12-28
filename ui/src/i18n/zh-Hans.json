@@ -1728,6 +1728,7 @@
   "jobs.run.keep": "清单进行时请保持 chela app 打开。",
   "jobs.else.title": "chela 仍在继续处理此清单（之前开始的）",
   "jobs.else.body": "此页面会持续检查。如果处理停止时还有任务未完成，您可以在这里继续此清单。",
+  "jobs.else.stale": "chela app 无法查看进度，已停止检查。如果 chela 已不再处理，您可以继续此清单。",
   "jobs.st.queued": "未开始",
   "jobs.st.active": "处理中",
   "jobs.st.done": "已完成",

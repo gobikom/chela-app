@@ -1728,6 +1728,7 @@
   "jobs.run.keep": "実行中は chela app を開いたままにしてください。",
   "jobs.else.title": "chela は前回からこのリストの処理を続けています",
   "jobs.else.body": "この画面は確認を続けます。ジョブが残ったまま処理が止まった場合は、ここからリストを続けられます。",
+  "jobs.else.stale": "chela app は状況を確認できないため、確認をやめました。chela の処理が止まっていれば、このリストを続行できます。",
   "jobs.st.queued": "未開始",
   "jobs.st.active": "作業中",
   "jobs.st.done": "完了",

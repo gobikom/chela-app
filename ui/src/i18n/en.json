@@ -1728,6 +1728,7 @@
   "jobs.run.keep": "Keep chela app open while the list is running.",
   "jobs.else.title": "chela is still working on this list from before",
   "jobs.else.body": "This screen keeps checking. If the work stops with jobs left, you can continue the list here.",
+  "jobs.else.stale": "chela app couldn’t check on it and has stopped checking. If chela has stopped working on it, you can continue the list.",
   "jobs.st.queued": "Not started",
   "jobs.st.active": "Working",
   "jobs.st.done": "Done",

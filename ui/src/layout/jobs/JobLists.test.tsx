@@ -371,7 +371,7 @@ it("chela's refusal that arrives after the run started moves focus to why", asyn
 it("a list chela still works on from before says so, offers no Continue and is read until it is over", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: false });
   let state = "elsewhere";
-  answers.detail = () => ({ outcome: "detail", list: { ...list(), state, stop_cause: undefined,
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), state, stop_cause: undefined, checking: state === "elsewhere",
     jobs: [{ n: 1, text: "Fix the spelling", status: state === "elsewhere" ? "active" : "done" }] } });
   mount();
   await flush();
@@ -491,4 +491,19 @@ it("offers to read again a list whose progress can't be read", async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
   expect(asked("detail")).toBe(reads + 1);
   expect(screen.queryByRole("button", { name: "Continue list" })).toBeNull();
+});
+
+it.each([true, false])("says it is still checking a run from before only while it does (%s)", async (checking) => {
+  vi.useFakeTimers();
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), state: "elsewhere", stop_cause: undefined, checking } });
+  mount();
+  await flush();
+  act(() => rail()!.click());
+  await flush();
+  act(() => screen.getByRole("button", { name: /Notes/ }).click());
+  await flush();
+  const reads = asked("detail");
+  await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS * 2); });
+  expect(asked("detail") > reads).toBe(checking);
+  expect(screen.queryByRole("button", { name: "Continue list" }) === null).toBe(checking);
 });
