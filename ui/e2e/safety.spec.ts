@@ -102,8 +102,10 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await expect(status).toContainText(words["safety.change.changing"]);
       await composer.fill("hello");
       const send = page.getByRole("button", { name: words["chat.send"], exact: true });
-      await expect(send).toHaveAttribute("aria-disabled", "true");
-      await expect(send).toHaveAccessibleDescription(words["safety.change.changing"]);
+      // One message is held already, so the next one waits in the app's queue instead of stacking.
+      const later = page.getByRole("button", { name: words["queue.add"], exact: true });
+      await expect(later).not.toHaveAttribute("aria-disabled", "true");
+      await expect(send).toHaveCount(0);
       await expectAxeClean(page, "changing");
       await shot("changing");
 
@@ -114,9 +116,12 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await expect(page.locator("[data-safety-changed]")).toContainText(fill(words["safety.change.changed"], all));
       await expect(chip).toContainText(words["safety.short.allow-all"]);
       await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.allow-all"]);
-      await expect(send).not.toHaveAttribute("aria-disabled", "true");
       bridge.push({ type: "managed_prompt_state", id, state: "sent" });
       await expect(page.locator("[data-prompt-held]")).toHaveCount(0);
+      // Its reply starts and ends: nothing is owed, so Send is Send again.
+      bridge.push({ type: "turn_started" });
+      bridge.push({ type: "turn_ended", stop_reason: "done" });
+      await expect(send).not.toHaveAttribute("aria-disabled", "true");
       await expectAxeClean(page, "changed");
       await shot("changed");
 
