@@ -32,6 +32,7 @@ export type AtOnce = (typeof AT_ONCE)[number];
 /** The host's limits, so the form can say them before asking. The host checks again. */
 export const MAX_JOBS = 500;
 export const MAX_JOB_BYTES = 64 * 1024;
+export const MAX_LIST_BYTES = 1024 * 1024;
 export const MAX_NAME = 200;
 
 export type Summary = { id: string; name: string; folder: string; state: ListState; total: number; done: number; failed: number; waiting: number };

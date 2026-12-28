@@ -145,7 +145,7 @@ export function Palette() {
 
 function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: PaletteTask[]; opener: { current: HTMLElement | null } }) {
   const { t, i18n } = useTranslation();
-  const { show, newTask, botsSlot, historyTab } = useSection();
+  const { show, newTask, botsSlot, jobListsSlot, historyTab } = useSection();
   const changeLanguage = useLanguageChange();
   const modelChoice = useModelChoice();
   const { current: themeNow, change: changeTheme } = useThemeChange();
@@ -174,6 +174,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       run: () => newTask?.open(),
     });
     go("go-changes", t("rail.changes"), "diff", "changes files", "changes");
+    if (jobListsSlot) go("go-jobs", t("rail.jobs"), "jobs", "jobs batch lists", "jobs");
     if (botsSlot) go("go-bots", t("rail.bots"), "bot", "bots", "bots");
     go("go-skills", t("skills.page_title"), "sparkle", "skills", "skills");
     go("go-connectors", t("connectors.title"), "plug", "connectors", "connectors");
@@ -215,7 +216,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
       run: () => openSheet(opener.current),
     });
     return out;
-  }, [tasks, newTask, botsSlot, historyTab, modelChoice.canChoose, target, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
+  }, [tasks, newTask, botsSlot, jobListsSlot, historyTab, modelChoice.canChoose, target, show, t, changeLanguage, themeNow, changeTheme, openSheet, opener, helpHint]);
 
   const shown = useMemo(() => filterItems(query, items), [items, query]);
   const active = Math.min(index, Math.max(0, shown.length - 1));

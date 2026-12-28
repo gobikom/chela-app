@@ -62,6 +62,7 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 | `Select` | The one native select with a custom chevron. |
 | `Notice` | Warn / bad / info / ok message. `card` (boxed) or `strip` (under a header); optional `title`, `action`. Use `noticeClasses` only for a live region that must stay mounted. |
 | `Badge` | A status pill: neutral, accent, warn, bad, ok; `caution` is warn with an edge, for a standing warning (the "Allow all" chip); `inert` is the neutral pill with a `dim` label, for a row that cannot be acted on. |
+| `Progress` | A thin bar for "n of m done" (`accent` on `ctl-h`, `role="progressbar"`); `label` names it, `valueText` is what is read for the value. Show the same count in words beside it. |
 | `Segmented` | Pick one of a few. `kind="radio"` (a form value), `kind="toggle"` (buttons with `aria-pressed`), `fixed` for S / M / L. |
 | `Switch` | An on/off setting that applies at once. `role="switch"` button; `size` md 44x24 / sm 36x20; optional `label` + `description`. Never a checkbox for this, never hand-rolled. |
 | `Checkbox` | A choice that waits for a button (pick chats, then Import). Native checkbox, 20px box, `control` border, checked = `switch-on` fill + `switch-on-thumb` tick; optional `label` + `description`; `aria-disabled` keeps it focusable but blocks the change. Never for a setting that applies at once (use `Switch`). |

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { connectManager, type ManagementState } from "./bridge/manager-client";
 import { AppShell, TaskView, useSidebarMemory } from "./layout/AppShell";
 import { ManagedDeck } from "./layout/ManagedDeck";
+import { JobListsProvider } from "./layout/jobs/provider";
 import { ModelCatalogProvider } from "./layout/model-choice";
 import { Palette } from "./layout/Palette";
 import { PreferencesProvider, usePreferences } from "./layout/preferences";
@@ -105,6 +106,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
       save={(preferences, base) => manager?.savePreferences(preferences, base) ?? "offline"}
     >
     <SidebarMemory />
+    <JobListsProvider recentFolders={state.recentFolders} connected={state.status === "ready"} safety={state.preferences?.sandbox ?? null}>
     <ManagedDeck
         tasks={state.tasks}
         token={token}
@@ -131,6 +133,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         close={(task) => { manager?.closeTask(task); }}
         notice={notice}
       />
+    </JobListsProvider>
     {/* Like Settings, the managed palette needs the session's preferences and model catalog. */}
     <Palette />
     </PreferencesProvider>
