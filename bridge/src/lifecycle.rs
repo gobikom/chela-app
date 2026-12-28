@@ -1201,7 +1201,8 @@ async fn drive(
         // While a change waits, every message waits with it: it goes out after the change, at the
         // new level. This is the same "a change is pending" that the check below acts on, so
         // nothing that keeps the change waiting can let a message through to the old process.
-        let holding = waiting_change;
+        // Once chela has stopped nothing would ever release it, so nothing is held.
+        let holding = waiting_change && !stopped;
         let monitor_end = background.next_end().filter(|_| waiting_change);
         tokio::select! {
             () = tokio::time::sleep_until(monitor_end.unwrap_or_else(tokio::time::Instant::now)),
@@ -1390,7 +1391,11 @@ async fn drive(
                     other => other,
                 };
                 let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
-                    if was_held && let UiCommand::Prompt { ticket, .. } = &command {
+                    // One that was held, or would have been by a change still waiting, is
+                    // given back to the window that sent it.
+                    if let UiCommand::Prompt { ticket, .. } = &command
+                        && (was_held || (waiting_change && ticket.is_some()))
+                    {
                         tell(*ticket, PromptFate::NotSent);
                     }
                     fail("agent_stopped");

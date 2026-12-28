@@ -14,7 +14,7 @@ use std::{os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 use tokio::sync::broadcast;
 
 /// What the fake chela does is steered by files in its folder (`fail-<level>`, `lie-<level>`,
-/// `slow-<level>`, `no-id`, `end-helper`) and by words in a prompt. It records its starts and what it was sent.
+/// `slow-<level>`, `no-id`, `end-helper`, `crash`) and by words in a prompt. It records its starts and what it was sent.
 const FAKE: &str = r#"#!/bin/sh
 [ "$1" = doctor ] && exit 2
 D='@DIR@'
@@ -73,6 +73,12 @@ while IFS= read -r line; do
             say '"type":"subagent_start","call_id":"c1","agent":"general"'
             say '"type":"turn_end","stop_reason":"done"'
             say '"type":"approval_request","id":"a1","action_hash":"h","tool":"bash","action":"ls"' ;;
+        *CRASHY*) say '"type":"turn_start"'
+            say '"type":"subagent_start","call_id":"c1","agent":"general"'
+            say '"type":"turn_end","stop_reason":"done"'
+            # chela exits by itself, unasked, once the test lets it.
+            ( i=0; while [ ! -e "$D/crash" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+              kill -9 $$ ) & ;;
         *QUEUED*) : ;;
         *AGAIN*) say '"type":"turn_end","stop_reason":"duplicate_skipped"' ;;
         *) say '"type":"turn_start"'; say '"type":"turn_end","stop_reason":"done"' ;;
@@ -481,6 +487,32 @@ async fn a_lost_chat_gives_the_waiting_message_back_before_it_stops() {
     assert_eq!(
         task.fates(),
         [(1, PromptFate::Held), (1, PromptFate::NotSent)]
+    );
+}
+
+#[tokio::test]
+async fn a_message_after_chela_exited_with_a_change_waiting_is_given_back_not_held() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("CRASHY").await;
+    task.turn_ends().await;
+    task.pick(ReadOnly).await;
+    task.managed(1, "before").await;
+    task.fate(1, PromptFate::Held).await;
+    task.touch("crash");
+    task.until("the stop", |e| matches!(e, UiEvent::AgentStopped { .. }))
+        .await;
+    task.managed(2, "after").await;
+    task.until("an answer for the late message", |e| {
+        matches!(e, UiEvent::ManagedPromptState { id: 2, .. })
+    })
+    .await;
+    assert_eq!(
+        task.fates(),
+        [
+            (1, PromptFate::Held),
+            (1, PromptFate::NotSent),
+            (2, PromptFate::NotSent)
+        ]
     );
 }
 
