@@ -18,7 +18,7 @@ import { usePickerWait } from "../usePickerWait";
 import { Confirm, Problem, ViewPage } from "./frame";
 import { EMPTY_DRAFT, useJobLists, type Draft } from "./provider";
 import { atOnceLabel, folderLabel, problemText } from "./text";
-import { useReadOnly } from "./useReadOnly";
+import { useBlocked } from "./useBlocked";
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 /** What stops these jobs from being a list, as the host would say it; null when nothing does. */
@@ -35,7 +35,7 @@ const SECTION_TITLE = "m-0 text-base font-bold";
 export function CreateView() {
   const { t, i18n } = useTranslation();
   const { draft, recentFolders, go } = useJobLists();
-  const readOnly = useReadOnly();
+  const blocked = useBlocked();
   const { models, selected } = useModelChoice();
   const [form, setForm] = useState<Draft>(draft.current);
   const change = (next: Partial<Draft>) => setForm((now) => (draft.current = { ...now, ...next }));
@@ -84,7 +84,7 @@ export function CreateView() {
 
   const review = (event: FormEvent) => {
     event.preventDefault();
-    if (readOnly) return;
+    if (blocked) return;
     // A job still in the add field is part of what the person wrote.
     const last = job.trim();
     if (last !== "" && !add([last])) return;
@@ -117,7 +117,7 @@ export function CreateView() {
 
   return (
     <ViewPage title={t("jobs.create.title")}>
-      {readOnly && <Notice tone="info">{t("jobs.unavailable.read_only")}</Notice>}
+      {blocked && <Notice tone="info">{t(blocked)}</Notice>}
       <form className="flex flex-col gap-[22px]" onSubmit={review} noValidate>
         <div className="flex flex-col gap-1">
           <label htmlFor={`${id}-name`} className={LABEL}>{t("jobs.create.name")}</label>
@@ -217,7 +217,7 @@ export function CreateView() {
         {refused && <Problem>{problemText(refused, t)}</Problem>}
         <div className="flex items-center gap-3">
           <p className="m-0 min-w-0 flex-1 text-13 text-muted">{t("jobs.create.fixed")}</p>
-          <Button type="submit" variant="primary" className="shrink-0" aria-disabled={readOnly || undefined}>{t("jobs.create.review")}</Button>
+          <Button type="submit" variant="primary" className="shrink-0" aria-disabled={blocked !== null || undefined}>{t("jobs.create.review")}</Button>
         </div>
       </form>
       {confirming && form.folder !== null && (
@@ -233,10 +233,8 @@ export function CreateView() {
           <Card pad="sm" className="flex flex-col gap-1">
             <h3 className="m-0 text-14 font-bold">{t("jobs.confirm.may")}</h3>
             <ul className="m-0 flex list-none flex-col gap-1 p-0">
-              {([["✓", "jobs.confirm.files"], ["✓", "jobs.confirm.web"], ["✕", "jobs.confirm.nocmd"]] as const)
-                // chela's Explore helper has a fixed tool list with no web tools.
-                .filter(([, key]) => key !== "jobs.confirm.web" || form.helper === "general")
-                .map(([glyph, key]) => (
+              {/* For every helper: a person's own agent file can give web tools to either one. */}
+              {([["✓", "jobs.confirm.files"], ["✓", "jobs.confirm.web"], ["✕", "jobs.confirm.nocmd"]] as const).map(([glyph, key]) => (
                 <li key={key} className="flex gap-2"><span aria-hidden="true">{glyph}</span><span>{t(key)}</span></li>
               ))}
             </ul>

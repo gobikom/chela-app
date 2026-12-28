@@ -8,7 +8,7 @@ import { desktopInvoke, type NotifyLang } from "./desktop";
 
 export const AVAILABILITY = ["ready", "unsupported", "no_chela", "old_chela", "read_only"] as const;
 export type Availability = (typeof AVAILABILITY)[number];
-export const LIST_STATES = ["running", "stopped", "waiting", "finished", "unknown"] as const;
+export const LIST_STATES = ["running", "stopped", "waiting", "finished", "unknown", "unreadable"] as const;
 export type ListState = (typeof LIST_STATES)[number];
 export const DRIVER_STATES = ["none", "starting", "running", "stopping"] as const;
 export type DriverState = (typeof DRIVER_STATES)[number];
@@ -18,10 +18,10 @@ export const RUN_PROBLEMS = ["busy_elsewhere", "could_not_run"] as const;
 export type RunProblem = (typeof RUN_PROBLEMS)[number];
 export const JOB_STATUSES = ["queued", "active", "done", "failed", "cancelled", "waiting", "stuck", "interrupted", "restarting", "cancelling", "unknown"] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
-export const REASONS = ["stopped", "cancelled", "refused", "gate_denied", "model_unavailable", "provider_auth", "token_expired", "credits_exhausted", "context_exhausted", "policy_capability_denied", "other"] as const;
+export const REASONS = ["stopped", "cancelled", "refused", "gate_denied", "model_unavailable", "provider_auth", "token_expired", "credits_exhausted", "context_exhausted", "policy_capability_denied", "ended_early", "other"] as const;
 export type Reason = (typeof REASONS)[number];
 export const PROBLEMS = ["invalid", "too_many_jobs", "job_too_big", "list_too_big", "too_many_lists", "folder_missing", "folder_not_allowed", "folder_shared", "folder_unavailable",
-  "model_unavailable", "sign_in", "start_failed", "save_failed", "read_only", "no_chela", "old_chela", "not_found", "running", "failed"] as const;
+  "model_unavailable", "sign_in", "start_failed", "save_failed", "read_only", "no_chela", "old_chela", "not_found", "running", "not_confirmed", "failed"] as const;
 export type Problem = (typeof PROBLEMS)[number];
 
 export const HELPERS = ["general", "explore"] as const;

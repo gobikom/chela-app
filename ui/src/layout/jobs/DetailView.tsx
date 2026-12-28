@@ -16,7 +16,7 @@ import { Confirm, Problem, ViewPage } from "./frame";
 import { useJobLists } from "./provider";
 import { atOnceLabel, cancellable, count, folderLabel, problemText, reasonText, STATUS, statusLabel } from "./text";
 import { usePolled } from "./usePolled";
-import { useReadOnly } from "./useReadOnly";
+import { useBlocked } from "./useBlocked";
 
 /** Whether anything can still change without the person: chela is running it, or is about to stop. */
 const moving = (list: Detail) => list.state === "running" || list.driver !== "none" || list.jobs.some((job) => job.status === "cancelling");
@@ -52,7 +52,7 @@ function Answer({ id, n }: { id: string; n: number }) {
 export function DetailView({ id }: { id: string }) {
   const { t, i18n } = useTranslation();
   const { go, draft } = useJobLists();
-  const readOnly = useReadOnly();
+  const blocked = useBlocked();
   const { value: list, problem, reload } = usePolled(() => jobListDetail(id), moving);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [acting, setActing] = useState(false);
@@ -113,7 +113,7 @@ export function DetailView({ id }: { id: string }) {
   };
   const action = list.driver === "starting" || list.driver === "running"
     ? <Button variant="danger" className="shrink-0" onClick={() => setAsk({ kind: "stop" })}>{t("jobs.run.stop")}</Button>
-    : finished && !readOnly
+    : finished && !blocked
       ? <Button variant="primary" className="shrink-0" onClick={() => go({ kind: "create" })}>{t("jobs.lists.new")}</Button>
       : undefined;
 
@@ -151,7 +151,7 @@ export function DetailView({ id }: { id: string }) {
       {/* What a screen reader hears as the list moves on; the visible words are above. */}
       <p role="status" className="sr-only">{finished ? t("jobs.done.title", { d: done, f: bad }) : progress}</p>
       {!finished && <Progress value={done} max={total} label={list.name} valueText={progress} className="-mt-2" />}
-      {readOnly && <Notice tone="info">{t("jobs.unavailable.read_only")}</Notice>}
+      {blocked && <Notice tone="info">{t(blocked)}</Notice>}
       {problem && <Problem>{problemText(problem, t)}</Problem>}
       {refused && <Problem>{problemText(refused, t)}</Problem>}
       {list.runProblem && <Problem>{t(`jobs.run.${list.runProblem}`)}</Problem>}
@@ -168,7 +168,7 @@ export function DetailView({ id }: { id: string }) {
         <Notice tone="info" title={t(list.stopCause === "closed" ? "jobs.re.title" : list.stopCause === "stopped" ? "jobs.re.title_stopped" : "jobs.re.title_ended")}>
           <span>{t(interrupted ? "jobs.re.body" : "jobs.re.body_rest")}</span>
           <div className="mt-1 flex flex-wrap gap-2">
-            {!readOnly && (
+            {!blocked && (
               <Button variant="primary" aria-disabled={acting || undefined} onClick={() => void act(() => continueJobList(id, notifyLang(i18n.language)))}>
                 {t("jobs.re.continue")}
               </Button>
@@ -185,7 +185,7 @@ export function DetailView({ id }: { id: string }) {
       )}
       <Card as="ol" variant="list" className="m-0 list-none">{list.jobs.map(row)}</Card>
       {bad + cancelled > 0 && <p className="m-0 text-13 text-muted">{t("jobs.fail.partial")}</p>}
-      {finished && retry.length > 0 && !readOnly && (
+      {finished && retry.length > 0 && !blocked && (
         <Button variant="secondary" className="self-start" onClick={anew}>{t("jobs.fail.newlist")}</Button>
       )}
       {finished && (
@@ -203,18 +203,18 @@ export function DetailView({ id }: { id: string }) {
       {list.driver === "none" && (
         <Button variant="danger" className="self-start" onClick={() => setAsk({ kind: "remove" })}>{t("jobs.remove.button")}</Button>
       )}
-      {ask && <Question ask={ask} busy={acting} onKeep={() => setAsk(null)} onYes={answer} />}
+      {ask && <Question ask={ask} busy={acting} unfinished={!finished} onKeep={() => setAsk(null)} onYes={answer} />}
     </ViewPage>
   );
 }
 
-function Question({ ask, busy, onKeep, onYes }: { ask: Ask; busy: boolean; onKeep: () => void; onYes: () => void }) {
+function Question({ ask, busy, unfinished = false, onKeep, onYes }: { ask: Ask; busy: boolean; unfinished?: boolean; onKeep: () => void; onYes: () => void }) {
   const { t } = useTranslation();
   const words = {
     stop: { title: "jobs.stop.title", body: ["jobs.stop.now", "jobs.stop.rest"], keep: "jobs.stop.keep", yes: "jobs.stop.confirm" },
     cancel: { title: "jobs.cancel.title", body: ["jobs.cancel.body"], keep: "jobs.cancel.keep", yes: "jobs.job.cancel" },
     drop: { title: "jobs.drop.title", body: ["jobs.drop.body"], keep: "jobs.confirm.back", yes: "jobs.re.drop" },
-    remove: { title: "jobs.remove.title", body: ["jobs.remove.body"], keep: "jobs.confirm.back", yes: "jobs.remove.button" },
+    remove: { title: "jobs.remove.title", body: unfinished ? ["jobs.remove.cancels", "jobs.remove.body"] : ["jobs.remove.body"], keep: "jobs.confirm.back", yes: "jobs.remove.button" },
   }[ask.kind];
   return (
     <Confirm title={t(words.title)} keep={t(words.keep)} yes={t(words.yes)} busy={busy} onKeep={onKeep} onYes={onYes}>

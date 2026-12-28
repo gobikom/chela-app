@@ -26,8 +26,11 @@ const Context = createContext<JobLists>({
 });
 export const useJobLists = () => useContext(Context);
 
-/** The sidebar offers Job lists only where the host can run them; Read only keeps the screen and says why nothing starts. */
-export const offered = (availability: Availability) => availability === "ready" || availability === "read_only";
+/**
+ * The sidebar offers Job lists where there is a chela to run them on this computer. Read only, or a chela that is too old, keeps
+ * the screen (and the lists there are) and says why nothing starts.
+ */
+export const offered = (availability: Availability) => availability === "ready" || availability === "read_only" || availability === "old_chela";
 
 /** `safety` is the saved level: a change asks the host again. */
 export function JobListsProvider({ recentFolders, connected, safety, children }: {

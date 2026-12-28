@@ -39,6 +39,7 @@ export function listBadge(list: Summary, t: TFunction): { tone: Tone; label: str
     stopped: { tone: "neutral", label: t("jobs.lists.stopped") },
     finished: { tone: list.failed > 0 ? "warn" : "ok", label: t("jobs.lists.finished") },
     unknown: { tone: "neutral", label: t("jobs.lists.unknown") },
+    unreadable: { tone: "bad", label: t("jobs.lists.unreadable") },
   };
   return by[list.state];
 }

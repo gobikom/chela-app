@@ -79,3 +79,7 @@ export const FINISHED = list(4, "Translate the manual", "/Users/me/manual", {
   state: "finished", driver: "none", tokens: 48210,
   jobs: TEXTS.map((t, i) => job(i + 1, t, i === 1 ? "failed" : "done", i === 1 ? "policy_capability_denied" : undefined)),
 });
+export const ENDED_EARLY = list(5, "Sort the receipts", "/Users/me/receipts", {
+  state: "finished", driver: "none", jobs: [job(1, TEXTS[0]!, "done"), job(2, TEXTS[1]!, "failed", "ended_early")],
+});
+export const UNREADABLE = list(6, "", "", { state: "unreadable", driver: "none", jobs: [] });

@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
-import { FINISHED, installFakeJobs, REOPENED, RUNNING, WAITING, type JobsWindow } from "./fake-jobs";
+import { ENDED_EARLY, FINISHED, installFakeJobs, REOPENED, RUNNING, UNREADABLE, WAITING, type JobsWindow } from "./fake-jobs";
 import { openRail } from "./nav";
 
 // Job lists in the desktop shell, with the desktop's `job_lists` command faked in the page. Every wait is on what the page shows.
@@ -136,9 +136,41 @@ test("Read only: the screen says why and offers no start or continue", async ({ 
   await expect(page.getByRole("button", { name: "Continue list" })).toHaveCount(0);
 });
 
-test("an older chela: no sidebar item", async ({ page }) => {
+for (const scheme of ["light", "dark"] as const) {
+  test(`${scheme}: an older chela: the screen says to update and offers no start or continue`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, { availability: "old_chela", lists: [REOPENED] });
+    await expect(page.getByText("This version of chela is too old for job lists. Update chela.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "New job list" })).toHaveCount(0);
+    await expectAxeClean(page, "old chela overview");
+    await page.getByRole("button", { name: /Price table for July/ }).click();
+    await expect(page.getByRole("button", { name: "Cancel the rest" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Continue list" })).toHaveCount(0);
+    await expectAxeClean(page, "old chela list");
+  });
+
+  test(`${scheme}: a job that ended without a Stop, an unreadable list and removing a cut-off list`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, { lists: [ENDED_EARLY, UNREADABLE, REOPENED] });
+    await expect(page.getByText("This list can’t be read")).toBeVisible();
+    await expectAxeClean(page, "overview with an unreadable list");
+    await page.getByRole("button", { name: new RegExp(ENDED_EARLY.name) }).click();
+    await expect(page.getByText("This job ended before it finished.")).toBeVisible();
+    await expect(page.getByText(/You stopped/)).toHaveCount(0);
+    await expectAxeClean(page, "ended early");
+    await page.getByRole("button", { name: "All job lists" }).click();
+    await page.getByRole("button", { name: /Price table for July/ }).click();
+    await expect(page.getByText("chela app closed while this list was running")).toBeVisible();
+    await page.getByRole("button", { name: "Remove list" }).click();
+    const dialog = page.getByRole("dialog", { name: "Remove this list?" });
+    await expect(dialog).toContainText("Jobs that have not finished are cancelled first.");
+    await expectAxeClean(page, "remove a cut-off list");
+  });
+}
+
+test("no chela: no sidebar item", async ({ page }) => {
   await installFakeBridge(page);
-  await installFakeJobs(page, { availability: "old_chela" });
+  await installFakeJobs(page, { availability: "no_chela" });
   await page.goto(MANAGED_ROUTE);
   // The host was asked and answered before the absence is read.
   await expect.poll(async () => (await calls(page, "status")).length).toBeGreaterThan(0);
