@@ -1687,6 +1687,7 @@
   "jobs.run.stopping": "正在停止…",
   "jobs.run.busy_elsewhere": "另一个 chela 仍在处理此清单。请等它完成后再继续。",
   "jobs.run.could_not_run": "chela 无法运行此清单。请确认已登录 AI 服务，然后继续。",
+  "jobs.run.folder_settings": "此清单无法继续。它的文件夹中有 chela 的设置，任务无法在那里运行。请在其他文件夹中新建清单。",
   "jobs.run.keep": "清单进行时请保持 chela app 打开。",
   "jobs.st.queued": "未开始",
   "jobs.st.active": "处理中",

@@ -276,12 +276,26 @@ it("a folder that holds settings is refused as soon as it is chosen, and the sta
   expect(start).not.toHaveAttribute("aria-disabled");
 });
 
-it("chela's own refusal of a folder reads the same, on a run and on Continue", async () => {
+const STUCK = "This list can’t continue. Its folder holds chela’s settings, so jobs can’t run there. Make a new list in another folder.";
+
+it("a Continue the app refuses says the list can't continue, not to choose a folder", async () => {
+  answers.continue = () => problem("folder_settings");
+  await open();
+  await userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "Continue list" }));
+  expect(await screen.findByText(STUCK)).toBeVisible();
+  expect(screen.queryByText(FOLDER)).toBeNull();
+});
+
+it("chela's own refusal of a list's folder reads the same, and only once", async () => {
   answers.detail = () => ({ outcome: "detail", list: { ...list(), run_problem: "folder_settings" } });
   answers.continue = () => problem("folder_settings");
   await open();
   await userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
-  expect(await screen.findByText(FOLDER)).toBeVisible();
+  expect(await screen.findByText(STUCK)).toBeVisible();
+  expect(screen.queryByText(FOLDER)).toBeNull();
+  const reads = asked("detail");
   await userEvent.click(screen.getByRole("button", { name: "Continue list" }));
-  expect(await screen.findAllByText(FOLDER)).toHaveLength(2);
+  await vi.waitFor(() => expect(asked("detail")).toBeGreaterThan(reads)); // read again once the refusal is in
+  expect(screen.getAllByText(STUCK)).toHaveLength(1);
 });

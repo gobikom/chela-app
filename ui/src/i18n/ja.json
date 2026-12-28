@@ -1687,6 +1687,7 @@
   "jobs.run.stopping": "停止しています…",
   "jobs.run.busy_elsewhere": "別の chela がこのリストを処理中です。終わるのを待ってから続けてください。",
   "jobs.run.could_not_run": "chela はこのリストを実行できませんでした。AI サービスにサインインしていることを確認してから続けてください。",
+  "jobs.run.folder_settings": "このリストは続けられません。フォルダに chela の設定があるため、そこではジョブを実行できません。別のフォルダで新しいリストを作ってください。",
   "jobs.run.keep": "実行中は chela app を開いたままにしてください。",
   "jobs.st.queued": "未開始",
   "jobs.st.active": "作業中",

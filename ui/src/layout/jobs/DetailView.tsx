@@ -117,6 +117,8 @@ export function DetailView({ id }: { id: string }) {
   const doneTitle = counted ? t("jobs.done.title", { d: done, f: bad }) : t("jobs.lists.finished");
   const stopped = list.driver === "none" && (list.state === "stopped" || list.state === "waiting");
   const progress = t("jobs.run.progress", { n: done, m: total });
+  // A list's folder can't be changed, so a refused Continue has its own words, whether the app or chela refused.
+  const runProblem = refused === "folder_settings" ? refused : list.runProblem;
   const retry = list.jobs.filter((job) => job.status === "failed" || job.status === "stuck" || job.status === "cancelled");
   const intro = [folderLabel(list.folder, t), finished ? t("jobs.lists.finished") : progress, atOnceLabel(list.atOnce, t), modelLabel(list.model)].join(" · ");
   const anew = () => {
@@ -165,8 +167,8 @@ export function DetailView({ id }: { id: string }) {
       {!finished && <Progress value={done} max={total} label={list.name} valueText={progress} className="-mt-2" />}
       {blocked && <Notice tone="info">{t(blocked)}</Notice>}
       {problem && <Problem>{problemText(problem, t)}</Problem>}
-      {refused && <Problem>{problemText(refused, t)}</Problem>}
-      {list.runProblem && <Problem>{list.runProblem === "folder_settings" ? problemText(list.runProblem, t) : t(`jobs.run.${list.runProblem}`)}</Problem>}
+      {refused && refused !== "folder_settings" && <Problem>{problemText(refused, t)}</Problem>}
+      {runProblem && <Problem>{t(`jobs.run.${runProblem}`)}</Problem>}
       {(list.driver === "starting" || list.driver === "stopping") && (
         <p role="status" className="m-0 text-13 text-muted">{t(list.driver === "starting" ? "jobs.run.starting" : "jobs.run.stopping")}</p>
       )}
