@@ -16,19 +16,20 @@ const running = (lists: Summary[]) => lists.some((list) => list.state === "runni
 
 export function ListsView() {
   const { t } = useTranslation();
-  const { go } = useJobLists();
+  const { go, refresh } = useJobLists();
   const blocked = useBlocked();
   const { value: lists, problem, reload } = usePolled(jobLists, running);
-  const [removing, setRemoving] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<{ id: string; anyway: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState<ProblemCode | null>(null);
-  const remove = async (id: string) => {
+  const remove = async ({ id, anyway }: { id: string; anyway: boolean }) => {
     setBusy(true);
     setRefused(null);
-    const failure = await removeJobList(id);
+    const failure = await removeJobList(id, anyway);
     setBusy(false);
-    setRemoving(null);
+    setRemoving(failure?.problem === "not_confirmed" ? { id, anyway: true } : null);
     if (failure) setRefused(failure.problem);
+    else refresh(); // without chela, the last list takes the sidebar item with it
     reload();
   };
   const start = blocked ? undefined : <Button variant="primary" onClick={() => go({ kind: "create" })}>{t("jobs.lists.new")}</Button>;
@@ -63,7 +64,7 @@ export function ListsView() {
                     {list.name !== "" && <span className="text-14 [overflow-wrap:anywhere]"><bdi>{list.name}</bdi></span>}
                     <span id={`list-${list.id}`} className="text-13 text-muted">{t("jobs.lists.unreadable")}</span>
                   </span>
-                  <Button variant="danger" size="sm" className="shrink-0" aria-describedby={`list-${list.id}`} onClick={() => setRemoving(list.id)}>
+                  <Button variant="danger" size="sm" className="shrink-0" aria-describedby={`list-${list.id}`} onClick={() => setRemoving({ id: list.id, anyway: false })}>
                     {t("jobs.remove.button")}
                   </Button>
                 </li>
@@ -88,9 +89,10 @@ export function ListsView() {
         </Card>
       )}
       {removing !== null && (
-        <Confirm title={t("jobs.remove.title")} keep={t("jobs.confirm.back")} yes={t("jobs.remove.button")} busy={busy}
+        <Confirm key={String(removing.anyway)} title={t("jobs.remove.title")} keep={t("jobs.remove.keep")}
+          yes={t(removing.anyway ? "jobs.remove.anyway" : "jobs.remove.button")} busy={busy}
           onKeep={() => setRemoving(null)} onYes={() => void remove(removing)}>
-          <p className="m-0">{t("jobs.remove.body")}</p>
+          {(removing.anyway ? ["jobs.remove.anyway_body"] : ["jobs.remove.cancels", "jobs.remove.body"]).map((key) => <p key={key} className="m-0">{t(key)}</p>)}
         </Confirm>
       )}
     </ViewPage>

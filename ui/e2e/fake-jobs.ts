@@ -8,13 +8,13 @@ export type FakeList = {
   id: string; name: string; folder: string; model: string; helper: string; at_once: number;
   state: string; driver: string; stop_cause?: string; jobs: FakeJob[]; tokens: number; usd?: number;
 };
-export type FakeJobs = { availability: string; lists: FakeList[]; calls: Record<string, unknown>[] };
+export type FakeJobs = { availability: string; lists: FakeList[]; calls: Record<string, unknown>[]; problems: Record<string, string> };
 export type JobsWindow = typeof window & { __jobs: FakeJobs; __TAURI_INTERNALS__?: unknown };
 
-export async function installFakeJobs(page: Page, { availability = "ready", lists = [] as FakeList[] } = {}) {
+export async function installFakeJobs(page: Page, { availability = "ready", lists = [] as FakeList[], problems = {} as Record<string, string> } = {}) {
   await page.addInitScript((initial) => {
     const w = window as unknown as JobsWindow;
-    const state: FakeJobs = { availability: initial.availability, lists: initial.lists, calls: [] };
+    const state: FakeJobs = { availability: initial.availability, lists: initial.lists, calls: [], problems: initial.problems };
     w.__jobs = state;
     const summary = (l: FakeList) => {
       const n = (s: string) => l.jobs.filter((j) => j.status === s).length;
@@ -22,11 +22,15 @@ export async function installFakeJobs(page: Page, { availability = "ready", list
     };
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: Record<string, unknown> }) => {
+        if (command === "pick_folder") return "/Users/me";
         if (command !== "job_lists" || !args?.request) throw "unavailable";
         const request = args.request;
         state.calls.push(request);
         const list = state.lists.find((l) => l.id === request.id);
         const job = list?.jobs.find((j) => j.n === request.job);
+        // "Remove anyway" goes through where a plain removal is refused.
+        const code = request.anyway ? undefined : state.problems[String(request.action)];
+        if (code) return { outcome: "problem", code };
         switch (request.action) {
           case "status": return { outcome: "status", availability: state.availability };
           case "list": return { outcome: "lists", lists: state.lists.map(summary) };
@@ -57,7 +61,7 @@ export async function installFakeJobs(page: Page, { availability = "ready", list
         }
       },
     };
-  }, { availability, lists });
+  }, { availability, lists, problems });
 }
 
 const job = (n: number, text: string, status: string, reason?: string): FakeJob => ({ n, text, status, ...(reason && { reason }) });

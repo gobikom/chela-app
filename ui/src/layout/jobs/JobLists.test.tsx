@@ -8,12 +8,16 @@ import { JobListsProvider } from "./provider";
 import { jobsProblem } from "./CreateView";
 import { POLL_MS } from "./usePolled";
 
-type Request = { action: string; id?: string };
+type Request = { action: string; id?: string; anyway?: boolean; folder?: string };
 let availability = "ready";
 let status = "active";
 let calls: Request[] = [];
 let unreadable = false;
 let reason: string | undefined;
+let none = false;
+/** What the host answers to a request by name, in place of its usual reply. */
+let answers: Record<string, (request: Request) => unknown> = {};
+const problem = (code: string) => ({ outcome: "problem", code });
 
 const ID = "jl-000000000000000000000001";
 const list = () => ({
@@ -29,13 +33,18 @@ beforeEach(async () => {
   calls = [];
   unreadable = false;
   reason = undefined;
+  none = false;
+  answers = {};
   (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
     invoke: async (command: string, args: { request: Request }) => {
       if (command !== "job_lists") throw "unavailable";
       calls.push(args.request);
+      const answer = answers[args.request.action]?.(args.request);
+      if (answer !== undefined) return answer;
       switch (args.request.action) {
         case "status": return { outcome: "status", availability };
-        case "list": if (unreadable) {
+        case "list": if (none) return { outcome: "lists", lists: [] };
+        if (unreadable) {
           const gone = calls.some((c) => c.action === "remove");
           return { outcome: "lists", lists: gone ? [] : [{ id: ID, name: "", folder: "", state: "unreadable", total: 0, done: 0, failed: 0, waiting: 0 }] };
         }
@@ -63,8 +72,9 @@ const rail = () => document.querySelector<HTMLButtonElement>('[data-rail="jobs"]
 const asked = (action: string) => calls.filter((c) => c.action === action).length;
 const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
-it.each(["unsupported", "no_chela", "something_else"])("%s: no sidebar slot", async (answer) => {
+it.each(["unsupported", "no_chela", "something_else"])("%s with no lists: no sidebar slot", async (answer) => {
   availability = answer;
+  none = true;
   mount();
   await act(async () => {});
   expect(asked("status")).toBe(1);
@@ -171,7 +181,7 @@ it("says a job ended early, not that the person stopped it, and that removing ca
   expect(screen.queryByText(/You stopped the list while/)).toBeNull();
   expect(screen.getByText("chela app closed while this list was running")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Remove list" }));
-  expect(within(await screen.findByRole("dialog")).getByText("Jobs that have not finished are cancelled first.")).toBeVisible();
+  expect(within(await screen.findByRole("dialog")).getByText("Jobs that have not finished are cancelled first. Helpers may take a few seconds to stop.")).toBeVisible();
 });
 
 it("a list that cannot be read is shown and can be removed", async () => {
@@ -183,4 +193,95 @@ it("a list that cannot be read is shown and can be removed", async () => {
   await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove list" }));
   expect(await screen.findByText("Give chela several jobs at once")).toBeVisible();
   expect(calls).toContainEqual({ action: "remove", id: ID });
+});
+
+const open = async () => {
+  mount();
+  await userEvent.click(await screen.findByRole("button", { name: "Job lists" }));
+};
+const dialog = async () => within(await screen.findByRole("dialog"));
+const removes = () => calls.filter((c) => c.action === "remove");
+
+it("without chela, lists stay reachable: it says why, offers nothing to start and shows no made-up counts", async () => {
+  availability = "no_chela";
+  status = "done";
+  const unknown = () => ({ outcome: "detail", list: { ...list(), state: "finished", tokens: 0, jobs: [{ n: 1, text: "Fix the spelling", status: "unknown" }] } });
+  answers.detail = unknown;
+  await open();
+  expect(await screen.findByText("chela isn’t installed or can’t be found.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "New job list" })).toBeNull();
+  await userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
+  expect(await screen.findByText("Status unknown")).toBeVisible();
+  expect(screen.queryByText(/Finished: 0 done/)).toBeNull();
+  expect(screen.queryByText("Usage")).toBeNull();
+  expect(screen.queryByRole("button", { name: "New job list" })).toBeNull();
+  // The last list gone, the sidebar item goes with it.
+  none = true;
+  await userEvent.click(screen.getByRole("button", { name: "Remove list" }));
+  await userEvent.click((await dialog()).getByRole("button", { name: "Remove list" }));
+  await vi.waitFor(() => expect(rail()).toBeNull());
+});
+
+it.each(["the list's page", "the overview"])("a removal chela cannot confirm is asked again, from %s", async (where) => {
+  unreadable = where === "the overview";
+  answers.remove = (request) => (request.anyway ? undefined : problem("not_confirmed"));
+  await open();
+  if (!unreadable) await userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove list" }));
+  const first = await dialog();
+  expect(first.getByText("Jobs that have not finished are cancelled first. Helpers may take a few seconds to stop.")).toBeVisible();
+  expect(first.getByRole("button", { name: "Keep list" })).toHaveFocus();
+  await userEvent.click(first.getByRole("button", { name: "Remove list" }));
+  expect(await screen.findByText("Helpers may still be working and changing files. This only deletes the list from chela app.")).toBeVisible();
+  const second = await dialog();
+  // Not on the button that was just pressed: a second press must not delete.
+  expect(second.getByRole("button", { name: "Keep list" })).toHaveFocus();
+  expect(removes()).toEqual([{ action: "remove", id: ID }]);
+  await userEvent.click(second.getByRole("button", { name: "Remove anyway" }));
+  expect(removes()).toEqual([{ action: "remove", id: ID }, { action: "remove", id: ID, anyway: true }]);
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("cancelling the rest says helpers take a moment, and says so when it is not confirmed", async () => {
+  answers.drop = () => problem("still_open");
+  await open();
+  await userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel the rest" }));
+  const asked = await dialog();
+  expect(asked.getByText("They can’t be restarted in this list. Helpers may take a few seconds to stop.")).toBeVisible();
+  expect(asked.getByRole("button", { name: "Go back" })).toHaveFocus();
+  await userEvent.click(asked.getByRole("button", { name: "Cancel the rest" }));
+  expect(await screen.findByText(/couldn’t confirm that every job is cancelled/)).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+const FOLDER = "Choose a folder inside your home folder, such as Documents. Job lists can’t use this one because it holds chela’s settings.";
+
+it("a folder that holds settings is refused as soon as it is chosen, and the start button says why", async () => {
+  answers.folder = (request) => (request.folder === "/w/notes" ? problem("folder_settings") : undefined);
+  await open();
+  await userEvent.click(await screen.findByRole("button", { name: "New job list" }));
+  await userEvent.type(screen.getByLabelText("Name"), "Notes");
+  await userEvent.type(screen.getByRole("textbox", { name: "Describe one job" }), "Fix the spelling");
+  expect(screen.queryByText(FOLDER)).toBeNull();
+  await userEvent.selectOptions(screen.getByLabelText("Work folder"), "/w/notes");
+  expect(await screen.findByText(FOLDER)).toBeVisible();
+  const start = screen.getByRole("button", { name: "Check and start" });
+  expect(start).toHaveAttribute("aria-disabled", "true");
+  expect(start).toHaveAccessibleDescription(FOLDER);
+  await userEvent.click(start);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await userEvent.selectOptions(screen.getByLabelText("Work folder"), "");
+  expect(screen.queryByText(FOLDER)).toBeNull();
+  expect(start).not.toHaveAttribute("aria-disabled");
+});
+
+it("chela's own refusal of a folder reads the same, on a run and on Continue", async () => {
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), run_problem: "folder_settings" } });
+  answers.continue = () => problem("folder_settings");
+  await open();
+  await userEvent.click(await screen.findByRole("button", { name: /Notes/ }));
+  expect(await screen.findByText(FOLDER)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Continue list" }));
+  expect(await screen.findAllByText(FOLDER)).toHaveLength(2);
 });

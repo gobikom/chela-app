@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { AT_ONCE, createJobList, HELPERS, MAX_JOB_BYTES, MAX_JOBS, MAX_LIST_BYTES, MAX_NAME, type Helper, type Problem as ProblemCode } from "../../bridge/job-lists";
+import { AT_ONCE, createJobList, HELPERS, jobFolderRefused, MAX_JOB_BYTES, MAX_JOBS, MAX_LIST_BYTES, MAX_NAME, type Helper, type Problem as ProblemCode } from "../../bridge/job-lists";
 import { hasNativePicker, notifyLang, pickFolder, PICKER_FAILED, PICKER_WAIT } from "../../bridge/desktop";
 import { spoofable } from "../../bridge/management";
 import { Button } from "../../ui/Button";
@@ -48,6 +48,15 @@ export function CreateView() {
   const [starting, setStarting] = useState(false);
   const [refused, setRefused] = useState<ProblemCode | null>(null);
   const [waiting, recheckWait] = usePickerWait();
+  // Said as soon as such a folder is chosen; the host checks again at Start.
+  const [refusedFolder, setRefusedFolder] = useState<string | null>(null);
+  const folderRefused = refusedFolder !== null && refusedFolder === form.folder;
+  useEffect(() => {
+    const folder = form.folder;
+    let current = true;
+    if (folder !== null) void jobFolderRefused(folder).then((no) => { if (current && no) setRefusedFolder(folder); });
+    return () => { current = false; };
+  }, [form.folder]);
   const jobField = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
   useEffect(() => {
@@ -84,7 +93,7 @@ export function CreateView() {
 
   const review = (event: FormEvent) => {
     event.preventDefault();
-    if (blocked) return;
+    if (blocked || folderRefused) return;
     // A job still in the add field is part of what the person wrote.
     const last = job.trim();
     if (last !== "" && !add([last])) return;
@@ -126,7 +135,8 @@ export function CreateView() {
         <div className="grid grid-cols-3 gap-2.5">
           <div className="flex min-w-0 flex-col gap-1">
             <label htmlFor={`${id}-folder`} className={LABEL}>{t("jobs.create.folder")}</label>
-            <Select id={`${id}-folder`} wrapperClassName="w-full" value={form.folder ?? ""} onChange={(event) => change({ folder: event.target.value || null })}>
+            <Select id={`${id}-folder`} wrapperClassName="w-full" value={form.folder ?? ""} aria-invalid={folderRefused || undefined}
+              aria-describedby={folderRefused ? `${id}-settings` : undefined} onChange={(event) => change({ folder: event.target.value || null })}>
               <option value="">{t("ctx.choose_short")}</option>
               {folders.map((path, index) => (
                 <option key={path} value={path}>{spoofable(basename(path)) ? t("ctx.folder_unshown_n", { number: index + 1 }) : folderLabel(path, t)}</option>
@@ -168,6 +178,7 @@ export function CreateView() {
             </div>
           )}
         </div>
+        {folderRefused && <div id={`${id}-settings`}><Problem>{problemText("folder_settings", t)}</Problem></div>}
         {form.helper === "explore" && <p id={`${id}-explore`} className="m-0 text-13 text-muted">{t("jobs.create.explore_note")}</p>}
 
         <div className="flex flex-col gap-2">
@@ -217,7 +228,8 @@ export function CreateView() {
         {refused && <Problem>{problemText(refused, t)}</Problem>}
         <div className="flex items-center gap-3">
           <p className="m-0 min-w-0 flex-1 text-13 text-muted">{t("jobs.create.fixed")}</p>
-          <Button type="submit" variant="primary" className="shrink-0" aria-disabled={blocked !== null || undefined}>{t("jobs.create.review")}</Button>
+          <Button type="submit" variant="primary" className="shrink-0" aria-disabled={blocked !== null || folderRefused || undefined}
+            aria-describedby={folderRefused ? `${id}-settings` : undefined}>{t("jobs.create.review")}</Button>
         </div>
       </form>
       {confirming && form.folder !== null && (

@@ -14,14 +14,14 @@ export const DRIVER_STATES = ["none", "starting", "running", "stopping"] as cons
 export type DriverState = (typeof DRIVER_STATES)[number];
 export const STOP_CAUSES = ["closed", "stopped", "ended"] as const;
 export type StopCause = (typeof STOP_CAUSES)[number];
-export const RUN_PROBLEMS = ["busy_elsewhere", "could_not_run"] as const;
+export const RUN_PROBLEMS = ["busy_elsewhere", "could_not_run", "folder_settings"] as const;
 export type RunProblem = (typeof RUN_PROBLEMS)[number];
 export const JOB_STATUSES = ["queued", "active", "done", "failed", "cancelled", "waiting", "stuck", "interrupted", "restarting", "cancelling", "unknown"] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 export const REASONS = ["stopped", "cancelled", "refused", "gate_denied", "model_unavailable", "provider_auth", "token_expired", "credits_exhausted", "context_exhausted", "policy_capability_denied", "ended_early", "other"] as const;
 export type Reason = (typeof REASONS)[number];
 export const PROBLEMS = ["invalid", "too_many_jobs", "job_too_big", "list_too_big", "too_many_lists", "folder_missing", "folder_not_allowed", "folder_shared", "folder_unavailable",
-  "model_unavailable", "sign_in", "start_failed", "save_failed", "read_only", "no_chela", "old_chela", "not_found", "running", "not_confirmed", "failed"] as const;
+  "folder_settings", "model_unavailable", "sign_in", "start_failed", "save_failed", "read_only", "no_chela", "old_chela", "not_found", "running", "not_confirmed", "still_open", "failed"] as const;
 export type Problem = (typeof PROBLEMS)[number];
 
 export const HELPERS = ["general", "explore"] as const;
@@ -48,7 +48,9 @@ type Request =
   | { action: "status" }
   | { action: "list" }
   | { action: "create"; name: string; folder: string; model: string | null; helper: Helper; at_once: AtOnce; jobs: string[]; lang: NotifyLang }
-  | { action: "detail" | "stop" | "drop" | "remove"; id: string }
+  | { action: "detail" | "stop" | "drop"; id: string }
+  | { action: "remove"; id: string; anyway?: true }
+  | { action: "folder"; folder: string }
   | { action: "continue"; id: string; lang: NotifyLang }
   | { action: "answer" | "cancel" | "deny"; id: string; job: number };
 
@@ -135,6 +137,12 @@ export async function createJobList({ atOnce, ...rest }: NewList): Promise<{ id:
   return id === null ? FAILED : { id };
 }
 
+/** Whether job lists refuse this folder for the settings it holds. Its other faults are said when a list is started. */
+export async function jobFolderRefused(folder: string): Promise<boolean> {
+  const reply = await call({ action: "folder", folder }, "ok");
+  return failed(reply) && reply.problem === "folder_settings";
+}
+
 export async function jobAnswer(id: string, n: number): Promise<{ text: string } | Failed> {
   const reply = await call({ action: "answer", id, job: n }, "answer");
   if (failed(reply)) return reply;
@@ -149,6 +157,7 @@ const done = async (request: Request): Promise<Failed | null> => {
 export const continueJobList = (id: string, lang: NotifyLang) => done({ action: "continue", id, lang });
 export const stopJobList = (id: string) => done({ action: "stop", id });
 export const dropJobList = (id: string) => done({ action: "drop", id });
-export const removeJobList = (id: string) => done({ action: "remove", id });
+/** `anyway`: the person chose to delete a cut-off list that chela could not confirm is still. */
+export const removeJobList = (id: string, anyway = false) => done({ action: "remove", id, ...(anyway && { anyway }) });
 export const cancelJob = (id: string, n: number) => done({ action: "cancel", id, job: n });
 export const denyJob = (id: string, n: number) => done({ action: "deny", id, job: n });

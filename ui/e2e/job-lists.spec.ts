@@ -168,7 +168,41 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-test("no chela: no sidebar item", async ({ page }) => {
+for (const scheme of ["light", "dark"] as const) {
+  test(`${scheme}: Remove anyway, Cancel the rest, a refused folder and no chela with lists are axe-clean`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, { lists: [REOPENED], problems: { remove: "not_confirmed", folder: "folder_settings" } });
+    await page.getByRole("button", { name: /Price table for July/ }).click();
+    await page.getByRole("button", { name: "Cancel the rest" }).click();
+    const drop = page.getByRole("dialog", { name: "Cancel the jobs that are left?" });
+    await expect(drop).toContainText("Helpers may take a few seconds to stop.");
+    await expectAxeClean(page, "cancel the rest");
+    await drop.getByRole("button", { name: "Go back" }).click();
+    await page.getByRole("button", { name: "Remove list" }).click();
+    const remove = page.getByRole("dialog", { name: "Remove this list?" });
+    await remove.getByRole("button", { name: "Remove list" }).click();
+    await expect(remove).toContainText("Helpers may still be working and changing files.");
+    await expect(remove.getByRole("button", { name: "Keep list" })).toBeFocused();
+    await expectAxeClean(page, "remove anyway");
+    await remove.getByRole("button", { name: "Remove anyway" }).click();
+    await expect(page.getByRole("heading", { name: "Give chela several jobs at once" })).toBeVisible();
+    await page.getByRole("button", { name: "New job list" }).click();
+    await page.getByRole("button", { name: "Choose folder…" }).click();
+    await expect(page.getByRole("alert")).toContainText("it holds chela’s settings");
+    await expect(page.getByRole("button", { name: "Check and start" })).toHaveAttribute("aria-disabled", "true");
+    await expectAxeClean(page, "refused folder");
+  });
+
+  test(`${scheme}: no chela, with lists: the screen stays, says why and starts nothing`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await open(page, { availability: "no_chela", lists: [FINISHED] });
+    await expect(page.getByText("chela isn’t installed or can’t be found.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "New job list" })).toHaveCount(0);
+    await expectAxeClean(page, "no chela overview");
+  });
+}
+
+test("no chela and no lists: no sidebar item", async ({ page }) => {
   await installFakeBridge(page);
   await installFakeJobs(page, { availability: "no_chela" });
   await page.goto(MANAGED_ROUTE);

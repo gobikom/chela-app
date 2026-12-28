@@ -21,7 +21,7 @@ import { useBlocked } from "./useBlocked";
 /** Whether anything can still change without the person: chela is running it, or is about to stop. */
 const moving = (list: Detail) => list.state === "running" || list.driver !== "none" || list.jobs.some((job) => job.status === "cancelling");
 
-type Ask = { kind: "stop" } | { kind: "drop" } | { kind: "remove" } | { kind: "cancel"; n: number };
+type Ask = { kind: "stop" } | { kind: "drop" } | { kind: "remove" } | { kind: "anyway" } | { kind: "cancel"; n: number };
 
 function Answer({ id, n }: { id: string; n: number }) {
   const { t } = useTranslation();
@@ -51,7 +51,7 @@ function Answer({ id, n }: { id: string; n: number }) {
 
 export function DetailView({ id }: { id: string }) {
   const { t, i18n } = useTranslation();
-  const { go, draft } = useJobLists();
+  const { go, draft, refresh } = useJobLists();
   const blocked = useBlocked();
   const { value: list, problem, reload } = usePolled(() => jobListDetail(id), moving);
   const [ask, setAsk] = useState<Ask | null>(null);
@@ -72,10 +72,19 @@ export function DetailView({ id }: { id: string }) {
     if (!alive.current) return;
     setActing(false);
     setAsk(null);
-    if (failure) setRefused(failure.problem);
+    if (failure) {
+      setRefused(failure.problem);
+      // The one refusal with a way past it: asked as a second question.
+      if (failure.problem === "not_confirmed") setAsk({ kind: "anyway" });
+    }
     else if (then) { then(); return; }
     reload();
   };
+
+  const remove = (anyway: boolean) => void act(() => removeJobList(id, anyway), () => {
+    refresh(); // without chela, the last list takes the sidebar item with it
+    go({ kind: "lists" });
+  });
 
   if (list === null) {
     return (
@@ -90,8 +99,8 @@ export function DetailView({ id }: { id: string }) {
             {refused && <Problem>{problemText(refused, t)}</Problem>}
           </>
         ) : <p role="status" className="m-0 text-13 text-muted">{t("jobs.loading")}</p>}
-        {ask && <Question ask={ask} busy={acting} onKeep={() => setAsk(null)}
-          onYes={() => void act(() => removeJobList(id), () => go({ kind: "lists" }))} />}
+        {ask && <Question key={ask.kind} ask={ask} busy={acting} unfinished onKeep={() => setAsk(null)}
+          onYes={() => remove(ask.kind === "anyway")} />}
       </ViewPage>
     );
   }
@@ -103,6 +112,9 @@ export function DetailView({ id }: { id: string }) {
   const waiting = count(list.jobs, "waiting");
   const interrupted = count(list.jobs, "interrupted") > 0;
   const finished = list.state === "finished" && list.driver === "none";
+  // Without chela's report a finished list has no counts to show: zeros would read as a result.
+  const counted = count(list.jobs, "unknown") === 0;
+  const doneTitle = counted ? t("jobs.done.title", { d: done, f: bad }) : t("jobs.lists.finished");
   const stopped = list.driver === "none" && (list.state === "stopped" || list.state === "waiting");
   const progress = t("jobs.run.progress", { n: done, m: total });
   const retry = list.jobs.filter((job) => job.status === "failed" || job.status === "stuck" || job.status === "cancelled");
@@ -121,7 +133,7 @@ export function DetailView({ id }: { id: string }) {
     const yes = ask!;
     if (yes.kind === "stop") void act(() => stopJobList(id));
     else if (yes.kind === "drop") void act(() => dropJobList(id));
-    else if (yes.kind === "remove") void act(() => removeJobList(id), () => go({ kind: "lists" }));
+    else if (yes.kind === "remove" || yes.kind === "anyway") remove(yes.kind === "anyway");
     else void act(() => cancelJob(id, yes.n));
   };
 
@@ -149,12 +161,12 @@ export function DetailView({ id }: { id: string }) {
   return (
     <ViewPage title={list.name} intro={intro} action={action}>
       {/* What a screen reader hears as the list moves on; the visible words are above. */}
-      <p role="status" className="sr-only">{finished ? t("jobs.done.title", { d: done, f: bad }) : progress}</p>
+      <p role="status" className="sr-only">{finished ? doneTitle : progress}</p>
       {!finished && <Progress value={done} max={total} label={list.name} valueText={progress} className="-mt-2" />}
       {blocked && <Notice tone="info">{t(blocked)}</Notice>}
       {problem && <Problem>{problemText(problem, t)}</Problem>}
       {refused && <Problem>{problemText(refused, t)}</Problem>}
-      {list.runProblem && <Problem>{t(`jobs.run.${list.runProblem}`)}</Problem>}
+      {list.runProblem && <Problem>{list.runProblem === "folder_settings" ? problemText(list.runProblem, t) : t(`jobs.run.${list.runProblem}`)}</Problem>}
       {(list.driver === "starting" || list.driver === "stopping") && (
         <p role="status" className="m-0 text-13 text-muted">{t(list.driver === "starting" ? "jobs.run.starting" : "jobs.run.stopping")}</p>
       )}
@@ -178,7 +190,7 @@ export function DetailView({ id }: { id: string }) {
         </Notice>
       )}
       {finished && (
-        <Notice tone="info" title={t("jobs.done.title", { d: done, f: bad })}>
+        <Notice tone="info" title={doneTitle}>
           {cancelled > 0 && <span>{t("jobs.done.cancelled", { n: cancelled })}</span>}
           <span>{t("jobs.done.check")}</span>
         </Notice>
@@ -188,7 +200,7 @@ export function DetailView({ id }: { id: string }) {
       {finished && retry.length > 0 && !blocked && (
         <Button variant="secondary" className="self-start" onClick={anew}>{t("jobs.fail.newlist")}</Button>
       )}
-      {finished && (
+      {finished && counted && (
         <Card className="flex flex-col gap-1">
           <h2 className="m-0 text-14 font-bold">{t("jobs.done.usage")}</h2>
           <dl className="m-0 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-13">
@@ -203,7 +215,8 @@ export function DetailView({ id }: { id: string }) {
       {list.driver === "none" && (
         <Button variant="danger" className="self-start" onClick={() => setAsk({ kind: "remove" })}>{t("jobs.remove.button")}</Button>
       )}
-      {ask && <Question ask={ask} busy={acting} unfinished={!finished} onKeep={() => setAsk(null)} onYes={answer} />}
+      {/* Keyed: a new question starts with focus on the way out, not on the button just pressed. */}
+      {ask && <Question key={ask.kind} ask={ask} busy={acting} unfinished={!finished} onKeep={() => setAsk(null)} onYes={answer} />}
     </ViewPage>
   );
 }
@@ -213,8 +226,9 @@ function Question({ ask, busy, unfinished = false, onKeep, onYes }: { ask: Ask; 
   const words = {
     stop: { title: "jobs.stop.title", body: ["jobs.stop.now", "jobs.stop.rest"], keep: "jobs.stop.keep", yes: "jobs.stop.confirm" },
     cancel: { title: "jobs.cancel.title", body: ["jobs.cancel.body"], keep: "jobs.cancel.keep", yes: "jobs.job.cancel" },
-    drop: { title: "jobs.drop.title", body: ["jobs.drop.body"], keep: "jobs.confirm.back", yes: "jobs.re.drop" },
-    remove: { title: "jobs.remove.title", body: unfinished ? ["jobs.remove.cancels", "jobs.remove.body"] : ["jobs.remove.body"], keep: "jobs.confirm.back", yes: "jobs.remove.button" },
+    drop: { title: "jobs.drop.title", body: ["jobs.drop.body"], keep: "jobs.drop.keep", yes: "jobs.re.drop" },
+    remove: { title: "jobs.remove.title", body: unfinished ? ["jobs.remove.cancels", "jobs.remove.body"] : ["jobs.remove.body"], keep: "jobs.remove.keep", yes: "jobs.remove.button" },
+    anyway: { title: "jobs.remove.title", body: ["jobs.remove.anyway_body"], keep: "jobs.remove.keep", yes: "jobs.remove.anyway" },
   }[ask.kind];
   return (
     <Confirm title={t(words.title)} keep={t(words.keep)} yes={t(words.yes)} busy={busy} onKeep={onKeep} onYes={onYes}>
