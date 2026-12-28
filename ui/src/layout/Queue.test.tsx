@@ -200,12 +200,17 @@ it.each(["close", "quit"])("what still waits is in the chat saved at %s, marked 
   if (how === "quit") {
     await waitFor(() => expect("__chelaQuitSave" in window).toBe(true));
     act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+    // A reply that ends before the app is gone sends nothing more.
+    world.end();
+    await act(async () => {});
   } else {
     await u.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
     const confirm = screen.queryByRole("alertdialog") ?? screen.queryByRole("dialog");
     if (confirm) await u.click(within(confirm).getByRole("button", { name: /close/i }));
     // A reply that ends while the task is closing sends nothing more.
     world.end();
+    await act(async () => {});
+    expect(world.prompts()).toHaveLength(1);
     act(() => world.management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
     act(() => world.management.frame({ type: "snapshot", tasks: [] }));
   }

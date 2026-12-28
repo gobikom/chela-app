@@ -243,7 +243,8 @@ describe("a change picked while messages wait", () => {
     add("a");
     queue.takeModel("m-2");
     add("b");
-    end(); step(); reply(); step();
+    end(); step(); reply(); step(); step();
+    expect(items()).toEqual(["model:m-2", "b"]);
     task.getState().apply({ type: "model_switch_result", request: "r1", code: "refused" } as never);
     step();
     expect(paused()).toBe("change");
@@ -262,8 +263,9 @@ describe("a change picked while messages wait", () => {
     expect(log).toEqual(["a", "safety:allow-all"]);
     step();
     safety(EDIT, { pending: ALL });
-    step();
+    step(); step();
     expect(log).toEqual(["a", "safety:allow-all"]);
+    expect(items()).toEqual(["safety:allow-all", "b"]);
     safety(ALL);
     step();
     expect(log).toEqual(["a", "safety:allow-all", "b"]);
