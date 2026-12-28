@@ -1,10 +1,13 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
-import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
-export type PromptStatus = "pending" | "queued" | "unknown";
+/** "held": the bridge keeps it until a Safety change is over (#559). */
+export type PromptStatus = "pending" | "queued" | "unknown" | "held";
+/** A prompt the bridge gave back: chela never got it (`written` false), or may not have. */
+export type NotSentPrompt = { id: string; text: string; files?: readonly AttachedFile[]; written: boolean };
 export type Message = {
   id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
@@ -157,7 +160,7 @@ export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal
 
 export type SafetyState = Omit<Extract<UiEvent, { type: "safety" }>, "type">;
 /** "Safety changed to …", drawn after the message that was last when it happened. */
-export type SafetyNote = { id: number; after: string | null; level: SafetyLevel };
+export type SafetyNote = { id: number; after: string | null; level: SafetyLevel; leftAllowAll: boolean };
 export type ModelNote = { after: string | null; from: string; model: string; provider: Provider };
 
 export type State = {
@@ -304,6 +307,17 @@ export type State = {
   /** The bridge's Safety state for this socket; null until it says one (the level then cannot be changed). */
   safety: SafetyState | null;
   safetyNotes: SafetyNote[];
+  /**
+   * The level as the bridge last said it, in `task_info` and in the Safety state. `taskInfo` and `safety` above are
+   * these two made to agree, so every place that shows the level shows the same one.
+   */
+  reportedTask: State["taskInfo"];
+  reportedSafety: SafetyState | null;
+  /** Prompts the bridge gave back, oldest first, until dismissed. */
+  notSent: NotSentPrompt[];
+  /** What the bridge said became of the prompt shown as message `id`. */
+  promptFate: (id: string, fate: PromptFate) => void;
+  dismissNotSent: (id: string) => void;
   /** Puts away a failed change when there is no chela left to tell (the bridge hears `dismiss_safety` otherwise). */
   hideSafetyFailure: () => void;
   /** A `set_model` for `to` was written to the socket. */
@@ -349,6 +363,32 @@ export type State = {
   drop: (reason: string) => void;
   apply: (event: UiEvent, now?: number) => void;
 };
+
+/** A prompt still waiting when what becomes of it can no longer be heard. */
+function unsureIfHeld(messages: Message[]): Message[] {
+  return messages.some((m) => m.promptStatus === "held")
+    ? messages.map((m) => (m.promptStatus === "held" ? { ...m, promptStatus: "unknown" as const } : m))
+    : messages;
+}
+
+/** How far a preset lets chela go. */
+const REACH: Record<SandboxPreset, number> = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2, "allow-all": 2 };
+
+/**
+ * One level for every place that shows it. `task_info` and the Safety state both report the running chela; should they
+ * ever differ, the looser of the two is shown, never the stricter.
+ */
+function agreed(task: State["taskInfo"], safety: SafetyState | null): { taskInfo: State["taskInfo"]; safety: SafetyState | null } {
+  if (!task || !safety) return { taskInfo: task, safety };
+  const told = safety.level.sandbox;
+  const sandbox = task.sandbox !== null && REACH[task.sandbox] > REACH[told] ? task.sandbox : told;
+  const asks = task.askCommands === true && task.askUnmet !== true;
+  const ask = safety.level.ask && asks;
+  const info = { ...task, sandbox: task.sandbox === null ? null : sandbox };
+  // Asking that the Safety state says is off is not claimed; one that is wanted and cannot be has its own notice.
+  if (info.askCommands && !info.askUnmet && !safety.level.ask) delete info.askCommands;
+  return { taskInfo: info, safety: { ...safety, level: { sandbox, ask } } };
+}
 
 /** The reply without the marks a lost connection gave it (the turn it continues is running again). */
 function withoutMarks(m: Message): Message {
@@ -445,6 +485,18 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
   };
 }
 
+/** The socket is gone: the turn and what was waiting can no longer be followed. */
+function afterDrop(s: State): Partial<State> {
+  const ended: Partial<State> = endTurn(s, false);
+  return { ...ended, messages: unsureIfHeld(ended.messages ?? s.messages), helpers: stopHelpers(s.helpers, Date.now()), ...(s.running && { dropped: true }) };
+}
+
+/** Events were lost: the same, for what a later event would have told. */
+function afterLoss(s: State, now: number): Partial<State> {
+  const ended: Partial<State> = endTurn(s, false);
+  return { ...ended, messages: unsureIfHeld(ended.messages ?? s.messages), helpers: stopHelpers(s.helpers, now) };
+}
+
 /**
  * The `approval_reply` for a pending card, bound to it by the card nonce of its `approval_asked` (#251); null when no
  * card is pending for `id` (it was resolved or cancelled), so a late click sends nothing.
@@ -534,7 +586,24 @@ export function createTaskStore(): TaskStore {
     modelNotes: [],
     safety: null,
     safetyNotes: [],
-    hideSafetyFailure: () => set((s) => (s.safety ? { safety: { ...s.safety, failed: null } } : {})),
+    reportedTask: null,
+    reportedSafety: null,
+    notSent: [],
+    promptFate: (id, fate) => set((s) => {
+      const message = s.messages.find((m) => m.id === id);
+      if (!message) return {};
+      if (fate === "held" || fate === "sent") {
+        return { messages: s.messages.map((m) => (m === message ? { ...m, promptStatus: fate === "held" ? "held" as const : "queued" as const } : m)) };
+      }
+      // Not in the conversation: it is offered back instead.
+      const text = message.files?.typed ?? message.text;
+      return {
+        messages: s.messages.filter((m) => m !== message),
+        notSent: [...s.notSent, { id, text, ...(message.files && { files: message.files.list }), written: fate === "unsure" }],
+      };
+    }),
+    dismissNotSent: (id) => set((s) => ({ notSent: s.notSent.filter((p) => p.id !== id) })),
+    hideSafetyFailure: () => set((s) => (s.safety ? { safety: { ...s.safety, failed: null }, reportedSafety: s.reportedSafety && { ...s.reportedSafety, failed: null } } : {})),
     noteSwitch: (request, to) => set((s) => ({ switching: [...s.switching, { request, model: to }], asked: { ...s.asked, [request]: to }, switchFailure: null, unanswered: null })),
     switchNotSent: (to) => set({ switchFailure: { code: "refused", to } }),
     stopped: null,
@@ -556,10 +625,11 @@ export function createTaskStore(): TaskStore {
         switching: [],
         asked: {},
         safety: null,
+        reportedSafety: null,
         // A request is per socket: one in flight is lost with it, and the open details read as unavailable, not as loading forever.
         skillOut: null,
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
-        ...(connection === "open" ? { error: null } : { ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()), ...(s.running && { dropped: true }) }),
+        ...(connection === "open" ? { error: null } : afterDrop(s)),
       })),
     addUser: (text, promptStatus, note, earlier, files) => {
       const id = nextId();
@@ -712,13 +782,16 @@ export function createTaskStore(): TaskStore {
             return s.running ? { stepTotal: s.stepTotal + event.steps, stepFailed: s.stepFailed + event.failed } : {};
           case "safety": {
             const { changeable, level, pending, changing, failed } = event;
-            return { safety: { changeable, level, pending, changing, failed } };
+            const reportedSafety = { changeable, level, pending, changing, failed };
+            return { reportedSafety, ...agreed(s.reportedTask, reportedSafety) };
           }
           case "safety_changed": {
             // A reply that ended with nothing in it is not drawn: a line placed after it would not be drawn either.
-            const tail = s.messages.at(-1);
+            // A message still waiting goes out after the change, so the line stands before it.
+            const shown = s.messages.filter((m) => m.promptStatus !== "held");
+            const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
-            return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? s.messages.at(-2) : tail)?.id ?? null, level: event.level }] };
+            return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll: event.left_allow_all }] };
           }
           case "model_switched":
             return switchedTo(s, event.model, event.provider);
@@ -738,14 +811,17 @@ export function createTaskStore(): TaskStore {
             return s.running
               ? { failure: event.reason, failureDetail: event.detail ?? null }
               : { activity: [...s.activity, { id: ++activityId, category: "upstream_warning" as const }].slice(-ACTIVITY_LIMIT) };
-          case "agent_stopped":
+          case "agent_stopped": {
+            const ended = endTurn(s, false, undefined, now);
             return {
-              ...endTurn(s, false, undefined, now),
+              ...ended,
+              messages: unsureIfHeld(ended.messages ?? s.messages),
               helpers: stopHelpers(s.helpers, now),
               stopped: event.reason,
               switching: [],
               asked: {},
             };
+          }
           case "error":
             // Lagged subscribers lost events, so a running turn's end is unknown: end it, marked.
             // A refused reply makes only the card that sent it answerable again, never every card.
@@ -765,7 +841,7 @@ export function createTaskStore(): TaskStore {
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
-              ...(event.code === "events_lost" ? { ...endTurn(s, false), helpers: stopHelpers(s.helpers, now) } : {}),
+              ...(event.code === "events_lost" ? afterLoss(s, now) : {}),
             };
           case "activity":
             return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };
@@ -837,7 +913,7 @@ export function createTaskStore(): TaskStore {
             // it since is not known either, so no "no answer" is read from the next failure.
             const shown = s.taskInfo?.model;
             const missed = shown && info.model && info.model !== shown ? { ...switchedTo(s, info.model, info.provider), switched: null } : {};
-            return { ...missed, taskInfo: info, switching, asked };
+            return { ...missed, reportedTask: info, ...agreed(info, s.reportedSafety), switching, asked };
           }
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI

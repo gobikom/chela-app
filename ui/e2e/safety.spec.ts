@@ -85,7 +85,19 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await shot("menu-waiting");
       await page.keyboard.press("Escape");
 
+      // A message sent while the change waits is held by the bridge, and both ways out stay.
       bridge.push({ type: "turn_ended", stop_reason: "done" });
+      bridge.holdPrompt = true;
+      await composer.fill("hello");
+      await composer.press("Enter");
+      await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(1);
+      const id = bridge.sent.find((c) => c.type === "managed_prompt")!.id as number;
+      bridge.push({ type: "managed_prompt_state", id, state: "held" });
+      await expect(page.locator("[data-prompt-held]")).toHaveText(words["chat.prompt_held"]);
+      await expect(status.getByRole("button", { name: words["safety.change.now"] })).toBeVisible();
+      await expectAxeClean(page, "held");
+      await shot("held");
+
       state({ changing: ALL });
       await expect(status).toContainText(words["safety.change.changing"]);
       await composer.fill("hello");
@@ -97,15 +109,28 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
 
       // The new process reports itself first: the header's level is read from that.
       bridge.push({ ...taskInfo, sandbox: "allow-all", confined: false });
-      bridge.push({ type: "safety_changed", level: ALL });
+      bridge.push({ type: "safety_changed", left_allow_all: false, level: ALL });
       state({ level: ALL });
       await expect(page.locator("[data-safety-changed]")).toContainText(fill(words["safety.change.changed"], all));
       await expect(chip).toContainText(words["safety.short.allow-all"]);
       await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.allow-all"]);
       await expect(send).not.toHaveAttribute("aria-disabled", "true");
+      bridge.push({ type: "managed_prompt_state", id, state: "sent" });
+      await expect(page.locator("[data-prompt-held]")).toHaveCount(0);
       await expectAxeClean(page, "changed");
       await shot("changed");
 
+      // Leaving Allow all says what may still be running, on screen and aloud.
+      bridge.push({ ...taskInfo, sandbox: "workspace-write", confined: true });
+      bridge.push({ type: "safety_changed", left_allow_all: true, level: EDIT });
+      state();
+      await expect(page.locator("[data-left-allow-all]")).toHaveText(words["safety.change.left_allow_all"]);
+      await expect(page.locator("[data-safety-announce]")).toContainText(words["safety.change.left_allow_all"]);
+      await expectAxeClean(page, "left allow all");
+      await shot("left-allow-all");
+
+      // The bridge tells the running level again, then that the change did not happen.
+      bridge.push({ ...taskInfo, sandbox: "workspace-write", confined: true });
       state({ failed: { level: ALL, outcome: "kept" } });
       const alert = page.getByRole("alert").filter({ hasText: fill(words["safety.change.failed"], all) });
       await expect(alert).toContainText(fill(words["safety.change.kept"], edit));
@@ -115,9 +140,13 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await expect(confirm).toBeVisible();
       await page.keyboard.press("Escape");
 
+      // Nothing could be started again: the outcome, then the stop.
       state({ changeable: false, failed: { level: ALL, outcome: "lost" } });
+      bridge.push({ type: "agent_stopped", reason: "chela_ended" });
       const lost = page.getByRole("alert").filter({ hasText: words["safety.change.lost"] });
       await expect(lost).toBeVisible();
+      await composer.fill("anyone there", { force: true }).catch(() => undefined);
+      await expect(send).toBeDisabled();
       await expectAxeClean(page, "lost");
       await shot("lost");
       await lost.getByRole("button", { name: words["safety.change.close"] }).press("Enter");

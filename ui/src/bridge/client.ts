@@ -8,6 +8,9 @@ const MANAGED_TERMINAL_CLOSE = 4001;
 const TERMINAL_DRAIN_MS = 1_000;
 const PROMPT_RECEIPT_MS = 3_000;
 /** How long a `skill_info` request may wait for its reply (the bridge's own read gives up after 2 s). */
+/** How many sent prompts are still matched to what the bridge says of them; it holds at most 32. */
+const SENT_PROMPTS = 64;
+
 export const SKILL_DEADLINE_MS = 5_000;
 export const MAX_MANAGED_PROMPT_BYTES = MAX_PROMPT_WIRE_BYTES; // mirrors Bridge MAX_TEXT: counted as JSON-escaped bytes (#507)
 
@@ -99,6 +102,7 @@ export function connect({
   let drainTimer: ReturnType<typeof setTimeout> | undefined;
   const store = owner.getState;
   let promptSequence = 0;
+  const sentPrompts = new Map<number, string>();
   let pending: { id: number; message: string; timeout: ReturnType<typeof setTimeout> } | undefined;
 
   const unreceipted = new Map<number, string>();
@@ -219,6 +223,11 @@ export function connect({
         }
         return;
       }
+      if (frame?.kind === "known" && frame.event.type === "managed_prompt_state") {
+        const message = sentPrompts.get(frame.event.id);
+        if (message !== undefined) store().promptFate(message, frame.event.state);
+        return;
+      }
       if (frame?.kind === "known") {
         const type = frame.event.type;
         if (QUIET.has(type) && !noted.has(type)) {
@@ -317,6 +326,9 @@ export function connect({
     }
     const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
     pending = { id, message: store().addUser(display === undefined ? text : wellFormed(display.text), "pending", display?.note, display?.earlier, display?.files), timeout };
+    // What the bridge later says of a prompt names its number, on this socket only.
+    sentPrompts.set(id, pending.message);
+    if (sentPrompts.size > SENT_PROMPTS) sentPrompts.delete(sentPrompts.keys().next().value!);
     return true;
   };
 

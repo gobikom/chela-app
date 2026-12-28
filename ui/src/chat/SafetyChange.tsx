@@ -55,12 +55,31 @@ export function SafetyNotes({ after }: { after: string | null }) {
   const { t } = useTranslation();
   const name = useLevelName();
   const notes = useOwner((s) => s.safetyNotes);
-  return <>{notes.filter((note) => note.after === after).map(({ id, level }) => (
-    <p key={id} data-safety-changed className="m-0 my-4 flex items-center justify-center gap-1.5 text-center text-xs text-muted">
-      <span aria-hidden="true" className={level.sandbox === "allow-all" ? "text-warn" : undefined}><Icon name={level.sandbox === "allow-all" ? "alert" : "shield"} size={14} /></span>
-      <span className="min-w-0 [overflow-wrap:anywhere]">{t(level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(level.sandbox) })}</span>
-    </p>
+  return <>{notes.filter((note) => note.after === after).map(({ id, level, leftAllowAll }) => (
+    <div key={id} data-safety-changed className="my-4 text-center text-xs text-muted">
+      <p className="m-0 flex items-center justify-center gap-1.5">
+        <span aria-hidden="true" className={level.sandbox === "allow-all" ? "text-warn" : undefined}><Icon name={level.sandbox === "allow-all" ? "alert" : "shield"} size={14} /></span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{t(level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(level.sandbox) })}</span>
+      </p>
+      {leftAllowAll && <p data-left-allow-all className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t("safety.change.left_allow_all")}</p>}
+    </div>
   ))}</>;
+}
+
+/** Says a change out loud: the line itself is in the log, which is not live. Only one that happens while this is mounted. */
+function ChangeAnnouncer() {
+  const { t } = useTranslation();
+  const name = useLevelName();
+  const last = useOwner((s) => s.safetyNotes.at(-1));
+  const [before] = useState(() => last?.id ?? 0);
+  return (
+    <p role="status" data-safety-announce className="sr-only">
+      {last && last.id > before && [
+        t(last.level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(last.level.sandbox) }),
+        ...(last.leftAllowAll ? [t("safety.change.left_allow_all")] : []),
+      ].join(" ")}
+    </p>
+  );
 }
 
 /**
@@ -84,6 +103,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
   const askOnly = (to: SafetyLevel) => level !== undefined && to.sandbox === level.sandbox;
   return (
     <>
+      <ChangeAnnouncer />
       <div role="status" data-safety-status>
         {safety?.changing && open && <p className="m-0 px-4 pb-1 text-sm text-muted">{t("safety.change.changing")}</p>}
         {pending && level && (
@@ -110,7 +130,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
               title={askOnly(failed.level) ? t("safety.change.failed_ask") : t("safety.change.failed", { level: name(failed.level.sandbox) })}
               action={<IconButton aria-label={t("safety.change.close")} onClick={() => { toBox(); if (!open || !actions?.send({ type: "dismiss_safety" }) || failed.outcome === "lost") hide(); }}><Icon name="x" size={14} /></IconButton>}>
               <span>{failed.outcome === "lost" ? t("safety.change.lost") : askOnly(failed.level)
-                ? t(level.ask ? "safety.change.still_ask_on" : "safety.change.still_ask_off")
+                ? t(level.ask ? "safety.change.kept_ask_on" : "safety.change.kept_ask_off")
                 : t("safety.change.kept", { level: name(level.sandbox) })}</span>
               {failed.outcome === "kept" && safety?.changeable && open && (
                 <span className="mt-1 flex flex-wrap gap-2">

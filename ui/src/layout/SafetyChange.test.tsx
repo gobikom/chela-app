@@ -132,7 +132,7 @@ it("holds Send while the change is being made, then notes it in the chat", async
   expect(send).toHaveAccessibleDescription(en["safety.change.changing"]);
   expect(task().sent.join("")).not.toContain("hello");
   await waitFor(() => expect(message()).toHaveValue("hello"));
-  frame({ type: "safety_changed", level: ALL });
+  frame({ type: "safety_changed", left_allow_all: false, level: ALL });
   state({ level: ALL });
   expect(document.querySelector("[data-safety-changed]")).toHaveTextContent("Safety changed to Allow all");
   expect(screen.getByRole("button", { name: "Send" })).not.toHaveAttribute("aria-disabled", "true");
@@ -181,6 +181,119 @@ it("shows the changed line after a reply that ended with nothing in it", () => {
   state();
   frame({ type: "turn_started" });
   frame({ type: "turn_ended", stop_reason: "done" });
-  frame({ type: "safety_changed", level: ALL });
+  frame({ type: "safety_changed", left_allow_all: false, level: ALL });
   expect(document.querySelector("[data-safety-changed]")).toHaveTextContent("Safety changed to Allow all");
+});
+
+const promptIds = (task: () => FixtureSocket) => task().sent.map((line) => JSON.parse(line) as { type: string; id?: number }).filter((c) => c.type === "managed_prompt").map((c) => c.id!);
+
+async function sendOne(world: ReturnType<typeof managed>, u: ReturnType<typeof user>, text: string) {
+  await u.type(message(), `${text}{Enter}`);
+  const id = promptIds(world.task).at(-1)!;
+  world.frame({ type: "managed_prompt_queued", id });
+  return id;
+}
+
+it("shows a held message as waiting, keeps both ways out, and notes the change before it", async () => {
+  const world = managed();
+  const { state, frame, sent } = world;
+  state({ pending: ALL });
+  const u = user();
+  const id = await sendOne(world, u, "later please");
+  frame({ type: "managed_prompt_state", id, state: "held" });
+  expect(document.querySelector("[data-prompt-held]")).toHaveTextContent(en["chat.prompt_held"]);
+  expect(screen.getByTestId("chat-progress")).toHaveTextContent(en["chat.prompt_held"]);
+  await u.click(screen.getByRole("button", { name: en["safety.change.now"] }));
+  expect(sent().at(-1)).toEqual({ type: "safety_now" });
+
+  frame({ type: "safety_changed", left_allow_all: false, level: ALL });
+  state({ level: ALL });
+  const line = document.querySelector("[data-safety-changed]")!;
+  expect(line.compareDocumentPosition(screen.getByText("later please")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  frame({ type: "managed_prompt_state", id, state: "sent" });
+  expect(document.querySelector("[data-prompt-held]")).toBeNull();
+});
+
+it("offers back a message chela never got, and one it may not have, each in its own words", async () => {
+  const world = managed();
+  const { state, frame } = world;
+  state({ pending: ALL });
+  const u = user();
+  const first_ = await sendOne(world, u, "never got this");
+  frame({ type: "managed_prompt_state", id: first_, state: "held" });
+  const second = await sendOne(world, u, "maybe got this");
+  frame({ type: "managed_prompt_state", id: first_, state: "not_sent" });
+  frame({ type: "managed_prompt_state", id: second, state: "unsure" });
+
+  const log = screen.getByRole("log", { name: en["chat.log"] });
+  expect(log).not.toHaveTextContent("got this");
+  const cards = [...document.querySelectorAll<HTMLElement>("[data-not-sent]")];
+  expect(cards.map((card) => card.dataset.notSent)).toEqual(["not-sent", "maybe"]);
+  expect(cards[0]).toHaveTextContent("never got this");
+  expect(cards[1]).toHaveTextContent(en["notsent.restarted_body"]);
+
+  await u.click(within(cards[0]!).getByRole("button", { name: en["notsent.put"] }));
+  expect(message()).toHaveValue("never got this");
+  expect(document.querySelectorAll("[data-not-sent]")).toHaveLength(1);
+});
+
+it("says after leaving Allow all, and only then, that a command started under it may still run", () => {
+  const { state, frame } = managed();
+  state();
+  const said = () => document.querySelector("[data-safety-announce]")!;
+  frame({ type: "safety_changed", left_allow_all: false, level: ALL });
+  expect(document.querySelector("[data-left-allow-all]")).toBeNull();
+  expect(said()).toHaveTextContent("Safety changed to Allow all");
+  expect(said()).not.toHaveTextContent(en["safety.change.left_allow_all"]);
+  frame({ type: "safety_changed", left_allow_all: true, level: EDIT });
+  expect(document.querySelector("[data-left-allow-all]")).toHaveTextContent(en["safety.change.left_allow_all"]);
+  expect(said()).toHaveAttribute("role", "status");
+  expect(said()).toHaveTextContent(`Safety changed to Edit inside the work folder ${en["safety.change.left_allow_all"]}`);
+});
+
+it("says what a failed change to asking left, without speaking of waiting", () => {
+  const { state, frame } = managed();
+  state({ failed: { level: { sandbox: "workspace-write", ask: true }, outcome: "kept" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(en["safety.change.kept_ask_off"]);
+  frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, ask_commands: true });
+  state({ level: { sandbox: "workspace-write", ask: true }, failed: { level: EDIT, outcome: "kept" } });
+  expect(screen.getByRole("alert")).toHaveTextContent(en["safety.change.kept_ask_on"]);
+});
+
+it.each([
+  ["task_info is the looser", "allow-all", EDIT],
+  ["the Safety state is the looser", "workspace-write", ALL],
+])("shows one level everywhere, never the stricter, when %s", (_, sandbox, level) => {
+  const { state, frame } = managed();
+  state({ level });
+  frame({ type: "task_info", folder: "~/Downloads", sandbox, confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null });
+  const agree = () => {
+    expect(document.querySelector("[data-folder-bar]")).toHaveTextContent("Allow all");
+    expect(chip()).toHaveAccessibleName("Safety for this task: Allow all");
+    expect(document.body).not.toHaveTextContent("Edits in folder");
+  };
+  agree();
+  // Told again in the other order: the same answer.
+  state({ level });
+  agree();
+});
+
+it("does not claim asking that the Safety state says is off", () => {
+  const { state, frame } = managed();
+  const info = { type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, ask_commands: true };
+  frame(info);
+  state();
+  expect(document.querySelector("[data-folder-bar]")).not.toHaveTextContent(en["safety.ask"]);
+  state({ level: { sandbox: "workspace-write", ask: true } });
+  expect(document.querySelector("[data-folder-bar]")).toHaveTextContent(en["safety.ask"]);
+});
+
+it("no longer says a message is waiting once the socket that would hear of it is gone", async () => {
+  const world = managed();
+  world.state({ pending: ALL });
+  const id = await sendOne(world, user(), "later please");
+  world.frame({ type: "managed_prompt_state", id, state: "held" });
+  act(() => world.task().onclose?.());
+  expect(document.querySelector("[data-prompt-held]")).toBeNull();
+  expect(screen.getByRole("log", { name: en["chat.log"] })).toHaveTextContent(en["chat.prompt_unknown"]);
 });

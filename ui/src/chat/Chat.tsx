@@ -225,6 +225,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
       {note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(note))}</p>}
       {/* Status by exception (#467): a sent message says nothing. Only "not sure it was sent" is worth a line. */}
       {promptStatus === "unknown" && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
+      {promptStatus === "held" && <p data-prompt-held className="text-xs text-muted">{t("chat.prompt_held")}</p>}
       {finished && <ReplyActions beginCopy={beginCopy} getText={() => textOf(aui.message().getState())} />}
     </MessagePrimitive.Root>
     <ModelNotes after={messageId} />
@@ -289,6 +290,33 @@ function WordsNeeded({ needed, children }: { needed: boolean; children: ReactNod
       <span className="sr-only">{t("chat.send")}</span>
       <SendGlyph />
     </TipButton>
+  );
+}
+
+/** The prompts the bridge gave back (#559), each to copy, put back in the message box, or dismiss. */
+function GivenBack({ composerId, restore, files, onFiles }: { composerId: string; restore: { current: ((text: string) => void) | null }; files: readonly AttachedFile[]; onFiles: (files: readonly AttachedFile[]) => void }) {
+  const { t } = useTranslation();
+  const notSent = useOwner((s) => s.notSent);
+  const stopped = useOwner((s) => s.stopped !== null);
+  const dismiss = useOwner((s) => s.dismissNotSent);
+  const noWords = useAuiState((s) => s.composer.text.trim() === "");
+  if (notSent.length === 0) return null;
+  const toBox = () => document.getElementById(composerId)?.focus();
+  return (
+    <div data-given-back className="max-h-64 min-h-14 overflow-y-auto">
+      {notSent.map((p) => (
+        <NotSentCard key={p.id} id={`${composerId}-given-${p.id}`} text={p.text} files={p.files} written={p.written}
+          body={p.written && !stopped ? t("notsent.restarted_body") : undefined}
+          boxEmpty={noWords && files.length === 0} filesOnly={noWords && files.length > 0}
+          onPut={() => {
+            restore.current?.(p.text);
+            if (p.files) onFiles(p.files);
+            dismiss(p.id);
+            toBox();
+          }}
+          onDismiss={() => { dismiss(p.id); toBox(); }} />
+      ))}
+    </div>
   );
 }
 
@@ -720,6 +748,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             <Notice shape="strip" tone="warn" title={t("status.reconnecting")}>{t("status.reconnecting_body")}</Notice>
           )}
         </div>
+        <GivenBack composerId={composerId} restore={restoreDraft} files={attach.files} onFiles={(files) => setAttachments({ folder: taskFolder, files })} />
         <SafetyStatus composer={composerId} compact={cards.length > 0} />
         {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} /></div>}
         <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />

@@ -140,6 +140,9 @@ export type SafetyLevel = { sandbox: SandboxPreset; ask: boolean };
 export const SAFETY_OUTCOMES = ["kept", "lost"] as const;
 export type SafetyFailure = { level: SafetyLevel; outcome: (typeof SAFETY_OUTCOMES)[number] };
 
+const PROMPT_FATES = ["held", "sent", "not_sent", "unsure"] as const;
+export type PromptFate = (typeof PROMPT_FATES)[number];
+
 export type UiEvent =
   | { type: "turn_started" }
   | { type: "text"; text: string }
@@ -246,7 +249,10 @@ export type UiEvent =
    * `pending` waits for the reply to end, `changing` is being made now.
    */
   | { type: "safety"; changeable: boolean; level: SafetyLevel; pending: SafetyLevel | null; changing: SafetyLevel | null; failed: SafetyFailure | null }
-  | { type: "safety_changed"; level: SafetyLevel }
+  /** What became of one of this socket's prompts that did not go straight to chela; `id` is its `managed_prompt` number. */
+  | { type: "managed_prompt_state"; id: number; state: PromptFate }
+  /** `left_allow_all`: the chat had Allow all before, so a command it started then may still be running. */
+  | { type: "safety_changed"; left_allow_all: boolean; level: SafetyLevel }
   /** `id` is set only when the error answers a `preview` or `skill_info` command (it is that command's id). */
   | { type: "error"; code: string; id?: string };
 
@@ -310,13 +316,14 @@ export const EVENT_TYPES = [
   "preview",
   "skill_info",
   "safety",
+  "managed_prompt_state",
   "safety_changed",
   "error",
 ] as const satisfies readonly UiEvent["type"][];
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model", "set_safety", "cancel_safety", "safety_now", "dismiss_safety"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "safety-failure|null";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "safety-failure|null" | "prompt-fate";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -353,7 +360,8 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
   skill_info: { id: "string", status: "string", description: "string?" },
   safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null" },
-  safety_changed: { level: "safety-level" },
+  managed_prompt_state: { id: "count", state: "prompt-fate" },
+  safety_changed: { left_allow_all: "boolean", level: "safety-level" },
   error: { code: "string", id: "string?" },
 };
 
@@ -501,6 +509,7 @@ const fieldOk = (value: unknown, field: Field) => {
   // `tool-detail` is read by `readToolDetail`: a bad or missing one fails closed to a name-only step.
   // `provider-id` of a `model_switched` is read in `classifyInner` (an odd one reads as "other").
   if (field === "skill-list?" || field === "agent-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?" || field === "switch-list?" || field === "helper-tool" || field === "helper-text?") return true;
+  if (field === "prompt-fate") return PROMPT_FATES.some((fate) => fate === value);
   if (field === "safety-level") return readSafetyLevel(value) !== undefined;
   if (field === "safety-level|null") return readOptionalLevel(value) !== undefined;
   if (field === "safety-failure|null") return readSafetyFailure(value) !== undefined;
@@ -666,7 +675,8 @@ function classifyInner(raw: string): Classified {
       event: { type, changeable: record.changeable === true, level: readSafetyLevel(record.level)!, pending: readOptionalLevel(record.pending)!, changing: readOptionalLevel(record.changing)!, failed: readSafetyFailure(record.failed)! },
     };
   }
-  if (type === "safety_changed") return { kind: "known", event: { type, level: readSafetyLevel(record.level)! } };
+  if (type === "safety_changed") return { kind: "known", event: { type, left_allow_all: record.left_allow_all === true, level: readSafetyLevel(record.level)! } };
+  if (type === "managed_prompt_state") return { kind: "known", event: { type, id: record.id as number, state: record.state as PromptFate } };
   // Project to the fixed fields, so an older bridge's `input` never rides along (#200); the detail is re-checked (#467).
   if (type === "tool_started") {
     const { id, name } = record as Extract<UiEvent, { type: "tool_started" }>;
