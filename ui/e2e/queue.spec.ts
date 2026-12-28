@@ -127,3 +127,48 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
     await expectAxeClean(page, "long queue");
   });
 }
+
+for (const [lang, words] of [["en", en], ["th", th]] as const) {
+  for (const scheme of ["light", "dark"] as const) {
+    for (const [width, height] of [[1280, 800], [800, 640]] as const) {
+      test(`a waiting Safety change that is refused: ${lang} ${scheme} ${width}`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
+        await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+        const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
+        const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${lang}-${scheme}-${width}.png` }); };
+        const state = (more: object) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, ...more });
+        const [first, second] = TEXTS[lang];
+        await page.goto(MANAGED_ROUTE);
+        const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
+        await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
+        state({});
+        bridge.holdTurn = true;
+        await composer.fill(first);
+        await composer.press("Enter");
+        await expect(page.getByRole("button", { name: words["chat.interrupt"] })).toBeVisible();
+        await composer.fill(second);
+        await composer.press("Enter");
+        await page.locator('[data-chip="safety"]').click();
+        await page.locator('[data-level="read-only"]').press("Enter");
+        const queue = page.locator("[data-queue]");
+        await expect(queue.locator('[data-change="safety"]')).toBeVisible();
+        bridge.holdTurn = false;
+        bridge.push({ type: "turn_ended", stop_reason: "done" });
+        await expect.poll(() => bridge.sent.some((c) => c.type === "set_safety")).toBe(true);
+        const READ = { sandbox: "read-only", ask: false };
+        state({ pending: READ });
+        state({ failed: { level: READ, outcome: "kept" } });
+        await expect(queue).toHaveAttribute("data-queue", "paused");
+        await expect(queue.locator('[data-change="safety"]')).toContainText(words["queue.change_failed"]);
+        await expect(composer).toBeInViewport({ ratio: 1 });
+        await expectAxeClean(page, "refused");
+        await shot("refused");
+        await page.locator('[data-chip="safety"]').click();
+        await expect(page.locator('[data-level="read-only"]')).toContainText(words["queue.change_failed"]);
+        await expectAxeClean(page, "refused badge");
+        await shot("refused-menu");
+        expect(bridge.sent.filter((c) => c.type === "managed_prompt")).toHaveLength(1);
+      });
+    }
+  }
+}

@@ -673,3 +673,18 @@ describe("a change the bridge holds, when the line takes a newer pick", () => {
     expect(items()).toEqual(["a"]);
   });
 });
+
+it("the line saying the level changed stands before a message sent on the state that arrived first", () => {
+  safety(EDIT);
+  add("a");
+  queue.takeSafety(ALL, true);
+  add("b");
+  end(); step(); reply(); step();
+  safety(ALL); step(); step();
+  expect(log).toEqual(["a", "safety:allow-all", "b"]);
+  task.getState().apply({ type: "safety_changed", level: ALL, left_allow_all: false, may_run: false });
+  const { messages, safetyNotes } = task.getState();
+  const prompts = messages.filter((m) => m.role === "user");
+  const at = (id: string | null) => messages.findIndex((m) => m.id === id);
+  expect(at(safetyNotes.at(-1)!.after)).toBeLessThan(at(prompts.at(-1)!.id));
+});

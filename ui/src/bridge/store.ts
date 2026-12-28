@@ -823,8 +823,9 @@ export function createTaskStore(): TaskStore {
           }
           case "safety_changed": {
             // A reply that ended with nothing in it is not drawn: a line placed after it would not be drawn either.
-            // A message still waiting goes out after the change, so the line stands before it.
-            const shown = s.messages.filter((m) => m.promptStatus !== "held");
+            // A message still waiting goes out after the change, so the line stands before it. One with no receipt yet
+            // waits too: the state that says the change is done may arrive first, and the queue sends on it.
+            const shown = s.messages.filter((m) => m.promptStatus !== "held" && m.promptStatus !== "pending");
             const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
             return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll: event.left_allow_all, mayRun: event.may_run }] };
