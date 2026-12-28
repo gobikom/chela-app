@@ -40,6 +40,8 @@ tasks)
   if [ "$2" = show ]; then cat "$dir/show.json"; fi ;;
 orchestrate)
   if [ "$2" = --report ]; then
+    # Held once, for a test that needs something to happen during a read.
+    if [ -p "$dir/gate" ]; then mv "$dir/gate" "$dir/taken"; echo up > "$dir/up"; cat "$dir/taken" > /dev/null; fi
     if [ -f "$dir/report.json" ]; then cat "$dir/report.json"; exit 0; fi
     echo "chela: no such batch $3" >&2
     exit 1
@@ -55,6 +57,7 @@ orchestrate)
   done)
     if grep -Eq '"status":"(failed|cancelled|stuck)"' "$dir/report.json" 2>/dev/null; then exit 1; fi
     exit 0 ;;
+  late) cat "$dir/go" > /dev/null; echo "chela: another chela orchestrate is driving batch x" >&2; exit 2 ;;
   busy) echo "chela: another chela orchestrate is driving batch x" >&2; exit 2 ;;
   fail) echo "SECRET-STDERR" >&2; exit 1 ;;
   refuses) cat "$dir/refusal" >&2; exit "$(cat "$dir/code")" ;;
@@ -167,6 +170,31 @@ impl Rig {
             panic!("no lists");
         };
         lists.remove(0)
+    }
+
+    fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.path("fake").join(name);
+        let _ = std::fs::remove_file(&path);
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path of our own.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        path
+    }
+
+    /// A read of `id` during which `meanwhile` happens: held at chela's report until it is done.
+    fn read_during(&self, id: &str, meanwhile: impl FnOnce()) {
+        let (gate, up) = (self.fifo("gate"), self.fifo("up"));
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.detail(id));
+            std::fs::read(&up).unwrap();
+            meanwhile();
+            drop(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(gate.with_file_name("taken"))
+                    .unwrap(),
+            );
+        });
     }
 
     fn pipe(&self) {
@@ -686,6 +714,91 @@ fn what_busy_said_is_dropped_once_the_other_chela_is_seen_or_done() {
 }
 
 #[test]
+fn a_read_does_not_erase_a_busy_it_did_not_see() {
+    // The read starts while the new run is there, or while an older busy is all it knows.
+    for older in [false, true] {
+        let rig = Rig::new();
+        rig.report(&[("waiting", 1, None)]);
+        rig.set("mode", if older { "busy" } else { "late" });
+        let go = rig.fifo("go");
+        let id = rig.create(&["a"]);
+        let finish = || {
+            drop(std::fs::OpenOptions::new().write(true).open(&go).unwrap());
+            rig.drivers.wait_idle(&id);
+        };
+        if older {
+            rig.drivers.wait_idle(&id);
+            rig.read_during(&id, || {
+                rig.set("mode", "late");
+                let again = Request::Continue {
+                    id: id.clone(),
+                    lang: Lang::En,
+                };
+                assert!(matches!(rig.call(again), Reply::Ok));
+                finish();
+            });
+        } else {
+            rig.read_during(&id, finish);
+        }
+        assert!(rig.drivers.view(&id).exit == Some(Exit::Busy), "{older}");
+    }
+}
+
+#[test]
+fn a_long_gap_ends_even_while_the_process_is_there() {
+    let mut rig = Rig::new();
+    // The test's own process stands for one that took over the number.
+    let id = seen_elsewhere(&mut rig, std::process::id());
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    for read in 1..60 {
+        assert!(rig.detail(&id).state == ListState::Elsewhere, "{read}");
+    }
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Stopped && !list.checking);
+}
+
+#[test]
+fn reads_that_cannot_ask_do_not_go_on_for_ever() {
+    // What fails (chela's report, or only `tasks show`), and whether the seen process is there.
+    for (folder_gone, there) in [(true, false), (false, false), (false, true)] {
+        let mut rig = Rig::new();
+        let mut worker = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        let id = seen_elsewhere(&mut rig, worker.id());
+        if !there {
+            worker.kill().unwrap();
+            worker.wait().unwrap();
+        }
+        if folder_gone {
+            std::fs::remove_dir_all(rig.path("work")).unwrap();
+        } else {
+            std::fs::remove_file(rig.path("fake").join("show.json")).unwrap();
+        }
+        for read in 1..60 {
+            let list = rig.detail(&id);
+            assert!(
+                list.state == ListState::Elsewhere && list.checking,
+                "{read}"
+            );
+        }
+        let list = rig.detail(&id);
+        assert!(!list.checking, "{folder_gone} {there}");
+        match (folder_gone, there) {
+            (true, _) => assert!(list.state == ListState::Unknown),
+            (false, false) => {
+                assert!(list.state == ListState::Stopped);
+                assert!(list.stop_cause == Some(StopCause::Closed));
+            }
+            (false, true) => assert!(list.state == ListState::Elsewhere),
+        }
+        worker.kill().unwrap();
+        worker.wait().unwrap();
+    }
+}
+
+#[test]
 fn what_busy_said_expires_when_no_worker_is_seen() {
     let rig = Rig::new();
     rig.set("mode", "busy");
@@ -768,6 +881,11 @@ fn a_job_cut_short_is_told_from_one_that_only_failed() {
         ([("done", 1, None), ("failed", 1, Some("boom"))], true),
         ([("done", 1, None), ("stuck", 1, None)], true),
         ([("done", 1, None), ("failed", 0, Some("boom"))], false),
+        // An earlier attempt may have worked, whatever stopped the last one.
+        (
+            [("done", 1, None), ("failed", 2, Some("provider_auth"))],
+            true,
+        ),
     ] {
         rig.report(&jobs);
         rig.store().update(&id, |m| m.ended = None).unwrap();

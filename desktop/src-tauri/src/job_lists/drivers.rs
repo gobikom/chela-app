@@ -45,7 +45,8 @@ struct Driver {
 #[derive(Default)]
 struct Inner {
     running: HashMap<String, Driver>,
-    ended: HashMap<String, Exit>,
+    /// How each list's last run ended, and which run that was.
+    ended: HashMap<String, (Exit, u64)>,
     watched: HashMap<String, Watched>,
     generation: u64,
     closed: bool,
@@ -69,6 +70,8 @@ pub(super) struct View {
     pub resumed: HashMap<u32, u64>,
     pub cancelling: HashSet<u32>,
     pub exit: Option<Exit>,
+    /// Which run `exit` is of; 0 with none.
+    pub ran: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -111,7 +114,7 @@ pub(super) struct Follow {
 /// Quiet reads in a row before a run counts as gone.
 pub(super) const QUIET_READS: u32 = 4;
 /// The same while the process last seen holding a job still exists: a long gap between jobs.
-/// Bounded, since its number can pass to another process.
+/// Bounded, since its number can pass to another process. Reads that could not ask end here too.
 pub(super) const QUIET_READS_ALIVE: u32 = 60;
 
 #[derive(Default)]
@@ -119,6 +122,8 @@ struct Watched {
     seen: bool,
     pid: Option<libc::pid_t>,
     quiet: u32,
+    /// Reads in a row that could not ask.
+    unknown: u32,
 }
 
 /// chela's exit for "some job did not finish well", which it also uses for errors of its own.
@@ -159,11 +164,16 @@ impl Drivers {
                 resumed: d.resumed.clone(),
                 cancelling: d.cancelling.clone(),
                 exit: None,
+                ran: 0,
             },
-            None => View {
-                exit: inner.ended.get(id).copied(),
-                ..View::default()
-            },
+            None => {
+                let ended = inner.ended.get(id);
+                View {
+                    exit: ended.map(|e| e.0),
+                    ran: ended.map_or(0, |e| e.1),
+                    ..View::default()
+                }
+            }
         }
     }
 
@@ -254,7 +264,7 @@ impl Drivers {
                 _ if driver.stopping => Exit::Ran,
                 _ => Exit::Failed,
             };
-            inner.ended.insert(id, exit);
+            inner.ended.insert(id, (exit, generation));
             // Under the lock: a new start of this list waits until this run's end is recorded.
             on_end(exit);
             drivers.changed.notify_all();
@@ -313,12 +323,18 @@ impl Drivers {
                     seen: true,
                     pid,
                     quiet: 0,
+                    unknown: 0,
                 };
             }
-            Sight::Quiet => watched.quiet = watched.quiet.saturating_add(1),
-            Sight::Unknown | Sight::Over => {}
+            Sight::Quiet => {
+                watched.quiet = watched.quiet.saturating_add(1);
+                watched.unknown = 0;
+            }
+            Sight::Unknown => watched.unknown = watched.unknown.saturating_add(1),
+            Sight::Over => {}
         }
-        let limit = if watched.pid.is_some_and(alive) {
+        let there = watched.pid.is_some_and(alive);
+        let limit = if there {
             QUIET_READS_ALIVE
         } else {
             QUIET_READS
@@ -327,17 +343,21 @@ impl Drivers {
             watched.seen = false;
             watched.pid = None;
         }
+        // After so many failed reads in a row the page stops reading by itself.
+        let given_up = watched.unknown >= QUIET_READS_ALIVE;
+        let elsewhere = watched.seen && (there || !given_up);
+        let checking = watched.quiet < limit && !given_up;
         Follow {
-            elsewhere: watched.seen,
-            checking: watched.quiet < limit,
-            unsure: sight == Sight::Unknown && !watched.seen,
+            elsewhere,
+            checking,
+            unsure: sight == Sight::Unknown && !elsewhere && checking,
         }
     }
 
-    /// What a run that found another chela at work said is over once that work is seen or done.
-    pub(super) fn forget_busy(&self, id: &str) {
+    /// Only the run the read saw: one that ended since then has not been said yet.
+    pub(super) fn forget_busy(&self, id: &str, ran: u64) {
         let mut inner = self.lock();
-        if inner.ended.get(id) == Some(&Exit::Busy) {
+        if inner.ended.get(id) == Some(&(Exit::Busy, ran)) {
             inner.ended.remove(id);
         }
     }

@@ -132,7 +132,7 @@ struct Loaded {
 }
 
 /// What a report says about a list that is not running.
-/// Reasons with which a job ended before it could do anything.
+/// Reasons with which a job's first attempt ended before it could do anything.
 const NO_WORK: [&str; 3] = ["refused", "model_unavailable", "provider_auth"];
 
 fn settled(meta: &Meta, rows: &[Option<&Row>]) -> ListState {
@@ -509,7 +509,7 @@ impl Cx<'_> {
         // What Busy said is over once that work is seen or done, or has not been seen for a while.
         let busy_over = state == ListState::Finished || follow.elsewhere || !follow.checking;
         if busy_over {
-            self.drivers.forget_busy(id);
+            self.drivers.forget_busy(id, view.ran);
         }
         let run_problem = match view.exit {
             Some(Exit::Busy) => (!busy_over).then_some(RunProblem::BusyElsewhere),
@@ -524,10 +524,12 @@ impl Cx<'_> {
             !view.running && state != ListState::Finished && self.holds_settings(&meta.folder);
         // A job that started and did not finish may have changed files.
         let cut_short = jobs.iter().zip(&rows).any(|(job, row)| {
-            let started = row.is_some_and(|r| r.attempt > 0);
-            let worked = !matches!(job.reason, Some(reason) if NO_WORK.contains(&reason));
+            let attempt = row.map_or(0, |r| r.attempt);
+            // Of an earlier attempt the last reason says nothing.
+            let worked =
+                attempt > 1 || !matches!(job.reason, Some(reason) if NO_WORK.contains(&reason));
             matches!(job.reason, Some(STOPPED | "ended_early"))
-                || (started
+                || (attempt > 0
                     && worked
                     && matches!(
                         job.status,
