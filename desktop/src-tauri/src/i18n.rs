@@ -56,11 +56,15 @@ pub(crate) enum Key {
     ConnectorOptions,
     ConnectorAllow,
     ConnectorDeny,
+    JobsQuitTitle,
+    JobsQuitBody,
+    JobsQuitConfirm,
+    JobsQuitKeep,
 }
 
 impl Key {
     #[cfg(test)]
-    const ALL: [Key; 16] = [
+    const ALL: [Key; 20] = [
         Key::NotifyApproval,
         Key::NotifyReply,
         Key::NotifyProblem,
@@ -77,6 +81,10 @@ impl Key {
         Key::ConnectorOptions,
         Key::ConnectorAllow,
         Key::ConnectorDeny,
+        Key::JobsQuitTitle,
+        Key::JobsQuitBody,
+        Key::JobsQuitConfirm,
+        Key::JobsQuitKeep,
     ];
 
     const fn id(self) -> &'static str {
@@ -97,6 +105,10 @@ impl Key {
             Key::ConnectorOptions => "native.connector.options",
             Key::ConnectorAllow => "native.connector.allow",
             Key::ConnectorDeny => "native.connector.deny",
+            Key::JobsQuitTitle => "native.jobs.quit_title",
+            Key::JobsQuitBody => "native.jobs.quit_body",
+            Key::JobsQuitConfirm => "native.jobs.quit_confirm",
+            Key::JobsQuitKeep => "native.jobs.quit_keep",
         }
     }
 }

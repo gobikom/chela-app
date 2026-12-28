@@ -1,0 +1,712 @@
+//! The command against a fake chela (a shell script): no model, no network, no real chela.
+use super::drivers::Drivers;
+use super::engine::{self, Status};
+use super::quit::{Gate, Step};
+use super::service::{Cx, MAX_JOBS};
+use super::store::{self, Store, TooBig};
+use super::{
+    Availability, Detail, DriverState, Helper, JobStatus, ListState, Problem, Reply, Request,
+    RunProblem, StopCause,
+};
+use crate::keys::KeyProvider;
+use crate::notify::Lang;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::time::Duration;
+
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub(super) fn record(line: &str) {
+    LOG.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(line.to_owned());
+}
+
+/// Behaviour is chosen by files beside the script: `version`, `mode`, `report.json`, `show.json`.
+const FAKE: &str = r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$1" in
+--version) echo "chela $(cat "$dir/version")" ;;
+tasks)
+  echo "$*" >> "$dir/tasks"
+  if [ "$2" = show ]; then cat "$dir/show.json"; fi ;;
+orchestrate)
+  if [ "$2" = --report ]; then
+    if [ -f "$dir/report.json" ]; then cat "$dir/report.json"; exit 0; fi
+    echo "chela: no such batch $3" >&2
+    exit 1
+  fi
+  env > "$dir/env"
+  echo "$*" > "$dir/argv"
+  pwd -P > "$dir/cwd"
+  cp "$3" "$dir/batch"
+  case "$(cat "$dir/mode")" in
+  done) exit 0 ;;
+  busy) echo "chela: another chela orchestrate is driving batch x" >&2; exit 2 ;;
+  fail) echo "SECRET-STDERR" >&2; exit 1 ;;
+  hang)
+    # A worker in a process group of its own, holding a pipe open for as long as it lives.
+    set -m
+    trap 'kill $worker; echo term > "$dir/term"; exit 130' TERM
+    (exec 3> "$dir/alive"; exec sleep 600) &
+    worker=$!
+    wait ;;
+  deaf)
+    trap '' TERM
+    (exec 3> "$dir/alive"; exec sleep 600) &
+    wait ;;
+  esac ;;
+esac
+"#;
+
+struct Rig {
+    root: tempfile::TempDir,
+    drivers: Arc<Drivers>,
+    read_only: bool,
+    saved_keys: bool,
+    preflight: Option<Problem>,
+}
+
+impl Drop for Rig {
+    fn drop(&mut self) {
+        self.drivers.kill_all();
+    }
+}
+
+impl Rig {
+    fn new() -> Self {
+        let rig = Self {
+            root: tempfile::tempdir().unwrap(),
+            drivers: Arc::default(),
+            read_only: false,
+            saved_keys: true,
+            preflight: None,
+        };
+        for name in ["fake", "work"] {
+            std::fs::create_dir(rig.path(name)).unwrap();
+        }
+        std::fs::write(rig.exe(), FAKE).unwrap();
+        std::fs::set_permissions(rig.exe(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        rig.set("version", "1.64.0+adccfc3");
+        rig.set("mode", "done");
+        rig
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        std::fs::canonicalize(self.root.path()).unwrap().join(name)
+    }
+
+    fn exe(&self) -> PathBuf {
+        self.path("fake").join("chela")
+    }
+
+    fn set(&self, name: &str, value: &str) {
+        std::fs::write(self.path("fake").join(name), value).unwrap();
+    }
+
+    fn got(&self, name: &str) -> String {
+        std::fs::read_to_string(self.path("fake").join(name)).unwrap_or_default()
+    }
+
+    /// `jobs`: (status, attempt, reason) of j1, j2, ...; the task number is 10 + n.
+    fn report(&self, jobs: &[(&str, u64, Option<&str>)]) {
+        let tasks: Vec<_> = jobs
+            .iter()
+            .enumerate()
+            .map(|(at, (status, attempt, reason))| {
+                serde_json::json!({
+                    "id": 11 + at, "key": format!("j{}", at + 1), "status": status,
+                    "attempt": attempt, "latest_reason": reason,
+                    "latest_reported_cost": {"input_tokens": 100, "output_tokens": 5},
+                })
+            })
+            .collect();
+        let report = serde_json::json!({
+            "totals": {"reported_usd": 0.25, "cost_partial": false}, "tasks": tasks,
+        });
+        self.set("report.json", &report.to_string());
+    }
+
+    fn pipe(&self) {
+        let path = self.path("fake").join("alive");
+        let _ = std::fs::remove_file(&path);
+        let name = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path of our own.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    }
+
+    /// Blocks until the fake's worker is up; the receiver hears when the last holder of the pipe
+    /// is gone.
+    fn worker(&self) -> mpsc::Receiver<()> {
+        let path = self.path("fake").join("alive");
+        let (up, is_up) = mpsc::channel();
+        let (gone, is_gone) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut pipe = std::fs::File::open(path).unwrap();
+            up.send(()).unwrap();
+            let _ = pipe.read_to_end(&mut Vec::new());
+            let _ = gone.send(());
+        });
+        is_up
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the worker never started");
+        is_gone
+    }
+
+    fn call(&self, request: Request) -> Reply {
+        let env = |provider: KeyProvider| {
+            self.saved_keys
+                .then(|| format!("SECRET-KEY-{}", provider.env()))
+        };
+        let preflight = |_: &Path, _: &Path, _: &str, _: &Option<(&'static str, String)>| match self
+            .preflight
+        {
+            Some(problem) => Err(problem),
+            None => Ok(()),
+        };
+        Cx {
+            store: self.store(),
+            drivers: &self.drivers,
+            exe: Some(self.exe()),
+            read_only: self.read_only,
+            default_model: "gpt-test".to_owned(),
+            offered: &|model| model != "gpt-not-offered",
+            saved_key: &env,
+            preflight: &preflight,
+        }
+        .handle(request)
+    }
+
+    fn store(&self) -> Store {
+        Store::new(self.path("store"))
+    }
+
+    fn create_with(&self, jobs: &[&str], model: Option<&str>, at_once: u8) -> Reply {
+        self.call(Request::Create {
+            name: "SECRET-NAME".to_owned(),
+            folder: self.path("work").to_str().unwrap().to_owned(),
+            model: model.map(str::to_owned),
+            helper: Helper::General,
+            at_once,
+            jobs: jobs.iter().map(|j| (*j).to_owned()).collect(),
+            lang: Lang::En,
+        })
+    }
+
+    fn create(&self, jobs: &[&str]) -> String {
+        match self.create_with(jobs, None, 1) {
+            Reply::Created { id } => id,
+            other => panic!("not created: {:?}", problem(&other)),
+        }
+    }
+
+    fn detail(&self, id: &str) -> Box<Detail> {
+        match self.call(Request::Detail { id: id.to_owned() }) {
+            Reply::Detail { list } => list,
+            other => panic!("no detail: {:?}", problem(&other)),
+        }
+    }
+
+    fn statuses(&self, id: &str) -> Vec<JobStatus> {
+        self.detail(id).jobs.iter().map(|j| j.status).collect()
+    }
+
+    fn stored(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.path("store"))
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+fn problem(reply: &Reply) -> Option<Problem> {
+    match reply {
+        Reply::Problem { code } => Some(*code),
+        _ => None,
+    }
+}
+
+fn refused(reply: Reply, wanted: Problem) {
+    assert!(problem(&reply) == Some(wanted), "wanted {}", json(&wanted));
+}
+
+fn json<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap()
+}
+
+fn mode_of(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn a_new_list_is_stored_privately_and_run_with_the_fixed_command() {
+    let rig = Rig::new();
+    let id = rig.create(&["first job\nmore of it", "second job"]);
+    rig.drivers.wait_idle(&id);
+
+    assert!(store::valid_id(&id));
+    let batch = rig.path("store").join(format!("{id}.batch.json"));
+    assert_eq!(mode_of(&rig.path("store")), 0o700);
+    assert_eq!(mode_of(&batch), 0o600);
+    assert_eq!(
+        mode_of(&rig.path("store").join(format!("{id}.meta.json"))),
+        0o600
+    );
+    assert_eq!(
+        rig.got("argv").trim(),
+        format!("orchestrate --batch {} --max-parallel 1", batch.display())
+    );
+    assert_eq!(rig.got("cwd").trim(), rig.path("work").to_str().unwrap());
+    let sent: serde_json::Value = serde_json::from_str(&rig.got("batch")).unwrap();
+    assert_eq!(sent["batch_id"], id.as_str());
+    assert_eq!(sent["tasks"][1]["key"], "j2");
+    let agent = &sent["tasks"][0]["spec"]["agent"];
+    assert_eq!(agent["subagent_type"], "general-purpose");
+    assert_eq!(agent["description"], "first job");
+    assert_eq!(agent["prompt"], "first job\nmore of it");
+}
+
+#[test]
+fn a_run_gets_the_confinement_switch_and_only_its_models_key() {
+    for (model, key) in [
+        ("gpt-test", "OPENAI_API_KEY"),
+        ("deepseek-test", "DEEPSEEK_API_KEY"),
+    ] {
+        let rig = Rig::new();
+        let Reply::Created { id } = rig.create_with(&["job"], Some(model), 2) else {
+            panic!("not created");
+        };
+        rig.drivers.wait_idle(&id);
+        let env = rig.got("env");
+        let keys: Vec<&str> = env
+            .lines()
+            .filter_map(|l| l.split_once('=').map(|(name, _)| name))
+            .filter(|name| chela_bridge::wire::LAUNCH_ENV_NAMES.contains(name))
+            .collect();
+        assert_eq!(keys, [key]);
+        assert!(env.lines().any(|l| l == format!("{key}=SECRET-KEY-{key}")));
+        assert!(env.lines().any(|l| l == "CHELA_REQUIRE_CONFINEMENT=1"));
+        assert!(env.lines().any(|l| l == format!("CHELA_MODEL={model}")));
+        assert!(rig.got("argv").contains("--max-parallel 2"));
+    }
+}
+
+#[test]
+fn only_the_models_own_key_name_is_inherited_or_added() {
+    let gone: Vec<_> = engine::removed(Some("OPENAI_API_KEY")).collect();
+    assert_eq!(
+        gone,
+        ["ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "OPENCODE_API_KEY"]
+    );
+    assert_eq!(engine::removed(None).count(), 4);
+
+    let mut cmd = engine::command(Path::new("/bin/true"), Path::new("/"));
+    engine::key_env(
+        &mut cmd,
+        Some("OPENAI_API_KEY"),
+        Some(("DEEPSEEK_API_KEY", "other".to_owned())),
+    );
+    assert!(
+        cmd.get_envs()
+            .all(|(_, value)| value != Some("other".as_ref()))
+    );
+}
+
+#[test]
+fn quitting_kills_every_process_and_leaves_the_job_resumable() {
+    let mut rig = Rig::new();
+    rig.set("mode", "hang");
+    rig.pipe();
+    let id = rig.create(&["one", "two"]);
+    let gone = rig.worker();
+    let leader = libc::pid_t::try_from(rig.drivers.pid(&id).unwrap()).unwrap();
+    rig.report(&[("active", 1, None), ("queued", 0, None)]);
+    assert!(rig.detail(&id).driver == DriverState::Running);
+
+    rig.drivers.kill_all();
+
+    gone.recv_timeout(Duration::from_secs(30))
+        .expect("a worker was left behind");
+    // SAFETY: signal 0 only asks whether the process is there.
+    assert_eq!(unsafe { libc::kill(leader, 0) }, -1, "not reaped");
+    assert_eq!(
+        rig.got("term"),
+        "",
+        "chela was asked to end, which fails the job"
+    );
+    assert!(rig.store().meta(&id).unwrap().running);
+    // No new run once the app is going.
+    refused(rig.create_with(&["late"], None, 1), Problem::StartFailed);
+
+    // The next launch.
+    rig.drivers = Arc::default();
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Stopped);
+    assert!(list.stop_cause == Some(StopCause::Closed));
+    assert!(list.jobs[0].status == JobStatus::Interrupted);
+    assert!(list.jobs[1].status == JobStatus::Queued);
+
+    let batch = rig.got("batch");
+    rig.pipe();
+    let reply = rig.call(Request::Continue {
+        id: id.clone(),
+        lang: Lang::En,
+    });
+    assert!(matches!(reply, Reply::Ok));
+    let _gone = rig.worker();
+    assert_eq!(rig.got("batch"), batch, "Continue reruns the same bytes");
+    assert!(rig.statuses(&id)[0] == JobStatus::Restarting);
+    rig.report(&[("active", 2, None), ("queued", 0, None)]);
+    assert!(rig.statuses(&id)[0] == JobStatus::Active);
+}
+
+#[test]
+fn stop_asks_chela_to_end_and_says_the_person_stopped_it() {
+    let rig = Rig::new();
+    rig.set("mode", "hang");
+    rig.pipe();
+    let id = rig.create(&["one", "two"]);
+    let gone = rig.worker();
+    refused(
+        rig.call(Request::Remove { id: id.clone() }),
+        Problem::Running,
+    );
+    refused(
+        rig.call(Request::Continue {
+            id: id.clone(),
+            lang: Lang::En,
+        }),
+        Problem::Running,
+    );
+    rig.report(&[("failed", 1, Some("stopped")), ("queued", 0, None)]);
+
+    assert!(matches!(
+        rig.call(Request::Stop { id: id.clone() }),
+        Reply::Ok
+    ));
+    rig.drivers.wait_idle(&id);
+    gone.recv_timeout(Duration::from_secs(30)).unwrap();
+
+    assert_eq!(rig.got("term").trim(), "term");
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Stopped);
+    assert!(list.stop_cause == Some(StopCause::Stopped));
+    assert!(list.run_problem.is_none());
+    assert_eq!(list.jobs[0].reason, Some("stopped"));
+}
+
+#[test]
+fn a_chela_that_ignores_stop_is_killed() {
+    let rig = Rig::new();
+    rig.set("mode", "deaf");
+    rig.pipe();
+    let id = rig.create(&["one"]);
+    let gone = rig.worker();
+    assert!(rig.drivers.stop(&id, Duration::from_millis(50)));
+    rig.drivers.wait_idle(&id);
+    gone.recv_timeout(Duration::from_secs(30))
+        .expect("a worker was left behind");
+}
+
+#[test]
+fn a_run_that_did_nothing_says_why() {
+    for (mode, wanted) in [
+        ("busy", RunProblem::BusyElsewhere),
+        ("fail", RunProblem::CouldNotRun),
+    ] {
+        let rig = Rig::new();
+        rig.set("mode", mode);
+        let id = rig.create(&["one"]);
+        rig.drivers.wait_idle(&id);
+        let list = rig.detail(&id);
+        assert!(list.run_problem == Some(wanted));
+        assert!(list.stop_cause == Some(StopCause::Ended));
+        assert!(list.driver == DriverState::None);
+    }
+}
+
+#[test]
+fn a_finished_list_maps_the_report_and_is_listed_without_asking_again() {
+    let rig = Rig::new();
+    let id = rig.create(&["a", "b", "c"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[
+        ("done", 1, Some("approval: old")),
+        ("failed", 1, Some("provider_auth: SECRET-DETAIL")),
+        ("cancelled", 1, Some("never heard of it")),
+    ]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Finished);
+    assert_eq!(list.tokens, 315);
+    assert_eq!(list.usd, Some(0.25));
+    let reasons: Vec<_> = list.jobs.iter().map(|j| j.reason).collect();
+    assert_eq!(reasons, [None, Some("provider_auth"), None]);
+    assert!(!json(&Reply::Detail { list }).contains("SECRET-DETAIL"));
+
+    std::fs::remove_file(rig.path("fake").join("report.json")).unwrap();
+    let Reply::Lists { lists } = rig.call(Request::List) else {
+        panic!("no lists");
+    };
+    assert_eq!((lists[0].total, lists[0].done, lists[0].failed), (3, 1, 1));
+    assert!(lists[0].state == ListState::Finished);
+}
+
+#[test]
+fn cancel_deny_and_answer_name_chelas_task() {
+    let rig = Rig::new();
+    let id = rig.create(&["a", "b", "c"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("active", 1, None), ("waiting", 1, None), ("done", 1, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Waiting);
+    assert!(list.jobs[1].status == JobStatus::Waiting);
+    rig.set(
+        "show.json",
+        &serde_json::json!({"task": {"result_json": "{\"summary\":\"all good\"}"}}).to_string(),
+    );
+    let on = |job| (id.clone(), job);
+    let (id_, job) = on(1);
+    assert!(matches!(
+        rig.call(Request::Cancel { id: id_, job }),
+        Reply::Ok
+    ));
+    let (id_, job) = on(2);
+    assert!(matches!(
+        rig.call(Request::Deny { id: id_, job }),
+        Reply::Ok
+    ));
+    let (id_, job) = on(1);
+    refused(rig.call(Request::Deny { id: id_, job }), Problem::Failed);
+    let (id_, job) = on(9);
+    refused(
+        rig.call(Request::Cancel { id: id_, job }),
+        Problem::NotFound,
+    );
+    let (id_, job) = on(3);
+    let Reply::Answer { text } = rig.call(Request::Answer { id: id_, job }) else {
+        panic!("no answer");
+    };
+    assert_eq!(text, "all good");
+    assert_eq!(
+        rig.got("tasks"),
+        "tasks cancel 11 --force\ntasks deny 12\ntasks show 13 --json\n"
+    );
+
+    rig.set("tasks", "");
+    assert!(matches!(
+        rig.call(Request::Drop { id: id.clone() }),
+        Reply::Ok
+    ));
+    assert_eq!(
+        rig.got("tasks"),
+        "tasks cancel 11 --force\ntasks cancel 12\n"
+    );
+}
+
+#[test]
+fn a_list_chela_never_took_in_can_be_dropped() {
+    let rig = Rig::new();
+    rig.set("mode", "fail");
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    assert!(matches!(
+        rig.call(Request::Drop { id: id.clone() }),
+        Reply::Ok
+    ));
+    assert!(rig.detail(&id).state == ListState::Finished);
+    assert!(rig.statuses(&id) == [JobStatus::Cancelled]);
+    refused(
+        rig.call(Request::Continue { id, lang: Lang::En }),
+        Problem::Invalid,
+    );
+}
+
+#[test]
+fn remove_deletes_the_lists_files() {
+    let rig = Rig::new();
+    let keep = rig.create(&["kept"]);
+    let id = rig.create(&["SECRET-JOB"]);
+    rig.drivers.wait_idle(&keep);
+    rig.drivers.wait_idle(&id);
+    assert_eq!(rig.stored().len(), 4);
+    assert!(matches!(
+        rig.call(Request::Remove { id: id.clone() }),
+        Reply::Ok
+    ));
+    assert_eq!(
+        rig.stored(),
+        [format!("{keep}.batch.json"), format!("{keep}.meta.json")]
+    );
+    refused(rig.call(Request::Detail { id }), Problem::NotFound);
+    refused(
+        rig.call(Request::Remove {
+            id: "../work".to_owned(),
+        }),
+        Problem::NotFound,
+    );
+}
+
+#[test]
+fn read_only_offers_no_list_and_starts_none() {
+    let mut rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    std::fs::remove_file(rig.path("fake").join("argv")).unwrap();
+    rig.read_only = true;
+    assert!(matches!(
+        rig.call(Request::Status),
+        Reply::Status {
+            availability: Availability::ReadOnly
+        }
+    ));
+    refused(rig.create_with(&["a"], None, 1), Problem::ReadOnly);
+    refused(
+        rig.call(Request::Continue {
+            id: id.clone(),
+            lang: Lang::En,
+        }),
+        Problem::ReadOnly,
+    );
+    assert_eq!(rig.got("argv"), "");
+    // What is there can still be read and removed.
+    assert!(matches!(rig.call(Request::Remove { id }), Reply::Ok));
+}
+
+#[test]
+fn an_older_chela_offers_nothing() {
+    for version in ["1.63.9", "nonsense"] {
+        let rig = Rig::new();
+        rig.set("version", version);
+        let Reply::Status { availability } = rig.call(Request::Status) else {
+            panic!("no status");
+        };
+        assert!(availability != Availability::Ready);
+        assert!(problem(&rig.create_with(&["a"], None, 1)).is_some());
+        assert!(rig.stored().is_empty());
+    }
+}
+
+#[test]
+fn a_refused_list_stores_and_runs_nothing() {
+    let mut rig = Rig::new();
+    let many = vec!["x"; MAX_JOBS + 1];
+    let big = "y".repeat(70 * 1024);
+    let large = "z".repeat(60 * 1024);
+    let total = vec![large.as_str(); 20];
+    refused(rig.create_with(&many, None, 1), Problem::TooManyJobs);
+    refused(rig.create_with(&[&big], None, 1), Problem::JobTooBig);
+    refused(rig.create_with(&total, None, 1), Problem::ListTooBig);
+    refused(rig.create_with(&[], None, 1), Problem::Invalid);
+    refused(rig.create_with(&["a", "  "], None, 1), Problem::Invalid);
+    refused(rig.create_with(&["a"], None, 3), Problem::Invalid);
+    refused(
+        rig.create_with(&["a"], Some("gpt-not-offered"), 1),
+        Problem::ModelUnavailable,
+    );
+    rig.preflight = Some(Problem::SignIn);
+    refused(rig.create_with(&["a"], None, 1), Problem::SignIn);
+    rig.preflight = None;
+    for folder in ["/", "/no/such/folder", "relative"] {
+        let reply = rig.call(Request::Create {
+            name: "n".to_owned(),
+            folder: folder.to_owned(),
+            model: None,
+            helper: Helper::Explore,
+            at_once: 1,
+            jobs: vec!["a".to_owned()],
+            lang: Lang::En,
+        });
+        assert!(problem(&reply).is_some(), "{folder}");
+    }
+    assert!(rig.stored().is_empty());
+    assert_eq!(rig.got("argv"), "");
+}
+
+#[test]
+fn the_batch_limits_are_exact() {
+    let id = store::new_id().unwrap();
+    let jobs = |n: usize, len: usize| vec!["a".repeat(len); n];
+    assert!(store::batch_bytes(&id, Helper::General, &jobs(500, 10)).is_ok());
+    assert!(matches!(
+        store::batch_bytes(&id, Helper::General, &jobs(1, 64 * 1024)),
+        Err(TooBig::Job)
+    ));
+    assert!(matches!(
+        store::batch_bytes(&id, Helper::General, &jobs(40, 30 * 1024)),
+        Err(TooBig::List)
+    ));
+}
+
+#[test]
+fn a_report_with_an_unknown_status_is_refused() {
+    let text = br#"{"tasks":[{"id":1,"key":"j1","status":"paused"}]}"#;
+    assert!(engine::parse_report(text).is_none());
+    let text = br#"{"tasks":[{"id":1,"key":"j1","status":"stuck"}],"totals":{"reported_usd":1.0,"cost_partial":true}}"#;
+    let report = engine::parse_report(text).unwrap();
+    assert!(report.rows["j1"].status == Status::Stuck);
+    assert!(report.usd.is_none(), "a partial price is not shown");
+}
+
+#[test]
+fn the_quit_warning_is_asked_once() {
+    let gate = Gate::new();
+    assert_eq!(gate.step(false), Step::Proceed);
+    assert_eq!(gate.step(true), Step::Ask);
+    assert_eq!(gate.step(true), Step::Hold);
+    gate.answer(false);
+    assert_eq!(gate.step(true), Step::Ask);
+    gate.answer(true);
+    assert_eq!(gate.step(true), Step::Proceed);
+}
+
+#[test]
+fn nothing_a_list_holds_is_logged() {
+    let rig = Rig::new();
+    rig.set("mode", "fail");
+    let id = rig.create(&["SECRET-JOB"]);
+    rig.drivers.wait_idle(&id);
+    rig.create_with(&["SECRET-JOB"], Some("gpt-not-offered"), 1);
+    rig.call(Request::Detail {
+        id: "SECRET-ID".to_owned(),
+    });
+    let lines = LOG.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert!(lines.contains(&"chela-app: job_lists run failed\n".to_owned()));
+    assert!(lines.contains(&"chela-app: job_lists detail not_found\n".to_owned()));
+    let work = rig.path("work");
+    for line in lines {
+        assert!(!line.contains("SECRET"), "{line}");
+        assert!(!line.contains(work.to_str().unwrap()), "{line}");
+    }
+
+    // `log` takes two fixed words and is the only way out: no other print or log call.
+    let sources = [
+        include_str!("../job_lists.rs"),
+        include_str!("drivers.rs"),
+        include_str!("engine.rs"),
+        include_str!("quit.rs"),
+        include_str!("service.rs"),
+        include_str!("store.rs"),
+    ]
+    .concat();
+    for call in ["println!", "eprintln!", "eprint!", "dbg!", "tracing::"] {
+        assert!(!sources.contains(call), "{call}");
+    }
+    assert_eq!(sources.matches("stop_log::").count(), 1);
+    // Every `log::` is the tail of a longer name (`stop_log::`, `..._dialog::`): no logging crate.
+    for (at, _) in sources.match_indices("log::") {
+        let before = sources[..at].chars().next_back();
+        assert!(before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'));
+    }
+    assert_eq!(
+        sources
+            .matches("fn log(action: &'static str, code: &'static str)")
+            .count(),
+        1
+    );
+}

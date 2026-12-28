@@ -1,0 +1,694 @@
+//! What each request does. [`Cx`] holds everything that comes from the running app, so the tests
+//! drive the same code with a fake chela.
+use super::drivers::{Drivers, Exit, STOP_WAIT, StartError, View};
+use super::engine::{self, Reported, Row, Status};
+use super::store::{self, Ended, Meta, Store, TooBig};
+use super::{
+    Availability, Detail, DriverState, Helper, Job, JobStatus, ListState, Problem, Reply, Request,
+    RunProblem, StopCause, Summary, log,
+};
+use crate::keys::KeyProvider;
+use crate::notify::Lang;
+use chela_bridge::folder::{self, FolderError};
+use chela_bridge::wire::SandboxPreset;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub(super) const MAX_JOBS: usize = 500;
+const MAX_NAME: usize = 200;
+
+type Env = Option<(&'static str, String)>;
+type Preflight<'a> = &'a dyn Fn(&Path, &Path, &str, &Env) -> Result<(), Problem>;
+
+pub(super) struct Cx<'a> {
+    pub store: Store,
+    pub drivers: &'a Arc<Drivers>,
+    pub exe: Option<PathBuf>,
+    pub read_only: bool,
+    pub default_model: String,
+    pub offered: &'a dyn Fn(&str) -> bool,
+    pub saved_key: &'a dyn Fn(KeyProvider) -> Option<String>,
+    /// Starts chela as a chat would and stops it: signed out is found before the list starts.
+    pub preflight: Preflight<'a>,
+}
+
+/// The request against the running app.
+pub(super) fn live(handle: &tauri::AppHandle, request: Request) -> Reply {
+    let Some(dir) = super::DIR
+        .get()
+        .filter(|_| crate::chat_history::supported())
+    else {
+        return Reply::Status {
+            availability: Availability::Unsupported,
+        };
+    };
+    let managed = crate::run::managed(handle);
+    let default_model = managed
+        .config_models()
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let fallback = default_model.clone();
+    let cx = Cx {
+        store: Store::new(dir.clone()),
+        drivers: super::drivers(),
+        exe: managed
+            .chela_path()
+            .and_then(|p| chela_bridge::wire::resolve_chela(&p)),
+        read_only: managed.safety_read_only(),
+        default_model,
+        offered: &|model| model == fallback || managed.catalog_has(model),
+        saved_key: &|provider| {
+            if !crate::keys::supported() {
+                return None;
+            }
+            let key = crate::keys::default_store().get(provider).ok().flatten()?;
+            Some(key.expose().to_owned())
+        },
+        preflight: &|exe, cwd, model, env| {
+            let extra: Vec<(&'static str, String)> = env.iter().cloned().collect();
+            tauri::async_runtime::block_on(chela_bridge::wire::preflight(exe, cwd, model, &extra))
+                .map_err(|e| start_problem(&e.to_string()))
+        },
+    };
+    cx.handle(request)
+}
+
+/// A failed start as a closed problem. chela's text is only searched for its own fixed codes.
+fn start_problem(error: &str) -> Problem {
+    if ["provider_auth", "token_expired"]
+        .iter()
+        .any(|code| error.contains(code))
+    {
+        Problem::SignIn
+    } else if error.contains("provider_init") || error.contains("model") {
+        Problem::ModelUnavailable
+    } else {
+        Problem::StartFailed
+    }
+}
+
+fn folder_problem(error: FolderError) -> Problem {
+    match error {
+        FolderError::Missing | FolderError::NotAFolder => Problem::FolderMissing,
+        FolderError::NotAllowed | FolderError::NotOrdinary => Problem::FolderNotAllowed,
+        FolderError::Shared => Problem::FolderShared,
+        FolderError::Unavailable | FolderError::Busy => Problem::FolderUnavailable,
+    }
+}
+
+/// The folder as a chat's is checked, then in the canonical form chela keys its tasks by.
+fn work_folder(raw: &str) -> Result<PathBuf, Problem> {
+    let folder = folder::resolve(raw).map_err(folder_problem)?;
+    folder::permit(folder.path(), Some(SandboxPreset::WorkspaceWrite)).map_err(folder_problem)?;
+    Ok(folder.path().to_path_buf())
+}
+
+struct Loaded {
+    meta: Meta,
+    jobs: Vec<String>,
+}
+
+/// What a report says about a list that is not running.
+fn settled(meta: &Meta, rows: &[Option<&Row>]) -> ListState {
+    if meta.dropped {
+        return ListState::Finished;
+    }
+    if rows
+        .iter()
+        .any(|r| r.is_some_and(|r| r.status == Status::Waiting))
+    {
+        ListState::Waiting
+    } else if rows.iter().all(|r| r.is_some_and(|r| r.status.ended())) {
+        ListState::Finished
+    } else {
+        ListState::Stopped
+    }
+}
+
+impl Cx<'_> {
+    pub(super) fn handle(&self, request: Request) -> Reply {
+        let (action, done) = match request {
+            Request::Status => (
+                "status",
+                Ok(Reply::Status {
+                    availability: self.availability(),
+                }),
+            ),
+            Request::List => ("list", self.list()),
+            Request::Create {
+                name,
+                folder,
+                model,
+                helper,
+                at_once,
+                jobs,
+                lang,
+            } => (
+                "create",
+                self.create(name, &folder, model, helper, at_once, jobs, lang),
+            ),
+            Request::Detail { id } => ("detail", self.detail(&id)),
+            Request::Answer { id, job } => ("answer", self.answer(&id, job)),
+            Request::Continue { id, lang } => ("continue", self.go_on(&id, lang)),
+            Request::Stop { id } => ("stop", self.stop(&id)),
+            Request::Cancel { id, job } => ("cancel", self.cancel(&id, job)),
+            Request::Deny { id, job } => ("deny", self.deny(&id, job)),
+            Request::Drop { id } => ("drop", self.drop_rest(&id)),
+            Request::Remove { id } => ("remove", self.remove(&id)),
+        };
+        done.unwrap_or_else(|code| {
+            log(action, code_word(code));
+            Reply::Problem { code }
+        })
+    }
+
+    /// Whether a list can be started or continued now.
+    fn availability(&self) -> Availability {
+        match self.exe.as_deref().and_then(engine::new_enough) {
+            None => Availability::NoChela,
+            Some(false) => Availability::OldChela,
+            // `orchestrate` takes no sandbox, so it cannot keep a Read only promise.
+            Some(true) if self.read_only => Availability::ReadOnly,
+            Some(true) => Availability::Ready,
+        }
+    }
+
+    fn may_start(&self) -> Result<&Path, Problem> {
+        match self.availability() {
+            Availability::Ready => self.exe.as_deref().ok_or(Problem::NoChela),
+            Availability::ReadOnly => Err(Problem::ReadOnly),
+            Availability::OldChela => Err(Problem::OldChela),
+            Availability::NoChela | Availability::Unsupported => Err(Problem::NoChela),
+        }
+    }
+
+    fn exe(&self) -> Result<&Path, Problem> {
+        self.exe.as_deref().ok_or(Problem::NoChela)
+    }
+
+    fn load(&self, id: &str) -> Result<Loaded, Problem> {
+        if !store::valid_id(id) {
+            return Err(Problem::NotFound);
+        }
+        let meta = self.store.meta(id).map_err(|_| Problem::NotFound)?;
+        let jobs = self.store.jobs(id).map_err(|_| Problem::NotFound)?;
+        Ok(Loaded { meta, jobs })
+    }
+
+    fn report(&self, id: &str, meta: &Meta) -> Reported {
+        match (self.exe.as_deref(), work_folder(&meta.folder)) {
+            (Some(exe), Ok(cwd)) => engine::report(exe, &cwd, id),
+            _ => Reported::Failed,
+        }
+    }
+
+    /// The row of job `n` and where to reach it.
+    fn row(&self, id: &str, n: u32) -> Result<(PathBuf, Row), Problem> {
+        let loaded = self.load(id)?;
+        let cwd = work_folder(&loaded.meta.folder)?;
+        let Reported::Report(mut report) = engine::report(self.exe()?, &cwd, id) else {
+            return Err(Problem::Failed);
+        };
+        let row = report
+            .rows
+            .remove(&store::key(n))
+            .ok_or(Problem::NotFound)?;
+        Ok((cwd, row))
+    }
+
+    fn summary(&self, id: String) -> Option<Summary> {
+        let loaded = self.load(&id).ok()?;
+        let (meta, total) = (&loaded.meta, loaded.jobs.len() as u32);
+        let view = self.drivers.view(&id);
+        let mut summary = Summary {
+            id,
+            name: meta.name.clone(),
+            folder: meta.folder.clone(),
+            state: ListState::Unknown,
+            total,
+            done: 0,
+            failed: 0,
+            waiting: 0,
+        };
+        if !view.running
+            && let Some(ended) = meta.ended
+        {
+            (summary.state, summary.done, summary.failed) =
+                (ListState::Finished, ended.done, ended.failed);
+            return Some(summary);
+        }
+        let reported = self.report(&summary.id, meta);
+        let report = match &reported {
+            Reported::Report(report) => Some(report),
+            Reported::NoBatch => None,
+            Reported::Failed => {
+                if view.running {
+                    summary.state = ListState::Running;
+                }
+                return Some(summary);
+            }
+        };
+        let rows: Vec<Option<&Row>> = (1..=total)
+            .map(|n| report.and_then(|r| r.rows.get(&store::key(n))))
+            .collect();
+        let count = |status| {
+            rows.iter()
+                .filter(|r| r.is_some_and(|r| r.status == status))
+                .count() as u32
+        };
+        summary.done = count(Status::Done);
+        summary.failed = count(Status::Failed) + count(Status::Stuck);
+        summary.waiting = count(Status::Waiting);
+        summary.state = if view.running {
+            ListState::Running
+        } else {
+            settled(meta, &rows)
+        };
+        if summary.state == ListState::Finished && report.is_some() {
+            self.keep_ended(&summary.id, summary.done, summary.failed, total);
+        }
+        Some(summary)
+    }
+
+    fn keep_ended(&self, id: &str, done: u32, failed: u32, total: u32) {
+        let ended = Ended {
+            done,
+            failed,
+            total,
+        };
+        // Only a shortcut for the list screen: a failed write costs one more report.
+        let _ = self.store.update(id, |meta| {
+            meta.ended = Some(ended);
+            meta.running = false;
+        });
+    }
+
+    fn list(&self) -> Result<Reply, Problem> {
+        let ids = self.store.ids().map_err(|_| Problem::Failed)?;
+        let mut found: Vec<(u64, Summary)> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let created = self.store.meta(&id).ok()?.created_ms;
+                Some((created, self.summary(id)?))
+            })
+            .collect();
+        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        Ok(Reply::Lists {
+            lists: found.into_iter().map(|(_, s)| s).collect(),
+        })
+    }
+
+    fn detail(&self, id: &str) -> Result<Reply, Problem> {
+        let Loaded { meta, jobs } = self.load(id)?;
+        // Before the report: a run that ends between the two reads as running once more, and
+        // the next poll settles it. The other order could call a finished job interrupted.
+        let view = self.drivers.view(id);
+        let reported = self.report(id, &meta);
+        let report = match &reported {
+            Reported::Report(report) => Some(report),
+            _ => None,
+        };
+        let unknown = matches!(reported, Reported::Failed);
+        let rows: Vec<Option<&Row>> = (1..=jobs.len() as u32)
+            .map(|n| report.and_then(|r| r.rows.get(&store::key(n))))
+            .collect();
+        let tokens = rows.iter().flatten().map(|r| r.tokens).sum();
+        let state = if view.running {
+            ListState::Running
+        } else if unknown && meta.ended.is_none() {
+            ListState::Unknown
+        } else if meta.ended.is_some() {
+            ListState::Finished
+        } else {
+            settled(&meta, &rows)
+        };
+        let driver = match (view.running, view.stopping) {
+            (false, _) => DriverState::None,
+            (true, true) => DriverState::Stopping,
+            (true, false) if matches!(reported, Reported::NoBatch) => DriverState::Starting,
+            (true, false) => DriverState::Running,
+        };
+        let jobs: Vec<Job> = jobs
+            .into_iter()
+            .enumerate()
+            .map(|(at, text)| {
+                let n = at as u32 + 1;
+                let row = rows[at];
+                let status = job_status(n, row, &view, &meta, unknown);
+                Job {
+                    n,
+                    text,
+                    status,
+                    reason: row
+                        .filter(|_| matches!(status, JobStatus::Failed | JobStatus::Stuck))
+                        .and_then(|r| r.reason),
+                }
+            })
+            .collect();
+        if state == ListState::Finished && meta.ended.is_none() && report.is_some() {
+            let count = |wanted: &[JobStatus]| {
+                jobs.iter().filter(|j| wanted.contains(&j.status)).count() as u32
+            };
+            self.keep_ended(
+                id,
+                count(&[JobStatus::Done]),
+                count(&[JobStatus::Failed, JobStatus::Stuck]),
+                jobs.len() as u32,
+            );
+        }
+        let stop_cause = match state {
+            ListState::Stopped | ListState::Waiting if meta.stopped => Some(StopCause::Stopped),
+            ListState::Stopped | ListState::Waiting if meta.running => Some(StopCause::Closed),
+            ListState::Stopped => Some(StopCause::Ended),
+            _ => None,
+        };
+        let run_problem = match view.exit {
+            Some(Exit::Busy) => Some(RunProblem::BusyElsewhere),
+            Some(Exit::Failed) => Some(RunProblem::CouldNotRun),
+            Some(Exit::Ran) | None => None,
+        };
+        Ok(Reply::Detail {
+            list: Box::new(Detail {
+                id: id.to_owned(),
+                name: meta.name,
+                folder: meta.folder,
+                model: meta.model,
+                helper: meta.helper,
+                at_once: meta.at_once,
+                state,
+                driver,
+                stop_cause,
+                run_problem,
+                jobs,
+                tokens,
+                usd: report.and_then(|r| r.usd),
+            }),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)] // the fields of one closed request
+    fn create(
+        &self,
+        name: String,
+        folder: &str,
+        model: Option<String>,
+        helper: Helper,
+        at_once: u8,
+        jobs: Vec<String>,
+        lang: Lang,
+    ) -> Result<Reply, Problem> {
+        let exe = self.may_start()?;
+        let name = name.trim().to_owned();
+        if name.is_empty() || name.chars().count() > MAX_NAME || name.chars().any(char::is_control)
+        {
+            return Err(Problem::Invalid);
+        }
+        if jobs.len() > MAX_JOBS {
+            return Err(Problem::TooManyJobs);
+        }
+        let jobs: Vec<String> = jobs.iter().map(|j| j.trim().to_owned()).collect();
+        if jobs.is_empty() || jobs.iter().any(|j| j.is_empty() || j.contains('\0')) {
+            return Err(Problem::Invalid);
+        }
+        if !matches!(at_once, 1 | 2 | 4) {
+            return Err(Problem::Invalid);
+        }
+        let model = model.unwrap_or_else(|| self.default_model.clone());
+        if model.is_empty() || !(self.offered)(&model) {
+            return Err(Problem::ModelUnavailable);
+        }
+        let cwd = work_folder(folder)?;
+        let shown = cwd.to_str().ok_or(Problem::FolderUnavailable)?.to_owned();
+        let ids = self.store.ids().map_err(|_| Problem::SaveFailed)?;
+        if ids.len() >= store::MAX_LISTS {
+            return Err(Problem::TooManyLists);
+        }
+        let id = store::new_id().map_err(|_| Problem::SaveFailed)?;
+        let batch = store::batch_bytes(&id, helper, &jobs).map_err(|e| match e {
+            TooBig::Job => Problem::JobTooBig,
+            TooBig::List => Problem::ListTooBig,
+        })?;
+        let env = self.key_for(&model);
+        (self.preflight)(exe, &cwd, &model, &env)?;
+        let meta = Meta {
+            name,
+            folder: shown,
+            model,
+            helper,
+            at_once,
+            created_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            running: true,
+            stopped: false,
+            dropped: false,
+            ended: None,
+        };
+        if self.store.create(&id, &batch, &meta).is_err() {
+            let _ = self.store.remove(&id);
+            return Err(Problem::SaveFailed);
+        }
+        if let Err(problem) = self.spawn(exe, &cwd, &id, &meta, env, HashMap::new(), lang) {
+            let _ = self.store.remove(&id);
+            return Err(problem);
+        }
+        Ok(Reply::Created { id })
+    }
+
+    /// The app's saved key for this model's provider, under that provider's name.
+    fn key_for(&self, model: &str) -> Env {
+        let provider = KeyProvider::of_model(model)?;
+        Some((provider.env(), (self.saved_key)(provider)?))
+    }
+
+    #[allow(clippy::too_many_arguments)] // one start, all of it from the caller's checks
+    fn spawn(
+        &self,
+        exe: &Path,
+        cwd: &Path,
+        id: &str,
+        meta: &Meta,
+        env: Env,
+        resumed: HashMap<u32, u64>,
+        lang: Lang,
+    ) -> Result<(), Problem> {
+        // Checked again right before the spawn, as a chat's folder is.
+        let pinned = folder::pin(cwd).map_err(|_| Problem::FolderUnavailable)?;
+        let mut command = engine::command(exe, cwd);
+        let keep = KeyProvider::of_model(&meta.model).map(KeyProvider::env);
+        engine::key_env(&mut command, keep, env);
+        command
+            .env("CHELA_MODEL", &meta.model)
+            .args(["orchestrate", "--batch"])
+            .arg(self.store.batch_path(id))
+            .args(["--max-parallel", &meta.at_once.to_string()]);
+        let (store, ended_id) = (self.store.clone(), id.to_owned());
+        let started = self.drivers.start(
+            id,
+            command,
+            resumed,
+            lang,
+            || {
+                self.store
+                    .update(id, |m| {
+                        m.running = true;
+                        m.stopped = false;
+                        m.ended = None;
+                    })
+                    .is_ok()
+            },
+            Box::new(move |exit| {
+                if exit == Exit::Failed {
+                    log("run", "failed");
+                }
+                if store.update(&ended_id, |m| m.running = false).is_err() {
+                    log("run", "save_failed");
+                }
+            }),
+        );
+        drop(pinned);
+        started.map_err(|e| match e {
+            StartError::Running => Problem::Running,
+            StartError::Closed | StartError::Spawn => Problem::StartFailed,
+        })
+    }
+
+    fn go_on(&self, id: &str, lang: Lang) -> Result<Reply, Problem> {
+        let exe = self.may_start()?;
+        let Loaded { meta, jobs } = self.load(id)?;
+        if self.drivers.view(id).running {
+            return Err(Problem::Running);
+        }
+        if meta.dropped {
+            return Err(Problem::Invalid);
+        }
+        if !(self.offered)(&meta.model) {
+            return Err(Problem::ModelUnavailable);
+        }
+        let cwd = work_folder(&meta.folder)?;
+        // chela keys the tasks by folder: under another path the whole list would run again.
+        if cwd.to_str() != Some(meta.folder.as_str()) {
+            return Err(Problem::FolderUnavailable);
+        }
+        let resumed = match engine::report(exe, &cwd, id) {
+            Reported::Report(report) => (1..=jobs.len() as u32)
+                .filter_map(|n| {
+                    let row = report.rows.get(&store::key(n))?;
+                    (row.status == Status::Active).then_some((n, row.attempt))
+                })
+                .collect(),
+            Reported::NoBatch => HashMap::new(),
+            Reported::Failed => return Err(Problem::Failed),
+        };
+        let env = self.key_for(&meta.model);
+        (self.preflight)(exe, &cwd, &meta.model, &env)?;
+        self.spawn(exe, &cwd, id, &meta, env, resumed, lang)?;
+        Ok(Reply::Ok)
+    }
+
+    fn stop(&self, id: &str) -> Result<Reply, Problem> {
+        self.load(id)?;
+        if self.drivers.view(id).running {
+            self.store
+                .update(id, |m| m.stopped = true)
+                .map_err(|_| Problem::SaveFailed)?;
+            self.drivers.stop(id, STOP_WAIT);
+        }
+        Ok(Reply::Ok)
+    }
+
+    fn cancel(&self, id: &str, n: u32) -> Result<Reply, Problem> {
+        let (cwd, row) = self.row(id, n)?;
+        if row.status.ended() {
+            return Ok(Reply::Ok);
+        }
+        self.drivers.set_cancelling(id, n, true);
+        if !engine::cancel(self.exe()?, &cwd, row.id, row.status == Status::Active) {
+            self.drivers.set_cancelling(id, n, false);
+            return Err(Problem::Failed);
+        }
+        Ok(Reply::Ok)
+    }
+
+    fn deny(&self, id: &str, n: u32) -> Result<Reply, Problem> {
+        let (cwd, row) = self.row(id, n)?;
+        if row.status != Status::Waiting || !engine::deny(self.exe()?, &cwd, row.id) {
+            return Err(Problem::Failed);
+        }
+        Ok(Reply::Ok)
+    }
+
+    fn drop_rest(&self, id: &str) -> Result<Reply, Problem> {
+        let Loaded { meta, jobs } = self.load(id)?;
+        if self.drivers.view(id).running {
+            return Err(Problem::Running);
+        }
+        let cwd = work_folder(&meta.folder)?;
+        let exe = self.exe()?;
+        let mut left = false;
+        match engine::report(exe, &cwd, id) {
+            Reported::NoBatch => {
+                let total = jobs.len() as u32;
+                self.store
+                    .update(id, |m| {
+                        m.dropped = true;
+                        m.running = false;
+                        m.ended = Some(Ended {
+                            done: 0,
+                            failed: 0,
+                            total,
+                        });
+                    })
+                    .map_err(|_| Problem::SaveFailed)?;
+            }
+            Reported::Report(report) => {
+                for n in 1..=jobs.len() as u32 {
+                    match report.rows.get(&store::key(n)) {
+                        Some(row) if !row.status.ended() => {
+                            left |=
+                                !engine::cancel(exe, &cwd, row.id, row.status == Status::Active);
+                        }
+                        Some(_) => {}
+                        // chela never took this one in: nothing to cancel, nothing to resume.
+                        None => left = true,
+                    }
+                }
+                self.store
+                    .update(id, |m| m.running = false)
+                    .map_err(|_| Problem::SaveFailed)?;
+            }
+            Reported::Failed => return Err(Problem::Failed),
+        }
+        if left {
+            return Err(Problem::Failed);
+        }
+        Ok(Reply::Ok)
+    }
+
+    fn answer(&self, id: &str, n: u32) -> Result<Reply, Problem> {
+        let (cwd, row) = self.row(id, n)?;
+        let text = engine::answer(self.exe()?, &cwd, row.id).ok_or(Problem::Failed)?;
+        Ok(Reply::Answer { text })
+    }
+
+    fn remove(&self, id: &str) -> Result<Reply, Problem> {
+        if !store::valid_id(id) {
+            return Err(Problem::NotFound);
+        }
+        if self.drivers.view(id).running {
+            return Err(Problem::Running);
+        }
+        self.store.remove(id).map_err(|_| Problem::SaveFailed)?;
+        Ok(Reply::Ok)
+    }
+}
+
+fn job_status(n: u32, row: Option<&Row>, view: &View, meta: &Meta, unknown: bool) -> JobStatus {
+    let Some(row) = row else {
+        return match (meta.dropped, unknown) {
+            (true, _) => JobStatus::Cancelled,
+            (_, true) => JobStatus::Unknown,
+            _ => JobStatus::Queued,
+        };
+    };
+    if !row.status.ended() && view.cancelling.contains(&n) {
+        return JobStatus::Cancelling;
+    }
+    match row.status {
+        Status::Active if !view.running => JobStatus::Interrupted,
+        Status::Active if view.resumed.get(&n) == Some(&row.attempt) => JobStatus::Restarting,
+        Status::Active => JobStatus::Active,
+        Status::Queued => JobStatus::Queued,
+        Status::Done => JobStatus::Done,
+        Status::Failed => JobStatus::Failed,
+        Status::Cancelled => JobStatus::Cancelled,
+        Status::Waiting => JobStatus::Waiting,
+        Status::Stuck => JobStatus::Stuck,
+    }
+}
+
+fn code_word(problem: Problem) -> &'static str {
+    match problem {
+        Problem::Invalid => "invalid",
+        Problem::TooManyJobs => "too_many_jobs",
+        Problem::JobTooBig => "job_too_big",
+        Problem::ListTooBig => "list_too_big",
+        Problem::TooManyLists => "too_many_lists",
+        Problem::FolderMissing => "folder_missing",
+        Problem::FolderNotAllowed => "folder_not_allowed",
+        Problem::FolderShared => "folder_shared",
+        Problem::FolderUnavailable => "folder_unavailable",
+        Problem::ModelUnavailable => "model_unavailable",
+        Problem::SignIn => "sign_in",
+        Problem::StartFailed => "start_failed",
+        Problem::SaveFailed => "save_failed",
+        Problem::ReadOnly => "read_only",
+        Problem::NoChela => "no_chela",
+        Problem::OldChela => "old_chela",
+        Problem::NotFound => "not_found",
+        Problem::Running => "running",
+        Problem::Failed => "failed",
+    }
+}

@@ -385,11 +385,36 @@ pub async fn start(executable: &Path, cwd: &Path, model: &str) -> Result<Wire> {
     start_with(executable, cwd, model, super::WRITE_TIMEOUT).await
 }
 
+/// Starts chela as a chat start does (the host's `extra_env` included), waits until it is ready and
+/// stops it again, so a model the person is not signed in to is found before other work is started
+/// with it. Sends no prompt. The error is the fixed start text.
+pub async fn preflight(
+    executable: &Path,
+    cwd: &Path,
+    model: &str,
+    extra_env: &[(&'static str, String)],
+) -> Result<()> {
+    let wire = start_env(executable, cwd, model, extra_env, super::WRITE_TIMEOUT).await?;
+    wire.owner.stop();
+    let teardown = lifecycle::observe(&wire.owner.observer(), lifecycle::STOP_DEADLINE).await;
+    teardown.into_result().map_err(|e| error(&e.to_string()).into())
+}
+
 /// `start` with an explicit stdin write timeout (tests shorten it).
 pub async fn start_with(
     executable: &Path,
     cwd: &Path,
     model: &str,
+    write_timeout: Duration,
+) -> Result<Wire> {
+    start_env(executable, cwd, model, &[], write_timeout).await
+}
+
+async fn start_env(
+    executable: &Path,
+    cwd: &Path,
+    model: &str,
+    extra_env: &[(&'static str, String)],
     write_timeout: Duration,
 ) -> Result<Wire> {
     #[cfg(unix)]
@@ -401,7 +426,7 @@ pub async fn start_with(
         model,
         DEFAULT_SANDBOX,
         false,
-        &[],
+        extra_env,
         write_timeout,
     )?;
     let approval_channel = handshake.channel != Channel::Off;
