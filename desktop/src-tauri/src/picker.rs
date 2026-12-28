@@ -5,7 +5,7 @@
 //! Trust boundary: the grant is one runtime capability (`capability`) for window `chat`, remote
 //! origin `http://127.0.0.1:<bridge port>/*` only (`local: false`, so a bundled `tauri://` page in
 //! that window gets nothing), and exactly the permissions `allow-pick-folder`,
-//! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat`, `allow-reread-chat`, `allow-forget-chat`, and the four settings commands of #366 (`allow-preferences-notice`, `allow-notify-test`, `allow-open-notification-settings`, `allow-recheck-setup`), `allow-connectors` (the Connectors page, `connectors.rs`) and `allow-connectors-exec` (its execution-capable operations, kept apart so the grant is auditable), `allow-skills` (the Skills on/off switches, `skills.rs`, #225), `allow-ai-services`, `allow-ai-login` (the in-app sign-in, `ai_login.rs`, #434) and `allow-chat-history` (the user-only chat history, `chat_history.rs`, #483). Each command checks the same thing again itself (`authorize`), so a
+//! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat`, `allow-reread-chat`, `allow-forget-chat`, and the four settings commands of #366 (`allow-preferences-notice`, `allow-notify-test`, `allow-open-notification-settings`, `allow-recheck-setup`), `allow-connectors` (the Connectors page, `connectors.rs`) and `allow-connectors-exec` (its execution-capable operations, kept apart so the grant is auditable), `allow-skills` (the Skills on/off switches, `skills.rs`, #225), `allow-ai-services`, `allow-ai-login` (the in-app sign-in, `ai_login.rs`, #434) and `allow-chat-history` (the user-only chat history, `chat_history.rs`, #483) and `allow-attach-files` ("Add files" to a message, `attach.rs`). Each command checks the same thing again itself (`authorize`), so a
 //! mistake in either layer alone does not widen it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
 use crate::notify::Lang;
@@ -50,10 +50,12 @@ pub(crate) enum Picker {
     ChatConnector,
     /// The chat window's folder or file dialog for "Import skill…" (#225).
     ChatSkill,
+    /// The chat window's "Add files" dialog.
+    ChatFiles,
 }
 
 impl Picker {
-    const COUNT: usize = 7;
+    const COUNT: usize = 8;
 
     fn slot(self) -> usize {
         match self {
@@ -64,6 +66,7 @@ impl Picker {
             Picker::ChatImport => 4,
             Picker::ChatConnector => 5,
             Picker::ChatSkill => 6,
+            Picker::ChatFiles => 7,
         }
     }
 }
@@ -139,7 +142,7 @@ pub fn capability(port: u16) -> String {
         "windows": [CHAT],
         "local": false,
         "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
-        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat", "allow-preferences-notice", "allow-notify-test", "allow-open-notification-settings", "allow-recheck-setup", "allow-connectors", "allow-connectors-exec", "allow-skills", "allow-ai-services", "allow-ai-login", "allow-chat-history"],
+        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat", "allow-preferences-notice", "allow-notify-test", "allow-open-notification-settings", "allow-recheck-setup", "allow-connectors", "allow-connectors-exec", "allow-skills", "allow-ai-services", "allow-ai-login", "allow-chat-history", "allow-attach-files"],
     })
     .to_string()
 }
@@ -306,7 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn capability_is_one_window_one_origin_fifteen_permissions_and_not_local() {
+    fn capability_is_one_window_one_origin_listed_permissions_and_not_local() {
         let cap: Value = serde_json::from_str(&capability(4321)).unwrap();
         assert_eq!(cap["windows"], serde_json::json!(["chat"]));
         assert_eq!(
@@ -314,7 +317,7 @@ mod tests {
             serde_json::json!(["http://127.0.0.1:4321/*"])
         );
         assert_eq!(cap["local"], Value::Bool(false));
-        // Exactly these fifteen: no `notification:*`, no `core:event:*`, no dialog permission (#277).
+        // Exactly these: no `notification:*`, no `core:event:*`, no dialog permission (#277).
         assert_eq!(
             cap["permissions"],
             serde_json::json!([
@@ -333,7 +336,8 @@ mod tests {
                 "allow-skills",
                 "allow-ai-services",
                 "allow-ai-login",
-                "allow-chat-history"
+                "allow-chat-history",
+                "allow-attach-files"
             ])
         );
         assert!(cap.get("webviews").is_none());
@@ -365,6 +369,7 @@ mod tests {
             "allow-connectors-exec",
             "allow-skills",
             "allow-chat-history",
+            "allow-attach-files",
         ] {
             assert!(!perms.iter().any(|p| p == name), "{name}");
         }
@@ -564,6 +569,7 @@ mod tests {
             "connectors_exec",
             "skills",
             "chat_history",
+            "attach_files",
         ] {
             assert!(
                 call(&chat, cmd, bridge.as_str()),
