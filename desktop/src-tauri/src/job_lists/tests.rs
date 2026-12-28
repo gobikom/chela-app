@@ -571,6 +571,20 @@ fn a_run_that_cannot_start_leaves_jobs_and_says_so() {
     }
 }
 
+#[test]
+fn a_list_read_as_done_after_its_run_ended_did_run() {
+    // The record could not be read when the run ended, and can be now.
+    let rig = Rig::new();
+    rig.set("mode", "fail");
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    assert!(rig.drivers.view(&id).exit == Some(Exit::Failed));
+    rig.report(&[("done", 1, None), ("failed", 1, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Finished);
+    assert!(list.run_problem.is_none());
+}
+
 /// A process id that nothing has any more.
 fn gone_pid() -> u32 {
     let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
