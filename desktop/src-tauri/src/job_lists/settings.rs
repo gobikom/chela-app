@@ -1,5 +1,5 @@
-//! The folders no list may work in: those that hold chela's settings or Claude's. A job there
-//! could change them so that a later job runs a command. chela refuses such a folder itself under
+//! The folders no list may work in: those that hold chela's settings or Claude's, which a job must
+//! not be able to change. chela refuses such a folder itself under
 //! `--no-commands`; this is the app's own check, made before anything is stored or started.
 //!
 //! Folders are compared by what they are (device and inode), not by how they are spelled, so
