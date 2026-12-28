@@ -46,6 +46,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   const { newTask } = useSection();
   const { ask: savedAsk } = useSafetyChoice();
   const askAvailable = useAskAvailable();
+  const unmet = useOwner((s) => s.taskInfo?.askUnmet === true);
   const confined = useOwner((s) => s.taskInfo?.confined === true);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const { level, pending } = safety;
@@ -70,8 +71,14 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
       if (pending) actions.send({ type: "cancel_safety" });
       return;
     }
-    // Coming from "Allow all", which never asks, the person's own choice for new tasks says whether to ask.
-    const ask = sandbox === "allow-all" ? false : pending && pending.sandbox !== "allow-all" ? pending.ask : all ? savedAsk === true && askAvailable === true : level.ask;
+    // Coming from "Allow all", which never asks, this chat goes back to what it did about asking before; the
+    // choice for new tasks speaks only for a chat that started there. A wish this task could not meet, or one
+    // chela cannot meet now, is still sent: the change is then refused and says why, and is never made with
+    // commands running unasked.
+    const ask = sandbox === "allow-all" ? false
+      : pending && pending.sandbox !== "allow-all" ? pending.ask
+      : all || pending?.sandbox === "allow-all" ? safety.ask_before ?? savedAsk === true
+      : unmet || level.ask;
     actions.request({ sandbox, ask }, opener);
   };
 
@@ -118,7 +125,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
                     aria-describedby={`${id}-${row.value}`}
                     icon={row.value === "allow-all" && <span aria-hidden="true" className="text-warn"><Icon name="alert" size={14} /></span>}
                     name={t(row.title)} note={<span id={`${id}-${row.value}`}>{t(row.desc)}</span>}
-                    tag={waits ? <Badge>{t("safety.change.pending_tag")}</Badge>
+                    tag={waits ? <Badge>{t(safety.on_command ? "safety.change.pending_tag_command" : "safety.change.pending_tag")}</Badge>
                       : row.value === "workspace-write" ? <Badge tone="accent">{t("safety.recommended")}</Badge> : null} />
                 </div>
               );
@@ -131,7 +138,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
                 <span className="flex min-w-0 flex-1 flex-col leading-[1.4]">
                   <label htmlFor={`${id}-ask`} className="cursor-pointer text-13 font-semibold">{t("safety.ask")}</label>
                   <span id={`${id}-ask-d`} className="text-xs text-muted">{t(target.sandbox === "read-only" ? "safety.ask_read" : "safety.ask_edit")}</span>
-                  {askWaits && <span id={`${id}-ask-w`} className="mt-1"><Badge>{t("safety.change.pending_tag")}</Badge></span>}
+                  {askWaits && <span id={`${id}-ask-w`} className="mt-1"><Badge>{t(safety.on_command ? "safety.change.pending_tag_command" : "safety.change.pending_tag")}</Badge></span>}
                 </span>
                 <Switch id={`${id}-ask`} size="sm" className="-my-1.5 shrink-0" aria-describedby={askWaits ? `${id}-ask-d ${id}-ask-w` : `${id}-ask-d`}
                   checked={level.ask} onChange={flipAsk} />

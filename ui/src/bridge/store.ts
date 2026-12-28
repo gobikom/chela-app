@@ -8,7 +8,8 @@ export const ACTIVITY_LIMIT = 20;
 /** "held": the bridge keeps it until a Safety change is over (#559). */
 export type PromptStatus = "pending" | "queued" | "unknown" | "held";
 /** A prompt the bridge gave back: chela never got it (`written` false), or may not have. */
-export type NotSentPrompt = { id: string; text: string; files?: readonly AttachedFile[]; written: boolean };
+/** `safety`: it was waiting for a Safety change, which is why it was given back. */
+export type NotSentPrompt = { id: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true };
 export type Message = {
   id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
@@ -161,7 +162,7 @@ export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal
 
 export type SafetyState = Omit<Extract<UiEvent, { type: "safety" }>, "type">;
 /** "Safety changed to …", drawn after the message that was last when it happened. */
-export type SafetyNote = { id: number; after: string | null; level: SafetyLevel; leftAllowAll: boolean };
+export type SafetyNote = { id: number; after: string | null; level: SafetyLevel; leftAllowAll: boolean; mayRun: boolean };
 export type ModelNote = { after: string | null; from: string; model: string; provider: Provider };
 
 export type State = {
@@ -287,6 +288,8 @@ export type State = {
     skillPrompts?: true;
     /** This task asks before running commands (a host where that is a setting), or was to and cannot. */
     askCommands?: true; askUnmet?: true;
+    /** This task has been at a level that could write. */
+    wasWritable?: true;
     /** This chela also loads a per-turn skill on a Claude Code model (chela >= 1.64.0, chela#536); without it skills stay off there. */
     skillsOnClaudeCode?: true;
     /** The id this open chat is saved under when its task closes (#488): the desktop also keeps a safety copy of it under the same id. */
@@ -623,7 +626,8 @@ export function createTaskStore(): TaskStore {
       const text = message.files?.typed ?? message.text;
       return {
         messages: s.messages.filter((m) => m !== message),
-        notSent: [...s.notSent, { id, text, ...(message.files && { files: message.files.list }), written: fate === "unsure" }],
+        notSent: [...s.notSent, { id, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
+          ...(fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) && { safety: true as const }) }],
       };
     }),
     dismissNotSent: (id) => set((s) => ({ notSent: s.notSent.filter((p) => p.id !== id) })),
@@ -805,8 +809,8 @@ export function createTaskStore(): TaskStore {
             // A replay's steps older than the ones it carries: they count in the turn's totals, though no row shows them.
             return s.running ? { stepTotal: s.stepTotal + event.steps, stepFailed: s.stepFailed + event.failed } : {};
           case "safety": {
-            const { changeable, level, pending, changing, failed } = event;
-            const reportedSafety = { changeable, level, pending, changing, failed };
+            const { changeable, level, pending, changing, failed, on_command, command_left, ask_before } = event;
+            const reportedSafety = { changeable, level, pending, changing, failed, on_command, command_left, ask_before };
             return { reportedSafety, ...agreed(s.taskInfo, s.reportedLevel, reportedSafety) };
           }
           case "safety_changed": {
@@ -815,7 +819,7 @@ export function createTaskStore(): TaskStore {
             const shown = s.messages.filter((m) => m.promptStatus !== "held");
             const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
-            return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll: event.left_allow_all }] };
+            return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll: event.left_allow_all, mayRun: event.may_run }] };
           }
           case "model_switched":
             return switchedTo(s, event.model, event.provider);
@@ -929,7 +933,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           case "task_info": {
-            const info = { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.history_id && { historyId: event.history_id }), ...(event.switch_from && { switchFrom: event.switch_from }), ...(event.switch_unmet && { switchUnmet: true as const }), ...(event.switch_unchecked && { switchUnchecked: true as const }) };
+            const info = { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.was_writable && { wasWritable: true as const }), ...(event.history_id && { historyId: event.history_id }), ...(event.switch_from && { switchFrom: event.switch_from }), ...(event.switch_unmet && { switchUnmet: true as const }), ...(event.switch_unchecked && { switchUnchecked: true as const }) };
             // The host's list replaces this page's: after a reconnect or lost events it is what is still pending.
             const switching = event.switch_pending ?? [];
             const asked = { ...s.asked, ...Object.fromEntries(switching.map((pending) => [pending.request, pending.model])) };

@@ -41,6 +41,8 @@ pub(crate) struct Lists {
     pub(crate) switch_unchecked: bool,
     /// The id the host's open-chat journal keeps this task under (#488); set by `spawn`, never read from chela.
     pub(crate) history_id: Option<String>,
+    /// The task has been at a level that could write (set by the lifecycle at a change).
+    pub(crate) was_writable: bool,
 }
 
 /// `^[a-z0-9][a-z0-9:_-]{0,63}$`
@@ -221,6 +223,7 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
         switch_from: None,
         switch_unmet: false,
         switch_unchecked: false,
+        was_writable: false,
     }
 }
 

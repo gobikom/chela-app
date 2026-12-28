@@ -2,6 +2,7 @@ pub mod frame;
 mod probe;
 pub use probe::ChelaCheck;
 pub(crate) use probe::shutdown as stop_checks;
+pub(crate) use probe::{PROBE_WAIT, look};
 mod start;
 
 use crate::{
@@ -58,6 +59,9 @@ pub struct Events {
     pub(crate) lines: BufReader<ChildStdout>,
     pub(crate) buffered: VecDeque<Value>,
     pub(crate) ended: bool,
+    /// chela's process id, only when its version starts each background command in a session of
+    /// its own, so that [`crate::descendants`] can tell when none is left. Never signalled.
+    pub(crate) probe: Option<u32>,
 }
 
 /// `Ok(None)` = EOF, `Ok(Some(Err(())))` = line over `cap` (stream no longer trustworthy).

@@ -156,6 +156,9 @@ pub struct SafetyLevel {
     pub ask: bool,
 }
 
+/// Whether a chat was asking, or was to ask. Sent as `true`, `false` or `null`.
+pub type AskBefore = Option<bool>;
+
 /// What became of the chat after a change that did not work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -164,6 +167,12 @@ pub enum SafetyOutcome {
     Kept,
     /// It could not be opened again; its transcript stays readable.
     Lost,
+    /// Open again at the level it had: this chela cannot ask before running commands, and the
+    /// level asked for was to ask.
+    CannotAsk,
+    /// Open again at the level it had: the level asked for was to ask, and chela did not say
+    /// whether it can (no answer in time, or none that could be read).
+    AskUnanswered,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -685,6 +694,13 @@ pub enum UiEvent {
         /// Being made now: Send is off.
         changing: Option<SafetyLevel>,
         failed: Option<SafetyFailure>,
+        /// The pending change waits for a background command, not for a reply.
+        on_command: bool,
+        /// That command may go on after the change: closing chela may not stop it.
+        command_left: bool,
+        /// Whether this chat was asking, or was to ask, when it last had a level that can.
+        /// `None`: it started at Allow all. Used when a change leaves Allow all.
+        ask_before: AskBefore,
     },
     /// The level changed; a line for the transcript.
     /// What became of a prompt of one window that did not go straight to chela (#559).
@@ -700,6 +716,9 @@ pub enum UiEvent {
         /// The task had Allow all before: a command it started then may still be running.
         left_allow_all: bool,
         level: SafetyLevel,
+        /// A background command started earlier may still be running, with the access it
+        /// started with.
+        may_run: bool,
     },
     TaskInfo {
         folder: String,
@@ -716,6 +735,10 @@ pub enum UiEvent {
         /// commands without asking, so the page holds Send until the setting is off.
         #[serde(skip_serializing_if = "Option::is_none")]
         ask_unmet: Option<bool>,
+        /// Present (`true`) when this task has been at a level that could write: being Read only
+        /// now does not say it changed nothing.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        was_writable: Option<bool>,
         /// chela's own skill names (chela main, after 1.55): charset-checked, at most
         /// [`crate::start_lists::MAX_SKILLS`]. Absent when chela did not report any.
         #[serde(skip_serializing_if = "Option::is_none")]

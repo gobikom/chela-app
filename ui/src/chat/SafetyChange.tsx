@@ -55,13 +55,15 @@ export function SafetyNotes({ after }: { after: string | null }) {
   const { t } = useTranslation();
   const name = useLevelName();
   const notes = useOwner((s) => s.safetyNotes);
-  return <>{notes.filter((note) => note.after === after).map(({ id, level, leftAllowAll }) => (
+  return <>{notes.filter((note) => note.after === after).map(({ id, level, leftAllowAll, mayRun }) => (
     <div key={id} data-safety-changed className="my-4 text-center text-xs text-muted">
       <p className="m-0 flex items-center justify-center gap-1.5">
         <span aria-hidden="true" className={level.sandbox === "allow-all" ? "text-warn" : undefined}><Icon name={level.sandbox === "allow-all" ? "alert" : "shield"} size={14} /></span>
         <span className="min-w-0 [overflow-wrap:anywhere]">{t(level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(level.sandbox) })}</span>
       </p>
       {leftAllowAll && <p data-left-allow-all className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t("safety.change.left_allow_all")}</p>}
+      {/* The line about Allow all says the same of the same commands. */}
+      {mayRun && !leftAllowAll && <p data-may-run className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t("safety.change.may_run")}</p>}
     </div>
   ))}</>;
 }
@@ -76,7 +78,7 @@ function ChangeAnnouncer() {
     <p role="status" data-safety-announce className="sr-only">
       {last && last.id > before && [
         t(last.level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(last.level.sandbox) }),
-        ...(last.leftAllowAll ? [t("safety.change.left_allow_all")] : []),
+        ...(last.leftAllowAll ? [t("safety.change.left_allow_all")] : last.mayRun ? [t("safety.change.may_run")] : []),
       ].join(" ")}
     </p>
   );
@@ -101,6 +103,21 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
   const failed = safety && safety.changing === null && safety.pending === null ? safety.failed : null;
   // Only the asking differs: the words are about that, not about a level that stays.
   const askOnly = (to: SafetyLevel) => level !== undefined && to.sandbox === level.sandbox;
+  // No reply is running: a background command is what the change waits for, and what "now" stops.
+  const onCommand = safety?.on_command === true;
+  // chela cannot ask, so a level that asks was refused: the other way on is to stop wishing for it, in this chat.
+  const cannotAsk = failed?.outcome === "cannot_ask";
+  // It did not say whether it can: nothing is offered but another try.
+  const unanswered = failed?.outcome === "ask_unanswered";
+  const withoutAsking = (to: SafetyLevel) => {
+    const box = document.getElementById(composer);
+    box?.focus();
+    // Only this chat: the choice for new tasks stays. At the level in use this records it and clears the notice.
+    actions?.request({ sandbox: to.sandbox, ask: false }, box);
+  };
+  const waitingAsk = (to: SafetyLevel) => to.ask
+    ? (onCommand ? "safety.change.waiting_ask_on_command" : "safety.change.waiting_ask_on")
+    : (onCommand ? "safety.change.waiting_ask_off_command" : "safety.change.waiting_ask_off");
   return (
     <>
       <ChangeAnnouncer />
@@ -109,8 +126,9 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
         {pending && level && (
           <div className="px-3">
             <Notice tone="warn" title={askOnly(pending)
-              ? t(pending.ask ? "safety.change.waiting_ask_on" : "safety.change.waiting_ask_off")
-              : t("safety.change.waiting", { level: name(pending.sandbox) })}>
+              ? t(waitingAsk(pending))
+              : t(onCommand ? "safety.change.waiting_command" : "safety.change.waiting", { level: name(pending.sandbox) })}>
+              {onCommand && safety?.command_left && <span data-command-left className="block">{t("safety.change.left_running")}</span>}
               {!compact && (
                 <span id={`${id}-still`}>{askOnly(pending)
                   ? t(level.ask ? "safety.change.still_ask_on" : "safety.change.still_ask_off")
@@ -118,7 +136,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
               )}
               <span className="mt-1 flex flex-wrap gap-2">
                 <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "cancel_safety" }); }}>{t("safety.change.cancel")}</Button>
-                <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "safety_now" }); }}>{t("safety.change.now")}</Button>
+                <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "safety_now" }); }}>{t(!onCommand ? "safety.change.now" : safety?.command_left ? "safety.change.now_left" : "safety.change.now_command")}</Button>
               </span>
             </Notice>
           </div>
@@ -129,12 +147,27 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
             <Notice tone="bad"
               title={askOnly(failed.level) ? t("safety.change.failed_ask") : t("safety.change.failed", { level: name(failed.level.sandbox) })}
               action={<IconButton aria-label={t("safety.change.close")} onClick={() => { toBox(); if (!open || !actions?.send({ type: "dismiss_safety" }) || failed.outcome === "lost") hide(); }}><Icon name="x" size={14} /></IconButton>}>
-              <span>{failed.outcome === "lost" ? t("safety.change.lost") : askOnly(failed.level)
+              <span>{failed.outcome === "lost" ? t("safety.change.lost") : cannotAsk
+                ? t("safety.change.cannot_ask", { level: name(level.sandbox) })
+                : unanswered
+                ? t(askOnly(failed.level) ? "safety.change.unanswered_ask" : "safety.change.unanswered", { level: name(level.sandbox) })
+                : askOnly(failed.level)
                 ? t(level.ask ? "safety.change.kept_ask_on" : "safety.change.kept_ask_off")
                 : t("safety.change.kept", { level: name(level.sandbox) })}</span>
-              {failed.outcome === "kept" && safety?.changeable && open && (
+              {failed.outcome !== "lost" && safety?.changeable && open && (
                 <span className="mt-1 flex flex-wrap gap-2">
-                  <Button variant="secondary" size="sm" onClick={(event) => actions?.request(failed.level, event.currentTarget)}>{t("safety.change.retry")}</Button>
+                  <Button variant="secondary" size="sm" onClick={() => {
+                    // The notice (and this button) goes away once chela answers: the message box gets the focus,
+                    // at once or after the "Allow all" question.
+                    const box = document.getElementById(composer);
+                    if (failed.level.sandbox !== "allow-all") box?.focus();
+                    actions?.request(failed.level, box);
+                  }}>{t("safety.change.retry")}</Button>
+                  {cannotAsk && (
+                    <Button variant="secondary" size="sm" onClick={() => withoutAsking(failed.level)}>
+                      {askOnly(failed.level) ? t("safety.ask_turn_off") : t("safety.change.without_ask")}
+                    </Button>
+                  )}
                 </span>
               )}
             </Notice>

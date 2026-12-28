@@ -248,6 +248,18 @@ pub fn supports_ai_services(found: &str) -> bool {
     })
 }
 
+/// The chela versions that start each `monitor_start` command in a session of its own (chela
+/// commit f35b50b7, first tagged v1.56.0).
+const DETACHED_COMMANDS: &str = ">=1.56.0";
+
+fn detaches_commands(found: &str) -> bool {
+    Version::parse(found).is_ok_and(|v| {
+        VersionReq::parse(DETACHED_COMMANDS)
+            .expect("valid DETACHED_COMMANDS")
+            .matches(&v)
+    })
+}
+
 /// The chela versions whose framed `prompt` takes a `skill` member (chela#65 item 6, first tagged v1.62.0). The skill
 /// list is older (1.56), so a chela between the two lists skills it cannot load by name: it ignores the member.
 pub const SKILL_PROMPTS: &str = ">=1.62.0";
@@ -1123,7 +1135,7 @@ async fn handoff(
     rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
     executable: &Path,
     channel: Channel,
-) -> Result<(ChildStdin, ChildStdout, super::Drain)> {
+) -> Result<(ChildStdin, ChildStdout, super::Drain, u32)> {
     let handoff = loop {
         match rx.try_recv() {
             Ok(handoff) => break handoff,
@@ -1150,6 +1162,7 @@ async fn handoff(
         ChildStdin::from_std(stdin)?,
         ChildStdout::from_std(stdout)?,
         drain,
+        handoff.pid,
     ))
 }
 
@@ -1162,7 +1175,7 @@ async fn ready(
     write_timeout: Duration,
     cause: &mut Option<&'static str>,
 ) -> Result<(Events, Value, Input)> {
-    let (stdin, stdout, drain) = handoff(rx, executable, channel).await?;
+    let (stdin, stdout, drain, pid) = handoff(rx, executable, channel).await?;
     let mut input = Input::new(stdin, signer, write_timeout);
     input.drain = Some(drain); // dropped with the driver, or here if the start fails
     let mut lines = BufReader::new(stdout);
@@ -1261,12 +1274,17 @@ async fn ready(
         Err(error("chela closed stdout before readiness").into())
     }
     .await;
+    let start = start?;
     let events = Events {
         lines,
         buffered,
         ended: false,
+        probe: start["version"]
+            .as_str()
+            .is_some_and(detaches_commands)
+            .then_some(pid),
     };
-    Ok((events, start?, input))
+    Ok((events, start, input))
 }
 
 #[cfg(test)]

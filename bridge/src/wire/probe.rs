@@ -133,9 +133,10 @@ impl ChelaCheck {
         }
     }
 
-    /// A "cannot ask" that is only the lack of an answer: chela is to be asked again.
+    /// A "cannot ask" that is only the lack of an answer: chela is to be asked again. A
+    /// remembered `set_model` answer says nothing about the channel.
     pub fn ask_unanswered(&self) -> bool {
-        cfg!(target_os = "macos") && self.available != Some(true) && !self.answered()
+        cfg!(target_os = "macos") && self.available.is_none()
     }
 
     /// This answer if `program` is still the file that gave it, else no answer.

@@ -320,6 +320,13 @@ impl Session {
         self.model.as_ref().map(|(model, _)| model.as_str())
     }
 
+    /// A new chela was switched to `model` before the chat spoke to it.
+    pub(crate) fn restored_model(&mut self, model: &str) {
+        let model = crate::models::shown(model);
+        let provider = crate::models::Provider::for_id(&model);
+        self.model = Some((model, provider));
+    }
+
     /// Takes the `set_model` requests chela never answered.
     pub(crate) fn take_switches(&mut self) -> Vec<crate::protocol::PendingSwitch> {
         std::mem::take(&mut self.switches)

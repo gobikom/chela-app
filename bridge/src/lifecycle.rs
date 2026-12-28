@@ -173,6 +173,7 @@ impl TaskInfo {
             skill_details: Some(true),
             skill_prompts: lists.skill_prompts.then_some(true),
             skills_on_claude_code: lists.skills_on_claude_code.then_some(true),
+            was_writable: lists.was_writable.then_some(true),
             history_id: lists.history_id.clone(),
             switch_from: lists.switch_from.clone(),
             switch_unmet: lists.switch_unmet.then_some(true),
@@ -562,6 +563,11 @@ struct Changer {
     model: String,
     session: Option<SessionId>,
     info: TaskInfo,
+    /// The task was to ask before commands and could not. It ends when chela does ask, or when
+    /// the person turns asking off: in a change that is made, or for the level in use. A change
+    /// to Allow all, or one that fails, leaves it. (Send stops being held when the person turns
+    /// the setting off.)
+    unmet: bool,
     approval_channel: bool,
     counts: Counts,
     lists: Lists,
@@ -580,16 +586,41 @@ impl Changer {
             ask: info.ask == crate::folder::AskCommands::On,
         };
         let changeable = !replaceable.bot && replaceable.session.is_some();
+        let unmet = info.ask == crate::folder::AskCommands::Unmet;
+        let mut safety = Safety::new(level, changeable);
+        safety.remember_asking(unmet);
         Some(Self {
-            safety: Safety::new(level, changeable),
+            safety,
             relaunch: replaceable.relaunch,
             model: replaceable.model,
             session: replaceable.session,
             info: info.clone(),
+            unmet,
             approval_channel,
             counts,
             lists,
         })
+    }
+
+    /// What the chat says about asking, for a chela started again on `channel` at `level`.
+    fn asking(
+        &mut self,
+        channel: crate::wire::Channel,
+        level: SafetyLevel,
+    ) -> crate::folder::AskCommands {
+        use crate::folder::AskCommands;
+        let ask = crate::safety::ask_of(channel, level.ask);
+        self.unmet = match ask {
+            AskCommands::On => false,
+            AskCommands::Unmet => true,
+            AskCommands::Off => self.unmet,
+        };
+        // Allow all never asks: there is nothing unmet to tell of while it is in force.
+        if self.unmet && level.sandbox != SandboxPreset::AllowAll {
+            AskCommands::Unmet
+        } else {
+            ask
+        }
     }
 
     fn first_event(&self) -> Option<UiEvent> {
@@ -609,11 +640,16 @@ impl Changer {
 enum Replaced {
     /// Running at the level asked for.
     Changed(Box<Fresh>),
-    /// Running at the level it had: the one asked for did not start.
-    Kept(Box<Fresh>),
+    /// Running at the level it had: the one asked for did not start, and why.
+    Kept(Box<Fresh>, SafetyOutcome),
     /// Nothing is running.
     Lost,
 }
+
+/// How often chela's processes are looked at during a reply.
+const TURN_LOOK: Duration = Duration::from_millis(100);
+/// The same between replies, while a change waits for a command.
+const COMMAND_LOOK: Duration = Duration::from_secs(1);
 
 /// Closes the running chela and starts it again at `to`, or else at `from`. The old one is seen
 /// to exit before another is started, so a chat never has two.
@@ -646,13 +682,27 @@ async fn replace_chela(
     }
     let from = changer.safety.level;
     let relaunch = &changer.relaunch;
-    match relaunch.launch(slot, replacing, model, to, session).await {
+    let base = changer.model.as_str();
+    match relaunch
+        .launch_for(slot, replacing, base, model, to, session)
+        .await
+    {
         Ok(fresh) => Replaced::Changed(Box::new(fresh)),
         Err(LaunchFailed::Stuck) => Replaced::Lost,
-        Err(LaunchFailed::Gone) => {
+        Err(
+            failed @ (LaunchFailed::Gone | LaunchFailed::CannotAsk | LaunchFailed::AskUnanswered),
+        ) => {
             tracing::warn!("chela did not start at the new Safety level");
-            match relaunch.launch(slot, replacing, model, from, session).await {
-                Ok(fresh) => Replaced::Kept(Box::new(fresh)),
+            let why = match failed {
+                LaunchFailed::CannotAsk => SafetyOutcome::CannotAsk,
+                LaunchFailed::AskUnanswered => SafetyOutcome::AskUnanswered,
+                _ => SafetyOutcome::Kept,
+            };
+            match relaunch
+                .launch_for(slot, replacing, base, model, from, session)
+                .await
+            {
+                Ok(fresh) => Replaced::Kept(Box::new(fresh), why),
                 Err(_) => Replaced::Lost,
             }
         }
@@ -1086,6 +1136,9 @@ async fn drive(
         }
     };
     use crate::child_owner::StopRequest;
+    // The running chela, when its processes can tell whether a command still runs.
+    let probe = chela.probe;
+    let mut next_look = None::<tokio::time::Instant>;
     let (mut lines, mut reader) = read_events(chela);
     let session = match state.root.clone() {
         Some(root) => Session::with_root(root),
@@ -1112,6 +1165,7 @@ async fn drive(
     // Other commands that arrived while chela was being started again, still to be acted on.
     let mut backlog = VecDeque::<UiCommand>::new();
     let mut background = Background::default();
+    background.start(probe);
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = event {
             tracing::warn!(reason = reason.as_str(), "chela stopped"); // a fixed code (#200)
@@ -1203,8 +1257,29 @@ async fn drive(
         // nothing that keeps the change waiting can let a message through to the old process.
         // Once chela has stopped nothing would ever release it, so nothing is held.
         let holding = waiting_change && !stopped;
-        let monitor_end = background.next_end().filter(|_| waiting_change);
+        let monitor_end = background
+            .next_end(tokio::time::Instant::now())
+            .filter(|_| waiting_change);
+        // Looked at through every reply, change waiting or not: a command may be over before
+        // chela announces it. Between replies only while a change waits for one.
+        let looks = changer.as_ref().is_some_and(|c| c.safety.changeable()) && !stopped;
+        let every = if !looks || !background.watches() {
+            None
+        } else if session.is_active() {
+            Some(TURN_LOOK)
+        } else {
+            (waiting_change && background.has_commands()).then_some(COMMAND_LOOK)
+        };
+        next_look = every.map(|every| {
+            let at = tokio::time::Instant::now() + every;
+            next_look.map_or(at, |next| next.min(at))
+        });
         tokio::select! {
+            () = tokio::time::sleep_until(next_look.unwrap_or_else(tokio::time::Instant::now)),
+                if next_look.is_some() => {
+                next_look = None;
+                background.look();
+            }
             () = tokio::time::sleep_until(monitor_end.unwrap_or_else(tokio::time::Instant::now)),
                 if monitor_end.is_some() => {}
             event = lines.recv(), if !reader_done && !stopped => {
@@ -1284,6 +1359,10 @@ async fn drive(
                     }
                 }
                 background.observe(&event, tokio::time::Instant::now());
+                // At once when chela tells of a call, or of the reply's end.
+                if matches!(event["type"].as_str(), Some("tool_call" | "tool_result" | "turn_end")) {
+                    background.look();
+                }
                 // chela skipped a repeated prompt: no turn starts for it, only this end.
                 let skipped = !session.is_active()
                     && event["type"] == "turn_end"
@@ -1459,7 +1538,17 @@ async fn drive(
                     UiCommand::SetSafety { sandbox, ask, confirm_allow_all } => {
                         match changer.as_mut() {
                             Some(c) => match c.safety.pick(sandbox, ask, confirm_allow_all) {
-                                Ok(()) => { state.safety.send_replace(Some(c.safety.event(None))); }
+                                Ok(()) => {
+                                    // The level in use, asked for without asking: the person
+                                    // turned asking off for this chat, and it is no longer owed.
+                                    if !ask && sandbox == c.safety.level.sandbox && c.unmet {
+                                        c.unmet = false;
+                                        c.info.ask = crate::folder::AskCommands::Off;
+                                        c.safety.remember_asking(false);
+                                        state.published.send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
+                                    }
+                                    state.safety.send_replace(Some(c.safety.event(None)));
+                                }
                                 Err(code) => fail(code),
                             },
                             None => fail("safety_unavailable"),
@@ -1543,6 +1632,33 @@ async fn drive(
         }
         // A waiting Safety change is made as soon as nothing would be cut off (#559). "Stop and
         // change now" waits only for the turn to end.
+        // Between replies, what is alive decides, so it is looked at afresh.
+        // Asked of the Safety state as it is now: `waiting_change` is from before the command
+        // that may have just asked for this change.
+        if changer
+            .as_ref()
+            .is_some_and(|c| c.safety.pending().is_some())
+            && !stopped
+            && !session.is_active()
+        {
+            background.look();
+        }
+        // What the screen says a waiting change waits for.
+        if let Some(c) = changer.as_mut() {
+            let on_command = !stopped
+                && c.safety.pending().is_some()
+                && !c.safety.now()
+                && !session.is_active()
+                && !session.waiting()
+                && !session.switching()
+                && in_flight.is_empty()
+                && background.only_commands(tokio::time::Instant::now());
+            if c.safety
+                .set_on_command(on_command, background.may_outlive_chela())
+            {
+                state.safety.send_replace(Some(c.safety.event(None)));
+            }
+        }
         let Some(c) = changer
             .as_mut()
             .filter(|c| !stopped && c.safety.pending().is_some())
@@ -1586,9 +1702,11 @@ async fn drive(
             }
         }
         let from = c.safety.level;
-        let (fresh, level, changed) = match replaced {
-            Replaced::Changed(fresh) => (fresh, to, true),
-            Replaced::Kept(fresh) => (fresh, c.safety.level, false),
+        // Whatever the level becomes, what ran under this one may have changed files.
+        c.lists.was_writable |= from.sandbox != SandboxPreset::ReadOnly;
+        let (fresh, level, failed) = match replaced {
+            Replaced::Changed(fresh) => (fresh, to, None),
+            Replaced::Kept(fresh, why) => (fresh, c.safety.level, Some(why)),
             Replaced::Lost => {
                 c.safety.fail(to, SafetyOutcome::Lost, false);
                 let event = c.safety.event(None);
@@ -1607,6 +1725,7 @@ async fn drive(
             }
         };
         let fresh = *fresh;
+        let probe = fresh.events.probe;
         (lines, reader) = read_events(fresh.events);
         reader_done = false;
         input = fresh.input;
@@ -1625,6 +1744,7 @@ async fn drive(
         }
         // A message waiting is never sent by itself at a level looser than the one asked for: the
         // old level kept after a failed change to a stricter one, or asking that is not in force.
+        let changed = failed.is_none();
         let unmet = changed
             && crate::safety::ask_of(fresh.channel, level.ask) == crate::folder::AskCommands::Unmet;
         if unmet || (!changed && from.allows_more_than(to)) {
@@ -1632,10 +1752,14 @@ async fn drive(
         }
         let allow_all = level.sandbox == SandboxPreset::AllowAll;
         session.new_process(allow_all);
+        // Started on the chat's first model and switched back: the switch is not news.
+        if fresh.base != model {
+            session.restored_model(&model);
+        }
         state.allow_all = allow_all;
         sent.clear();
         open = None;
-        background.clear();
+        background.start(probe);
         // The folder is compared, and previewed, under the rules of the level now in force. A
         // preview already possible stays: what was changed before can still be read.
         let counters = state.watch.take();
@@ -1651,31 +1775,38 @@ async fn drive(
         if state.preview.is_none() && level.sandbox != SandboxPreset::ReadOnly {
             state.preview = state.skill_root.clone();
         }
-        c.model = model;
+        c.model = fresh.base;
         c.session = fresh.session.or(Some(session_id));
         c.info.sandbox = Some(level.sandbox);
-        c.info.ask = crate::safety::ask_of(fresh.channel, level.ask);
-        c.info.model = crate::models::shown(&c.model);
-        c.info.provider = crate::models::Provider::for_id(&c.model);
+        // A change the person made without asking ends what an unmet wish still owed.
+        if failed.is_none() && !level.ask && level.sandbox != SandboxPreset::AllowAll {
+            c.unmet = false;
+        }
+        c.info.ask = c.asking(fresh.channel, level);
+        c.info.model = crate::models::shown(&model);
+        c.info.provider = crate::models::Provider::for_id(&model);
         c.approval_channel = fresh.channel != crate::wire::Channel::Off;
         c.counts = counts_from_start(&fresh.start);
         c.lists.switch_from = (fresh.set_model == Some(true))
-            .then(|| c.info.model.clone())
+            .then(|| crate::models::shown(&c.model))
             .filter(|model| !model.is_empty());
         c.lists.switch_unmet = fresh.set_model == Some(false);
         c.lists.switch_unchecked = fresh.set_model.is_none();
         state
             .published
             .send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
-        if changed {
+        if let Some(why) = failed {
+            c.safety.fail(to, why, true);
+            c.safety.remember_asking(c.unmet);
+        } else {
             c.safety.changed(level, true);
+            c.safety.remember_asking(c.unmet);
             let left_allow_all = from.sandbox == SandboxPreset::AllowAll && !allow_all;
             emit(UiEvent::SafetyChanged {
                 level,
                 left_allow_all,
+                may_run: background.may_run(),
             });
-        } else {
-            c.safety.fail(to, SafetyOutcome::Kept, true);
         }
         state.safety.send_replace(Some(c.safety.event(None)));
         publish(&session);
@@ -1821,6 +1952,7 @@ mod tests {
             lines: BufReader::new(pipe.stdout.take().unwrap()),
             buffered,
             ended: false,
+            probe: None,
         };
         (pipe, chela, input)
     }
@@ -2604,6 +2736,7 @@ mod tests {
             lines: BufReader::new(pipe.stdout.take().unwrap()),
             buffered: VecDeque::new(),
             ended: false,
+            probe: None,
         };
         let (send, commands) = mpsc::channel(1);
         let (out, mut events) = broadcast::channel(8);
@@ -2697,6 +2830,7 @@ mod tests {
             lines: BufReader::new(pipe.stdout.take().unwrap()),
             buffered: VecDeque::new(),
             ended: false,
+            probe: None,
         };
         let (send, commands) = mpsc::channel(4);
         let (out, mut events) = broadcast::channel(16);

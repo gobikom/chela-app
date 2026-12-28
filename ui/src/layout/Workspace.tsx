@@ -14,7 +14,8 @@ export const SHOW_PATHS = true;
 function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   const { t } = useTranslation();
   const changes = useOwner((s) => s.changes);
-  const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
+  // Read only for all of its life: a task that could write before may have changed files then.
+  const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only" && !s.taskInfo.wasWritable);
   const allowAll = useOwner((s) => s.taskInfo?.sandbox === "allow-all");
   const total = (changes?.files.length ?? 0) + (changes?.more ?? 0);
   const files = changes?.files ?? [];
