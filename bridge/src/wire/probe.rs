@@ -3,7 +3,7 @@
 //! `allow_set_model` (the model can be changed during a task). Only a literal `true` in a report
 //! (a JSON object on stdout, whatever the exit code) is "yes".
 //!
-//! A chela without `doctor` answers "no" to both: chela up to 1.55 takes it for an unknown
+//! A chela without `doctor` answers "no" to both: an older chela takes it for an unknown
 //! argument (a `usage` error event on stdout, exit 10), and exit 2 with nothing on stdout means
 //! the same. Everything else is no answer, to be asked again: a crash or a signal, other text,
 //! too much text, nothing in time, a failed spawn. Nothing chela wrote is logged or kept.
