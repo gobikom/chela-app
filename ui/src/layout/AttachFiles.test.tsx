@@ -98,6 +98,8 @@ describe("Add files", () => {
     await screen.findByRole("button", { name: "Remove a.txt" });
     view.rerender(<Harness folder="~/Other" />);
     const held = document.querySelector("[data-held-elsewhere]")!;
+    // Announced: the region was there before the folder changed, and now has the sentence.
+    expect(held.querySelector('[role="status"]')).toHaveTextContent("Switch back to that folder to use it.");
     expect(held).toHaveTextContent(`1 file from ${shown} is not in this message.`);
     expect(held.textContent).not.toContain("\u202E");
     const remove = screen.getByRole("button", { name: en["attach.elsewhere_remove"] });
@@ -116,9 +118,29 @@ describe("Add files", () => {
     await screen.findByRole("button", { name: `Remove ${name}` });
     const shown = document.querySelector("[data-file] bdi")!;
     expect(shown).toHaveAttribute("title", name);
-    expect(shown.textContent).toBe(name);
+    // Read once, whole; the two cut pieces are for sight only and are not copied.
+    expect([...shown.children].filter((part) => !part.hasAttribute("aria-hidden")).map((part) => part.textContent)).toEqual([name]);
+    for (const piece of shown.querySelectorAll("[aria-hidden]")) expect(piece).toHaveClass("select-none");
     // The end, with the extension, is its own piece: only what is before it shrinks.
-    expect(shown.lastElementChild).toHaveTextContent("nses.xlsx");
+    expect(shown.querySelector("[data-file-end]")).toHaveTextContent("nses.xlsx");
+  });
+
+  it.each([["notes.sketchpalette12", "otes.sketchpalette12"], ["notes.sketchpalette123", "e123"]])("keeps an extension of up to fifteen characters whole (%s)", async (name, end) => {
+    host(async () => found(name));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByRole("button", { name: `Remove ${name}` });
+    expect(document.querySelector("[data-file-end]")!.textContent).toBe(end);
+  });
+
+  it.each(["תקציב report 2026.xlsx", "report ملف (1).csv"])("draws a name with right-to-left letters as one run (%s)", async (name) => {
+    host(async () => found(name));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByRole("list");
+    const shown = document.querySelector("[data-file] bdi")!;
+    expect(shown.children).toHaveLength(0);
+    expect(shown.textContent).toBe(name);
   });
 
   it.each(["data-palette", "role"])("adds nothing from a drop while something covers the box (%s)", (attribute) => {

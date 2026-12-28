@@ -122,7 +122,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
         <h1 className="text-center text-28 font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
         {restored.length > 0 && onOpenClosed && onDismissRestored && <RestoredBanner chats={restored} onOpen={onOpenClosed} onDismiss={onDismissRestored} />}
         {notSent.map(({ task, text, files, written }) => (
-          <NotSentCard key={task} id={`home-notsent-${task}`} text={text} files={files} written={written} boxEmpty={draft === "" && attachments.files.length === 0}
+          <NotSentCard key={task} id={`home-notsent-${task}`} text={text} files={files} written={written} boxEmpty={draft === "" && attachments.files.length === 0} filesOnly={draft === "" && attachments.files.length > 0}
             onPut={() => { attach.forget(); onPutNotSent(task); }} onDismiss={() => onDismissNotSent(task)} />
         ))}
         <p role="status" className={full ? noticeClasses({ tone: "warn", className: "[overflow-wrap:anywhere]" }) : "sr-only"} data-home-full={full ? "" : undefined}>
