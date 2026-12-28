@@ -308,6 +308,10 @@ export type State = {
   unanswered: { from: string; to: string } | null;
   /** "Now using X" lines: each stands after message `after` (null: before any message). Only the engine's confirmation adds one. */
   modelNotes: ModelNote[];
+  /** The turn was ended here without its `turn_ended`, or by an error that chela may follow with one: that one is expected. */
+  endDue: boolean;
+  /** Counts each `turn_ended` that found no turn and was not expected (the message queue reads it). */
+  strayEnds: number;
   /** The bridge's Safety state for this socket; null until it says one (the level then cannot be changed). */
   safety: SafetyState | null;
   safetyNotes: SafetyNote[];
@@ -611,6 +615,8 @@ export function createTaskStore(): TaskStore {
     switched: null,
     unanswered: null,
     modelNotes: [],
+    endDue: false,
+    strayEnds: 0,
     safety: null,
     safetyNotes: [],
     reportedLevel: null,
@@ -643,6 +649,7 @@ export function createTaskStore(): TaskStore {
     setConnection: (connection) =>
       set((s) => ({
         connection,
+        endDue: false,
         activity: [],
         approvalStatus: null,
         changes: null,
@@ -719,7 +726,7 @@ export function createTaskStore(): TaskStore {
     skillFailed: (id) => set((s) => (s.skillOut?.id === id ? { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" } } : {})),
     noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
     noteAnswer: (id) => set((s) => (s.asks.some((ask) => ask.id === id) ? { answering: id } : {})),
-    drop: () => set((s) => ({ error: "bad_frame", ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) })),
+    drop: () => set((s) => ({ error: "bad_frame", endDue: s.running || s.endDue, ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) })),
     apply: (event, now = Date.now()) =>
       set((s) => {
         switch (event.type) {
@@ -732,6 +739,7 @@ export function createTaskStore(): TaskStore {
             const base = ended.messages ?? s.messages;
             return {
               running: true,
+              endDue: false,
               turnStartedAt: now,
               steps: [],
               phase: null,
@@ -815,8 +823,9 @@ export function createTaskStore(): TaskStore {
           }
           case "safety_changed": {
             // A reply that ended with nothing in it is not drawn: a line placed after it would not be drawn either.
-            // A message still waiting goes out after the change, so the line stands before it.
-            const shown = s.messages.filter((m) => m.promptStatus !== "held");
+            // A message still waiting goes out after the change, so the line stands before it. One with no receipt yet
+            // waits too: the state that says the change is done may arrive first, and the queue sends on it.
+            const shown = s.messages.filter((m) => m.promptStatus !== "held" && m.promptStatus !== "pending");
             const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
             return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll: event.left_allow_all, mayRun: event.may_run }] };
@@ -833,7 +842,8 @@ export function createTaskStore(): TaskStore {
           }
           case "turn_ended":
             // chela skipped a prompt that repeats the one just sent: no turn ran, so the person is told by one fixed line (the refusal line's place), never by chela's text.
-            return { ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now), helpers: stopHelpers(s.helpers, now, CLEAN.has(event.stop_reason) && s.failure === null && !s.stopSent), ...(event.stop_reason === "duplicate_skipped" && { error: "duplicate_skipped" }) };
+            // With no turn running: either the second end of one already ended (expected once), or a prompt chela ended without starting.
+            return { ...(s.running ? { endDue: event.stop_reason === "error" } : s.endDue ? { endDue: false } : { strayEnds: s.strayEnds + 1 }), ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now), helpers: stopHelpers(s.helpers, now, CLEAN.has(event.stop_reason) && s.failure === null && !s.stopSent), ...(event.stop_reason === "duplicate_skipped" && { error: "duplicate_skipped" }) };
           case "turn_failed":
             // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
             return s.running
@@ -869,7 +879,7 @@ export function createTaskStore(): TaskStore {
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
-              ...(event.code === "events_lost" ? afterLoss(s, now) : {}),
+              ...(event.code === "events_lost" ? { ...afterLoss(s, now), endDue: s.running || s.endDue } : {}),
             };
           case "activity":
             return { activity: [...s.activity, { id: ++activityId, category: event.category }].slice(-ACTIVITY_LIMIT) };

@@ -9,6 +9,7 @@ import { type AllowAllFailed, type Bot, BOT_LIMIT, type ManagedTask, type Revisi
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
+import { queuedAsMessages, queueOf } from "../bridge/queue";
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
@@ -193,10 +194,10 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
           <FolderBar />
           <div className="ms-auto flex shrink-0 items-center gap-1.5">
           {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || null, true, botName)} state={state} onHide={onHide}
-            onCloseNow={isBot ? notes.closeNow : undefined} closeNowReason={closeReason}
+            onCloseNow={isBot ? () => { queueOf(store).pause("closing"); notes.closeNow(); } : undefined} closeNowReason={closeReason}
             onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
           <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
-            reason={notes.saving ? t("bots.saving_notes") : closeReason} side="below-end" onActivate={notes.requestClose}
+            reason={notes.saving ? t("bots.saving_notes") : closeReason} side="below-end" onActivate={() => { queueOf(store).pause("closing"); notes.requestClose(); }}
             className={iconButtonClasses()}>
             <Icon name="x" size={14} />
           </TipButton>
@@ -449,8 +450,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const { messages, running, taskInfo, notSent } = store.getState();
     const last = messages.length - 1;
     // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
-    return { id, ...info, ...(taskInfo?.historyId !== undefined && { historyId: taskInfo.historyId }), messages: savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
-      ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }) };
+    return { id, ...info, ...(taskInfo?.historyId !== undefined && { historyId: taskInfo.historyId }), messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
+      ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }), ...queuedAsMessages(store)] };
   }, []);
   // Quit (#483): the desktop asks the page to close every open task through the normal close path (no bot-notes request) and write the chats
   // before it stops anything. Cmd+Q, the app menu's Quit and closing the window reach it (not the Dock's Quit or a system shutdown).
@@ -459,6 +460,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   useEffect(() => {
     const w = window as unknown as { __chelaQuitSave?: () => void };
     w.__chelaQuitSave = () => {
+      // Nothing more is sent once the chats are being written: what waits is saved as not sent.
+      for (const store of stores.current.values()) queueOf(store).pause("closing");
       const inputs = openTasksRef.current.flatMap((task) => closedInputOf(task.task) ?? []);
       void quitHistory(inputs);
     };
