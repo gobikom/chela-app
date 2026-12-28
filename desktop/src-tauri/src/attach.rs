@@ -480,9 +480,10 @@ mod tests {
         // APFS refuses to create such a name; where the file system takes it, the file is refused too.
         let (_root, folder) = task();
         let path = folder.join(raw);
-        match fs::write(&path, "x") {
-            Ok(()) => assert_eq!(check(&folder, &[path]).unusable, 1),
-            Err(_) => assert!(cfg!(target_os = "macos")),
+        if fs::write(&path, "x").is_ok() {
+            assert_eq!(check(&folder, &[path]).unusable, 1);
+        } else {
+            assert_eq!(std::env::consts::OS, "macos");
         }
     }
 
