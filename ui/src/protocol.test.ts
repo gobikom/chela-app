@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { approvalReply, createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, FAILURE_CLASSES, FAILURE_CODES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, TURN_PHASES, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, FAILURE_CLASSES, FAILURE_CODES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, TURN_PHASES, MODEL_SWITCH_CODES, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -45,7 +45,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?" } as const;
+  const WIRE = { String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -55,7 +55,8 @@ describe("protocol mirror", () => {
     // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
     // The same attribute on the two optional lists of `TaskInfo` (#222, #224): sent only when chela reported them; and on its `history_id` (#488): sent only when the desktop keeps a safety copy.
     body = body.replace(/^ {4}TaskInfo \{[^}]*\},/gm, (block) =>
-      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<AgentList>|Option<Vec<InstructionRow>>|Option<bool>|Option<String>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`)));
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<AgentList>|Option<Vec<InstructionRow>>|Option<bool>|Option<String>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`))
+        .replace(/#\[serde\(skip_serializing_if = "Vec::is_empty"\)\]\s*(\w+):\s*(Vec<PendingSwitch>),/g, "$1: $2,"));
     // The optional `command` of `tool_started` and `exit` of `tool_finished` (#476): sent only for a shell command / an exit failure.
     body = body.replace(/^ {4}(?:ToolStarted|ToolFinished) \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<CommandText>|Option<u8>),/g, "$1: $2,"));
@@ -80,7 +81,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "agent-list?": { items: [{ name: "a", source: "user" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "agent-list?": { items: [{ name: "a", source: "user" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error", "switch-list?": [{ request: "r1", model: "gpt-6.2" }] } as const;
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -128,6 +129,13 @@ describe("protocol mirror", () => {
     }
     for (const phase of [undefined, null, 4, "__proto__", "SYNTHETIC_TOKEN /Users/someone", { detail: "x" }]) {
       expect(classifyEvent(JSON.stringify({ type: "turn_phase", phase }))).toEqual({ kind: "known", event: { type: "turn_phase", phase: "other" } });
+    }
+  });
+
+  it("mirrors the Rust model switch codes and reads anything else as unknown", () => {
+    expect([...MODEL_SWITCH_CODES].sort()).toEqual(variants("ModelSwitchCode").sort());
+    for (const code of [undefined, null, 4, "__proto__", "SYNTHETIC_TOKEN"]) {
+      expect(classifyEvent(JSON.stringify({ type: "model_switch_result", code, text: "SYNTHETIC_TOKEN" }))).toEqual({ kind: "known", event: { type: "model_switch_result", code: "unknown", request: "" } });
     }
   });
 
@@ -305,13 +313,13 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
+        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
       }
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "tool_started", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
+    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "tool_started", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
       "helper_started", "helper_progress", "helper_answer", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx

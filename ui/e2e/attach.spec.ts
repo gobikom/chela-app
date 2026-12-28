@@ -223,10 +223,11 @@ async function answersInView(page: Page, step: string, command: string) {
   }
 }
 
-for (const lang of ["en", "th"] as const) {
+// With and without a change of model waiting behind the reply: its line is above the message box too.
+for (const queued of [false, true]) for (const lang of ["en", "th"] as const) {
   for (const width of [960, 1280]) {
     for (const height of [640, 699, 701, 720, 800]) {
-      test(`${lang} ${width}x${height}: a waiting approval is never hidden by the message box`, async ({ page }) => {
+      test(`${lang} ${width}x${height}: a waiting approval is never hidden by the message box${queued ? ", with a model change queued" : ""}`, async ({ page }) => {
         await page.addInitScript((code) => localStorage.setItem("lang", code), lang);
         const bridge = await start(page, "light");
         await page.setViewportSize({ width, height });
@@ -234,6 +235,14 @@ for (const lang of ["en", "th"] as const) {
         await page.locator("#home-input").fill("Plan my folder");
         await page.locator("#home-input").press("Enter");
         await expect.poll(() => prompts(bridge.sent).length).toBe(1);
+        const change = page.locator("[data-model-status] p").first();
+        if (queued) {
+          bridge.push({
+            type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "chatgpt-codex/gpt-6.2", provider: "chatgpt", skills: 0, connectors: 0,
+            switch_from: "chatgpt-codex/gpt-6.2", switch_pending: [{ request: "r1", model: "chatgpt-codex/gpt-6.2-sol" }],
+          });
+          await expect(change).toContainText("gpt-6.2-sol");
+        }
         const composer = page.locator("[data-composer]:visible");
         const draft = composer.locator("textarea");
         const list = composer.locator("[data-attached] ul");
@@ -251,6 +260,7 @@ for (const lang of ["en", "th"] as const) {
         await expect(notices.first()).toBeHidden();
         await expect(composer.locator("[data-file-count]")).toBeVisible();
         await answersInView(page, "short command", "mkdir -p 2026-01");
+        if (queued) await expect(change).toBeInViewport({ ratio: 1 });
         // The person was typing: they still are, in a box of at most two rows.
         await expect(draft).toBeFocused();
         expect((await draft.boundingBox())!.height).toBeLessThanOrEqual(53);
@@ -266,8 +276,14 @@ for (const lang of ["en", "th"] as const) {
         // Focus on something the card hides goes to the message box, not to the page.
         const hidden = width === 960 ? composer.locator("[data-file-remove]").first() : page.locator("[data-attach-dismiss]").first();
         await hidden.focus();
+        // The change failing while an approval waits is one line too.
+        if (queued) bridge.push({ type: "model_switch_result", code: "build_failed", request: "r1" });
         asked("a2", LONG);
         await expect(draft).toBeFocused();
+        if (queued) {
+          await expect(change).toBeInViewport({ ratio: 1 });
+          await expect(page.locator("[data-model-status] button")).toHaveCount(0);
+        }
         await answersInView(page, "long command", "mkdir -p reports/2026-0");
         if (width === 960 && height === 640) await axe(page, "approval waiting");
       });

@@ -20,7 +20,7 @@ pub use manager::{
 };
 use std::{
     fmt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -51,6 +51,8 @@ pub struct TaskServer {
     routes: Arc<server::task_routes::Routes>,
     url: String,
     port: u16,
+    /// The catalog a task's model may be changed within.
+    offered: crate::models::Offered,
 }
 
 pub struct TaskPending(PendingDriver);
@@ -109,6 +111,7 @@ impl TaskServer {
                 routes,
                 url,
                 port,
+                offered: owner.offered(),
             },
             owner,
         ))
@@ -143,7 +146,7 @@ impl TaskServer {
         }
         let published = self.routes.publish(task, initial, startup, |startup| {
             let handle = startup.into_handle(ready.0);
-            let controller = server::Controller::new(&handle);
+            let controller = server::Controller::new(&handle, Some(self.offered.clone()));
             (controller, Driver(Some(handle)))
         });
         match published {
@@ -519,6 +522,12 @@ async fn fail(startup: Startup, e: Box<dyn std::error::Error + Send + Sync>) -> 
     }
 }
 
+/// Asks the chela a start will run what it can do, before that start: hand the answer to it in
+/// [`TaskStart::checked`]. Blocks for at most `wait`; take no lock around it.
+pub fn check_chela(executable: &Path, wait: std::time::Duration) -> wire::ChelaCheck {
+    wire::check(executable, wait)
+}
+
 /// Stage one of a staged start, synchronous and runtime-free: binds 127.0.0.1 (B18), then
 /// spawns chela. A bind failure spawns nothing. Once it returns `Ok`, the [`Startup`] is
 /// the only stop-capable handle on chela; the [`Pending`] work holds none.
@@ -612,6 +621,7 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         wants_ask == AskCommands::On,
         &extra_env,
         wire::WRITE_TIMEOUT,
+        start.checked,
     )?;
     // What the header says follows the channel chela was actually started with, not the wish: it
     // cannot say "asks" without the flags. Linux tasks always have their own channel: no setting.
@@ -754,6 +764,7 @@ impl Startup {
                 input: ready.input,
                 folder: *self.folder,
                 approval_channel: ready.approval_channel,
+                set_model: ready.set_model,
             },
             self.info,
             self.root,
@@ -824,9 +835,11 @@ struct PendingDriver {
 impl PendingDriver {
     async fn ready(self) -> Result<ReadyDriver> {
         let approval_channel = self.handshake.channel != wire::Channel::Off;
+        let set_model = self.handshake.set_model;
         let (events, start, input) = self.handshake.run().await?;
         Ok(ReadyDriver {
             approval_channel,
+            set_model,
             attempt: self.attempt,
             events,
             start,
@@ -838,6 +851,7 @@ impl PendingDriver {
 struct ReadyDriver {
     attempt: Arc<()>,
     approval_channel: bool,
+    set_model: Option<bool>,
     events: wire::Events,
     start: serde_json::Value,
     input: wire::Input,

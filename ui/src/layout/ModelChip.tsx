@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { PopoverPanel } from "./PopoverPanel";
+import { SwitchModelContext, TaskModelMenu } from "./TaskModelMenu";
 import { CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
 import { Icon } from "../ui/icons";
 import { PROVIDER_LETTER, ProviderTile } from "../ui/ProviderTile";
@@ -100,17 +101,24 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
 }
 
 /**
- * A running task's model (v6 P0-2, deviation D4): a disabled picker with its reason, the same pattern as the rest of the
+ * A task's model. Where it can be changed, the menu (`TaskModelMenu`); else (v6 P0-2, deviation D4) a disabled picker with its reason, the same pattern as the rest of the
  * app (focusable, `aria-disabled`, reason shown on hover and focus and described). The full id is in the title.
  */
 export function TaskModelLabel() {
   const { t } = useTranslation();
   const info = useOwner((s) => s.taskInfo);
   const running = useOwner((s) => s.running);
+  const live = useOwner((s) => s.connection === "open" && s.stopped === null);
+  const choice = useModelChoice();
+  const send = useContext(SwitchModelContext);
   if (!info || info.model === null) return null;
+  // A menu only where there is something to change to: chela can, this host has a list, and the task is there to hear it.
+  const others = choice.models.some((m) => m.id !== info.model) || info.switchFrom !== info.model;
+  if (live && send && choice.managed && info.switchFrom && others) return <TaskModelMenu model={info.model} provider={info.provider} start={info.switchFrom} />;
+  const reason = info.switchUnmet ? "model.needs_update" : info.switchUnchecked ? "model.unchecked" : running ? "model.locked_running" : "model.fixed";
   const service = info.provider === "other" ? null : t(`ai.provider.${info.provider}`);
   return (
-    <TipButton data-chip="task-model" title={info.model} reason={t(running ? "model.locked_running" : "model.fixed")} side="above-start"
+    <TipButton data-chip="task-model" title={info.model} reason={t(reason)} side="above-start"
       className={`group inline-flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-12.5 text-text2 ${CHIP_DISABLED} ${FOCUS_INSET}`}>
       {service !== null && <ProviderTile letter={PROVIDER_LETTER[info.provider]} />}
       <span className="sr-only">{`${t("model.chip_label")}: `}</span>

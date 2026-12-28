@@ -31,6 +31,8 @@ pub struct TurnView {
     pub earlier: (u32, u32),
     /// The model the task switched to and its provider (chela `model_switch`).
     pub model: Option<(String, Provider)>,
+    /// `set_model` requests not answered yet (told in `task_info`, not replayed as events).
+    pub switches: Vec<crate::protocol::PendingSwitch>,
     /// The phase chela last reported in this running turn (#484), so a reattached page still says "Planning…".
     pub phase: Option<TurnPhase>,
 }

@@ -1993,6 +1993,42 @@ async fn the_launch_task_asks_only_where_chela_can_and_says_when_it_cannot() {
     }
 }
 
+/// The launch path asks chela once. When that gives no answer (it hangs, or prints something
+/// else), a saved wish to be asked is unmet and said, never dropped.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn a_launch_check_without_an_answer_leaves_the_ask_wish_unmet() {
+    let want = if cfg!(target_os = "macos") {
+        AskCommands::Unmet
+    } else {
+        AskCommands::Off
+    };
+    for (doctor, saved, want) in [
+        ("exec sleep 30", true, want),
+        ("echo garbage", true, want),
+        ("echo garbage", false, AskCommands::Off),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("config");
+        write(&prefs, json!({"ask_commands":saved}));
+        let exe = dir.path().join("fixture");
+        fs::write(&exe, format!("#!/bin/sh\n{doctor}\n")).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        let managed = Managed::default();
+        managed
+            .start(
+                config(dir.path(), &exe, DEFAULT),
+                &extras(),
+                Some(PreferencesStore::in_dir(&prefs)),
+            )
+            .unwrap();
+        let checked = managed.check_chela(std::time::Duration::from_millis(500));
+        assert!(checked.is_some_and(|check| !check.answered()), "{doctor}");
+        assert_eq!(managed.launch_start_checked(checked).ask, want, "{doctor}");
+        managed.close_listener();
+    }
+}
+
 /// The switch reaches the disk through the whole path: a `preferences` command on the real
 /// `/manage` socket, applied by the same call `run.rs` makes.
 #[tokio::test(flavor = "current_thread")]

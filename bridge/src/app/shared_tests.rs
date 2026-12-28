@@ -1261,7 +1261,7 @@ fn mounted_create_with_a_folder_spawns_in_the_canonical_target() {
         assert_eq!(
             next_frame(&mut task).await,
             json!({"type":"task_info","folder":display,"sandbox":preset.map(|p| p.as_arg()),"confined":crate::wire::confines(preset),
-                "model":"B","provider":"anthropic","skills":null,"connectors":null,"skill_details":true})
+                "model":"B","provider":"anthropic","skills":null,"connectors":null,"skill_details":true,"switch_unmet":true})
         );
         // The fixture answers with its argv `$7`: chela runs the chosen model, not the launch one.
         prompt(&mut task, "which", "reply-B").await;
@@ -1640,6 +1640,7 @@ fn allow_all_chela(dir: &Path, first: &str, after: &str) -> Config {
         &chela,
         &format!(
             "#!/bin/sh
+[ \"$1\" = doctor ] && exit 2
 printf '%s\\n' \"$*\" >> '{argv}'
 read -r auth
 read -r probe
@@ -1726,7 +1727,7 @@ printf '%s\n' '{{"type":"error","fatal":false,"code":"something_else","message":
         let driver = Driver(Some(handle));
 
         let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
-        // One run: no `chela doctor` to see whether it could ask.
+        // One task run (`doctor` is not recorded by this chela).
         assert_eq!(argv.lines().count(), 1, "{argv}");
         assert!(argv.contains("--policy allow-all --cwd "), "{argv}");
         assert!(!argv.contains("--sandbox"), "{argv}");

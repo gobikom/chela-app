@@ -118,7 +118,7 @@ type Options = {
 };
 const RESPONSE_WAIT_MS = 6000;
 
-function newRequest(): string {
+export function newRequest(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 

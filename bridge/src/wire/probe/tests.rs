@@ -133,3 +133,80 @@ fn a_refusal_at_start_overrides_the_report_for_that_file() {
     std::fs::remove_file(&exe).unwrap();
     assert!(available(&script(dir.path(), "chela", YES), WAIT));
 }
+
+fn check(body: &str, wait: Duration) -> Option<bool> {
+    let dir = tempfile::tempdir().unwrap();
+    allows_set_model(&script(dir.path(), "chela", body), wait)
+}
+
+#[test]
+fn only_a_literal_true_allows_set_model_and_a_no_is_a_no() {
+    assert_eq!(
+        check(r#"echo '{"allow_set_model":true}'; exit 1"#, WAIT),
+        Some(true)
+    );
+    for no in [
+        r#"echo '{"allow_set_model":false}'"#,
+        r#"echo '{"allow_set_model":"true"}'"#,
+        r#"echo '{"ready":true}'"#,
+        // The older chela: no `doctor`, nothing on stdout.
+        r#"echo "chela: unknown command" >&2; exit 2"#,
+    ] {
+        assert_eq!(check(no, WAIT), Some(false), "{no}");
+    }
+}
+
+#[test]
+fn garbage_is_not_an_answer_about_set_model() {
+    for garbage in [
+        "echo 'not json'",
+        r#"echo '[{"allow_set_model":true}]'"#,
+        r#"echo '{"allow_set_model":true} trailing'"#,
+        "printf '{\"allow_set'",
+    ] {
+        assert_eq!(check(garbage, WAIT), None, "{garbage}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(allows_set_model(&dir.path().join("missing"), WAIT), None);
+}
+
+#[test]
+fn a_doctor_that_never_answers_is_not_an_answer_and_is_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran");
+    // The first run never ends by itself; the second one answers.
+    let body = format!(
+        "if [ -f '{ran}' ]; then echo '{{\"allow_set_model\":true}}'; else : > '{ran}'; exec sleep 600; fi",
+        ran = ran.display()
+    );
+    let exe = script(dir.path(), "chela", &body);
+    // Long enough for the script to have made its mark before it is killed.
+    assert_eq!(allows_set_model(&exe, Duration::from_secs(2)), None);
+    assert!(ran.exists());
+    assert_eq!(allows_set_model(&exe, WAIT), Some(true));
+}
+
+#[test]
+fn a_report_answers_both_questions_from_one_run_and_is_remembered_for_that_file() {
+    for set_model in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let count = || std::fs::read_to_string(&ran).map_or(0, |s| s.lines().count());
+        let body = format!(
+            "echo >> '{}'; echo '{{\"approval_channel\":{{\"available\":true}},\"allow_set_model\":{set_model}}}'",
+            ran.display()
+        );
+        let exe = script(dir.path(), "chela", &body);
+        let want = ChelaCheck {
+            available: Some(true),
+            set_model: Some(set_model),
+        };
+        assert_eq!(look(&exe, WAIT), want);
+        assert_eq!(look(&exe, WAIT), want);
+        assert_eq!(count(), 1);
+        // A rewritten file is asked again.
+        script(dir.path(), "chela", &format!("{body}\n# changed"));
+        assert_eq!(look(&exe, WAIT), want);
+        assert_eq!(count(), 2);
+    }
+}

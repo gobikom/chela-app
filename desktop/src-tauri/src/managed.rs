@@ -4,6 +4,7 @@ use crate::{
 };
 #[cfg(test)]
 use chela_bridge::manager_owner::Dispatch;
+use chela_bridge::wire::ChelaCheck;
 use chela_bridge::{
     admission::{AdmissionError, StartupFailures, TaskId},
     app::{
@@ -526,15 +527,29 @@ impl Managed {
     /// The launch task's options (plan D6): the remembered Safety (only where there is a Safety
     /// choice) and model (a catalog member). With nothing remembered this is
     /// `TaskStart::default()`, so the argv is unchanged. The folder stays the configured one.
+    #[cfg(test)]
     pub(crate) fn launch_start(&self) -> TaskStart {
+        self.launch_start_checked(None)
+    }
+
+    /// [`Self::launch_start`] after [`Self::check_chela`]: a chela that gave that check no answer
+    /// is not asked a second time about asking before commands: the wish counts as unmet.
+    pub(crate) fn launch_start_checked(&self, checked: Option<ChelaCheck>) -> TaskStart {
         // Asked before the session lock is taken again: it runs chela. A launch must not fail
         // on the saved switch, so an unmet wish starts without asking and the task says so.
         let ask = if self.saved_ask() {
-            self.refresh_ask_availability();
-            match self.ask_available() {
-                Some(true) => AskCommands::On,
-                Some(false) => AskCommands::Unmet,
-                None => AskCommands::Off,
+            if checked.is_none_or(|check| check.answered()) {
+                self.refresh_ask_availability();
+                match self.ask_available() {
+                    Some(true) => AskCommands::On,
+                    Some(false) => AskCommands::Unmet,
+                    None => AskCommands::Off,
+                }
+            } else if cfg!(any(target_os = "macos", windows)) {
+                AskCommands::Unmet
+            } else {
+                // This system has no such switch.
+                AskCommands::Off
             }
         } else {
             AskCommands::Off
@@ -557,7 +572,15 @@ impl Managed {
                 .and_then(|model| session.catalog.get(model.as_str()))
                 .cloned(),
             ask,
+            checked,
         }
+    }
+
+    /// Asks the configured chela what it can do, once, for a start about to be made
+    /// ([`TaskStart::checked`]). It runs chela: blocking and bounded by `wait`, never under a lock.
+    pub(crate) fn check_chela(&self, wait: std::time::Duration) -> Option<ChelaCheck> {
+        let chela = self.session().as_ref().map(|s| s.config.chela.clone())?;
+        Some(chela_bridge::app::check_chela(&chela, wait))
     }
 
     fn saved_ask(&self) -> bool {

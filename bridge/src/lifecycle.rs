@@ -10,7 +10,7 @@ use crate::{
     changes::ChangedFiles,
     child_owner::{Observer, Owner, Terminal},
     protocol::{StopReason, UiCommand, UiEvent},
-    session::{AUTO_DENY_PREFIX, ReplyError, Session},
+    session::{AUTO_DENY_PREFIX, MODEL_FRAME_PREFIX, ReplyError, Session},
     start_lists::{Lists, lists_from_start},
     wire::{Events, Input, Wire},
 };
@@ -168,6 +168,11 @@ impl TaskInfo {
             skill_prompts: lists.skill_prompts.then_some(true),
             skills_on_claude_code: lists.skills_on_claude_code.then_some(true),
             history_id: lists.history_id.clone(),
+            switch_from: lists.switch_from.clone(),
+            switch_unmet: lists.switch_unmet.then_some(true),
+            switch_unchecked: lists.switch_unchecked.then_some(true),
+            // Added to the frame from the running state (`server::info_frame`).
+            switch_pending: Vec::new(),
         }
     }
 }
@@ -362,6 +367,13 @@ pub fn spawn_with_preview_limits(
     let mut lists = lists_from_start(&wire.start);
     let journal = crate::journal::Journal::open(&info.folder);
     lists.history_id = journal.as_ref().map(|j| j.id().to_owned());
+    match wire.set_model {
+        Some(true) => {
+            lists.switch_from = Some(info.model.clone()).filter(|model| !model.is_empty());
+        }
+        Some(false) => lists.switch_unmet = true,
+        None => lists.switch_unchecked = true,
+    }
     let skill_root = launch_pin(&wire.folder, slots, wait);
     let skill_launch = Arc::new(match (&skill_root, &lists.skills) {
         (Some(source), Some(list)) => crate::skill_info::snapshot_launch(&source.pin, &list.items),
@@ -1151,6 +1163,16 @@ async fn drive(
                         result
                     }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
+                    // Checked by the controller (catalog and task rule) before it got here.
+                    UiCommand::SetModel { model, request } => {
+                        // The id carries the page's request back in chela's answer.
+                        let id = format!("{MODEL_FRAME_PREFIX}{n}-{request}");
+                        let result = input.send_claimed(claim, "set_model", Some(&id), json!({"model": model})).await;
+                        if result.is_ok() {
+                            session.switch_sent(request, model);
+                        }
+                        result
+                    }
                     // Answered above, before any claim: nothing is written to chela for it.
                     UiCommand::Preview { .. } | UiCommand::SkillInfo { .. } => Ok(()),
                     UiCommand::ApprovalReply { id, nonce, decision } => match session.reply(&id, &nonce, &decision) {

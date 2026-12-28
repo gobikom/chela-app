@@ -1,5 +1,6 @@
 pub mod frame;
 mod probe;
+pub use probe::ChelaCheck;
 mod start;
 
 use crate::{
@@ -24,7 +25,8 @@ pub use start::{
     supports_login_json,
 };
 pub(crate) use start::{
-    Channel, Handshake, prepare, supports, supports_skill_prompts, supports_skills_on_claude_code,
+    Channel, Handshake, check, prepare, supports, supports_skill_prompts,
+    supports_skills_on_claude_code,
 };
 
 /// One chela stdout line may not exceed this (B15).
@@ -45,6 +47,8 @@ pub struct Wire {
     pub(crate) folder: Pinned,
     /// chela runs with `--approval-channel`.
     pub(crate) approval_channel: bool,
+    /// Whether the model can be changed during the task (`set_model`); `None` if not known.
+    pub(crate) set_model: Option<bool>,
 }
 
 pub struct Events {
