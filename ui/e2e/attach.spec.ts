@@ -190,33 +190,6 @@ for (const lang of ["en", "th"] as const) {
       await fits(page, "Home with a not-sent card");
     });
 
-    test("in a task, with an approval card", async ({ page }) => {
-      const bridge = await start(page, "light");
-      bridge.holdTurn = true;
-      await page.locator("#home-input").fill("Plan my folder");
-      await page.locator("#home-input").press("Enter");
-      await expect.poll(() => prompts(bridge.sent).length).toBe(1);
-      const composer = page.locator("[data-composer]:visible");
-      await expect(composer.locator("[data-attach]")).toBeEnabled();
-      await answerWith(page, CROWD);
-      await composer.locator("[data-attach]").click();
-      await expect(page.locator("[data-attach-notice]")).toHaveCount(4);
-      await composer.locator("textarea").fill(LINES);
-      await fits(page, "task");
-      bridge.push({ type: "approval_asked", id: "a1", nonce: "n-a1", tool: "bash", action: "mkdir -p 2026-01", action_masked: true, reason: "r" });
-      await expect(page.getByRole("log")).toContainText("mkdir -p 2026-01");
-      await fits(page, "task with an approval card");
-      // The answer buttons stay reachable without scrolling the log.
-      for (const answer of await page.getByRole("log").locator("button").filter({ has: page.locator("kbd") }).all()) {
-        await expect(answer).toBeInViewport({ ratio: 1 });
-      }
-      await axe(page, "crowded task");
-      // Answered: the refusals are still there.
-      await page.getByRole("log").locator("button[aria-keyshortcuts]").last().click();
-      bridge.push({ type: "approval_resolved", id: "a1", decision: "reject", error: null });
-      await expect(page.locator("[data-attach-notice]").first()).toBeVisible();
-    });
-
     test("in a task that could not start, with its not-sent card", async ({ page }) => {
       const bridge = await start(page, "light");
       await answerWith(page, CROWD);
@@ -228,6 +201,78 @@ for (const lang of ["en", "th"] as const) {
       await fits(page, "failed task with a not-sent card");
     });
   });
+}
+
+// A waiting approval: whatever is in the message box and above it, the command and both answers are on screen.
+const LONG = `bash: ${JSON.stringify({ command: Array.from({ length: 30 }, (_, i) => `mkdir -p reports/2026-${i}`).join(" && ") })}`;
+
+async function answersInView(page: Page, step: string, command: string) {
+  const card = page.locator("[data-approval-card]");
+  const box = card.locator("[data-command-box]");
+  await expect(box, `${step}: command`).toBeInViewport({ ratio: 1 });
+  await expect(box, `${step}: command text`).toContainText(command);
+  const answers = card.locator("[data-approval-answers] button");
+  await expect(answers, step).toHaveCount(2);
+  for (const answer of await answers.all()) {
+    await expect(answer, `${step}: answer`).toBeInViewport({ ratio: 1 });
+    // Nothing lies over it either.
+    await expect.poll(() => answer.evaluate((button) => {
+      const { left, right, top, bottom } = button.getBoundingClientRect();
+      return [[left + 2, (top + bottom) / 2], [(left + right) / 2, (top + bottom) / 2], [right - 2, (top + bottom) / 2]].every(([x, y]) => button.contains(document.elementFromPoint(x!, y!)));
+    }), `${step}: answer covered`).toBe(true);
+  }
+}
+
+for (const lang of ["en", "th"] as const) {
+  for (const width of [960, 1280]) {
+    for (const height of [640, 699, 701, 720, 800]) {
+      test(`${lang} ${width}x${height}: a waiting approval is never hidden by the message box`, async ({ page }) => {
+        await page.addInitScript((code) => localStorage.setItem("lang", code), lang);
+        const bridge = await start(page, "light");
+        await page.setViewportSize({ width, height });
+        bridge.holdTurn = true;
+        await page.locator("#home-input").fill("Plan my folder");
+        await page.locator("#home-input").press("Enter");
+        await expect.poll(() => prompts(bridge.sent).length).toBe(1);
+        const composer = page.locator("[data-composer]:visible");
+        const draft = composer.locator("textarea");
+        const list = composer.locator("[data-attached] ul");
+        const notices = page.locator("[data-attach-notice]");
+        await expect(composer.locator("[data-attach]")).toBeEnabled();
+        await answerWith(page, CROWD);
+        await composer.locator("[data-attach]").click();
+        await expect(notices).toHaveCount(4);
+        await draft.fill(LINES);
+        const asked = (id: string, action: string) => bridge.push({ type: "approval_asked", id, nonce: `n-${id}`, tool: "bash", action, action_masked: false, reason: "r" });
+        const answered = (id: string) => bridge.push({ type: "approval_resolved", id, decision: "reject", error: null });
+
+        asked("a1", 'bash: {"command":"mkdir -p 2026-01"}');
+        await expect(list).toBeHidden();
+        await expect(notices.first()).toBeHidden();
+        await expect(composer.locator("[data-file-count]")).toBeVisible();
+        await answersInView(page, "short command", "mkdir -p 2026-01");
+        // The person was typing: they still are, in a box of at most two rows.
+        await expect(draft).toBeFocused();
+        expect((await draft.boundingBox())!.height).toBeLessThanOrEqual(53);
+        await fits(page, "approval waiting");
+        answered("a1");
+        await expect(list).toBeVisible();
+        await expect(notices).toHaveCount(4);
+        await expect(notices.first()).toBeVisible();
+        await expect(draft).toHaveValue(LINES);
+        await expect(draft).toBeFocused();
+        await expect(composer.locator("[data-file]")).toHaveCount(10);
+
+        // Focus on something the card hides goes to the message box, not to the page.
+        const hidden = width === 960 ? composer.locator("[data-file-remove]").first() : page.locator("[data-attach-dismiss]").first();
+        await hidden.focus();
+        asked("a2", LONG);
+        await expect(draft).toBeFocused();
+        await answersInView(page, "long command", "mkdir -p reports/2026-0");
+        if (width === 960 && height === 640) await axe(page, "approval waiting");
+      });
+    }
+  }
 }
 
 test("plain web has no Add files button", async ({ page }) => {

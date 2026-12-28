@@ -173,10 +173,10 @@ function AddedFile({ file, onRemove }: { file: AttachedFile; onRemove?: () => vo
 }
 
 /** The files at the top of the message box, with what will happen to them. */
-export function FileChips({ attach }: { attach: Attach }) {
+export function FileChips({ attach, compact = false }: { attach: Attach; /** An approval is waiting: only the number of files stays. */ compact?: boolean }) {
   const { t } = useTranslation();
   const list = useRef<HTMLDivElement>(null);
-  const line = useRef<HTMLParagraphElement>(null);
+  const line = useRef<HTMLDivElement>(null);
   const lineId = useId();
   // Removing a chip would drop focus to the page: it goes to the next one, or back to "Add files".
   const remove = (name: string, index: number) => {
@@ -193,26 +193,24 @@ export function FileChips({ attach }: { attach: Attach }) {
     attach.removeElsewhere();
     requestAnimationFrame(() => box?.querySelector<HTMLElement>("[data-attach]")?.focus());
   };
+  const held = elsewhere && plainText(t("attach.elsewhere", { count: elsewhere.count, folder: spoofable(elsewhere.folder) ? t("attach.other_folder") : basename(elsewhere.folder) }));
   return (
     <>
-      {elsewhere && (
-        <p ref={line} data-held-elsewhere className="m-0 flex items-center gap-2 px-1 text-xs text-muted">
-          <span id={lineId} className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-            {plainText(t("attach.elsewhere", { count: elsewhere.count, folder: spoofable(elsewhere.folder) ? t("attach.other_folder") : basename(elsewhere.folder) }))}
-          </span>
-          <Button type="button" variant="secondary" size="sm" aria-describedby={lineId} onClick={removeElsewhere}>{t("attach.elsewhere_remove")}</Button>
-        </p>
-      )}
+      {/* The sentence's region stays mounted, so a folder change that holds files back is announced. */}
+      <div ref={line} data-held-elsewhere={elsewhere ? true : undefined} className={elsewhere ? "flex items-center gap-2 px-1 text-xs text-muted" : "sr-only"}>
+        <span id={lineId} role="status" className={elsewhere ? "min-w-0 flex-1 [overflow-wrap:anywhere]" : undefined}>{held}</span>
+        {elsewhere && <Button type="button" variant="secondary" size="sm" aria-describedby={lineId} onClick={removeElsewhere}>{t("attach.elsewhere_remove")}</Button>}
+      </div>
       {/* Always mounted, so what was added is announced. */}
       <p role="status" className="sr-only">{attach.added > 0 ? t("attach.added", { count: attach.added }) : ""}</p>
       {attach.available && attach.files.length > 0 && (
         <div ref={list} data-attached className="flex flex-col gap-1 px-1 pb-0.5">
-          <ul aria-label={t("attach.list")} className="m-0 flex max-h-[4.75rem] list-none flex-wrap items-center gap-1.5 overflow-y-auto p-0">
+          <ul aria-label={t("attach.list")} className={`m-0 ${compact ? "hidden" : "flex"} max-h-[4.75rem] list-none flex-wrap items-center gap-1.5 overflow-y-auto p-0`}>
             {attach.files.map((file, index) => <AddedFile key={file.name} file={file} onRemove={() => remove(file.name, index)} />)}
           </ul>
           {/* The count says there are more than the list shows. */}
-          <p className="m-0 text-xs text-muted"><span data-file-count className="font-semibold">{t("attach.count", { count: attach.files.length })}</span> · {t("attach.note")}</p>
-          {attach.files.some((file) => file.nameOnly) && <p className="m-0 text-xs text-warn">{t("attach.name_only_long")}</p>}
+          <p className="m-0 text-xs text-muted"><span data-file-count className="font-semibold">{t("attach.count", { count: attach.files.length })}</span>{!compact && <> · {t("attach.note")}</>}</p>
+          {!compact && attach.files.some((file) => file.nameOnly) && <p className="m-0 text-xs text-warn">{t("attach.name_only_long")}</p>}
         </div>
       )}
     </>
