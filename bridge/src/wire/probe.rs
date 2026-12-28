@@ -1,16 +1,19 @@
 //! What the chela a task runs says it can do: `chela doctor --json` reports
 //! `approval_channel.available` (the approval channel with `--approval-commands`) and
-//! `allow_set_model` (the model can be changed during a task). Anything but a literal `true`
-//! is "no": an older chela (exit 2, nothing on stdout), JSON without the field, other text, too
-//! much text, no answer in time, a failed spawn. The exit code is not read. Nothing chela wrote
-//! is logged or kept.
+//! `allow_set_model` (the model can be changed during a task). Only a literal `true` in a report
+//! (a JSON object on stdout, whatever the exit code) is "yes".
+//!
+//! A chela without `doctor` answers "no" to both: an older chela takes it for an unknown
+//! argument (a `usage` error event on stdout, exit 10), and exit 2 with nothing on stdout means
+//! the same. Everything else is no answer, to be asked again: a crash or a signal, other text,
+//! too much text, nothing in time, a failed spawn. Nothing chela wrote is logged or kept.
 
 use std::{
     io::Read as _,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Mutex, MutexGuard, mpsc},
-    time::{Duration, SystemTime},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// How long one `chela doctor --json` may take.
@@ -80,6 +83,7 @@ fn put(known: &mut Vec<(Key, bool)>, key: Key, available: bool) {
 }
 
 /// `program` is the resolved path the task launch executes.
+#[cfg(test)]
 pub(crate) fn available(program: &Path, wait: Duration) -> bool {
     let Some(before) = key(program) else {
         return false;
@@ -90,15 +94,27 @@ pub(crate) fn available(program: &Path, wait: Duration) -> bool {
     ask(program, wait, before).is_some_and(|out| says_available(&out))
 }
 
-/// What one task start needs to know about its chela, from at most one `doctor` run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What one task start needs to know about its chela, from at most one `doctor` run. The
+/// default is no answer about no file.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ChelaCheck {
     /// The approval channel. `None`: no answer.
     pub(crate) available: Option<bool>,
     /// `--allow-set-model` and the `set_model` frame. `None`: the check did not work (no run, no
-    /// end in time, or output that is not a report). A chela with no `doctor` at all ends with
-    /// nothing on stdout: that is a "no".
+    /// end in time, a crash, or output that is not a report). A chela with no `doctor` is a "no".
     pub(crate) set_model: Option<bool>,
+    /// The file that was asked, as it was before it was asked.
+    of: Option<Key>,
+}
+
+/// Without the file: its path goes into no log.
+impl std::fmt::Debug for ChelaCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChelaCheck")
+            .field("available", &self.available)
+            .field("set_model", &self.set_model)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ChelaCheck {
@@ -106,35 +122,59 @@ impl ChelaCheck {
     pub fn answered(&self) -> bool {
         self.set_model.is_some()
     }
+
+    /// Whether a new task here may be told to ask before commands. `None`: there is no such
+    /// choice (Linux, where every task has the channel).
+    pub fn ask_support(&self) -> Option<bool> {
+        match std::env::consts::OS {
+            "linux" => None,
+            "macos" => Some(self.available == Some(true)),
+            _ => Some(false),
+        }
+    }
+
+    /// A "cannot ask" that is only the lack of an answer: chela is to be asked again.
+    pub fn ask_unanswered(&self) -> bool {
+        cfg!(target_os = "macos") && self.available != Some(true) && !self.answered()
+    }
+
+    /// This answer if `program` is still the file that gave it, else no answer.
+    pub(crate) fn of_program(self, program: &Path) -> Self {
+        if self.of.is_some() && self.of == key(program) {
+            self
+        } else {
+            Self::default()
+        }
+    }
 }
 
 /// `program` is the resolved path the task launch executes.
 pub(crate) fn look(program: &Path, wait: Duration) -> ChelaCheck {
-    let none = ChelaCheck {
-        available: None,
-        set_model: None,
-    };
     let Some(before) = key(program) else {
-        return none;
+        return ChelaCheck::default();
     };
     let cached = |list: &[(Key, bool)]| list.iter().find(|(k, _)| *k == before).map(|(_, a)| *a);
     let available = cached(&known());
     let set_model = cached(&set_model_known());
+    let of = Some(before.clone());
     if available.is_some() && set_model.is_some() {
         return ChelaCheck {
             available,
             set_model,
+            of,
         };
     }
     let Some(out) = ask(program, wait, before) else {
         return ChelaCheck {
             available,
             set_model,
+            of,
         };
     };
     ChelaCheck {
         available: available.or_else(|| Some(says_available(&out))),
         set_model: set_model.or_else(|| read_set_model(&out)),
+        of,
     }
 }
 
@@ -144,8 +184,7 @@ pub(crate) fn allows_set_model(program: &Path, wait: Duration) -> Option<bool> {
     look(program, wait).set_model
 }
 
-/// Nothing at all is a chela without `doctor`; a JSON object is its report; anything else is not
-/// an answer.
+/// What [`report`] gave: nothing is a chela without `doctor`, a JSON object is its report.
 fn read_set_model(stdout: &[u8]) -> Option<bool> {
     if stdout.iter().all(u8::is_ascii_whitespace) {
         return Some(false);
@@ -159,7 +198,7 @@ fn read_set_model(stdout: &[u8]) -> Option<bool> {
 /// One `doctor` run, remembering what it answered. Nothing is remembered when the file changed
 /// while it answered.
 fn ask(program: &Path, wait: Duration, before: Key) -> Option<Vec<u8>> {
-    let out = report(program, wait)?;
+    let out = shared_report(program, wait, &before)?;
     if key(program).as_ref() == Some(&before) {
         if says_available(&out) {
             remember(before.clone(), true);
@@ -170,6 +209,73 @@ fn ask(program: &Path, wait: Duration, before: Key) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// A `doctor` run that others can wait for: its output, once it has ended.
+#[derive(Default)]
+struct Flight {
+    out: Mutex<Option<Option<Vec<u8>>>>,
+    ended: Condvar,
+}
+
+/// The runs under way, at most one per file.
+static FLIGHTS: Mutex<Vec<(Key, Arc<Flight>)>> = Mutex::new(Vec::new());
+
+fn flights() -> MutexGuard<'static, Vec<(Key, Arc<Flight>)>> {
+    FLIGHTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// [`report`], run once for callers that ask about the same file at the same time. A caller that
+/// joins waits no longer than its own `wait`; when the run it joined gives nothing, it asks
+/// again (or joins a newer run) in the time it has left.
+fn shared_report(program: &Path, wait: Duration, key: &Key) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + wait;
+    let mut left = wait;
+    loop {
+        let (flight, leads) = {
+            let mut flights = flights();
+            match flights.iter().find(|(k, _)| k == key) {
+                Some((_, flight)) => (flight.clone(), false),
+                None => {
+                    let flight = Arc::new(Flight::default());
+                    flights.push((key.clone(), flight.clone()));
+                    (flight, true)
+                }
+            }
+        };
+        if leads {
+            let out = report(program, left);
+            flights().retain(|(_, other)| !Arc::ptr_eq(other, &flight));
+            *flight.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(out.clone());
+            flight.ended.notify_all();
+            return out;
+        }
+        let out = flight.out.lock().unwrap_or_else(PoisonError::into_inner);
+        let (out, _) = flight
+            .ended
+            .wait_timeout_while(out, left, |out| out.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        match &*out {
+            Some(Some(out)) => return Some(out.clone()),
+            // Still running: our own time is up.
+            None => return None,
+            Some(None) => {}
+        }
+        left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+    }
+}
+
+/// How many callers hold the run now under way for `program`.
+#[cfg(test)]
+fn callers(program: &Path) -> usize {
+    let key = key(program);
+    flights()
+        .iter()
+        .find(|(k, _)| Some(k) == key.as_ref())
+        .map_or(0, |(_, flight)| Arc::strong_count(flight) - 1)
 }
 
 /// chela refused the flags at a start although it said it had them: "no" for this file.
@@ -185,10 +291,122 @@ fn says_available(stdout: &[u8]) -> bool {
         .is_ok_and(|v| v["approval_channel"]["available"] == serde_json::Value::Bool(true))
 }
 
-/// The whole stdout of `program doctor --json`; `None` if it cannot start, does not end its
+/// The `doctor` runs under way, so an app that is quitting can end them.
+struct Runs(Mutex<Live>);
+
+struct Live {
+    stopped: bool,
+    /// The process group of each run. Its leader is not reaped while it is listed, so the number
+    /// is still its.
+    groups: Vec<u32>,
+}
+
+static RUNS: Runs = Runs::new();
+
+impl Runs {
+    const fn new() -> Self {
+        Self(Mutex::new(Live {
+            stopped: false,
+            groups: Vec::new(),
+        }))
+    }
+
+    fn live(&self) -> MutexGuard<'_, Live> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Spawns and lists under one lock: a stop sees this run, or this run sees the stop.
+    fn spawn(&self, cmd: &mut Command) -> Option<Child> {
+        let mut live = self.live();
+        if live.stopped {
+            return None;
+        }
+        let child = cmd.spawn().ok()?;
+        live.groups.push(child.id());
+        Some(child)
+    }
+
+    /// Takes `child`, not yet reaped, off the list and ends its group.
+    fn end(&self, child: &Child) {
+        let mut live = self.live();
+        live.groups.retain(|group| *group != child.id());
+        kill_group(child.id());
+    }
+
+    fn stop(&self) {
+        let mut live = self.live();
+        live.stopped = true;
+        live.groups.iter().copied().for_each(kill_group);
+    }
+}
+
+/// Ends every `doctor` run and starts no more: the app is quitting.
+pub(crate) fn shutdown() {
+    RUNS.stop();
+}
+
+/// Only for a group whose leader is our child and not yet reaped.
+fn kill_group(group: u32) {
+    #[cfg(unix)]
+    if let Ok(group) = libc::pid_t::try_from(group) {
+        // SAFETY: a signal to a group of our own; see the callers.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    #[cfg(not(unix))]
+    let _ = group;
+}
+
+/// Whether `child` has ended. It is not reaped.
+#[cfg(unix)]
+fn ended(child: &mut Child) -> bool {
+    // SAFETY: an all-zero `siginfo_t` is valid; `waitid` only writes into it, for our own child,
+    // and WNOWAIT leaves the child to be reaped later.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if rc != 0 {
+        return std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR);
+    }
+    // SAFETY: reads a field of the siginfo we hold.
+    unsafe { info.si_pid() != 0 }
+}
+
+#[cfg(not(unix))]
+fn ended(child: &mut Child) -> bool {
+    !matches!(child.try_wait(), Ok(None))
+}
+
+/// The answer in one finished run: the report, or nothing for a chela without `doctor`. `code`
+/// is `None` for a child ended by a signal.
+fn answer(stdout: Vec<u8>, code: Option<i32>) -> Option<Vec<u8>> {
+    let blank = stdout.iter().all(u8::is_ascii_whitespace);
+    let usage = || {
+        let first = stdout.split(|b| *b == b'\n').next().unwrap_or_default();
+        serde_json::from_slice::<serde_json::Value>(first)
+            .is_ok_and(|v| v["type"] == "error" && v["code"] == "usage")
+    };
+    if (code == Some(2) && blank) || (code == Some(10) && usage()) {
+        return Some(Vec::new());
+    }
+    serde_json::from_slice::<serde_json::Value>(&stdout)
+        .is_ok_and(|v| v.is_object())
+        .then_some(stdout)
+}
+
+/// [`answer`] of one `program doctor --json`; `None` also if it cannot start, does not end its
 /// output within `wait`, or writes more than [`OUTPUT_MAX`]. The child (on unix its whole
 /// process group) is killed and reaped before this returns.
 fn report(program: &Path, wait: Duration) -> Option<Vec<u8>> {
+    report_in(&RUNS, program, wait)
+}
+
+fn report_in(runs: &Runs, program: &Path, wait: Duration) -> Option<Vec<u8>> {
     let mut cmd = Command::new(program);
     cmd.args(["doctor", "--json"])
         .stdin(Stdio::null())
@@ -199,7 +417,8 @@ fn report(program: &Path, wait: Duration) -> Option<Vec<u8>> {
     }
     #[cfg(unix)]
     super::start::isolate_probe(&mut cmd);
-    let mut child = cmd.spawn().ok()?;
+    let deadline = Instant::now() + wait;
+    let mut child = runs.spawn(&mut cmd)?;
     let out = child.stdout.take();
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::Builder::new()
@@ -211,18 +430,19 @@ fn report(program: &Path, wait: Duration) -> Option<Vec<u8>> {
                 let _ = tx.send(bytes);
             }
         });
-    let answer = reader
+    let out = reader
         .ok()
         .and_then(|_| rx.recv_timeout(wait).ok())
         .filter(|bytes| bytes.len() as u64 <= OUTPUT_MAX);
-    #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: the child leads its own group and is not yet reaped, so the number is still its.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
+    // The output can end before the process does; its exit code is its own only if it is left
+    // to end by itself.
+    while out.is_some() && !ended(&mut child) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
     }
+    runs.end(&child);
     let _ = child.kill();
-    let _ = child.wait();
-    answer
+    let code = child.wait().ok().and_then(|status| status.code());
+    out.and_then(|out| answer(out, code))
 }
 
 #[cfg(all(test, unix))]

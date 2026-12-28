@@ -1,6 +1,7 @@
 pub mod frame;
 mod probe;
 pub use probe::ChelaCheck;
+pub(crate) use probe::shutdown as stop_checks;
 mod start;
 
 use crate::{
@@ -22,13 +23,13 @@ pub use start::{
     AI_SERVICES, ALLOW_ALL_NOT_APPLIED, ALLOW_ALL_REFUSED, ALLOW_ALL_UNCONFIRMED, APPROVAL_CHANNEL,
     APPROVAL_CHANNEL_REFUSED, ASK_REFUSED, ASK_UNAVAILABLE, DEFAULT_SANDBOX, LAUNCH_ENV_NAMES,
     LOGIN_GROK, SANDBOX_CHOICE, SANDBOX_REFUSED, SUPPORTED, SandboxPreset, apply_claude_bin,
-    ask_support, chela_home_absolute, confines, display_version, folder_confined, home_dir,
+    chela_home_absolute, confines, display_version, folder_confined, home_dir,
     older_than_supported, preflight, resolve_chela, start, start_with, supported_version,
     supports_ai_services, supports_login_grok, supports_login_json,
 };
 pub(crate) use start::{
-    Channel, Handshake, Resume, check, prepare_resumable, supports, supports_skill_prompts,
-    supports_skills_on_claude_code,
+    Channel, Handshake, Resume, check, current, prepare_resumable, supports,
+    supports_skill_prompts, supports_skills_on_claude_code,
 };
 
 /// One chela stdout line may not exceed this (B15).

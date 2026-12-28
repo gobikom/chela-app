@@ -253,9 +253,13 @@ async fn a_start_runs_doctor_once_and_not_again_under_the_lock() {
             .start(config(dir.path(), &exe, "agent/claude-sonnet-5"), &[], None)
             .unwrap();
         let checked = managed.check_chela(wait);
-        assert_eq!(checked.map(|c| c.answered()), Some(answered), "{doctor}");
+        assert_eq!(
+            checked.as_ref().map(ChelaCheck::answered),
+            Some(answered),
+            "{doctor}"
+        );
         let start = TaskStart {
-            checked,
+            checked: checked.clone(),
             ..managed.launch_start_checked(checked)
         };
         let life = life();
