@@ -1,5 +1,5 @@
 //! The command against a fake chela (a shell script): no model, no network, no real chela.
-use super::drivers::Drivers;
+use super::drivers::{Drivers, Exit, QUIET_READS};
 use super::engine::{self, Status};
 use super::quit::{Gate, Step};
 use super::service::{Cx, MAX_JOBS};
@@ -7,7 +7,7 @@ use super::settings::Settings;
 use super::store::{self, Store, TooBig};
 use super::{
     Availability, Detail, DriverState, Helper, JobStatus, ListState, Problem, Reply, Request,
-    RunProblem, StopCause,
+    RunProblem, Shortened, StopCause,
 };
 use crate::keys::KeyProvider;
 use crate::notify::Lang;
@@ -26,6 +26,8 @@ pub(super) fn record(line: &str) {
 }
 
 /// Behaviour is chosen by files beside the script: `version`, `mode`, `report.json`, `show.json`.
+/// A run that ends exits as chela does: 1 when its record shows a job that did not finish well,
+/// and 1 as well for an error of its own (`fail`), which leaves no record.
 const FAKE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
@@ -38,6 +40,8 @@ tasks)
   if [ "$2" = show ]; then cat "$dir/show.json"; fi ;;
 orchestrate)
   if [ "$2" = --report ]; then
+    # Held once, for a test that needs something to happen during a read.
+    if [ -p "$dir/gate" ]; then mv "$dir/gate" "$dir/taken"; echo up > "$dir/up"; cat "$dir/taken" > /dev/null; fi
     if [ -f "$dir/report.json" ]; then cat "$dir/report.json"; exit 0; fi
     echo "chela: no such batch $3" >&2
     exit 1
@@ -50,7 +54,10 @@ orchestrate)
   pwd -P > "$dir/cwd"
   cp "$3" "$dir/batch"
   case "$(cat "$dir/mode")" in
-  done) exit 0 ;;
+  done)
+    if grep -Eq '"status":"(failed|cancelled|stuck)"' "$dir/report.json" 2>/dev/null; then exit 1; fi
+    exit 0 ;;
+  late) cat "$dir/go" > /dev/null; echo "chela: another chela orchestrate is driving batch x" >&2; exit 2 ;;
   busy) echo "chela: another chela orchestrate is driving batch x" >&2; exit 2 ;;
   fail) echo "SECRET-STDERR" >&2; exit 1 ;;
   refuses) cat "$dir/refusal" >&2; exit "$(cat "$dir/code")" ;;
@@ -105,6 +112,8 @@ impl Rig {
         rig.set("version", "1.64.0+adccfc3");
         rig.set("mode", "done");
         rig.set("doctor.json", r#"{"orchestrate_no_commands":true}"#);
+        // No worker holds any job. Without the file `tasks show` fails.
+        rig.set("show.json", r#"{"task":{}}"#);
         rig
     }
 
@@ -141,6 +150,51 @@ impl Rig {
             "totals": {"reported_usd": 0.25, "cost_partial": false}, "tasks": tasks,
         });
         self.set("report.json", &report.to_string());
+    }
+
+    /// What `tasks show` says of a job's lease: held by process `pid` until `until_ms` from now.
+    fn lease(&self, pid: u32, until_ms: i64) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let task = serde_json::json!({"task": {
+            "lease_owner": format!("chela-supervisor:some.host:{pid}:s0"),
+            "lease_expires_ms": now + until_ms,
+        }});
+        self.set("show.json", &task.to_string());
+    }
+
+    fn summary(&self) -> super::Summary {
+        let Reply::Lists { mut lists } = self.call(Request::List) else {
+            panic!("no lists");
+        };
+        lists.remove(0)
+    }
+
+    fn fifo(&self, name: &str) -> PathBuf {
+        let path = self.path("fake").join(name);
+        let _ = std::fs::remove_file(&path);
+        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path of our own.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        path
+    }
+
+    /// A read of `id` during which `meanwhile` happens: held at chela's report until it is done.
+    fn read_during(&self, id: &str, meanwhile: impl FnOnce()) {
+        let (gate, up) = (self.fifo("gate"), self.fifo("up"));
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.detail(id));
+            std::fs::read(&up).unwrap();
+            meanwhile();
+            drop(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(gate.with_file_name("taken"))
+                    .unwrap(),
+            );
+        });
     }
 
     fn pipe(&self) {
@@ -477,6 +531,415 @@ fn a_run_that_did_nothing_says_why() {
 }
 
 #[test]
+fn a_list_that_ran_to_its_end_with_jobs_not_done_did_run() {
+    for (second, failed, cancelled) in [("failed", 1, 0), ("cancelled", 0, 1), ("stuck", 1, 0)] {
+        let rig = Rig::new();
+        rig.report(&[("done", 1, None), (second, 1, None)]);
+        // chela exits 1 here.
+        let id = rig.create(&["a", "b"]);
+        rig.drivers.wait_idle(&id);
+        assert!(rig.drivers.view(&id).exit == Some(Exit::Ran), "{second}");
+        assert!(!rig.store().meta(&id).unwrap().running, "{second}");
+        let list = rig.detail(&id);
+        assert!(list.state == ListState::Finished, "{second}");
+        assert!(list.run_problem.is_none(), "{second}");
+        assert!(list.stop_cause.is_none(), "{second}");
+        let summary = rig.summary();
+        assert_eq!(
+            (summary.done, summary.failed, summary.cancelled),
+            (1, failed, cancelled)
+        );
+    }
+}
+
+#[test]
+fn a_run_that_cannot_start_leaves_jobs_and_says_so() {
+    // No record at all, and a record with jobs still to do.
+    for report in [None, Some([("queued", 0, None), ("queued", 0, None)])] {
+        let rig = Rig::new();
+        rig.set("mode", "fail");
+        if let Some(jobs) = report {
+            rig.report(&jobs);
+        }
+        let id = rig.create(&["a", "b"]);
+        rig.drivers.wait_idle(&id);
+        assert!(rig.drivers.view(&id).exit == Some(Exit::Failed));
+        assert!(!rig.store().meta(&id).unwrap().running);
+        let list = rig.detail(&id);
+        assert!(list.state == ListState::Stopped);
+        assert!(list.run_problem == Some(RunProblem::CouldNotRun));
+    }
+}
+
+#[test]
+fn a_list_read_as_done_after_its_run_ended_did_run() {
+    // The record could not be read when the run ended, and can be now.
+    let rig = Rig::new();
+    rig.set("mode", "fail");
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    assert!(rig.drivers.view(&id).exit == Some(Exit::Failed));
+    rig.report(&[("done", 1, None), ("failed", 1, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Finished);
+    assert!(list.run_problem.is_none());
+}
+
+/// A process id that nothing has any more.
+fn gone_pid() -> u32 {
+    let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    child.wait().unwrap();
+    child.id()
+}
+
+#[test]
+fn a_job_a_worker_from_before_still_holds_is_not_interrupted() {
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    rig.report(&[("active", 1, None), ("queued", 0, None)]);
+
+    // The lease runs and its process is there.
+    rig.lease(std::process::id(), 30_000);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Elsewhere);
+    assert!(list.stop_cause.is_none());
+    assert!(list.jobs[0].status == JobStatus::Active);
+    assert!(rig.summary().state == ListState::Elsewhere);
+
+    // The worker is gone and its lease has not run out yet: a first read offers Continue at
+    // once. So it does when the lease has run out, whatever has the process id now.
+    for (pid, until) in [(gone_pid(), 30_000), (std::process::id(), -1)] {
+        rig.drivers = Arc::default();
+        rig.lease(pid, until);
+        let list = rig.detail(&id);
+        assert!(list.state == ListState::Stopped, "{until}");
+        assert!(list.stop_cause == Some(StopCause::Closed), "{until}");
+        assert!(list.jobs[0].status == JobStatus::Interrupted, "{until}");
+        assert!(rig.summary().state == ListState::Stopped, "{until}");
+    }
+}
+
+/// A list left by a crash, its first job seen held by the process `pid`.
+fn seen_elsewhere(rig: &mut Rig, pid: u32) -> String {
+    let id = cut_off(rig);
+    rig.report(&[("active", 1, None), ("queued", 0, None)]);
+    rig.lease(pid, 30_000);
+    assert!(rig.detail(&id).state == ListState::Elsewhere);
+    id
+}
+
+#[test]
+fn a_gap_between_jobs_is_not_the_end_of_the_run() {
+    let mut rig = Rig::new();
+    // The lease's process is alive all along: here the test itself.
+    let id = seen_elsewhere(&mut rig, std::process::id());
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    for _ in 0..QUIET_READS * 3 {
+        let list = rig.detail(&id);
+        assert!(list.state == ListState::Elsewhere && list.checking);
+    }
+    rig.report(&[("done", 1, None), ("active", 1, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Elsewhere);
+    assert!(list.jobs[1].status == JobStatus::Active);
+}
+
+#[test]
+fn a_dead_run_is_continued_after_several_quiet_reads() {
+    let mut rig = Rig::new();
+    let mut worker = std::process::Command::new("/bin/sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    let id = seen_elsewhere(&mut rig, worker.id());
+    // It dies with the job's lease still running.
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    for read in 1..QUIET_READS {
+        // The overview's reads count as well.
+        let state = if read == 2 {
+            rig.summary().state
+        } else {
+            rig.detail(&id).state
+        };
+        assert!(state == ListState::Elsewhere, "{read}");
+    }
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Stopped && !list.checking);
+    assert!(list.stop_cause == Some(StopCause::Closed));
+    assert!(list.jobs[0].status == JobStatus::Interrupted);
+}
+
+#[test]
+fn a_call_that_fails_is_never_read_as_gone() {
+    let mut rig = Rig::new();
+    let id = seen_elsewhere(&mut rig, std::process::id());
+    for broken in ["show.json", "report.json"] {
+        std::fs::remove_file(rig.path("fake").join(broken)).unwrap();
+        if broken == "report.json" {
+            rig.set(broken, "not a report");
+        }
+        for _ in 0..QUIET_READS * 3 {
+            assert!(rig.detail(&id).state == ListState::Elsewhere, "{broken}");
+            assert!(rig.summary().state == ListState::Elsewhere, "{broken}");
+        }
+    }
+    // A first read that cannot ask says neither, and looks again.
+    rig.drivers = Arc::default();
+    rig.report(&[("active", 1, None), ("queued", 0, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Unknown && list.checking);
+    assert!(list.jobs[0].status == JobStatus::Unknown);
+}
+
+#[test]
+fn a_first_read_in_a_gap_reads_a_few_more_times_and_corrects_itself() {
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Stopped && list.checking);
+    rig.report(&[("done", 1, None), ("active", 1, None)]);
+    rig.lease(std::process::id(), 30_000);
+    assert!(rig.detail(&id).state == ListState::Elsewhere);
+
+    // Nothing there: the reading stops.
+    rig.drivers = Arc::default();
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    for read in 1..=QUIET_READS {
+        assert_eq!(rig.summary().checking, read < QUIET_READS, "{read}");
+    }
+}
+
+#[test]
+fn what_busy_said_is_dropped_once_the_other_chela_is_seen_or_done() {
+    let rig = Rig::new();
+    rig.set("mode", "busy");
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    // Between two of the other chela's jobs: nothing shows it at work.
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    assert!(rig.detail(&id).run_problem == Some(RunProblem::BusyElsewhere));
+    rig.report(&[("done", 1, None), ("active", 1, None)]);
+    rig.lease(std::process::id(), 30_000);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Elsewhere);
+    assert!(list.run_problem.is_none());
+}
+
+#[test]
+fn a_read_does_not_erase_a_busy_it_did_not_see() {
+    // The read starts while the new run is there, or while an older busy is all it knows.
+    for older in [false, true] {
+        let rig = Rig::new();
+        rig.report(&[("waiting", 1, None)]);
+        rig.set("mode", if older { "busy" } else { "late" });
+        let go = rig.fifo("go");
+        let id = rig.create(&["a"]);
+        let finish = || {
+            drop(std::fs::OpenOptions::new().write(true).open(&go).unwrap());
+            rig.drivers.wait_idle(&id);
+        };
+        if older {
+            rig.drivers.wait_idle(&id);
+            rig.read_during(&id, || {
+                rig.set("mode", "late");
+                let again = Request::Continue {
+                    id: id.clone(),
+                    lang: Lang::En,
+                };
+                assert!(matches!(rig.call(again), Reply::Ok));
+                finish();
+            });
+        } else {
+            rig.read_during(&id, finish);
+        }
+        assert!(rig.drivers.view(&id).exit == Some(Exit::Busy), "{older}");
+    }
+}
+
+#[test]
+fn a_long_gap_ends_even_while_the_process_is_there() {
+    let mut rig = Rig::new();
+    // The test's own process stands for one that took over the number.
+    let id = seen_elsewhere(&mut rig, std::process::id());
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    for read in 1..60 {
+        assert!(rig.detail(&id).state == ListState::Elsewhere, "{read}");
+    }
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Stopped && !list.checking);
+}
+
+#[test]
+fn reads_that_cannot_ask_do_not_go_on_for_ever() {
+    // What fails (chela's report, or only `tasks show`), and whether the seen process is there.
+    for (folder_gone, there) in [(true, false), (false, false), (false, true)] {
+        let mut rig = Rig::new();
+        let mut worker = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        let id = seen_elsewhere(&mut rig, worker.id());
+        if !there {
+            worker.kill().unwrap();
+            worker.wait().unwrap();
+        }
+        if folder_gone {
+            std::fs::remove_dir_all(rig.path("work")).unwrap();
+        } else {
+            std::fs::remove_file(rig.path("fake").join("show.json")).unwrap();
+        }
+        for read in 1..60 {
+            let list = rig.detail(&id);
+            assert!(
+                list.state == ListState::Elsewhere && list.checking,
+                "{read}"
+            );
+        }
+        let list = rig.detail(&id);
+        assert!(!list.checking, "{folder_gone} {there}");
+        match (folder_gone, there) {
+            (true, _) => assert!(list.state == ListState::Unknown),
+            (false, false) => {
+                assert!(list.state == ListState::Stopped);
+                assert!(list.stop_cause == Some(StopCause::Closed));
+            }
+            (false, true) => assert!(list.state == ListState::Elsewhere),
+        }
+        worker.kill().unwrap();
+        worker.wait().unwrap();
+    }
+}
+
+#[test]
+fn what_busy_said_expires_when_no_worker_is_seen() {
+    let rig = Rig::new();
+    rig.set("mode", "busy");
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    for read in 1..QUIET_READS {
+        let list = rig.detail(&id);
+        assert!(
+            list.run_problem == Some(RunProblem::BusyElsewhere),
+            "{read}"
+        );
+    }
+    let list = rig.detail(&id);
+    assert!(list.run_problem.is_none() && !list.checking);
+    assert!(list.state == ListState::Stopped);
+}
+
+#[test]
+fn what_busy_said_goes_at_once_when_nothing_is_left_to_run() {
+    for (second, state) in [
+        ("waiting", ListState::Waiting),
+        ("done", ListState::Finished),
+    ] {
+        let rig = Rig::new();
+        rig.set("mode", "busy");
+        let id = rig.create(&["a", "b"]);
+        rig.drivers.wait_idle(&id);
+        rig.report(&[("done", 1, None), (second, 1, None)]);
+        let list = rig.detail(&id);
+        assert!(list.state == state, "{second}");
+        assert!(list.run_problem.is_none() && !list.checking, "{second}");
+    }
+}
+
+#[test]
+fn a_run_that_ends_with_an_unreadable_record_is_not_said_to_have_failed() {
+    let rig = Rig::new();
+    rig.set("mode", "fail");
+    rig.set("report.json", "not a report");
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Unknown);
+    assert!(list.run_problem.is_none());
+    // Read again once it can be: the jobs are still to do, so it did not run.
+    rig.report(&[("queued", 0, None)]);
+    assert!(rig.detail(&id).run_problem == Some(RunProblem::CouldNotRun));
+}
+
+#[test]
+fn a_price_after_a_retry_is_only_part_of_it() {
+    let rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    for (attempt, partial) in [(1, false), (2, true)] {
+        rig.report(&[("done", attempt, None)]);
+        rig.store().update(&id, |m| m.ended = None).unwrap();
+        assert_eq!(rig.detail(&id).usd_partial, partial, "{attempt}");
+    }
+}
+
+#[test]
+fn a_job_cut_short_is_told_from_one_that_only_failed() {
+    let rig = Rig::new();
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    for (jobs, cut) in [
+        (
+            [("done", 1, None), ("failed", 1, Some("provider_auth"))],
+            false,
+        ),
+        ([("done", 1, None), ("cancelled", 0, None)], false),
+        ([("done", 1, None), ("cancelled", 1, None)], true),
+        ([("done", 1, None), ("failed", 1, Some("stopped"))], true),
+        (
+            [("done", 1, None), ("failed", 1, Some("credits_exhausted"))],
+            true,
+        ),
+        ([("done", 1, None), ("failed", 1, Some("boom"))], true),
+        ([("done", 1, None), ("stuck", 1, None)], true),
+        ([("done", 1, None), ("failed", 0, Some("boom"))], false),
+        // An earlier attempt may have worked, whatever stopped the last one.
+        (
+            [("done", 1, None), ("failed", 2, Some("provider_auth"))],
+            true,
+        ),
+    ] {
+        rig.report(&jobs);
+        rig.store().update(&id, |m| m.ended = None).unwrap();
+        assert_eq!(rig.detail(&id).cut_short, cut, "{jobs:?}");
+    }
+}
+
+#[test]
+fn an_answer_chela_cut_is_marked() {
+    let rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("done", 1, None)]);
+    let cut = "ก".repeat(500);
+    let whole = "ก".repeat(501);
+    let short = "ก".repeat(20);
+    for (summary, artifacts, truncated, wanted) in [
+        (&cut, vec![&whole], true, Some(Shortened::Kept)),
+        (&cut, vec![], true, Some(Shortened::Lost)),
+        // Cut for something other than its text.
+        (&short, vec![&short], true, None),
+        (&cut, vec![&cut], false, None),
+    ] {
+        let result = serde_json::json!({
+            "summary": summary, "artifacts": artifacts, "truncated": truncated,
+        });
+        let task = serde_json::json!({"task": {"result_json": result.to_string()}});
+        rig.set("show.json", &task.to_string());
+        let Reply::Answer { text, shortened } = rig.call(Request::Answer {
+            id: id.clone(),
+            job: 1,
+        }) else {
+            panic!("no answer");
+        };
+        assert_eq!(&text, summary);
+        assert!(shortened == wanted, "{truncated} {}", artifacts.len());
+    }
+}
+
+#[test]
 fn a_finished_list_maps_the_report_and_is_listed_without_asking_again() {
     let rig = Rig::new();
     let id = rig.create(&["a", "b", "c"]);
@@ -534,7 +997,7 @@ fn cancel_deny_and_answer_name_chelas_task() {
         Problem::NotFound,
     );
     let (id_, job) = on(3);
-    let Reply::Answer { text } = rig.call(Request::Answer { id: id_, job }) else {
+    let Reply::Answer { text, .. } = rig.call(Request::Answer { id: id_, job }) else {
         panic!("no answer");
     };
     assert_eq!(text, "all good");
@@ -1275,7 +1738,12 @@ fn a_report_with_an_unknown_status_is_refused() {
     let text = br#"{"tasks":[{"id":1,"key":"j1","status":"stuck"}],"totals":{"reported_usd":1.0,"cost_partial":true}}"#;
     let report = engine::parse_report(text).unwrap();
     assert!(report.rows["j1"].status == Status::Stuck);
-    assert!(report.usd.is_none(), "a partial price is not shown");
+    assert_eq!(report.usd, Some(1.0));
+    assert!(report.usd_partial);
+    // No price at all is not a partial one.
+    let text = br#"{"tasks":[],"totals":{"reported_usd":0.0,"cost_partial":true}}"#;
+    let report = engine::parse_report(text).unwrap();
+    assert!(report.usd.is_none() && !report.usd_partial);
 }
 
 #[test]

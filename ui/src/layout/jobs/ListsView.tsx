@@ -12,7 +12,7 @@ import { folderLabel, listBadge, problemText } from "./text";
 import { usePolled } from "./usePolled";
 import { useBlocked } from "./useBlocked";
 
-const running = (lists: Summary[]) => lists.some((list) => list.state === "running");
+const running = (lists: Summary[]) => lists.some((list) => list.state === "running" || list.checking);
 
 export function ListsView() {
   const { t } = useTranslation();
