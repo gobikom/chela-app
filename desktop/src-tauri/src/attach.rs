@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 use tauri::{Manager, Runtime, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
@@ -15,6 +16,8 @@ use tauri_plugin_dialog::DialogExt;
 pub const FAILED: &str = "attach_failed";
 /// The CustomEvent a drag over the chat window raises in the page. Its detail is one of three fixed words.
 pub(crate) const EVENT: &str = "chela-files";
+/// The longest one step of file system work (the task folder, then the chosen files) may take.
+const CHECK_LIMIT: Duration = Duration::from_secs(5);
 /// The most paths looked at in one request; the rest are only counted. The page keeps far fewer (10).
 const MAX_LOOKED_AT: usize = 100;
 /// The longest relative name returned, in bytes.
@@ -24,12 +27,13 @@ const PICTURES: [&str; 11] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "avif",
 ];
 /// Files chela's `read_file` (UTF-8 text) cannot read: only their names are of use.
-const NAME_ONLY: [&str; 13] = [
-    "pdf", "xls", "xlsx", "xlsm", "xlsb", "doc", "docx", "ppt", "pptx", "odt", "ods", "odp",
-    "numbers",
+const NAME_ONLY: [&str; 30] = [
+    "pdf", "xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "xltm", "doc", "docx", "docm", "dot",
+    "dotx", "dotm", "ppt", "pptx", "pptm", "pps", "ppsx", "ppsm", "pot", "potx", "potm", "odt",
+    "ods", "odp", "ott", "numbers", "pages", "key",
 ];
 
-/// The files of the latest drop on the chat window, held until the page asks for them (once).
+/// The files of the latest drop on the chat window, held until the page asks for them (once) or the next drag.
 static DROPPED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn dropped() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
@@ -61,8 +65,10 @@ pub struct Found {
     files: Vec<Attached>,
     pictures: usize,
     outside: usize,
-    /// Not a regular file, a name that cannot be written safely, unreadable, or past [`MAX_LOOKED_AT`].
+    /// Not a regular file, a name that cannot be written safely, or unreadable.
     unusable: usize,
+    /// Past [`MAX_LOOKED_AT`]: not looked at, so not added for being too many.
+    over: usize,
 }
 
 fn extension_in(path: &Path, list: &[&str]) -> bool {
@@ -102,10 +108,16 @@ fn writable(name: &str) -> bool {
         && !name.contains(['\u{2028}', '\u{2029}'])
 }
 
+/// `rest`, a path below the task folder, as the name put in the message; `None` when it cannot be written.
+fn name_of(rest: &Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = rest.components().map(|c| c.as_os_str().to_str()).collect();
+    Some(parts?.join("/")).filter(|name| writable(name))
+}
+
 /// Sorts `paths` into what may be attached to a message for a task in `folder`.
 fn check(folder: &Path, paths: &[PathBuf]) -> Found {
     let mut found = Found {
-        unusable: paths.len().saturating_sub(MAX_LOOKED_AT),
+        over: paths.len().saturating_sub(MAX_LOOKED_AT),
         ..Found::default()
     };
     for path in paths.iter().take(MAX_LOOKED_AT) {
@@ -119,16 +131,14 @@ fn check(folder: &Path, paths: &[PathBuf]) -> Found {
         } else if extension_in(&real, &PICTURES) {
             found.pictures += 1;
         } else if let Some(rest) = relative(&real, folder) {
-            let parts: Option<Vec<&str>> =
-                rest.components().map(|c| c.as_os_str().to_str()).collect();
-            match parts.map(|parts| parts.join("/")) {
-                Some(name) if writable(&name) => {
+            match name_of(&rest) {
+                Some(name) => {
                     if !found.files.iter().any(|file| file.name == name) {
                         let name_only = extension_in(&real, &NAME_ONLY);
                         found.files.push(Attached { name, name_only });
                     }
                 }
-                _ => found.unusable += 1,
+                None => found.unusable += 1,
             }
         } else {
             found.outside += 1;
@@ -142,21 +152,50 @@ fn script(word: &'static str) -> String {
     format!("window.dispatchEvent(new CustomEvent(\"{EVENT}\",{{detail:\"{word}\"}}))")
 }
 
+/// What one drag event leaves in `held`, and the word the page is told. Only a drop holds paths: the next enter or
+/// leave forgets them, so a drop the page never asked for is not kept.
+fn note(held: &mut Vec<PathBuf>, event: &tauri::DragDropEvent) -> Option<&'static str> {
+    match event {
+        tauri::DragDropEvent::Enter { paths, .. } => {
+            held.clear();
+            // A drag of page text carries no file.
+            (!paths.is_empty()).then_some("enter")
+        }
+        tauri::DragDropEvent::Drop { paths, .. } => {
+            held.clone_from(paths);
+            Some(if paths.is_empty() { "leave" } else { "drop" })
+        }
+        tauri::DragDropEvent::Leave => {
+            held.clear();
+            Some("leave")
+        }
+        _ => None,
+    }
+}
+
 /// A drag over the chat window. The paths stay here; the page only learns that there is something to ask for.
 pub(crate) fn drag<R: Runtime>(window: &tauri::Window<R>, event: &tauri::DragDropEvent) {
-    let word = match event {
-        // A drag of page text carries no file.
-        tauri::DragDropEvent::Enter { paths, .. } if !paths.is_empty() => "enter",
-        tauri::DragDropEvent::Drop { paths, .. } if !paths.is_empty() => {
-            *dropped() = paths.iter().take(MAX_LOOKED_AT + 1).cloned().collect();
-            "drop"
-        }
-        tauri::DragDropEvent::Leave | tauri::DragDropEvent::Drop { .. } => "leave",
-        _ => return,
+    let Some(word) = note(&mut dropped(), event) else {
+        return;
     };
     if let Some(chat) = window.app_handle().get_webview_window(window.label()) {
         // Best effort: without the event the drop is ignored, and the button still works.
         let _ = chat.eval(script(word));
+    }
+}
+
+/// Runs file system work off the async runtime and stops waiting for it after `limit`, so a hung disk ends in a
+/// visible failure instead of a request that never answers.
+async fn within<T: Send + 'static>(
+    limit: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, &'static str> {
+    match tokio::time::timeout(limit, tauri::async_runtime::spawn_blocking(work)).await {
+        Ok(Ok(done)) => Ok(done),
+        _ => {
+            crate::stop_log::warning("chela-app: add files could not check the files\n".into());
+            Err(FAILED)
+        }
     }
 }
 
@@ -178,30 +217,46 @@ pub async fn attach_files(
         crate::stop_log::warning("chela-app: add files refused\n".into());
         return Err(why);
     }
-    let guard = match source {
-        Source::Dialog => Some(crate::picker::OpenGuard::take(
-            crate::picker::Picker::ChatFiles,
-        )?),
-        Source::Drop => None,
-    };
     let held = match source {
         Source::Drop => std::mem::take(&mut *dropped()),
         Source::Dialog => Vec::new(),
     };
-    let app = window.app_handle().clone();
-    // File system calls and the blocking dialog stay off the main thread.
-    let done = tauri::async_runtime::spawn_blocking(move || {
-        let folder = chela_bridge::folder::resolve(&folder).map_err(|_| FAILED)?;
-        let paths = if source == Source::Drop {
-            held
-        } else {
-            let _guard = guard; // released when the dialog returns
-            let chosen = app
-                .dialog()
-                .file()
-                .set_parent(&window)
-                .set_directory(folder.path())
-                .blocking_pick_files();
+    // Nothing was dropped: the page learns nothing about the folder, and no system prompt is raised for it.
+    if source == Source::Drop && held.is_empty() {
+        return Ok(None);
+    }
+    // Bounded, and before the dialog guard: a slow folder must not leave every other system dialog blocked.
+    // `ReadOnly`: naming a file needs no more than a read-only task may already do.
+    let folder = chela_bridge::folder::resolve_bounded(
+        folder,
+        Some(chela_bridge::wire::SandboxPreset::ReadOnly),
+        CHECK_LIMIT,
+        chela_bridge::folder::resolve,
+    )
+    .await
+    .map_err(|_| FAILED)?;
+    let start = folder.path().to_owned();
+    let paths = match source {
+        Source::Drop => held,
+        Source::Dialog => {
+            let guard = crate::picker::OpenGuard::take(crate::picker::Picker::ChatFiles)?;
+            let app = window.app_handle().clone();
+            // The blocking dialog stays off the main thread.
+            let chosen = tauri::async_runtime::spawn_blocking(move || {
+                let _guard = guard; // released when the dialog returns
+                app.dialog()
+                    .file()
+                    .set_parent(&window)
+                    .set_directory(start)
+                    .blocking_pick_files()
+            })
+            .await
+            .map_err(|_| {
+                crate::stop_log::warning(
+                    "chela-app: the file dialog stopped unexpectedly\n".into(),
+                );
+                FAILED
+            })?;
             let Some(chosen) = chosen else {
                 return Ok(None);
             };
@@ -209,17 +264,11 @@ pub async fn attach_files(
                 .into_iter()
                 .filter_map(|file| file.into_path().ok())
                 .collect()
-        };
-        Ok(Some(check(folder.path(), &paths)))
-    })
-    .await;
-    match done {
-        Ok(result) => result,
-        Err(_) => {
-            crate::stop_log::warning("chela-app: the file dialog stopped unexpectedly\n".into());
-            Err(FAILED)
         }
-    }
+    };
+    within(CHECK_LIMIT, move || check(folder.path(), &paths))
+        .await
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -365,7 +414,115 @@ mod tests {
         let (_root, folder) = task();
         let one = make(&folder, "a.txt");
         let found = check(&folder, &vec![one; MAX_LOOKED_AT + 3]);
-        assert_eq!((found.files.len(), found.unusable), (1, 3));
+        assert_eq!((found.files.len(), found.unusable, found.over), (1, 0, 3));
+        // The count past the cap is the true one, however large the selection.
+        let found = check(&folder, &vec![folder.join("nope"); MAX_LOOKED_AT + 250]);
+        assert_eq!((found.unusable, found.over), (MAX_LOOKED_AT, 250));
+    }
+
+    #[test]
+    fn documents_chela_cannot_read_are_name_only() {
+        let (_root, folder) = task();
+        let paths: Vec<PathBuf> = [
+            "a.docm",
+            "a.pptm",
+            "a.pages",
+            "a.key",
+            "a.dotx",
+            "a.xltx",
+            "a.potx",
+            "a.PPSX",
+            "a.numbers",
+            "a.md",
+        ]
+        .iter()
+        .map(|name| make(&folder, name))
+        .collect();
+        let found = check(&folder, &paths);
+        let text: Vec<&str> = names(&found)
+            .into_iter()
+            .filter(|(_, only)| !only)
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!((found.files.len(), text), (paths.len(), vec!["a.md"]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn special_files_are_refused() {
+        let (_root, folder) = task();
+        let fifo = folder.join("pipe.txt");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let socket = folder.join("s.txt");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        // Only their metadata is read: opening the FIFO would block this test.
+        let found = check(&folder, &[fifo, socket]);
+        assert_eq!(names(&found), []);
+        assert_eq!(found.unusable, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_is_refused() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let raw = OsStr::from_bytes(b"a\xff.txt");
+        assert_eq!(name_of(Path::new(raw)), None);
+        assert_eq!(
+            name_of(&Path::new(OsStr::from_bytes(b"d\xff")).join("ok")),
+            None
+        );
+        assert_eq!(name_of(Path::new("d/ok.txt")).as_deref(), Some("d/ok.txt"));
+        // APFS refuses to create such a name; where the file system takes it, the file is refused too.
+        let (_root, folder) = task();
+        let path = folder.join(raw);
+        match fs::write(&path, "x") {
+            Ok(()) => assert_eq!(check(&folder, &[path]).unusable, 1),
+            Err(_) => assert!(cfg!(target_os = "macos")),
+        }
+    }
+
+    #[test]
+    fn only_the_latest_drop_is_held_and_the_next_drag_forgets_it() {
+        use tauri::DragDropEvent as Drag;
+        let paths = vec![PathBuf::from("a"); MAX_LOOKED_AT + 7];
+        let at = Default::default;
+        let drop = |paths: &[PathBuf]| Drag::Drop {
+            paths: paths.to_vec(),
+            position: at(),
+        };
+        let mut held = Vec::new();
+        assert_eq!(note(&mut held, &drop(&paths)), Some("drop"));
+        // All of them, so the count past the cap is right.
+        assert_eq!(held.len(), paths.len());
+        assert_eq!(note(&mut held, &Drag::Leave), Some("leave"));
+        assert!(held.is_empty());
+        note(&mut held, &drop(&paths));
+        let text = Drag::Enter {
+            paths: Vec::new(),
+            position: at(),
+        };
+        assert_eq!(note(&mut held, &text), None);
+        assert!(held.is_empty());
+        note(&mut held, &drop(&paths));
+        assert_eq!(note(&mut held, &drop(&[])), Some("leave"));
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_check_that_does_not_end_is_a_failure() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let done = tauri::async_runtime::block_on(within(Duration::ZERO, move || {
+            let _ = wait.recv();
+        }));
+        assert_eq!(done, Err(FAILED));
+        drop(release);
+        let done = tauri::async_runtime::block_on(within(CHECK_LIMIT, || 7));
+        assert_eq!(done, Ok(7));
     }
 
     #[test]
