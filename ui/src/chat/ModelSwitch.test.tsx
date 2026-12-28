@@ -34,7 +34,7 @@ const chat = () => render(<main><Chat client={client} bar={<TaskModelLabel />} /
 const chip = () => document.querySelector<HTMLButtonElement>('[data-chip="task-model"]')!;
 const commands = () => client.send.mock.calls.map(([command]) => command as { type: string; model: string; request: string });
 /** What was sent, without the request ids (each is its own). */
-const sent = () => commands().map(({ request: _request, ...command }) => command);
+const sent = () => commands().map((command) => ({ type: command.type, model: command.model }));
 /** The engine's answer to the `set_model` sent `at` (the last one by default). */
 const answer = (code: (typeof MODEL_SWITCH_CODES)[number], at = -1) => apply({ type: "model_switch_result", code, request: commands().at(at)!.request });
 const notes = () => [...document.querySelectorAll("[data-model-note]")].map((note) => note.textContent);

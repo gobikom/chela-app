@@ -32,7 +32,7 @@ export function SwitchModelProvider({ send, children }: { send: (model: string) 
     // The notice whose button asked for it is gone once it is sent: focus goes to the model chip, not to the page.
     if (document.activeElement === document.body) document.querySelector<HTMLElement>('[data-chip="task-model"]')?.focus();
   }, 0);
-  const commit = useCallback((model: string) => { send(model); chipBack(); }, [send]); // eslint-disable-line react-hooks/exhaustive-deps
+  const commit = useCallback((model: string) => { send(model); chipBack(); }, [send]);
   const choose = useCallback((model: string, opener: HTMLElement | null) => {
     if (model !== current && companyOf(providerFor(model)) !== companyOf(provider)) setConfirm({ model, opener });
     else commit(model);
