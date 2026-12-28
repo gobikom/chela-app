@@ -935,6 +935,10 @@ mod shared_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod owner_proof;
 
+// macOS: the one platform where the level can be chosen and the fake chela (sh) runs.
+#[cfg(all(test, target_os = "macos"))]
+mod safety_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
