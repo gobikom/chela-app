@@ -109,7 +109,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
 
       // The new process reports itself first: the header's level is read from that.
       bridge.push({ ...taskInfo, sandbox: "allow-all", confined: false });
-      bridge.push({ type: "safety_changed", left_allow_all: false, level: ALL });
+      bridge.push({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
       state({ level: ALL });
       await expect(page.locator("[data-safety-changed]")).toContainText(fill(words["safety.change.changed"], all));
       await expect(chip).toContainText(words["safety.short.allow-all"]);
@@ -122,12 +122,18 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
 
       // Leaving Allow all says what may still be running, on screen and aloud.
       bridge.push({ ...taskInfo, sandbox: "workspace-write", confined: true });
-      bridge.push({ type: "safety_changed", left_allow_all: true, level: EDIT });
+      bridge.push({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
       state();
       await expect(page.locator("[data-left-allow-all]")).toHaveText(words["safety.change.left_allow_all"]);
       await expect(page.locator("[data-safety-announce]")).toContainText(words["safety.change.left_allow_all"]);
       await expectAxeClean(page, "left allow all");
       await shot("left-allow-all");
+
+      // A later change still says that a command started earlier may still be running.
+      bridge.push({ type: "safety_changed", may_run: true, left_allow_all: false, level: EDIT });
+      await expect(page.locator("[data-may-run]")).toHaveText(words["safety.change.may_run"]);
+      await expectAxeClean(page, "may still run");
+      await shot("may-run");
 
       // The bridge tells the running level again, then that the change did not happen.
       bridge.push({ ...taskInfo, sandbox: "workspace-write", confined: true });

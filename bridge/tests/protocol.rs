@@ -632,6 +632,7 @@ fn task_info_matches_its_contract_fixtures() {
         connectors: Some(0),
         ask_commands: None,
         ask_unmet: None,
+        was_writable: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -658,6 +659,7 @@ fn task_info_matches_its_contract_fixtures() {
         connectors: None,
         ask_commands: None,
         ask_unmet: None,
+        was_writable: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -693,6 +695,7 @@ fn task_info_matches_its_contract_fixtures() {
         connectors: Some(0),
         ask_commands: None,
         ask_unmet: None,
+        was_writable: None,
         skill_list: Some(SkillList {
             items: vec![
                 SkillItem {
@@ -783,6 +786,7 @@ fn task_info_matches_its_contract_fixtures() {
         connectors: Some(0),
         ask_commands: Some(true),
         ask_unmet: None,
+        was_writable: None,
         skill_list: None,
         agent_list: None,
         instructions: None,
@@ -807,6 +811,7 @@ fn task_info_matches_its_contract_fixtures() {
         connectors: Some(9999),
         ask_commands: None,
         ask_unmet: None,
+        was_writable: None,
         skill_list: None,
         agent_list: None,
         instructions: None,

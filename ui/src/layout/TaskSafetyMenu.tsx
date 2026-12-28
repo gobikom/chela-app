@@ -77,7 +77,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
     // commands running unasked.
     const ask = sandbox === "allow-all" ? false
       : pending && pending.sandbox !== "allow-all" ? pending.ask
-      : all ? safety.ask_before ?? savedAsk === true
+      : all || pending?.sandbox === "allow-all" ? safety.ask_before ?? savedAsk === true
       : unmet || level.ask;
     actions.request({ sandbox, ask }, opener);
   };

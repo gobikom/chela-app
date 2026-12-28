@@ -173,6 +173,7 @@ impl TaskInfo {
             skill_details: Some(true),
             skill_prompts: lists.skill_prompts.then_some(true),
             skills_on_claude_code: lists.skills_on_claude_code.then_some(true),
+            was_writable: lists.was_writable.then_some(true),
             history_id: lists.history_id.clone(),
             switch_from: lists.switch_from.clone(),
             switch_unmet: lists.switch_unmet.then_some(true),
@@ -562,9 +563,10 @@ struct Changer {
     model: String,
     session: Option<SessionId>,
     info: TaskInfo,
-    /// The task was to ask before commands and could not. It stays so through later changes,
-    /// whatever they say about asking, until chela does ask: a change is never what turns an
-    /// unmet wish into "off". (Send stops being held when the person turns the setting off.)
+    /// The task was to ask before commands and could not. It ends when chela does ask, or when
+    /// the person turns asking off: in a change that is made, or for the level in use. A change
+    /// to Allow all, or one that fails, leaves it. (Send stops being held when the person turns
+    /// the setting off.)
     unmet: bool,
     approval_channel: bool,
     counts: Counts,
@@ -644,10 +646,10 @@ enum Replaced {
     Lost,
 }
 
-/// How often chela's processes are looked at while a monitor may still run.
+/// How often chela's processes are looked at during a reply.
+const TURN_LOOK: Duration = Duration::from_millis(100);
+/// The same between replies, while a change waits for a command.
 const COMMAND_LOOK: Duration = Duration::from_secs(1);
-/// The same while one just started has not been found: it may end at once.
-const EAGER_LOOK: Duration = Duration::from_millis(50);
 
 /// Closes the running chela and starts it again at `to`, or else at `from`. The old one is seen
 /// to exit before another is started, so a chat never has two.
@@ -1135,7 +1137,7 @@ async fn drive(
     };
     use crate::child_owner::StopRequest;
     // The running chela, when its processes can tell whether a command still runs.
-    let mut probe = chela.probe;
+    let probe = chela.probe;
     let mut next_look = None::<tokio::time::Instant>;
     let (mut lines, mut reader) = read_events(chela);
     let session = match state.root.clone() {
@@ -1163,6 +1165,7 @@ async fn drive(
     // Other commands that arrived while chela was being started again, still to be acted on.
     let mut backlog = VecDeque::<UiCommand>::new();
     let mut background = Background::default();
+    background.start(probe);
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = event {
             tracing::warn!(reason = reason.as_str(), "chela stopped"); // a fixed code (#200)
@@ -1257,28 +1260,25 @@ async fn drive(
         let monitor_end = background
             .next_end(tokio::time::Instant::now())
             .filter(|_| waiting_change);
-        // Looked at even with no change waiting, so that one picked later need not wait.
-        // Between replies only: a turn starts and stops processes of its own.
-        // Forgets the commands that no longer count before asking whether any is left.
-        background.busy(tokio::time::Instant::now());
-        if changer.is_some() && probe.is_some() && !stopped && background.has_commands() {
-            let now = tokio::time::Instant::now();
-            let every = if background.looking(now) {
-                EAGER_LOOK
-            } else {
-                COMMAND_LOOK
-            };
-            next_look = Some(next_look.map_or(now + every, |at| at.min(now + every)));
+        // Looked at through every reply, change waiting or not: a command may be over before
+        // chela announces it. Between replies only while a change waits for one.
+        let looks = changer.as_ref().is_some_and(|c| c.safety.changeable()) && !stopped;
+        let every = if !looks || !background.watches() {
+            None
+        } else if session.is_active() {
+            Some(TURN_LOOK)
         } else {
-            next_look = None;
-        }
+            (waiting_change && background.has_commands()).then_some(COMMAND_LOOK)
+        };
+        next_look = every.map(|every| {
+            let at = tokio::time::Instant::now() + every;
+            next_look.map_or(at, |next| next.min(at))
+        });
         tokio::select! {
             () = tokio::time::sleep_until(next_look.unwrap_or_else(tokio::time::Instant::now)),
                 if next_look.is_some() => {
                 next_look = None;
-                if let Some(chela) = probe {
-                    background.look(chela, tokio::time::Instant::now());
-                }
+                background.look();
             }
             () = tokio::time::sleep_until(monitor_end.unwrap_or_else(tokio::time::Instant::now)),
                 if monitor_end.is_some() => {}
@@ -1359,13 +1359,9 @@ async fn drive(
                     }
                 }
                 background.observe(&event, tokio::time::Instant::now());
-                // At once for a command just started, which may be over by the next look.
-                if changer.is_some()
-                    && let Some(chela) = probe
-                    && matches!(event["type"].as_str(), Some("tool_call" | "tool_result"))
-                    && background.looking(tokio::time::Instant::now())
-                {
-                    background.look(chela, tokio::time::Instant::now());
+                // At once when chela tells of a call, or of the reply's end.
+                if matches!(event["type"].as_str(), Some("tool_call" | "tool_result" | "turn_end")) {
+                    background.look();
                 }
                 // chela skipped a repeated prompt: no turn starts for it, only this end.
                 let skipped = !session.is_active()
@@ -1636,6 +1632,17 @@ async fn drive(
         }
         // A waiting Safety change is made as soon as nothing would be cut off (#559). "Stop and
         // change now" waits only for the turn to end.
+        // Between replies, what is alive decides, so it is looked at afresh.
+        // Asked of the Safety state as it is now: `waiting_change` is from before the command
+        // that may have just asked for this change.
+        if changer
+            .as_ref()
+            .is_some_and(|c| c.safety.pending().is_some())
+            && !stopped
+            && !session.is_active()
+        {
+            background.look();
+        }
         // What the screen says a waiting change waits for.
         if let Some(c) = changer.as_mut() {
             let on_command = !stopped
@@ -1695,6 +1702,8 @@ async fn drive(
             }
         }
         let from = c.safety.level;
+        // Whatever the level becomes, what ran under this one may have changed files.
+        c.lists.was_writable |= from.sandbox != SandboxPreset::ReadOnly;
         let (fresh, level, failed) = match replaced {
             Replaced::Changed(fresh) => (fresh, to, None),
             Replaced::Kept(fresh, why) => (fresh, c.safety.level, Some(why)),
@@ -1716,7 +1725,7 @@ async fn drive(
             }
         };
         let fresh = *fresh;
-        probe = fresh.events.probe;
+        let probe = fresh.events.probe;
         (lines, reader) = read_events(fresh.events);
         reader_done = false;
         input = fresh.input;
@@ -1750,7 +1759,7 @@ async fn drive(
         state.allow_all = allow_all;
         sent.clear();
         open = None;
-        background.clear();
+        background.start(probe);
         // The folder is compared, and previewed, under the rules of the level now in force. A
         // preview already possible stays: what was changed before can still be read.
         let counters = state.watch.take();
@@ -1796,6 +1805,7 @@ async fn drive(
             emit(UiEvent::SafetyChanged {
                 level,
                 left_allow_all,
+                may_run: background.may_run(),
             });
         }
         state.safety.send_replace(Some(c.safety.event(None)));

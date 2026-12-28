@@ -1,15 +1,16 @@
 //! Whether a background command of chela's is still running.
 //!
 //! chela reports no end for a command its `monitor_start` started. From 1.56.0 it starts each
-//! one as the leader of a new session (and so of a new process group), with the command text as
-//! an argument. The caller finds that leader by its text while it runs, remembers its pid, and
-//! calls the command ended only when its whole process group is empty: what the command left
-//! running stays in that group after the leader is gone. A leader never found proves nothing;
-//! the caller then keeps the command's time limit.
+//! command as the leader of a new session (and so of a new process group). The caller looks for
+//! those leaders, remembers their pids, and calls a command ended only when its whole process
+//! group is empty: what the command left running stays in that group after the leader is gone.
+//! The arguments only tell which announced command a leader was. A command that was over between
+//! two looks is never seen.
 //!
 //! A pid or group number used again by something else only reads as "still running".
 
 /// A session leader under chela, with the arguments it runs with now.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Leader {
     pub(crate) pid: i32,
     args: Vec<Vec<u8>>,

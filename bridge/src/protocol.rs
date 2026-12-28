@@ -716,6 +716,9 @@ pub enum UiEvent {
         /// The task had Allow all before: a command it started then may still be running.
         left_allow_all: bool,
         level: SafetyLevel,
+        /// A background command started earlier may still be running, with the access it
+        /// started with.
+        may_run: bool,
     },
     TaskInfo {
         folder: String,
@@ -732,6 +735,10 @@ pub enum UiEvent {
         /// commands without asking, so the page holds Send until the setting is off.
         #[serde(skip_serializing_if = "Option::is_none")]
         ask_unmet: Option<bool>,
+        /// Present (`true`) when this task has been at a level that could write: being Read only
+        /// now does not say it changed nothing.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        was_writable: Option<bool>,
         /// chela's own skill names (chela main, after 1.55): charset-checked, at most
         /// [`crate::start_lists::MAX_SKILLS`]. Absent when chela did not report any.
         #[serde(skip_serializing_if = "Option::is_none")]

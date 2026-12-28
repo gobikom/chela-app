@@ -85,6 +85,24 @@ while IFS= read -r line; do
               exec sleep 30 ) </dev/null >/dev/null 2>&1 &
             while [ ! -s "$D/command-pid" ]; do sleep 0.05; done
             say '"type":"turn_end","stop_reason":"done"' ;;
+        *ENDS*) say '"type":"turn_start"'
+            # A command that is over before chela says it was called, as with an `agent/` model.
+            ( /usr/bin/perl -e 'use POSIX; POSIX::setsid(); open F, ">", "$ARGV[0]/command-pid"; print F $$; close F; for (1..1200) { last if -e "$ARGV[0]/end-command"; select undef, undef, undef, 0.05 }' "$D" ) </dev/null >/dev/null 2>&1 &
+            while [ ! -s "$D/command-pid" ]; do sleep 0.05; done
+            # Any other call: once the bridge tells of it, it has looked at what runs.
+            say '"type":"tool_call","id":"b1","name":"bash","input":"{}"'
+            wait $!
+            say '"type":"tool_call","id":"subprocess","name":"mcp__chela__monitor_start","input":"{\"command\":\"@DIR@\"}"'
+            say '"type":"turn_end","stop_reason":"done"' ;;
+        *QUIET*) say '"type":"turn_start"'
+            # Run and over with chela saying nothing meanwhile, so only the timed looks see it.
+            /usr/bin/perl -e 'use POSIX; if (fork() == 0) { POSIX::setsid(); select undef, undef, undef, 1.0; exit } wait' "$D" </dev/null >/dev/null 2>&1
+            say '"type":"tool_call","id":"subprocess","name":"mcp__chela__monitor_start","input":"{\"command\":\"@DIR@\"}"'
+            say '"type":"turn_end","stop_reason":"done"' ;;
+        *UNSEEN*) say '"type":"turn_start"'
+            # `server & echo started`: its shell is gone before anything could look.
+            say '"type":"tool_call","id":"subprocess","name":"mcp__chela__monitor_start","input":"{\"command\":\"server & echo started\"}"'
+            say '"type":"turn_end","stop_reason":"done"' ;;
         *ORPHAN*) say '"type":"turn_start"'
             say '"type":"tool_call","id":"subprocess","name":"mcp__chela__monitor_start","input":"{\"command\":\"@DIR@\"}"'
             # The leader of a session, as above, with a member of its group that goes on after
@@ -92,8 +110,11 @@ while IFS= read -r line; do
             ( /usr/bin/perl -e 'use POSIX; POSIX::setsid();
                 sub until_there { for (1..1200) { last if -e $_[0]; select undef, undef, undef, 0.05 } }
                 if (fork() == 0) { until_there("$ARGV[0]/end-command"); exit }
+                open F, ">", "$ARGV[0]/leader-pid"; print F $$; close F;
                 until_there("$ARGV[0]/end-leader")' "$D"
               exec sleep 30 ) </dev/null >/dev/null 2>&1 &
+            # As chela: the command runs before the reply ends.
+            while [ ! -s "$D/leader-pid" ]; do sleep 0.05; done
             say '"type":"turn_end","stop_reason":"done"' ;;
         *HOLD*) say '"type":"turn_start"' ;;
         *APPROVE*) say '"type":"turn_start"'
@@ -257,12 +278,22 @@ impl Task {
         (info["ask_commands"] == true, info["ask_unmet"] == true)
     }
 
-    async fn changed_to(&mut self, sandbox: &str) {
-        self.until(sandbox, |e| {
-            let e = frame(e);
-            e["type"] == "safety_changed" && e["level"]["sandbox"] == sandbox
-        })
-        .await;
+    /// The line for the transcript that says the level is now `sandbox`.
+    async fn changed_to(&mut self, sandbox: &str) -> Value {
+        let event = self
+            .until(sandbox, |e| {
+                let e = frame(e);
+                e["type"] == "safety_changed" && e["level"]["sandbox"] == sandbox
+            })
+            .await;
+        self.state("done", |s| s["changing"].is_null()).await;
+        frame(&event)
+    }
+
+    /// Whether this task is said to have been able to write before.
+    fn was_writable(&self) -> bool {
+        let info: Value = serde_json::from_str(&self.handle.published.borrow().info).unwrap();
+        info["was_writable"] == true
     }
 
     async fn pick(&self, sandbox: SandboxPreset) {
@@ -650,6 +681,7 @@ async fn only_leaving_allow_all_says_a_started_command_may_still_run() {
             .until("changed", |e| matches!(e, UiEvent::SafetyChanged { .. }))
             .await;
         assert_eq!(frame(&changed)["left_allow_all"], left);
+        assert_eq!(frame(&changed)["may_run"], false, "no background command");
         task.state("done", |s| s["changing"].is_null()).await;
     }
 }
@@ -730,10 +762,8 @@ async fn a_change_waits_for_a_background_command_and_is_made_when_it_ends() {
     with_a_command(&mut task).await;
     task.touch("end-command");
     // Its time limit is ten minutes: the change comes from seeing it gone.
-    task.state("changed", |s| {
-        s["level"]["sandbox"] == "read-only" && s["on_command"] == false
-    })
-    .await;
+    let changed = task.changed_to("read-only").await;
+    assert_eq!(changed["may_run"], false, "it was seen to end");
     assert_eq!(task.lines("cut-off"), Vec::<String>::new());
     task.one_at_a_time();
 }
@@ -744,11 +774,50 @@ async fn change_now_stops_a_background_command() {
     let mut task = Task::start(&[], false).await;
     with_a_command(&mut task).await;
     task.send(UiCommand::SafetyNow {}).await;
-    task.state("changed", |s| s["level"]["sandbox"] == "read-only")
-        .await;
+    // The stand-in chela does not stop it as it closes.
+    let changed = task.changed_to("read-only").await;
+    assert_eq!(changed["may_run"], true);
     // No reply was running, so there was nothing to interrupt.
     assert_eq!(task.sent_to("\"interrupt\""), Vec::<String>::new());
     task.touch("end-command");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_command_over_before_chela_says_it_was_called_holds_no_change() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("ENDS").await;
+    task.until("looked", |e| frame(e)["type"] == "tool_started")
+        .await;
+    task.pick(ReadOnly).await;
+    task.touch("end-command");
+    // Its time limit is ten minutes.
+    let changed = task.changed_to("read-only").await;
+    assert_eq!(changed["may_run"], false, "it was seen, and seen to end");
+    assert_eq!(task.lines("cut-off"), Vec::<String>::new());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_command_seen_only_while_the_reply_was_silent_is_not_said_to_maybe_run() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("QUIET").await;
+    task.turn_ends().await;
+    task.pick(ReadOnly).await;
+    assert_eq!(task.changed_to("read-only").await["may_run"], false);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_command_never_seen_holds_no_change_and_is_said_to_maybe_run_from_then_on() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("UNSEEN").await;
+    task.turn_ends().await;
+    for to in [ReadOnly, WorkspaceWrite] {
+        task.pick(to).await;
+        let changed = task.changed_to(to.as_arg()).await;
+        assert_eq!(changed["may_run"], true);
+    }
 }
 
 /// A chat on `m1` switched to `m2`, then its level changed.
@@ -904,6 +973,80 @@ async fn a_change_waits_for_what_a_command_left_running_after_its_shell_ended() 
     })
     .await;
     task.one_at_a_time();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_command_that_ended_since_the_reply_is_not_said_to_be_waited_for() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("ORPHAN").await;
+    task.turn_ends().await;
+    let leader: i32 = task.lines("leader-pid").concat().parse().unwrap();
+    task.touch("end-leader");
+    task.touch("end-command");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !crate::descendants::group_empty(leader) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the command ends");
+    task.pick(ReadOnly).await;
+    let state = task
+        .state("taken", |s| {
+            !s["pending"].is_null() || s["level"]["sandbox"] == "read-only"
+        })
+        .await;
+    assert_eq!(state["on_command"], false);
+    task.changed_to("read-only").await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn change_now_with_a_leftover_says_it_until_it_is_known_to_be_gone() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("ORPHAN").await;
+    task.turn_ends().await;
+    task.touch("end-leader");
+    task.prompt("HOLD").await;
+    task.until("working", |e| frame(e)["type"] == "turn_started")
+        .await;
+    task.pick(ReadOnly).await;
+    task.send(UiCommand::SafetyNow {}).await;
+    assert_eq!(task.changed_to("read-only").await["may_run"], true);
+    // It holds no later change, and a change does not clear the line.
+    task.pick(WorkspaceWrite).await;
+    assert_eq!(task.changed_to("workspace-write").await["may_run"], true);
+    task.touch("end-command");
+    // The line goes with a change made after its group is empty.
+    let mut to = ReadOnly;
+    while {
+        task.pick(to).await;
+        task.changed_to(to.as_arg()).await["may_run"] == true
+    } {
+        to = if to == ReadOnly {
+            WorkspaceWrite
+        } else {
+            ReadOnly
+        };
+    }
+}
+
+#[tokio::test]
+async fn a_task_says_it_could_write_only_once_it_has_been_able_to() {
+    let mut task = Task::start_at(ReadOnly).await;
+    assert!(!task.was_writable());
+    task.pick(WorkspaceWrite).await;
+    task.changed_to("workspace-write").await;
+    assert!(!task.was_writable(), "Read only until now");
+    task.pick(ReadOnly).await;
+    task.changed_to("read-only").await;
+    assert!(task.was_writable());
+
+    let mut task = Task::start(&[], false).await;
+    task.pick(ReadOnly).await;
+    task.changed_to("read-only").await;
+    assert!(task.was_writable());
 }
 
 /// A chat that can ask, at `ask`.

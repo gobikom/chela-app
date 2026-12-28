@@ -133,7 +133,7 @@ it("holds Send while the change is being made, then notes it in the chat", async
   expect(send).toHaveAccessibleDescription(en["safety.change.changing"]);
   expect(task().sent.join("")).not.toContain("hello");
   await waitFor(() => expect(message()).toHaveValue("hello"));
-  frame({ type: "safety_changed", left_allow_all: false, level: ALL });
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
   state({ level: ALL });
   expect(document.querySelector("[data-safety-changed]")).toHaveTextContent("Safety changed to Allow all");
   expect(screen.getByRole("button", { name: "Send" })).not.toHaveAttribute("aria-disabled", "true");
@@ -182,7 +182,7 @@ it("shows the changed line after a reply that ended with nothing in it", () => {
   state();
   frame({ type: "turn_started" });
   frame({ type: "turn_ended", stop_reason: "done" });
-  frame({ type: "safety_changed", left_allow_all: false, level: ALL });
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
   expect(document.querySelector("[data-safety-changed]")).toHaveTextContent("Safety changed to Allow all");
 });
 
@@ -207,7 +207,7 @@ it("shows a held message as waiting, keeps both ways out, and notes the change b
   await u.click(screen.getByRole("button", { name: en["safety.change.now"] }));
   expect(sent().at(-1)).toEqual({ type: "safety_now" });
 
-  frame({ type: "safety_changed", left_allow_all: false, level: ALL });
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
   state({ level: ALL });
   const line = document.querySelector("[data-safety-changed]")!;
   expect(line.compareDocumentPosition(screen.getByText("later please")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -242,14 +242,51 @@ it("says after leaving Allow all, and only then, that a command started under it
   const { state, frame } = managed();
   state();
   const said = () => document.querySelector("[data-safety-announce]")!;
-  frame({ type: "safety_changed", left_allow_all: false, level: ALL });
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
   expect(document.querySelector("[data-left-allow-all]")).toBeNull();
   expect(said()).toHaveTextContent("Safety changed to Allow all");
   expect(said()).not.toHaveTextContent(en["safety.change.left_allow_all"]);
-  frame({ type: "safety_changed", left_allow_all: true, level: EDIT });
+  frame({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
   expect(document.querySelector("[data-left-allow-all]")).toHaveTextContent(en["safety.change.left_allow_all"]);
   expect(said()).toHaveAttribute("role", "status");
   expect(said()).toHaveTextContent(`Safety changed to Edit inside the work folder ${en["safety.change.left_allow_all"]}`);
+});
+
+it("says a command started earlier may still run, once, on screen and aloud", () => {
+  const { state, frame } = managed();
+  state();
+  const lines = () => [...document.querySelectorAll("[data-may-run]")];
+  const said = () => document.querySelector("[data-safety-announce]")!;
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+  expect(lines()).toEqual([]);
+  expect(said()).not.toHaveTextContent(en["safety.change.may_run"]);
+  frame({ type: "safety_changed", may_run: true, left_allow_all: false, level: EDIT });
+  expect(lines()).toHaveLength(1);
+  expect(lines()[0]).toHaveTextContent(en["safety.change.may_run"]);
+  expect(said()).toHaveTextContent(`Safety changed to Edit inside the work folder ${en["safety.change.may_run"]}`);
+  // Leaving Allow all already says it.
+  frame({ type: "safety_changed", may_run: true, left_allow_all: true, level: EDIT });
+  expect(lines()).toHaveLength(1);
+  expect(said()).toHaveTextContent(en["safety.change.left_allow_all"]);
+  expect(said()).not.toHaveTextContent(en["safety.change.may_run"]);
+});
+
+it("keeps a wish to ask that still waits when Allow all, and then another level, are picked before either applies", async () => {
+  const { state, sent } = managed();
+  // Asking was turned on during a reply, then Allow all picked: neither is in force yet.
+  state({ pending: ALL, ask_before: true });
+  await choose("Read only");
+  expect(sent().at(-1)).toEqual({ type: "set_safety", sandbox: "read-only", ask: true, confirm_allow_all: false });
+});
+
+it.each([[false, en["safety.read_only"]], [true, "a.txt"]])("says a Read only task changed nothing only when it never could: could write before %s", async (was, shown) => {
+  const { frame } = managed();
+  frame({ type: "task_info", folder: "~/Downloads", sandbox: "read-only", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, ...(was && { was_writable: true }) });
+  frame({ type: "changed_files", files: ["a.txt"], more: 0, outside: 0, unshown: 0, unlisted: true });
+  await user().click(screen.getByRole("button", { name: /^Changes/ }));
+  const screenOfChanges = screen.getByRole("main");
+  expect(screenOfChanges).toHaveTextContent(shown);
+  expect(screenOfChanges.textContent?.includes(en["workspace.changes.read_only"])).toBe(!was);
 });
 
 it("says what a failed change to asking left, without speaking of waiting", () => {
@@ -416,7 +453,7 @@ it("says a command may keep running where closing chela may not stop it, and cla
   const { state } = managed();
   state({ pending: { sandbox: "read-only", ask: false }, on_command: true, command_left: true });
   const row = document.querySelector("[data-safety-status]")!;
-  expect(row).toHaveTextContent("The command may keep running, with the access it started with.");
+  expect(row).toHaveTextContent("If you change now, the command may keep running, with the access it started with.");
   expect(screen.getByRole("button", { name: "Change now" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Stop it and change now" })).toBeNull();
 });

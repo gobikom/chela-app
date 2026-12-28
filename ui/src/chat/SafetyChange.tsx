@@ -55,13 +55,15 @@ export function SafetyNotes({ after }: { after: string | null }) {
   const { t } = useTranslation();
   const name = useLevelName();
   const notes = useOwner((s) => s.safetyNotes);
-  return <>{notes.filter((note) => note.after === after).map(({ id, level, leftAllowAll }) => (
+  return <>{notes.filter((note) => note.after === after).map(({ id, level, leftAllowAll, mayRun }) => (
     <div key={id} data-safety-changed className="my-4 text-center text-xs text-muted">
       <p className="m-0 flex items-center justify-center gap-1.5">
         <span aria-hidden="true" className={level.sandbox === "allow-all" ? "text-warn" : undefined}><Icon name={level.sandbox === "allow-all" ? "alert" : "shield"} size={14} /></span>
         <span className="min-w-0 [overflow-wrap:anywhere]">{t(level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(level.sandbox) })}</span>
       </p>
       {leftAllowAll && <p data-left-allow-all className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t("safety.change.left_allow_all")}</p>}
+      {/* The line about Allow all says the same of the same commands. */}
+      {mayRun && !leftAllowAll && <p data-may-run className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t("safety.change.may_run")}</p>}
     </div>
   ))}</>;
 }
@@ -76,7 +78,7 @@ function ChangeAnnouncer() {
     <p role="status" data-safety-announce className="sr-only">
       {last && last.id > before && [
         t(last.level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(last.level.sandbox) }),
-        ...(last.leftAllowAll ? [t("safety.change.left_allow_all")] : []),
+        ...(last.leftAllowAll ? [t("safety.change.left_allow_all")] : last.mayRun ? [t("safety.change.may_run")] : []),
       ].join(" ")}
     </p>
   );
