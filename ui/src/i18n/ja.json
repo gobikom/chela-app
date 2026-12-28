@@ -968,6 +968,7 @@
   "model.no_answer_body_back": "メッセージは残っています。{{old}} に戻せます。",
   "model.go_back": "{{old}} に戻す",
   "model.needs_update": "タスクの途中でモデルを切り替えるには、chela の更新が必要です。",
+  "model.unchecked": "このタスクでモデルを変更できるか確認できませんでした。別のモデルを使うには、新しいタスクを始めてください。",
   "home.reason.pending": "直前のメッセージをタスクに送信中です。",
   "home.not_started": "タスクを開始できませんでした。入力したメッセージは残っています。",
   "notsent.title": "メッセージが送信されませんでした",

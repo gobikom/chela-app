@@ -56,6 +56,8 @@ for (const lang of ["en", "th"] as const) for (const scheme of ["light", "dark"]
     const status = page.locator("[data-model-status]");
     const note = page.locator("[data-model-note]");
     const sets = () => bridge.sent.filter((c) => c.type === "set_model").map((c) => c.model);
+    // The engine's answer to the last `set_model`, by its request.
+    const answer = (code: string) => bridge.push({ type: "model_switch_result", code, request: bridge.sent.filter((c) => c.type === "set_model").at(-1)!.request });
     const pick = async (name: RegExp) => {
       await chip.click();
       await page.getByRole("radio", { name }).click();
@@ -81,7 +83,7 @@ for (const lang of ["en", "th"] as const) for (const scheme of ["light", "dark"]
 
     // Confirmed: only now the note and the chip.
     bridge.push({ type: "model_switched", model: SOL, provider: "chatgpt" });
-    bridge.push({ type: "model_switch_result", code: "switched" });
+    answer("switched");
     await expect(note).toHaveCount(1);
     await expect(note).toContainText("gpt-6.2-sol");
     await expect(chip).toContainText("gpt-6.2-sol");
@@ -95,7 +97,7 @@ for (const lang of ["en", "th"] as const) for (const scheme of ["light", "dark"]
     await check(page, `confirm-${tag}`);
     await dialog.getByRole("button", { name: fill(t["model.confirm_yes"], { model: "grok-4.7" }) }).click();
     await expect.poll(sets).toEqual([SOL, GROK]);
-    bridge.push({ type: "model_switch_result", code: "sign_in_required" });
+    answer("sign_in_required");
 
     // Each way it does not happen.
     const failures: [string, string][] = [
@@ -107,7 +109,7 @@ for (const lang of ["en", "th"] as const) for (const scheme of ["light", "dark"]
         await pick(/grok-4\.7/);
         await page.getByRole("dialog").getByRole("button", { name: fill(t["model.confirm_yes"], { model: "grok-4.7" }) }).click();
         await expect.poll(() => sets().length).toBe(2 + i);
-        bridge.push({ type: "model_switch_result", code });
+        answer(code);
       }
       await expect(status).toContainText(fill(t[key as keyof typeof t], { model: "grok-4.7" }));
       await expect(chip).toContainText("gpt-6.2-sol");
@@ -122,7 +124,7 @@ for (const lang of ["en", "th"] as const) for (const scheme of ["light", "dark"]
     await pick(/^\S*\s*gpt-6\.2(?!-)/);
     await expect.poll(() => sets().at(-1)).toBe(START);
     bridge.push({ type: "model_switched", model: START, provider: "chatgpt" });
-    bridge.push({ type: "model_switch_result", code: "switched" });
+    answer("switched");
     await expect(chip).not.toContainText("sol");
     bridge.holdTurn = true;
     bridge.quietTurn = true;
@@ -134,6 +136,22 @@ for (const lang of ["en", "th"] as const) for (const scheme of ["light", "dark"]
     await expect(status).toContainText(fill(t["model.no_answer"], { model: "gpt-6.2" }));
     await expect(status.getByRole("button", { name: fill(t["model.go_back"], { old: "gpt-6.2-sol" }) })).toBeVisible();
     await check(page, `no-answer-${tag}`);
+    // The failure card above it, which no longer says the task keeps its model.
+    const card = page.getByText(t["err.model_unavailable.fix_here"]);
+    await card.scrollIntoViewIfNeeded();
+    await expect(card).toBeInViewport();
+    await check(page, `unavailable-card-${tag}`);
+  });
+
+  test(`${tag}: the check of chela did not work`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    const { chip } = await start(page, lang, { switch_unchecked: true });
+    await expect(chip).toHaveAccessibleDescription(t["model.unchecked"]);
+    await chip.hover();
+    await chip.focus();
+    await expect(page.locator('[data-tip][data-shown="true"]')).toHaveAttribute("data-reason", t["model.unchecked"]);
+    await check(page, `unchecked-${tag}`);
   });
 
   test(`${tag}: a chela too old to change models`, async ({ page }) => {
@@ -166,7 +184,33 @@ test("files held in the box stay when the model changes", async ({ page }) => {
   await chip.click();
   await page.getByRole("radio", { name: /gpt-6\.2-sol/ }).click();
   bridge.push({ type: "model_switched", model: SOL, provider: "chatgpt" });
-  bridge.push({ type: "model_switch_result", code: "switched" });
+  bridge.push({ type: "model_switch_result", code: "switched", request: bridge.sent.find((c) => c.type === "set_model")!.request });
   await expect(chip).toContainText("gpt-6.2-sol");
   await expect(file).toBeVisible();
+});
+
+test("a held Enter that asked about another company does not answer the question", async ({ page }) => {
+  const { bridge, chip } = await start(page, "en");
+  const sets = () => bridge.sent.filter((c) => c.type === "set_model");
+  await chip.click();
+  await page.getByRole("radio", { name: /grok-4\.7/ }).focus();
+  // The second `down` of a key already down is a repeat, as a held key sends.
+  await page.keyboard.down("Enter");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: en["safety.cancel"] })).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: fill(en["model.confirm_yes"], { model: "grok-4.7" }) }).focus();
+  expect(sets()).toEqual([]);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sets().length).toBe(1);
+});
+
+test("a queued change survives a reload of the page and can still be undone", async ({ page }) => {
+  const { bridge, chip } = await start(page, "en", { switch_from: START, switch_pending: [{ request: "before", model: SOL }] });
+  await expect(page.locator("[data-model-status]")).toContainText("gpt-6.2-sol");
+  await chip.click();
+  await page.getByRole("radio", { name: /^\S*\s*gpt-6\.2(?!-)/ }).click();
+  await expect.poll(() => bridge.sent.filter((c) => c.type === "set_model").map((c) => c.model)).toEqual([START]);
 });

@@ -968,6 +968,7 @@
   "model.no_answer_body_back": "Your message is still here. You can go back to {{old}}.",
   "model.go_back": "Go back to {{old}}",
   "model.needs_update": "chela needs an update before the model can be changed during a task.",
+  "model.unchecked": "Couldn't check whether this task can change models. Start a new task to use another.",
   "home.reason.pending": "Your last message is still being handed to its task.",
   "home.not_started": "The task didn't start. Your message is still here.",
   "notsent.title": "Message not sent",

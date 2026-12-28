@@ -16,8 +16,11 @@ export type UiCommand =
    * file that is. `id` is shaped like a preview id: the reply carries it back.
    */
   | { type: "skill_info"; id: string; name: string }
-  /** Change the task's model from the next turn. The host checks `model` against its own list; the one reply is `model_switch_result`. */
-  | { type: "set_model"; model: string };
+  /** Change the task's model from the next turn. The host checks `model` against its own list; the one reply is `model_switch_result` with the same `request`. */
+  | { type: "set_model"; model: string; request: string };
+
+/** A `set_model` sent and not yet answered. */
+export type PendingSwitch = { request: string; model: string };
 
 /** How a `set_model` ended (bridge/src/protocol.rs `ModelSwitchCode`): fixed codes; one this UI does not know reads as "unknown". */
 export const MODEL_SWITCH_CODES = ["switched", "already_active", "invalid_model", "restart_required", "sign_in_required", "build_failed", "queue_full", "refused", "unknown"] as const;
@@ -136,7 +139,7 @@ export type UiEvent =
   /** chela reported its phase (#481); sent just before the `reply_continues` of the same hidden call. */
   | { type: "turn_phase"; phase: TurnPhase }
   | { type: "model_switched"; model: string; provider: Provider }
-  | { type: "model_switch_result"; code: ModelSwitchCode }
+  | { type: "model_switch_result"; code: ModelSwitchCode; request: string }
   | { type: "thinking"; text: string }
   /** `command`: the full text of a shell command (#476), for the person to open on demand; untrusted text, drawn as a text node, never logged. */
   | { type: "tool_started"; id: string; name: string; detail?: ToolDetail; command?: string }
@@ -192,6 +195,10 @@ export type UiEvent =
     switch_from?: string;
     /** Present (true) when this task's chela is too old to change models. */
     switch_unmet?: true;
+    /** Present (true) when the check for that did not work. */
+    switch_unchecked?: true;
+    /** The `set_model` requests not answered yet, oldest first. */
+    switch_pending?: PendingSwitch[];
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
   | {
@@ -289,7 +296,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -300,7 +307,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   reply_continues: {},
   turn_phase: { phase: "turn-phase" },
   model_switched: { model: "string", provider: "provider-id" },
-  model_switch_result: { code: "string" },
+  model_switch_result: { code: "string", request: "string" },
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string", detail: "tool-detail", command: "command?" },
   tool_finished: { id: "string", ok: "boolean", code: "string", exit: "exit?" },
@@ -316,7 +323,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?", ask_commands: "boolean?", ask_unmet: "boolean?", switch_from: "string?", switch_unmet: "boolean?",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?", ask_commands: "boolean?", ask_unmet: "boolean?", switch_from: "string?", switch_unmet: "boolean?", switch_unchecked: "boolean?", switch_pending: "switch-list?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", background: "boolean?", description: "helper-text?", prompt: "helper-text?" },
   helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
@@ -441,6 +448,12 @@ function readCommand(value: unknown): string | undefined {
   return value;
 }
 
+/** `task_info.switch_pending`: only entries with a request and a model that passes the id rule. */
+const readPending = (value: unknown[]): PendingSwitch[] => value.flatMap((item) => {
+  const { request, model } = (item ?? {}) as Partial<Record<string, unknown>>;
+  return typeof request === "string" && modelIdOk(model) ? [{ request, model }] : [];
+});
+
 /** A `tool_finished.exit`: an integer 1..255, else undefined. */
 const readExit = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 255 ? value : undefined;
@@ -449,7 +462,7 @@ const fieldOk = (value: unknown, field: Field) => {
   // Read by `readSkillList` / `readInstructions` in `classifyInner`, never through this check.
   // `tool-detail` is read by `readToolDetail`: a bad or missing one fails closed to a name-only step.
   // `provider-id` of a `model_switched` is read in `classifyInner` (an odd one reads as "other").
-  if (field === "skill-list?" || field === "agent-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?" || field === "helper-tool" || field === "helper-text?") return true;
+  if (field === "skill-list?" || field === "agent-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?" || field === "switch-list?" || field === "helper-tool" || field === "helper-text?") return true;
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
@@ -524,7 +537,8 @@ function classifyInner(raw: string): Classified {
   // A code this UI does not know (a newer bridge) still answers the request: it reads as "unknown".
   if (type === "model_switch_result") {
     const code = MODEL_SWITCH_CODES.find((allowed) => allowed === record.code) ?? "unknown";
-    return { kind: "known", event: { type, code } };
+    // Without its request the answer is nobody's: an empty id matches none.
+    return { kind: "known", event: { type, code, request: typeof record.request === "string" ? record.request : "" } };
   }
   // The agent must still read as stopped: a missing, odd or newer reason reads as "unknown", and only the fixed
   // code is kept (#200).
@@ -553,7 +567,8 @@ function classifyInner(raw: string): Classified {
       event: {
         type, folder: record.folder, sandbox, model, provider, skills, connectors, confined,
         ...(skillList && { skill_list: skillList }), ...(agentList && { agent_list: agentList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }), ...(record.skill_prompts === true && { skill_prompts: true as const }), ...(record.skills_on_claude_code === true && { skills_on_claude_code: true as const }), ...(record.ask_commands === true && { ask_commands: true as const }), ...(record.ask_unmet === true && { ask_unmet: true as const }),
-        ...(modelIdOk(record.switch_from) && { switch_from: record.switch_from }), ...(record.switch_unmet === true && { switch_unmet: true as const }),
+        ...(modelIdOk(record.switch_from) && { switch_from: record.switch_from }), ...(record.switch_unmet === true && { switch_unmet: true as const }), ...(record.switch_unchecked === true && { switch_unchecked: true as const }),
+        ...(Array.isArray(record.switch_pending) && { switch_pending: readPending(record.switch_pending) }),
         ...(typeof record.history_id === "string" && /^[0-9a-f]{32}$/.test(record.history_id) && { history_id: record.history_id }),
       },
     };

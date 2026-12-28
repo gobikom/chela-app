@@ -968,6 +968,7 @@
   "model.no_answer_body_back": "你的消息仍在。可以切回 {{old}}。",
   "model.go_back": "切回 {{old}}",
   "model.needs_update": "需要更新 chela 才能在任务中途切换模型。",
+  "model.unchecked": "无法确认此任务能否更换模型。要使用其他模型，请开始新任务。",
   "home.reason.pending": "正在将上一条消息发送到对应的任务。",
   "home.not_started": "任务未能启动，您的消息仍保留在这里。",
   "notsent.title": "消息未发送",

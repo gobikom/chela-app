@@ -21,7 +21,8 @@ import type { AttachedFile } from "../bridge/attach";
 import { composeWithFiles } from "./files-prompt";
 import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
-import { SwitchModelContext } from "../layout/TaskModelMenu";
+import { SwitchModelProvider } from "../layout/TaskModelMenu";
+import { newRequest } from "../bridge/manager-client";
 import { ModelNotes, ModelSwitchStatus } from "./ModelSwitch";
 import { switchable } from "../layout/model-switch";
 import { modelLabel, useModelChoice } from "../layout/model-choice";
@@ -571,8 +572,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const inputDisabled = !interactive || connection === "terminal";
   // The host answers every `set_model` with one `model_switch_result`; a socket that takes nothing says so here.
   const switchModel = useCallback((model: string) => {
-    const sent = client.send({ type: "set_model", model });
-    if (sent === true) owner.getState().noteSwitch(model);
+    const request = newRequest();
+    const sent = client.send({ type: "set_model", model, request });
+    if (sent === true) owner.getState().noteSwitch(request, model);
     else owner.getState().switchNotSent(model);
   }, [client, owner]);
   const sendAgain = (message: Message) => {
@@ -638,6 +640,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <DraftKeeper keep={restoreDraft} />
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
+      <SwitchModelProvider send={switchModel}>
       <ThreadPrimitive.Root className="relative flex h-full flex-col">
         <DropOverlay attach={attach} />
         <h2 className="sr-only">{t("chat.log")}</h2>
@@ -707,7 +710,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           )}
         </div>
         {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} /></div>}
-        <ModelSwitchStatus canSend={canRetry} onChoose={switchModel} onRetry={sendAgain} />
+        <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />
         <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => { setFailedPrompt(null); attach.clear(); }} onSkill={(name) => { lastSkill.current = name; }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
@@ -749,7 +752,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             ? <ComposerInput id="composer-input" {...composerProps} />
             : <ComposerInput id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><SwitchModelContext.Provider value={switchModel}><AttachContext.Provider value={attach}>{bar}</AttachContext.Provider></SwitchModelContext.Provider></div>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><AttachContext.Provider value={attach}>{bar}</AttachContext.Provider></div>
             {busy ? (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
@@ -777,6 +780,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           </div>
         </ComposerPrimitive.Root>
       </ThreadPrimitive.Root>
+      </SwitchModelProvider>
         )}
       </FindProvider>
       </SkillsPickerProvider>

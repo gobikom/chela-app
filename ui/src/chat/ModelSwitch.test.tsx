@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TaskOwner } from "../bridge/owner";
@@ -32,7 +32,11 @@ const info = (extra: Record<string, unknown> = {}) => apply({
 });
 const chat = () => render(<main><Chat client={client} bar={<TaskModelLabel />} /></main>, { wrapper });
 const chip = () => document.querySelector<HTMLButtonElement>('[data-chip="task-model"]')!;
-const sent = () => client.send.mock.calls.map(([command]) => command);
+const commands = () => client.send.mock.calls.map(([command]) => command as { type: string; model: string; request: string });
+/** What was sent, without the request ids (each is its own). */
+const sent = () => commands().map(({ request: _request, ...command }) => command);
+/** The engine's answer to the `set_model` sent `at` (the last one by default). */
+const answer = (code: (typeof MODEL_SWITCH_CODES)[number], at = -1) => apply({ type: "model_switch_result", code, request: commands().at(at)!.request });
 const notes = () => [...document.querySelectorAll("[data-model-note]")].map((note) => note.textContent);
 const status = () => document.querySelector<HTMLElement>("[data-model-status]")!;
 const pick = async (name: RegExp) => {
@@ -48,7 +52,7 @@ const reply = (text: string) => {
 };
 const switched = (model = SOL, provider: "chatgpt" | "grok" = "chatgpt") => {
   apply({ type: "model_switched", model, provider });
-  apply({ type: "model_switch_result", code: "switched" });
+  answer("switched");
 };
 
 beforeEach(async () => {
@@ -138,7 +142,7 @@ describe("the answer", () => {
     apply({ type: "turn_ended", stop_reason: "done" });
     switched(SOL);
     apply({ type: "model_switched", model: START, provider: "chatgpt" });
-    apply({ type: "model_switch_result", code: "switched" });
+    answer("switched", 0);
     expect(notes()).toEqual([]);
   });
 
@@ -157,7 +161,7 @@ describe("the answer", () => {
     info();
     chat();
     await pick(/gpt-6\.2-sol/);
-    apply({ type: "model_switch_result", code });
+    answer(code);
     const title = TITLES[code];
     if (title === null) expect(status().querySelector("[data-model-status] > div")).toBeNull();
     else expect(status()).toHaveTextContent(title.replace("{{model}}", "gpt-6.2-sol"));
@@ -170,11 +174,43 @@ describe("the answer", () => {
     info();
     chat();
     await pick(/gpt-6\.2-sol/);
-    const event = parseEvent(JSON.stringify({ type: "model_switch_result", code: "a_newer_code" }));
-    expect(event).toEqual({ type: "model_switch_result", code: "unknown" });
+    const { request } = commands().at(-1)!;
+    const event = parseEvent(JSON.stringify({ type: "model_switch_result", code: "a_newer_code", request }));
+    expect(event).toEqual({ type: "model_switch_result", code: "unknown", request });
     apply(event!);
     expect(status()).toHaveTextContent(en["model.failed"]);
     expect(status()).not.toHaveTextContent("a_newer_code");
+  });
+
+  it.each(["invalid_model", "restart_required", "queue_full", "refused"] as const)("blames %s on the request it names, whichever of two was refused", async (code) => {
+    for (const at of [0, 1]) {
+      useStore.setState(useStore.getInitialState(), true);
+      useStore.getState().setConnection("open");
+      client.send.mockClear();
+      info();
+      const view = chat();
+      apply({ type: "turn_started" });
+      await pick(/gpt-6\.2-sol/);
+      await pick(/^.{0,3}gpt-6\.2(?!-)/);
+      answer(code, at);
+      const [refused, kept] = at === 0 ? [SOL, START] : [START, SOL];
+      const name = (model: string) => model.split("/")[1]!;
+      if (code === "queue_full") expect(status()).toHaveTextContent(en["model.busy"]);
+      else expect(status()).toHaveTextContent((TITLES[code] ?? "").replace("{{model}}", name(refused)));
+      expect(useStore.getState().switchFailure).toEqual({ code, to: refused });
+      expect(useStore.getState().switching.map((pending) => pending.model)).toEqual([kept]);
+      view.unmount();
+    }
+  });
+
+  it("an answer to a request this page does not know changes nothing", async () => {
+    info();
+    chat();
+    apply({ type: "turn_started" });
+    await pick(/gpt-6\.2-sol/);
+    apply({ type: "model_switch_result", code: "refused", request: "somebody-else" });
+    expect(useStore.getState().switchFailure).toBeNull();
+    expect(useStore.getState().switching).toHaveLength(1);
   });
 
   it("a send the socket refuses is told at once", async () => {
@@ -229,4 +265,99 @@ describe("the first reply on the new model", () => {
     fail();
     expect(status()).not.toHaveTextContent(en["model.no_answer"].replace("{{model}}", "gpt-6.2-sol"));
   });
+});
+
+describe("a queued change the page did not keep", () => {
+  const queuedLine = () => en["model.queued"].replace("{{model}}", "gpt-6.2-sol").replace("{{old}}", "gpt-6.2");
+  const pending = () => [{ request: commands()[0]!.request, model: SOL }];
+  const lose = {
+    reconnect: () => { act(() => useStore.getState().setConnection("closed")); act(() => useStore.getState().setConnection("open")); },
+    events_lost: () => apply({ type: "error", code: "events_lost" }),
+  };
+
+  it.each(["reconnect", "events_lost"] as const)("after %s, the host's task_info brings it back and it can be undone", async (way) => {
+    info();
+    chat();
+    apply({ type: "turn_started" });
+    await pick(/gpt-6\.2-sol/);
+    lose[way]();
+    // The host replays the running turn to a new socket, and says what is pending.
+    if (way === "reconnect") apply({ type: "turn_started" });
+    info({ switch_pending: pending() });
+    if (way === "events_lost") apply({ type: "turn_started" });
+    expect(status()).toHaveTextContent(queuedLine());
+    await pick(/^.{0,3}gpt-6\.2(?!-)/);
+    expect(sent()).toEqual([{ type: "set_model", model: SOL }, { type: "set_model", model: START }]);
+  });
+
+  it("a freshly loaded page shows it, undoes it, and blames a refusal on it", async () => {
+    info({ switch_pending: [{ request: "from-before", model: SOL }] });
+    chat();
+    apply({ type: "turn_started" });
+    expect(status()).toHaveTextContent(queuedLine());
+    await pick(/^.{0,3}gpt-6\.2(?!-)/);
+    expect(sent()).toEqual([{ type: "set_model", model: START }]);
+    apply({ type: "model_switch_result", code: "build_failed", request: "from-before" });
+    expect(status()).toHaveTextContent(en["model.build_failed"].replace("{{model}}", "gpt-6.2-sol"));
+  });
+
+  it("a change whose event was lost is taken from task_info, with its line in the chat", async () => {
+    info();
+    chat();
+    reply("one");
+    await pick(/gpt-6\.2-sol/);
+    apply({ type: "error", code: "events_lost" });
+    info({ model: SOL, switch_pending: [] });
+    expect(chip()).toHaveTextContent("gpt-6.2-sol");
+    expect(notes()).toHaveLength(1);
+    expect(status().querySelector("p")).toBeNull();
+  });
+});
+
+describe("another company is asked about, whichever button was used", () => {
+  const confirmName = (model: string) => en["model.confirm_yes"].replace("{{model}}", model);
+  const onGrok = async () => {
+    info();
+    chat();
+    const u = await pick(/grok-4\.7/);
+    await u.click(screen.getByRole("button", { name: confirmName("grok-4.7") }));
+    return u;
+  };
+
+  it("Go back", async () => {
+    const u = await onGrok();
+    switched(GROK, "grok");
+    await u.type(screen.getByRole("textbox"), "hello");
+    await u.keyboard("{Enter}");
+    apply({ type: "turn_started" });
+    apply({ type: "turn_failed", reason: "model_unavailable" });
+    apply({ type: "turn_ended", stop_reason: "error" });
+    client.send.mockClear();
+    await u.click(within(status()).getByRole("button", { name: en["model.go_back"].replace("{{old}}", "gpt-6.2") }));
+    expect(sent()).toEqual([]);
+    expect(within(screen.getByRole("dialog")).getByRole("button", { name: en["safety.cancel"] })).toHaveFocus();
+    await u.click(screen.getByRole("button", { name: confirmName("gpt-6.2") }));
+    expect(sent()).toEqual([{ type: "set_model", model: START }]);
+  });
+
+  it("Try again after a change that did not happen", async () => {
+    const u = await onGrok();
+    answer("build_failed");
+    client.send.mockClear();
+    await u.click(within(status()).getByRole("button", { name: en["model.retry"] }));
+    expect(sent()).toEqual([]);
+    await u.click(screen.getByRole("button", { name: en["safety.cancel"] }));
+    expect(sent()).toEqual([]);
+    await u.click(within(status()).getByRole("button", { name: en["model.retry"] }));
+    await u.click(screen.getByRole("button", { name: confirmName("grok-4.7") }));
+    expect(sent()).toEqual([{ type: "set_model", model: GROK }]);
+    // The button that asked is gone: focus is on the model chip.
+    await waitFor(() => expect(chip()).toHaveFocus());
+  });
+});
+
+it("says the check did not work, not that the task keeps its model", () => {
+  info({ switch_from: undefined, switch_unchecked: true });
+  chat();
+  expect(chip()).toHaveAccessibleDescription(en["model.unchecked"]);
 });

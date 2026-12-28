@@ -115,7 +115,7 @@ export function TaskModelLabel() {
   // A menu only where there is something to change to: chela can, this host has a list, and the task is there to hear it.
   const others = choice.models.some((m) => m.id !== info.model) || info.switchFrom !== info.model;
   if (live && send && choice.managed && info.switchFrom && others) return <TaskModelMenu model={info.model} provider={info.provider} start={info.switchFrom} />;
-  const reason = info.switchUnmet ? "model.needs_update" : running ? "model.locked_running" : "model.fixed";
+  const reason = info.switchUnmet ? "model.needs_update" : info.switchUnchecked ? "model.unchecked" : running ? "model.locked_running" : "model.fixed";
   const service = info.provider === "other" ? null : t(`ai.provider.${info.provider}`);
   return (
     <TipButton data-chip="task-model" title={info.model} reason={t(reason)} side="above-start"
