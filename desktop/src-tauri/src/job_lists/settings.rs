@@ -28,23 +28,23 @@ impl Settings {
         }
     }
 
-    /// Whether `folder` (canonical) is, holds, or is inside one of the two settings folders.
+    /// Whether `folder` (canonical) is, holds, or is inside a settings folder: `$CHELA_HOME`,
+    /// `$CLAUDE_CONFIG_DIR`, `~/.chela` and `~/.claude`. Setting a variable does not take the
+    /// default out of the list: chela reads there too (the same four it refuses).
     pub(super) fn inside(&self, folder: &Path, home: Option<&Path>) -> bool {
-        [
-            (&self.chela_home, ".chela"),
-            (&self.claude_config, ".claude"),
-        ]
-        .into_iter()
-        .any(|(set, name)| {
-            let settings = match set {
-                // A relative one is read by the run from its own folder: inside it.
-                Some(path) => folder.join(path),
-                None => match home {
-                    Some(home) => home.join(name),
-                    // Where the settings are is not known: no folder is safe.
-                    None => return true,
-                },
-            };
+        // Where a default is not known and nothing replaces it: no folder is safe.
+        if home.is_none() && (self.chela_home.is_none() || self.claude_config.is_none()) {
+            return true;
+        }
+        let moved = [&self.chela_home, &self.claude_config]
+            .into_iter()
+            .flatten()
+            // A relative one is read by the run from its own folder: inside it.
+            .map(|path| folder.join(path));
+        let defaults = home
+            .into_iter()
+            .flat_map(|home| [home.join(".chela"), home.join(".claude")]);
+        moved.chain(defaults).any(|settings| {
             // As it is written and where its links lead, whether or not it exists yet.
             overlap(folder, &settings) || overlap(folder, &target(&settings, 0))
         })

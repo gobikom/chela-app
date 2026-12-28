@@ -53,7 +53,7 @@ orchestrate)
   done) exit 0 ;;
   busy) echo "chela: another chela orchestrate is driving batch x" >&2; exit 2 ;;
   fail) echo "SECRET-STDERR" >&2; exit 1 ;;
-  refuses) echo "chela: $(cat "$dir/refusal") SECRET-STDERR" >&2; exit 2 ;;
+  refuses) cat "$dir/refusal" >&2; exit "$(cat "$dir/code")" ;;
   hang)
     # A worker in a process group of its own, holding a pipe open for as long as it lives.
     set -m
@@ -1091,6 +1091,34 @@ fn settings_that_were_moved_are_still_kept_out_of_reach() {
 }
 
 #[test]
+fn moving_the_settings_does_not_open_up_the_default_folders() {
+    let mut rig = Rig::new();
+    for folder in [
+        "home/.chela/sub",
+        "home/.claude/sub",
+        "moved/chela",
+        "moved/claude",
+    ] {
+        std::fs::create_dir_all(rig.path(folder)).unwrap();
+    }
+    rig.settings.chela_home = Some(rig.path("moved/chela").into_os_string());
+    rig.settings.claude_config = Some(rig.path("moved/claude").into_os_string());
+    for folder in [
+        "home",
+        "home/.chela",
+        "home/.chela/sub",
+        "home/.claude",
+        "home/.claude/sub",
+        "moved",
+        "moved/chela",
+        "moved/claude",
+    ] {
+        folder_refused(&rig, &rig.path(folder));
+    }
+    folder_allowed(&rig, &rig.path("work"));
+}
+
+#[test]
 fn continue_refuses_a_folder_that_now_holds_settings() {
     let mut rig = Rig::new();
     let id = cut_off(&mut rig);
@@ -1105,18 +1133,6 @@ fn continue_refuses_a_folder_that_now_holds_settings() {
     assert_eq!(rig.got("argv"), "");
     let after = std::fs::read(rig.path("store").join(format!("{id}.meta.json"))).unwrap();
     assert_eq!(before, after);
-}
-
-#[test]
-fn chelas_own_refusal_of_a_folder_is_said_as_such() {
-    let rig = Rig::new();
-    rig.set("mode", "refuses");
-    rig.set("refusal", engine::FOLDER_REFUSED);
-    let id = rig.create(&["one"]);
-    rig.drivers.wait_idle(&id);
-    let list = rig.detail(&id);
-    assert!(list.run_problem == Some(RunProblem::FolderSettings));
-    assert!(list.stop_cause == Some(StopCause::Ended));
 }
 
 #[test]
@@ -1142,6 +1158,63 @@ fn detail_looks_again_whether_the_folder_is_refused() {
     assert!(!refused(&rig));
     rig.drivers.kill_all();
     gone.recv_timeout(Duration::from_secs(30)).unwrap();
+}
+
+/// What chela 9c51e2a5 writes to stderr, with exit 12.
+const ENGINE_REFUSAL: &str = "chela orchestrate: protected_work_folder: --no-commands refuses \
+this work folder: it is, holds or is inside the settings folder /SECRET/.claude; choose another \
+folder\n";
+
+/// Makes the fake chela end a batch with these words on stderr and this exit.
+fn says(rig: &Rig, words: &str, code: u8) {
+    rig.set("mode", "refuses");
+    rig.set("refusal", words);
+    rig.set("code", &code.to_string());
+}
+
+#[test]
+fn chelas_own_refusal_of_a_folder_is_said_as_such_at_start_and_at_continue() {
+    let rig = Rig::new();
+    says(&rig, ENGINE_REFUSAL, 12);
+    let id = rig.create(&["one"]);
+    rig.drivers.wait_idle(&id);
+    let list = rig.detail(&id);
+    assert!(list.run_problem == Some(RunProblem::FolderSettings));
+    assert!(list.stop_cause == Some(StopCause::Ended));
+    // A warning ahead of it changes nothing.
+    says(&rig, &format!("chela: a warning\n{ENGINE_REFUSAL}"), 12);
+    std::fs::remove_file(rig.path("fake/argv")).unwrap();
+    assert!(matches!(
+        rig.call(Request::Continue {
+            id: id.clone(),
+            lang: Lang::En
+        }),
+        Reply::Ok
+    ));
+    rig.drivers.wait_idle(&id);
+    assert!(rig.got("argv").contains("--batch"));
+    assert!(rig.detail(&id).run_problem == Some(RunProblem::FolderSettings));
+}
+
+#[test]
+fn only_exit_12_with_its_code_is_a_folder_refusal() {
+    for (words, code) in [
+        ("chela orchestrate: some_other_code: no\n", 12),
+        ("chela: something else\n", 12),
+        ("a job said protected_work_folder: \n", 12),
+        (ENGINE_REFUSAL, 2),
+        (ENGINE_REFUSAL, 1),
+    ] {
+        let rig = Rig::new();
+        says(&rig, words, code);
+        let id = rig.create(&["one"]);
+        rig.drivers.wait_idle(&id);
+        let problem = rig.detail(&id).run_problem;
+        assert!(
+            problem != Some(RunProblem::FolderSettings),
+            "{words:?} {code}"
+        );
+    }
 }
 
 #[test]
