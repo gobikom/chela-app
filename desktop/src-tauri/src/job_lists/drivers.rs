@@ -45,7 +45,9 @@ struct Driver {
 #[derive(Default)]
 struct Inner {
     running: HashMap<String, Driver>,
-    ended: HashMap<String, Exit>,
+    /// How each list's last run ended, and which run that was.
+    ended: HashMap<String, (Exit, u64)>,
+    watched: HashMap<String, Watched>,
     generation: u64,
     closed: bool,
 }
@@ -68,6 +70,8 @@ pub(super) struct View {
     pub resumed: HashMap<u32, u64>,
     pub cancelling: HashSet<u32>,
     pub exit: Option<Exit>,
+    /// Which run `exit` is of; 0 with none.
+    pub ran: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,6 +83,51 @@ pub(super) enum StartError {
 
 /// Called once, off the registry lock's thread, when a run is over and the app is not quitting.
 pub(super) type OnEnd = Box<dyn FnOnce(Exit) + Send>;
+
+/// Whether chela's record shows every job of the list closed. Asked off the registry lock.
+pub(super) type Settled = Box<dyn FnOnce() -> bool + Send>;
+
+/// What one read shows of a run this app is not running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sight {
+    /// A live worker holds a job; the process its lease names, when it names one.
+    Working(Option<libc::pid_t>),
+    /// Jobs are left and no worker holds one: it is gone, or it is between two jobs.
+    Quiet,
+    /// chela could not be asked. Never read as gone.
+    Unknown,
+    /// No run can be going on: nothing is left that one would do, or its end was seen.
+    Over,
+}
+
+/// What the reads so far come to.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Follow {
+    /// A worker was seen, and not enough quiet reads since to say it is gone.
+    pub elsewhere: bool,
+    /// Another read may still change what is said.
+    pub checking: bool,
+    /// chela could not be asked and no worker was seen before.
+    pub unsure: bool,
+}
+
+/// Quiet reads in a row before a run counts as gone.
+pub(super) const QUIET_READS: u32 = 4;
+/// The same while the process last seen holding a job still exists: a long gap between jobs.
+/// Bounded, since its number can pass to another process. Reads that could not ask end here too.
+pub(super) const QUIET_READS_ALIVE: u32 = 60;
+
+#[derive(Default)]
+struct Watched {
+    seen: bool,
+    pid: Option<libc::pid_t>,
+    quiet: u32,
+    /// Reads in a row that could not ask.
+    unknown: u32,
+}
+
+/// chela's exit for "some job did not finish well", which it also uses for errors of its own.
+const UNFINISHED_EXIT: i32 = 1;
 
 impl Drivers {
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -115,11 +164,16 @@ impl Drivers {
                 resumed: d.resumed.clone(),
                 cancelling: d.cancelling.clone(),
                 exit: None,
+                ran: 0,
             },
-            None => View {
-                exit: inner.ended.get(id).copied(),
-                ..View::default()
-            },
+            None => {
+                let ended = inner.ended.get(id);
+                View {
+                    exit: ended.map(|e| e.0),
+                    ran: ended.map_or(0, |e| e.1),
+                    ..View::default()
+                }
+            }
         }
     }
 
@@ -128,6 +182,7 @@ impl Drivers {
         self.lock().running.values().next().map(|d| d.lang)
     }
 
+    #[allow(clippy::too_many_arguments)] // one start: what to run and what to tell about it
     pub(super) fn start(
         self: &Arc<Self>,
         id: &str,
@@ -135,6 +190,7 @@ impl Drivers {
         resumed: HashMap<u32, u64>,
         lang: crate::notify::Lang,
         before_spawn: impl FnOnce() -> bool,
+        settled: Settled,
         on_end: OnEnd,
     ) -> Result<(), StartError> {
         let mut inner = self.lock();
@@ -167,6 +223,7 @@ impl Drivers {
         let generation = inner.generation;
         let pid = child.id();
         inner.ended.remove(id);
+        inner.watched.remove(id);
         inner.running.insert(
             id.to_owned(),
             Driver {
@@ -182,7 +239,8 @@ impl Drivers {
         let drivers = self.clone();
         let id = id.to_owned();
         std::thread::spawn(move || {
-            wait_exited(pid);
+            // Exit 1 alone does not say whether the run failed: the record does.
+            let ran_out = wait_exited(pid) == Some(UNFINISHED_EXIT) && settled();
             // A process chela started may still hold the pipe: what was said by now is enough.
             let _ = at_end.recv_timeout(Duration::from_millis(500));
             let said =
@@ -202,10 +260,11 @@ impl Drivers {
                 _ if super::engine::refused_folder(code, &said) => Exit::Refused,
                 Some(2) if said.contains(BUSY) => Exit::Busy,
                 Some(0 | 7 | 10 | 130) => Exit::Ran,
+                Some(UNFINISHED_EXIT) if ran_out => Exit::Ran,
                 _ if driver.stopping => Exit::Ran,
                 _ => Exit::Failed,
             };
-            inner.ended.insert(id, exit);
+            inner.ended.insert(id, (exit, generation));
             // Under the lock: a new start of this list waits until this run's end is recorded.
             on_end(exit);
             drivers.changed.notify_all();
@@ -243,6 +302,64 @@ impl Drivers {
             }
         });
         true
+    }
+
+    /// Takes in one read of a list this app is not running. Reads are counted, not time.
+    pub(super) fn follow(
+        &self,
+        id: &str,
+        sight: Sight,
+        alive: impl Fn(libc::pid_t) -> bool,
+    ) -> Follow {
+        let mut inner = self.lock();
+        if sight == Sight::Over {
+            inner.watched.remove(id);
+            return Follow::default();
+        }
+        let watched = inner.watched.entry(id.to_owned()).or_default();
+        match sight {
+            Sight::Working(pid) => {
+                *watched = Watched {
+                    seen: true,
+                    pid,
+                    quiet: 0,
+                    unknown: 0,
+                };
+            }
+            Sight::Quiet => {
+                watched.quiet = watched.quiet.saturating_add(1);
+                watched.unknown = 0;
+            }
+            Sight::Unknown => watched.unknown = watched.unknown.saturating_add(1),
+            Sight::Over => {}
+        }
+        let there = watched.pid.is_some_and(alive);
+        let limit = if there {
+            QUIET_READS_ALIVE
+        } else {
+            QUIET_READS
+        };
+        if watched.quiet >= limit {
+            watched.seen = false;
+            watched.pid = None;
+        }
+        // After so many failed reads in a row the page stops reading by itself.
+        let given_up = watched.unknown >= QUIET_READS_ALIVE;
+        let elsewhere = watched.seen && (there || !given_up);
+        let checking = watched.quiet < limit && !given_up;
+        Follow {
+            elsewhere,
+            checking,
+            unsure: sight == Sight::Unknown && !elsewhere && checking,
+        }
+    }
+
+    /// Only the run the read saw: one that ended since then has not been said yet.
+    pub(super) fn forget_busy(&self, id: &str, ran: u64) {
+        let mut inner = self.lock();
+        if inner.ended.get(id) == Some(&(Exit::Busy, ran)) {
+            inner.ended.remove(id);
+        }
     }
 
     pub(super) fn set_cancelling(&self, id: &str, job: u32, on: bool) {
@@ -283,15 +400,20 @@ impl Drivers {
 }
 
 /// Blocks until the child has exited, without reaping it (or until it is no longer ours).
-fn wait_exited(pid: u32) {
+/// The exit code of a child that ended by itself.
+fn wait_exited(pid: u32) -> Option<i32> {
     // SAFETY: an all-zero siginfo_t is valid; waitid only writes into it and, with WNOWAIT, does
     // not reap.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     loop {
         let rc =
             unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
-        if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return;
+        if rc == 0 {
+            // SAFETY: waitid filled it for a child that ended, which is what has a status.
+            return (info.si_code == libc::CLD_EXITED).then(|| unsafe { info.si_status() });
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return None;
         }
     }
 }

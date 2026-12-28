@@ -9,7 +9,9 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use super::Shortened;
 
 use crate::setup_cmd::{Peek, kill_group, peek_exit, reap_bounded};
 
@@ -222,6 +224,8 @@ pub(super) struct Report {
     /// By batch key (`j1`, ...).
     pub rows: HashMap<String, Row>,
     pub usd: Option<f64>,
+    /// `usd` covers only some of the work.
+    pub usd_partial: bool,
 }
 
 pub(super) enum Reported {
@@ -275,8 +279,15 @@ pub(super) fn parse_report(bytes: &[u8]) -> Option<Report> {
     let usd = totals
         .and_then(|t| t.get("reported_usd"))
         .and_then(Value::as_f64)
-        .filter(|usd| !partial && usd.is_finite() && *usd > 0.0);
-    Some(Report { rows, usd })
+        .filter(|usd| usd.is_finite() && *usd > 0.0);
+    // A job's cost is its last attempt's: what earlier ones cost is not in the total.
+    let retried = rows.values().any(|r| r.attempt > 1);
+    let usd_partial = usd.is_some() && (partial || retried);
+    Some(Report {
+        rows,
+        usd,
+        usd_partial,
+    })
 }
 
 pub(super) fn report(exe: &Path, cwd: &Path, id: &str) -> Reported {
@@ -297,16 +308,92 @@ pub(super) fn report(exe: &Path, cwd: &Path, id: &str) -> Reported {
     }
 }
 
-/// The helper's answer of one task (chela shortens it).
-pub(super) fn answer(exe: &Path, cwd: &Path, task: i64) -> Option<String> {
+/// chela's record of one task (`tasks show`).
+fn show(exe: &Path, cwd: &Path, task: i64) -> Option<Value> {
     let mut cmd = command(exe, cwd);
     key_env(&mut cmd, None, None);
     cmd.args(["tasks", "show", &task.to_string(), "--json"]);
     let out = run(cmd, DEADLINE).filter(|o| o.ok)?;
-    let value: Value = serde_json::from_slice(&out.stdout).ok()?;
-    let result: Value =
-        serde_json::from_str(value.get("task")?.get("result_json")?.as_str()?).ok()?;
-    Some(result.get("summary")?.as_str()?.to_owned())
+    let mut value: Value = serde_json::from_slice(&out.stdout).ok()?;
+    Some(value.get_mut("task")?.take())
+}
+
+/// How many characters of an answer chela keeps as its summary.
+const SUMMARY_MAX: usize = 500;
+
+/// The helper's answer of one task, and whether it is only the start of it. chela cuts the
+/// summary at [`SUMMARY_MAX`] characters and may keep the whole text as the first artifact.
+pub(super) fn answer(exe: &Path, cwd: &Path, task: i64) -> Option<(String, Option<Shortened>)> {
+    let task = show(exe, cwd, task)?;
+    let result: Value = serde_json::from_str(task.get("result_json")?.as_str()?).ok()?;
+    let summary = result.get("summary")?.as_str()?.to_owned();
+    let length = summary.chars().count();
+    let kept = result
+        .get("artifacts")
+        .and_then(|a| a.get(0))
+        .and_then(Value::as_str)
+        .is_some_and(|full| full.chars().count() > length);
+    // chela sets `truncated` for other cuts too (its lists, its git field).
+    let cut = result.get("truncated") == Some(&Value::Bool(true));
+    let shortened = match (cut, kept) {
+        (true, true) => Some(Shortened::Kept),
+        (true, false) if length >= SUMMARY_MAX => Some(Shortened::Lost),
+        _ => None,
+    };
+    Some((summary, shortened))
+}
+
+/// Whether a worker holds one task now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lease {
+    /// The process the lease names, when it names one.
+    Held(Option<libc::pid_t>),
+    Free,
+    /// chela did not answer.
+    Unknown,
+}
+
+/// Held: the lease has not run out, and the process it names still exists. A lease outlives a
+/// dead worker for a while, so it is not enough alone.
+pub(super) fn lease(exe: &Path, cwd: &Path, task: i64) -> Lease {
+    let Some(task) = show(exe, cwd, task) else {
+        return Lease::Unknown;
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    let held = task
+        .get("lease_expires_ms")
+        .and_then(Value::as_i64)
+        .is_some_and(|until| until > now);
+    let pid = task
+        .get("lease_owner")
+        .and_then(Value::as_str)
+        .and_then(owner_pid);
+    if held && pid.is_none_or(alive) {
+        Lease::Held(pid)
+    } else {
+        Lease::Free
+    }
+}
+
+/// The process of a `chela-supervisor:<host>:<pid>[:s<slot>]` lease owner.
+fn owner_pid(owner: &str) -> Option<libc::pid_t> {
+    let mut parts = owner.strip_prefix("chela-supervisor:")?.rsplit(':');
+    let mut last = parts.next()?;
+    if last
+        .strip_prefix('s')
+        .is_some_and(|slot| slot.parse::<u32>().is_ok())
+    {
+        last = parts.next()?;
+    }
+    last.parse().ok().filter(|pid| *pid > 1)
+}
+
+pub(super) fn alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// `tasks cancel` (`force` for a job that reads as being worked on).

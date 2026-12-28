@@ -153,6 +153,8 @@ pub(crate) enum ListState {
     Waiting,
     Finished,
     Unknown,
+    /// This app is not running it, but a worker from before still holds one of its jobs.
+    Elsewhere,
     /// Its files cannot be read: it can only be removed.
     Unreadable,
 }
@@ -215,7 +217,10 @@ pub(crate) struct Summary {
     total: u32,
     done: u32,
     failed: u32,
+    cancelled: u32,
     waiting: u32,
+    /// Another read may still find a run from before: the page keeps reading.
+    checking: bool,
 }
 
 #[derive(Serialize)]
@@ -249,18 +254,48 @@ pub(crate) struct Detail {
     tokens: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     usd: Option<f64>,
+    /// chela gave the price of only some of the work: `usd` is the least it was.
+    usd_partial: bool,
+    /// A job was stopped or cancelled after it had started, so it may have changed files.
+    cut_short: bool,
+    /// As [`Summary::checking`].
+    checking: bool,
+}
+
+/// chela keeps only the start of a long answer.
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Shortened {
+    /// chela has more of it in its own record.
+    Kept,
+    /// The rest was not kept.
+    Lost,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(crate) enum Reply {
-    Status { availability: Availability },
-    Lists { lists: Vec<Summary> },
-    Created { id: String },
-    Detail { list: Box<Detail> },
-    Answer { text: String },
+    Status {
+        availability: Availability,
+    },
+    Lists {
+        lists: Vec<Summary>,
+    },
+    Created {
+        id: String,
+    },
+    Detail {
+        list: Box<Detail>,
+    },
+    Answer {
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shortened: Option<Shortened>,
+    },
     Ok,
-    Problem { code: Problem },
+    Problem {
+        code: Problem,
+    },
 }
 
 const FAILED: &str = "job_lists_failed";
