@@ -6,10 +6,10 @@
 //! ([`engine`]). The page passes its own list id and job number, never a file path or a command
 //! (a new list's work folder is chosen as a chat's is, and checked the same way).
 //!
-//! Helpers read and change files; they cannot run commands: the child gets
-//! `CHELA_REQUIRE_CONFINEMENT` and `orchestrate` has no sandbox flag. A `sandbox.preset` in the
-//! person's own chela settings lets them run commands confined to the folder; the app cannot see
-//! or override that, and the page says so.
+//! Helpers read and change files and can use the web; they cannot run commands: every run, first
+//! or continued, gets `orchestrate --no-commands` (and `CHELA_REQUIRE_CONFINEMENT`), and no list
+//! is started unless `doctor --json` says the chela has that flag. Hooks the person configured in
+//! chela still run.
 //!
 //! Offered where chat history is (macOS). Nothing here logs more than a fixed action and code
 //! (rule #21): no name, folder, job, answer or path.
@@ -115,6 +115,8 @@ pub(crate) enum Problem {
     OldChela,
     NotFound,
     Running,
+    /// Remove: chela could not confirm that the list's helpers have ended.
+    NotConfirmed,
     Failed,
 }
 
@@ -138,6 +140,8 @@ pub(crate) enum ListState {
     Waiting,
     Finished,
     Unknown,
+    /// Its files cannot be read: it can only be removed.
+    Unreadable,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]

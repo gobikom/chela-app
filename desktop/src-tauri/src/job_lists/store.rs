@@ -4,6 +4,7 @@
 //! `<id>.meta.json`, what the app knows about the list. "Remove list" deletes both.
 //! Nothing here logs or implements `Debug`: a list holds what the person typed (rule #21).
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -33,6 +34,9 @@ pub(super) struct Meta {
     /// The person cancelled the rest before chela had taken the list in.
     #[serde(default)]
     pub dropped: bool,
+    /// Jobs a Stop of an earlier run ended, kept across a Continue.
+    #[serde(default)]
+    pub stopped_jobs: Vec<u32>,
     /// Kept once every job has ended, so the list screen need not ask chela again.
     #[serde(default)]
     pub ended: Option<Ended>,
@@ -140,6 +144,14 @@ pub(super) fn new_id() -> io::Result<String> {
     }))
 }
 
+/// One writer of list files at a time.
+fn writing() -> std::sync::MutexGuard<'static, ()> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    WRITING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[derive(Clone)]
 pub(super) struct Store(PathBuf);
 
@@ -163,16 +175,20 @@ impl Store {
             crate::keys::Folder::Real => {}
             crate::keys::Folder::Unsafe => return Err(unsafe_folder()),
         }
-        let mut ids = Vec::new();
+        // Either file names a list: one that lost the other is still shown, so it can be removed.
+        let _writing = writing();
+        let mut ids = BTreeSet::new();
         for entry in std::fs::read_dir(&self.0)? {
             let name = entry?.file_name();
-            if let Some(id) = name.to_str().and_then(|n| n.strip_suffix(META))
+            if let Some(id) = name
+                .to_str()
+                .and_then(|n| n.strip_suffix(META).or_else(|| n.strip_suffix(BATCH)))
                 && valid_id(id)
             {
-                ids.push(id.to_owned());
+                ids.insert(id.to_owned());
             }
         }
-        Ok(ids)
+        Ok(ids.into_iter().collect())
     }
 
     /// Writes a new list: the batch first, so a meta file never names a list without one.
@@ -180,16 +196,15 @@ impl Store {
         crate::keys::create_folder(&self.0)?;
         // Stages a crash left behind hold job text: gone before the next write.
         crate::keys::sweep_staged(&self.0, STAGE_PREFIX, "");
+        // Nobody lists a list half written.
+        let _writing = writing();
         self.replace(&self.batch_path(id), batch)?;
         self.save_meta(id, meta)
     }
 
     /// Reads, changes and writes back one list's meta, one writer at a time.
     pub(super) fn update(&self, id: &str, change: impl FnOnce(&mut Meta)) -> io::Result<()> {
-        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _writing = WRITING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _writing = writing();
         let mut meta = self.meta(id)?;
         change(&mut meta);
         self.save_meta(id, &meta)

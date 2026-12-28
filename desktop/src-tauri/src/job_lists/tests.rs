@@ -29,8 +29,11 @@ const FAKE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
 --version) echo "chela $(cat "$dir/version")" ;;
+doctor) cat "$dir/doctor.json"; exit 1 ;;
 tasks)
   echo "$*" >> "$dir/tasks"
+  # What the report says once a cancel went through.
+  if [ "$2" = cancel ] && [ -f "$dir/after_cancel.json" ]; then cp "$dir/after_cancel.json" "$dir/report.json"; fi
   if [ "$2" = show ]; then cat "$dir/show.json"; fi ;;
 orchestrate)
   if [ "$2" = --report ]; then
@@ -39,6 +42,9 @@ orchestrate)
     exit 1
   fi
   env > "$dir/env"
+  if [ -f "$dir/fdnum" ]; then
+    if [ -e "/dev/fd/$(cat "$dir/fdnum")" ]; then echo open; else echo shut; fi > "$dir/fd"
+  fi
   echo "$*" > "$dir/argv"
   pwd -P > "$dir/cwd"
   cp "$3" "$dir/batch"
@@ -91,6 +97,7 @@ impl Rig {
         std::fs::set_permissions(rig.exe(), std::fs::Permissions::from_mode(0o700)).unwrap();
         rig.set("version", "1.64.0+adccfc3");
         rig.set("mode", "done");
+        rig.set("doctor.json", r#"{"orchestrate_no_commands":true}"#);
         rig
     }
 
@@ -170,6 +177,8 @@ impl Rig {
             store: self.store(),
             drivers: &self.drivers,
             exe: Some(self.exe()),
+            claude_bin: None,
+            home: Some(self.path("home")),
             read_only: self.read_only,
             default_model: "gpt-test".to_owned(),
             offered: &|model| model != "gpt-not-offered",
@@ -260,7 +269,10 @@ fn a_new_list_is_stored_privately_and_run_with_the_fixed_command() {
     );
     assert_eq!(
         rig.got("argv").trim(),
-        format!("orchestrate --batch {} --max-parallel 1", batch.display())
+        format!(
+            "orchestrate --batch {} --no-commands --max-parallel 1",
+            batch.display()
+        )
     );
     assert_eq!(rig.got("cwd").trim(), rig.path("work").to_str().unwrap());
     let sent: serde_json::Value = serde_json::from_str(&rig.got("batch")).unwrap();
@@ -353,6 +365,7 @@ fn quitting_kills_every_process_and_leaves_the_job_resumable() {
     assert!(list.jobs[1].status == JobStatus::Queued);
 
     let batch = rig.got("batch");
+    rig.set("argv", "");
     rig.pipe();
     let reply = rig.call(Request::Continue {
         id: id.clone(),
@@ -361,6 +374,14 @@ fn quitting_kills_every_process_and_leaves_the_job_resumable() {
     assert!(matches!(reply, Reply::Ok));
     let _gone = rig.worker();
     assert_eq!(rig.got("batch"), batch, "Continue reruns the same bytes");
+    assert_eq!(
+        rig.got("argv").trim(),
+        format!(
+            "orchestrate --batch {} --no-commands --max-parallel 1",
+            rig.path("store").join(format!("{id}.batch.json")).display()
+        ),
+        "a continued list is denied commands too"
+    );
     assert!(rig.statuses(&id)[0] == JobStatus::Restarting);
     rig.report(&[("active", 2, None), ("queued", 0, None)]);
     assert!(rig.statuses(&id)[0] == JobStatus::Active);
@@ -416,9 +437,10 @@ fn a_chela_that_ignores_stop_is_killed() {
 
 #[test]
 fn a_run_that_did_nothing_says_why() {
-    for (mode, wanted) in [
-        ("busy", RunProblem::BusyElsewhere),
-        ("fail", RunProblem::CouldNotRun),
+    for (mode, wanted, cause) in [
+        // Another chela still drives it: the earlier run's end is still not known.
+        ("busy", RunProblem::BusyElsewhere, StopCause::Closed),
+        ("fail", RunProblem::CouldNotRun, StopCause::Ended),
     ] {
         let rig = Rig::new();
         rig.set("mode", mode);
@@ -426,7 +448,7 @@ fn a_run_that_did_nothing_says_why() {
         rig.drivers.wait_idle(&id);
         let list = rig.detail(&id);
         assert!(list.run_problem == Some(wanted));
-        assert!(list.stop_cause == Some(StopCause::Ended));
+        assert!(list.stop_cause == Some(cause));
         assert!(list.driver == DriverState::None);
     }
 }
@@ -589,6 +611,201 @@ fn an_older_chela_offers_nothing() {
         assert!(availability != Availability::Ready);
         assert!(problem(&rig.create_with(&["a"], None, 1)).is_some());
         assert!(rig.stored().is_empty());
+    }
+}
+
+#[test]
+fn a_chela_that_cannot_deny_commands_is_never_asked_to_run_a_list() {
+    for said in [
+        "{}",
+        r#"{"orchestrate_no_commands":false}"#,
+        r#"{"orchestrate_no_commands":"true"}"#,
+        "no json",
+        "",
+    ] {
+        let rig = Rig::new();
+        // A list from when chela had the flag.
+        let id = rig.create(&["a"]);
+        rig.drivers.wait_idle(&id);
+        rig.set("argv", "");
+        rig.set("doctor.json", said);
+        assert!(
+            matches!(
+                rig.call(Request::Status),
+                Reply::Status {
+                    availability: Availability::OldChela
+                }
+            ),
+            "{said}"
+        );
+        refused(rig.create_with(&["b"], None, 1), Problem::OldChela);
+        refused(
+            rig.call(Request::Continue {
+                id: id.clone(),
+                lang: Lang::En,
+            }),
+            Problem::OldChela,
+        );
+        assert_eq!(rig.got("argv"), "", "orchestrate ran: {said}");
+        assert_eq!(rig.stored().len(), 2, "{said}");
+    }
+}
+
+#[test]
+fn a_run_finds_claude_as_a_chat_does() {
+    let rig = Rig::new();
+    let bin = rig.path("home").join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join("claude");
+    std::fs::write(&claude, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    let wanted = format!("CLAUDE_BIN={}", claude.display());
+    assert!(rig.got("env").lines().any(|l| l == wanted));
+}
+
+#[test]
+fn a_run_inherits_no_descriptor_of_the_apps() {
+    use std::os::fd::AsRawFd;
+    let rig = Rig::new();
+    let file = std::fs::File::open(rig.exe()).unwrap();
+    // SAFETY: duplicates our own open file, without close-on-exec, at a number no child uses.
+    let leak = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_DUPFD, 200) };
+    assert!(leak >= 200);
+    rig.set("fdnum", &leak.to_string());
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    // SAFETY: the duplicate made above.
+    unsafe { libc::close(leak) };
+    assert_eq!(rig.got("fd").trim(), "shut");
+}
+
+#[test]
+fn a_stuck_job_can_be_cancelled() {
+    let rig = Rig::new();
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("stuck", 3, None), ("done", 1, None)]);
+    assert!(rig.statuses(&id)[0] == JobStatus::Stuck);
+    assert!(matches!(
+        rig.call(Request::Cancel {
+            id: id.clone(),
+            job: 1
+        }),
+        Reply::Ok
+    ));
+    assert_eq!(rig.got("tasks"), "tasks cancel 11\n");
+}
+
+/// The list as the next launch finds it: its run was cut off without an end being recorded.
+fn cut_off(rig: &mut Rig) -> String {
+    rig.set("mode", "hang");
+    rig.pipe();
+    let id = rig.create(&["SECRET-JOB", "two"]);
+    let _gone = rig.worker();
+    rig.drivers.kill_all();
+    rig.drivers = Arc::default();
+    id
+}
+
+#[test]
+fn removing_a_cut_off_list_cancels_its_jobs_first() {
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    rig.report(&[("active", 1, None), ("queued", 0, None)]);
+    let closed = serde_json::json!({"tasks": [
+        {"id": 11, "key": "j1", "status": "cancelled"},
+        {"id": 12, "key": "j2", "status": "cancelled"},
+    ]});
+    rig.set("after_cancel.json", &closed.to_string());
+    assert!(matches!(rig.call(Request::Remove { id }), Reply::Ok));
+    let mut asked: Vec<String> = rig.got("tasks").lines().map(str::to_owned).collect();
+    asked.sort();
+    assert_eq!(asked, ["tasks cancel 11 --force", "tasks cancel 12"]);
+    assert!(rig.stored().is_empty());
+}
+
+#[test]
+fn a_cut_off_list_is_kept_when_its_jobs_cannot_be_confirmed_closed() {
+    // The cancel does not take; then chela's report cannot be read.
+    for report in [None, Some("not a report")] {
+        let mut rig = Rig::new();
+        let id = cut_off(&mut rig);
+        rig.report(&[("active", 1, None), ("queued", 0, None)]);
+        if let Some(text) = report {
+            rig.set("report.json", text);
+        }
+        refused(
+            rig.call(Request::Remove { id: id.clone() }),
+            Problem::NotConfirmed,
+        );
+        assert_eq!(rig.stored().len(), 2);
+        assert!(rig.store().meta(&id).unwrap().running);
+    }
+}
+
+#[test]
+fn a_list_another_chela_drives_is_not_taken_as_still() {
+    let rig = Rig::new();
+    rig.set("mode", "busy");
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("active", 1, None)]);
+    refused(rig.call(Request::Remove { id }), Problem::NotConfirmed);
+}
+
+#[test]
+fn a_list_whose_run_ended_is_removed_even_when_chela_cannot_be_asked() {
+    let rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    rig.set("report.json", "not a report");
+    assert!(matches!(rig.call(Request::Remove { id }), Reply::Ok));
+    assert!(rig.stored().is_empty());
+}
+
+#[test]
+fn stopped_is_said_only_of_a_job_the_person_stopped() {
+    let rig = Rig::new();
+    let id = rig.create(&["one", "two"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("failed", 1, Some("stopped")), ("queued", 0, None)]);
+    assert_eq!(rig.detail(&id).jobs[0].reason, Some("ended_early"));
+
+    // After a Stop it is theirs, and stays theirs when the list goes on.
+    rig.store().update(&id, |m| m.stopped = true).unwrap();
+    assert_eq!(rig.detail(&id).jobs[0].reason, Some("stopped"));
+    assert!(matches!(
+        rig.call(Request::Continue {
+            id: id.clone(),
+            lang: Lang::En
+        }),
+        Reply::Ok
+    ));
+    rig.drivers.wait_idle(&id);
+    assert!(!rig.store().meta(&id).unwrap().stopped);
+    assert_eq!(rig.detail(&id).jobs[0].reason, Some("stopped"));
+}
+
+#[test]
+fn an_unreadable_list_is_listed_and_can_be_removed_with_its_text() {
+    for broken in ["meta", "batch", "no meta"] {
+        let rig = Rig::new();
+        let id = rig.create(&["SECRET-JOB"]);
+        rig.drivers.wait_idle(&id);
+        let file = |kind: &str| rig.path("store").join(format!("{id}.{kind}.json"));
+        match broken {
+            "no meta" => std::fs::remove_file(file("meta")).unwrap(),
+            kind => std::fs::write(file(kind), "{broken").unwrap(),
+        }
+        let Reply::Lists { lists } = rig.call(Request::List) else {
+            panic!("no lists");
+        };
+        assert!(lists.len() == 1, "{broken}");
+        assert!(lists[0].state == ListState::Unreadable, "{broken}");
+        assert!(matches!(rig.call(Request::Remove { id }), Reply::Ok));
+        assert!(rig.stored().is_empty(), "{broken}");
     }
 }
 

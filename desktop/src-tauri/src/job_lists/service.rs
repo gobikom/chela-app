@@ -18,6 +18,8 @@ use std::sync::Arc;
 pub(super) const MAX_JOBS: usize = 500;
 const MAX_NAME: usize = 200;
 
+const STOPPED: &str = "stopped";
+
 type Env = Option<(&'static str, String)>;
 type Preflight<'a> = &'a dyn Fn(&Path, &Path, &str, &Env) -> Result<(), Problem>;
 
@@ -25,6 +27,9 @@ pub(super) struct Cx<'a> {
     pub store: Store,
     pub drivers: &'a Arc<Drivers>,
     pub exe: Option<PathBuf>,
+    /// The app's own `CLAUDE_BIN` and home folder, from which a run's `claude` is found as a chat's is.
+    pub claude_bin: Option<std::ffi::OsString>,
+    pub home: Option<PathBuf>,
     pub read_only: bool,
     pub default_model: String,
     pub offered: &'a dyn Fn(&str) -> bool,
@@ -56,6 +61,8 @@ pub(super) fn live(handle: &tauri::AppHandle, request: Request) -> Reply {
         exe: managed
             .chela_path()
             .and_then(|p| chela_bridge::wire::resolve_chela(&p)),
+        claude_bin: std::env::var_os("CLAUDE_BIN"),
+        home: chela_bridge::wire::home_dir(),
         read_only: managed.safety_read_only(),
         default_model,
         offered: &|model| model == fallback || managed.catalog_has(model),
@@ -169,6 +176,10 @@ impl Cx<'_> {
         match self.exe.as_deref().and_then(engine::new_enough) {
             None => Availability::NoChela,
             Some(false) => Availability::OldChela,
+            // No list is started by a chela that cannot be told to run no commands.
+            Some(true) if !self.exe.as_deref().is_some_and(engine::denies_commands) => {
+                Availability::OldChela
+            }
             // `orchestrate` takes no sandbox, so it cannot keep a Read only promise.
             Some(true) if self.read_only => Availability::ReadOnly,
             Some(true) => Availability::Ready,
@@ -218,10 +229,24 @@ impl Cx<'_> {
         Ok((cwd, row))
     }
 
-    fn summary(&self, id: String) -> Option<Summary> {
-        let loaded = self.load(&id).ok()?;
-        let (meta, total) = (&loaded.meta, loaded.jobs.len() as u32);
+    fn summary(&self, id: String) -> Summary {
+        // Before meta, as in [`Self::detail`].
         let view = self.drivers.view(&id);
+        let Ok(loaded) = self.load(&id) else {
+            // Listed with what can still be read, so it can be removed with its job text.
+            let meta = self.store.meta(&id).ok();
+            return Summary {
+                id,
+                name: meta.as_ref().map(|m| m.name.clone()).unwrap_or_default(),
+                folder: meta.map(|m| m.folder).unwrap_or_default(),
+                state: ListState::Unreadable,
+                total: 0,
+                done: 0,
+                failed: 0,
+                waiting: 0,
+            };
+        };
+        let (meta, total) = (&loaded.meta, loaded.jobs.len() as u32);
         let mut summary = Summary {
             id,
             name: meta.name.clone(),
@@ -237,7 +262,7 @@ impl Cx<'_> {
         {
             (summary.state, summary.done, summary.failed) =
                 (ListState::Finished, ended.done, ended.failed);
-            return Some(summary);
+            return summary;
         }
         let reported = self.report(&summary.id, meta);
         let report = match &reported {
@@ -247,7 +272,7 @@ impl Cx<'_> {
                 if view.running {
                     summary.state = ListState::Running;
                 }
-                return Some(summary);
+                return summary;
             }
         };
         let rows: Vec<Option<&Row>> = (1..=total)
@@ -269,7 +294,7 @@ impl Cx<'_> {
         if summary.state == ListState::Finished && report.is_some() {
             self.keep_ended(&summary.id, summary.done, summary.failed, total);
         }
-        Some(summary)
+        summary
     }
 
     fn keep_ended(&self, id: &str, done: u32, failed: u32, total: u32) {
@@ -289,9 +314,10 @@ impl Cx<'_> {
         let ids = self.store.ids().map_err(|_| Problem::Failed)?;
         let mut found: Vec<(u64, Summary)> = ids
             .into_iter()
-            .filter_map(|id| {
-                let created = self.store.meta(&id).ok()?.created_ms;
-                Some((created, self.summary(id)?))
+            .map(|id| {
+                // One with no readable date comes first, where it is seen.
+                let created = self.store.meta(&id).map_or(u64::MAX, |m| m.created_ms);
+                (created, self.summary(id))
             })
             .collect();
         found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
@@ -301,10 +327,11 @@ impl Cx<'_> {
     }
 
     fn detail(&self, id: &str) -> Result<Reply, Problem> {
-        let Loaded { meta, jobs } = self.load(id)?;
-        // Before the report: a run that ends between the two reads as running once more, and
-        // the next poll settles it. The other order could call a finished job interrupted.
+        // The driver before meta and report: a run that ends between the reads shows as running
+        // once more, and the next poll settles it. The other order could call a finished list
+        // interrupted.
         let view = self.drivers.view(id);
+        let Loaded { meta, jobs } = self.load(id)?;
         let reported = self.report(id, &meta);
         let report = match &reported {
             Reported::Report(report) => Some(report),
@@ -343,7 +370,16 @@ impl Cx<'_> {
                     status,
                     reason: row
                         .filter(|_| matches!(status, JobStatus::Failed | JobStatus::Stuck))
-                        .and_then(|r| r.reason),
+                        .and_then(|r| r.reason)
+                        // chela says "stopped" for a run it ended itself too.
+                        .map(|reason| {
+                            let by_person = meta.stopped || meta.stopped_jobs.contains(&n);
+                            if reason == STOPPED && !by_person {
+                                "ended_early"
+                            } else {
+                                reason
+                            }
+                        }),
                 }
             })
             .collect();
@@ -444,6 +480,7 @@ impl Cx<'_> {
             running: true,
             stopped: false,
             dropped: false,
+            stopped_jobs: Vec::new(),
             ended: None,
         };
         if self.store.create(&id, &batch, &meta).is_err() {
@@ -479,10 +516,17 @@ impl Cx<'_> {
         let mut command = engine::command(exe, cwd);
         let keep = KeyProvider::of_model(&meta.model).map(KeyProvider::env);
         engine::key_env(&mut command, keep, env);
+        chela_bridge::wire::apply_claude_bin(
+            &mut command,
+            self.claude_bin.as_deref(),
+            self.home.as_deref(),
+        );
         command
             .env("CHELA_MODEL", &meta.model)
             .args(["orchestrate", "--batch"])
             .arg(self.store.batch_path(id))
+            // Start and Continue alike: no command, process or session tool in any job.
+            .arg("--no-commands")
             .args(["--max-parallel", &meta.at_once.to_string()]);
         let (store, ended_id) = (self.store.clone(), id.to_owned());
         let started = self.drivers.start(
@@ -503,7 +547,8 @@ impl Cx<'_> {
                 if exit == Exit::Failed {
                     log("run", "failed");
                 }
-                if store.update(&ended_id, |m| m.running = false).is_err() {
+                // Busy: another chela still drives the list, so it is not known to be still.
+                if exit != Exit::Busy && store.update(&ended_id, |m| m.running = false).is_err() {
                     log("run", "save_failed");
                 }
             }),
@@ -533,12 +578,25 @@ impl Cx<'_> {
             return Err(Problem::FolderUnavailable);
         }
         let resumed = match engine::report(exe, &cwd, id) {
-            Reported::Report(report) => (1..=jobs.len() as u32)
-                .filter_map(|n| {
-                    let row = report.rows.get(&store::key(n))?;
-                    (row.status == Status::Active).then_some((n, row.attempt))
-                })
-                .collect(),
+            Reported::Report(report) => {
+                if meta.stopped {
+                    let ended: Vec<u32> = (1..=jobs.len() as u32)
+                        .filter(|n| {
+                            let row = report.rows.get(&store::key(*n));
+                            row.and_then(|r| r.reason) == Some(STOPPED)
+                        })
+                        .collect();
+                    self.store
+                        .update(id, |m| m.stopped_jobs.extend(ended))
+                        .map_err(|_| Problem::SaveFailed)?;
+                }
+                (1..=jobs.len() as u32)
+                    .filter_map(|n| {
+                        let row = report.rows.get(&store::key(n))?;
+                        (row.status == Status::Active).then_some((n, row.attempt))
+                    })
+                    .collect()
+            }
             Reported::NoBatch => HashMap::new(),
             Reported::Failed => return Err(Problem::Failed),
         };
@@ -561,7 +619,7 @@ impl Cx<'_> {
 
     fn cancel(&self, id: &str, n: u32) -> Result<Reply, Problem> {
         let (cwd, row) = self.row(id, n)?;
-        if row.status.ended() {
+        if row.status.is_final() {
             return Ok(Reply::Ok);
         }
         self.drivers.set_cancelling(id, n, true);
@@ -569,6 +627,8 @@ impl Cx<'_> {
             self.drivers.set_cancelling(id, n, false);
             return Err(Problem::Failed);
         }
+        // The kept end counts are out of date now.
+        let _ = self.store.update(id, |m| m.ended = None);
         Ok(Reply::Ok)
     }
 
@@ -606,7 +666,7 @@ impl Cx<'_> {
             Reported::Report(report) => {
                 for n in 1..=jobs.len() as u32 {
                     match report.rows.get(&store::key(n)) {
-                        Some(row) if !row.status.ended() => {
+                        Some(row) if !row.status.is_final() => {
                             left |=
                                 !engine::cancel(exe, &cwd, row.id, row.status == Status::Active);
                         }
@@ -640,8 +700,45 @@ impl Cx<'_> {
         if self.drivers.view(id).running {
             return Err(Problem::Running);
         }
+        // Without a readable meta there is no folder to ask chela about.
+        if let Ok(meta) = self.store.meta(id)
+            && meta.ended.is_none()
+        {
+            // A run whose end was never recorded (the app crashed or was quit, or another chela
+            // drives the list) may still have helpers at work: the list stays until chela says
+            // every job is closed. After a recorded end none can be, so chela's answer is not
+            // needed to remove it.
+            if !self.close_jobs(id, &meta) && meta.running {
+                return Err(Problem::NotConfirmed);
+            }
+        }
         self.store.remove(id).map_err(|_| Problem::SaveFailed)?;
         Ok(Reply::Ok)
+    }
+
+    /// Cancels every job of a list this app is not running that is not closed, and asks again.
+    /// `true`: chela says they all are (or it never took the list in).
+    fn close_jobs(&self, id: &str, meta: &Meta) -> bool {
+        let (Some(exe), Ok(cwd)) = (self.exe.as_deref(), work_folder(&meta.folder)) else {
+            return false;
+        };
+        let report = match engine::report(exe, &cwd, id) {
+            Reported::Report(report) => report,
+            Reported::NoBatch => return true,
+            Reported::Failed => return false,
+        };
+        let mut open = report.rows.values().filter(|r| !r.status.is_final());
+        let Some(first) = open.next() else {
+            return true;
+        };
+        for row in std::iter::once(first).chain(open) {
+            // A refusal can be a job that just ended: the next report decides.
+            engine::cancel(exe, &cwd, row.id, row.status == Status::Active);
+        }
+        matches!(
+            engine::report(exe, &cwd, id),
+            Reported::Report(after) if after.rows.values().all(|r| r.status.is_final())
+        )
     }
 }
 
@@ -653,7 +750,7 @@ fn job_status(n: u32, row: Option<&Row>, view: &View, meta: &Meta, unknown: bool
             _ => JobStatus::Queued,
         };
     };
-    if !row.status.ended() && view.cancelling.contains(&n) {
+    if !row.status.is_final() && view.cancelling.contains(&n) {
         return JobStatus::Cancelling;
     }
     match row.status {
@@ -689,6 +786,7 @@ fn code_word(problem: Problem) -> &'static str {
         Problem::OldChela => "old_chela",
         Problem::NotFound => "not_found",
         Problem::Running => "running",
+        Problem::NotConfirmed => "not_confirmed",
         Problem::Failed => "failed",
     }
 }

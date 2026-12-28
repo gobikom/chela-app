@@ -34,7 +34,8 @@ pub(super) fn command(exe: &Path, cwd: &Path) -> Command {
     }
     cmd.env("CHELA_REQUIRE_CONFINEMENT", "1");
     cmd.current_dir(cwd).stdin(Stdio::null());
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    // Its own process group and no descriptor of the app's, as a chat's chela.
+    chela_bridge::wire::isolate_chela(&mut cmd);
     cmd
 }
 
@@ -125,7 +126,7 @@ pub(super) fn new_enough(exe: &Path) -> Option<bool> {
     cmd.arg("--version")
         .stdin(Stdio::null())
         .current_dir(std::env::temp_dir());
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    chela_bridge::wire::isolate_chela(&mut cmd);
     let out = run(cmd, DEADLINE)?;
     let text = String::from_utf8(out.stdout).ok()?;
     let version = crate::setup_cmd::parse_version(&text)?;
@@ -133,6 +134,18 @@ pub(super) fn new_enough(exe: &Path) -> Option<bool> {
         chela_bridge::wire::supported_version(version)
             && numbers(version).is_some_and(|found| found >= MIN_VERSION),
     )
+}
+
+/// Whether `exe` says it can run a list with every command tool denied
+/// (`orchestrate --no-commands`). Only a literal `true` counts: without it no list is started.
+pub(super) fn denies_commands(exe: &Path) -> bool {
+    let mut cmd = command(exe, &std::env::temp_dir());
+    key_env(&mut cmd, None, None);
+    cmd.args(["doctor", "--json"]);
+    // The exit code is not read: doctor fails for reasons that have nothing to do with this.
+    run(cmd, DEADLINE)
+        .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
+        .is_some_and(|v| v["orchestrate_no_commands"] == Value::Bool(true))
 }
 
 fn numbers(version: &str) -> Option<(u64, u64, u64)> {
@@ -184,11 +197,14 @@ pub(super) enum Status {
 }
 
 impl Status {
+    /// Nothing will run it any more, as the run sees it.
     pub(super) fn ended(self) -> bool {
-        matches!(
-            self,
-            Self::Done | Self::Failed | Self::Cancelled | Self::Stuck
-        )
+        self.is_final() || self == Self::Stuck
+    }
+
+    /// Closed for good. A stuck job is not: it can still be cancelled.
+    pub(super) fn is_final(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
     }
 }
 
