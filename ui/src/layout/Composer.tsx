@@ -155,6 +155,11 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
     // A held Enter must not open the dialog again the moment it closes.
     if (!event.repeat) submit();
   };
+  // Added files and refusals make the composer taller: bring its box and Send back into view.
+  const whole = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if ((attach?.files.length ?? 0) > 0 || attach?.refused) whole.current?.scrollIntoView?.({ block: "nearest" });
+  }, [value, attach?.files.length, attach?.refused]);
   const form = (
     <form data-composer className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); submit(); }}>
       {askBlocked && <AskNotice id={askNoticeId} composer={inputId} />}
@@ -163,7 +168,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
       <textarea ref={field} id={inputId} rows={3} value={value} placeholder={placeholder ?? t("home.placeholder")}
         readOnly={busy} aria-readonly={busy || undefined}
         onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
-        className={`${COMPOSER_INPUT} min-h-[4.5rem] max-h-40`} />
+        className={`${COMPOSER_INPUT} min-h-[4.5rem] max-h-40 [@media(max-height:700px)]:max-h-24`} />
       <div className="flex items-end gap-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           {bot ? <BotChip {...bot} disabled={busy} /> : <ContextChips folder={folder} recent={recent} onFolder={onFolder} disabled={frozen ?? busy} describedBy={folderErrorId} />}
@@ -186,7 +191,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   );
   if (!attach) return form;
   return (
-    <div className="flex flex-col gap-2">
+    <div ref={whole} className="flex flex-col gap-2">
       <AttachNotices attach={attach} />
       {form}
     </div>

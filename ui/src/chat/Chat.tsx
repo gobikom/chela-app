@@ -275,6 +275,19 @@ function SendFailed({ held, canRetry, client, onSent, onSkill, files }: { held: 
   );
 }
 
+/** Files but no words: a message still needs text, and Send says so (as Home does) rather than only greying out. */
+function WordsNeeded({ needed, children }: { needed: boolean; children: ReactNode }) {
+  const { t } = useTranslation();
+  const empty = useAuiState((s) => s.composer.text.trim() === "");
+  if (!needed || !empty) return children;
+  return (
+    <TipButton reason={t("home.reason.empty")} side="above-end" className={buttonClasses({ shape: "round" })}>
+      <span className="sr-only">{t("chat.send")}</span>
+      <SendGlyph />
+    </TipButton>
+  );
+}
+
 /** Hands the composer to `onNew`, which runs outside the provider and must restore a lost draft. */
 function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | null } }) {
   const aui = useAui();
@@ -566,15 +579,54 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (!canRetry) return;
     if (sendTyped(client, owner, message.files?.typed ?? message.text, (name) => { lastSkill.current = name; }, message.files?.list ?? []) === true) setFailedPrompt(null);
   };
+  // A waiting approval makes the composer compact (above). Focus on something it hides goes to the message box.
+  const asked = card?.id;
+  useLayoutEffect(() => {
+    if (asked === undefined) return;
+    const active = document.activeElement;
+    const box = document.getElementById(composerId);
+    const root = box?.closest("[data-composer]");
+    const hidden = active instanceof HTMLElement && (root?.querySelector("[data-attached] ul")?.contains(active) || root?.parentElement?.querySelector("[data-refusals]")?.contains(active));
+    if (hidden) box?.focus();
+  }, [asked, composerId]);
+  // The command must be seen, never the buttons alone: the log stays at its end, unless that would push the command out of
+  // view; then the command is at the top, its answers below it. Only for a log that was following the reply, not while the person searches.
+  useEffect(() => {
+    const view = conversation.current;
+    if (asked === undefined || !view || !visible) return;
+    const card = view.querySelector<HTMLElement>("[data-approval-card]");
+    if (!card) return;
+    const following = view.scrollHeight - view.scrollTop - view.clientHeight <= card.offsetHeight + parseFloat(getComputedStyle(view).paddingBottom || "0") + 32;
+    if (!following) return;
+    let frame = 0;
+    let last: number | null = null;
+    const place = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        // Scrolled by hand since: it is left where it was put.
+        if (last !== null && Math.abs(view.scrollTop - last) > 1 && view.scrollHeight - view.scrollTop - view.clientHeight > 1) return;
+        const first = card.querySelector("[data-command-box]") ?? card;
+        // Past the end is clamped to the end by the browser.
+        view.scrollTop += first.getBoundingClientRect().top - view.getBoundingClientRect().top - 8;
+        last = view.scrollTop;
+      });
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") return () => cancelAnimationFrame(frame);
+    const watch = new ResizeObserver(place);
+    watch.observe(view);
+    watch.observe(card);
+    return () => { watch.disconnect(); cancelAnimationFrame(frame); };
+  }, [asked, visible]);
   const composerProps = {
     disabled: inputDisabled,
     // #259: Esc never stops the reply; Stop is the visible button.
     cancelOnEscape: false,
     rows: 1,
     // A long draft grows to six lines, then scrolls inside the box: it must never push the page past the window.
-    maxRows: 6,
+    maxRows: cards.length > 0 ? 2 : 6,
     placeholder: t("chat.placeholder"),
-    className: "min-h-[3rem] max-h-[10rem] w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none forced-colors:focus:[outline-style:none]",
+    className: `min-h-[3rem] ${cards.length > 0 ? "max-h-[3.25rem]" : "max-h-[10rem] [@media(max-height:700px)]:max-h-24"} w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-sm placeholder:text-muted focus:outline-none forced-colors:focus:[outline-style:none]`,
   };
 
   return (
@@ -600,7 +652,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           aria-label={t("chat.log")}
           aria-live="off"
           aria-busy={running}
-          className={`flex-1 overflow-y-auto px-4 pt-4 ${LOG_ROOM} focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2`}
+          className={`min-h-16 flex-1 overflow-y-auto px-4 pt-4 ${LOG_ROOM} focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2`}
         >
           {!startFailed && (
             <ThreadPrimitive.Empty>
@@ -643,8 +695,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
         </p>
         {firstPrompt !== null && firstPromptFailed && (
-          <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} files={firstPromptDisplay?.files?.list} written={firstPromptWritten} boxEmpty={boxEmpty}
-            onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
+          <div className="min-h-14 overflow-y-auto">
+            <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} files={firstPromptDisplay?.files?.list} written={firstPromptWritten} boxEmpty={boxEmpty} boxElsewhere
+              onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
+          </div>
         )}
         {/* Always mounted, like the other live regions: the banner and the alert appear only when something is wrong. */}
         <div role="status">
@@ -684,9 +738,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div role="status" className={toast ? `mx-4 self-end rounded-md border border-line bg-raised px-2 py-1 text-xs ${toast === "failed" ? "text-warn" : "text-fg"}` : "sr-only"}>
           {toast === "copied" ? t("copy.copied") : toast === "failed" ? t("copy.failed") : ""}
         </div>
-        <div className={attach.refused ? "px-3" : undefined}><AttachNotices attach={attach} /></div>
+        {/* A waiting approval needs the room, so the refusals step aside until it is answered. */}
+        <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} /></div>
         <ComposerPrimitive.Root data-composer className={`m-3 ${COMPOSER_BOX}`}>
-          <FileChips attach={attach} />
+          <FileChips attach={attach} compact={cards.length > 0} />
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>
@@ -710,12 +765,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                 <SendGlyph />
               </TipButton>
             ) : (
-              <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
-                <Button shape="round">
-                  <span className="sr-only">{t("chat.send")}</span>
-                  <SendGlyph />
-                </Button>
-              </ComposerPrimitive.Send>
+              <WordsNeeded needed={attach.files.length > 0 && !inputDisabled}>
+                <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
+                  <Button shape="round">
+                    <span className="sr-only">{t("chat.send")}</span>
+                    <SendGlyph />
+                  </Button>
+                </ComposerPrimitive.Send>
+              </WordsNeeded>
             )}
           </div>
         </ComposerPrimitive.Root>

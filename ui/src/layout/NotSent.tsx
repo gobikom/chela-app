@@ -14,9 +14,9 @@ import { SentFiles } from "./AttachFiles";
  *   (it may already have run; never claimed as "not sent").
  * The held text is read-only; nothing is merged into any message box. "Put in message box" fills it only when empty.
  */
-export function NotSentCard({ text, files = [], written, boxEmpty, onPut, onDismiss, id }: {
+export function NotSentCard({ text, files = [], written, boxEmpty, boxElsewhere = false, filesOnly = false, onPut, onDismiss, id }: {
   /** `text` is what was typed; `files` are the added files the message carried. Copy takes both, as sent. */
-  text: string; files?: readonly AttachedFile[]; written: boolean; boxEmpty: boolean; onPut: () => void; onDismiss: () => void; id: string;
+  text: string; files?: readonly AttachedFile[]; written: boolean; boxEmpty: boolean; /** The message box meant is on New task, not on this screen. */ boxElsewhere?: boolean; /** It has no words: only files are in the way. */ filesOnly?: boolean; onPut: () => void; onDismiss: () => void; id: string;
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -43,7 +43,7 @@ export function NotSentCard({ text, files = [], written, boxEmpty, onPut, onDism
             onClick={() => { if (boxEmpty) onPut(); }}>
             {t("notsent.put")}
           </Button>
-          {!boxEmpty && <span id={reasonId} className="text-xs text-muted">{t("notsent.put_reason")}</span>}
+          {!boxEmpty && <span id={reasonId} className="text-xs text-muted">{t(boxElsewhere ? "notsent.put_reason_new_task" : filesOnly ? "notsent.put_reason_files" : "notsent.put_reason")}</span>}
           {written && <span id={cautionId} className="text-xs text-muted">{t("notsent.maybe_caution")}</span>}
           <span role="status" className="sr-only">{copied ? t("notsent.copied") : ""}</span>
         </div>

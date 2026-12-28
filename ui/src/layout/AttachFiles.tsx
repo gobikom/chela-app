@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { attachFiles, onFileDrag, type AttachedFile, type AttachSource } from "../bridge/attach";
 import { hasNativePicker } from "../bridge/desktop";
@@ -6,7 +6,7 @@ import type { FolderOutcome } from "../bridge/manager-client";
 import { spoofable } from "../bridge/management";
 import { MAX_FILES } from "../chat/files-prompt";
 import { plainText } from "../i18n/plain";
-import { FOCUS_INSET } from "../ui/Button";
+import { Button, FOCUS_INSET } from "../ui/Button";
 import { DropSurface } from "../ui/DropSurface";
 import { FileChip } from "../ui/FileChip";
 import { IconButton } from "../ui/IconButton";
@@ -51,6 +51,8 @@ export function useAttachments({ folder, value, onChange, active, disabled, mess
   const available = hasNativePicker();
   const usable = folder !== null && folder !== "";
   const files = usable && value.folder === folder ? value.files : NO_FILES;
+  // Files added for another folder: kept, not shown and not sent, and said so.
+  const elsewhere = value.files.length > 0 && value.folder !== null && value.folder !== folder ? { folder: value.folder, count: value.files.length } : null;
   const [refused, setRefused] = useState<Refused | null>(null);
   const [dragging, setDragging] = useState(false);
   // Said once to screen readers after files arrive; the number is this addition's.
@@ -105,7 +107,8 @@ export function useAttachments({ folder, value, onChange, active, disabled, mess
   useEffect(() => {
     if (!listening) return;
     const stop = onFileDrag((what) => {
-      const covered = otherModalOpen();
+      // The command palette is a modal too: nothing is added behind it.
+      const covered = otherModalOpen() || document.querySelector("[data-palette]") !== null;
       setDragging(what === "enter" && !covered);
       if (what === "drop" && !covered) void addNow.current("drop");
     });
@@ -116,13 +119,14 @@ export function useAttachments({ folder, value, onChange, active, disabled, mess
     available,
     folder,
     files,
+    elsewhere: available ? elsewhere : null,
+    removeElsewhere: () => onChange(NO_ATTACHMENTS),
     disabled,
     dragging,
     added,
     refused: refused !== null && refused.folder === folder ? refused : null,
     add: () => void add("dialog"),
     remove: (name: string) => {
-      setRefused(null);
       setAdded(0);
       onChange({ folder, files: files.filter((file) => file.name !== name) });
     },
@@ -169,9 +173,11 @@ function AddedFile({ file, onRemove }: { file: AttachedFile; onRemove?: () => vo
 }
 
 /** The files at the top of the message box, with what will happen to them. */
-export function FileChips({ attach }: { attach: Attach }) {
+export function FileChips({ attach, compact = false }: { attach: Attach; /** An approval is waiting: only the number of files stays. */ compact?: boolean }) {
   const { t } = useTranslation();
   const list = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLDivElement>(null);
+  const lineId = useId();
   // Removing a chip would drop focus to the page: it goes to the next one, or back to "Add files".
   const remove = (name: string, index: number) => {
     const box = list.current?.closest("[data-composer]");
@@ -181,17 +187,30 @@ export function FileChips({ attach }: { attach: Attach }) {
       (left[Math.min(index, left.length - 1)] ?? box?.querySelector<HTMLElement>("[data-attach]"))?.focus();
     });
   };
+  const { elsewhere } = attach;
+  const removeElsewhere = () => {
+    const box = line.current?.closest("[data-composer]");
+    attach.removeElsewhere();
+    requestAnimationFrame(() => box?.querySelector<HTMLElement>("[data-attach]")?.focus());
+  };
+  const held = elsewhere && plainText(t("attach.elsewhere", { count: elsewhere.count, folder: spoofable(elsewhere.folder) ? t("attach.other_folder") : basename(elsewhere.folder) }));
   return (
     <>
+      {/* The sentence's region stays mounted, so a folder change that holds files back is announced. */}
+      <div ref={line} data-held-elsewhere={elsewhere ? true : undefined} className={elsewhere ? "flex items-center gap-2 px-1 text-xs text-muted" : "sr-only"}>
+        <span id={lineId} role="status" className={elsewhere ? "min-w-0 flex-1 [overflow-wrap:anywhere]" : undefined}>{held}</span>
+        {elsewhere && <Button type="button" variant="secondary" size="sm" aria-describedby={lineId} onClick={removeElsewhere}>{t("attach.elsewhere_remove")}</Button>}
+      </div>
       {/* Always mounted, so what was added is announced. */}
       <p role="status" className="sr-only">{attach.added > 0 ? t("attach.added", { count: attach.added }) : ""}</p>
       {attach.available && attach.files.length > 0 && (
         <div ref={list} data-attached className="flex flex-col gap-1 px-1 pb-0.5">
-          <ul aria-label={t("attach.list")} className="m-0 flex max-h-32 list-none flex-wrap items-center gap-1.5 overflow-y-auto p-0">
+          <ul aria-label={t("attach.list")} className={`m-0 ${compact ? "hidden" : "flex"} max-h-[4.75rem] list-none flex-wrap items-center gap-1.5 overflow-y-auto p-0`}>
             {attach.files.map((file, index) => <AddedFile key={file.name} file={file} onRemove={() => remove(file.name, index)} />)}
           </ul>
-          <p className="m-0 text-xs text-muted">{t("attach.note")}</p>
-          {attach.files.some((file) => file.nameOnly) && <p className="m-0 text-xs text-warn">{t("attach.name_only_long")}</p>}
+          {/* The count says there are more than the list shows. */}
+          <p className="m-0 text-xs text-muted"><span data-file-count className="font-semibold">{t("attach.count", { count: attach.files.length })}</span>{!compact && <> · {t("attach.note")}</>}</p>
+          {!compact && attach.files.some((file) => file.nameOnly) && <p className="m-0 text-xs text-warn">{t("attach.name_only_long")}</p>}
         </div>
       )}
     </>
@@ -235,7 +254,7 @@ export function AttachNotices({ attach }: { attach: Attach }) {
   };
   return (
     // Always mounted: a region that appears already filled is often not announced.
-    <div ref={region} role="status" data-attach-notices className={notices.length === 0 ? "sr-only" : "flex flex-col gap-2"}>
+    <div ref={region} role="status" data-attach-notices className={notices.length === 0 ? "sr-only" : "flex max-h-36 min-h-14 flex-col gap-2 overflow-y-auto [@media(max-height:700px)]:max-h-28"}>
       {notices.map(({ key, title, body }, index) => (
         <Notice key={key} tone="warn" data-attach-notice={key} title={title}
           action={<IconButton data-attach-dismiss aria-label={t("attach.dismiss")} onClick={() => dismiss(key, index)}><Icon name="x" size={14} /></IconButton>}>
