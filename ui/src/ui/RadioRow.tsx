@@ -15,14 +15,16 @@ export const RadioRow = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLB
   note?: ReactNode;
   /** Right side: a Badge saying why the row is blocked, or what happens to it. */
   tag?: ReactNode;
-}>(function RadioRow({ checked, blocked = false, icon, name, note, tag, className = "", ...rest }, ref) {
+  /** The name and note wrap instead of being cut short (a note that is a whole sentence). */
+  wrap?: boolean;
+}>(function RadioRow({ checked, blocked = false, wrap = false, icon, name, note, tag, className = "", ...rest }, ref) {
   return (
     <button ref={ref} type="button" role="radio" aria-checked={checked} aria-disabled={blocked || undefined}
       className={`${ROW} ${checked ? "bg-ctl-h" : ""} ${blocked ? "cursor-default text-dim" : "text-fg"} ${className}`} {...rest}>
       {icon}
       <span className="min-w-0 flex-1 leading-[1.35]">
-        <span className="block truncate font-semibold">{name}</span>
-        {note !== undefined && <span className={`block truncate text-xs ${blocked ? "text-dim" : "text-muted"}`}>{note}</span>}
+        <span className={`block font-semibold ${wrap ? "" : "truncate"}`}>{name}</span>
+        {note !== undefined && <span className={`block ${wrap ? "" : "truncate"} text-xs ${blocked ? "text-dim" : "text-muted"}`}>{note}</span>}
       </span>
       {tag}
       {checked && <span aria-hidden="true" className="shrink-0 text-accent-t">✓</span>}

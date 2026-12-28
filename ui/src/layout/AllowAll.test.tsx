@@ -255,7 +255,9 @@ it("Settings shows Allow all as a card that cannot be picked, after what is said
   const card = document.querySelector<HTMLElement>("[data-allow-all-card]")!;
   expect(card).toHaveTextContent(en["settings.allow_desc"]);
   expect(card).toHaveTextContent(en["settings.allow_how"]);
-  expect(card.querySelector("input, button")).toBeNull();
+  // No way to pick it here: the one button starts a new task, where it is confirmed.
+  expect(card.querySelector("input")).toBeNull();
+  expect([...card.querySelectorAll("button")].map((b) => b.textContent)).toEqual([en["settings.allow_start"]]);
   // The lines about the two saved levels stay with them: nothing below the card can be read as remembering it.
   const panel = card.closest('[role="tabpanel"]')!.textContent!;
   const at = (text: string) => { expect(panel).toContain(text); return panel.indexOf(text); };

@@ -544,6 +544,11 @@ impl Watched {
         }))
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn current(&self) -> Observer {
+        self.0.get().0
+    }
+
     fn settled(&self) -> Option<Observer> {
         let (current, replacing) = self.0.get();
         (!replacing).then_some(current)

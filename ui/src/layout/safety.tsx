@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import type { SandboxPreset } from "../protocol";
 
 /**
@@ -29,8 +29,12 @@ type Choice = {
    */
   allowAll: boolean;
   setAllowAll: (allowAll: boolean) => void;
+  /** Settings asked for Home's Safety menu (to pick "Allow all" there). `menuShown` puts the request away. */
+  menuAsked: boolean;
+  askForMenu: () => void;
+  menuShown: () => void;
 };
-const ChoiceContext = createContext<Choice>({ preset: DEFAULT_SAFETY, setPreset: () => {}, ask: null, setAsk: () => {}, allowAll: false, setAllowAll: () => {} });
+const ChoiceContext = createContext<Choice>({ preset: DEFAULT_SAFETY, setPreset: () => {}, ask: null, setAsk: () => {}, allowAll: false, setAllowAll: () => {}, menuAsked: false, askForMenu: () => {}, menuShown: () => {} });
 /** Whether the host's chela can ask; `undefined` when the host has not said (the switch is then not shown). */
 const AskContext = createContext<boolean | undefined>(undefined);
 const ModeContext = createContext<SafetyMode>("unavailable");
@@ -40,7 +44,10 @@ export function SafetyProvider({ children }: { children: ReactNode }) {
   const [preset, setPreset] = useState<SafetyChoice>(DEFAULT_SAFETY);
   const [ask, setAsk] = useState<boolean | null>(null);
   const [allowAll, setAllowAll] = useState(false);
-  return <ChoiceContext.Provider value={{ preset, setPreset, ask, setAsk, allowAll, setAllowAll }}>{children}</ChoiceContext.Provider>;
+  const [menuAsked, setMenuAsked] = useState(false);
+  const askForMenu = useCallback(() => setMenuAsked(true), []);
+  const menuShown = useCallback(() => setMenuAsked(false), []);
+  return <ChoiceContext.Provider value={{ preset, setPreset, ask, setAsk, allowAll, setAllowAll, menuAsked, askForMenu, menuShown }}>{children}</ChoiceContext.Provider>;
 }
 
 export function SafetyModeProvider({ mode, askAvailable, children }: { mode: SafetyMode; askAvailable?: boolean; children: ReactNode }) {

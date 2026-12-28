@@ -17,7 +17,13 @@ export type UiCommand =
    */
   | { type: "skill_info"; id: string; name: string }
   /** Change the task's model from the next turn. The host checks `model` against its own list; the one reply is `model_switch_result` with the same `request`. */
-  | { type: "set_model"; model: string; request: string };
+  | { type: "set_model"; model: string; request: string }
+  /** Change this task's Safety level (#559). `confirm_allow_all` must be true for Allow all, every time. */
+  | { type: "set_safety"; sandbox: SandboxPreset; ask: boolean; confirm_allow_all: boolean }
+  | { type: "cancel_safety" }
+  /** Stop the reply and make the waiting change now. */
+  | { type: "safety_now" }
+  | { type: "dismiss_safety" };
 
 /** A `set_model` sent and not yet answered. */
 export type PendingSwitch = { request: string; model: string };
@@ -69,7 +75,7 @@ export type StopReason = (typeof STOP_REASONS)[number] | "unknown";
  * Codes the bridge itself sends in `error` frames (bridge/src/server.rs, lifecycle.rs, session.rs). protocol.test.ts
  * checks each literal code in those files is listed here.
  */
-export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision", "duplicate_approval", "events_lost", "input_rejected", "malformed_approval", "serialize_failed", "stale_approval", "unknown_approval", "write_failed"] as const;
+export const BRIDGE_ERROR_CODES = ["agent_stopped", "bad_command", "bad_decision", "confirm_required", "duplicate_approval", "events_lost", "input_rejected", "malformed_approval", "safety_unavailable", "serialize_failed", "stale_approval", "unknown_approval", "write_failed"] as const;
 /**
  * `approval_auto_denied.code` values (bridge/src/session.rs). #251: `duplicate_approval`: chela used an approval id
  * again in this session (every id is burned for the session), so the bridge cancelled that request for safety; the
@@ -127,6 +133,12 @@ export const MAX_COMMAND_TEXT = 2001;
 /** bridge/src/tool_detail.rs `SUBJECT_MAX`. */
 export const MAX_TOOL_SUBJECT = 200;
 const MAX_TOOL_COUNT = 1_000_000;
+
+/** A task's Safety level as the bridge states it (bridge/src/protocol.rs `SafetyLevel`). */
+export type SafetyLevel = { sandbox: SandboxPreset; ask: boolean };
+/** A change that did not happen: `kept` means chela runs again at the old level, `lost` that nothing is running. */
+export const SAFETY_OUTCOMES = ["kept", "lost"] as const;
+export type SafetyFailure = { level: SafetyLevel; outcome: (typeof SAFETY_OUTCOMES)[number] };
 
 export type UiEvent =
   | { type: "turn_started" }
@@ -229,6 +241,12 @@ export type UiEvent =
    * readable now. Never a name or a path.
    */
   | { type: "skill_info"; id: string; status: "ok"; description: string } | { type: "skill_info"; id: string; status: "none" | "unavailable" }
+  /**
+   * The whole Safety state of a task whose level can change (#559): `level` is what the running chela was started with,
+   * `pending` waits for the reply to end, `changing` is being made now.
+   */
+  | { type: "safety"; changeable: boolean; level: SafetyLevel; pending: SafetyLevel | null; changing: SafetyLevel | null; failed: SafetyFailure | null }
+  | { type: "safety_changed"; level: SafetyLevel }
   /** `id` is set only when the error answers a `preview` or `skill_info` command (it is that command's id). */
   | { type: "error"; code: string; id?: string };
 
@@ -291,12 +309,14 @@ export const EVENT_TYPES = [
   "changed_files",
   "preview",
   "skill_info",
+  "safety",
+  "safety_changed",
   "error",
 ] as const satisfies readonly UiEvent["type"][];
 
-export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model"] as const satisfies readonly UiCommand["type"][];
+export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model", "set_safety", "cancel_safety", "safety_now", "dismiss_safety"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "safety-failure|null";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -332,6 +352,8 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
   skill_info: { id: "string", status: "string", description: "string?" },
+  safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null" },
+  safety_changed: { level: "safety-level" },
   error: { code: "string", id: "string?" },
 };
 
@@ -454,6 +476,22 @@ const readPending = (value: unknown[]): PendingSwitch[] => value.flatMap((item) 
   return typeof request === "string" && modelIdOk(model) ? [{ request, model }] : [];
 });
 
+/** A `SafetyLevel` re-checked: a known preset and a literal boolean, else undefined. */
+function readSafetyLevel(value: unknown): SafetyLevel | undefined {
+  const raw = value as { sandbox?: unknown; ask?: unknown } | null | undefined;
+  const sandbox = SANDBOX_PRESETS.find((allowed) => allowed === raw?.sandbox);
+  return sandbox && typeof raw?.ask === "boolean" ? { sandbox, ask: raw.ask } : undefined;
+}
+/** null stays null; anything else that is not a level is undefined (the frame is then malformed). */
+const readOptionalLevel = (value: unknown) => (value === null ? null : readSafetyLevel(value));
+function readSafetyFailure(value: unknown): SafetyFailure | null | undefined {
+  if (value === null) return null;
+  const raw = value as { level?: unknown; outcome?: unknown } | undefined;
+  const level = readSafetyLevel(raw?.level);
+  const outcome = SAFETY_OUTCOMES.find((allowed) => allowed === raw?.outcome);
+  return level && outcome ? { level, outcome } : undefined;
+}
+
 /** A `tool_finished.exit`: an integer 1..255, else undefined. */
 const readExit = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 255 ? value : undefined;
@@ -463,6 +501,9 @@ const fieldOk = (value: unknown, field: Field) => {
   // `tool-detail` is read by `readToolDetail`: a bad or missing one fails closed to a name-only step.
   // `provider-id` of a `model_switched` is read in `classifyInner` (an odd one reads as "other").
   if (field === "skill-list?" || field === "agent-list?" || field === "instructions?" || field === "tool-detail" || field === "provider-id" || field === "command?" || field === "exit?" || field === "failure-class?" || field === "switch-list?" || field === "helper-tool" || field === "helper-text?") return true;
+  if (field === "safety-level") return readSafetyLevel(value) !== undefined;
+  if (field === "safety-level|null") return readOptionalLevel(value) !== undefined;
+  if (field === "safety-failure|null") return readSafetyFailure(value) !== undefined;
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
@@ -618,6 +659,14 @@ function classifyInner(raw: string): Classified {
     const code = ERROR_CODES.find((allowed) => allowed === record.code) ?? "unknown";
     return { kind: "known", event: typeof record.id === "string" ? { type, code, id: record.id } : { type, code } };
   }
+  // Safety state: only the fixed fields of each level survive.
+  if (type === "safety") {
+    return {
+      kind: "known",
+      event: { type, changeable: record.changeable === true, level: readSafetyLevel(record.level)!, pending: readOptionalLevel(record.pending)!, changing: readOptionalLevel(record.changing)!, failed: readSafetyFailure(record.failed)! },
+    };
+  }
+  if (type === "safety_changed") return { kind: "known", event: { type, level: readSafetyLevel(record.level)! } };
   // Project to the fixed fields, so an older bridge's `input` never rides along (#200); the detail is re-checked (#467).
   if (type === "tool_started") {
     const { id, name } = record as Extract<UiEvent, { type: "tool_started" }>;

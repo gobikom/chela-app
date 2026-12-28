@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
-import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -155,6 +155,9 @@ function withoutPreview(m: Message): Message {
 
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
 
+export type SafetyState = Omit<Extract<UiEvent, { type: "safety" }>, "type">;
+/** "Safety changed to …", drawn after the message that was last when it happened. */
+export type SafetyNote = { id: number; after: string | null; level: SafetyLevel };
 export type ModelNote = { after: string | null; from: string; model: string; provider: Provider };
 
 export type State = {
@@ -298,6 +301,11 @@ export type State = {
   unanswered: { from: string; to: string } | null;
   /** "Now using X" lines: each stands after message `after` (null: before any message). Only the engine's confirmation adds one. */
   modelNotes: ModelNote[];
+  /** The bridge's Safety state for this socket; null until it says one (the level then cannot be changed). */
+  safety: SafetyState | null;
+  safetyNotes: SafetyNote[];
+  /** Puts away a failed change when there is no chela left to tell (the bridge hears `dismiss_safety` otherwise). */
+  hideSafetyFailure: () => void;
   /** A `set_model` for `to` was written to the socket. */
   noteSwitch: (request: string, to: string) => void;
   /** It could not be written. */
@@ -524,6 +532,9 @@ export function createTaskStore(): TaskStore {
     switched: null,
     unanswered: null,
     modelNotes: [],
+    safety: null,
+    safetyNotes: [],
+    hideSafetyFailure: () => set((s) => (s.safety ? { safety: { ...s.safety, failed: null } } : {})),
     noteSwitch: (request, to) => set((s) => ({ switching: [...s.switching, { request, model: to }], asked: { ...s.asked, [request]: to }, switchFailure: null, unanswered: null })),
     switchNotSent: (to) => set({ switchFailure: { code: "refused", to } }),
     stopped: null,
@@ -544,6 +555,7 @@ export function createTaskStore(): TaskStore {
         // The new socket's `task_info` says which model is in use and which requests are still pending.
         switching: [],
         asked: {},
+        safety: null,
         // A request is per socket: one in flight is lost with it, and the open details read as unavailable, not as loading forever.
         skillOut: null,
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
@@ -698,6 +710,12 @@ export function createTaskStore(): TaskStore {
           case "earlier_steps":
             // A replay's steps older than the ones it carries: they count in the turn's totals, though no row shows them.
             return s.running ? { stepTotal: s.stepTotal + event.steps, stepFailed: s.stepFailed + event.failed } : {};
+          case "safety": {
+            const { changeable, level, pending, changing, failed } = event;
+            return { safety: { changeable, level, pending, changing, failed } };
+          }
+          case "safety_changed":
+            return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: s.messages.at(-1)?.id ?? null, level: event.level }] };
           case "model_switched":
             return switchedTo(s, event.model, event.provider);
           case "model_switch_result": {

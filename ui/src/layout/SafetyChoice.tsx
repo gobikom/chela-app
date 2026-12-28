@@ -5,7 +5,9 @@ import { useOwner } from "../bridge/owner";
 import { usePreferences } from "./preferences";
 import { SAFETY_CHOICES, useSafetyChoice, useSafetyMode, type SafetyChoice } from "./safety";
 import { Badge } from "../ui/Badge";
+import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
+import { useSection } from "./AppShell";
 
 const KEYS: Record<SafetyChoice, { title: string; desc: string }> = {
   "read-only": { title: "safety.read_only", desc: "safety.read_only_desc" },
@@ -49,7 +51,8 @@ function Fixed() {
 export function SafetyChoiceSection({ allowCard = false, note }: { allowCard?: boolean; note?: ReactNode }) {
   const { t } = useTranslation();
   const mode = useSafetyMode();
-  const { preset, setPreset } = useSafetyChoice();
+  const { preset, setPreset, askForMenu } = useSafetyChoice();
+  const { newTask } = useSection();
   const preferences = usePreferences();
   if (mode === "fixed") return <><Fixed />{note}</>;
   if (mode === "unavailable") return <><p className={NOTE}>{t("safety.unavailable")}</p>{note}</>;
@@ -99,6 +102,11 @@ export function SafetyChoiceSection({ allowCard = false, note }: { allowCard?: b
             <p className="m-0 flex flex-wrap items-center gap-2 font-semibold">{t("safety.allow_all")} <Badge>{t("settings.allow_badge")}</Badge></p>
             <p className="m-0 text-muted">{t("settings.allow_desc")}</p>
             <p className="m-0 mt-1">{t("settings.allow_how")}</p>
+            {newTask !== null && (
+              <Button variant="secondary" size="sm" className="mt-2.5" data-allow-start disabled={newTask.reason !== null}
+                onClick={() => { askForMenu(); newTask.open(); }}>{t("settings.allow_start")}</Button>
+            )}
+            {newTask?.reason && <p className="m-0 mt-1 text-xs text-muted">{newTask.reason}</p>}
           </div>
         </Card>
       )}
