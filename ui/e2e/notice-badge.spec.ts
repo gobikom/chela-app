@@ -25,6 +25,8 @@ async function expectColor(el: Locator, prop: string, want: Rgba, name: string) 
   }, { message: `${name} ${prop} ≈ rgba(${want.join(", ")})` }).toBe(true);
 }
 async function expectAxeClean(page: Page, step: string) {
+  // Sidebar rows fade to the theme's colours; axe would read a colour halfway there.
+  await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished.catch(() => undefined))));
   const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect([...passes, ...incomplete, ...violations].map((r) => r.id), `axe ran color-contrast at: ${step}`).toContain("color-contrast");
   expect(violations.filter((v) => v.id === "color-contrast").map((v) => v.nodes.map((n) => n.target.join(" ")).join(" | ")), `color-contrast at: ${step}`).toEqual([]);

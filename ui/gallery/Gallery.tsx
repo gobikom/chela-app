@@ -22,6 +22,7 @@ import { Dialog } from "../src/ui/Dialog";
 import { ScrollFade } from "../src/ui/ScrollFade";
 import { RadioRow } from "../src/ui/RadioRow";
 import { RowButton } from "../src/ui/RowButton";
+import { Progress } from "../src/ui/Progress";
 import { Segmented } from "../src/ui/Segmented";
 import { Switch } from "../src/ui/Switch";
 import { Checkbox } from "../src/ui/Checkbox";
@@ -211,6 +212,16 @@ function Checkboxes() {
       <Row label="label (TH)"><Checkbox label="แสดงงานที่ซ่อนไว้ (2)" description="ไม่พบบนเครื่องนี้" checked={false} onChange={() => {}} /></Row>
       <Row label="label + hint"><Checkbox label="Codex" description="Not found on this Mac." checked={false} onChange={() => {}} aria-disabled="true" /></Row>
       <Row label="disabled + label"><Checkbox label="Already imported" checked onChange={() => {}} disabled /></Row>
+    </Section>
+  );
+}
+
+function Progresses() {
+  return (
+    <Section primitive="Progress">
+      <Row label="none"><Progress className="w-80" value={0} max={4} label="Jobs done" valueText="0 of 4 done" /></Row>
+      <Row label="part"><Progress className="w-80" value={1} max={4} label="Jobs done" valueText="1 of 4 done" /></Row>
+      <Row label="all"><Progress className="w-80" value={4} max={4} label="Jobs done" valueText="4 of 4 done" /></Row>
     </Section>
   );
 }
@@ -495,7 +506,8 @@ export function Gallery() {
           <div className="flex gap-3">{frame("light")}{frame("dark")}</div>
         ) : (
           <>
-            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Checkboxes /><Cards /><FileChips /><DropSurfaces /><Disclosures /><RowButtons /><NavItems /><Tabs /><Tooltips /><Popovers /><Dialogs /><Fades /><Marks /><ProviderTiles /><ChatSteps /><Commands /><Icons />
+            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Checkboxes /><Cards /><FileChips /><DropSurfaces /><Disclosures />
+      <Progresses /><RowButtons /><NavItems /><Tabs /><Tooltips /><Popovers /><Dialogs /><Fades /><Marks /><ProviderTiles /><ChatSteps /><Commands /><Icons />
           </>
         )}
       </main>

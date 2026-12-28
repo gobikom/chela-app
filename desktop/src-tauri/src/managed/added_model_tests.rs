@@ -593,3 +593,14 @@ async fn an_unsafe_id_is_not_offered_and_nothing_is_written() {
     assert!(managed.added_models().is_empty());
     managed.close_listener();
 }
+
+/// Job lists ask this with no task open: the answer is the saved preference, not a task's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_read_only_is_read_before_any_task_is_open() {
+    for (sandbox, wanted) in [("read-only", true), ("workspace-write", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = serde_json::json!({"version": 1, "sandbox": sandbox});
+        let (managed, _) = start(dir.path(), &[], Some(file), &|_| false);
+        assert!(managed.safety_read_only() == wanted, "{sandbox}");
+    }
+}

@@ -14,6 +14,7 @@ mod cycle;
 mod diag;
 mod i18n;
 mod import_chat;
+mod job_lists;
 mod keys;
 mod life;
 mod managed;
@@ -131,6 +132,17 @@ pub fn run() {
             ("chat", WindowEvent::CloseRequested { api, .. }) => {
                 // Chats are kept at Quit (#483): the page saves its open tasks first, then the window closes.
                 let target = window.clone();
+                // A running job list is asked about first; a yes closes again and goes on.
+                #[cfg(unix)]
+                {
+                    let again = window.clone();
+                    if job_lists::quit::intercept(window.app_handle(), move |_| {
+                        let _ = again.close();
+                    }) {
+                        api.prevent_close();
+                        return;
+                    }
+                }
                 if chat_history::quit::intercept(window.app_handle(), move |_| {
                     let _ = target.destroy();
                 }) {
@@ -156,6 +168,7 @@ pub fn run() {
         .on_menu_event(|handle, event| {
             #[cfg(target_os = "macos")]
             if event.id().as_ref() == QUIT_ID
+                && !job_lists::quit::intercept(handle, |h| h.exit(0))
                 && !chat_history::quit::intercept(handle, |h| h.exit(0))
             {
                 handle.exit(0);
@@ -181,6 +194,7 @@ pub fn run() {
             // Where the API-key file lives (#476): the app's per-user data folder. No path is logged.
             if let Ok(dir) = app.path().app_data_dir() {
                 chat_history::init(dir.clone());
+                job_lists::init(dir.clone());
                 // Chats a dead process left open are restored first, only while this process holds the profile
                 // lock (#488); the journal of this run starts after, so a live journal is never mistaken for one.
                 chat_history::begin(
@@ -211,6 +225,7 @@ pub fn run() {
         ai_services::ai_services,
         ai_login::ai_login,
         chat_history::chat_history,
+        job_lists::job_lists,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
@@ -237,6 +252,7 @@ pub fn run() {
         ai_services::ai_services,
         ai_login::ai_login,
         chat_history::chat_history,
+        job_lists::job_lists,
         notify::notify_attention,
         notify::notify_test,
         notify::open_notification_settings,
@@ -267,6 +283,11 @@ pub fn run() {
             // Chats are kept at Quit (#483): the page saves its open tasks before anything is stopped. The exit goes on with the code it
             // came with (0 for the implicit exit after the last window).
             let code = code.unwrap_or(0);
+            #[cfg(unix)]
+            if job_lists::quit::intercept(handle, move |handle| handle.exit(code)) {
+                api.prevent_exit();
+                return;
+            }
             if chat_history::quit::intercept(handle, move |handle| handle.exit(code)) {
                 api.prevent_exit();
                 return;

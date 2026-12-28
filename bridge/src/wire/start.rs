@@ -385,11 +385,38 @@ pub async fn start(executable: &Path, cwd: &Path, model: &str) -> Result<Wire> {
     start_with(executable, cwd, model, super::WRITE_TIMEOUT).await
 }
 
+/// Starts chela as a chat start does (the host's `extra_env` included), waits until it is ready and
+/// stops it again, so a model the person is not signed in to is found before other work is started
+/// with it. Sends no prompt. The error is the fixed start text.
+pub async fn preflight(
+    executable: &Path,
+    cwd: &Path,
+    model: &str,
+    extra_env: &[(&'static str, String)],
+) -> Result<()> {
+    let wire = start_env(executable, cwd, model, extra_env, super::WRITE_TIMEOUT).await?;
+    wire.owner.stop();
+    let teardown = lifecycle::observe(&wire.owner.observer(), lifecycle::STOP_DEADLINE).await;
+    teardown
+        .into_result()
+        .map_err(|e| error(&e.to_string()).into())
+}
+
 /// `start` with an explicit stdin write timeout (tests shorten it).
 pub async fn start_with(
     executable: &Path,
     cwd: &Path,
     model: &str,
+    write_timeout: Duration,
+) -> Result<Wire> {
+    start_env(executable, cwd, model, &[], write_timeout).await
+}
+
+async fn start_env(
+    executable: &Path,
+    cwd: &Path,
+    model: &str,
+    extra_env: &[(&'static str, String)],
     write_timeout: Duration,
 ) -> Result<Wire> {
     #[cfg(unix)]
@@ -401,7 +428,7 @@ pub async fn start_with(
         model,
         DEFAULT_SANDBOX,
         false,
-        &[],
+        extra_env,
         write_timeout,
         None,
     )?;
@@ -567,7 +594,7 @@ fn claude_candidates(home: Option<&Path>) -> Vec<PathBuf> {
 
 /// The person's home: `HOME` when absolute, else the account database (the same fallback the app
 /// uses for its chela lookup, so a launch without `HOME` still finds `~/.local/bin`).
-fn home_dir() -> Option<PathBuf> {
+pub fn home_dir() -> Option<PathBuf> {
     let from_env = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|h| h.is_absolute());
@@ -670,7 +697,7 @@ fn first_runnable(places: &[PathBuf]) -> Option<PathBuf> {
 /// app's own environment does not already set `CLAUDE_BIN` (`current`), point it at the first fixed
 /// place that holds Claude Code. The path goes to the environment only: never to argv, a log or
 /// an error text (rule #21).
-fn apply_claude_bin(cmd: &mut Command, current: Option<&std::ffi::OsStr>, home: Option<&Path>) {
+pub fn apply_claude_bin(cmd: &mut Command, current: Option<&std::ffi::OsStr>, home: Option<&Path>) {
     if current.is_some() {
         return;
     }
@@ -820,6 +847,12 @@ fn cloexec_inherited_fds(limit: libc::c_int) {
             unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
         }
     }
+}
+
+/// For a chela the app starts outside a task (job lists): [`isolate_probe`].
+#[cfg(unix)]
+pub fn isolate_chela(cmd: &mut std::process::Command) {
+    isolate_probe(cmd);
 }
 
 /// For [`super::probe`]: its own process group (so a probe that does not answer is killed

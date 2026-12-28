@@ -87,13 +87,14 @@ function Recent({ flipped }: { flipped: MutableRefObject<boolean> }) {
  */
 export function Sidebar() {
   const { t } = useTranslation();
-  const { section, show, changesCount, newTask, botsSlot, collapsed } = useSection();
+  const { section, show, changesCount, newTask, botsSlot, jobListsSlot, collapsed } = useSection();
   const { openPalette } = usePalette();
   const [focusKey, setFocusKey] = useState("home");
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const flipped = useRef(false);
   const slots: Slot[] = [
     { key: "home", icon: "compose" }, { key: "search", icon: "search" }, { key: "tasks", icon: "list" },
+    ...(jobListsSlot ? [{ key: "jobs", icon: "jobs" } as const] : []),
     ...(botsSlot ? [{ key: "bots", icon: "bot" } as const] : []),
     { key: "skills", icon: "slash" }, { key: "connectors", icon: "plug" },
     { key: "changes", icon: "diff" },

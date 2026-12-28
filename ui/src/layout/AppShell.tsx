@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Changes } from "./Changes";
 import { totalOf, type ChangesGroup } from "./changes-data";
 import { Connectors } from "./Connectors";
+import { JobListsScreen } from "./jobs/JobListsScreen";
 import { Page } from "./screen";
 import { Sidebar } from "./Sidebar";
 import { Skills } from "./Skills";
@@ -23,7 +24,7 @@ import { PageTabs, type PageTab } from "../ui/PageTabs";
 import { noticeClasses, NoticeIcon } from "../ui/Notice";
 
 /** The screens the sidebar reaches. `tasks` is the task view itself (the header tabs and the sidebar both lead to it). */
-export type Section = "home" | "tasks" | "bots" | "skills" | "connectors" | "changes" | "settings";
+export type Section = "home" | "tasks" | "jobs" | "bots" | "skills" | "connectors" | "changes" | "settings";
 /** Everything `show` can open: a screen, or one tab of Settings. */
 export type Target = Section | "instructions" | "ai_services" | "safety_settings" | "display_settings" | "history_settings" | "about_settings";
 
@@ -73,6 +74,9 @@ type ShellValue = {
   setShowAllRecent: (action: (() => void) | null) => void;
   botsSlot: BotsSlot | null;
   setBotsSlot: (slot: BotsSlot | null) => void;
+  /** Job lists (desktop, managed mode): the sidebar slot is there only while the host can run them. */
+  jobListsSlot: boolean;
+  setJobListsSlot: (offered: boolean) => void;
   /** Whether this workspace can bring chats in (#492): the deck registers it, and the Settings tab, the sidebar link and the palette entry all follow it. */
   historyTab: boolean;
   setHistoryTab: (offered: boolean) => void;
@@ -82,7 +86,7 @@ const noop = () => {};
 const SectionContext = createContext<ShellValue>({
   section: "tasks", settingsTab: "ai", setSettingsTab: noop, focusHeading: false, focusRequest: 0,
   show: noop, headerSlot: null, changeGroups: [], setChangeGroups: noop, changesCount: 0, newTask: null, setNewTask: noop,
-  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, historyTab: false, setHistoryTab: noop, setSidebarMemory: noop,
+  collapsed: false, toggleSidebar: noop, recent: [], setRecent: noop, showAllRecent: noop, setShowAllRecent: noop, botsSlot: null, setBotsSlot: noop, jobListsSlot: false, setJobListsSlot: noop, historyTab: false, setHistoryTab: noop, setSidebarMemory: noop,
 });
 export const useSection = () => useContext(SectionContext);
 
@@ -145,6 +149,15 @@ export function useBotsSlot(slot: BotsSlot | null) {
   }, [unread, setBotsSlot]);
 }
 
+/** Registers the Job lists slot while the host can run them. */
+export function useJobListsSlot(offered: boolean) {
+  const { setJobListsSlot } = useSection();
+  useEffect(() => {
+    setJobListsSlot(offered);
+    return () => setJobListsSlot(false);
+  }, [offered, setJobListsSlot]);
+}
+
 /** Registers that this workspace offers Settings › Chat history (the page that imports a chat): one flag for the tab, the Recent link and the palette entry. */
 export function useChatHistoryTab(offered: boolean) {
   const { setHistoryTab } = useSection();
@@ -200,6 +213,7 @@ export function TaskView({ className, panel, children }: {
         {children}
       </div>
       {section === "changes" && <Changes />}
+      {section === "jobs" && <JobListsScreen />}
       {section === "skills" && <SkillsScreen />}
       {section === "connectors" && <ConnectorsScreen />}
       {section === "settings" && <Settings />}
@@ -260,6 +274,7 @@ function Header({ slot }: { slot: (el: HTMLElement | null) => void }) {
 const SECTION_TARGET: Record<Target, { section: Section; settings?: SettingsTab }> = {
   home: { section: "home" },
   tasks: { section: "tasks" },
+  jobs: { section: "jobs" },
   bots: { section: "bots" },
   changes: { section: "changes" },
   settings: { section: "settings" },
@@ -299,6 +314,7 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
   const setShowAllRecent = useCallback((action: (() => void) | null) => { recentAll.current = action; }, []);
   const showAllRecent = useCallback(() => { if (recentAll.current) recentAll.current(); else show("home"); }, [show]);
   const [botsSlot, setBotsSlot] = useState<BotsSlot | null>(null);
+  const [jobListsSlot, setJobListsSlot] = useState(false);
   const [historyTab, setHistoryTab] = useState(false);
   // The sidebar starts expanded. The host's remembered choice is adopted once, and only while the person has not chosen yet.
   const [collapsed, setCollapsed] = useState(false);
@@ -333,9 +349,9 @@ export function AppShell({ children, palette = <Palette /> }: { children: ReactN
   }, []);
   const value = useMemo<ShellValue>(() => ({
     ...shown, show, headerSlot, changeGroups, setChangeGroups, changesCount, newTask, setNewTask,
-    collapsed, toggleSidebar, recent, setRecent, showAllRecent, setShowAllRecent, botsSlot, setBotsSlot, historyTab, setHistoryTab, setSidebarMemory,
+    collapsed, toggleSidebar, recent, setRecent, showAllRecent, setShowAllRecent, botsSlot, setBotsSlot, jobListsSlot, setJobListsSlot, historyTab, setHistoryTab, setSidebarMemory,
     setSettingsTab: (settingsTab) => setShown((now) => ({ ...now, settingsTab, focusHeading: false })),
-  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, showAllRecent, setShowAllRecent, botsSlot, historyTab, setSidebarMemory]);
+  }), [shown, show, headerSlot, changeGroups, changesCount, newTask, collapsed, toggleSidebar, recent, showAllRecent, setShowAllRecent, botsSlot, jobListsSlot, historyTab, setSidebarMemory]);
   return (
     <SectionContext.Provider value={value}>
     <SafetyProvider>

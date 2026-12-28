@@ -769,6 +769,13 @@ impl Managed {
             .is_some_and(|session| session.preferences.notifications == Some(true))
     }
 
+    /// The saved Safety is Read only (job lists cannot keep that promise, so none start).
+    pub(crate) fn safety_read_only(&self) -> bool {
+        self.session()
+            .as_ref()
+            .is_some_and(|session| session.preferences.sandbox == Some(SafetyPreference::ReadOnly))
+    }
+
     /// Whether this session's catalog offers `model`: `apply` re-checks what the carrier
     /// checked against the snapshot (defence in depth).
     pub(crate) fn offers(&self, model: &ModelId) -> bool {

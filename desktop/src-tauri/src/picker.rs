@@ -5,7 +5,7 @@
 //! Trust boundary: the grant is one runtime capability (`capability`) for window `chat`, remote
 //! origin `http://127.0.0.1:<bridge port>/*` only (`local: false`, so a bundled `tauri://` page in
 //! that window gets nothing), and exactly the permissions `allow-pick-folder`,
-//! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat`, `allow-reread-chat`, `allow-forget-chat`, and the four settings commands of #366 (`allow-preferences-notice`, `allow-notify-test`, `allow-open-notification-settings`, `allow-recheck-setup`), `allow-connectors` (the Connectors page, `connectors.rs`) and `allow-connectors-exec` (its execution-capable operations, kept apart so the grant is auditable), `allow-skills` (the Skills on/off switches, `skills.rs`, #225), `allow-ai-services`, `allow-ai-login` (the in-app sign-in, `ai_login.rs`, #434) and `allow-chat-history` (the user-only chat history, `chat_history.rs`, #483) and `allow-attach-files` ("Add files" to a message, `attach.rs`). Each command checks the same thing again itself (`authorize`), so a
+//! `allow-notify-attention`, `allow-save-chat`, `allow-import-chat`, `allow-reread-chat`, `allow-forget-chat`, and the four settings commands of #366 (`allow-preferences-notice`, `allow-notify-test`, `allow-open-notification-settings`, `allow-recheck-setup`), `allow-connectors` (the Connectors page, `connectors.rs`) and `allow-connectors-exec` (its execution-capable operations, kept apart so the grant is auditable), `allow-skills` (the Skills on/off switches, `skills.rs`, #225), `allow-ai-services`, `allow-ai-login` (the in-app sign-in, `ai_login.rs`, #434) `allow-chat-history` (the user-only chat history, `chat_history.rs`, #483), `allow-job-lists` (job lists, `job_lists.rs`) and `allow-attach-files` ("Add files" to a message, `attach.rs`). Each command checks the same thing again itself (`authorize`), so a
 //! mistake in either layer alone does not widen it. No dialog-plugin permission is granted to any window. The picked path is only text for the
 //! New task dialog: the bridge validates it exactly like a typed path.
 use crate::notify::Lang;
@@ -142,7 +142,7 @@ pub fn capability(port: u16) -> String {
         "windows": [CHAT],
         "local": false,
         "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
-        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat", "allow-preferences-notice", "allow-notify-test", "allow-open-notification-settings", "allow-recheck-setup", "allow-connectors", "allow-connectors-exec", "allow-skills", "allow-ai-services", "allow-ai-login", "allow-chat-history", "allow-attach-files"],
+        "permissions": ["allow-pick-folder", "allow-notify-attention", "allow-save-chat", "allow-import-chat", "allow-reread-chat", "allow-forget-chat", "allow-preferences-notice", "allow-notify-test", "allow-open-notification-settings", "allow-recheck-setup", "allow-connectors", "allow-connectors-exec", "allow-skills", "allow-ai-services", "allow-ai-login", "allow-chat-history", "allow-job-lists", "allow-attach-files"],
     })
     .to_string()
 }
@@ -337,6 +337,7 @@ mod tests {
                 "allow-ai-services",
                 "allow-ai-login",
                 "allow-chat-history",
+                "allow-job-lists",
                 "allow-attach-files"
             ])
         );
@@ -369,6 +370,7 @@ mod tests {
             "allow-connectors-exec",
             "allow-skills",
             "allow-chat-history",
+            "allow-job-lists",
             "allow-attach-files",
         ] {
             assert!(!perms.iter().any(|p| p == name), "{name}");
@@ -569,6 +571,7 @@ mod tests {
             "connectors_exec",
             "skills",
             "chat_history",
+            "job_lists",
             "attach_files",
         ] {
             assert!(

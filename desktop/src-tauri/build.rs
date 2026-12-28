@@ -27,6 +27,7 @@ fn main() {
             "ai_services",
             "ai_login",
             "chat_history",
+            "job_lists",
         ]),
     ))
     .expect("failed to run tauri-build");
