@@ -309,7 +309,7 @@ function GivenBack({ composerId, restore, files, onFiles }: { composerId: string
     <div data-given-back className="max-h-64 min-h-14 overflow-y-auto">
       {notSent.map((p) => (
         <NotSentCard key={p.id} id={`${composerId}-given-${p.id}`} text={p.text} files={p.files} written={p.written}
-          body={p.written && !stopped ? t("notsent.restarted_body") : undefined}
+          body={p.written ? (stopped ? undefined : t("notsent.restarted_body")) : p.safety ? t("notsent.safety_body") : undefined}
           boxEmpty={noWords && files.length === 0} filesOnly={noWords && files.length > 0}
           onPut={() => {
             restore.current?.(p.text);
@@ -578,6 +578,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const askBlocked = useOwner((s) => s.taskInfo?.askUnmet === true) && ask !== false;
   askBlockedNow.current = askBlocked;
   const canChangeSafety = useOwner((s) => s.safety?.changeable === true);
+  // The level in use, where nothing waits: turning asking off is then told to the chat as well.
+  const settledLevel = useOwner((s) => (s.safety?.changeable && !s.safety.pending && !s.safety.changing ? s.safety.level : undefined));
   const askReason = useAskHeldReason(canChangeSafety);
   const askNoticeId = `${composerId}-ask`;
   const canRetry = connection === "open" && !holding && online && !askBlocked && !changingSafety && !messages.some((m) => m.promptStatus === "pending");
@@ -655,7 +657,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const sendSafety = useCallback((command: UiCommand) => client.send(command) === true, [client]);
   // A change picked while messages wait takes its place in the line; the line makes it through the same two paths.
   const pickModel = useCallback((model: string) => { if (!queue.takeModel(model)) switchModel(model); }, [queue, switchModel]);
-  const pickSafety = useCallback((command: UiCommand) => (command.type === "set_safety" && queue.takeSafety({ sandbox: command.sandbox, ask: command.ask }, command.confirm_allow_all, () => sendSafety({ type: "cancel_safety" }))) || sendSafety(command), [queue, sendSafety]);
+  const pickSafety = useCallback((command: UiCommand) => {
+    if (command.type === "set_safety" && queue.takeSafety({ sandbox: command.sandbox, ask: command.ask }, command.confirm_allow_all, sendSafety)) return true;
+    const stops = command.type === "safety_now" && owner.getState().running;
+    const sent = sendSafety(command);
+    // "Stop and change now" is a Stop: what waits is not sent by itself after it.
+    if (sent && stops) queue.pause("stopped");
+    return sent;
+  }, [queue, sendSafety, owner]);
   useQueueRunner({
     message: (item: MessageItem) => sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files) === true,
     model: switchModel,
@@ -797,7 +806,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </div>
         <GivenBack composerId={composerId} restore={restoreDraft} files={attach.files} onFiles={(files) => setAttachments({ folder: taskFolder, files })} />
         <SafetyStatus composer={composerId} compact={cards.length > 0} />
-        {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} /></div>}
+        {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} level={settledLevel} /></div>}
         <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />
         <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => { setFailedPrompt(null); attach.clear(); }} onSkill={(name) => { lastSkill.current = name; }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}

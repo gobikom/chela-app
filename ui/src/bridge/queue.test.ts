@@ -22,7 +22,7 @@ const end = (stop_reason = "done") => task.getState().apply({ type: "turn_ended"
 const receipt = () => task.getState().messages.forEach((m) => task.getState().settlePrompt(m.id, "queued"));
 const reply = () => { receipt(); start(); end(); };
 const safety = (level: SafetyLevel, more: { pending?: SafetyLevel | null; failed?: object | null } = {}) =>
-  task.setState({ safety: { changeable: true, level, pending: more.pending ?? null, changing: null, failed: (more.failed ?? null) as never } });
+  task.setState({ safety: { changeable: true, level, pending: more.pending ?? null, changing: null, failed: (more.failed ?? null) as never, on_command: false, command_left: false, ask_before: null } });
 const add = (...texts: string[]) => texts.forEach((text) => queue.add(text, []));
 
 beforeEach(() => {
@@ -519,7 +519,7 @@ describe("no message runs looser than what was picked (random sequences)", () =>
     /** Whether `next` is the latest pick, or the part of it that only tightens what is in force: never an older pick. */
     const current = (next: SafetyLevel) => !latest || same(next, latest.level)
       || (rank[next.sandbox] === Math.min(rank[level.sandbox], rank[latest.level.sandbox]) && next.ask === (next.sandbox !== "allow-all" && (level.ask || latest.level.ask)));
-    const publish = () => { if (online) { told = true; task.setState({ safety: { changeable: true, level, pending, changing: null, failed: null } }); } };
+    const publish = () => { if (online) { told = true; task.setState({ safety: { changeable: true, level, pending, changing: null, failed: null, on_command: false, command_left: false, ask_before: null } }); } };
     const bridgePick = (next: SafetyLevel, confirmed: boolean) => {
       history.push(`bridge ${next.sandbox}/${next.ask}`);
       expect(online && told, history.join("\n")).toBe(true);
@@ -554,7 +554,7 @@ describe("no message runs looser than what was picked (random sequences)", () =>
         history.push("refused");
         if (latest) latest.refused = true;
         pending = null;
-        if (online) { told = true; task.setState({ safety: { changeable: true, level, pending: null, changing: null, failed: { level: LEVELS[0]!, outcome: "kept" } } }); }
+        if (online) { told = true; task.setState({ safety: { changeable: true, level, pending: null, changing: null, failed: { level: LEVELS[0]!, outcome: "kept" }, on_command: false, command_left: false, ask_before: null } }); }
         return;
       }
       expect(current(pending), history.join("\n")).toBe(true);
@@ -619,5 +619,57 @@ describe("no message runs looser than what was picked (random sequences)", () =>
       queue.step(sender);
       if (!running && prompted() && roll(2)) begin();
     }
+  });
+});
+
+describe("a change the bridge holds, when the line takes a newer pick", () => {
+  const ASKING = { ...EDIT, ask: true };
+  let told: unknown[];
+  const tell = (command: unknown) => { told.push(command); };
+  const held = () => task.setState({ messages: [{ id: "h", role: "user", text: "held", promptStatus: "held" }] as never });
+  beforeEach(() => { told = []; safety(EDIT); add("a"); });
+
+  it("is taken back when no message is held there", () => {
+    safety(EDIT, { pending: READ });
+    expect(queue.takeSafety(ALL, true, tell)).toBe(true);
+    expect(told).toEqual([{ type: "cancel_safety" }]);
+  });
+
+  it("stays when a message is held and the pick is looser", () => {
+    safety(EDIT, { pending: READ });
+    held();
+    expect(queue.takeSafety(ALL, true, tell)).toBe(true);
+    expect(told).toEqual([]);
+    expect(items()).toEqual(["a", "safety:allow-all"]);
+  });
+
+  it("is replaced there when a message is held and the pick is stricter", () => {
+    safety(EDIT, { pending: ASKING });
+    held();
+    expect(queue.takeSafety(READ, false, tell)).toBe(true);
+    // Stricter sandbox, asking off: the bridge gets the stricter of both now, the rest keeps its place.
+    expect(told).toEqual([{ type: "set_safety", ...READ, ask: true, confirm_allow_all: false }]);
+    told = [];
+    expect(queue.takeSafety({ ...READ, ask: true }, false, tell)).toBe(false);
+    expect(told).toEqual([]);
+    expect(items()).toEqual(["a"]);
+  });
+
+  it("remembers what the choice it replaced said about asking, only for Allow all", () => {
+    queue.takeSafety({ ...READ, ask: true }, false, tell);
+    queue.takeSafety(ALL, true, tell);
+    expect(queue.store.getState().askWish).toBe(true);
+    queue.takeSafety(ALL, true, tell);
+    expect(queue.store.getState().askWish).toBe(true);
+    queue.takeSafety(READ, false, tell);
+    queue.takeSafety(ALL, true, tell);
+    expect(queue.store.getState().askWish).toBe(false);
+  });
+
+  it("asking for the level in use while a refusal shows is still told to the bridge", () => {
+    queue.takeSafety(READ, false, tell);
+    safety(EDIT, { failed: { level: ASKING, outcome: "cannot_ask" } });
+    expect(queue.takeSafety(EDIT, false, tell)).toBe(false);
+    expect(items()).toEqual(["a"]);
   });
 });

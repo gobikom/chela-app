@@ -7,13 +7,14 @@
 
 use crate::{
     child_owner::{Owner, Replacing, Slot},
+    descendants::Leader,
     folder::{AskCommands, Pinned},
     protocol::{SafetyFailure, SafetyLevel, SafetyOutcome, UiEvent},
     wire::{self, SandboxPreset},
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Weak},
     time::Duration,
@@ -113,6 +114,63 @@ pub(crate) struct Fresh {
     pub(crate) channel: wire::Channel,
     pub(crate) set_model: Option<bool>,
     pub(crate) session: Option<SessionId>,
+    /// The model it was started with, which is not the chat's model after a restore.
+    pub(crate) base: String,
+}
+
+/// The frame id of the switch back to the chat's model. Its answer is read here and never
+/// reaches the chat.
+const RESTORE_ID: &str = "bridge-model-restore";
+/// How long chela gets to answer that switch.
+const RESTORE_WAIT: Duration = Duration::from_secs(20);
+/// The most other events kept while waiting for the answer.
+const RESTORE_HELD: usize = 64;
+
+/// Switches a chela that is ready, and has been sent no message, to `model`. `true` only when
+/// chela said it is now on it. The switch is not news to the chat: nothing changed for it.
+async fn switch_back(fresh: &mut Fresh, model: &str) -> bool {
+    if fresh.set_model != Some(true) {
+        return false;
+    }
+    let body = serde_json::json!({ "model": model });
+    if fresh
+        .input
+        .send("set_model", Some(RESTORE_ID), body)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let mut others = VecDeque::new();
+    let answered = tokio::time::timeout(RESTORE_WAIT, async {
+        while let Some(event) = fresh.events.next_event().await {
+            match event["type"].as_str() {
+                Some("model_switch") => {}
+                Some("model_switch_result") if event["id"] == RESTORE_ID => {
+                    return matches!(event["code"].as_str(), Some("switched" | "already_active"));
+                }
+                Some("input_ack") if event["input_id"] == RESTORE_ID => {
+                    if event["status"] != "accepted" {
+                        return false;
+                    }
+                }
+                Some("process_end") => return false,
+                _ if others.len() < RESTORE_HELD => others.push_back(event),
+                _ => return false,
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    others.append(&mut fresh.events.buffered);
+    fresh.events.buffered = others;
+    answered
+}
+
+/// Whether a start failed only because chela cannot ask before running commands.
+fn cannot_ask(error: &str) -> bool {
+    error == wire::ASK_UNAVAILABLE || error == wire::ASK_REFUSED
 }
 
 /// What `process_start` must say for a start that asked for `preset`: the level shown is the one
@@ -147,11 +205,55 @@ async fn retire(slot: &Weak<Slot>) -> bool {
 pub(crate) enum LaunchFailed {
     /// Nothing is running: another start may be tried.
     Gone,
+    /// Nothing is running: the level asks before commands and this chela cannot.
+    CannotAsk,
+    /// Nothing is running: the level asks before commands and chela did not say whether it can.
+    AskUnanswered,
     /// The child could not be confirmed gone, or the task is closing: start nothing else.
     Stuck,
 }
 
 impl Relaunch {
+    /// Starts chela at `level` for a chat that started on `base` and is on `model` now. chela
+    /// only switches back to some models (`agent/` ones) when it was started with them, so it is
+    /// started with `base` again and switched to `model` before anything else is sent. When that
+    /// does not work, it is started with `model` itself: the chat can then switch to fewer
+    /// models, but it never runs on another one.
+    pub(crate) async fn launch_for(
+        &self,
+        slot: &Weak<Slot>,
+        replacing: &Arc<Replacing>,
+        base: &str,
+        model: &str,
+        level: SafetyLevel,
+        session: &SessionId,
+    ) -> Result<Fresh, LaunchFailed> {
+        if base != model {
+            match self.launch(slot, replacing, base, level, session).await {
+                Ok(mut fresh) => {
+                    if switch_back(&mut fresh, model).await {
+                        return Ok(fresh);
+                    }
+                    tracing::warn!("chela did not switch back to the chat's model");
+                    drop(fresh); // its streams first, so it can end by itself
+                    if !retire(slot).await {
+                        return Err(LaunchFailed::Stuck);
+                    }
+                }
+                // No model changes that.
+                Err(
+                    failed @ (LaunchFailed::Stuck
+                    | LaunchFailed::CannotAsk
+                    | LaunchFailed::AskUnanswered),
+                ) => {
+                    return Err(failed);
+                }
+                Err(LaunchFailed::Gone) => {}
+            }
+        }
+        self.launch(slot, replacing, model, level, session).await
+    }
+
     /// Starts chela at `level` on the same conversation. The caller has seen the old process
     /// exit; the new one is put in `slot` before anything is awaited, so a task close stops it.
     pub(crate) async fn launch(
@@ -172,6 +274,7 @@ impl Relaunch {
         let relaunch = self.clone();
         // A task closed while this thread spawns still waits for what it spawns.
         let replacing = replacing.clone();
+        let base = model.to_owned();
         let (model, session, target) = (model.to_owned(), session.clone(), slot.clone());
         let path = id_file.as_ref().map(IdFile::path);
         let spawned = tokio::task::spawn_blocking(move || {
@@ -180,6 +283,10 @@ impl Relaunch {
                 .as_ref()
                 .map(|env| env(&model))
                 .unwrap_or_default();
+            // Asked here, so that a refusal can tell "cannot" from "did not say".
+            let check = level
+                .ask
+                .then(|| wire::look(&relaunch.executable, wire::PROBE_WAIT));
             let (owner, handshake): (Owner, wire::Handshake) = wire::prepare_resumable(
                 &relaunch.executable,
                 &relaunch.folder,
@@ -188,21 +295,34 @@ impl Relaunch {
                 level.ask,
                 &extra_env,
                 relaunch.write_timeout,
-                None,
+                check.clone(),
                 wire::Resume {
                     id_file: path.as_deref(),
                     session: Some(session.as_str()),
                 },
             )
-            .ok()?;
+            .map_err(|error| {
+                if !cannot_ask(&error.to_string()) {
+                    return LaunchFailed::Gone;
+                }
+                let unanswered =
+                    check.is_some_and(|c| c.of_program(&relaunch.executable).ask_unanswered());
+                if unanswered {
+                    LaunchFailed::AskUnanswered
+                } else {
+                    LaunchFailed::CannotAsk
+                }
+            })?;
             // Stored here, not by the caller: a task closed meanwhile still stops this child.
             let stored = target.upgrade().is_some_and(|slot| slot.install(owner));
             drop(replacing);
-            Some((handshake, stored))
+            Ok((handshake, stored))
         })
         .await;
-        let Ok(Some((handshake, stored))) = spawned else {
-            return Err(LaunchFailed::Gone);
+        let (handshake, stored) = match spawned {
+            Ok(Ok(spawned)) => spawned,
+            Ok(Err(failed)) => return Err(failed),
+            _ => return Err(LaunchFailed::Gone),
         };
         if !stored {
             return Err(LaunchFailed::Stuck);
@@ -224,8 +344,13 @@ impl Relaunch {
                 channel,
                 set_model,
                 session: id_file.and_then(IdFile::read),
+                base,
             }),
             // Its streams drop first, so it can end by itself.
+            Err(error) if cannot_ask(&error.to_string()) => Err(match failed(retire(slot).await) {
+                LaunchFailed::Gone => LaunchFailed::CannotAsk,
+                other => other,
+            }),
             _ => Err(failed(retire(slot).await)),
         }
     }
@@ -254,6 +379,15 @@ pub(crate) struct Safety {
     pending: Option<SafetyLevel>,
     /// "Stop and change now": do not wait for background work.
     now: bool,
+    /// The waiting change is held by a background command and not by a reply.
+    on_command: bool,
+    /// Such a command may go on after the change: closing chela may not stop it.
+    command_left: bool,
+    /// Whether this chat was asking, or was to ask, when it last had a level that can. `None`:
+    /// it started at Allow all and never had one.
+    ask_before: Option<bool>,
+    /// What a waiting change said about asking when Allow all was picked in its place.
+    replaced_ask: Option<bool>,
     failed: Option<SafetyFailure>,
 }
 
@@ -264,6 +398,10 @@ impl Safety {
             changeable,
             pending: None,
             now: false,
+            on_command: false,
+            command_left: false,
+            ask_before: (level.sandbox != SandboxPreset::AllowAll).then_some(level.ask),
+            replaced_ask: None,
             failed: None,
         }
     }
@@ -303,6 +441,14 @@ impl Safety {
         if sandbox == SandboxPreset::AllowAll && !confirmed {
             return Err("confirm_required");
         }
+        // Allow all says nothing about asking: what was chosen and still waits is not lost.
+        self.replaced_ask = match self.pending {
+            Some(waits) if sandbox == SandboxPreset::AllowAll => match waits.sandbox {
+                SandboxPreset::AllowAll => self.replaced_ask,
+                _ => Some(waits.ask),
+            },
+            _ => None,
+        };
         self.pending = Some(level);
         self.failed = None;
         Ok(())
@@ -311,12 +457,35 @@ impl Safety {
     pub(crate) fn cancel(&mut self) {
         self.pending = None;
         self.now = false;
+        self.on_command = false;
+        self.command_left = false;
+        self.replaced_ask = None;
+    }
+
+    pub(crate) fn changeable(&self) -> bool {
+        self.changeable
     }
 
     /// Whether there is a change to hurry.
     pub(crate) fn hurry(&mut self) -> bool {
         self.now = self.pending.is_some();
         self.now
+    }
+
+    /// `true` when this is news. `command_left` counts only while a command is what is waited for.
+    pub(crate) fn set_on_command(&mut self, on_command: bool, command_left: bool) -> bool {
+        let command_left = on_command && command_left;
+        let was = (self.on_command, self.command_left);
+        (self.on_command, self.command_left) = (on_command, command_left);
+        was != (on_command, command_left)
+    }
+
+    /// What the chat says about asking changed, or its level did: `unmet` is a wish to ask that
+    /// chela could not meet.
+    pub(crate) fn remember_asking(&mut self, unmet: bool) {
+        if self.level.sandbox != SandboxPreset::AllowAll {
+            self.ask_before = Some(self.level.ask || unmet);
+        }
     }
 
     pub(crate) fn dismiss(&mut self) {
@@ -326,17 +495,24 @@ impl Safety {
     /// Takes the change to make now.
     pub(crate) fn take(&mut self) -> Option<SafetyLevel> {
         self.now = false;
+        self.on_command = false;
+        self.command_left = false;
         self.pending.take()
     }
 
     pub(crate) fn changed(&mut self, level: SafetyLevel, session_kept: bool) {
+        if level.sandbox == SandboxPreset::AllowAll
+            && let Some(chosen) = self.replaced_ask.take()
+        {
+            self.ask_before = Some(chosen);
+        }
         self.level = level;
         self.changeable = session_kept;
     }
 
     pub(crate) fn fail(&mut self, level: SafetyLevel, outcome: SafetyOutcome, session_kept: bool) {
         self.failed = Some(SafetyFailure { level, outcome });
-        self.changeable = session_kept && outcome == SafetyOutcome::Kept;
+        self.changeable = session_kept && outcome != SafetyOutcome::Lost;
     }
 
     /// The whole state, sent to every window on attach and on every change.
@@ -347,6 +523,16 @@ impl Safety {
             pending: self.pending,
             changing,
             failed: self.failed,
+            on_command: self.on_command,
+            command_left: self.command_left,
+            // With Allow all waiting, what a wish it replaced had said about asking.
+            ask_before: match self.pending {
+                Some(SafetyLevel {
+                    sandbox: SandboxPreset::AllowAll,
+                    ..
+                }) => self.replaced_ask.or(self.ask_before),
+                _ => self.ask_before,
+            },
         }
     }
 }
@@ -367,19 +553,151 @@ fn monitor_limit(input: Option<&str>) -> Duration {
     Duration::from_secs(secs)
 }
 
-/// Work chela runs that can outlive a turn and that closing the process would cut off: helpers
-/// (their start and end events) and monitors (their tool calls; chela reports no end for one, so
-/// each counts until it is stopped or its time limit passes).
+/// A `monitor_start` call's command, as chela gives it to the shell.
+fn monitor_command(input: Option<&str>) -> String {
+    input
+        .and_then(|input| serde_json::from_str::<Value>(input).ok())
+        .and_then(|input| input["command"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The most argument lists remembered for one process: a shell may replace itself with the
+/// program it was given.
+const MAX_ARGS: usize = 4;
+
+/// One command `monitor_start` announced.
+#[derive(Debug)]
+struct Monitor {
+    end: Instant,
+    command: String,
+}
+
+impl Monitor {
+    fn new(now: Instant, limit: Duration, command: String) -> Self {
+        Self {
+            end: now + limit,
+            command,
+        }
+    }
+}
+
+/// What has been seen under the chela now running, where its processes can be looked at.
+struct Watched {
+    chela: u32,
+    /// The session leaders there before anything was asked of it: not commands.
+    ready: BTreeSet<i32>,
+    /// Every session leader seen since, with the arguments it was seen with.
+    seen: BTreeMap<i32, Vec<Leader>>,
+    /// Those whose process group still has a process.
+    alive: BTreeSet<i32>,
+}
+
+impl Watched {
+    fn new(chela: u32) -> Self {
+        Self {
+            chela,
+            ready: crate::descendants::leaders(chela)
+                .iter()
+                .map(|leader| leader.pid)
+                .collect(),
+            seen: BTreeMap::new(),
+            alive: BTreeSet::new(),
+        }
+    }
+
+    fn look(&mut self) {
+        for leader in crate::descendants::leaders(self.chela) {
+            if self.ready.contains(&leader.pid) {
+                continue;
+            }
+            if self.seen.len() >= MAX_TRACKED && !self.seen.contains_key(&leader.pid) {
+                let over = self.seen.keys().find(|pid| !self.alive.contains(pid));
+                if let Some(over) = over.copied() {
+                    self.seen.remove(&over);
+                }
+            }
+            self.alive.insert(leader.pid);
+            let ran = self.seen.entry(leader.pid).or_default();
+            if ran.len() < MAX_ARGS && !ran.contains(&leader) {
+                ran.push(leader);
+            }
+        }
+        self.alive.retain(|pid| {
+            crate::descendants::leads(*pid) || !crate::descendants::group_empty(*pid)
+        });
+    }
+}
+
+/// Work chela runs that can outlive a reply and that closing the process would cut off: helpers
+/// (their start and end events) and background commands.
+///
+/// Where chela's processes can be looked at (macOS, from a version that starts each command in a
+/// session of its own), a background command is whatever is alive: a session leader chela
+/// started after it was ready, or what is left in such a leader's process group. Between replies
+/// ordinary commands have finished. What chela announces holds nothing back: an `agent/` model
+/// announces a `monitor_start` only after its whole reply, when the command may be long over.
+///
+/// Elsewhere only the announcement is known, so each monitor counts until it is stopped or its
+/// time limit passes.
+///
+/// Across chela processes it also keeps what may still be running with the access it started
+/// with ([`Background::may_run`]).
 #[derive(Default)]
 pub(crate) struct Background {
     helpers: BTreeSet<String>,
     /// `monitor_start` calls waiting for their result: call id -> time limit.
-    starting: BTreeMap<String, Duration>,
+    starting: BTreeMap<String, (Duration, String)>,
     stopping: BTreeSet<String>,
-    monitors: Vec<Instant>,
+    monitors: Vec<Monitor>,
+    watched: Option<Watched>,
+    /// Process groups that earlier chela processes left running.
+    left: BTreeSet<i32>,
+    /// A monitor was announced whose processes were never seen: nothing tells when, or
+    /// whether, it ended.
+    unseen: bool,
 }
 
 impl Background {
+    /// A chela is ready: the first one, or one started in place of the last. What was seen
+    /// under the last one is settled, and `probe` says whether this one can be looked at.
+    pub(crate) fn start(&mut self, probe: Option<u32>) {
+        let mut claimed = BTreeSet::new();
+        for monitor in &self.monitors {
+            let found = self.watched.as_ref().and_then(|watched| {
+                watched.seen.iter().find(|(pid, ran)| {
+                    !claimed.contains(*pid) && ran.iter().any(|l| l.runs(&monitor.command))
+                })
+            });
+            // Matching by text only ever spares the line: a command not matched is unseen.
+            match found {
+                Some((pid, _)) => {
+                    claimed.insert(*pid);
+                }
+                None => self.unseen = true,
+            }
+        }
+        let mut left = std::mem::take(&mut self.left);
+        if let Some(watched) = self.watched.take() {
+            left.extend(watched.alive);
+        }
+        *self = Self {
+            watched: probe
+                .filter(|_| cfg!(target_os = "macos"))
+                .map(Watched::new),
+            left,
+            unseen: self.unseen,
+            ..Self::default()
+        };
+    }
+
+    /// Whether a command started under an earlier chela may still be running. Asked right
+    /// after [`Background::start`].
+    pub(crate) fn may_run(&mut self) -> bool {
+        self.left
+            .retain(|leader| !crate::descendants::group_empty(*leader));
+        self.unseen || !self.left.is_empty()
+    }
+
     pub(crate) fn observe(&mut self, event: &Value, now: Instant) {
         let text = |key: &str| event[key].as_str().filter(|s| !s.is_empty());
         match event["type"].as_str() {
@@ -399,8 +717,8 @@ impl Background {
                 let Some(id) = text("id") else { return };
                 match event["name"].as_str() {
                     Some("monitor_start") if self.starting.len() < MAX_TRACKED => {
-                        self.starting
-                            .insert(id.to_owned(), monitor_limit(text("input")));
+                        let call = (monitor_limit(text("input")), monitor_command(text("input")));
+                        self.starting.insert(id.to_owned(), call);
                     }
                     Some("monitor_stop") if self.stopping.len() < MAX_TRACKED => {
                         self.stopping.insert(id.to_owned());
@@ -408,7 +726,10 @@ impl Background {
                     // An `agent/` model calls chela's tools over MCP: the call is reported
                     // under a shared id and no result follows, so it counts from the call.
                     Some("mcp__chela__monitor_start") if self.monitors.len() < MAX_TRACKED => {
-                        self.monitors.push(now + monitor_limit(text("input")));
+                        let input = text("input");
+                        let monitor =
+                            Monitor::new(now, monitor_limit(input), monitor_command(input));
+                        self.monitors.push(monitor);
                     }
                     Some("mcp__chela__monitor_stop") => self.drop_one_monitor(),
                     _ => {}
@@ -417,11 +738,11 @@ impl Background {
             Some("tool_result") => {
                 let Some(id) = text("id") else { return };
                 let ok = event["is_error"] != true;
-                if let Some(limit) = self.starting.remove(id)
+                if let Some((limit, command)) = self.starting.remove(id)
                     && ok
                     && self.monitors.len() < MAX_TRACKED
                 {
-                    self.monitors.push(now + limit);
+                    self.monitors.push(Monitor::new(now, limit, command));
                 }
                 if self.stopping.remove(id) && ok {
                     self.drop_one_monitor();
@@ -432,26 +753,78 @@ impl Background {
     }
 
     /// Which one stopped is not said: drop the one that would end first, so the others are
-    /// still waited for in full.
+    /// still waited for in full. Where processes are looked at, they tell what has stopped.
     fn drop_one_monitor(&mut self) {
-        self.monitors.sort_unstable();
+        if self.watched.is_some() {
+            return;
+        }
+        self.monitors.sort_by_key(|m| m.end);
         if !self.monitors.is_empty() {
             self.monitors.remove(0);
         }
     }
 
     pub(crate) fn busy(&mut self, now: Instant) -> bool {
-        self.monitors.retain(|end| *end > now);
-        !self.helpers.is_empty() || !self.monitors.is_empty()
+        !self.helpers.is_empty() || self.commands(now)
     }
 
-    /// When the next monitor's time runs out, to look again then.
-    pub(crate) fn next_end(&self) -> Option<Instant> {
-        self.monitors.iter().min().copied()
+    fn commands(&mut self, now: Instant) -> bool {
+        match &self.watched {
+            Some(watched) => !watched.alive.is_empty(),
+            None => {
+                // One whose time ran out was never seen to end.
+                let announced = self.monitors.len();
+                self.monitors.retain(|m| m.end > now);
+                self.unseen |= self.monitors.len() < announced;
+                !self.monitors.is_empty()
+            }
+        }
     }
 
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+    /// Whether chela's processes can be looked at.
+    pub(crate) fn watches(&self) -> bool {
+        self.watched.is_some()
+    }
+
+    /// Whether a command was last seen running.
+    pub(crate) fn has_commands(&self) -> bool {
+        self.watched.as_ref().is_some_and(|w| !w.alive.is_empty())
+    }
+
+    /// Whether background commands, and no helper, are what still runs.
+    pub(crate) fn only_commands(&mut self, now: Instant) -> bool {
+        self.helpers.is_empty() && self.commands(now)
+    }
+
+    /// Whether some command may go on after chela is closed: its leader is not running, or
+    /// was never seen, so closing chela may not stop it.
+    pub(crate) fn may_outlive_chela(&self) -> bool {
+        match &self.watched {
+            Some(watched) => !watched
+                .alive
+                .iter()
+                .all(|pid| crate::descendants::leads(*pid)),
+            None => !self.monitors.is_empty(),
+        }
+    }
+
+    /// Looks at what chela has running now.
+    pub(crate) fn look(&mut self) {
+        if let Some(watched) = &mut self.watched {
+            watched.look();
+        }
+    }
+
+    /// When the next monitor's time runs out, where only that ends the wait.
+    pub(crate) fn next_end(&self, now: Instant) -> Option<Instant> {
+        if self.watched.is_some() {
+            return None;
+        }
+        self.monitors
+            .iter()
+            .map(|m| m.end)
+            .filter(|end| *end > now)
+            .min()
     }
 }
 
@@ -630,7 +1003,7 @@ mod tests {
         assert!(!bg.busy(now), "not started yet");
         bg.observe(&result("m", false), now);
         assert!(bg.busy(now));
-        assert_eq!(bg.next_end(), Some(now + Duration::from_secs(5)));
+        assert_eq!(bg.next_end(now), Some(now + Duration::from_secs(5)));
         assert!(!bg.busy(now + Duration::from_secs(5)), "its time ran out");
 
         bg.observe(&start("f", "{}"), now);
@@ -645,6 +1018,234 @@ mod tests {
         );
         bg.observe(&result("s", false), now);
         assert!(!bg.busy(now));
+    }
+
+    fn announce(command: &str) -> Value {
+        let input = json!({"command":command,"timeoutSecs":45}).to_string();
+        json!({"type":"tool_call","id":"subprocess","name":"mcp__chela__monitor_start","input":input})
+    }
+
+    #[test]
+    fn a_monitor_never_seen_counts_until_its_time_limit_and_is_said_to_maybe_run() {
+        let mut bg = Background::default();
+        let now = Instant::now();
+        assert!(!bg.may_run());
+        bg.observe(&announce("sleep 60"), now);
+        assert!(bg.may_outlive_chela());
+        assert!(bg.busy(now + Duration::from_secs(44)));
+        assert!(!bg.busy(now + Duration::from_secs(45)));
+        // Its limit has passed, and it was still never seen to end.
+        bg.start(None);
+        assert!(bg.may_run());
+        // Nothing can ever tell, so a later change still says it.
+        bg.start(None);
+        assert!(bg.may_run());
+    }
+
+    #[test]
+    fn a_chat_with_no_background_command_is_never_said_to_maybe_run_one() {
+        let mut bg = Background::default();
+        let now = Instant::now();
+        bg.observe(
+            &json!({"type":"tool_call","id":"a","name":"bash","input":"{}"}),
+            now,
+        );
+        bg.observe(&json!({"type":"subagent_start","call_id":"c"}), now);
+        bg.start(None);
+        assert!(!bg.may_run());
+    }
+
+    /// A stand-in chela for the watched tests: a perl that starts, one at each line it is given,
+    /// a shell with that command in a session of its own, says its pid, and reaps what ends.
+    #[cfg(target_os = "macos")]
+    struct Chela {
+        child: std::process::Child,
+        said: std::io::BufReader<std::process::ChildStdout>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Chela {
+        fn new() -> Self {
+            use std::{
+                os::unix::process::CommandExt,
+                process::{Command, Stdio},
+            };
+            let script = "use POSIX; $| = 1; $SIG{CHLD} = 'IGNORE'; while (my $c = <STDIN>) { chomp $c; my $p = fork(); if ($p == 0) { POSIX::setsid(); exec '/bin/sh', '-c', $c } print \"$p\\n\" }";
+            let mut child = Command::new("/usr/bin/perl")
+                .args(["-e", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let said = std::io::BufReader::new(child.stdout.take().unwrap());
+            Self { child, said }
+        }
+
+        /// Starts `command` and returns once it runs it, leading its session.
+        fn run(&mut self, command: &str) -> i32 {
+            use std::io::{BufRead, Write};
+            writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
+            let mut line = String::new();
+            self.said.read_line(&mut line).unwrap();
+            let pid = line.trim().parse().unwrap();
+            while !crate::descendants::leaders(self.child.id())
+                .iter()
+                .any(|leader| leader.pid == pid && leader.runs(command))
+            {
+                std::thread::yield_now();
+            }
+            pid
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Chela {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn end(group: i32) {
+        // SAFETY: a group this test's own stand-in started.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        while !crate::descendants::group_empty(group) {
+            std::thread::yield_now();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_is_alive_is_a_command_announced_or_not() {
+        let mut chela = Chela::new();
+        let before = chela.run("sleep 60; true");
+        let mut bg = Background::default();
+        bg.start(Some(chela.child.id()));
+        let now = Instant::now();
+        bg.look();
+        assert!(
+            !bg.busy(now),
+            "what was there when chela was ready is no command"
+        );
+
+        // Never announced, as when a reply is stopped before chela says what it called.
+        let command = chela.run("sleep 60; true");
+        bg.look();
+        assert!(bg.busy(now + Duration::from_secs(24 * 3600)));
+        assert!(!bg.may_outlive_chela(), "its leader runs");
+        end(command);
+        bg.look();
+        assert!(!bg.busy(now));
+        bg.start(None);
+        assert!(!bg.may_run());
+        end(before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_monitor_announced_after_it_ended_holds_nothing() {
+        let mut chela = Chela::new();
+        let mut bg = Background::default();
+        bg.start(Some(chela.child.id()));
+        let command = "sleep 60; true";
+        let pid = chela.run(command);
+        bg.look();
+        end(pid);
+        bg.look();
+        let now = Instant::now();
+        bg.observe(&announce(command), now);
+        assert!(!bg.busy(now), "it is over, whatever its limit");
+        assert_eq!(bg.next_end(now), None);
+        bg.start(None);
+        assert!(!bg.may_run(), "it was seen, and seen to end");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_monitor_nothing_alive_is_found_for_holds_nothing_and_is_said_to_maybe_run() {
+        let chela = Chela::new();
+        let mut bg = Background::default();
+        bg.start(Some(chela.child.id()));
+        let now = Instant::now();
+        bg.observe(&announce("server & echo started"), now);
+        bg.look();
+        assert!(!bg.busy(now));
+        bg.start(None);
+        assert!(bg.may_run());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_group_left_running_is_waited_for_then_kept_until_it_is_empty() {
+        let mut chela = Chela::new();
+        let mut bg = Background::default();
+        bg.start(Some(chela.child.id()));
+        // The shell waits to be looked at, leaves a server behind, and ends.
+        let gate = tempfile::tempdir().unwrap();
+        let go = gate.path().join("go");
+        let group = chela.run(&format!(
+            "while [ ! -e {} ]; do sleep 0.02; done; sleep 60 >/dev/null 2>&1 &",
+            go.display()
+        ));
+        bg.look();
+        std::fs::write(&go, "").unwrap();
+        while crate::descendants::leads(group) {
+            std::thread::yield_now();
+        }
+        bg.look();
+        let now = Instant::now();
+        assert!(bg.busy(now), "what it left is still in its group");
+        assert!(bg.only_commands(now));
+        assert!(bg.may_outlive_chela());
+
+        // Changed now: the next chela does not wait for it, and it is said.
+        bg.start(Some(chela.child.id()));
+        bg.look();
+        assert!(!bg.busy(now));
+        assert!(bg.may_run());
+        bg.start(Some(chela.child.id()));
+        assert!(bg.may_run(), "a change does not clear it");
+        end(group);
+        assert!(!bg.may_run(), "known to be gone");
+    }
+
+    #[test]
+    fn allow_all_keeps_what_was_said_about_asking() {
+        let asking = |ask| SafetyLevel {
+            sandbox: SandboxPreset::WorkspaceWrite,
+            ask,
+        };
+        let allow_all = level(SandboxPreset::AllowAll);
+        assert_eq!(Safety::new(allow_all, true).ask_before, None);
+        assert_eq!(Safety::new(asking(true), true).ask_before, Some(true));
+
+        let mut s = Safety::new(asking(false), true);
+        s.remember_asking(true);
+        assert_eq!(s.ask_before, Some(true), "an unmet wish");
+        s.level = allow_all;
+        s.remember_asking(false);
+        assert_eq!(s.ask_before, Some(true), "Allow all says nothing of it");
+    }
+
+    #[test]
+    fn with_allow_all_waiting_a_window_is_told_of_the_wish_it_replaced() {
+        let told = |s: &Safety| match s.event(None) {
+            UiEvent::Safety { ask_before, .. } => ask_before,
+            _ => None,
+        };
+        let mut s = safety();
+        s.remember_asking(false);
+        s.pick(SandboxPreset::WorkspaceWrite, true, false).unwrap();
+        s.pick(SandboxPreset::AllowAll, false, true).unwrap();
+        assert_eq!(told(&s), Some(true));
+        s.pick(SandboxPreset::ReadOnly, false, false).unwrap();
+        assert_eq!(
+            told(&s),
+            Some(false),
+            "replaced: what was said before holds"
+        );
     }
 
     #[test]

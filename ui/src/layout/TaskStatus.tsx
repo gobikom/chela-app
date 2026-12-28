@@ -90,7 +90,8 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const folder = useOwner((s) => s.taskInfo?.folder ?? null);
   const known = useOwner((s) => s.taskInfo !== null);
   const data = useOwner((s) => s.changes);
-  const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only");
+  // Read only for all of its life: a task that could write before may have changed files then.
+  const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only" && !s.taskInfo.wasWritable);
   const allowAll = useOwner((s) => s.taskInfo?.sandbox === "allow-all");
   const preview = useOwner((s) => s.preview);
   const openPreview = usePreviewOpener(client);

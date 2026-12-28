@@ -2023,7 +2023,10 @@ async fn a_launch_check_without_an_answer_leaves_the_ask_wish_unmet() {
             )
             .unwrap();
         let checked = managed.check_chela(std::time::Duration::from_millis(500));
-        assert!(checked.is_some_and(|check| !check.answered()), "{doctor}");
+        assert!(
+            checked.as_ref().is_some_and(|check| !check.answered()),
+            "{doctor}"
+        );
         assert_eq!(managed.launch_start_checked(checked).ask, want, "{doctor}");
         managed.close_listener();
     }
@@ -2076,7 +2079,7 @@ async fn a_start_that_cannot_be_prepared_asks_chela_again_once() {
         crate::life::Activated::Published
     ));
     assert!(life.revealed());
-    assert!(managed.refresh_ask_availability());
+    assert!(managed.refresh_ask_availability(LAUNCH_CHECK_WAIT));
     assert_eq!(managed.ask_available(), Some(true));
 
     let asking = TaskStart {
@@ -2086,7 +2089,10 @@ async fn a_start_that_cannot_be_prepared_asks_chela_again_once() {
     let rechecks = std::cell::Cell::new(0);
     let recheck = || {
         rechecks.set(rechecks.get() + 1);
-        assert!(managed.refresh_ask_availability(), "the answer changed");
+        assert!(
+            managed.refresh_ask_availability(LAUNCH_CHECK_WAIT),
+            "the answer changed"
+        );
     };
     // The same path, now a chela without the channel.
     fs::write(&exe, "#!/bin/sh\nexit 2\n").unwrap();
@@ -2095,7 +2101,7 @@ async fn a_start_that_cannot_be_prepared_asks_chela_again_once() {
     assert_eq!(rechecks.get(), 1);
     assert_eq!(managed.ask_available(), Some(false));
     // Nothing changed since: a further check publishes nothing, so there is nothing to repeat.
-    assert!(!managed.refresh_ask_availability());
+    assert!(!managed.refresh_ask_availability(LAUNCH_CHECK_WAIT));
     managed.close_listener();
 }
 

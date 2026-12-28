@@ -1,5 +1,5 @@
 import { useId, useState, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
-import { safetyOrder, useQueuedSafety, useQueueState } from "../chat/QueuePanel";
+import { safetyOrder, useQueue, useQueuedSafety, useQueueState } from "../chat/QueuePanel";
 import { levelInForce, messagesWaiting } from "../bridge/queue";
 import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
@@ -48,6 +48,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   const { newTask } = useSection();
   const { ask: savedAsk } = useSafetyChoice();
   const askAvailable = useAskAvailable();
+  const unmet = useOwner((s) => s.taskInfo?.askUnmet === true);
   const confined = useOwner((s) => s.taskInfo?.confined === true);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const { level } = safety;
@@ -59,10 +60,21 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   const pending = queued ?? safety.pending;
   const inLine = useQueueState((q) => messagesWaiting(q.items) > 0);
   const inForce = useOwner(levelInForce);
+  const handed = useQueueState((q) => q.applying !== null && q.applying.id === waitingRow?.id);
   // Where a waiting choice stands, said as it is: before the waiting messages, after them, or both.
   const order = queued && inLine && inForce ? safetyOrder(queued, inForce) : null;
-  const waitsTag = !queued ? "safety.change.pending_tag" : order === "before" ? "queue.before_waiting" : order === "split" ? "queue.split_tag" : order === "after" ? "queue.after_waiting" : "safety.change.pending_tag";
-  const cancel = () => { if (waitingRow) actions.request(level, anchor); else actions.send({ type: "cancel_safety" }); };
+  // The bridge waiting on a command speaks for the choice it holds, not for one that still waits in the line.
+  const onCommand = safety.on_command && (!queued || handed);
+  const waitsTag = onCommand ? "safety.change.pending_tag_command" : !queued ? "safety.change.pending_tag" : order === "before" ? "queue.before_waiting" : order === "split" ? "queue.split_tag" : order === "after" ? "queue.after_waiting" : "safety.change.pending_tag";
+  const queue = useQueue();
+  const askWish = useQueueState((q) => q.askWish);
+  // A choice that only waits here is taken out of the line; asking for the level in use again would, at Allow all, ask to
+  // confirm it.
+  const cancel = () => {
+    if (waitingRow) queue.remove(waitingRow.id);
+    if (!waitingRow || safety.pending) actions.send({ type: "cancel_safety" });
+    else if (safety.failed) actions.send({ type: "dismiss_safety" });
+  };
   // Opened from the Safety chip: the focus starts on the level in use. The panel's own first focus runs before this.
   const levels = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -84,8 +96,14 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
       if (pending || refused) cancel();
       return;
     }
-    // Coming from "Allow all", which never asks, the person's own choice for new tasks says whether to ask.
-    const ask = sandbox === "allow-all" ? false : pending && pending.sandbox !== "allow-all" ? pending.ask : all ? savedAsk === true && askAvailable === true : level.ask;
+    // Coming from "Allow all", which never asks, this chat goes back to what it did about asking before; the
+    // choice for new tasks speaks only for a chat that started there. A wish this task could not meet, or one
+    // chela cannot meet now, is still sent: the change is then refused and says why, and is never made with
+    // commands running unasked.
+    const ask = sandbox === "allow-all" ? false
+      : pending && pending.sandbox !== "allow-all" ? pending.ask
+      : all || pending?.sandbox === "allow-all" ? askWish ?? safety.ask_before ?? savedAsk === true
+      : unmet || level.ask;
     actions.request({ sandbox, ask }, opener);
   };
 

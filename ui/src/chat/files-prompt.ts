@@ -24,3 +24,22 @@ export function composeWithFiles(text: string, files: readonly AttachedFile[]): 
   const list = `${FILES_HEADER}\n${files.slice(0, MAX_FILES).map((file) => `- ${quoteName(file.name)}`).join("\n")}`;
   return text === "" ? list : `${text}\n\n${list}`;
 }
+
+/**
+ * The reverse of `composeWithFiles`, for a saved chat (which keeps only the sent text): the typed words and the file
+ * names, so the person sees what they saw. `null` unless the text ends in exactly the list this writes.
+ */
+export function splitFiles(sent: string): { typed: string; names: string[] } | null {
+  const at = sent.lastIndexOf(FILES_HEADER);
+  if (at !== 0 && !(at > 0 && sent.slice(at - 2, at) === "\n\n")) return null;
+  const lines = sent.slice(at + FILES_HEADER.length).split("\n");
+  if (lines.shift() !== "" || lines.length === 0 || lines.length > MAX_FILES) return null;
+  const names: string[] = [];
+  for (const line of lines) {
+    let name: unknown;
+    try { name = line.startsWith('- "') ? JSON.parse(line.slice(2)) : null; } catch { return null; }
+    if (typeof name !== "string" || name === "" || `- ${quoteName(name)}` !== line) return null;
+    names.push(name);
+  }
+  return new Set(names).size === names.length ? { typed: sent.slice(0, Math.max(0, at - 2)), names } : null;
+}

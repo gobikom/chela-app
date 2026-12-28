@@ -35,7 +35,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       const queue = page.locator("[data-queue]");
       const rows = queue.locator("li");
       await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
-      bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null });
+      bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null });
 
       bridge.holdTurn = true;
       await composer.fill(first);

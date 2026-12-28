@@ -1,4 +1,6 @@
 import { useTranslation } from "react-i18next";
+import { useSafetyActions } from "../chat/SafetyChange";
+import type { SafetyLevel } from "../protocol";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { useSection } from "./AppShell";
@@ -17,18 +19,21 @@ export function useAskHeldReason(changeable = false): string {
  * Asking is on but cannot be done here: says so before anything is sent, with the one way on. Nothing runs unasked by itself.
  * `id` names the sentence, so the held Send can point at it; `composer` is the message box this notice belongs to.
  */
-export function AskNotice({ id, composer, changeable = false }: { id: string; composer: string; changeable?: boolean }) {
+export function AskNotice({ id, composer, changeable = false, level }: { id: string; composer: string; changeable?: boolean; level?: SafetyLevel }) {
   const { t } = useTranslation();
   const { setAsk } = useSafetyChoice();
   const preferences = usePreferences();
   const { newTask } = useSection();
   const canAsk = useAskAvailable() === true;
   const reason = useAskHeldReason(changeable);
+  const actions = useSafetyActions();
   const turnOff = () => {
     // The button goes away with the notice: hand focus to the message box before it does.
     document.getElementById(composer)?.focus();
     setAsk(false);
     preferences?.change({ askCommands: false });
+    // Said to the chat too, so that a later change of its level does not ask for what was turned off.
+    if (level) actions?.request({ sandbox: level.sandbox, ask: false }, null);
   };
   const action = canAsk
     ? newTask && <Button variant="secondary" size="sm" onClick={newTask.open}>{t("newtask.title")}</Button>

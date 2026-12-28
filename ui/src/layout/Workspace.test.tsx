@@ -204,6 +204,15 @@ it("shows the fixed line for a Read only task, winning over everything, in Engli
   expect(within(screen.getByRole("region", { name: "ไฟล์ที่เปลี่ยน" })).getByText("งานนี้ตั้งเป็นดูได้อย่างเดียว chela จึงเปลี่ยนไฟล์ไม่ได้")).toBeInTheDocument();
 });
 
+it("shows what changed for a task that could write before it became Read only", () => {
+  render(<Workspace />, { wrapper });
+  act(() => useStore.getState().apply({ type: "task_info", folder: "~/x", sandbox: "read-only", was_writable: true, model: null, provider: "chatgpt", skills: null, connectors: null, confined: true }));
+  frame({ files: ["a.txt"], unlisted: true });
+  expect(changes().queryByText(/can't change files/)).not.toBeInTheDocument();
+  expect(changes().getByRole("status")).toHaveTextContent("1");
+  expect(changes().getByText(/ran commands/)).toBeInTheDocument();
+});
+
 it("says nothing changed only when nothing is known or possible; unlisted alone drops the empty line", () => {
   render(<Workspace />, { wrapper });
   const empty = "chela hasn't changed any files in this task yet.";

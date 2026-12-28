@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { composeWithFiles, FILES_HEADER, MAX_FILES, quoteName } from "./files-prompt";
+import { composeWithFiles, FILES_HEADER, MAX_FILES, quoteName, splitFiles } from "./files-prompt";
 
 const file = (name: string) => ({ name, nameOnly: false });
 const HOSTILE = [
@@ -33,5 +33,28 @@ describe("composeWithFiles", () => {
 
   it("does not say the files were read", () => {
     expect(FILES_HEADER).toContain("not the contents");
+  });
+});
+
+describe("splitFiles", () => {
+  const files = (...names: string[]) => names.map((name) => ({ name }) as Parameters<typeof composeWithFiles>[1][number]);
+  it.each([
+    ["typed words and files", "hello", ["a.txt", "dir/b c.md"]],
+    ["files alone", "", ["a.txt"]],
+    ["a name with quotes, controls and a line break", "two\n\nparagraphs", ["q\"u\\o\u202e.txt", "x\ny"]],
+    ["typed words that quote the header", `${FILES_HEADER}\nmine`, ["a.txt"]],
+  ])("reads back %s", (_name, typed, names) => {
+    expect(splitFiles(composeWithFiles(typed, files(...names)))).toEqual({ typed, names });
+  });
+  it.each([
+    ["a plain message", "hello"],
+    ["the header alone", FILES_HEADER],
+    ["the header inside a sentence", `see ${FILES_HEADER}\n- "a"`],
+    ["words after the list", `${FILES_HEADER}\n- "a"\nmore`],
+    ["a name this app would have escaped", `${FILES_HEADER}\n- "a\u202e"`],
+    ["a name listed twice", `${FILES_HEADER}\n- "a"\n- "a"`],
+    ["an unfinished quote", `${FILES_HEADER}\n- "a`],
+  ])("leaves %s as it is", (_name, text) => {
+    expect(splitFiles(text)).toBeNull();
   });
 });

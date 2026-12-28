@@ -163,7 +163,8 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
                     <p className="m-0 min-w-0 flex-1 py-1.5 text-13 [overflow-wrap:anywhere]">
                       {words}
                       {item.failed && <span className="ms-2 text-warn">{t("queue.change_failed")}</span>}
-                      {!item.failed && when !== "after" && <span className="block text-xs text-muted">{t(when === "before" ? "queue.before_note" : "queue.split_note")}</span>}
+                      {/* Once handed over, the Safety notice says what it waits for: a reply, or a background command. */}
+                      {!item.failed && when !== "after" && applying !== item.id && <span className="block text-xs text-muted">{t(when === "before" ? "queue.before_note" : "queue.split_note")}</span>}
                     </p>
                     <IconButton data-action="remove" aria-label={t("queue.cancel_change", { change: words })} title={t("queue.cancel_change", { change: words })}
                       disabled={applying === item.id} onClick={() => remove(item.id)}>

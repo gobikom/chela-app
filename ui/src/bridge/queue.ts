@@ -11,6 +11,9 @@
  * every waiting message, also in a paused line. Whatever it loosens keeps its place: after the messages that waited when it
  * was picked.
  *
+ * A message the bridge already holds for a waiting change must not be let go to run at a looser level: the bridge's change
+ * is then not taken back, only replaced by a stricter one.
+ *
  * Invariants: only the head is ever sent; it leaves the line before it is written (so it is sent at most once); nothing
  * is sent while a reply is owed or running or chela waits for an approval; anything but a clean end of a reply pauses the
  * line.
@@ -43,6 +46,11 @@ export type QueueState = {
   applying: Applying | null;
   /** A prompt was written and its reply has not started. */
   owed: boolean;
+  /**
+   * What a choice replaced by "Allow all" said about asking, which never asks itself: the bridge does the same for a
+   * change it holds, and it cannot know of one that only waited here. Read only at, or with a wait for, "Allow all".
+   */
+  askWish: boolean | null;
   said: Said | null;
 };
 
@@ -56,6 +64,10 @@ type Applying = {
   failed?: SafetyState["failed"];
   askUnmet?: boolean;
 };
+
+export type BridgeSafety =
+  | { type: "cancel_safety" | "dismiss_safety" }
+  | ({ type: "set_safety"; confirm_allow_all: false } & SafetyLevel);
 
 export type Sender = {
   /** True when the prompt was written. */
@@ -75,8 +87,8 @@ export type Queue = {
   pause: (reason: PauseReason) => void;
   /** A change picked while messages wait: true when the line took it (the caller then sends nothing). */
   takeModel: (model: string) => boolean;
-  /** `cancelPending` takes back a level that already waits in the bridge: the line now holds the latest pick. */
-  takeSafety: (level: SafetyLevel, confirmed: boolean, cancelPending?: () => void) => boolean;
+  /** `tell` changes what the bridge still holds, when the line takes over the latest pick. */
+  takeSafety: (level: SafetyLevel, confirmed: boolean, tell?: (command: BridgeSafety) => void) => boolean;
   /** Send what may be sent now: at most one message or one change. */
   step: (send: Sender) => void;
 };
@@ -117,7 +129,7 @@ export const heldForSafety = (queue: Pick<QueueState, "items">, s: State): boole
 let ids = 0;
 
 function createQueue(task: TaskStore): Queue {
-  const store = createStore<QueueState>(() => ({ items: [], paused: null, editing: null, applying: null, owed: false, said: null }));
+  const store = createStore<QueueState>(() => ({ items: [], paused: null, editing: null, applying: null, owed: false, askWish: null, said: null }));
   let spoken = 0;
   /** The level last known to be in force: a lost socket leaves the present one unknown until the bridge says it again. */
   let lastKnown = levelInForce(task.getState());
@@ -323,22 +335,48 @@ function createQueue(task: TaskStore): Queue {
       lineUpModel({ kind: "model", id: `q${++ids}`, model });
       return true;
     },
-    takeSafety: (level, confirmed, cancelPending) => {
-      const { items, applying } = store.getState();
+    takeSafety: (level, confirmed, tell) => {
+      const { items, applying, askWish } = store.getState();
       const others = items.filter((item) => item.kind !== "safety");
-      const had = others.length < items.length;
-      const handed = items.some((item) => item.kind === "safety" && item.id === applying?.id);
-      const inBridge = handed || task.getState().safety?.pending != null;
+      const row = items.find((item): item is SafetyItem => item.kind === "safety");
+      const had = row !== undefined;
+      const handed = had && row.id === applying?.id;
+      const s = task.getState();
+      // What the bridge holds, also when it has not said so yet.
+      const pending = s.safety?.pending ?? (handed ? applying?.level ?? null : null);
+      const inBridge = handed || s.safety?.pending != null;
       const replaced = handed ? { applying: null } : {};
-      const inForce = levelInForce(task.getState());
+      const inForce = levelInForce(s);
+      if (level.sandbox === "allow-all" && inForce?.sandbox !== "allow-all" && !(row?.failed && row.level.sandbox === "allow-all")) {
+        const waiting = (row && !row.failed ? row.level : null) ?? pending;
+        store.setState({ askWish: !waiting ? null : waiting.sandbox !== "allow-all" ? waiting.ask : askWish ?? s.safety?.ask_before ?? null });
+      }
       const back = inForce !== null && same(inForce, level);
       // With no message waiting the bridge keeps the order itself (latest replaces), and the level in use cancels there.
       if (back || messagesWaiting(items) === 0) {
         if (had) put(others, { ...replaced, said: say("queue.said.change_removed") });
-        return back && had && !inBridge;
+        // The bridge is told as well when it holds a change, shows a refusal, or still owes a wish to ask.
+        return back && had && !inBridge && !s.safety?.failed && s.taskInfo?.askUnmet !== true;
       }
-      if (inBridge) cancelPending?.();
-      put([...others, { kind: "safety", id: `q${++ids}`, level, confirmed }], { ...replaced, said: say("queue.said.change_added") });
+      const line = () => put([...others, { kind: "safety", id: `q${++ids}`, level, confirmed }], { ...replaced, said: say("queue.said.change_added") });
+      const held = s.messages.some((m) => m.promptStatus === "held" || m.promptStatus === "pending");
+      if (inBridge && held) {
+        // Taking the bridge's change back would send the held message at the level in use.
+        const first = pending && tightenFirst(level, pending);
+        if (first) {
+          // All of the pick is stricter than what waits there: the bridge takes it, as it would with no queue.
+          if (same(first, level)) {
+            if (had) put(others, { ...replaced, said: say("queue.said.change_removed") });
+            return false;
+          }
+          tell?.({ type: "set_safety", ...first, confirm_allow_all: false });
+        }
+      } else if (inBridge) {
+        tell?.({ type: "cancel_safety" });
+      }
+      // The line has the latest pick now, so an older refusal is over.
+      if (s.safety?.failed && s.safety.failed.outcome !== "lost") tell?.({ type: "dismiss_safety" });
+      line();
       return true;
     },
   };
