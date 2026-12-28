@@ -12,7 +12,7 @@ use crate::keys::KeyProvider;
 use crate::notify::Lang;
 use chela_bridge::folder::{self, FolderError};
 use chela_bridge::wire::SandboxPreset;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -279,6 +279,7 @@ impl Cx<'_> {
                 total: 0,
                 done: 0,
                 failed: 0,
+                cancelled: 0,
                 waiting: 0,
             };
         };
@@ -291,13 +292,15 @@ impl Cx<'_> {
             total,
             done: 0,
             failed: 0,
+            cancelled: 0,
             waiting: 0,
         };
         if !view.running
             && let Some(ended) = meta.ended
         {
-            (summary.state, summary.done, summary.failed) =
-                (ListState::Finished, ended.done, ended.failed);
+            summary.state = ListState::Finished;
+            (summary.done, summary.failed) = (ended.done, ended.failed);
+            summary.cancelled = ended.cancelled;
             return summary;
         }
         let reported = self.report(&summary.id, meta);
@@ -321,24 +324,49 @@ impl Cx<'_> {
         };
         summary.done = count(Status::Done);
         summary.failed = count(Status::Failed) + count(Status::Stuck);
+        summary.cancelled = count(Status::Cancelled);
         summary.waiting = count(Status::Waiting);
         summary.state = if view.running {
             ListState::Running
+        } else if !self.held_elsewhere(meta, &rows).is_empty() {
+            ListState::Elsewhere
         } else {
             settled(meta, &rows)
         };
         if summary.state == ListState::Finished && report.is_some() {
-            self.keep_ended(&summary.id, summary.done, summary.failed, total);
+            let ended = Ended {
+                done: summary.done,
+                failed: summary.failed,
+                cancelled: summary.cancelled,
+                total,
+            };
+            self.keep_ended(&summary.id, ended);
         }
         summary
     }
 
-    fn keep_ended(&self, id: &str, done: u32, failed: u32, total: u32) {
-        let ended = Ended {
-            done,
-            failed,
-            total,
+    /// The jobs (by number) that a worker this app is not running still holds: after a crash or a
+    /// force quit chela goes on. Asked only of a list whose run has no recorded end.
+    fn held_elsewhere(&self, meta: &Meta, rows: &[Option<&Row>]) -> HashSet<u32> {
+        let mut held = HashSet::new();
+        if !meta.running || meta.dropped {
+            return held;
+        }
+        let (Some(exe), Ok(cwd)) = (self.exe.as_deref(), work_folder(&meta.folder)) else {
+            return held;
         };
+        for (at, row) in rows.iter().enumerate() {
+            if let Some(row) = row
+                && row.status == Status::Active
+                && engine::working(exe, &cwd, row.id)
+            {
+                held.insert(at as u32 + 1);
+            }
+        }
+        held
+    }
+
+    fn keep_ended(&self, id: &str, ended: Ended) {
         // Only a shortcut for the list screen: a failed write costs one more report.
         let _ = self.store.update(id, |meta| {
             meta.ended = Some(ended);
@@ -378,12 +406,19 @@ impl Cx<'_> {
             .map(|n| report.and_then(|r| r.rows.get(&store::key(n))))
             .collect();
         let tokens = rows.iter().flatten().map(|r| r.tokens).sum();
+        let held = if view.running || meta.ended.is_some() {
+            HashSet::new()
+        } else {
+            self.held_elsewhere(&meta, &rows)
+        };
         let state = if view.running {
             ListState::Running
         } else if unknown && meta.ended.is_none() {
             ListState::Unknown
         } else if meta.ended.is_some() {
             ListState::Finished
+        } else if !held.is_empty() {
+            ListState::Elsewhere
         } else {
             settled(&meta, &rows)
         };
@@ -399,7 +434,7 @@ impl Cx<'_> {
             .map(|(at, text)| {
                 let n = at as u32 + 1;
                 let row = rows[at];
-                let status = job_status(n, row, &view, &meta, unknown);
+                let status = job_status(n, row, &view, &meta, unknown, held.contains(&n));
                 Job {
                     n,
                     text,
@@ -423,12 +458,13 @@ impl Cx<'_> {
             let count = |wanted: &[JobStatus]| {
                 jobs.iter().filter(|j| wanted.contains(&j.status)).count() as u32
             };
-            self.keep_ended(
-                id,
-                count(&[JobStatus::Done]),
-                count(&[JobStatus::Failed, JobStatus::Stuck]),
-                jobs.len() as u32,
-            );
+            let ended = Ended {
+                done: count(&[JobStatus::Done]),
+                failed: count(&[JobStatus::Failed, JobStatus::Stuck]),
+                cancelled: count(&[JobStatus::Cancelled]),
+                total: jobs.len() as u32,
+            };
+            self.keep_ended(id, ended);
         }
         let stop_cause = match state {
             ListState::Stopped | ListState::Waiting if meta.stopped => Some(StopCause::Stopped),
@@ -436,14 +472,26 @@ impl Cx<'_> {
             ListState::Stopped => Some(StopCause::Ended),
             _ => None,
         };
+        // The other chela was seen at work, or is done: what Busy said is over.
+        let busy_over = matches!(state, ListState::Elsewhere | ListState::Finished);
+        if busy_over {
+            self.drivers.forget_busy(id);
+        }
         let run_problem = match view.exit {
-            Some(Exit::Busy) => Some(RunProblem::BusyElsewhere),
-            Some(Exit::Failed) => Some(RunProblem::CouldNotRun),
+            Some(Exit::Busy) => (!busy_over).then_some(RunProblem::BusyElsewhere),
+            // A list with every job closed ran, whatever chela's exit code was.
+            Some(Exit::Failed) => (state != ListState::Finished).then_some(RunProblem::CouldNotRun),
             Some(Exit::Refused) => Some(RunProblem::FolderSettings),
             Some(Exit::Ran) | None => None,
         };
         let folder_refused =
             !view.running && state != ListState::Finished && self.holds_settings(&meta.folder);
+        // A job that started and was then stopped or cancelled.
+        let cut_short = jobs.iter().zip(&rows).any(|(job, row)| {
+            let started = row.is_some_and(|r| r.attempt > 0);
+            matches!(job.reason, Some(STOPPED | "ended_early"))
+                || (job.status == JobStatus::Cancelled && started)
+        });
         Ok(Reply::Detail {
             list: Box::new(Detail {
                 id: id.to_owned(),
@@ -460,6 +508,8 @@ impl Cx<'_> {
                 jobs,
                 tokens,
                 usd: report.and_then(|r| r.usd),
+                usd_partial: report.is_some_and(|r| r.usd_partial),
+                cut_short,
             }),
         })
     }
@@ -572,6 +622,19 @@ impl Cx<'_> {
             .arg("--no-commands")
             .args(["--max-parallel", &meta.at_once.to_string()]);
         let (store, ended_id) = (self.store.clone(), id.to_owned());
+        let total = self.store.jobs(id).map_err(|_| Problem::SaveFailed)?.len() as u32;
+        let (report_exe, report_cwd, report_id) =
+            (exe.to_path_buf(), cwd.to_path_buf(), id.to_owned());
+        let settled = Box::new(move || {
+            let Reported::Report(report) = engine::report(&report_exe, &report_cwd, &report_id)
+            else {
+                return false;
+            };
+            (1..=total).all(|n| {
+                let row = report.rows.get(&store::key(n));
+                row.is_some_and(|r| r.status.ended())
+            })
+        });
         let started = self.drivers.start(
             id,
             command,
@@ -586,6 +649,7 @@ impl Cx<'_> {
                     })
                     .is_ok()
             },
+            settled,
             Box::new(move |exit| {
                 match exit {
                     Exit::Failed => log("run", "failed"),
@@ -723,6 +787,7 @@ impl Cx<'_> {
                 m.ended = Some(Ended {
                     done: 0,
                     failed: 0,
+                    cancelled: total,
                     total,
                 });
             }),
@@ -739,8 +804,8 @@ impl Cx<'_> {
 
     fn answer(&self, id: &str, n: u32) -> Result<Reply, Problem> {
         let (cwd, row) = self.row(id, n)?;
-        let text = engine::answer(self.exe()?, &cwd, row.id).ok_or(Problem::Failed)?;
-        Ok(Reply::Answer { text })
+        let (text, shortened) = engine::answer(self.exe()?, &cwd, row.id).ok_or(Problem::Failed)?;
+        Ok(Reply::Answer { text, shortened })
     }
 
     fn remove(&self, id: &str, anyway: bool) -> Result<Reply, Problem> {
@@ -812,7 +877,15 @@ impl Cx<'_> {
     }
 }
 
-fn job_status(n: u32, row: Option<&Row>, view: &View, meta: &Meta, unknown: bool) -> JobStatus {
+/// `held`: a worker this app is not running holds the job.
+fn job_status(
+    n: u32,
+    row: Option<&Row>,
+    view: &View,
+    meta: &Meta,
+    unknown: bool,
+    held: bool,
+) -> JobStatus {
     let Some(row) = row else {
         return match (meta.dropped, unknown) {
             (true, _) => JobStatus::Cancelled,
@@ -824,7 +897,7 @@ fn job_status(n: u32, row: Option<&Row>, view: &View, meta: &Meta, unknown: bool
         return JobStatus::Cancelling;
     }
     match row.status {
-        Status::Active if !view.running => JobStatus::Interrupted,
+        Status::Active if !view.running && !held => JobStatus::Interrupted,
         Status::Active if view.resumed.get(&n) == Some(&row.attempt) => JobStatus::Restarting,
         Status::Active => JobStatus::Active,
         Status::Queued => JobStatus::Queued,

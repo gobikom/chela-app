@@ -46,6 +46,8 @@ pub(super) struct Meta {
 pub(super) struct Ended {
     pub done: u32,
     pub failed: u32,
+    #[serde(default)]
+    pub cancelled: u32,
     pub total: u32,
 }
 

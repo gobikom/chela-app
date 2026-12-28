@@ -80,6 +80,12 @@ pub(super) enum StartError {
 /// Called once, off the registry lock's thread, when a run is over and the app is not quitting.
 pub(super) type OnEnd = Box<dyn FnOnce(Exit) + Send>;
 
+/// Whether chela's record shows every job of the list closed. Asked off the registry lock.
+pub(super) type Settled = Box<dyn FnOnce() -> bool + Send>;
+
+/// chela's exit for "some job did not finish well", which it also uses for errors of its own.
+const UNFINISHED_EXIT: i32 = 1;
+
 impl Drivers {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
@@ -128,6 +134,7 @@ impl Drivers {
         self.lock().running.values().next().map(|d| d.lang)
     }
 
+    #[allow(clippy::too_many_arguments)] // one start: what to run and what to tell about it
     pub(super) fn start(
         self: &Arc<Self>,
         id: &str,
@@ -135,6 +142,7 @@ impl Drivers {
         resumed: HashMap<u32, u64>,
         lang: crate::notify::Lang,
         before_spawn: impl FnOnce() -> bool,
+        settled: Settled,
         on_end: OnEnd,
     ) -> Result<(), StartError> {
         let mut inner = self.lock();
@@ -182,7 +190,8 @@ impl Drivers {
         let drivers = self.clone();
         let id = id.to_owned();
         std::thread::spawn(move || {
-            wait_exited(pid);
+            // Exit 1 alone does not say whether the run failed: the record does.
+            let ran_out = wait_exited(pid) == Some(UNFINISHED_EXIT) && settled();
             // A process chela started may still hold the pipe: what was said by now is enough.
             let _ = at_end.recv_timeout(Duration::from_millis(500));
             let said =
@@ -202,6 +211,7 @@ impl Drivers {
                 _ if super::engine::refused_folder(code, &said) => Exit::Refused,
                 Some(2) if said.contains(BUSY) => Exit::Busy,
                 Some(0 | 7 | 10 | 130) => Exit::Ran,
+                Some(UNFINISHED_EXIT) if ran_out => Exit::Ran,
                 _ if driver.stopping => Exit::Ran,
                 _ => Exit::Failed,
             };
@@ -245,6 +255,14 @@ impl Drivers {
         true
     }
 
+    /// What a run that found another chela at work said is over once that work is seen or done.
+    pub(super) fn forget_busy(&self, id: &str) {
+        let mut inner = self.lock();
+        if inner.ended.get(id) == Some(&Exit::Busy) {
+            inner.ended.remove(id);
+        }
+    }
+
     pub(super) fn set_cancelling(&self, id: &str, job: u32, on: bool) {
         if let Some(driver) = self.lock().running.get_mut(id) {
             if on {
@@ -283,15 +301,20 @@ impl Drivers {
 }
 
 /// Blocks until the child has exited, without reaping it (or until it is no longer ours).
-fn wait_exited(pid: u32) {
+/// The exit code of a child that ended by itself.
+fn wait_exited(pid: u32) -> Option<i32> {
     // SAFETY: an all-zero siginfo_t is valid; waitid only writes into it and, with WNOWAIT, does
     // not reap.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     loop {
         let rc =
             unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
-        if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return;
+        if rc == 0 {
+            // SAFETY: waitid filled it for a child that ended, which is what has a status.
+            return (info.si_code == libc::CLD_EXITED).then(|| unsafe { info.si_status() });
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return None;
         }
     }
 }

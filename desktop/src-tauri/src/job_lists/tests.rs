@@ -1,5 +1,5 @@
 //! The command against a fake chela (a shell script): no model, no network, no real chela.
-use super::drivers::Drivers;
+use super::drivers::{Drivers, Exit};
 use super::engine::{self, Status};
 use super::quit::{Gate, Step};
 use super::service::{Cx, MAX_JOBS};
@@ -7,7 +7,7 @@ use super::settings::Settings;
 use super::store::{self, Store, TooBig};
 use super::{
     Availability, Detail, DriverState, Helper, JobStatus, ListState, Problem, Reply, Request,
-    RunProblem, StopCause,
+    RunProblem, Shortened, StopCause,
 };
 use crate::keys::KeyProvider;
 use crate::notify::Lang;
@@ -26,6 +26,8 @@ pub(super) fn record(line: &str) {
 }
 
 /// Behaviour is chosen by files beside the script: `version`, `mode`, `report.json`, `show.json`.
+/// A run that ends exits as chela does: 1 when its record shows a job that did not finish well,
+/// and 1 as well for an error of its own (`fail`), which leaves no record.
 const FAKE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 case "$1" in
@@ -50,7 +52,9 @@ orchestrate)
   pwd -P > "$dir/cwd"
   cp "$3" "$dir/batch"
   case "$(cat "$dir/mode")" in
-  done) exit 0 ;;
+  done)
+    if grep -Eq '"status":"(failed|cancelled|stuck)"' "$dir/report.json" 2>/dev/null; then exit 1; fi
+    exit 0 ;;
   busy) echo "chela: another chela orchestrate is driving batch x" >&2; exit 2 ;;
   fail) echo "SECRET-STDERR" >&2; exit 1 ;;
   refuses) cat "$dir/refusal" >&2; exit "$(cat "$dir/code")" ;;
@@ -141,6 +145,26 @@ impl Rig {
             "totals": {"reported_usd": 0.25, "cost_partial": false}, "tasks": tasks,
         });
         self.set("report.json", &report.to_string());
+    }
+
+    /// What `tasks show` says of a job's lease: held by process `pid` until `until_ms` from now.
+    fn lease(&self, pid: u32, until_ms: i64) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let task = serde_json::json!({"task": {
+            "lease_owner": format!("chela-supervisor:some.host:{pid}:s0"),
+            "lease_expires_ms": now + until_ms,
+        }});
+        self.set("show.json", &task.to_string());
+    }
+
+    fn summary(&self) -> super::Summary {
+        let Reply::Lists { mut lists } = self.call(Request::List) else {
+            panic!("no lists");
+        };
+        lists.remove(0)
     }
 
     fn pipe(&self) {
@@ -477,6 +501,162 @@ fn a_run_that_did_nothing_says_why() {
 }
 
 #[test]
+fn a_list_that_ran_to_its_end_with_jobs_not_done_did_run() {
+    for (second, failed, cancelled) in [("failed", 1, 0), ("cancelled", 0, 1), ("stuck", 1, 0)] {
+        let rig = Rig::new();
+        rig.report(&[("done", 1, None), (second, 1, None)]);
+        // chela exits 1 here.
+        let id = rig.create(&["a", "b"]);
+        rig.drivers.wait_idle(&id);
+        assert!(rig.drivers.view(&id).exit == Some(Exit::Ran), "{second}");
+        assert!(!rig.store().meta(&id).unwrap().running, "{second}");
+        let list = rig.detail(&id);
+        assert!(list.state == ListState::Finished, "{second}");
+        assert!(list.run_problem.is_none(), "{second}");
+        assert!(list.stop_cause.is_none(), "{second}");
+        let summary = rig.summary();
+        assert_eq!(
+            (summary.done, summary.failed, summary.cancelled),
+            (1, failed, cancelled)
+        );
+    }
+}
+
+#[test]
+fn a_run_that_cannot_start_leaves_jobs_and_says_so() {
+    // No record at all, and a record with jobs still to do.
+    for report in [None, Some([("queued", 0, None), ("queued", 0, None)])] {
+        let rig = Rig::new();
+        rig.set("mode", "fail");
+        if let Some(jobs) = report {
+            rig.report(&jobs);
+        }
+        let id = rig.create(&["a", "b"]);
+        rig.drivers.wait_idle(&id);
+        assert!(rig.drivers.view(&id).exit == Some(Exit::Failed));
+        assert!(!rig.store().meta(&id).unwrap().running);
+        let list = rig.detail(&id);
+        assert!(list.state == ListState::Stopped);
+        assert!(list.run_problem == Some(RunProblem::CouldNotRun));
+    }
+}
+
+/// A process id that nothing has any more.
+fn gone_pid() -> u32 {
+    let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    child.wait().unwrap();
+    child.id()
+}
+
+#[test]
+fn a_job_a_worker_from_before_still_holds_is_not_interrupted() {
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    rig.report(&[("active", 1, None), ("queued", 0, None)]);
+
+    // The lease runs and its process is there.
+    rig.lease(std::process::id(), 30_000);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Elsewhere);
+    assert!(list.stop_cause.is_none());
+    assert!(list.jobs[0].status == JobStatus::Active);
+    assert!(rig.summary().state == ListState::Elsewhere);
+
+    // The worker is gone and its lease has not run out yet: Continue is offered at once. So it
+    // is when the lease has run out, whatever has the process id now.
+    for (pid, until) in [(gone_pid(), 30_000), (std::process::id(), -1)] {
+        rig.lease(pid, until);
+        let list = rig.detail(&id);
+        assert!(list.state == ListState::Stopped, "{until}");
+        assert!(list.stop_cause == Some(StopCause::Closed), "{until}");
+        assert!(list.jobs[0].status == JobStatus::Interrupted, "{until}");
+        assert!(rig.summary().state == ListState::Stopped, "{until}");
+    }
+}
+
+#[test]
+fn what_busy_said_is_dropped_once_the_other_chela_is_seen_or_done() {
+    for seen in [true, false] {
+        let rig = Rig::new();
+        rig.set("mode", "busy");
+        let id = rig.create(&["a", "b"]);
+        rig.drivers.wait_idle(&id);
+        // Between two of the other chela's jobs: nothing shows it at work.
+        rig.report(&[("done", 1, None), ("queued", 0, None)]);
+        assert!(rig.detail(&id).run_problem == Some(RunProblem::BusyElsewhere));
+        if seen {
+            rig.report(&[("done", 1, None), ("active", 1, None)]);
+            rig.lease(std::process::id(), 30_000);
+            let list = rig.detail(&id);
+            assert!(list.state == ListState::Elsewhere);
+            assert!(list.run_problem.is_none());
+            // It dies: the list can be continued, with nothing left over.
+            rig.lease(gone_pid(), 30_000);
+            let list = rig.detail(&id);
+            assert!(list.state == ListState::Stopped);
+            assert!(list.run_problem.is_none());
+        } else {
+            rig.report(&[("done", 1, None), ("done", 1, None)]);
+            let list = rig.detail(&id);
+            assert!(list.state == ListState::Finished);
+            assert!(list.run_problem.is_none());
+        }
+    }
+}
+
+#[test]
+fn a_job_cut_short_is_told_from_one_that_only_failed() {
+    let rig = Rig::new();
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    for (jobs, cut) in [
+        (
+            [("done", 1, None), ("failed", 1, Some("provider_auth"))],
+            false,
+        ),
+        ([("done", 1, None), ("cancelled", 0, None)], false),
+        ([("done", 1, None), ("cancelled", 1, None)], true),
+        ([("done", 1, None), ("failed", 1, Some("stopped"))], true),
+    ] {
+        rig.report(&jobs);
+        rig.store().update(&id, |m| m.ended = None).unwrap();
+        assert_eq!(rig.detail(&id).cut_short, cut, "{jobs:?}");
+    }
+}
+
+#[test]
+fn an_answer_chela_cut_is_marked() {
+    let rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("done", 1, None)]);
+    let cut = "ก".repeat(500);
+    let whole = "ก".repeat(501);
+    let short = "ก".repeat(20);
+    for (summary, artifacts, truncated, wanted) in [
+        (&cut, vec![&whole], true, Some(Shortened::Kept)),
+        (&cut, vec![], true, Some(Shortened::Lost)),
+        // Cut for something other than its text.
+        (&short, vec![&short], true, None),
+        (&cut, vec![&cut], false, None),
+    ] {
+        let result = serde_json::json!({
+            "summary": summary, "artifacts": artifacts, "truncated": truncated,
+        });
+        let task = serde_json::json!({"task": {"result_json": result.to_string()}});
+        rig.set("show.json", &task.to_string());
+        let Reply::Answer { text, shortened } = rig.call(Request::Answer {
+            id: id.clone(),
+            job: 1,
+        }) else {
+            panic!("no answer");
+        };
+        assert_eq!(&text, summary);
+        assert!(shortened == wanted, "{truncated} {}", artifacts.len());
+    }
+}
+
+#[test]
 fn a_finished_list_maps_the_report_and_is_listed_without_asking_again() {
     let rig = Rig::new();
     let id = rig.create(&["a", "b", "c"]);
@@ -534,7 +714,7 @@ fn cancel_deny_and_answer_name_chelas_task() {
         Problem::NotFound,
     );
     let (id_, job) = on(3);
-    let Reply::Answer { text } = rig.call(Request::Answer { id: id_, job }) else {
+    let Reply::Answer { text, .. } = rig.call(Request::Answer { id: id_, job }) else {
         panic!("no answer");
     };
     assert_eq!(text, "all good");
@@ -1275,7 +1455,12 @@ fn a_report_with_an_unknown_status_is_refused() {
     let text = br#"{"tasks":[{"id":1,"key":"j1","status":"stuck"}],"totals":{"reported_usd":1.0,"cost_partial":true}}"#;
     let report = engine::parse_report(text).unwrap();
     assert!(report.rows["j1"].status == Status::Stuck);
-    assert!(report.usd.is_none(), "a partial price is not shown");
+    assert_eq!(report.usd, Some(1.0));
+    assert!(report.usd_partial);
+    // No price at all is not a partial one.
+    let text = br#"{"tasks":[],"totals":{"reported_usd":0.0,"cost_partial":true}}"#;
+    let report = engine::parse_report(text).unwrap();
+    assert!(report.usd.is_none() && !report.usd_partial);
 }
 
 #[test]
