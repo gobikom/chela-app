@@ -46,6 +46,7 @@ struct Driver {
 struct Inner {
     running: HashMap<String, Driver>,
     ended: HashMap<String, Exit>,
+    watched: HashMap<String, Watched>,
     generation: u64,
     closed: bool,
 }
@@ -82,6 +83,43 @@ pub(super) type OnEnd = Box<dyn FnOnce(Exit) + Send>;
 
 /// Whether chela's record shows every job of the list closed. Asked off the registry lock.
 pub(super) type Settled = Box<dyn FnOnce() -> bool + Send>;
+
+/// What one read shows of a run this app is not running.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sight {
+    /// A live worker holds a job; the process its lease names, when it names one.
+    Working(Option<libc::pid_t>),
+    /// Jobs are left and no worker holds one: it is gone, or it is between two jobs.
+    Quiet,
+    /// chela could not be asked. Never read as gone.
+    Unknown,
+    /// No run can be going on: nothing is left that one would do, or its end was seen.
+    Over,
+}
+
+/// What the reads so far come to.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Follow {
+    /// A worker was seen, and not enough quiet reads since to say it is gone.
+    pub elsewhere: bool,
+    /// Another read may still change what is said.
+    pub checking: bool,
+    /// chela could not be asked and no worker was seen before.
+    pub unsure: bool,
+}
+
+/// Quiet reads in a row before a run counts as gone.
+pub(super) const QUIET_READS: u32 = 4;
+/// The same while the process last seen holding a job still exists: a long gap between jobs.
+/// Bounded, since its number can pass to another process.
+pub(super) const QUIET_READS_ALIVE: u32 = 60;
+
+#[derive(Default)]
+struct Watched {
+    seen: bool,
+    pid: Option<libc::pid_t>,
+    quiet: u32,
+}
 
 /// chela's exit for "some job did not finish well", which it also uses for errors of its own.
 const UNFINISHED_EXIT: i32 = 1;
@@ -175,6 +213,7 @@ impl Drivers {
         let generation = inner.generation;
         let pid = child.id();
         inner.ended.remove(id);
+        inner.watched.remove(id);
         inner.running.insert(
             id.to_owned(),
             Driver {
@@ -253,6 +292,46 @@ impl Drivers {
             }
         });
         true
+    }
+
+    /// Takes in one read of a list this app is not running. Reads are counted, not time.
+    pub(super) fn follow(
+        &self,
+        id: &str,
+        sight: Sight,
+        alive: impl Fn(libc::pid_t) -> bool,
+    ) -> Follow {
+        let mut inner = self.lock();
+        if sight == Sight::Over {
+            inner.watched.remove(id);
+            return Follow::default();
+        }
+        let watched = inner.watched.entry(id.to_owned()).or_default();
+        match sight {
+            Sight::Working(pid) => {
+                *watched = Watched {
+                    seen: true,
+                    pid,
+                    quiet: 0,
+                };
+            }
+            Sight::Quiet => watched.quiet = watched.quiet.saturating_add(1),
+            Sight::Unknown | Sight::Over => {}
+        }
+        let limit = if watched.pid.is_some_and(alive) {
+            QUIET_READS_ALIVE
+        } else {
+            QUIET_READS
+        };
+        if watched.quiet >= limit {
+            watched.seen = false;
+            watched.pid = None;
+        }
+        Follow {
+            elsewhere: watched.seen,
+            checking: watched.quiet < limit,
+            unsure: sight == Sight::Unknown && !watched.seen,
+        }
     }
 
     /// What a run that found another chela at work said is over once that work is seen or done.

@@ -1,7 +1,7 @@
 //! What each request does. [`Cx`] holds everything that comes from the running app, so the tests
 //! drive the same code with a fake chela.
-use super::drivers::{Drivers, Exit, STOP_WAIT, StartError, View};
-use super::engine::{self, Reported, Row, Status};
+use super::drivers::{Drivers, Exit, Follow, STOP_WAIT, Sight, StartError, View};
+use super::engine::{self, Lease, Reported, Row, Status};
 use super::settings::Settings;
 use super::store::{self, Ended, Meta, Store, TooBig};
 use super::{
@@ -12,7 +12,7 @@ use crate::keys::KeyProvider;
 use crate::notify::Lang;
 use chela_bridge::folder::{self, FolderError};
 use chela_bridge::wire::SandboxPreset;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -132,6 +132,9 @@ struct Loaded {
 }
 
 /// What a report says about a list that is not running.
+/// Reasons with which a job ended before it could do anything.
+const NO_WORK: [&str; 3] = ["refused", "model_unavailable", "provider_auth"];
+
 fn settled(meta: &Meta, rows: &[Option<&Row>]) -> ListState {
     if meta.dropped {
         return ListState::Finished;
@@ -281,6 +284,7 @@ impl Cx<'_> {
                 failed: 0,
                 cancelled: 0,
                 waiting: 0,
+                checking: false,
             };
         };
         let (meta, total) = (&loaded.meta, loaded.jobs.len() as u32);
@@ -294,6 +298,7 @@ impl Cx<'_> {
             failed: 0,
             cancelled: 0,
             waiting: 0,
+            checking: false,
         };
         if !view.running
             && let Some(ended) = meta.ended
@@ -310,6 +315,12 @@ impl Cx<'_> {
             Reported::Failed => {
                 if view.running {
                     summary.state = ListState::Running;
+                } else {
+                    let follow = self.follow(&summary.id, meta, &[], true);
+                    if follow.elsewhere {
+                        summary.state = ListState::Elsewhere;
+                    }
+                    summary.checking = follow.checking;
                 }
                 return summary;
             }
@@ -328,10 +339,16 @@ impl Cx<'_> {
         summary.waiting = count(Status::Waiting);
         summary.state = if view.running {
             ListState::Running
-        } else if !self.held_elsewhere(meta, &rows).is_empty() {
-            ListState::Elsewhere
         } else {
-            settled(meta, &rows)
+            let follow = self.follow(&summary.id, meta, &rows, false);
+            summary.checking = follow.checking;
+            if follow.elsewhere {
+                ListState::Elsewhere
+            } else if follow.unsure {
+                ListState::Unknown
+            } else {
+                settled(meta, &rows)
+            }
         };
         if summary.state == ListState::Finished && report.is_some() {
             let ended = Ended {
@@ -345,25 +362,40 @@ impl Cx<'_> {
         summary
     }
 
-    /// The jobs (by number) that a worker this app is not running still holds: after a crash or a
-    /// force quit chela goes on. Asked only of a list whose run has no recorded end.
-    fn held_elsewhere(&self, meta: &Meta, rows: &[Option<&Row>]) -> HashSet<u32> {
-        let mut held = HashSet::new();
-        if !meta.running || meta.dropped {
-            return held;
+    /// What this read shows of a run this app is not running: after a crash or a force quit
+    /// chela goes on. Looked for only while a run's end is not recorded.
+    fn follow(&self, id: &str, meta: &Meta, rows: &[Option<&Row>], unknown: bool) -> Follow {
+        let sight = if !meta.running || meta.dropped || meta.ended.is_some() {
+            Sight::Over
+        } else if unknown {
+            Sight::Unknown
+        } else {
+            self.sight(meta, rows)
+        };
+        self.drivers.follow(id, sight, engine::alive)
+    }
+
+    fn sight(&self, meta: &Meta, rows: &[Option<&Row>]) -> Sight {
+        let left = |r: &Option<&Row>| {
+            r.is_none_or(|r| matches!(r.status, Status::Queued | Status::Active))
+        };
+        if !rows.iter().any(left) {
+            return Sight::Over;
         }
         let (Some(exe), Ok(cwd)) = (self.exe.as_deref(), work_folder(&meta.folder)) else {
-            return held;
+            return Sight::Unknown;
         };
-        for (at, row) in rows.iter().enumerate() {
-            if let Some(row) = row
-                && row.status == Status::Active
-                && engine::working(exe, &cwd, row.id)
-            {
-                held.insert(at as u32 + 1);
+        let mut sight = Sight::Quiet;
+        for row in rows.iter().flatten() {
+            if row.status == Status::Active {
+                match engine::lease(exe, &cwd, row.id) {
+                    Lease::Held(pid) => return Sight::Working(pid),
+                    Lease::Unknown => sight = Sight::Unknown,
+                    Lease::Free => {}
+                }
             }
         }
-        held
+        sight
     }
 
     fn keep_ended(&self, id: &str, ended: Ended) {
@@ -406,19 +438,19 @@ impl Cx<'_> {
             .map(|n| report.and_then(|r| r.rows.get(&store::key(n))))
             .collect();
         let tokens = rows.iter().flatten().map(|r| r.tokens).sum();
-        let held = if view.running || meta.ended.is_some() {
-            HashSet::new()
+        let follow = if view.running {
+            Follow::default()
         } else {
-            self.held_elsewhere(&meta, &rows)
+            self.follow(id, &meta, &rows, unknown)
         };
         let state = if view.running {
             ListState::Running
-        } else if unknown && meta.ended.is_none() {
-            ListState::Unknown
         } else if meta.ended.is_some() {
             ListState::Finished
-        } else if !held.is_empty() {
+        } else if follow.elsewhere {
             ListState::Elsewhere
+        } else if unknown || follow.unsure {
+            ListState::Unknown
         } else {
             settled(&meta, &rows)
         };
@@ -434,7 +466,9 @@ impl Cx<'_> {
             .map(|(at, text)| {
                 let n = at as u32 + 1;
                 let row = rows[at];
-                let status = job_status(n, row, &view, &meta, unknown, held.contains(&n));
+                let elsewhere = state == ListState::Elsewhere;
+                let unsure = unknown || follow.unsure;
+                let status = job_status(n, row, &view, &meta, unsure, elsewhere);
                 Job {
                     n,
                     text,
@@ -472,25 +506,33 @@ impl Cx<'_> {
             ListState::Stopped => Some(StopCause::Ended),
             _ => None,
         };
-        // The other chela was seen at work, or is done: what Busy said is over.
-        let busy_over = matches!(state, ListState::Elsewhere | ListState::Finished);
+        // What Busy said is over once that work is seen or done, or has not been seen for a while.
+        let busy_over = state == ListState::Finished || follow.elsewhere || !follow.checking;
         if busy_over {
             self.drivers.forget_busy(id);
         }
         let run_problem = match view.exit {
             Some(Exit::Busy) => (!busy_over).then_some(RunProblem::BusyElsewhere),
-            // A list with every job closed ran, whatever chela's exit code was.
-            Some(Exit::Failed) => (state != ListState::Finished).then_some(RunProblem::CouldNotRun),
+            // A list with every job closed ran, whatever chela's exit code was. One that cannot
+            // be read may have.
+            Some(Exit::Failed) => (!matches!(state, ListState::Finished | ListState::Unknown))
+                .then_some(RunProblem::CouldNotRun),
             Some(Exit::Refused) => Some(RunProblem::FolderSettings),
             Some(Exit::Ran) | None => None,
         };
         let folder_refused =
             !view.running && state != ListState::Finished && self.holds_settings(&meta.folder);
-        // A job that started and was then stopped or cancelled.
+        // A job that started and did not finish may have changed files.
         let cut_short = jobs.iter().zip(&rows).any(|(job, row)| {
             let started = row.is_some_and(|r| r.attempt > 0);
+            let worked = !matches!(job.reason, Some(reason) if NO_WORK.contains(&reason));
             matches!(job.reason, Some(STOPPED | "ended_early"))
-                || (job.status == JobStatus::Cancelled && started)
+                || (started
+                    && worked
+                    && matches!(
+                        job.status,
+                        JobStatus::Failed | JobStatus::Stuck | JobStatus::Cancelled
+                    ))
         });
         Ok(Reply::Detail {
             list: Box::new(Detail {
@@ -510,6 +552,7 @@ impl Cx<'_> {
                 usd: report.and_then(|r| r.usd),
                 usd_partial: report.is_some_and(|r| r.usd_partial),
                 cut_short,
+                checking: follow.checking,
             }),
         })
     }
@@ -877,7 +920,7 @@ impl Cx<'_> {
     }
 }
 
-/// `held`: a worker this app is not running holds the job.
+/// `held`: a worker this app is not running has the list. `unknown`: chela could not be asked.
 fn job_status(
     n: u32,
     row: Option<&Row>,
@@ -897,6 +940,7 @@ fn job_status(
         return JobStatus::Cancelling;
     }
     match row.status {
+        Status::Active if !view.running && !held && unknown => JobStatus::Unknown,
         Status::Active if !view.running && !held => JobStatus::Interrupted,
         Status::Active if view.resumed.get(&n) == Some(&row.attempt) => JobStatus::Restarting,
         Status::Active => JobStatus::Active,

@@ -280,7 +280,9 @@ pub(super) fn parse_report(bytes: &[u8]) -> Option<Report> {
         .and_then(|t| t.get("reported_usd"))
         .and_then(Value::as_f64)
         .filter(|usd| usd.is_finite() && *usd > 0.0);
-    let usd_partial = usd.is_some() && partial;
+    // A job's cost is its last attempt's: what earlier ones cost is not in the total.
+    let retried = rows.values().any(|r| r.attempt > 1);
+    let usd_partial = usd.is_some() && (partial || retried);
     Some(Report {
         rows,
         usd,
@@ -341,11 +343,21 @@ pub(super) fn answer(exe: &Path, cwd: &Path, task: i64) -> Option<(String, Optio
     Some((summary, shortened))
 }
 
-/// Whether a worker holds this task now: its lease has not run out, and the process the lease
-/// names still exists. A lease outlives a dead worker for a while, so it is not enough alone.
-pub(super) fn working(exe: &Path, cwd: &Path, task: i64) -> bool {
+/// Whether a worker holds one task now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lease {
+    /// The process the lease names, when it names one.
+    Held(Option<libc::pid_t>),
+    Free,
+    /// chela did not answer.
+    Unknown,
+}
+
+/// Held: the lease has not run out, and the process it names still exists. A lease outlives a
+/// dead worker for a while, so it is not enough alone.
+pub(super) fn lease(exe: &Path, cwd: &Path, task: i64) -> Lease {
     let Some(task) = show(exe, cwd, task) else {
-        return false;
+        return Lease::Unknown;
     };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -354,11 +366,15 @@ pub(super) fn working(exe: &Path, cwd: &Path, task: i64) -> bool {
         .get("lease_expires_ms")
         .and_then(Value::as_i64)
         .is_some_and(|until| until > now);
-    held && task
+    let pid = task
         .get("lease_owner")
         .and_then(Value::as_str)
-        .and_then(owner_pid)
-        .is_none_or(alive)
+        .and_then(owner_pid);
+    if held && pid.is_none_or(alive) {
+        Lease::Held(pid)
+    } else {
+        Lease::Free
+    }
 }
 
 /// The process of a `chela-supervisor:<host>:<pid>[:s<slot>]` lease owner.
@@ -374,7 +390,7 @@ fn owner_pid(owner: &str) -> Option<libc::pid_t> {
     last.parse().ok().filter(|pid| *pid > 1)
 }
 
-fn alive(pid: libc::pid_t) -> bool {
+pub(super) fn alive(pid: libc::pid_t) -> bool {
     // SAFETY: signal 0 sends nothing; it only asks whether the process exists.
     let rc = unsafe { libc::kill(pid, 0) };
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)

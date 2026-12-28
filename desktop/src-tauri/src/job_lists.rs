@@ -219,6 +219,8 @@ pub(crate) struct Summary {
     failed: u32,
     cancelled: u32,
     waiting: u32,
+    /// Another read may still find a run from before: the page keeps reading.
+    checking: bool,
 }
 
 #[derive(Serialize)]
@@ -256,6 +258,8 @@ pub(crate) struct Detail {
     usd_partial: bool,
     /// A job was stopped or cancelled after it had started, so it may have changed files.
     cut_short: bool,
+    /// As [`Summary::checking`].
+    checking: bool,
 }
 
 /// chela keeps only the start of a long answer.

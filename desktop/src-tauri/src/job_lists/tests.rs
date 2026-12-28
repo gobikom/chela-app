@@ -1,5 +1,5 @@
 //! The command against a fake chela (a shell script): no model, no network, no real chela.
-use super::drivers::{Drivers, Exit};
+use super::drivers::{Drivers, Exit, QUIET_READS};
 use super::engine::{self, Status};
 use super::quit::{Gate, Step};
 use super::service::{Cx, MAX_JOBS};
@@ -109,6 +109,8 @@ impl Rig {
         rig.set("version", "1.64.0+adccfc3");
         rig.set("mode", "done");
         rig.set("doctor.json", r#"{"orchestrate_no_commands":true}"#);
+        // No worker holds any job. Without the file `tasks show` fails.
+        rig.set("show.json", r#"{"task":{}}"#);
         rig
     }
 
@@ -562,9 +564,10 @@ fn a_job_a_worker_from_before_still_holds_is_not_interrupted() {
     assert!(list.jobs[0].status == JobStatus::Active);
     assert!(rig.summary().state == ListState::Elsewhere);
 
-    // The worker is gone and its lease has not run out yet: Continue is offered at once. So it
-    // is when the lease has run out, whatever has the process id now.
+    // The worker is gone and its lease has not run out yet: a first read offers Continue at
+    // once. So it does when the lease has run out, whatever has the process id now.
     for (pid, until) in [(gone_pid(), 30_000), (std::process::id(), -1)] {
+        rig.drivers = Arc::default();
         rig.lease(pid, until);
         let list = rig.detail(&id);
         assert!(list.state == ListState::Stopped, "{until}");
@@ -574,33 +577,174 @@ fn a_job_a_worker_from_before_still_holds_is_not_interrupted() {
     }
 }
 
+/// A list left by a crash, its first job seen held by the process `pid`.
+fn seen_elsewhere(rig: &mut Rig, pid: u32) -> String {
+    let id = cut_off(rig);
+    rig.report(&[("active", 1, None), ("queued", 0, None)]);
+    rig.lease(pid, 30_000);
+    assert!(rig.detail(&id).state == ListState::Elsewhere);
+    id
+}
+
+#[test]
+fn a_gap_between_jobs_is_not_the_end_of_the_run() {
+    let mut rig = Rig::new();
+    // The lease's process is alive all along: here the test itself.
+    let id = seen_elsewhere(&mut rig, std::process::id());
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    for _ in 0..QUIET_READS * 3 {
+        let list = rig.detail(&id);
+        assert!(list.state == ListState::Elsewhere && list.checking);
+    }
+    rig.report(&[("done", 1, None), ("active", 1, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Elsewhere);
+    assert!(list.jobs[1].status == JobStatus::Active);
+}
+
+#[test]
+fn a_dead_run_is_continued_after_several_quiet_reads() {
+    let mut rig = Rig::new();
+    let mut worker = std::process::Command::new("/bin/sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    let id = seen_elsewhere(&mut rig, worker.id());
+    // It dies with the job's lease still running.
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    for read in 1..QUIET_READS {
+        // The overview's reads count as well.
+        let state = if read == 2 {
+            rig.summary().state
+        } else {
+            rig.detail(&id).state
+        };
+        assert!(state == ListState::Elsewhere, "{read}");
+    }
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Stopped && !list.checking);
+    assert!(list.stop_cause == Some(StopCause::Closed));
+    assert!(list.jobs[0].status == JobStatus::Interrupted);
+}
+
+#[test]
+fn a_call_that_fails_is_never_read_as_gone() {
+    let mut rig = Rig::new();
+    let id = seen_elsewhere(&mut rig, std::process::id());
+    for broken in ["show.json", "report.json"] {
+        std::fs::remove_file(rig.path("fake").join(broken)).unwrap();
+        if broken == "report.json" {
+            rig.set(broken, "not a report");
+        }
+        for _ in 0..QUIET_READS * 3 {
+            assert!(rig.detail(&id).state == ListState::Elsewhere, "{broken}");
+            assert!(rig.summary().state == ListState::Elsewhere, "{broken}");
+        }
+    }
+    // A first read that cannot ask says neither, and looks again.
+    rig.drivers = Arc::default();
+    rig.report(&[("active", 1, None), ("queued", 0, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Unknown && list.checking);
+    assert!(list.jobs[0].status == JobStatus::Unknown);
+}
+
+#[test]
+fn a_first_read_in_a_gap_reads_a_few_more_times_and_corrects_itself() {
+    let mut rig = Rig::new();
+    let id = cut_off(&mut rig);
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Stopped && list.checking);
+    rig.report(&[("done", 1, None), ("active", 1, None)]);
+    rig.lease(std::process::id(), 30_000);
+    assert!(rig.detail(&id).state == ListState::Elsewhere);
+
+    // Nothing there: the reading stops.
+    rig.drivers = Arc::default();
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    for read in 1..=QUIET_READS {
+        assert_eq!(rig.summary().checking, read < QUIET_READS, "{read}");
+    }
+}
+
 #[test]
 fn what_busy_said_is_dropped_once_the_other_chela_is_seen_or_done() {
-    for seen in [true, false] {
+    let rig = Rig::new();
+    rig.set("mode", "busy");
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    // Between two of the other chela's jobs: nothing shows it at work.
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    assert!(rig.detail(&id).run_problem == Some(RunProblem::BusyElsewhere));
+    rig.report(&[("done", 1, None), ("active", 1, None)]);
+    rig.lease(std::process::id(), 30_000);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Elsewhere);
+    assert!(list.run_problem.is_none());
+}
+
+#[test]
+fn what_busy_said_expires_when_no_worker_is_seen() {
+    let rig = Rig::new();
+    rig.set("mode", "busy");
+    let id = rig.create(&["a", "b"]);
+    rig.drivers.wait_idle(&id);
+    rig.report(&[("done", 1, None), ("queued", 0, None)]);
+    for read in 1..QUIET_READS {
+        let list = rig.detail(&id);
+        assert!(
+            list.run_problem == Some(RunProblem::BusyElsewhere),
+            "{read}"
+        );
+    }
+    let list = rig.detail(&id);
+    assert!(list.run_problem.is_none() && !list.checking);
+    assert!(list.state == ListState::Stopped);
+}
+
+#[test]
+fn what_busy_said_goes_at_once_when_nothing_is_left_to_run() {
+    for (second, state) in [
+        ("waiting", ListState::Waiting),
+        ("done", ListState::Finished),
+    ] {
         let rig = Rig::new();
         rig.set("mode", "busy");
         let id = rig.create(&["a", "b"]);
         rig.drivers.wait_idle(&id);
-        // Between two of the other chela's jobs: nothing shows it at work.
-        rig.report(&[("done", 1, None), ("queued", 0, None)]);
-        assert!(rig.detail(&id).run_problem == Some(RunProblem::BusyElsewhere));
-        if seen {
-            rig.report(&[("done", 1, None), ("active", 1, None)]);
-            rig.lease(std::process::id(), 30_000);
-            let list = rig.detail(&id);
-            assert!(list.state == ListState::Elsewhere);
-            assert!(list.run_problem.is_none());
-            // It dies: the list can be continued, with nothing left over.
-            rig.lease(gone_pid(), 30_000);
-            let list = rig.detail(&id);
-            assert!(list.state == ListState::Stopped);
-            assert!(list.run_problem.is_none());
-        } else {
-            rig.report(&[("done", 1, None), ("done", 1, None)]);
-            let list = rig.detail(&id);
-            assert!(list.state == ListState::Finished);
-            assert!(list.run_problem.is_none());
-        }
+        rig.report(&[("done", 1, None), (second, 1, None)]);
+        let list = rig.detail(&id);
+        assert!(list.state == state, "{second}");
+        assert!(list.run_problem.is_none() && !list.checking, "{second}");
+    }
+}
+
+#[test]
+fn a_run_that_ends_with_an_unreadable_record_is_not_said_to_have_failed() {
+    let rig = Rig::new();
+    rig.set("mode", "fail");
+    rig.set("report.json", "not a report");
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    let list = rig.detail(&id);
+    assert!(list.state == ListState::Unknown);
+    assert!(list.run_problem.is_none());
+    // Read again once it can be: the jobs are still to do, so it did not run.
+    rig.report(&[("queued", 0, None)]);
+    assert!(rig.detail(&id).run_problem == Some(RunProblem::CouldNotRun));
+}
+
+#[test]
+fn a_price_after_a_retry_is_only_part_of_it() {
+    let rig = Rig::new();
+    let id = rig.create(&["a"]);
+    rig.drivers.wait_idle(&id);
+    for (attempt, partial) in [(1, false), (2, true)] {
+        rig.report(&[("done", attempt, None)]);
+        rig.store().update(&id, |m| m.ended = None).unwrap();
+        assert_eq!(rig.detail(&id).usd_partial, partial, "{attempt}");
     }
 }
 
@@ -617,6 +761,13 @@ fn a_job_cut_short_is_told_from_one_that_only_failed() {
         ([("done", 1, None), ("cancelled", 0, None)], false),
         ([("done", 1, None), ("cancelled", 1, None)], true),
         ([("done", 1, None), ("failed", 1, Some("stopped"))], true),
+        (
+            [("done", 1, None), ("failed", 1, Some("credits_exhausted"))],
+            true,
+        ),
+        ([("done", 1, None), ("failed", 1, Some("boom"))], true),
+        ([("done", 1, None), ("stuck", 1, None)], true),
+        ([("done", 1, None), ("failed", 0, Some("boom"))], false),
     ] {
         rig.report(&jobs);
         rig.store().update(&id, |m| m.ended = None).unwrap();
