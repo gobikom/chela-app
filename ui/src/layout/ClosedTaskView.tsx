@@ -3,11 +3,13 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BreakHints } from "../i18n/BreakHints";
 import type { ClosedMessage, ClosedTask } from "../bridge/closed-tasks";
+import { splitFiles } from "../chat/files-prompt";
 import { FindProvider, useFind } from "../chat/FindBar";
 import { findMarkClass, findMatches } from "../chat/find-text";
 import { noteKey } from "../chat/continue-prompt";
 import { Markdown } from "../chat/Markdown";
 import { lexReply, MD_MAX_CHARS } from "../chat/markdown-reply";
+import { SentFiles } from "./AttachFiles";
 import { HomeComposer, type Confirmed } from "./Composer";
 import { importedParts, unsafeName } from "./drawable";
 import { otherModalOpen } from "./Palette";
@@ -27,7 +29,10 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
   // The same safe renderer as a live reply; a reply it cannot draw is plain text.
   const tree = useMemo(() => assistant && message.text.length <= MD_MAX_CHARS ? lexReply(message.text) : null, [assistant, message.text]);
   const { query, active, navigationRequest, register } = useFind();
-  const searchable = tree?.projection ?? message.text;
+  // A message with added files is stored as the text that was sent; it is drawn as it looked: words, then the files.
+  const sent = useMemo(() => assistant ? null : splitFiles(message.text), [assistant, message.text]);
+  const text = sent?.typed ?? message.text;
+  const searchable = tree?.projection ?? text;
   const matches = useMemo(() => findMatches(searchable, query), [searchable, query]);
   const index = active?.messageId === message.id ? active.index : undefined;
   const activeMark = useRef<HTMLElement>(null);
@@ -38,10 +43,10 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
   useEffect(() => {
     if (activeStart !== undefined) activeMark.current?.scrollIntoView?.({ block: "nearest" });
   }, [index, activeStart, navigationRequest, query]);
-  const text = message.text;
   return (
     <Card as="li" pad="sm" data-closed-message={message.role} size="14" className="flex flex-col gap-1">
       <span className="text-xs font-semibold text-muted">{t(!assistant ? "chat.you" : source === "imported-codex" ? "chat.codex" : source === "imported-claude-code" ? "chat.claude_code" : "chat.chela")}</span>
+      {sent && <SentFiles files={sent.names.map((name) => ({ name, nameOnly: false }))} />}
       {tree ? <Markdown tree={tree} matches={matches} activeIndex={index} activeRef={activeMark} beginCopy={noCopy} />
         : (
           <p style={{ whiteSpace: "pre-line" }}>

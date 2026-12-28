@@ -14,6 +14,7 @@ mod child_owner;
 #[cfg_attr(not(test), allow(dead_code))]
 mod child_process;
 pub mod command_mask;
+mod descendants;
 pub mod failure;
 pub mod folder;
 pub mod helper_text;

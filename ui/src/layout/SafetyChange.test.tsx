@@ -14,7 +14,7 @@ const PREFS = { language: null, sandbox: null, model: null, theme: null, text_si
 const EDIT = { sandbox: "workspace-write", ask: false };
 const ALL = { sandbox: "allow-all", ask: false };
 
-function managed() {
+function managed(host: object = {}) {
   const sockets = new Map<string, FixtureSocket>();
   const open = (url: string) => {
     const socket = new FixtureSocket();
@@ -25,15 +25,16 @@ function managed() {
   const management = sockets.get("ws://127.0.0.1:44125/manage")!;
   act(() => management.frame({
     type: "snapshot", tasks: [{ task: first, request: null, phase: "ready" }], sandbox_choice: true, ask_available: true, recent_folders: ["~/Downloads"],
-    models: [CLAUDE], default_model: CLAUDE.id, preferences: PREFS, preferences_revision: "0000000000000001",
+    models: [CLAUDE], default_model: CLAUDE.id, preferences: PREFS, preferences_revision: "0000000000000001", ...host,
   }));
   const task = () => sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   const frame = (value: object) => act(() => task().frame(value));
-  const state = (more: object = {}) => frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, ...more });
+  const state = (more: object = {}) => frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, ...more });
   const sent = () => task().sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => String(c.type).includes("safety"));
   act(() => task().onopen?.());
   frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null });
-  return { management, task, frame, state, sent };
+  const saved = () => management.sent.filter((line) => line.includes("ask_commands"));
+  return { management, task, frame, state, sent, saved };
 }
 
 const user = () => userEvent.setup();
@@ -296,4 +297,87 @@ it("no longer says a message is waiting once the socket that would hear of it is
   act(() => world.task().onclose?.());
   expect(document.querySelector("[data-prompt-held]")).toBeNull();
   expect(screen.getByRole("log", { name: en["chat.log"] })).toHaveTextContent(en["chat.prompt_unknown"]);
+});
+
+// The task was to ask and could not: whatever the level picked, the wish goes with it (chela then refuses, or asks).
+const ASK_ON = { ...PREFS, ask_commands: true };
+const unmet = { type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, ask_unmet: true };
+
+it.each([
+  ["the launch check got no answer", { ask_available: undefined, preferences: ASK_ON }, true],
+  ["chela cannot ask", { ask_available: false, preferences: ASK_ON }, true],
+  ["the person turned asking off", { ask_available: false, preferences: { ...PREFS, ask_commands: false } }, false],
+])("an unmet wish to ask goes with another level: %s", async (_, host, ask) => {
+  const { state, frame, sent } = managed(host);
+  frame(unmet);
+  state();
+  const u = user();
+  await u.click(chip());
+  await u.click(radio("Read only"));
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask, confirm_allow_all: false }]);
+});
+
+it("leaving Allow all sends the saved wish to ask, even where chela cannot", async () => {
+  const { state, frame, sent } = managed({ ask_available: false, preferences: ASK_ON });
+  frame({ ...unmet, sandbox: "allow-all", ask_unmet: undefined });
+  state({ level: ALL });
+  const u = user();
+  await u.click(chip());
+  await u.click(radio("Read only"));
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask: true, confirm_allow_all: false }]);
+});
+
+it("says chela cannot ask, and offers to turn asking off and make the change", async () => {
+  const { state, sent, saved } = managed({ ask_available: false, preferences: ASK_ON });
+  state({ failed: { level: { sandbox: "read-only", ask: true }, outcome: "cannot_ask" } });
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("Couldn’t change to Read only");
+  expect(alert).toHaveTextContent("This chela can’t ask before running commands, so this chat is still on Edit inside the work folder. Your messages are kept.");
+  expect(screen.getByRole("button", { name: en["safety.change.retry"] })).toBeInTheDocument();
+  await user().click(screen.getByRole("button", { name: en["safety.change.without_ask"] }));
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask: false, confirm_allow_all: false }]);
+  expect(saved().join("")).toContain("false");
+  expect(message()).toHaveFocus();
+  // The choice of this window is off too: leaving Allow all later does not ask again.
+  state({ level: ALL });
+  await user().click(chip());
+  await user().click(radio("Read only"));
+  expect(sent().at(-1)).toEqual({ type: "set_safety", sandbox: "read-only", ask: false, confirm_allow_all: false });
+});
+
+it("turns asking off, and only that, where asking alone was refused", async () => {
+  const { state, sent, saved } = managed({ ask_available: false, preferences: ASK_ON });
+  state({ failed: { level: { sandbox: "workspace-write", ask: true }, outcome: "cannot_ask" } });
+  await user().click(screen.getByRole("button", { name: en["safety.ask_turn_off"] }));
+  expect(sent()).toEqual([{ type: "dismiss_safety" }]);
+  expect(saved().join("")).toContain("false");
+});
+
+it("a change waiting for a background command says so, and what stopping would stop", async () => {
+  const { state } = managed();
+  state({ pending: ALL, on_command: true });
+  const row = document.querySelector("[data-safety-status]")!;
+  expect(row).toHaveTextContent("Changes to Allow all when the background command ends");
+  expect(row).not.toHaveTextContent("after this reply");
+  expect(screen.getByRole("button", { name: "Stop it and change now" })).toBeInTheDocument();
+  await user().click(chip());
+  expect(radio("Allow all")).toHaveAccessibleName(new RegExp("After the command"));
+});
+
+it("Try again keeps the focus on the message box", async () => {
+  const { state } = managed();
+  state({ failed: { level: { sandbox: "read-only", ask: false }, outcome: "kept" } });
+  await user().click(screen.getByRole("button", { name: en["safety.change.retry"] }));
+  expect(message()).toHaveFocus();
+});
+
+it("says a message given back by a Safety change was waiting for it", async () => {
+  const world = managed();
+  world.state({ pending: ALL });
+  const id = await sendOne(world, user(), "never got this");
+  world.frame({ type: "managed_prompt_state", id, state: "held" });
+  world.frame({ type: "managed_prompt_state", id, state: "not_sent" });
+  const card = document.querySelector("[data-not-sent]")!;
+  expect(card).toHaveTextContent(en["notsent.safety_body"]);
+  expect(card).not.toHaveTextContent("couldn’t take");
 });

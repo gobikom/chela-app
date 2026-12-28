@@ -164,6 +164,9 @@ pub enum SafetyOutcome {
     Kept,
     /// It could not be opened again; its transcript stays readable.
     Lost,
+    /// Open again at the level it had: this chela cannot ask before running commands, and the
+    /// level asked for was to ask.
+    CannotAsk,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -685,6 +688,8 @@ pub enum UiEvent {
         /// Being made now: Send is off.
         changing: Option<SafetyLevel>,
         failed: Option<SafetyFailure>,
+        /// The pending change waits for a background command, not for a reply.
+        on_command: bool,
     },
     /// The level changed; a line for the transcript.
     /// What became of a prompt of one window that did not go straight to chela (#559).

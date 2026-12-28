@@ -1,5 +1,6 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 // "Continue in chela" on an imported chat (#352): the composer, the start path, and what is shown versus what is sent.
+import { composeWithFiles } from "../chat/files-prompt";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -210,4 +211,15 @@ it("a request that leaves no room for the first prompt starts no task, says so, 
   expect(creates(management)).toHaveLength(0);
   expect(screen.getByRole("alert")).toHaveTextContent(en["error.prompt_too_long"]);
   expect(box()).toHaveValue(request);
+});
+
+// The saved chat keeps the whole text that was sent: the view shows what the person saw.
+it("shows a saved message with files as the typed words and the files, not the list written for chela", () => {
+  const text = composeWithFiles("look at these", [{ name: "notes/a.txt" }, { name: "b \"q\".md" }] as unknown as Parameters<typeof composeWithFiles>[1]);
+  render(<ClosedTaskView task={{ ...row("closed"), messages: [{ id: "a", role: "user", text }] }} onBack={() => {}} onSave={() => {}} onRemove={() => {}} />);
+  const bubble = document.querySelector("[data-closed-message]")!;
+  expect(bubble).toHaveTextContent("look at these");
+  expect(bubble).toHaveTextContent("notes/a.txt");
+  expect(bubble).toHaveTextContent('b "q".md');
+  expect(bubble.textContent).not.toContain("Only the names are here");
 });

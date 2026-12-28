@@ -306,7 +306,7 @@ function GivenBack({ composerId, restore, files, onFiles }: { composerId: string
     <div data-given-back className="max-h-64 min-h-14 overflow-y-auto">
       {notSent.map((p) => (
         <NotSentCard key={p.id} id={`${composerId}-given-${p.id}`} text={p.text} files={p.files} written={p.written}
-          body={p.written && !stopped ? t("notsent.restarted_body") : undefined}
+          body={p.written ? (stopped ? undefined : t("notsent.restarted_body")) : p.safety ? t("notsent.safety_body") : undefined}
           boxEmpty={noWords && files.length === 0} filesOnly={noWords && files.length > 0}
           onPut={() => {
             restore.current?.(p.text);

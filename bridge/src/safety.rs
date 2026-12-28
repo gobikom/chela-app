@@ -13,7 +13,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::PathBuf,
     sync::{Arc, Weak},
     time::Duration,
@@ -113,6 +113,63 @@ pub(crate) struct Fresh {
     pub(crate) channel: wire::Channel,
     pub(crate) set_model: Option<bool>,
     pub(crate) session: Option<SessionId>,
+    /// The model it was started with, which is not the chat's model after a restore.
+    pub(crate) base: String,
+}
+
+/// The frame id of the switch back to the chat's model. Its answer is read here and never
+/// reaches the chat.
+const RESTORE_ID: &str = "bridge-model-restore";
+/// How long chela gets to answer that switch.
+const RESTORE_WAIT: Duration = Duration::from_secs(20);
+/// The most other events kept while waiting for the answer.
+const RESTORE_HELD: usize = 64;
+
+/// Switches a chela that is ready, and has been sent no message, to `model`. `true` only when
+/// chela said it is now on it. The switch is not news to the chat: nothing changed for it.
+async fn switch_back(fresh: &mut Fresh, model: &str) -> bool {
+    if fresh.set_model != Some(true) {
+        return false;
+    }
+    let body = serde_json::json!({ "model": model });
+    if fresh
+        .input
+        .send("set_model", Some(RESTORE_ID), body)
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    let mut others = VecDeque::new();
+    let answered = tokio::time::timeout(RESTORE_WAIT, async {
+        while let Some(event) = fresh.events.next_event().await {
+            match event["type"].as_str() {
+                Some("model_switch") => {}
+                Some("model_switch_result") if event["id"] == RESTORE_ID => {
+                    return matches!(event["code"].as_str(), Some("switched" | "already_active"));
+                }
+                Some("input_ack") if event["input_id"] == RESTORE_ID => {
+                    if event["status"] != "accepted" {
+                        return false;
+                    }
+                }
+                Some("process_end") => return false,
+                _ if others.len() < RESTORE_HELD => others.push_back(event),
+                _ => return false,
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    others.append(&mut fresh.events.buffered);
+    fresh.events.buffered = others;
+    answered
+}
+
+/// Whether a start failed only because chela cannot ask before running commands.
+fn cannot_ask(error: &str) -> bool {
+    error == wire::ASK_UNAVAILABLE || error == wire::ASK_REFUSED
 }
 
 /// What `process_start` must say for a start that asked for `preset`: the level shown is the one
@@ -147,11 +204,49 @@ async fn retire(slot: &Weak<Slot>) -> bool {
 pub(crate) enum LaunchFailed {
     /// Nothing is running: another start may be tried.
     Gone,
+    /// Nothing is running: the level asks before commands and this chela cannot.
+    CannotAsk,
     /// The child could not be confirmed gone, or the task is closing: start nothing else.
     Stuck,
 }
 
 impl Relaunch {
+    /// Starts chela at `level` for a chat that started on `base` and is on `model` now. chela
+    /// only switches back to some models (`agent/` ones) when it was started with them, so it is
+    /// started with `base` again and switched to `model` before anything else is sent. When that
+    /// does not work, it is started with `model` itself: the chat can then switch to fewer
+    /// models, but it never runs on another one.
+    pub(crate) async fn launch_for(
+        &self,
+        slot: &Weak<Slot>,
+        replacing: &Arc<Replacing>,
+        base: &str,
+        model: &str,
+        level: SafetyLevel,
+        session: &SessionId,
+    ) -> Result<Fresh, LaunchFailed> {
+        if base != model {
+            match self.launch(slot, replacing, base, level, session).await {
+                Ok(mut fresh) => {
+                    if switch_back(&mut fresh, model).await {
+                        return Ok(fresh);
+                    }
+                    tracing::warn!("chela did not switch back to the chat's model");
+                    drop(fresh); // its streams first, so it can end by itself
+                    if !retire(slot).await {
+                        return Err(LaunchFailed::Stuck);
+                    }
+                }
+                // No model changes that.
+                Err(failed @ (LaunchFailed::Stuck | LaunchFailed::CannotAsk)) => {
+                    return Err(failed);
+                }
+                Err(LaunchFailed::Gone) => {}
+            }
+        }
+        self.launch(slot, replacing, model, level, session).await
+    }
+
     /// Starts chela at `level` on the same conversation. The caller has seen the old process
     /// exit; the new one is put in `slot` before anything is awaited, so a task close stops it.
     pub(crate) async fn launch(
@@ -172,6 +267,7 @@ impl Relaunch {
         let relaunch = self.clone();
         // A task closed while this thread spawns still waits for what it spawns.
         let replacing = replacing.clone();
+        let base = model.to_owned();
         let (model, session, target) = (model.to_owned(), session.clone(), slot.clone());
         let path = id_file.as_ref().map(IdFile::path);
         let spawned = tokio::task::spawn_blocking(move || {
@@ -194,15 +290,17 @@ impl Relaunch {
                     session: Some(session.as_str()),
                 },
             )
-            .ok()?;
+            .map_err(|error| cannot_ask(&error.to_string()))?;
             // Stored here, not by the caller: a task closed meanwhile still stops this child.
             let stored = target.upgrade().is_some_and(|slot| slot.install(owner));
             drop(replacing);
-            Some((handshake, stored))
+            Ok((handshake, stored))
         })
         .await;
-        let Ok(Some((handshake, stored))) = spawned else {
-            return Err(LaunchFailed::Gone);
+        let (handshake, stored) = match spawned {
+            Ok(Ok(spawned)) => spawned,
+            Ok(Err(true)) => return Err(LaunchFailed::CannotAsk),
+            _ => return Err(LaunchFailed::Gone),
         };
         if !stored {
             return Err(LaunchFailed::Stuck);
@@ -224,8 +322,13 @@ impl Relaunch {
                 channel,
                 set_model,
                 session: id_file.and_then(IdFile::read),
+                base,
             }),
             // Its streams drop first, so it can end by itself.
+            Err(error) if cannot_ask(&error.to_string()) => Err(match failed(retire(slot).await) {
+                LaunchFailed::Gone => LaunchFailed::CannotAsk,
+                other => other,
+            }),
             _ => Err(failed(retire(slot).await)),
         }
     }
@@ -254,6 +357,8 @@ pub(crate) struct Safety {
     pending: Option<SafetyLevel>,
     /// "Stop and change now": do not wait for background work.
     now: bool,
+    /// The waiting change is held by a background command and not by a reply.
+    on_command: bool,
     failed: Option<SafetyFailure>,
 }
 
@@ -264,6 +369,7 @@ impl Safety {
             changeable,
             pending: None,
             now: false,
+            on_command: false,
             failed: None,
         }
     }
@@ -311,12 +417,18 @@ impl Safety {
     pub(crate) fn cancel(&mut self) {
         self.pending = None;
         self.now = false;
+        self.on_command = false;
     }
 
     /// Whether there is a change to hurry.
     pub(crate) fn hurry(&mut self) -> bool {
         self.now = self.pending.is_some();
         self.now
+    }
+
+    /// `true` when this is news.
+    pub(crate) fn set_on_command(&mut self, on_command: bool) -> bool {
+        std::mem::replace(&mut self.on_command, on_command) != on_command
     }
 
     pub(crate) fn dismiss(&mut self) {
@@ -326,6 +438,7 @@ impl Safety {
     /// Takes the change to make now.
     pub(crate) fn take(&mut self) -> Option<SafetyLevel> {
         self.now = false;
+        self.on_command = false;
         self.pending.take()
     }
 
@@ -336,7 +449,7 @@ impl Safety {
 
     pub(crate) fn fail(&mut self, level: SafetyLevel, outcome: SafetyOutcome, session_kept: bool) {
         self.failed = Some(SafetyFailure { level, outcome });
-        self.changeable = session_kept && outcome == SafetyOutcome::Kept;
+        self.changeable = session_kept && outcome != SafetyOutcome::Lost;
     }
 
     /// The whole state, sent to every window on attach and on every change.
@@ -347,6 +460,7 @@ impl Safety {
             pending: self.pending,
             changing,
             failed: self.failed,
+            on_command: self.on_command,
         }
     }
 }
@@ -369,7 +483,7 @@ fn monitor_limit(input: Option<&str>) -> Duration {
 
 /// Work chela runs that can outlive a turn and that closing the process would cut off: helpers
 /// (their start and end events) and monitors (their tool calls; chela reports no end for one, so
-/// each counts until it is stopped or its time limit passes).
+/// each counts until it is stopped, its time limit passes, or no process of chela's can be it).
 #[derive(Default)]
 pub(crate) struct Background {
     helpers: BTreeSet<String>,
@@ -443,6 +557,21 @@ impl Background {
     pub(crate) fn busy(&mut self, now: Instant) -> bool {
         self.monitors.retain(|end| *end > now);
         !self.helpers.is_empty() || !self.monitors.is_empty()
+    }
+
+    /// Whether a monitor may still be running. Asked of chela's processes then.
+    pub(crate) fn has_commands(&self) -> bool {
+        !self.monitors.is_empty()
+    }
+
+    /// Whether monitors, and no helper, are what still runs.
+    pub(crate) fn only_commands(&mut self, now: Instant) -> bool {
+        self.busy(now) && self.helpers.is_empty()
+    }
+
+    /// No command of chela's is left running: every monitor has ended.
+    pub(crate) fn commands_ended(&mut self) {
+        self.monitors.clear();
     }
 
     /// When the next monitor's time runs out, to look again then.
