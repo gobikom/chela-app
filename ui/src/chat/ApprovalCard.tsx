@@ -274,7 +274,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       )}
       {cut && caveat}
       {scrolls && <p id={long} data-command-long="" className="m-0 text-13.5 text-warn">{t("approval.scroll")}</p>}
-      <div className="flex flex-wrap items-center gap-2">
+      <div data-approval-answers className="flex flex-wrap items-center gap-2">
         <Button className="whitespace-nowrap" aria-disabled={blocked || undefined}
           aria-keyshortcuts={shortcut ? shortcuts.allow.aria : undefined}
           aria-describedby={notWhole ? partial : scrolls ? long : undefined}

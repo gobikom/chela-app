@@ -168,7 +168,7 @@ it("Put in message box (task view): fills Home's box only when it is empty, neve
   await u.type(message(), "typing");
   await u.click(screen.getByRole("tab", { name: /^Task 1/ }));
   expect(putButton()).toHaveAttribute("aria-disabled", "true");
-  expect(putButton()).toHaveAccessibleDescription(expect.stringContaining(en["notsent.put_reason"]));
+  expect(putButton()).toHaveAccessibleDescription(expect.stringContaining(en["notsent.put_reason_new_task"]));
   await u.click(putButton());
   expect(cards()).toHaveLength(1);
   await u.click(plusButton());

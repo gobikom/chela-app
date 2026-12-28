@@ -6,6 +6,7 @@ fn main() {
             "pick_folder",
             "notify_attention",
             "save_chat",
+            "attach_files",
             "import_chat",
             "reread_chat",
             "forget_chat",

@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { AttachedFile } from "../bridge/attach";
+import { composeWithFiles } from "../chat/files-prompt";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Notice } from "../ui/Notice";
+import { SentFiles } from "./AttachFiles";
 
 /**
  * The first message of a task Home started that no receipt will ever confirm. Two honest variants:
@@ -11,8 +14,9 @@ import { Notice } from "../ui/Notice";
  *   (it may already have run; never claimed as "not sent").
  * The held text is read-only; nothing is merged into any message box. "Put in message box" fills it only when empty.
  */
-export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
-  text: string; written: boolean; boxEmpty: boolean; onPut: () => void; onDismiss: () => void; id: string;
+export function NotSentCard({ text, files = [], written, boxEmpty, boxElsewhere = false, filesOnly = false, onPut, onDismiss, id }: {
+  /** `text` is what was typed; `files` are the added files the message carried. Copy takes both, as sent. */
+  text: string; files?: readonly AttachedFile[]; written: boolean; boxEmpty: boolean; /** The message box meant is on New task, not on this screen. */ boxElsewhere?: boolean; /** It has no words: only files are in the way. */ filesOnly?: boolean; onPut: () => void; onDismiss: () => void; id: string;
 }) {
   const { t } = useTranslation();
   const [copied, setCopied] = useState(false);
@@ -29,16 +33,17 @@ export function NotSentCard({ text, written, boxEmpty, onPut, onDismiss, id }: {
       </div>}>
       <div className="flex flex-col gap-2">
         <p className="text-13 text-muted">{t(written ? "notsent.maybe_body" : "notsent.body")}</p>
+        {files.length > 0 && <SentFiles files={files} label={t("attach.held_list")} />}
         <p data-held-text className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-card px-3 py-2 text-13 text-fg">{text}</p>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => { void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => setCopied(false)); }}>
+          <Button variant="secondary" size="sm" onClick={() => { void navigator.clipboard?.writeText(composeWithFiles(text, files)).then(() => setCopied(true), () => setCopied(false)); }}>
             {t("notsent.copy")}
           </Button>
           <Button variant="secondary" size="sm" aria-disabled={!boxEmpty || undefined} aria-describedby={describedBy}
             onClick={() => { if (boxEmpty) onPut(); }}>
             {t("notsent.put")}
           </Button>
-          {!boxEmpty && <span id={reasonId} className="text-xs text-muted">{t("notsent.put_reason")}</span>}
+          {!boxEmpty && <span id={reasonId} className="text-xs text-muted">{t(boxElsewhere ? "notsent.put_reason_new_task" : filesOnly ? "notsent.put_reason_files" : "notsent.put_reason")}</span>}
           {written && <span id={cautionId} className="text-xs text-muted">{t("notsent.maybe_caution")}</span>}
           <span role="status" className="sr-only">{copied ? t("notsent.copied") : ""}</span>
         </div>

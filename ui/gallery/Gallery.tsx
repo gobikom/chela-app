@@ -9,7 +9,9 @@ import { Card } from "../src/ui/Card";
 import { ChelaMark } from "../src/ui/ChelaMark";
 import { CopyCommand } from "../src/ui/CopyCommand";
 import { Disclosure } from "../src/ui/Disclosure";
+import { DropSurface } from "../src/ui/DropSurface";
 import { Field, FieldArea } from "../src/ui/Field";
+import { FileChip } from "../src/ui/FileChip";
 import { Icon, ICON_NAMES } from "../src/ui/icons";
 import { IconButton } from "../src/ui/IconButton";
 import { NavItem } from "../src/ui/NavItem";
@@ -223,6 +225,27 @@ function Progresses() {
   );
 }
 
+function FileChips() {
+  const long = "reports/2026/quarterly-summary-of-supplier-invoices-final-revised-copy.csv";
+  const none = () => {};
+  return (
+    <Section primitive="FileChip">
+      <Row label="plain"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="expenses.csv" /></ul></Row>
+      <Row label="tag"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="Invoice.pdf" tag="Name only" /></ul></Row>
+      <Row label="removable"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="expenses.csv" onRemove={none} removeLabel="Remove expenses.csv" /></ul></Row>
+      <Row label="tag + remove"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="Invoice.pdf" tag="Name only" onRemove={none} removeLabel="Remove Invoice.pdf" /></ul></Row>
+      <Row label="long name"><ul className="m-0 flex w-72 list-none p-0"><FileChip name={long} tag="Name only" onRemove={none} removeLabel={`Remove ${long}`} /></ul></Row>
+    </Section>
+  );
+}
+function DropSurfaces() {
+  return (
+    <Section primitive="DropSurface">
+      <Row label="with hint"><DropSurface className="h-40 w-96" title="Drop files to add them" hint="Files in Invoices · up to 10" /></Row>
+      <Row label="title only"><DropSurface className="h-32 w-96" title="Drop files to add them" /></Row>
+    </Section>
+  );
+}
 function Disclosures() {
   const [a, setA] = useState(true);
   const [b, setB] = useState(false);
@@ -473,7 +496,7 @@ export function Gallery() {
           <div className="flex gap-3">{frame("light")}{frame("dark")}</div>
         ) : (
           <>
-            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Checkboxes /><Cards /><Disclosures />
+            <Tokens /><Buttons /><IconButtons /><Fields /><Selects /><Notices /><Badges /><Segments /><Switches /><Checkboxes /><Cards /><FileChips /><DropSurfaces /><Disclosures />
       <Progresses /><RowButtons /><NavItems /><Tabs /><Tooltips /><Popovers /><Dialogs /><Fades /><Marks /><ProviderTiles /><ChatSteps /><Commands /><Icons />
           </>
         )}

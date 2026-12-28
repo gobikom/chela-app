@@ -31,6 +31,8 @@ export type FakeBridge = {
   sent: Record<string, unknown>[];
   /** Pushes a frame to the open task socket. */
   push: (frame: object) => void;
+  /** Pushes a frame to the open `/manage` socket. */
+  manage: (frame: object) => void;
   /** Closes the open task socket from the host side (the page then shows its reconnecting state). */
   drop: () => void;
   /** Commands the UI sent on `/manage`, parsed. */
@@ -131,7 +133,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     holdPreviews: false, releasePreviews: () => {},
     skills: new Map(),
     refuse: null, holdAnswer: false, releaseAnswer: () => {}, duplicate: false, holdTurn: false, quietTurn: false, releaseTurn: () => {},
-    failStart: false, holdPreferences: false, releasePreferences: () => {}, preferenceResults: [],
+    failStart: false, holdPreferences: false, releasePreferences: () => {}, preferenceResults: [], manage: () => {},
     setModels: (next) => {
       base = { ...base, models: next, default_model: next[0]?.id ?? null };
       manager?.send(current());
@@ -184,6 +186,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const preferences = (first: boolean) => ({ language, ...saved, notifications, sidebar_collapsed: sidebarCollapsed, model_reset: false, first_run: first, ...(askCommands !== undefined && { ask_commands: askCommands }) });
   await page.routeWebSocket(/\/manage$/, (ws) => {
     manager = ws;
+    bridge.manage = (frame) => ws.send(JSON.stringify(frame));
     ws.send(frame(firstRun ? { ...base, preferences: preferences(true) } : { ...base, tasks: ask?.openTask ? tasks : [], ...((savedPreferences || ask) && { preferences: preferences(false) }) }));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as { type: string; request?: string; base?: unknown; task?: unknown; language?: unknown; notifications?: unknown; sidebar_collapsed?: unknown; bots?: unknown;

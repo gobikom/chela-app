@@ -23,8 +23,9 @@ export function takeToken(win: Window = window): string | null {
  * went along as context. The managed socket's frame holds the prompt and this copy together (its limit is six prompts wide), so this copy is only left out
  * when the bridge itself would refuse it (more than one prompt's budget); the typed words of a prompt that was sent whole never are.
  */
-function shownOf(display: PromptDisplay | undefined): { shown?: { text: string; note?: "claude-code" | "codex" } } {
-  if (display === undefined) return {};
+function shownOf(display: PromptDisplay | undefined, sent: string): { shown?: { text: string; note?: "claude-code" | "codex" } } {
+  // A message with added files shows what was sent, so there is no second copy to hand over.
+  if (display === undefined || (display.files !== undefined && wellFormed(display.text) === sent)) return {};
   const text = wellFormed(display.text);
   if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return {};
   const { note } = display;
@@ -310,12 +311,12 @@ export function connect({
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {
-      ws.send(JSON.stringify({ type: "managed_prompt", id, text, ...(skill !== undefined && { skill }), ...shownOf(display) }));
+      ws.send(JSON.stringify({ type: "managed_prompt", id, text, ...(skill !== undefined && { skill }), ...shownOf(display, text) }));
     } catch {
       return false;
     }
     const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
-    pending = { id, message: store().addUser(display === undefined ? text : wellFormed(display.text), "pending", display?.note, display?.earlier), timeout };
+    pending = { id, message: store().addUser(display === undefined ? text : wellFormed(display.text), "pending", display?.note, display?.earlier, display?.files), timeout };
     return true;
   };
 
