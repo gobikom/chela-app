@@ -1633,7 +1633,7 @@
   "attach.held_list": "Files in this message",
   "attach.note": "chela opens these files when it needs them.",
   "attach.name_only": "Name only",
-  "attach.name_only_long": "chela can't read inside PDF, Excel or Word files directly. It can still move or rename them.",
+  "attach.name_only_long": "chela can't read inside documents like PDF, Excel or Word directly. It can still move or rename them.",
   "attach.drop_title": "Drop files to add them",
   "attach.drop_sub": "Files in {{folder}} · up to {{max}}",
   "attach.picture_title": "chela can't look at pictures yet",

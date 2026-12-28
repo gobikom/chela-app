@@ -1633,7 +1633,7 @@
   "attach.held_list": "このメッセージのファイル",
   "attach.note": "chela は必要なときにこれらのファイルを開きます。",
   "attach.name_only": "名前のみ",
-  "attach.name_only_long": "chela は PDF、Excel、Word ファイルの中身を直接読むことはできません。移動や名前の変更はできます。",
+  "attach.name_only_long": "chela は PDF、Excel、Word などの文書の中身を直接読むことはできません。移動や名前の変更はできます。",
   "attach.drop_title": "ここにドロップして追加",
   "attach.drop_sub": "{{folder}} 内のファイル · 最大 {{max}} 件",
   "attach.picture_title": "chela はまだ画像を見られません",

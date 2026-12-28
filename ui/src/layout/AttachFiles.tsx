@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { attachFiles, onFileDrag, type AttachedFile, type AttachSource } from "../bridge/attach";
 import { hasNativePicker } from "../bridge/desktop";
+import type { FolderOutcome } from "../bridge/manager-client";
 import { spoofable } from "../bridge/management";
 import { MAX_FILES } from "../chat/files-prompt";
 import { plainText } from "../i18n/plain";
@@ -12,7 +13,7 @@ import { IconButton } from "../ui/IconButton";
 import { Icon } from "../ui/icons";
 import { Notice } from "../ui/Notice";
 import { TipButton } from "../ui/Tooltip";
-import { basename } from "./folder";
+import { basename, createErrorKey } from "./folder";
 import { otherModalOpen } from "./Palette";
 
 /** The files waiting in one composer, and the task folder their names are relative to. */
@@ -21,14 +22,14 @@ export const NO_ATTACHMENTS: Attachments = { folder: null, files: [] };
 const NO_FILES: readonly AttachedFile[] = [];
 
 /** What the last "Add files" refused, as counts (never a name). */
-type Refused = { folder: string; pictures: number; outside: number; unusable: number; over: number; problem: "failed" | "wait" | null };
+type Refused = { folder: string; pictures: number; outside: number; unusable: number; over: number; problem: "failed" | "wait" | FolderOutcome | null };
 const nothing = (folder: string): Refused => ({ folder, pictures: 0, outside: 0, unusable: 0, over: 0, problem: null });
 
 /** One notice above the message box; each is closed on its own. */
-type NoticeKey = "failed" | "wait" | "picture" | "outside" | "unusable" | "limit";
+type NoticeKey = "failed" | "wait" | FolderOutcome | "picture" | "outside" | "unusable" | "limit";
 const COUNT_OF = { picture: "pictures", outside: "outside", unusable: "unusable", limit: "over" } as const;
 function without(refused: Refused, key: NoticeKey): Refused | null {
-  const next = key === "failed" || key === "wait" ? { ...refused, problem: null } : { ...refused, [COUNT_OF[key]]: 0 };
+  const next = key === refused.problem ? { ...refused, problem: null } : { ...refused, [COUNT_OF[key as keyof typeof COUNT_OF]]: 0 };
   return next.problem !== null || next.pictures + next.outside + next.unusable + next.over > 0 ? next : null;
 }
 
@@ -38,12 +39,14 @@ export type Attach = ReturnType<typeof useAttachments>;
  * One composer's added files. `folder` is the task's (names belong to it: under another folder they are not shown and not
  * sent). `active`: this composer is on screen, so a drop on the window is for it. `disabled`: nothing can be added now.
  */
-export function useAttachments({ folder, value, onChange, active, disabled }: {
+export function useAttachments({ folder, value, onChange, active, disabled, message: shared }: {
   folder: string | null;
   value: Attachments;
   onChange: (next: Attachments) => void;
   active: boolean;
   disabled: boolean;
+  /** For a composer that can be unmounted while a dialog is open (Home): its owner keeps the message count. */
+  message?: { current: number };
 }) {
   const available = hasNativePicker();
   const usable = folder !== null && folder !== "";
@@ -56,7 +59,8 @@ export function useAttachments({ folder, value, onChange, active, disabled }: {
   now.current = { folder, files, disabled };
   // The request in flight; `null` when none is. `message` moves on when the message the files were for is gone.
   const asking = useRef<symbol | null>(null);
-  const message = useRef(0);
+  const own = useRef(0);
+  const message = shared ?? own;
   const forget = () => {
     message.current += 1;
     asking.current = null;
@@ -81,7 +85,7 @@ export function useAttachments({ folder, value, onChange, active, disabled }: {
     // Sent meanwhile, or the folder changed while the dialog was open: these names are not for what is here now.
     if (message.current !== forMessage || now.current.folder !== at || result.kind === "cancelled") return;
     if (result.kind !== "found") {
-      setRefused({ ...nothing(at), problem: result.kind });
+      setRefused({ ...nothing(at), problem: result.kind === "folder" ? result.code : result.kind });
       return;
     }
     const held = now.current.files;
@@ -211,7 +215,7 @@ export function AttachNotices({ attach }: { attach: Attach }) {
   const { refused, folder } = attach;
   const name = folder === null ? "" : spoofable(folder) ? t("attach.this_folder") : basename(folder);
   const notices = refused === null ? [] : [
-    refused.problem !== null && { key: refused.problem, title: t(refused.problem === "wait" ? "newtask.picker_wait" : "attach.failed"), body: null },
+    refused.problem !== null && { key: refused.problem, title: t(refused.problem === "wait" ? "newtask.picker_wait" : refused.problem === "failed" ? "attach.failed" : createErrorKey(refused.problem)!), body: null },
     refused.pictures > 0 && { key: "picture" as const, title: t("attach.picture_title"), body: t("attach.picture_body", { count: refused.pictures }) },
     refused.outside > 0 && { key: "outside" as const, title: t("attach.outside_title", { folder: name }), body: t("attach.outside_body", { count: refused.outside, folder: name }) },
     refused.unusable > 0 && { key: "unusable" as const, title: t("attach.unusable_title"), body: t("attach.unusable_body", { count: refused.unusable }) },

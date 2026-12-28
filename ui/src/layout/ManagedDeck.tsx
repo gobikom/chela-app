@@ -303,6 +303,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // Home's draft, folder and the answer to its last create live here, so leaving Home and coming back keeps them.
   const [draft, setDraft] = useState("");
   const [homeFiles, setHomeFiles] = useState<Attachments>(NO_ATTACHMENTS);
+  // Which message Home's files are for; kept here because Home is unmounted while a task is on screen.
+  const homeMessage = useRef(0);
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
   // Continue in chela on an imported chat starts in the folder that chat was started in. `folder` is what the person picked on that chat's page (or
   // null after the bridge refused the chat's own folder), which then wins over it; without an entry the chat's folder is the default.
@@ -1102,11 +1104,12 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const homeNotices = Object.entries(held)
     .filter(([id, copy]) => copy.failed && !tasks.some((task) => task.task === id))
     .map(([task, copy]) => ({ task, text: copy.shown?.files?.typed ?? copy.shown?.text ?? copy.text, files: copy.shown?.files?.list, written: copy.sent === true }));
-  // Home's box holds words and the files shown with them (those of the folder it is on).
-  const homeBoxEmpty = draft === "" && !(homeFiles.folder === (selectedBot?.folder ?? homeFolder) && homeFiles.files.length > 0);
+  // Home's box holds words and files. Files held for another folder count too: they are hidden, not gone.
+  const homeBoxEmpty = draft === "" && homeFiles.files.length === 0;
   const putNoticeInBox = (task: string) => {
     const copy = held[task];
     if (!copy || !homeBoxEmpty) return;
+    homeMessage.current += 1; // an "Add files" answer still in flight is not for the message put back
     setDraft(copy.shown?.files?.typed ?? copy.shown?.text ?? copy.text);
     // The files come back with the words, and the folder they belong to; a message without files gets none.
     const files = copy.shown?.files;
@@ -1385,7 +1388,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
-          attachments={homeFiles} onAttachments={setHomeFiles}
+          attachments={homeFiles} onAttachments={setHomeFiles} attachMessage={homeMessage}
           full={tasks.length >= 2} connected={connected} busy={busy} creating={inFlight} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}

@@ -1633,7 +1633,7 @@
   "attach.held_list": "此消息中的文件",
   "attach.note": "chela 会在需要时打开这些文件。",
   "attach.name_only": "仅名称",
-  "attach.name_only_long": "chela 无法直接读取 PDF、Excel 或 Word 文件的内容，但仍可以移动或重命名它们。",
+  "attach.name_only_long": "chela 无法直接读取 PDF、Excel、Word 等文档的内容，但仍可以移动或重命名它们。",
   "attach.drop_title": "将文件拖放到此处即可添加",
   "attach.drop_sub": "{{folder}} 中的文件 · 最多 {{max}} 个",
   "attach.picture_title": "chela 暂时无法查看图片",

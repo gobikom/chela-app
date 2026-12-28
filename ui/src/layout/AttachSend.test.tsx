@@ -12,6 +12,7 @@ import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { ManagedApp } from "../ManagedApp";
 import { FixtureSocket } from "../test/fixture-socket";
+import { BOT, messageBot } from "../test/bots-app";
 import { plusButton } from "../test/header";
 import { TaskAttachButton } from "./AttachFiles";
 
@@ -100,7 +101,7 @@ describe("the app", () => {
     };
     render(<ManagedApp token="fixture" open={open} />);
     const management = sockets.get("ws://127.0.0.1:44125/manage")!;
-    const snapshot = (tasks: object[]) => act(() => management.frame({ type: "snapshot", tasks, sandbox_choice: true, recent_folders: ["~/shop", "~/other"] }));
+    const snapshot = (tasks: object[], more: object = {}) => act(() => management.frame({ type: "snapshot", tasks, sandbox_choice: true, recent_folders: ["~/shop", "~/other"], ...more }));
     snapshot([]);
     const creates = () => management.sent.filter((line) => line.includes('"create"')).map((line) => JSON.parse(line) as { request: string });
     const rows: object[] = [];
@@ -244,5 +245,88 @@ describe("the app", () => {
     answer = async () => found("next.txt");
     await user.click(add());
     expect(chips()).toEqual(["next.txt"]);
+  });
+
+  /** A first message with files whose task then fails (its card is on the task's view) or vanishes (on Home). */
+  async function notSent(user: ReturnType<typeof userEvent.setup>, where: "home" | "task", more: object = {}) {
+    const run = app();
+    await user.click(plusButton());
+    await user.click(add());
+    await sendFromHome(user, "one");
+    run.started();
+    run.snapshot(where === "home" ? [] : [{ task: ids[0], request: run.creates()[0]!.request, phase: "failed" }], more);
+    await user.click(plusButton());
+    return run;
+  }
+  const put = () => within(document.querySelector<HTMLElement>("[data-not-sent]")!).getByRole("button", { name: en["notsent.put"] });
+  const folderChip = () => screen.getByRole("button", { name: /^Folder for this task:/ });
+  const showCard = async (user: ReturnType<typeof userEvent.setup>, where: "home" | "task") => {
+    if (where === "task") await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    await waitFor(() => expect(document.querySelector("[data-not-sent]")).not.toBeNull());
+  };
+
+  it("restoring files from another folder deselects the chosen bot, and the files are shown and sent", async () => {
+    const user = userEvent.setup();
+    const run = await notSent(user, "home", { bots: [BOT] });
+    await user.click(document.querySelector<HTMLElement>('[data-rail="bots"]')!);
+    await messageBot(user, BOT.id);
+    const botChip = () => document.querySelector('[data-chip="bot"]');
+    expect(botChip()).toHaveTextContent(BOT.name);
+    // The bot works in another folder.
+    expect(chips()).toEqual([]);
+    await showCard(user, "home");
+    await user.click(put());
+    expect(folderChip()).toHaveTextContent("shop");
+    expect(botChip()).toBeNull();
+    expect(chips()).toEqual(["a.csv", "b.txt"]);
+    await user.click(send());
+    const socket = run.started();
+    await waitFor(() => expect(prompts(socket)).toHaveLength(1));
+    expect(prompts(socket)[0]!.text).toBe(composeWithFiles("one", files("a.csv", "b.txt")));
+    expect(run.creates().at(-1)).not.toHaveProperty("bot");
+  });
+
+  it.each(["home", "task"] as const)("files held for another folder block \"Put in message box\" on the %s card, and are kept", async (where) => {
+    const user = userEvent.setup();
+    await notSent(user, where);
+    answer = async () => found("newer.md");
+    await user.click(add());
+    await chooseFolder(user, "~/other");
+    expect(chips()).toEqual([]);
+    await showCard(user, where);
+    expect(put()).toHaveAttribute("aria-disabled", "true");
+    expect(put()).toHaveAccessibleDescription(expect.stringContaining(en["notsent.put_reason"]));
+    await user.click(put());
+    if (where === "task") await user.click(plusButton());
+    expect(message()).toHaveValue("");
+    await chooseFolder(user, "~/shop");
+    expect(chips()).toEqual(["newer.md"]);
+  });
+
+  it.each(["home", "task"] as const)("an answer still in flight does not join a message put back from the %s card", async (where) => {
+    const user = userEvent.setup();
+    await notSent(user, where);
+    const reply = later();
+    await user.click(add());
+    await showCard(user, where);
+    await user.click(put());
+    expect(chips()).toEqual(["a.csv", "b.txt"]);
+    await reply(found("late.txt"));
+    expect(message()).toHaveValue("one");
+    expect(chips()).toEqual(["a.csv", "b.txt"]);
+  });
+
+  it("after \"Put in message box\", \"Add files\" asks again without waiting for the old answer", async () => {
+    const user = userEvent.setup();
+    await notSent(user, "home");
+    const reply = later();
+    await user.click(add());
+    await showCard(user, "home");
+    await user.click(put());
+    answer = async () => found("next.txt");
+    await user.click(add());
+    expect(chips()).toEqual(["a.csv", "b.txt", "next.txt"]);
+    await reply(found("late.txt"));
+    expect(chips()).toEqual(["a.csv", "b.txt", "next.txt"]);
   });
 });

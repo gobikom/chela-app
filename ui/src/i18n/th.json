@@ -1633,7 +1633,7 @@
   "attach.held_list": "ไฟล์ในข้อความนี้",
   "attach.note": "chela จะเปิดไฟล์เหล่านี้เมื่อต้องใช้",
   "attach.name_only": "ชื่อเท่านั้น",
-  "attach.name_only_long": "chela อ่านเนื้อหาในไฟล์ PDF, Excel หรือ Word โดยตรงไม่ได้ แต่ยังย้ายหรือเปลี่ยนชื่อไฟล์ได้",
+  "attach.name_only_long": "chela อ่านเนื้อหาในไฟล์เอกสารอย่าง PDF, Excel หรือ Word โดยตรงไม่ได้ แต่ยังย้ายหรือเปลี่ยนชื่อไฟล์ได้",
   "attach.drop_title": "วางไฟล์ตรงนี้เพื่อเพิ่ม",
   "attach.drop_sub": "ไฟล์ใน {{folder}} · ไม่เกิน {{max}} ไฟล์",
   "attach.picture_title": "chela ยังดูรูปภาพไม่ได้",

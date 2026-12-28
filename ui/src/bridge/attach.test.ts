@@ -24,6 +24,13 @@ describe("attachFiles", () => {
     await expect(attachFiles("~/Work", "dialog")).resolves.toEqual({ kind: "failed" });
   });
 
+  it("keeps a folder refusal's own code", async () => {
+    for (const code of ["folder_shared", "folder_missing", "folder_unavailable"]) {
+      host(async () => { throw code; });
+      await expect(attachFiles("~/Work", "dialog")).resolves.toEqual({ kind: "folder", code });
+    }
+  });
+
   it.each([undefined, {}, { files: "a", pictures: 0, outside: 0, unusable: 0 }, { files: [{ name: "" }], pictures: 0, outside: 0, unusable: 0 }, { files: [], pictures: -1, outside: 0, unusable: 0, over: 0 }, { files: [], pictures: 0, outside: 0, unusable: 0 }])(
     "refuses an answer of another shape: %j", async (answer) => {
       host(async () => answer);

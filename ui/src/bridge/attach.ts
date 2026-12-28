@@ -4,6 +4,7 @@
  * Plain web has no IPC, so there is no button there. Nothing here is logged (rule #21).
  */
 import { desktopInvoke } from "./desktop";
+import { FOLDER_OUTCOMES, type FolderOutcome } from "./manager-client";
 
 export type AttachedFile = { name: string; nameOnly: boolean };
 export type AttachSource = "dialog" | "drop";
@@ -12,6 +13,8 @@ export type AttachResult =
   | { kind: "cancelled" }
   /** Another system dialog is open, or this one closed a moment ago. */
   | { kind: "wait" }
+  /** The task folder cannot be used; trying again as it is does not help (except `folder_busy`). */
+  | { kind: "folder"; code: FolderOutcome }
   | { kind: "failed" };
 
 /** The desktop's fixed refusals that mean "not now", not "broken" (as for the folder picker). */
@@ -35,6 +38,8 @@ export async function attachFiles(folder: string, source: AttachSource): Promise
     }
     return { kind: "found", files: found.files.map((f) => ({ name: f.name, nameOnly: f.nameOnly })), pictures: found.pictures, outside: found.outside, unusable: found.unusable, over: found.over };
   } catch (e) {
+    const code = FOLDER_OUTCOMES.find((known) => known === e);
+    if (code) return { kind: "folder", code };
     return typeof e === "string" && WAIT_CODES.includes(e) ? { kind: "wait" } : { kind: "failed" };
   }
 }

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../i18n";
+import en from "../i18n/en.json";
 import { FILE_DRAG } from "../bridge/attach";
 import { AttachButton, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, useAttachments, type Attachments } from "./AttachFiles";
 
@@ -116,6 +117,17 @@ describe("Add files", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
     await screen.findByText("The files couldn't be added. Try again.");
   });
+
+  it.each([["folder_shared", "folder.error.shared"], ["folder_missing", "folder.error.missing"], ["folder_unavailable", "folder.error.unavailable"], ["folder_busy", "folder.error.busy"]] as const)(
+    "says why the folder cannot be used (%s), and the notice closes", async (code, key) => {
+      host(async () => { throw code; });
+      render(<Harness folder="~/Work" />);
+      fireEvent.click(add());
+      await screen.findByText(en[key]);
+      expect(screen.queryByText(en["attach.failed"])).toBeNull();
+      fireEvent.click(close()[0]!);
+      await waitFor(() => expect(screen.queryByText(en[key])).toBeNull());
+    });
 
   it("says when the dialog could not open", async () => {
     host(async () => { throw "attach_failed"; });
