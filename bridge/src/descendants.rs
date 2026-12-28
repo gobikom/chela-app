@@ -1,67 +1,158 @@
-//! Whether a chela process still runs a background command.
+//! Whether a background command of chela's is still running.
 //!
 //! chela reports no end for a command its `monitor_start` started. From 1.56.0 it starts each
-//! one as the leader of a new session, and nothing else it keeps running between replies is one.
-//! So when no process under chela leads a session, no such command is left. Every doubt (a list
-//! or a lookup that fails, a process that is ending) reads as "still running"; the caller then
-//! falls back to the command's time limit.
+//! one as the leader of a new session (and so of a new process group), with the command text as
+//! an argument. The caller finds that leader by its text while it runs, remembers its pid, and
+//! calls the command ended only when its whole process group is empty: what the command left
+//! running stays in that group after the leader is gone. A leader never found proves nothing;
+//! the caller then keeps the command's time limit.
+//!
+//! A pid or group number used again by something else only reads as "still running".
 
-/// `true` only when it is certain that no process under `chela` leads a session.
+/// A session leader under chela, with the arguments it runs with now.
+pub(crate) struct Leader {
+    pub(crate) pid: i32,
+    args: Vec<Vec<u8>>,
+}
+
+impl Leader {
+    /// Whether this is the process running `command`: a shell given it as one argument, or the
+    /// single program a shell replaced itself with.
+    pub(crate) fn runs(&self, command: &str) -> bool {
+        !command.is_empty()
+            && (self.args.iter().any(|arg| arg == command.as_bytes())
+                || self.args.join(&b' ') == command.as_bytes())
+    }
+}
+
+/// The processes under `chela` that lead a session. Whatever cannot be listed or read is left
+/// out, so it is never taken to have been seen.
 #[cfg(target_os = "macos")]
-pub(crate) fn no_command(chela: u32) -> bool {
-    /// More processes than this under one parent, or in the whole tree, is "not certain".
+pub(crate) fn leaders(chela: u32) -> Vec<Leader> {
+    /// The most processes looked at.
     const MOST: usize = 1024;
-    fn children(parent: libc::pid_t) -> Option<Vec<libc::pid_t>> {
+    fn children(parent: libc::pid_t) -> Vec<libc::pid_t> {
         let mut pids = vec![0 as libc::pid_t; MOST];
-        let bytes = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())).ok()?;
-        // SAFETY: the buffer is valid for `bytes` bytes, and `errno` is this thread's own.
-        let listed = unsafe {
-            *libc::__error() = 0;
-            libc::proc_listchildpids(parent, pids.as_mut_ptr().cast(), bytes)
+        let Ok(bytes) = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())) else {
+            return Vec::new();
         };
-        if listed < 0 || (listed == 0 && std::io::Error::last_os_error().raw_os_error() != Some(0))
-        {
-            return None;
-        }
+        // SAFETY: the buffer is valid for `bytes` bytes.
+        unsafe { libc::proc_listchildpids(parent, pids.as_mut_ptr().cast(), bytes) };
         // The buffer started as zeros, so what was written is what is not zero.
         pids.retain(|pid| *pid > 0);
-        (pids.len() < MOST).then_some(pids)
+        pids
     }
     let (Ok(chela), Ok(own)) = (
         libc::pid_t::try_from(chela),
         libc::pid_t::try_from(std::process::id()),
     ) else {
-        return false;
+        return Vec::new();
     };
-    // Proof that listing works here: chela is this process's own child.
-    if !children(own).is_some_and(|own| own.contains(&chela)) {
-        return false;
+    // Only our own child: a number that is no longer chela's is not looked under.
+    if !children(own).contains(&chela) {
+        return Vec::new();
     }
     let mut left = vec![chela];
+    let mut found = Vec::new();
     let mut seen = 0;
     while let Some(parent) = left.pop() {
-        let Some(found) = children(parent) else {
-            return false;
-        };
-        seen += found.len();
-        if seen >= MOST {
-            return false;
-        }
-        for pid in found {
-            // SAFETY: `getsid` only reads; a pid that is gone gives -1, which counts as running.
-            let session = unsafe { libc::getsid(pid) };
-            if session == -1 || session == pid {
-                return false;
+        for pid in children(parent) {
+            seen += 1;
+            if seen > MOST {
+                return found;
+            }
+            // SAFETY: `getsid` only reads.
+            if unsafe { libc::getsid(pid) } == pid {
+                found.push(Leader {
+                    pid,
+                    args: args(pid).unwrap_or_default(),
+                });
             }
             left.push(pid);
         }
     }
-    true
+    found
 }
 
-/// Where processes cannot be listed this way, nothing is ever certain.
+/// The argument list of a process of this user (`KERN_PROCARGS2`: the count, the program's
+/// path, padding, then the arguments, each ended by a zero).
+#[cfg(target_os = "macos")]
+fn args(pid: libc::pid_t) -> Option<Vec<Vec<u8>>> {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut size: libc::size_t = 0;
+    // SAFETY: with no buffer, only `size` is written.
+    let sized = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if sized != 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
+    // SAFETY: the buffer is valid for `size` bytes.
+    let read = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    let (count, rest) = buffer.split_first_chunk::<4>()?;
+    let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
+    let path_end = rest.iter().position(|b| *b == 0)?;
+    let start = path_end + rest[path_end..].iter().position(|b| *b != 0)?;
+    Some(
+        rest[start..]
+            .split(|b| *b == 0)
+            .take(count)
+            .map(<[u8]>::to_vec)
+            .collect(),
+    )
+}
+
+/// Where processes cannot be listed this way, no command is ever found.
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn no_command(_chela: u32) -> bool {
+pub(crate) fn leaders(_chela: u32) -> Vec<Leader> {
+    Vec::new()
+}
+
+/// Whether no process is left in the group `leader` started. Only "no such process" counts: a
+/// group that may not be signalled, or any other answer, is still there.
+#[cfg(unix)]
+pub(crate) fn group_empty(leader: i32) -> bool {
+    // SAFETY: signal 0 sends nothing; it only asks whether the group exists.
+    leader > 1
+        && unsafe { libc::kill(-leader, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn group_empty(_leader: i32) -> bool {
+    false
+}
+
+/// Whether `leader` still runs and leads its session: closing chela then stops its group.
+#[cfg(unix)]
+pub(crate) fn leads(leader: i32) -> bool {
+    // SAFETY: `getsid` only reads.
+    unsafe { libc::getsid(leader) == leader }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn leads(_leader: i32) -> bool {
     false
 }
 
@@ -74,15 +165,16 @@ mod tests {
         process::{Child, Command, Stdio},
     };
 
-    /// A "chela": a shell with one child of its own, started with or without a new session.
-    fn parent(new_session: bool) -> (Child, i32) {
+    /// A "chela": a perl with one child, a shell given `command`, in a session of its own
+    /// or not. Returns once the child has said its pid.
+    fn parent(new_session: bool, command: &str) -> (Child, i32) {
         let start = if new_session {
-            "use POSIX; if (fork() == 0) { POSIX::setsid(); $| = 1; print \"$$\\n\"; sleep 60 } wait"
+            "use POSIX; if (fork() == 0) { POSIX::setsid(); exec '/bin/sh', '-c', $ARGV[0] } wait; sleep 60"
         } else {
-            "if (fork() == 0) { $| = 1; print \"$$\\n\"; sleep 60 } wait"
+            "if (fork() == 0) { exec '/bin/sh', '-c', $ARGV[0] } wait; sleep 60"
         };
         let mut cmd = Command::new("/usr/bin/perl");
-        cmd.args(["-e", start])
+        cmd.args(["-e", start, command])
             .stdout(Stdio::piped())
             .process_group(0);
         let mut child = cmd.spawn().unwrap();
@@ -93,29 +185,64 @@ mod tests {
         (child, line.trim().parse().unwrap())
     }
 
-    fn end(mut parent: Child, child: i32) {
-        // SAFETY: the pid this test's own process started.
-        unsafe { libc::kill(child, libc::SIGKILL) };
-        parent.wait().unwrap();
+    fn kill(pid: i32) {
+        // SAFETY: a pid or group this test's own process started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
     }
 
     #[test]
-    fn a_child_leading_its_own_session_is_a_running_command() {
-        let (chela, command) = parent(true);
-        assert!(!no_command(chela.id()));
-        end(chela, command);
+    fn a_session_leader_is_found_by_its_command() {
+        let command = "echo $$; sleep 60; true";
+        let (mut chela, pid) = parent(true, command);
+        let found = leaders(chela.id());
+        let leader = found.iter().find(|l| l.pid == pid).unwrap();
+        assert!(leader.runs(command));
+        assert!(!leader.runs("echo"));
+        assert!(!leader.runs(""));
+        assert!(leads(pid));
+        assert!(!group_empty(pid));
+        kill(-pid);
+        kill(chela.id() as i32);
+        chela.wait().unwrap();
     }
 
     #[test]
-    fn a_child_in_a_group_of_its_own_is_not_one() {
+    fn a_child_in_a_group_of_its_own_is_not_a_leader() {
         // As the Claude Code CLI and MCP servers are started.
-        let (chela, other) = parent(false);
-        assert!(no_command(chela.id()));
-        end(chela, other);
+        let (mut chela, pid) = parent(false, "echo $$; sleep 60; true");
+        assert!(leaders(chela.id()).is_empty());
+        kill(pid);
+        kill(chela.id() as i32);
+        chela.wait().unwrap();
     }
 
     #[test]
-    fn a_process_that_is_not_our_child_is_never_certain() {
-        assert!(!no_command(1));
+    fn a_group_outlives_its_leader_until_the_last_member_ends() {
+        // The shell says its own pid and its server's, and ends.
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"])
+            .stdout(Stdio::piped())
+            .process_group(0);
+        let mut shell = shell.spawn().unwrap();
+        let leader = shell.id() as i32;
+        let mut line = String::new();
+        BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let member: i32 = line.trim().parse().unwrap();
+        shell.wait().unwrap();
+        assert!(!leads(leader));
+        assert!(!group_empty(leader), "the server is still in it");
+        kill(member);
+        // launchd reaps the orphan; there is no event for that.
+        while !group_empty(leader) {
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn a_process_that_is_not_our_child_is_not_looked_under() {
+        assert!(leaders(1).is_empty());
     }
 }

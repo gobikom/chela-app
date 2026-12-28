@@ -1165,7 +1165,7 @@ describe("streamed reply and tool steps (#467)", () => {
     ["applied", { sandbox: "read-only", ask: false }],
   ] as const)("keeps a switched model when a waiting Safety change is %s", (outcome, level) => {
     const info = { type: "task_info", folder: "~", sandbox: "workspace-write", model: "a", provider: "chatgpt", skills: null, connectors: null, confined: true } as const;
-    const safety = { type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: null, changing: null, failed: null, on_command: false } as const;
+    const safety = { type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false } as const;
     const same = () => {
       expect(useStore.getState().taskInfo).toMatchObject({ model: "b", provider: "anthropic" });
       expect(useStore.getState().modelNotes).toEqual([expect.objectContaining({ from: "a", model: "b" })]);

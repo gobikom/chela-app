@@ -71,14 +71,14 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
       if (pending) actions.send({ type: "cancel_safety" });
       return;
     }
-    // Coming from "Allow all", which never asks, the person's own choice for new tasks says whether to ask.
-    // That wish, or one this task could not meet, is sent even where chela cannot ask: the change is then
-    // refused and says why, and is never made with commands running unasked.
+    // Coming from "Allow all", which never asks, this chat goes back to what it did about asking before; the
+    // choice for new tasks speaks only for a chat that started there. A wish this task could not meet, or one
+    // chela cannot meet now, is still sent: the change is then refused and says why, and is never made with
+    // commands running unasked.
     const ask = sandbox === "allow-all" ? false
       : pending && pending.sandbox !== "allow-all" ? pending.ask
-      : all ? savedAsk === true
-      : unmet ? savedAsk !== false
-      : level.ask;
+      : all ? safety.ask_before ?? savedAsk === true
+      : unmet || level.ask;
     actions.request({ sandbox, ask }, opener);
   };
 

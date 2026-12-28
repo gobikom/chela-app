@@ -137,7 +137,7 @@ const MAX_TOOL_COUNT = 1_000_000;
 /** A task's Safety level as the bridge states it (bridge/src/protocol.rs `SafetyLevel`). */
 export type SafetyLevel = { sandbox: SandboxPreset; ask: boolean };
 /** A change that did not happen: `kept` means chela runs again at the old level, `lost` that nothing is running. */
-export const SAFETY_OUTCOMES = ["kept", "lost", "cannot_ask"] as const;
+export const SAFETY_OUTCOMES = ["kept", "lost", "cannot_ask", "ask_unanswered"] as const;
 export type SafetyFailure = { level: SafetyLevel; outcome: (typeof SAFETY_OUTCOMES)[number] };
 
 const PROMPT_FATES = ["held", "sent", "not_sent", "unsure"] as const;
@@ -248,7 +248,7 @@ export type UiEvent =
    * The whole Safety state of a task whose level can change (#559): `level` is what the running chela was started with,
    * `pending` waits for the reply to end, `changing` is being made now.
    */
-  | { type: "safety"; changeable: boolean; level: SafetyLevel; pending: SafetyLevel | null; changing: SafetyLevel | null; failed: SafetyFailure | null; on_command: boolean }
+  | { type: "safety"; changeable: boolean; level: SafetyLevel; pending: SafetyLevel | null; changing: SafetyLevel | null; failed: SafetyFailure | null; on_command: boolean; command_left: boolean; ask_before: boolean | null }
   /** What became of one of this socket's prompts that did not go straight to chela; `id` is its `managed_prompt` number. */
   | { type: "managed_prompt_state"; id: number; state: PromptFate }
   /** `left_allow_all`: the chat had Allow all before, so a command it started then may still be running. */
@@ -323,7 +323,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model", "set_safety", "cancel_safety", "safety_now", "dismiss_safety"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "safety-failure|null" | "prompt-fate";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "boolean|null" | "safety-failure|null" | "prompt-fate";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -359,7 +359,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
   skill_info: { id: "string", status: "string", description: "string?" },
-  safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null", on_command: "boolean" },
+  safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null", on_command: "boolean", command_left: "boolean", ask_before: "boolean|null" },
   managed_prompt_state: { id: "count", state: "prompt-fate" },
   safety_changed: { left_allow_all: "boolean", level: "safety-level" },
   error: { code: "string", id: "string?" },
@@ -512,6 +512,7 @@ const fieldOk = (value: unknown, field: Field) => {
   if (field === "prompt-fate") return PROMPT_FATES.some((fate) => fate === value);
   if (field === "safety-level") return readSafetyLevel(value) !== undefined;
   if (field === "safety-level|null") return readOptionalLevel(value) !== undefined;
+  if (field === "boolean|null") return value === null || typeof value === "boolean";
   if (field === "safety-failure|null") return readSafetyFailure(value) !== undefined;
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
@@ -672,7 +673,7 @@ function classifyInner(raw: string): Classified {
   if (type === "safety") {
     return {
       kind: "known",
-      event: { type, changeable: record.changeable === true, level: readSafetyLevel(record.level)!, pending: readOptionalLevel(record.pending)!, changing: readOptionalLevel(record.changing)!, failed: readSafetyFailure(record.failed)!, on_command: record.on_command === true },
+      event: { type, changeable: record.changeable === true, level: readSafetyLevel(record.level)!, pending: readOptionalLevel(record.pending)!, changing: readOptionalLevel(record.changing)!, failed: readSafetyFailure(record.failed)!, on_command: record.on_command === true, command_left: record.command_left === true, ask_before: typeof record.ask_before === "boolean" ? record.ask_before : null },
     };
   }
   if (type === "safety_changed") return { kind: "known", event: { type, left_allow_all: record.left_allow_all === true, level: readSafetyLevel(record.level)! } };

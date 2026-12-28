@@ -29,7 +29,7 @@ function managed(host: object = {}) {
   }));
   const task = () => sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   const frame = (value: object) => act(() => task().frame(value));
-  const state = (more: object = {}) => frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, ...more });
+  const state = (more: object = {}) => frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, ...more });
   const sent = () => task().sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => String(c.type).includes("safety"));
   act(() => task().onopen?.());
   frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null });
@@ -300,13 +300,14 @@ it("no longer says a message is waiting once the socket that would hear of it is
 });
 
 // The task was to ask and could not: whatever the level picked, the wish goes with it (chela then refuses, or asks).
+// Only the chat itself ends that wish (the bridge stops saying `ask_unmet`), not the choice for new tasks.
 const ASK_ON = { ...PREFS, ask_commands: true };
 const unmet = { type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, ask_unmet: true };
 
 it.each([
   ["the launch check got no answer", { ask_available: undefined, preferences: ASK_ON }, true],
   ["chela cannot ask", { ask_available: false, preferences: ASK_ON }, true],
-  ["the person turned asking off", { ask_available: false, preferences: { ...PREFS, ask_commands: false } }, false],
+  ["the choice for new tasks was turned off later", { ask_available: false, preferences: { ...PREFS, ask_commands: false } }, true],
 ])("an unmet wish to ask goes with another level: %s", async (_, host, ask) => {
   const { state, frame, sent } = managed(host);
   frame(unmet);
@@ -317,10 +318,10 @@ it.each([
   expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask, confirm_allow_all: false }]);
 });
 
-it("leaving Allow all sends the saved wish to ask, even where chela cannot", async () => {
+it("leaving Allow all sends the saved wish to ask for a chat that started there, even where chela cannot", async () => {
   const { state, frame, sent } = managed({ ask_available: false, preferences: ASK_ON });
   frame({ ...unmet, sandbox: "allow-all", ask_unmet: undefined });
-  state({ level: ALL });
+  state({ level: ALL, ask_before: null });
   const u = user();
   await u.click(chip());
   await u.click(radio("Read only"));
@@ -336,21 +337,96 @@ it("says chela cannot ask, and offers to turn asking off and make the change", a
   expect(screen.getByRole("button", { name: en["safety.change.retry"] })).toBeInTheDocument();
   await user().click(screen.getByRole("button", { name: en["safety.change.without_ask"] }));
   expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask: false, confirm_allow_all: false }]);
-  expect(saved().join("")).toContain("false");
+  // Only this chat: the choice for new tasks is not written.
+  expect(saved()).toEqual([]);
   expect(message()).toHaveFocus();
-  // The choice of this window is off too: leaving Allow all later does not ask again.
-  state({ level: ALL });
-  await user().click(chip());
-  await user().click(radio("Read only"));
-  expect(sent().at(-1)).toEqual({ type: "set_safety", sandbox: "read-only", ask: false, confirm_allow_all: false });
 });
 
 it("turns asking off, and only that, where asking alone was refused", async () => {
   const { state, sent, saved } = managed({ ask_available: false, preferences: ASK_ON });
   state({ failed: { level: { sandbox: "workspace-write", ask: true }, outcome: "cannot_ask" } });
   await user().click(screen.getByRole("button", { name: en["safety.ask_turn_off"] }));
-  expect(sent()).toEqual([{ type: "dismiss_safety" }]);
-  expect(saved().join("")).toContain("false");
+  // The level in use, without asking: the bridge records it for this chat and clears the notice.
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "workspace-write", ask: false, confirm_allow_all: false }]);
+  expect(saved()).toEqual([]);
+});
+
+it.each([
+  [{ sandbox: "read-only", ask: true }, "The app couldn’t check whether chela can ask before running commands, so this chat is still on Edit inside the work folder. Your messages are kept."],
+  [{ sandbox: "workspace-write", ask: true }, "The app couldn’t check whether chela can ask before running commands, so this chat still runs them without asking. Your messages are kept."],
+])("says no answer is not a cannot, and offers only another try: %o", async (level, words) => {
+  const { state, sent, saved } = managed({ ask_available: false, preferences: ASK_ON });
+  state({ failed: { level, outcome: "ask_unanswered" } });
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent(words);
+  expect(alert).not.toHaveTextContent("can’t ask");
+  expect(within(alert).queryByRole("button", { name: en["safety.change.without_ask"] })).toBeNull();
+  expect(within(alert).queryByRole("button", { name: en["safety.ask_turn_off"] })).toBeNull();
+  await user().click(within(alert).getByRole("button", { name: en["safety.change.retry"] }));
+  expect(sent()).toEqual([{ type: "set_safety", ...level, confirm_allow_all: false }]);
+  expect(saved()).toEqual([]);
+});
+
+/** Picks a level in the menu; "Allow all" is confirmed. */
+async function choose(name: string) {
+  const u = user();
+  await u.click(chip());
+  await u.click(radio(name));
+  if (name === "Allow all") await u.click(within(confirmDialog()).getByRole("button", { name: en["safety.change.confirm"] }));
+}
+
+it.each([
+  ["the choice for new tasks is off or never set", PREFS],
+  ["the choice for new tasks was turned off since", { ...PREFS, ask_commands: false }],
+])("goes back to asking after Allow all, round after round: %s", async (_, preferences) => {
+  const { state, sent } = managed({ preferences });
+  state();
+  const u = user();
+  await u.click(chip());
+  await u.click(within(menu()).getByRole("switch", { name: en["safety.ask"] }));
+  expect(sent().at(-1)).toEqual({ type: "set_safety", sandbox: "workspace-write", ask: true, confirm_allow_all: false });
+  await u.keyboard("{Escape}");
+  state({ level: { sandbox: "workspace-write", ask: true }, ask_before: true });
+  for (const back of ["Read only", "Edit inside the work folder"]) {
+    await choose("Allow all");
+    state({ level: ALL, ask_before: true });
+    await choose(back);
+    const sandbox = back === "Read only" ? "read-only" : "workspace-write";
+    expect(sent().at(-1)).toEqual({ type: "set_safety", sandbox, ask: true, confirm_allow_all: false });
+    state({ level: { sandbox, ask: true }, ask_before: true });
+  }
+});
+
+it("keeps asking off after Allow all where it was turned off before, whatever new tasks do", async () => {
+  const { state, sent } = managed({ preferences: ASK_ON });
+  // A window opened while the chat is on Allow all hears what the chat did before from the bridge.
+  state({ level: ALL, ask_before: false });
+  await choose("Read only");
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask: false, confirm_allow_all: false }]);
+});
+
+it.each([[true], [false]])("asks as new tasks do for a chat that started on Allow all: %s", async (saved) => {
+  const { state, sent } = managed({ preferences: { ...PREFS, ask_commands: saved } });
+  state({ level: ALL, ask_before: null });
+  await choose("Read only");
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask: saved, confirm_allow_all: false }]);
+});
+
+it("says a command may keep running where closing chela may not stop it, and claims no stop", () => {
+  const { state } = managed();
+  state({ pending: { sandbox: "read-only", ask: false }, on_command: true, command_left: true });
+  const row = document.querySelector("[data-safety-status]")!;
+  expect(row).toHaveTextContent("The command may keep running, with the access it started with.");
+  expect(screen.getByRole("button", { name: "Change now" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Stop it and change now" })).toBeNull();
+});
+
+it("the notice's Turn off is told to the chat too, so a later level does not ask for it", async () => {
+  const { state, frame, sent } = managed({ ask_available: false, preferences: ASK_ON });
+  frame(unmet);
+  state();
+  await user().click(screen.getByRole("button", { name: en["safety.ask_turn_off"] }));
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "workspace-write", ask: false, confirm_allow_all: false }]);
 });
 
 it("a change waiting for a background command says so, and what stopping would stop", async () => {
@@ -360,6 +436,7 @@ it("a change waiting for a background command says so, and what stopping would s
   expect(row).toHaveTextContent("Changes to Allow all when the background command ends");
   expect(row).not.toHaveTextContent("after this reply");
   expect(screen.getByRole("button", { name: "Stop it and change now" })).toBeInTheDocument();
+  expect(row).not.toHaveTextContent("may keep running");
   await user().click(chip());
   expect(radio("Allow all")).toHaveAccessibleName(new RegExp("After the command"));
 });

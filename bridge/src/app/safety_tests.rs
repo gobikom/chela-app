@@ -20,6 +20,12 @@ use crate::folder::AskCommands;
 const FAKE: &str = r#"#!/bin/sh
 D='@DIR@'
 if [ "$1" = doctor ]; then
+    # No report and not the way a chela without `doctor` answers: no answer.
+    [ ! -e "$D/no-answer" ] || exit 1
+    if [ -e "$D/can-ask" ]; then
+        echo '{"allow_set_model":true,"approval_channel":{"available":true}}'
+        exit 0
+    fi
     [ -e "$D/can-switch" ] || exit 2
     echo '{"allow_set_model":true}'
     exit 0
@@ -32,6 +38,7 @@ while [ $# -gt 0 ]; do
         --sandbox) level=$2; shift ;;
         --policy) level=$2; shift ;;
         --model) model=$2; shift ;;
+        --approval-commands) echo "$level" >> "$D/asking" ;;
         --continue) session=$2; shift ;;
     esac
     shift
@@ -71,12 +78,22 @@ while IFS= read -r line; do
                 say "\"type\":\"model_switch_result\",\"id\":\"$id\",\"code\":\"switched\""
             fi ;;
         *MONITOR*) say '"type":"turn_start"'
-            say '"type":"tool_call","id":"subprocess","name":"mcp__chela__monitor_start","input":"{}"'
+            say '"type":"tool_call","id":"subprocess","name":"mcp__chela__monitor_start","input":"{\"command\":\"@DIR@\"}"'
             # A command in a session of its own, as chela starts them: it ends once the test lets
             # it. The shell around it reaps it, as chela does.
             ( /usr/bin/perl -e 'use POSIX; POSIX::setsid(); open F, ">", "$ARGV[0]/command-pid"; print F $$; close F; for (1..1200) { last if -e "$ARGV[0]/end-command"; select undef, undef, undef, 0.05 }' "$D"
               exec sleep 30 ) </dev/null >/dev/null 2>&1 &
             while [ ! -s "$D/command-pid" ]; do sleep 0.05; done
+            say '"type":"turn_end","stop_reason":"done"' ;;
+        *ORPHAN*) say '"type":"turn_start"'
+            say '"type":"tool_call","id":"subprocess","name":"mcp__chela__monitor_start","input":"{\"command\":\"@DIR@\"}"'
+            # The leader of a session, as above, with a member of its group that goes on after
+            # it: each ends once the test lets it.
+            ( /usr/bin/perl -e 'use POSIX; POSIX::setsid();
+                sub until_there { for (1..1200) { last if -e $_[0]; select undef, undef, undef, 0.05 } }
+                if (fork() == 0) { until_there("$ARGV[0]/end-command"); exit }
+                until_there("$ARGV[0]/end-leader")' "$D"
+              exec sleep 30 ) </dev/null >/dev/null 2>&1 &
             say '"type":"turn_end","stop_reason":"done"' ;;
         *HOLD*) say '"type":"turn_start"' ;;
         *APPROVE*) say '"type":"turn_start"'
@@ -120,6 +137,15 @@ impl Task {
     }
 
     async fn start_with(flags: &[&str], bot: bool, ask: AskCommands) -> Self {
+        let start = TaskStart {
+            bot,
+            ask,
+            ..TaskStart::default()
+        };
+        Self::begin(flags, start).await
+    }
+
+    async fn begin(flags: &[&str], start: TaskStart) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for flag in flags {
             std::fs::write(dir.path().join(flag), "").unwrap();
@@ -137,11 +163,6 @@ impl Task {
             ui_dir: None,
             launch_env: None,
         };
-        let start = TaskStart {
-            bot,
-            ask,
-            ..TaskStart::default()
-        };
         let (startup, pending) = prepare_driver(&config, &start, None).unwrap();
         let ready = pending.ready().await.unwrap();
         startup.check_ready(&ready).unwrap();
@@ -153,6 +174,15 @@ impl Task {
             seen: Vec::new(),
             dir,
         }
+    }
+
+    /// A task that starts at `sandbox`.
+    async fn start_at(sandbox: SandboxPreset) -> Self {
+        let start = TaskStart {
+            sandbox: Some(sandbox),
+            ..TaskStart::default()
+        };
+        Self::begin(&[], start).await
     }
 
     async fn send(&self, command: UiCommand) {
@@ -795,22 +825,21 @@ async fn a_switch_back_that_is_refused_starts_chela_on_the_chats_model_instead()
 }
 
 /// A task that was to ask and could not (the launch check got no answer). Linux always asks.
+/// A change sent without asking is the person's choice for this chat (#564).
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn a_change_never_turns_an_unmet_wish_to_ask_into_off() {
+async fn a_change_made_without_asking_ends_the_chats_unmet_wish() {
     let mut task = Task::start_with(&[], false, AskCommands::Unmet).await;
     assert_eq!(task.asking(), (false, true));
-    // A page that sends no wish: the task still was to ask, and still does not.
     task.pick(ReadOnly).await;
     task.changed_to("read-only").await;
-    assert_eq!(task.asking(), (false, true));
-    // Allow all never asks, so there is nothing to tell of while it lasts; leaving it, there is.
-    task.pick(AllowAll).await;
-    task.changed_to("allow-all").await;
     assert_eq!(task.asking(), (false, false));
-    task.pick(WorkspaceWrite).await;
-    task.changed_to("workspace-write").await;
-    assert_eq!(task.asking(), (false, true));
+    // So Allow all has no asking to remember.
+    task.pick(AllowAll).await;
+    let state = task
+        .state("allow all", |s| s["level"]["sandbox"] == "allow-all")
+        .await;
+    assert_eq!(state["ask_before"], false);
 }
 
 #[cfg(target_os = "macos")]
@@ -845,4 +874,172 @@ async fn leaving_allow_all_to_ask_is_refused_where_chela_cannot_and_stays_on_all
     task.pick(ReadOnly).await;
     task.changed_to("read-only").await;
     assert_eq!(task.asking(), (false, false));
+}
+
+/// A command that leaves something running (`server & echo started`): its shell ends, and what it
+/// started is still in its process group.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_change_waits_for_what_a_command_left_running_after_its_shell_ended() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("ORPHAN").await;
+    task.turn_ends().await;
+    task.pick(ReadOnly).await;
+    // Found: closing chela would stop it.
+    task.state("found", |s| {
+        s["on_command"] == true && s["command_left"] == false
+    })
+    .await;
+    task.touch("end-leader");
+    // Closing chela would no longer stop what is left, and the change still waits for it.
+    let state = task
+        .state("left behind", |s| s["command_left"] == true)
+        .await;
+    assert_eq!(state["on_command"], true);
+    assert_eq!(state["pending"]["sandbox"], "read-only");
+    assert_eq!(task.lines("starts").len(), 1);
+    task.touch("end-command");
+    task.state("changed", |s| {
+        s["level"]["sandbox"] == "read-only" && s["pending"].is_null()
+    })
+    .await;
+    task.one_at_a_time();
+}
+
+/// A chat that can ask, at `ask`.
+#[cfg(target_os = "macos")]
+async fn asking_task(ask: AskCommands) -> Task {
+    Task::start_with(&["can-ask"], false, ask).await
+}
+
+/// Changes to `sandbox`, asking or not, and gives what a window is then told.
+#[cfg(target_os = "macos")]
+async fn moved(task: &mut Task, sandbox: SandboxPreset, ask: bool) -> Value {
+    task.pick_asking(sandbox, ask).await;
+    let name = sandbox.as_arg();
+    task.state(name, |s| {
+        s["level"]["sandbox"] == name
+            && s["level"]["ask"] == ask
+            && s["pending"].is_null()
+            && s["changing"].is_null()
+    })
+    .await
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn allow_all_remembers_whether_this_chat_was_asking_through_round_trips() {
+    let mut task = asking_task(AskCommands::Off).await;
+    // Asking is turned on in this chat only, after it started.
+    let state = moved(&mut task, WorkspaceWrite, true).await;
+    assert_eq!(state["ask_before"], true);
+    for sandbox in [ReadOnly, WorkspaceWrite] {
+        let state = moved(&mut task, AllowAll, false).await;
+        assert_eq!(state["ask_before"], true, "asking was on when it was left");
+        let state = moved(&mut task, sandbox, true).await;
+        assert_eq!(state["ask_before"], true);
+        assert_eq!(task.asking(), (true, false));
+    }
+    // Turned off on purpose, before Allow all: it stays off.
+    moved(&mut task, WorkspaceWrite, false).await;
+    for _ in 0..2 {
+        let state = moved(&mut task, AllowAll, false).await;
+        assert_eq!(state["ask_before"], false);
+        let state = moved(&mut task, WorkspaceWrite, false).await;
+        assert_eq!(state["ask_before"], false);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_wish_to_ask_still_waiting_when_allow_all_is_picked_is_remembered() {
+    let mut task = asking_task(AskCommands::Off).await;
+    task.prompt("HOLD").await;
+    task.until("working", |e| frame(e)["type"] == "turn_started")
+        .await;
+    // Both picks wait for the reply: the second replaces the first before it was made.
+    task.pick_asking(WorkspaceWrite, true).await;
+    task.pick(AllowAll).await;
+    task.state("allow all waits", |s| {
+        s["pending"]["sandbox"] == "allow-all"
+    })
+    .await;
+    task.send(UiCommand::SafetyNow {}).await;
+    let state = task
+        .state("allow all", |s| s["level"]["sandbox"] == "allow-all")
+        .await;
+    assert_eq!(state["ask_before"], true);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn allow_all_remembers_an_unmet_wish_to_ask() {
+    let mut task = Task::start_with(&[], false, AskCommands::Unmet).await;
+    task.state("told", |s| s["ask_before"] == true).await;
+    task.pick(AllowAll).await;
+    task.changed_to("allow-all").await;
+    let state = task
+        .state("allow all", |s| s["level"]["sandbox"] == "allow-all")
+        .await;
+    assert_eq!(state["ask_before"], true);
+    assert_eq!(task.asking(), (false, false));
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn turning_asking_off_at_the_level_in_use_ends_the_unmet_wish_without_a_restart() {
+    let task = Task::start_with(&[], false, AskCommands::Unmet).await;
+    let starts = task.lines("starts").len();
+    task.pick(WorkspaceWrite).await;
+    let state = task.state("over", |s| s["ask_before"] == false).await;
+    assert_eq!(state["level"]["sandbox"], "workspace-write");
+    assert_eq!(task.asking(), (false, false));
+    assert_eq!(task.lines("starts").len(), starts);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_chat_that_started_in_allow_all_has_no_asking_to_go_back_to() {
+    let task = Task::start_at(AllowAll).await;
+    let state = task.state("told", |s| s["changeable"] == true).await;
+    assert_eq!(state["level"]["sandbox"], "allow-all");
+    assert!(state["ask_before"].is_null());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_check_that_gives_no_answer_is_not_told_as_a_chela_that_cannot_ask() {
+    let task = Task::start_with(&["no-answer"], false, AskCommands::Unmet).await;
+    task.pick_asking(ReadOnly, true).await;
+    let state = task.state("refused", |s| !s["failed"].is_null()).await;
+    assert_eq!(state["failed"]["outcome"], "ask_unanswered");
+    assert_eq!(state["level"]["sandbox"], "workspace-write");
+    assert_eq!(state["changeable"], true);
+    assert_eq!(task.asking(), (false, true));
+    // Asked again once chela answers: the change is made, asking.
+    std::fs::remove_file(task.dir.path().join("no-answer")).unwrap();
+    task.touch("can-ask");
+    task.pick_asking(ReadOnly, true).await;
+    task.state("changed", |s| {
+        s["level"]["sandbox"] == "read-only" && s["level"]["ask"] == true
+    })
+    .await;
+    assert_eq!(task.lines("asking"), ["read-only"]);
+}
+
+/// A report that said "cannot" is not remembered as such, but what it said about the model is.
+/// A later check with no answer is still no answer about asking.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn no_answer_after_an_earlier_report_is_still_no_answer_about_asking() {
+    let task = Task::start_with(&["can-switch"], false, AskCommands::Unmet).await;
+    task.pick_asking(ReadOnly, true).await;
+    let state = task.state("refused", |s| !s["failed"].is_null()).await;
+    assert_eq!(state["failed"]["outcome"], "cannot_ask");
+    task.touch("no-answer");
+    task.pick_asking(ReadOnly, true).await;
+    let state = task
+        .state("no answer", |s| s["failed"]["outcome"] == "ask_unanswered")
+        .await;
+    assert_eq!(state["level"]["sandbox"], "workspace-write");
 }

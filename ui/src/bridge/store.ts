@@ -807,8 +807,8 @@ export function createTaskStore(): TaskStore {
             // A replay's steps older than the ones it carries: they count in the turn's totals, though no row shows them.
             return s.running ? { stepTotal: s.stepTotal + event.steps, stepFailed: s.stepFailed + event.failed } : {};
           case "safety": {
-            const { changeable, level, pending, changing, failed, on_command } = event;
-            const reportedSafety = { changeable, level, pending, changing, failed, on_command };
+            const { changeable, level, pending, changing, failed, on_command, command_left, ask_before } = event;
+            const reportedSafety = { changeable, level, pending, changing, failed, on_command, command_left, ask_before };
             return { reportedSafety, ...agreed(s.taskInfo, s.reportedLevel, reportedSafety) };
           }
           case "safety_changed": {

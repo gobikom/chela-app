@@ -540,6 +540,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const askBlocked = useOwner((s) => s.taskInfo?.askUnmet === true) && ask !== false;
   askBlockedNow.current = askBlocked;
   const canChangeSafety = useOwner((s) => s.safety?.changeable === true);
+  // The level in use, where nothing waits: turning asking off is then told to the chat as well.
+  const settledLevel = useOwner((s) => (s.safety?.changeable && !s.safety.pending && !s.safety.changing ? s.safety.level : undefined));
   const askReason = useAskHeldReason(canChangeSafety);
   const askNoticeId = `${composerId}-ask`;
   const canRetry = connection === "open" && !busy && online && !askBlocked && !changingSafety && !messages.some((m) => m.promptStatus === "pending");
@@ -750,7 +752,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </div>
         <GivenBack composerId={composerId} restore={restoreDraft} files={attach.files} onFiles={(files) => setAttachments({ folder: taskFolder, files })} />
         <SafetyStatus composer={composerId} compact={cards.length > 0} />
-        {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} /></div>}
+        {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} level={settledLevel} /></div>}
         <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />
         <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => { setFailedPrompt(null); attach.clear(); }} onSkill={(name) => { lastSkill.current = name; }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}

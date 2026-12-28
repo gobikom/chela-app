@@ -2,8 +2,6 @@ import { createContext, useCallback, useContext, useId, useState, type ReactNode
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { AllowAllDialog } from "../layout/AllowAll";
-import { usePreferences } from "../layout/preferences";
-import { useSafetyChoice } from "../layout/safety";
 import type { SafetyLevel, SandboxPreset, UiCommand } from "../protocol";
 import { Button } from "../ui/Button";
 import { Icon } from "../ui/icons";
@@ -96,8 +94,6 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
   const safety = useOwner((s) => s.safety);
   const open = useOwner((s) => s.connection === "open" && s.stopped === null);
   const hide = useOwner((s) => s.hideSafetyFailure);
-  const { setAsk } = useSafetyChoice();
-  const preferences = usePreferences();
   // The row (and the button pressed) goes away: the focus goes to the message box first.
   const toBox = () => document.getElementById(composer)?.focus();
   const level = safety?.level;
@@ -107,15 +103,15 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
   const askOnly = (to: SafetyLevel) => level !== undefined && to.sandbox === level.sandbox;
   // No reply is running: a background command is what the change waits for, and what "now" stops.
   const onCommand = safety?.on_command === true;
-  // chela cannot ask, so a level that asks was refused: the other way on is to stop wishing for it.
+  // chela cannot ask, so a level that asks was refused: the other way on is to stop wishing for it, in this chat.
   const cannotAsk = failed?.outcome === "cannot_ask";
+  // It did not say whether it can: nothing is offered but another try.
+  const unanswered = failed?.outcome === "ask_unanswered";
   const withoutAsking = (to: SafetyLevel) => {
     const box = document.getElementById(composer);
     box?.focus();
-    setAsk(false);
-    preferences?.change({ askCommands: false });
-    if (askOnly(to)) actions?.send({ type: "dismiss_safety" });
-    else actions?.request({ sandbox: to.sandbox, ask: false }, box);
+    // Only this chat: the choice for new tasks stays. At the level in use this records it and clears the notice.
+    actions?.request({ sandbox: to.sandbox, ask: false }, box);
   };
   const waitingAsk = (to: SafetyLevel) => to.ask
     ? (onCommand ? "safety.change.waiting_ask_on_command" : "safety.change.waiting_ask_on")
@@ -130,6 +126,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
             <Notice tone="warn" title={askOnly(pending)
               ? t(waitingAsk(pending))
               : t(onCommand ? "safety.change.waiting_command" : "safety.change.waiting", { level: name(pending.sandbox) })}>
+              {onCommand && safety?.command_left && <span data-command-left className="block">{t("safety.change.left_running")}</span>}
               {!compact && (
                 <span id={`${id}-still`}>{askOnly(pending)
                   ? t(level.ask ? "safety.change.still_ask_on" : "safety.change.still_ask_off")
@@ -137,7 +134,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
               )}
               <span className="mt-1 flex flex-wrap gap-2">
                 <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "cancel_safety" }); }}>{t("safety.change.cancel")}</Button>
-                <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "safety_now" }); }}>{t(onCommand ? "safety.change.now_command" : "safety.change.now")}</Button>
+                <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "safety_now" }); }}>{t(!onCommand ? "safety.change.now" : safety?.command_left ? "safety.change.now_left" : "safety.change.now_command")}</Button>
               </span>
             </Notice>
           </div>
@@ -150,6 +147,8 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
               action={<IconButton aria-label={t("safety.change.close")} onClick={() => { toBox(); if (!open || !actions?.send({ type: "dismiss_safety" }) || failed.outcome === "lost") hide(); }}><Icon name="x" size={14} /></IconButton>}>
               <span>{failed.outcome === "lost" ? t("safety.change.lost") : cannotAsk
                 ? t("safety.change.cannot_ask", { level: name(level.sandbox) })
+                : unanswered
+                ? t(askOnly(failed.level) ? "safety.change.unanswered_ask" : "safety.change.unanswered", { level: name(level.sandbox) })
                 : askOnly(failed.level)
                 ? t(level.ask ? "safety.change.kept_ask_on" : "safety.change.kept_ask_off")
                 : t("safety.change.kept", { level: name(level.sandbox) })}</span>
