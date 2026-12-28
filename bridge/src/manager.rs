@@ -264,6 +264,7 @@ struct Checking {
     sandbox: Option<SandboxPreset>,
     model: Option<ModelId>,
     ask: AskCommands,
+    bot: bool,
     check: Pin<Box<dyn Future<Output = Result<WorkFolder, FolderError>> + Send>>,
 }
 
@@ -276,6 +277,7 @@ enum Checked {
         sandbox: Option<SandboxPreset>,
         model: Option<ModelId>,
         ask: AskCommands,
+        bot: bool,
     },
 }
 
@@ -415,6 +417,7 @@ fn check(
                 sandbox,
                 model,
                 ask,
+                bot,
             },
         }),
         Some(raw) => Checked::Folder {
@@ -424,6 +427,7 @@ fn check(
             sandbox,
             model,
             ask,
+            bot,
         },
     })
 }
@@ -440,6 +444,7 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         sandbox,
         model,
         ask,
+        bot,
         ..
     } = slot.take().expect("a running folder check");
     let (folder, result) = match result {
@@ -452,6 +457,7 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         sandbox,
         model,
         ask,
+        bot,
     };
     (request, start, result)
 }
@@ -736,6 +742,7 @@ where
                                 sandbox,
                                 model,
                                 ask,
+                                bot,
                             }) => {
                                 // Off this task: the carrier keeps serving snapshots and pings.
                                 let check = folder::resolve_bounded(
@@ -753,6 +760,7 @@ where
                                     sandbox,
                                     model,
                                     ask,
+                                    bot,
                                     check: Box::pin(check),
                                 });
                                 continue;

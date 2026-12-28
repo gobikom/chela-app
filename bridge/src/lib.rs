@@ -27,6 +27,7 @@ mod name_chars;
 pub mod preferences;
 mod preview;
 pub mod protocol;
+mod safety;
 pub mod server;
 pub mod session;
 pub mod setup_check;

@@ -8,14 +8,16 @@
 //! saw no exit (`Unconfirmed`, chela may still be running) stay distinct and visible.
 use crate::{
     changes::ChangedFiles,
-    child_owner::{Observer, Owner, Terminal},
-    protocol::{StopReason, UiCommand, UiEvent},
+    child_owner::{Observer, Slot, Terminal, Watched},
+    protocol::{ModelSwitchCode, SafetyLevel, SafetyOutcome, StopReason, UiCommand, UiEvent},
+    safety::{Background, Fresh, LaunchFailed, Relaunch, Replaceable, Safety, SessionId},
     session::{AUTO_DENY_PREFIX, MODEL_FRAME_PREFIX, ReplyError, Session},
     start_lists::{Lists, lists_from_start},
-    wire::{Events, Input, Wire},
+    wire::{Events, Input, SandboxPreset, Wire},
 };
 use serde_json::json;
 use std::{
+    collections::VecDeque,
     fmt,
     future::Future,
     path::PathBuf,
@@ -94,6 +96,7 @@ pub(crate) async fn observe(exit: &Observer, deadline: Duration) -> Teardown {
 
 /// [`observe`] that blocks the calling OS thread instead: it needs no runtime progress.
 /// `TimedOut` means the caller's `timeout` passed first; the record is unchanged.
+#[cfg(all(test, unix))]
 pub(crate) fn observe_blocking(exit: &Observer, timeout: Duration) -> Teardown {
     exit.wait_blocking(timeout)
         .map_or(Teardown::TimedOut, teardown_of)
@@ -235,30 +238,59 @@ pub struct Handle {
     /// was dropped, still pending or failed): the positive "no rows" decision.
     #[doc(hidden)]
     pub skipped: Option<watch::Sender<u64>>,
-    /// Whether chela was started with `--approval-channel`.
-    pub(crate) approval_channel: bool,
-    pub(crate) info: TaskInfo,
-    /// Read once from chela's `process_start` in [`spawn`]; never changes for a task.
-    pub(crate) counts: Counts,
-    /// Skill names and instruction layers from the same `process_start`; empty for an older chela.
-    pub(crate) lists: Lists,
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
     pub(crate) closing: Arc<AtomicBool>,
     task: JoinHandle<()>,
+    /// What a controller tells a socket about the task; republished when its Safety changes.
+    pub(crate) published: watch::Sender<Published>,
+    /// The Safety state (#559), once there is one to tell.
+    pub(crate) safety: watch::Sender<Option<UiEvent>>,
     /// The only stop-capable handle on chela, held outside every task (the driver has a
     /// `Weak`), so a cancelled or stalled task cannot take it away. Dropping it stops chela.
-    owner: Arc<Owner>,
+    owner: Arc<Slot>,
+}
+
+/// The facts a controller socket is told, as they are for the chela running now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Published {
+    /// The `task_info` frame.
+    pub(crate) info: String,
+    /// Say that this task cannot ask for approval: chela runs without `--approval-channel`, and
+    /// not because the task is Allow all (which never asks and may do everything, so the notice
+    /// would be untrue).
+    pub(crate) no_approval_notice: bool,
+    /// The model chela was started with, when the model can be changed during the task.
+    pub(crate) switch_from: Option<String>,
+}
+
+fn published(info: &TaskInfo, approval_channel: bool, counts: Counts, lists: &Lists) -> Published {
+    Published {
+        info: crate::server::to_json(&info.event(counts, lists)),
+        no_approval_notice: !approval_channel
+            && info.sandbox != Some(crate::wire::SandboxPreset::AllowAll),
+        switch_from: lists.switch_from.clone(),
+    }
 }
 
 impl Handle {
-    pub(crate) fn child_observer(&self) -> Observer {
-        self.owner.observer()
+    pub(crate) fn child_observer(&self) -> Watched {
+        self.owner.watched()
     }
 
     #[cfg(all(test, unix))]
-    pub(crate) fn with_test_owner(owner: Owner, task: JoinHandle<()>) -> Self {
+    pub(crate) fn with_test_owner(owner: crate::child_owner::Owner, task: JoinHandle<()>) -> Self {
+        let info = TaskInfo {
+            folder: "/w".into(),
+            sandbox: None,
+            model: "m1".into(),
+            provider: crate::models::Provider::Anthropic,
+            ask: Default::default(),
+        };
         Self {
+            published: watch::channel(published(&info, true, Counts::default(), &Lists::default()))
+                .0,
+            safety: watch::channel(None).0,
             commands: mpsc::channel(1).0,
             events: broadcast::channel(1).0,
             stopped: watch::channel(None).0,
@@ -270,19 +302,9 @@ impl Handle {
             compared: None,
             dropped: None,
             skipped: None,
-            approval_channel: true,
-            info: TaskInfo {
-                folder: "/w".into(),
-                sandbox: None,
-                model: "m1".into(),
-                provider: crate::models::Provider::Anthropic,
-                ask: Default::default(),
-            },
-            counts: Counts::default(),
-            lists: Lists::default(),
             closing: Arc::new(AtomicBool::new(false)),
             task,
-            owner: Arc::new(owner),
+            owner: Slot::new(owner),
         }
     }
 
@@ -311,7 +333,10 @@ impl Handle {
         {
             tracing::warn!("the chela supervisor task panicked: {e}");
         }
-        observe(&self.owner.observer(), STOP_DEADLINE).await
+        match tokio::time::timeout(STOP_DEADLINE, self.owner.watched().terminal()).await {
+            Ok(terminal) => teardown_of(terminal),
+            Err(_) => Teardown::TimedOut,
+        }
     }
 
     /// [`Handle::shutdown`] for a plain OS thread: requests the stop, then blocks up to
@@ -319,14 +344,22 @@ impl Handle {
     /// progress. The driver's cancellation and the socket closes are only scheduled: a
     /// stalled runtime runs them later, and an observed exit does not certify them.
     pub(crate) fn stop_blocking(self, timeout: Duration) -> Teardown {
-        self.stop_and_observe(|observer| observe_blocking(observer, timeout))
+        self.stop_and_observe(|child| {
+            child
+                .wait_blocking(timeout)
+                .map_or(Teardown::TimedOut, teardown_of)
+        })
     }
 
     pub(crate) fn stop_until(self, deadline: Instant) -> Teardown {
-        self.stop_and_observe(|observer| observe_until(observer, deadline))
+        self.stop_and_observe(|child| {
+            child
+                .wait_until(deadline)
+                .map_or(Teardown::TimedOut, teardown_of)
+        })
     }
 
-    fn stop_and_observe(self, wait: impl FnOnce(&Observer) -> Teardown) -> Teardown {
+    fn stop_and_observe(self, wait: impl FnOnce(&Watched) -> Teardown) -> Teardown {
         self.abort();
         let mut task = self.task;
         if let Some(Err(e)) = finished(&mut task)
@@ -334,7 +367,7 @@ impl Handle {
         {
             tracing::warn!("the chela supervisor task panicked: {e}");
         }
-        wait(&self.owner.observer())
+        wait(&self.owner.watched())
     }
 }
 
@@ -361,6 +394,34 @@ pub fn spawn_with_preview_limits(
     root: Option<PathBuf>,
     slots: &'static std::sync::atomic::AtomicUsize,
     wait: Duration,
+) -> Handle {
+    spawn_task(wire, info, root, slots, wait, None)
+}
+
+/// [`spawn`] for a task whose Safety can be changed while it runs (#559).
+pub(crate) fn spawn_replaceable(
+    wire: Wire,
+    info: TaskInfo,
+    root: Option<PathBuf>,
+    replaceable: Replaceable,
+) -> Handle {
+    spawn_task(
+        wire,
+        info,
+        root,
+        crate::preview::global_slots(),
+        crate::preview::READ_WAIT,
+        Some(replaceable),
+    )
+}
+
+fn spawn_task(
+    wire: Wire,
+    info: TaskInfo,
+    root: Option<PathBuf>,
+    slots: &'static std::sync::atomic::AtomicUsize,
+    wait: Duration,
+    replaceable: Option<Replaceable>,
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
@@ -393,10 +454,16 @@ pub fn spawn_with_preview_limits(
     let (turn, _) = watch::channel(crate::turn_view::TurnView::default());
     let closing = Arc::new(AtomicBool::new(false));
     let approval_channel = wire.approval_channel;
-    let owner = Arc::new(wire.owner);
+    let owner = wire.owner;
+    let (published_tx, _) = watch::channel(published(&info, approval_channel, counts, &lists));
+    let changer = replaceable.and_then(|replaceable| {
+        Changer::new(replaceable, &info, approval_channel, counts, lists.clone())
+    });
+    // A chat that cannot change its level says nothing about it, as before.
+    let (safety, _) = watch::channel(changer.as_ref().and_then(Changer::first_event));
     let task = tokio::spawn(supervise(
         Arc::downgrade(&owner),
-        owner.observer(),
+        owner.current(),
         wire.events,
         wire.input,
         rx,
@@ -422,9 +489,14 @@ pub fn spawn_with_preview_limits(
                 .unwrap_or_default(),
             skill_prompts: lists.skill_prompts,
             journal,
+            published: published_tx.clone(),
+            safety: safety.clone(),
         },
+        changer,
     ));
     Handle {
+        published: published_tx,
+        safety,
         commands,
         events,
         stopped,
@@ -436,10 +508,6 @@ pub fn spawn_with_preview_limits(
         compared,
         dropped,
         skipped,
-        approval_channel,
-        info,
-        counts,
-        lists,
         closing,
         task,
         owner,
@@ -479,7 +547,130 @@ struct Shared {
     skill_prompts: bool,
     /// The host's safety copy of this open chat (#488), if it keeps one.
     journal: Option<Arc<crate::journal::Journal>>,
+    published: watch::Sender<Published>,
+    safety: watch::Sender<Option<UiEvent>>,
 }
+
+/// What the driver keeps to change a task's Safety level (#559).
+struct Changer {
+    safety: Safety,
+    relaunch: Arc<Relaunch>,
+    /// The model the running chela was started with.
+    model: String,
+    session: Option<SessionId>,
+    info: TaskInfo,
+    approval_channel: bool,
+    counts: Counts,
+    lists: Lists,
+}
+
+impl Changer {
+    fn new(
+        replaceable: Replaceable,
+        info: &TaskInfo,
+        approval_channel: bool,
+        counts: Counts,
+        lists: Lists,
+    ) -> Option<Self> {
+        let level = SafetyLevel {
+            sandbox: info.sandbox?,
+            ask: info.ask == crate::folder::AskCommands::On,
+        };
+        let changeable = !replaceable.bot && replaceable.session.is_some();
+        Some(Self {
+            safety: Safety::new(level, changeable),
+            relaunch: replaceable.relaunch,
+            model: replaceable.model,
+            session: replaceable.session,
+            info: info.clone(),
+            approval_channel,
+            counts,
+            lists,
+        })
+    }
+
+    fn first_event(&self) -> Option<UiEvent> {
+        let event = self.safety.event(None);
+        matches!(
+            event,
+            UiEvent::Safety {
+                changeable: true,
+                ..
+            }
+        )
+        .then_some(event)
+    }
+}
+
+/// How the replacement of a task's chela ended.
+enum Replaced {
+    /// Running at the level asked for.
+    Changed(Box<Fresh>),
+    /// Running at the level it had: the one asked for did not start.
+    Kept(Box<Fresh>),
+    /// Nothing is running.
+    Lost,
+}
+
+/// Closes the running chela and starts it again at `to`, or else at `from`. The old one is seen
+/// to exit before another is started, so a chat never has two.
+#[allow(clippy::too_many_arguments)] // each is one independent fact about the replacement
+async fn replace_chela(
+    slot: &Weak<Slot>,
+    replacing: &Arc<crate::child_owner::Replacing>,
+    input: &mut Input,
+    lines: &mut mpsc::Receiver<(serde_json::Value, bool)>,
+    changer: &Changer,
+    model: &str,
+    session: &SessionId,
+    to: SafetyLevel,
+) -> Replaced {
+    const CLOSE_WAIT: Duration = Duration::from_secs(5);
+    let Some(old) = slot.upgrade().map(|slot| slot.current()) else {
+        return Replaced::Lost;
+    };
+    input.close();
+    // Its last lines are read and dropped, so it never blocks on a full pipe while it ends.
+    let drained = async { while lines.recv().await.is_some() {} };
+    let _ = tokio::time::timeout(CLOSE_WAIT, drained).await;
+    if observe(&old, CLOSE_WAIT).await == Teardown::TimedOut
+        && let Some(slot) = slot.upgrade()
+    {
+        slot.stop_current();
+    }
+    if !matches!(observe(&old, STOP_DEADLINE).await, Teardown::Exited(_)) {
+        return Replaced::Lost;
+    }
+    let from = changer.safety.level;
+    let relaunch = &changer.relaunch;
+    match relaunch.launch(slot, replacing, model, to, session).await {
+        Ok(fresh) => Replaced::Changed(Box::new(fresh)),
+        Err(LaunchFailed::Stuck) => Replaced::Lost,
+        Err(LaunchFailed::Gone) => {
+            tracing::warn!("chela did not start at the new Safety level");
+            match relaunch.launch(slot, replacing, model, from, session).await {
+                Ok(fresh) => Replaced::Kept(Box::new(fresh)),
+                Err(_) => Replaced::Lost,
+            }
+        }
+    }
+}
+
+fn read_events(mut chela: Events) -> (mpsc::Receiver<(serde_json::Value, bool)>, AbortOnDrop) {
+    let (tx, lines) = mpsc::channel(64);
+    // Abort-on-drop: if the driver is dropped the reader dies with it.
+    let reader = AbortOnDrop(tokio::spawn(async move {
+        while let Some(event) = chela.next_event_with_origin().await {
+            if tx.send(event).await.is_err() {
+                break;
+            }
+        }
+    }));
+    (lines, reader)
+}
+
+/// The most prompts held back behind a waiting Safety change.
+const MAX_HELD: usize = 32;
 
 /// The pin a preview reads from: the very folder chela was started in, whatever its sandbox
 /// confines (a read follows no link and holds the handle, so it needs no confinement), but not
@@ -826,14 +1017,16 @@ impl Drop for AbortOnDrop {
 }
 
 /// A panicking driver is reported as `agent_stopped`, never a bare socket close.
+#[allow(clippy::too_many_arguments)]
 async fn supervise(
-    owner: Weak<Owner>,
+    owner: Weak<Slot>,
     exit: Observer,
     chela: Events,
     input: Input,
     commands: mpsc::Receiver<UiCommand>,
     out: broadcast::Sender<UiEvent>,
     state: Shared,
+    changer: Option<Changer>,
 ) {
     let (drive_out, drive_state) = (out.clone(), state.clone());
     let mut driver = AbortOnDrop(tokio::spawn(drive(
@@ -844,6 +1037,7 @@ async fn supervise(
         commands,
         drive_out,
         drive_state,
+        changer,
     )));
     let outcome = (&mut driver.0).await;
     state.approval.send_replace(false); // the driver is gone: nothing is awaited from here
@@ -868,33 +1062,28 @@ impl Drop for CloseJournal {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn drive(
-    owner: Weak<Owner>,
-    exit: Observer,
-    mut chela: Events,
+    owner: Weak<Slot>,
+    mut exit: Observer,
+    chela: Events,
     mut input: Input,
     mut commands: mpsc::Receiver<UiCommand>,
     out: broadcast::Sender<UiEvent>,
-    state: Shared,
+    mut state: Shared,
+    mut changer: Option<Changer>,
 ) {
     // Every way out of the driver tells the host its journal is finished (#488), so it holds no file for an ended task.
     let _journal_closed = CloseJournal(state.journal.clone());
     // Gone only once the `Handle` dropped it, which already stopped chela.
-    let stop = |cause| {
-        if let Some(owner) = owner.upgrade() {
+    let slot = owner.clone();
+    let stop = move |cause| {
+        if let Some(owner) = slot.upgrade() {
             owner.stop_with_cause(cause);
         }
     };
     use crate::child_owner::StopRequest;
-    let (tx, mut lines) = mpsc::channel(64);
-    // Abort-on-drop: if the driver is dropped the reader dies with it.
-    let mut reader = AbortOnDrop(tokio::spawn(async move {
-        while let Some(event) = chela.next_event_with_origin().await {
-            if tx.send(event).await.is_err() {
-                break;
-            }
-        }
-    }));
+    let (mut lines, mut reader) = read_events(chela);
     let session = match state.root.clone() {
         Some(root) => Session::with_root(root),
         None => Session::default(),
@@ -913,6 +1102,11 @@ async fn drive(
         mpsc::channel::<Compared>(4),
     );
     let (mut reader_done, mut write_failed) = (false, false);
+    // For a Safety change (#559): prompts written whose turn has not started (closing chela would
+    // lose them), prompts held back to be sent after the change, and work that outlives a turn.
+    let mut in_flight = Vec::<String>::new();
+    let mut held = VecDeque::<UiCommand>::new();
+    let mut background = Background::default();
     let emit = |event: UiEvent| {
         if let UiEvent::AgentStopped { reason } = event {
             tracing::warn!(reason = reason.as_str(), "chela stopped"); // a fixed code (#200)
@@ -971,7 +1165,15 @@ async fn drive(
     // The same for a skill's description (D2): one read in flight per task.
     let skill_reading = Arc::new(AtomicBool::new(false));
     loop {
+        let waiting_change = changer
+            .as_ref()
+            .is_some_and(|c| c.safety.pending().is_some());
+        // A message sent while a change waits for the reply goes out after the change.
+        let holding = waiting_change && (session.is_active() || !in_flight.is_empty());
+        let monitor_end = background.next_end().filter(|_| waiting_change);
         tokio::select! {
+            () = tokio::time::sleep_until(monitor_end.unwrap_or_else(tokio::time::Instant::now)),
+                if monitor_end.is_some() => {}
             event = lines.recv(), if !reader_done && !stopped => {
                 let (mut event, reader_ended) = match event {
                     Some(event) => event,
@@ -1032,17 +1234,25 @@ async fn drive(
                 {
                     let held = sent.len();
                     sent.retain(|s| s.id != id);
+                    in_flight.retain(|frame| frame != id);
                     if sent.len() != held && let Some(watch) = &state.watch {
                         watch.dropped.send_modify(|n| *n += 1);
                     }
                 }
                 // chela refused the skill of the oldest prompt waiting: no turn will start for it (chela#65), so its
                 // baseline goes the way a rejected prompt's does.
+                if refuses_skill(&event) && !in_flight.is_empty() {
+                    in_flight.remove(0);
+                }
                 if refuses_skill(&event) && !sent.is_empty() {
                     sent.remove(0);
                     if let Some(watch) = &state.watch {
                         watch.dropped.send_modify(|n| *n += 1);
                     }
+                }
+                background.observe(&event, tokio::time::Instant::now());
+                if starts && !in_flight.is_empty() {
+                    in_flight.remove(0);
                 }
                 let uis = session.on_event(&event);
                 // Publish before broadcasting (#467): a socket that attaches between the two reads the new state
@@ -1103,8 +1313,16 @@ async fn drive(
                     watch.compared.send_modify(|n| *n += 1);
                 }
             }
-            command = commands.recv() => {
+            command = next_command(&mut commands, &mut held, holding) => {
                 let Some(command) = command else { break };
+                if holding && matches!(command, UiCommand::Prompt { .. }) {
+                    if held.len() < MAX_HELD {
+                        held.push_back(command);
+                    } else {
+                        fail("bad_command");
+                    }
+                    continue;
+                }
                 // A preview only reads the folder and writes nothing to chela, so it takes no claim.
                 let command = match command {
                     UiCommand::Preview { id, path } => {
@@ -1154,6 +1372,9 @@ async fn drive(
                         }
                         let body = prompt_body(text, skill, state.skill_prompts);
                         let result = input.send_claimed(claim, "prompt", Some(&id), body).await;
+                        if result.is_ok() && in_flight.len() < MAX_SENT {
+                            in_flight.push(id.clone());
+                        }
                         if result.is_err() {
                             // Never delivered: no turn will start for it.
                             sent.retain(|s| s.id != id);
@@ -1172,6 +1393,39 @@ async fn drive(
                             session.switch_sent(request, model);
                         }
                         result
+                    }
+                    UiCommand::SetSafety { sandbox, ask, confirm_allow_all } => {
+                        match changer.as_mut() {
+                            Some(c) => match c.safety.pick(sandbox, ask, confirm_allow_all) {
+                                Ok(()) => { state.safety.send_replace(Some(c.safety.event(None))); }
+                                Err(code) => fail(code),
+                            },
+                            None => fail("safety_unavailable"),
+                        }
+                        Ok(())
+                    }
+                    UiCommand::CancelSafety {} => {
+                        if let Some(c) = changer.as_mut() {
+                            c.safety.cancel();
+                            state.safety.send_replace(Some(c.safety.event(None)));
+                        }
+                        Ok(())
+                    }
+                    UiCommand::DismissSafety {} => {
+                        if let Some(c) = changer.as_mut() {
+                            c.safety.dismiss();
+                            state.safety.send_replace(Some(c.safety.event(None)));
+                        }
+                        Ok(())
+                    }
+                    UiCommand::SafetyNow {} => {
+                        // Ending the turn closes an open approval card as not approved.
+                        let hurried = changer.as_mut().is_some_and(|c| c.safety.hurry());
+                        if hurried && session.is_active() {
+                            input.send_claimed(claim, "interrupt", None, json!({})).await
+                        } else {
+                            Ok(())
+                        }
                     }
                     // Answered above, before any claim: nothing is written to chela for it.
                     UiCommand::Preview { .. } | UiCommand::SkillInfo { .. } => Ok(()),
@@ -1222,8 +1476,136 @@ async fn drive(
             stop(StopRequest::DriverEnded);
             write_failed = false;
         }
+        // A waiting Safety change is made as soon as nothing would be cut off (#559). "Stop and
+        // change now" waits only for the turn to end.
+        let Some(c) = changer
+            .as_mut()
+            .filter(|c| !stopped && c.safety.pending().is_some())
+        else {
+            continue;
+        };
+        let idle = !session.is_active()
+            && (c.safety.now()
+                || (!session.waiting()
+                    && !session.switching()
+                    && in_flight.is_empty()
+                    && !background.busy(tokio::time::Instant::now())));
+        if !idle {
+            continue;
+        }
+        let (Some(session_id), Some(to)) = (c.session.clone(), c.safety.take()) else {
+            continue;
+        };
+        let Some(replacing) = owner.upgrade().and_then(|slot| slot.replace()) else {
+            continue; // the task is closing
+        };
+        state.safety.send_replace(Some(c.safety.event(Some(to))));
+        // The model in use now: a chat may have switched since it started.
+        let model = session.switched_model().unwrap_or(&c.model).to_owned();
+        let replaced = replace_chela(
+            &owner,
+            &replacing,
+            &mut input,
+            &mut lines,
+            c,
+            &model,
+            &session_id,
+            to,
+        )
+        .await;
+        let (fresh, level, changed) = match replaced {
+            Replaced::Changed(fresh) => (fresh, to, true),
+            Replaced::Kept(fresh) => (fresh, c.safety.level, false),
+            Replaced::Lost => {
+                c.safety.fail(to, SafetyOutcome::Lost, false);
+                let event = c.safety.event(None);
+                state.safety.send_replace(Some(event.clone()));
+                // On the broadcast too, so it is ahead of the stop for every socket.
+                emit(event);
+                for ui in session.stop(StopReason::ChelaEnded) {
+                    emit(ui);
+                }
+                stopped = true;
+                publish(&session);
+                stop(StopRequest::DriverEnded);
+                drop(replacing);
+                continue;
+            }
+        };
+        let fresh = *fresh;
+        (lines, reader) = read_events(fresh.events);
+        reader_done = false;
+        input = fresh.input;
+        if let Some(slot) = owner.upgrade() {
+            exit = slot.current();
+        }
+        for dropped in session.take_switches() {
+            emit(UiEvent::ModelSwitchResult {
+                code: ModelSwitchCode::Refused,
+                request: dropped.request,
+            });
+        }
+        let allow_all = level.sandbox == SandboxPreset::AllowAll;
+        session.new_process(allow_all);
+        state.allow_all = allow_all;
+        in_flight.clear();
+        sent.clear();
+        open = None;
+        background.clear();
+        // The folder is compared, and previewed, under the rules of the level now in force. A
+        // preview already possible stays: what was changed before can still be read.
+        let counters = state.watch.take();
+        state.watch = FolderWatch::of(&c.relaunch.folder, Some(level.sandbox)).map(|mut watch| {
+            if let Some(old) = counters {
+                watch.resolved = old.resolved;
+                watch.compared = old.compared;
+                watch.dropped = old.dropped;
+                watch.skipped = old.skipped;
+            }
+            watch
+        });
+        if state.preview.is_none() && level.sandbox != SandboxPreset::ReadOnly {
+            state.preview = state.skill_root.clone();
+        }
+        c.model = model;
+        c.session = fresh.session.or(Some(session_id));
+        c.info.sandbox = Some(level.sandbox);
+        c.info.ask = crate::safety::ask_of(fresh.channel, level.ask);
+        c.info.model = crate::models::shown(&c.model);
+        c.info.provider = crate::models::Provider::for_id(&c.model);
+        c.approval_channel = fresh.channel != crate::wire::Channel::Off;
+        c.counts = counts_from_start(&fresh.start);
+        c.lists.switch_from = (fresh.set_model == Some(true))
+            .then(|| c.info.model.clone())
+            .filter(|model| !model.is_empty());
+        c.lists.switch_unmet = fresh.set_model == Some(false);
+        c.lists.switch_unchecked = fresh.set_model.is_none();
+        state
+            .published
+            .send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
+        if changed {
+            c.safety.changed(level, true);
+            emit(UiEvent::SafetyChanged { level });
+        } else {
+            c.safety.fail(to, SafetyOutcome::Kept, true);
+        }
+        state.safety.send_replace(Some(c.safety.event(None)));
+        publish(&session);
+        drop(replacing);
     }
     stop(StopRequest::DriverEnded);
+}
+
+/// The next command: one held back once nothing holds it, else the next to arrive.
+async fn next_command(
+    commands: &mut mpsc::Receiver<UiCommand>,
+    held: &mut VecDeque<UiCommand>,
+    holding: bool,
+) -> Option<UiCommand> {
+    if !holding && let Some(command) = held.pop_front() {
+        return Some(command);
+    }
+    commands.recv().await
 }
 
 /// Test-only: the WARN events the calling thread emits while a closure runs, captured by
@@ -1367,7 +1749,7 @@ mod tests {
     #[tokio::test]
     async fn startup_sandbox_downgrade_sets_the_flag_before_broadcasting() {
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
-        let owner = Arc::new(owner);
+        let owner = Slot::new(owner);
         let (pipe, chela, input) = pipe_fixture(VecDeque::from([json!({"type":"error",
             "code":"sandbox_confinement_downgraded","fatal":false,
             "message":"secret path inside workspace: /Users/someone/.codex/auth.json"})]));
@@ -1391,15 +1773,18 @@ mod tests {
             skill_launch: Arc::default(),
             agents: Vec::new(),
             skill_prompts: false,
+            published: watch::channel(Published::default()).0,
+            safety: watch::channel(None).0,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
-            owner.observer(),
+            owner.current(),
             chela,
             input,
             commands,
             out,
             state,
+            None,
         )));
         let event = timeout(Duration::from_secs(3), events.recv())
             .await
@@ -1444,6 +1829,8 @@ mod tests {
             skill_launch: Arc::default(),
             agents: Vec::new(),
             skill_prompts: false,
+            published: watch::channel(Published::default()).0,
+            safety: watch::channel(None).0,
         }
     }
 
@@ -1908,7 +2295,7 @@ mod tests {
         let pin = Arc::new(crate::snapshot::Pin::at(dir.path()).unwrap());
         let _held = crate::snapshot::stall_walks_of(&pin);
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
-        let owner = Arc::new(owner);
+        let owner = Slot::new(owner);
         let (pipe, chela, input) = pipe_fixture(VecDeque::new());
         let (send, commands) = mpsc::channel(1);
         let (out, mut events) = broadcast::channel(8);
@@ -1937,15 +2324,18 @@ mod tests {
             skill_launch: Arc::default(),
             agents: Vec::new(),
             skill_prompts: false,
+            published: watch::channel(Published::default()).0,
+            safety: watch::channel(None).0,
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
-            owner.observer(),
+            owner.current(),
             chela,
             input,
             commands,
             out,
             state,
+            None,
         )));
         send.send(UiCommand::Prompt {
             shown: None,
@@ -2013,18 +2403,19 @@ mod tests {
         let mut state = preview_state(dir.path(), &[], false);
         state.journal = Journal::with(&Host(log.clone()), "~/w");
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
-        let owner = Arc::new(owner);
+        let owner = Slot::new(owner);
         let (pipe, chela, input) = pipe_fixture(VecDeque::new());
         let (send, commands) = mpsc::channel(1);
         let (out, mut events) = broadcast::channel(8);
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
-            owner.observer(),
+            owner.current(),
             chela,
             input,
             commands,
             out,
             state,
+            None,
         )));
         send.send(UiCommand::Prompt {
             text: "ATTACHED EARLIER CHAT then typed".into(),
@@ -2097,7 +2488,7 @@ mod tests {
         let mut state = preview_state(dir.path(), &[], false);
         state.journal = Journal::with(&Host(log.clone()), "~/w");
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
-        let owner = Arc::new(owner);
+        let owner = Slot::new(owner);
         // chela closes its input at once but stays up, so the write fails and the output is still open.
         let mut pipe = Command::new("/bin/sh")
             .args([
@@ -2123,12 +2514,13 @@ mod tests {
         let (out, mut events) = broadcast::channel(8);
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
-            owner.observer(),
+            owner.current(),
             chela,
             input,
             commands,
             out,
             state,
+            None,
         )));
         // Its first event says the input is already closed.
         loop {
@@ -2185,8 +2577,8 @@ mod tests {
             skipped: watch::channel(0).0,
         });
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
-        let owner = Arc::new(owner);
-        let exit = owner.observer();
+        let owner = Slot::new(owner);
+        let exit = owner.current();
         let pipe_script = r#"while IFS= read -r line; do
             case "$line" in
               *'"skill":"nope"'*) printf '%s\n' '{"type":"error","fatal":false,"code":"unknown_skill","message":"unknown skill"}' ;;
@@ -2221,6 +2613,7 @@ mod tests {
             commands,
             out,
             state,
+            None,
         )));
         send.send(UiCommand::Prompt {
             shown: None,
@@ -2271,8 +2664,8 @@ mod tests {
     async fn retired_owner_refuses_queued_command_before_touching_live_pipe() {
         for explicit in [true, false] {
             let (owner, supervisor) = pair(Policy::default()).unwrap();
-            let owner = Arc::new(owner);
-            let exit = owner.observer();
+            let owner = Slot::new(owner);
+            let exit = owner.current();
             let (pipe, chela, input) = pipe_fixture(VecDeque::new());
             let (send, commands) = mpsc::channel(1);
             let (out, mut events) = broadcast::channel(8);
@@ -2288,6 +2681,7 @@ mod tests {
                 commands,
                 out,
                 state,
+                None,
             )));
             let prompt = || UiCommand::Prompt {
                 shown: None,
@@ -2381,7 +2775,7 @@ mod tests {
     #[tokio::test]
     async fn preview_queued_before_stop_is_served_after_it() {
         let (owner, supervisor) = pair(Policy::default()).unwrap();
-        let owner = Arc::new(owner);
+        let owner = Slot::new(owner);
         let (pipe, chela, input) = pipe_fixture(VecDeque::new());
         let (send, commands) = mpsc::channel(1);
         let (out, mut events) = broadcast::channel(8);
@@ -2390,12 +2784,13 @@ mod tests {
         let state = preview_state(dir.path(), &["a.txt"], true);
         let mut driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
-            owner.observer(),
+            owner.current(),
             chela,
             input,
             commands,
             out,
             state,
+            None,
         )));
         let permit = send.reserve().await.unwrap();
         assert!(supervisor.publish(State::Terminal(Terminal::Exited {
@@ -2431,7 +2826,7 @@ mod tests {
     #[tokio::test]
     async fn preview_after_close_is_refused_and_pin_released_once() {
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
-        let owner = Arc::new(owner);
+        let owner = Slot::new(owner);
         let (pipe, chela, input) = pipe_fixture(VecDeque::new());
         let (send, commands) = mpsc::channel(4);
         let (out, mut events) = broadcast::channel(8);
@@ -2442,12 +2837,13 @@ mod tests {
         let closing = state.closing.clone();
         let mut driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
-            owner.observer(),
+            owner.current(),
             chela,
             input,
             commands,
             out,
             state,
+            None,
         )));
         let hold = crate::preview::stall_reads_of("close-slow.txt");
         send.send(UiCommand::Preview {
@@ -2505,7 +2901,7 @@ mod tests {
     #[tokio::test]
     async fn preview_in_flight_at_close_is_never_delivered_as_text() {
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
-        let owner = Arc::new(owner);
+        let owner = Slot::new(owner);
         let (_pipe, chela, input) = pipe_fixture(VecDeque::new());
         let (send, commands) = mpsc::channel(4);
         let (out, mut events) = broadcast::channel(8);
@@ -2515,12 +2911,13 @@ mod tests {
         let closing = state.closing.clone();
         let _driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
-            owner.observer(),
+            owner.current(),
             chela,
             input,
             commands,
             out,
             state,
+            None,
         )));
         let hold = crate::preview::stall_reads_of("inflight-close.txt");
         for id in ["first", "probe"] {
@@ -2560,8 +2957,8 @@ mod tests {
     async fn buffered_auto_denial_claims_the_live_owner_before_writing() {
         for retired in [false, true] {
             let (owner, _supervisor) = pair(Policy::default()).unwrap();
-            let owner = Arc::new(owner);
-            let exit = owner.observer();
+            let owner = Slot::new(owner);
+            let exit = owner.current();
             let (pipe, chela, input) = pipe_fixture(VecDeque::from([
                 json!({"type":"approval_request","id":"fixture","action_hash":"fixture-hash"}),
                 json!({"type":"thinking","text":"after-approval"}),
@@ -2588,6 +2985,8 @@ mod tests {
                 skill_launch: Arc::default(),
                 agents: Vec::new(),
                 skill_prompts: false,
+                published: watch::channel(Published::default()).0,
+                safety: watch::channel(None).0,
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),
@@ -2597,6 +2996,7 @@ mod tests {
                 commands,
                 out,
                 state,
+                None,
             )));
             timeout(Duration::from_secs(3), async {
                 let first = events.recv().await.unwrap();
@@ -2865,6 +3265,8 @@ mod tests {
             };
             assert!(sup.publish(State::Terminal(exited)));
             let handle = Handle {
+                published: watch::channel(Published::default()).0,
+                safety: watch::channel(None).0,
                 commands: mpsc::channel(1).0,
                 events: broadcast::channel(1).0,
                 stopped: watch::channel(None).0,
@@ -2876,19 +3278,9 @@ mod tests {
                 compared: None,
                 dropped: None,
                 skipped: None,
-                approval_channel: true,
-                info: TaskInfo {
-                    folder: "/w".into(),
-                    sandbox: None,
-                    model: "m1".into(),
-                    provider: crate::models::Provider::Anthropic,
-                    ask: Default::default(),
-                },
-                counts: Counts::default(),
-                lists: Lists::default(),
                 closing: Arc::new(AtomicBool::new(false)),
                 task,
-                owner: Arc::new(owner),
+                owner: Slot::new(owner),
             };
             warnings::during(|| handle.stop_blocking(Duration::from_secs(1)))
         };

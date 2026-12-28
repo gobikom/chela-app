@@ -9,7 +9,7 @@ pub use crate::setup_check::{
 };
 use crate::{
     Result, auth,
-    child_owner::{Observer, Owner, State, Terminal},
+    child_owner::{Slot, State, Terminal, Watched},
     lifecycle, manager, server,
     wire::{self, Wire},
 };
@@ -53,6 +53,8 @@ pub struct TaskServer {
     port: u16,
     /// The catalog a task's model may be changed within.
     offered: crate::models::Offered,
+    /// What a running task's chela is started again with (#559); see [`TaskServer::set_relaunch_env`].
+    relaunch_env: Option<LaunchEnv>,
 }
 
 pub struct TaskPending(PendingDriver);
@@ -112,6 +114,7 @@ impl TaskServer {
                 url,
                 port,
                 offered: owner.offered(),
+                relaunch_env: None,
             },
             owner,
         ))
@@ -125,11 +128,18 @@ impl TaskServer {
         self.port
     }
 
+    /// The environment for a chela started again during a task, when `Config::launch_env` gives
+    /// its keys only once per start. Asked at each such start with the model it runs.
+    pub fn set_relaunch_env(&mut self, env: LaunchEnv) {
+        self.relaunch_env = Some(env);
+    }
+
     /// The live listener is a precondition. The caller schedules under its admission lock.
     /// `start` is the task's validated options; its `None` fields mean `config.cwd` and
     /// [`wire::DEFAULT_SANDBOX`]. `config` itself is never changed.
     pub fn prepare(&self, config: &Config, start: TaskStart) -> Result<(Startup, TaskPending)> {
-        prepare_driver(config, &start).map(|(startup, pending)| (startup, TaskPending(pending)))
+        prepare_driver(config, &start, self.relaunch_env.as_ref())
+            .map(|(startup, pending)| (startup, TaskPending(pending)))
     }
 
     /// The caller has validated the admitted task generation. A duplicate route returns
@@ -260,7 +270,7 @@ pub struct Running {
 
 /// A read-only observation of this one child, valid across readiness and driver teardown.
 #[derive(Clone)]
-pub struct ChildObservation(Observer);
+pub struct ChildObservation(Watched);
 
 pub use crate::child_owner::StopCause as ChildStopCause;
 
@@ -291,7 +301,9 @@ impl ChildObservation {
 
     /// Observe a stop already handed to another caller without taking its ownership.
     pub fn observe_until(&self, deadline: Instant) -> Teardown {
-        lifecycle::observe_until(&self.0, deadline)
+        self.0
+            .wait_until(deadline)
+            .map_or(Teardown::TimedOut, lifecycle::teardown_of)
     }
 
     /// Waits for the owner's terminal record without a deadline. Canceling this
@@ -538,7 +550,7 @@ pub fn check_chela(executable: &Path, wait: std::time::Duration) -> wire::ChelaC
 pub fn prepare(config: Config) -> Result<(Startup, Pending)> {
     let listener = server::bind("127.0.0.1", config.port)?; // before anything is spawned
     let port = listener.local_addr()?.port();
-    let (startup, driver) = prepare_driver(&config, &TaskStart::default())?;
+    let (startup, driver) = prepare_driver(&config, &TaskStart::default(), None)?;
     let pending = Pending {
         listener,
         port,
@@ -580,7 +592,11 @@ fn launch_folder(
     Ok((config.cwd.clone(), display, canonical))
 }
 
-fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, PendingDriver)> {
+fn prepare_driver(
+    config: &Config,
+    start: &TaskStart,
+    relaunch_env: Option<&LaunchEnv>,
+) -> Result<(Startup, PendingDriver)> {
     let sandbox = start.sandbox.or(wire::DEFAULT_SANDBOX);
     // On unix chela gets the canonical folder (`--cwd` and its working directory), never a
     // spelling that goes through a symlink another account could retarget (#196).
@@ -613,7 +629,14 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         .as_ref()
         .map(|f| f(model))
         .unwrap_or_default();
-    let (owner, handshake) = wire::prepare(
+    // Where this task's Safety can be changed while it runs (#559), chela is asked for the id of
+    // its conversation, so it can be continued.
+    let changes = wire::SANDBOX_CHOICE && sandbox.is_some();
+    let id_file = (changes && !start.bot)
+        .then(crate::safety::IdFile::new)
+        .flatten();
+    let id_path = id_file.as_ref().map(crate::safety::IdFile::path);
+    let (owner, handshake) = wire::prepare_resumable(
         &config.chela,
         &cwd,
         model,
@@ -622,20 +645,30 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
         &extra_env,
         wire::WRITE_TIMEOUT,
         start.checked,
+        wire::Resume {
+            id_file: id_path.as_deref(),
+            session: None,
+        },
     )?;
     // What the header says follows the channel chela was actually started with, not the wish: it
     // cannot say "asks" without the flags. Linux tasks always have their own channel: no setting.
-    let ask = match handshake.channel {
-        wire::Channel::Ask => AskCommands::On,
-        wire::Channel::Host => AskCommands::Off,
-        wire::Channel::Off if wants_ask == AskCommands::Off => AskCommands::Off,
-        wire::Channel::Off => AskCommands::Unmet,
-    };
+    let ask = crate::safety::ask_of(handshake.channel, wants_ask != AskCommands::Off);
     let attempt = Arc::new(());
     let pending = PendingDriver {
         attempt: attempt.clone(),
         handshake,
+        id_file,
     };
+    let relaunch = changes.then(|| Changes {
+        relaunch: Arc::new(crate::safety::Relaunch {
+            executable: config.chela.clone(),
+            folder: cwd.clone(),
+            launch_env: relaunch_env.cloned().or_else(|| config.launch_env.clone()),
+            write_timeout: wire::WRITE_TIMEOUT,
+        }),
+        model: model.to_owned(),
+        bot: start.bot,
+    });
     let info = TaskInfo {
         folder,
         ask,
@@ -645,11 +678,14 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
     };
     Ok((
         Startup {
-            owner,
+            owner: Slot::new(owner),
             attempt,
             info,
             root,
-            folder: Box::new(cwd),
+            launched: Box::new(Launched {
+                folder: cwd,
+                changes: relaunch,
+            }),
         },
         pending,
     ))
@@ -660,13 +696,26 @@ fn prepare_driver(config: &Config, start: &TaskStart) -> Result<(Startup, Pendin
 /// chela's end was observed.
 #[must_use = "dropping Startup stops chela"]
 pub struct Startup {
-    owner: Owner,
+    owner: Arc<Slot>,
     attempt: Arc<()>,
     info: TaskInfo,
     /// The canonical work folder (text only), for the changed-files list.
     root: Option<PathBuf>,
+    /// What chela was started in and with, boxed to keep [`Refused`] small.
+    launched: Box<Launched>,
+}
+
+struct Launched {
     /// The pinned directory chela was started in, kept for the folder comparison (#215).
-    folder: Box<crate::folder::Pinned>,
+    folder: crate::folder::Pinned,
+    /// Set where the task's Safety can be changed while it runs (#559).
+    changes: Option<Changes>,
+}
+
+struct Changes {
+    relaunch: Arc<crate::safety::Relaunch>,
+    model: String,
+    bot: bool,
 }
 
 impl fmt::Debug for Startup {
@@ -684,7 +733,7 @@ impl Startup {
     }
 
     pub fn child_observation(&self) -> ChildObservation {
-        ChildObservation(self.owner.observer())
+        ChildObservation(self.owner.watched())
     }
 
     /// Sync, idempotent and runtime-independent. After it, `activate` refuses.
@@ -695,13 +744,14 @@ impl Startup {
     /// Requests the stop, then waits up to [`lifecycle::STOP_DEADLINE`] for the OS owner.
     pub async fn stop(self) -> Teardown {
         self.owner.stop();
-        lifecycle::observe(&self.owner.observer(), lifecycle::STOP_DEADLINE).await
+        lifecycle::observe(&self.owner.current(), lifecycle::STOP_DEADLINE).await
     }
 
     /// [`Startup::stop`] that blocks the calling OS thread instead: it needs no runtime
     /// progress. `TimedOut` means the caller's `timeout` passed first.
     pub fn stop_blocking(self, timeout: Duration) -> Teardown {
-        match self.owner.stop_and_wait(timeout) {
+        self.owner.stop();
+        match self.owner.current().wait_blocking(timeout) {
             Some(terminal) => lifecycle::teardown_of(terminal),
             None => Teardown::TimedOut,
         }
@@ -710,7 +760,7 @@ impl Startup {
     /// Requests stop and observes the startup owner up to an absolute deadline.
     pub fn stop_until(self, deadline: Instant) -> Teardown {
         self.owner.stop();
-        lifecycle::observe_until(&self.owner.observer(), deadline)
+        lifecycle::observe_until(&self.owner.current(), deadline)
     }
 
     /// Stage three: moves the stop capability into a serving [`Running`]. Refused, with
@@ -747,7 +797,7 @@ impl Startup {
         if self.owner.stop_requested() {
             return Err(crate::error("a stop was requested before activation").into());
         }
-        if let State::Terminal(end) = self.owner.observer().state() {
+        if let State::Terminal(end) = self.owner.current().state() {
             let ended = lifecycle::teardown_of(end);
             return Err(crate::error(&format!("chela ended before activation: {ended}")).into());
         }
@@ -756,19 +806,29 @@ impl Startup {
 
     /// Transfer the owner only after `check_ready` and fallible listener setup succeed.
     fn into_handle(self, ready: ReadyDriver) -> lifecycle::Handle {
-        lifecycle::spawn(
-            Wire {
-                owner: self.owner,
-                events: ready.events,
-                start: ready.start,
-                input: ready.input,
-                folder: *self.folder,
-                approval_channel: ready.approval_channel,
-                set_model: ready.set_model,
-            },
-            self.info,
-            self.root,
-        )
+        let wire = Wire {
+            owner: self.owner,
+            events: ready.events,
+            start: ready.start,
+            input: ready.input,
+            folder: self.launched.folder,
+            approval_channel: ready.approval_channel,
+            set_model: ready.set_model,
+        };
+        match self.launched.changes {
+            Some(changes) => lifecycle::spawn_replaceable(
+                wire,
+                self.info,
+                self.root,
+                crate::safety::Replaceable {
+                    relaunch: changes.relaunch,
+                    model: changes.model,
+                    session: ready.session,
+                    bot: changes.bot,
+                },
+            ),
+            None => lifecycle::spawn(wire, self.info, self.root),
+        }
     }
 }
 
@@ -830,6 +890,8 @@ pub struct Ready {
 struct PendingDriver {
     attempt: Arc<()>,
     handshake: wire::Handshake,
+    /// Where chela writes its session id; removed once read.
+    id_file: Option<crate::safety::IdFile>,
 }
 
 impl PendingDriver {
@@ -838,6 +900,7 @@ impl PendingDriver {
         let set_model = self.handshake.set_model;
         let (events, start, input) = self.handshake.run().await?;
         Ok(ReadyDriver {
+            session: self.id_file.and_then(crate::safety::IdFile::read),
             approval_channel,
             set_model,
             attempt: self.attempt,
@@ -850,6 +913,7 @@ impl PendingDriver {
 
 struct ReadyDriver {
     attempt: Arc<()>,
+    session: Option<crate::safety::SessionId>,
     approval_channel: bool,
     set_model: Option<bool>,
     events: wire::Events,
@@ -882,7 +946,7 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
 
         let (owner, supervisor) = pair(Policy::default()).unwrap();
-        let child = ChildObservation(owner.observer());
+        let child = ChildObservation(Watched::of(owner.observer()));
         assert!(matches!(
             child.observe_until(Instant::now()),
             Teardown::TimedOut
@@ -991,7 +1055,7 @@ mod tests {
         let (startup, pending) = prepare(config()).unwrap();
         let port = pending.port();
         let ready = pending.ready().await.unwrap();
-        let published = startup.owner.observer();
+        let published = startup.owner.current();
         let end = tokio::time::timeout(Duration::from_secs(10), published.terminal())
             .await
             .expect("the owner published chela's end within 10 s");

@@ -107,6 +107,46 @@ pub enum UiCommand {
         model: String,
         request: String,
     },
+    /// Change the task's Safety level (#559). It takes effect when nothing is running: chela is
+    /// started again on the same conversation. The level in use cancels a waiting change.
+    SetSafety {
+        sandbox: SandboxPreset,
+        #[serde(default)]
+        ask: bool,
+        /// Required to pick Allow all, at every pick.
+        #[serde(default)]
+        confirm_allow_all: bool,
+    },
+    /// Drop the waiting Safety change.
+    CancelSafety {},
+    /// Stop what is running and make the waiting change now.
+    SafetyNow {},
+    /// Close the notice of a change that failed.
+    DismissSafety {},
+}
+
+/// A Safety level: chela's preset (Allow all included) and "Ask before running commands".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SafetyLevel {
+    pub sandbox: SandboxPreset,
+    pub ask: bool,
+}
+
+/// What became of the chat after a change that did not work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SafetyOutcome {
+    /// Open again at the level it had.
+    Kept,
+    /// It could not be opened again; its transcript stays readable.
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct SafetyFailure {
+    /// The level that was asked for.
+    pub level: SafetyLevel,
+    pub outcome: SafetyOutcome,
 }
 
 /// Parse one UI text frame; any failure is `bad_command` (B5, B6). The decision
@@ -610,6 +650,22 @@ pub enum UiEvent {
     /// `skills` / `connectors`: chela's own `process_start` counts of folder skills and connected
     /// MCP servers, at most 9999 (`null`: chela did not report a usable number). Numbers only.
     /// `confined`: true only when chela runs confined to the folder on this platform (#239).
+    /// The task's Safety state (#559), read-only: sent on attach and on every change.
+    Safety {
+        /// `false`: this chat cannot change its level; a new task can.
+        changeable: bool,
+        /// The level the running chela was started with and reported.
+        level: SafetyLevel,
+        /// Waiting for the reply (and background work) to finish.
+        pending: Option<SafetyLevel>,
+        /// Being made now: Send is off.
+        changing: Option<SafetyLevel>,
+        failed: Option<SafetyFailure>,
+    },
+    /// The level changed; a line for the transcript.
+    SafetyChanged {
+        level: SafetyLevel,
+    },
     TaskInfo {
         folder: String,
         sandbox: Option<SandboxPreset>,

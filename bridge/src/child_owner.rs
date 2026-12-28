@@ -402,6 +402,219 @@ impl Observer {
     }
 }
 
+/// What a [`Watched`] follows: a task's chela, which a Safety change replaces (#559).
+struct View {
+    current: Observer,
+    /// Between the old process's exit and the new one being ready: the task has not ended.
+    replacing: bool,
+    /// The task's chela is being stopped for good.
+    closed: bool,
+}
+
+struct Followed {
+    view: Mutex<View>,
+    changed: Condvar,
+    moved: tokio::sync::watch::Sender<u64>,
+}
+
+impl Followed {
+    fn update(&self, change: impl FnOnce(&mut View)) {
+        change(&mut self.view.lock().unwrap_or_else(|e| e.into_inner()));
+        self.changed.notify_all();
+        self.moved.send_modify(|n| *n += 1);
+    }
+
+    fn get(&self) -> (Observer, bool) {
+        let view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        (view.current.clone(), view.replacing)
+    }
+}
+
+/// The stop capability of a task across replacements of its chela. At most one child is live:
+/// a replacement is installed only after the one before it was seen to exit.
+pub(crate) struct Slot {
+    owner: Mutex<(Owner, bool)>,
+    followed: Arc<Followed>,
+}
+
+impl Slot {
+    pub(crate) fn new(owner: Owner) -> Arc<Self> {
+        let followed = Arc::new(Followed {
+            view: Mutex::new(View {
+                current: owner.observer(),
+                replacing: false,
+                closed: false,
+            }),
+            changed: Condvar::new(),
+            moved: tokio::sync::watch::channel(0).0,
+        });
+        Arc::new(Self {
+            owner: Mutex::new((owner, false)),
+            followed,
+        })
+    }
+
+    pub(crate) fn watched(&self) -> Watched {
+        Watched(self.followed.clone())
+    }
+
+    /// The child there is now, whatever happens to the task later.
+    pub(crate) fn current(&self) -> Observer {
+        self.followed.get().0
+    }
+
+    fn owner(&self) -> std::sync::MutexGuard<'_, (Owner, bool)> {
+        self.owner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn stop_requested(&self) -> bool {
+        self.owner().0.stop_requested()
+    }
+
+    /// Stops the task's chela for good: no replacement starts after this.
+    pub(crate) fn stop(&self) {
+        self.stop_with_cause(StopRequest::Requested);
+    }
+
+    pub(crate) fn stop_with_cause(&self, cause: StopRequest) {
+        let mut owner = self.owner();
+        owner.1 = true;
+        self.followed.update(|view| view.closed = true);
+        owner.0.stop_with_cause(cause);
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.owner().1
+    }
+
+    /// Stops the child there is now; the task goes on.
+    pub(crate) fn stop_current(&self) {
+        self.owner().0.stop();
+    }
+
+    /// The old child is about to be closed. `None`: the task is stopping, leave it alone.
+    pub(crate) fn replace(&self) -> Option<Arc<Replacing>> {
+        let owner = self.owner();
+        if owner.1 {
+            return None;
+        }
+        self.followed.update(|view| view.replacing = true);
+        Some(Arc::new(Replacing(self.followed.clone())))
+    }
+
+    /// Takes the new child, whose predecessor has exited. `false`: the task stopped meanwhile,
+    /// and the new child is being stopped too.
+    pub(crate) fn install(&self, new: Owner) -> bool {
+        let mut owner = self.owner();
+        self.followed.update(|view| view.current = new.observer());
+        owner.0 = new;
+        if owner.1 {
+            owner.0.stop();
+        }
+        !owner.1
+    }
+}
+
+/// Held while a replacement runs; dropping it (done, failed or cancelled) lets observers see
+/// whatever child is then current, running or ended.
+pub(crate) struct Replacing(Arc<Followed>);
+
+impl Drop for Replacing {
+    fn drop(&mut self) {
+        self.0.update(|view| view.replacing = false);
+    }
+}
+
+/// An [`Observer`] of a task rather than of one process: during a replacement the task has
+/// neither ended nor retired.
+#[derive(Clone)]
+pub(crate) struct Watched(Arc<Followed>);
+
+impl Watched {
+    #[cfg(test)]
+    pub(crate) fn of(observer: Observer) -> Self {
+        Self(Arc::new(Followed {
+            view: Mutex::new(View {
+                current: observer,
+                replacing: false,
+                closed: false,
+            }),
+            changed: Condvar::new(),
+            moved: tokio::sync::watch::channel(0).0,
+        }))
+    }
+
+    fn settled(&self) -> Option<Observer> {
+        let (current, replacing) = self.0.get();
+        (!replacing).then_some(current)
+    }
+
+    pub(crate) fn try_terminal(&self) -> Option<Terminal> {
+        self.settled()?.try_terminal()
+    }
+
+    pub(crate) fn natural_exit_at(&self) -> Option<Instant> {
+        self.settled()?.natural_exit_at()
+    }
+
+    pub(crate) fn claim_command(&self) -> Option<CommandClaim> {
+        let view = self.0.view.lock().unwrap_or_else(|e| e.into_inner());
+        if !view.replacing {
+            return view.current.claim_command();
+        }
+        (!view.closed).then_some(CommandClaim(()))
+    }
+
+    pub(crate) async fn terminal(&self) -> Terminal {
+        let mut moved = self.0.moved.subscribe();
+        loop {
+            moved.borrow_and_update();
+            let Some(current) = self.settled() else {
+                // The sender lives as long as `self`.
+                let _ = moved.changed().await;
+                continue;
+            };
+            tokio::select! {
+                terminal = current.terminal() => {
+                    // A replacement may have begun before this exit was read.
+                    if !moved.has_changed().unwrap_or(false) {
+                        return terminal;
+                    }
+                }
+                _ = moved.changed() => {}
+            }
+        }
+    }
+
+    /// Blocks until no replacement runs; `false`: the deadline passed first.
+    fn wait_settled(&self, deadline: Instant) -> bool {
+        let view = self.0.view.lock().unwrap_or_else(|e| e.into_inner());
+        let left = deadline.saturating_duration_since(Instant::now());
+        let (view, _) = self
+            .0
+            .changed
+            .wait_timeout_while(view, left, |view| view.replacing)
+            .unwrap_or_else(|e| e.into_inner());
+        !view.replacing
+    }
+
+    pub(crate) fn wait_blocking(&self, timeout: Duration) -> Option<Terminal> {
+        let deadline = Instant::now() + timeout;
+        if !self.wait_settled(deadline) {
+            return None;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.settled()?.wait_blocking(left)
+    }
+
+    pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Terminal> {
+        if !self.wait_settled(deadline) {
+            return None;
+        }
+        self.settled()?.wait_until(deadline)
+    }
+}
+
 /// The single stop-capable handle. Dropping it selects `OwnerDropped` if still idle.
 pub(crate) struct Owner {
     observer: Observer,

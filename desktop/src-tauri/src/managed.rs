@@ -494,7 +494,8 @@ impl Managed {
             .ui_dir
             .clone()
             .ok_or_else(|| chela_bridge::error("desktop UI unavailable"))?;
-        let (listener, owner) = TaskServer::bind(ui)?;
+        let (mut listener, owner) = TaskServer::bind(ui)?;
+        listener.set_relaunch_env(crate::keys::relaunch_env());
         let (terminal_watch, _) = watch::channel(());
         *session = Some(Session {
             listener,
@@ -573,6 +574,7 @@ impl Managed {
                 .cloned(),
             ask,
             checked,
+            bot: false,
         }
     }
 

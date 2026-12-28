@@ -4,7 +4,7 @@ pub use probe::ChelaCheck;
 mod start;
 
 use crate::{
-    child_owner::{CommandClaim, Owner},
+    child_owner::{CommandClaim, Slot},
     folder::Pinned,
     protocol::StopReason,
     wire::frame::Signer,
@@ -27,7 +27,7 @@ pub use start::{
     supports_ai_services, supports_login_grok, supports_login_json,
 };
 pub(crate) use start::{
-    Channel, Handshake, check, prepare, supports, supports_skill_prompts,
+    Channel, Handshake, Resume, check, prepare_resumable, supports, supports_skill_prompts,
     supports_skills_on_claude_code,
 };
 
@@ -40,7 +40,7 @@ pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 pub struct Wire {
     /// The only stop-capable handle on chela, whose OS thread owns the child; dropping it
     /// kills chela.
-    pub(crate) owner: Owner,
+    pub(crate) owner: std::sync::Arc<Slot>,
     pub events: Events,
     pub start: Value,
     pub input: Input,
@@ -138,7 +138,8 @@ impl Drop for Drain {
 }
 
 pub struct Input {
-    pub(crate) stdin: ChildStdin,
+    /// `None` once closed ([`Input::close`]).
+    pub(crate) stdin: Option<ChildStdin>,
     pub(crate) signer: Signer,
     pub(crate) write_timeout: std::time::Duration,
     /// Set by the first failed write and never cleared: a cancelled `write_all` can leave a
@@ -156,12 +157,17 @@ impl Input {
         write_timeout: std::time::Duration,
     ) -> Self {
         Self {
-            stdin,
+            stdin: Some(stdin),
             signer,
             write_timeout,
             poisoned: false,
             drain: None,
         }
+    }
+
+    /// Closes chela's stdin, which ends an idle chela. Nothing can be written afterwards.
+    pub(crate) fn close(&mut self) {
+        self.stdin = None;
     }
 
     /// The claim is the dispatch decision, so a bounded write already claimed
@@ -182,7 +188,7 @@ impl Input {
         id: Option<&str>,
         body: Value,
     ) -> std::io::Result<()> {
-        if self.poisoned {
+        if self.poisoned || self.stdin.is_none() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::BrokenPipe,
                 "chela input is closed after an earlier write failed",
@@ -198,16 +204,18 @@ impl Input {
                 "signed line is over chela's input limit",
             ));
         };
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Ok(()); // refused above
+        };
         // A chela that stops reading stdin must not wedge the driver forever.
-        let written =
-            tokio::time::timeout(self.write_timeout, self.stdin.write_all(line.as_bytes()))
-                .await
-                .unwrap_or_else(|_| {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "write to chela timed out",
-                    ))
-                });
+        let written = tokio::time::timeout(self.write_timeout, stdin.write_all(line.as_bytes()))
+            .await
+            .unwrap_or_else(|_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "write to chela timed out",
+                ))
+            });
         self.poisoned = written.is_err();
         written
     }
