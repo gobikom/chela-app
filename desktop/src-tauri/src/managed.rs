@@ -533,18 +533,23 @@ impl Managed {
     }
 
     /// [`Self::launch_start`] after [`Self::check_chela`]: a chela that gave that check no answer
-    /// is not asked a second time about asking before commands.
+    /// is not asked a second time about asking before commands: the wish counts as unmet.
     pub(crate) fn launch_start_checked(&self, checked: Option<ChelaCheck>) -> TaskStart {
         // Asked before the session lock is taken again: it runs chela. A launch must not fail
         // on the saved switch, so an unmet wish starts without asking and the task says so.
         let ask = if self.saved_ask() {
             if checked.is_none_or(|check| check.answered()) {
                 self.refresh_ask_availability();
-            }
-            match self.ask_available() {
-                Some(true) => AskCommands::On,
-                Some(false) => AskCommands::Unmet,
-                None => AskCommands::Off,
+                match self.ask_available() {
+                    Some(true) => AskCommands::On,
+                    Some(false) => AskCommands::Unmet,
+                    None => AskCommands::Off,
+                }
+            } else if cfg!(any(target_os = "macos", windows)) {
+                AskCommands::Unmet
+            } else {
+                // This system has no such switch.
+                AskCommands::Off
             }
         } else {
             AskCommands::Off

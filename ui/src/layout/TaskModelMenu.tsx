@@ -30,7 +30,9 @@ export function SwitchModelProvider({ send, children }: { send: (model: string) 
   const id = useId();
   const chipBack = () => setTimeout(() => {
     // The notice whose button asked for it is gone once it is sent: focus goes to the model chip, not to the page.
-    if (document.activeElement === document.body) document.querySelector<HTMLElement>('[data-chip="task-model"]')?.focus();
+    // Every open task stays mounted, so the chip is the one on screen, not the first.
+    if (document.activeElement !== document.body) return;
+    [...document.querySelectorAll<HTMLElement>('[data-chip="task-model"]')].find((chip) => !chip.closest("[hidden]"))?.focus();
   }, 0);
   const commit = useCallback((model: string) => { send(model); chipBack(); }, [send]);
   const choose = useCallback((model: string, opener: HTMLElement | null) => {

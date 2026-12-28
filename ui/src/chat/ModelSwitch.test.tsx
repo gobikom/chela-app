@@ -356,6 +356,22 @@ describe("another company is asked about, whichever button was used", () => {
   });
 });
 
+it("gives focus to the chip of the task on screen when another task is open", async () => {
+  const other = createTaskStore();
+  render(
+    <main>
+      <div hidden><TaskOwner store={other}><Chat client={client} composerId="other" visible={false} bar={<TaskModelLabel />} /></TaskOwner></div>
+      <div data-testid="shown"><Chat client={client} composerId="shown" bar={<TaskModelLabel />} /></div>
+    </main>, { wrapper });
+  act(() => other.getState().apply({ type: "task_info", folder: "~/a", sandbox: null, model: START, provider: "chatgpt", skills: 0, connectors: 0, confined: true, switch_from: START }));
+  info();
+  act(() => useStore.getState().noteSwitch("r", SOL));
+  apply({ type: "model_switch_result", code: "build_failed", request: "r" });
+  const shown = within(screen.getByTestId("shown"));
+  await userEvent.setup().click(shown.getByRole("button", { name: en["model.retry"] }));
+  await waitFor(() => expect(screen.getByTestId("shown").querySelector('[data-chip="task-model"]')).toHaveFocus());
+});
+
 it("says the check did not work, not that the task keeps its model", () => {
   info({ switch_from: undefined, switch_unchecked: true });
   chat();
