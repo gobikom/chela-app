@@ -460,6 +460,7 @@ pub(crate) fn check(executable: &Path, wait: Duration) -> super::probe::ChelaChe
 /// [`DEFAULT_SANDBOX`] when the task chose nothing.
 /// `ask`: the task must ask before commands; [`ASK_UNAVAILABLE`] when it cannot, after at most
 /// one bounded `chela doctor --json` of the very program it is about to run.
+#[allow(clippy::too_many_arguments)] // each is one independent fact about the child
 pub(crate) fn prepare(
     executable: &Path,
     folder: &Pinned,

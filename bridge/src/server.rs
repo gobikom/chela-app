@@ -687,8 +687,13 @@ async fn serve_controller<S, E>(
                         replies.push(to_json(&SANDBOX_NOTICE));
                     }
                     // A lost `model_switched` or `model_switch_result`: the model in use and
-                    // what is still pending are told again.
-                    replies.push(info_frame(&slot.0.info, &slot.0.turn.borrow()));
+                    // what is still pending are told again. A task that cannot switch and
+                    // never did has nothing to tell.
+                    let turn = slot.0.turn.borrow();
+                    if slot.0.switch.is_some() || turn.model.is_some() {
+                        replies.push(info_frame(&slot.0.info, &turn));
+                    }
+                    drop(turn);
                     replies
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
