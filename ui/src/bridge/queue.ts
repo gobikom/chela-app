@@ -107,6 +107,13 @@ const levelNow = (s: State): SafetyLevel | null => s.reportedSafety?.level ?? s.
 /** The level a waiting choice is judged against: one being made now counts as made. */
 export const levelInForce = (s: State): SafetyLevel | null => s.safety?.changing ?? levelNow(s);
 
+/**
+ * A Safety choice waits and the level in force is not known (a socket that has not been told yet): whether the choice
+ * tightens cannot be judged, so nothing goes ahead of it.
+ */
+export const heldForSafety = (queue: Pick<QueueState, "items">, s: State): boolean =>
+  levelInForce(s) === null && queue.items.some((item) => item.kind === "safety" && !item.failed);
+
 let ids = 0;
 
 function createQueue(task: TaskStore): Queue {
@@ -145,6 +152,8 @@ function createQueue(task: TaskStore): Queue {
     if (started || ended) owed = false;
     // Written, and no reply will come for it: not received, given back, or refused.
     let lost = false;
+    // A turn's end with no turn: chela ended what it never started.
+    if (owed && !s.running && s.strayEnds !== was.strayEnds) { owed = false; lost = true; }
     if (owed && !s.running) {
       const status = prompt?.promptStatus;
       const gone = was.messages.some((m) => m.role === "user" && !s.messages.some((n) => n.id === m.id));
@@ -234,6 +243,7 @@ function createQueue(task: TaskStore): Queue {
       const changing = s.switching.length > 0 || s.safety?.pending || s.safety?.changing;
       // What a choice tightens does not wait behind messages, nor for a paused line: a message typed then is sent at once.
       const tighter = q.items.find((item): item is SafetyItem => item.kind === "safety" && !item.failed);
+      if (heldForSafety(q, s)) return;
       if (tighter && inForce && tightenFirst(tighter.level, inForce)) {
         if (!s.running && !q.owed && !changing) hand(tighter, send);
         return;
@@ -287,10 +297,11 @@ function createQueue(task: TaskStore): Queue {
       if (!row) return;
       put(items.filter((item) => item.id !== id), { said: say(row.kind === "message" ? "queue.said.removed" : "queue.said.change_removed") });
     },
-    // A choice that tightens stays: clearing messages must not leave the next one typed at the looser level.
+    // A choice that tightens stays: clearing messages must not leave the next one typed at the looser level. With the
+    // level in force unknown it may be one, so it stays.
     clear: () => {
       const inForce = levelInForce(task.getState());
-      put(store.getState().items.filter((item) => item.kind === "safety" && inForce !== null && tightenFirst(item.level, inForce) !== null), { said: say("queue.said.cleared") });
+      put(store.getState().items.filter((item) => item.kind === "safety" && (inForce === null || tightenFirst(item.level, inForce) !== null)), { said: say("queue.said.cleared") });
     },
     resume: () => {
       if (task.getState().stopped !== null) return;

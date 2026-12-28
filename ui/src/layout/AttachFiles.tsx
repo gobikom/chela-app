@@ -241,9 +241,11 @@ export function AttachNotices({ attach }: { attach: Attach }) {
     refused.over > 0 && { key: "limit" as const, title: t("attach.limit_title", { max: MAX_FILES }), body: t("attach.limit_body", { count: refused.over }) },
   ].filter((notice) => notice !== false);
   // Closing a notice removes its button: focus goes to the next notice's, or back to this composer's "Add files".
-  const dismiss = (key: NoticeKey, index: number) => {
+  // Only while the focus is still where closing left it: someone already typing elsewhere keeps it.
+  const dismiss = (key: NoticeKey, index: number, button: HTMLElement) => {
     attach.dismiss(key);
     requestAnimationFrame(() => {
+      if (document.activeElement !== button && document.activeElement !== document.body) return;
       const left = region.current?.querySelectorAll<HTMLElement>("[data-attach-dismiss]") ?? [];
       let target = left[Math.min(index, left.length - 1)];
       for (let box = region.current?.parentElement; !target && box; box = box.parentElement) {
@@ -257,7 +259,7 @@ export function AttachNotices({ attach }: { attach: Attach }) {
     <div ref={region} role="status" data-attach-notices className={notices.length === 0 ? "sr-only" : "flex max-h-36 min-h-14 flex-col gap-2 overflow-y-auto [@media(max-height:700px)]:max-h-28"}>
       {notices.map(({ key, title, body }, index) => (
         <Notice key={key} tone="warn" data-attach-notice={key} title={title}
-          action={<IconButton data-attach-dismiss aria-label={t("attach.dismiss")} onClick={() => dismiss(key, index)}><Icon name="x" size={14} /></IconButton>}>
+          action={<IconButton data-attach-dismiss aria-label={t("attach.dismiss")} onClick={(event) => dismiss(key, index, event.currentTarget)}><Icon name="x" size={14} /></IconButton>}>
           {body !== null && <p className="m-0 text-text2">{body}</p>}
         </Notice>
       ))}

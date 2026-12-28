@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SafetyLevel } from "../protocol";
-import { MAX_QUEUED, queuedAsMessages, queueOf, tightenFirst, waitsItsTurn, type Queue, type Sender } from "./queue";
+import { heldForSafety, MAX_QUEUED, queuedAsMessages, queueOf, tightenFirst, waitsItsTurn, type Queue, type Sender } from "./queue";
 import { createTaskStore, type TaskStore } from "./store";
 
 const EDIT: SafetyLevel = { sandbox: "workspace-write", ask: false };
@@ -429,9 +429,36 @@ it("a send that could not be written says so, not that the reply did not finish"
   expect(paused()).toBe("unsent");
 });
 
+it("a turn that ends without having started frees the line, paused; the end of an earlier turn does not", () => {
+  add("a", "b");
+  end(); step();
+  receipt();
+  end(); // chela ends what it never started
+  expect(queue.store.getState().owed).toBe(false);
+  expect(paused()).toBe("failed");
+  queue.resume(); step();
+  expect(log).toEqual(["a", "b"]);
+});
+
+for (const how of ["events_lost", "a fatal error"] as const) {
+  it(`the late turn_ended of a turn ended by ${how} is not taken for the next prompt's`, () => {
+    add("a", "b");
+    if (how === "events_lost") task.getState().apply({ type: "error", code: "events_lost" });
+    else end("error");
+    queue.resume(); step();
+    expect(log).toEqual(["a"]);
+    receipt();
+    end(); // the old turn's
+    expect(queue.store.getState().owed).toBe(true);
+    step();
+    expect(log).toEqual(["a"]);
+  });
+}
+
 /**
  * Random sequences of what a person and chela do, against a stand-in bridge that keeps the real one's rules (latest pick
- * replaces, the level in use cancels, a change is made between replies, Allow all needs its confirmation).
+ * replaces, the level in use cancels, a change is made between replies, Allow all needs its confirmation, and what waits
+ * in it outlives a lost connection). A new socket knows no level until its Safety frame arrives.
  */
 describe("no message runs looser than what was picked (random sequences)", () => {
   const LEVELS: SafetyLevel[] = [];
@@ -447,7 +474,7 @@ describe("no message runs looser than what was picked (random sequences)", () =>
     return (n: number) => { x = (x * 48271) % 2147483647; return x % n; };
   }
 
-  it.each(Array.from({ length: 600 }, (_, i) => i + 1))("sequence %i", (seed) => {
+  it.each(Array.from({ length: 1500 }, (_, i) => i + 1))("sequence %i", (seed) => {
     const roll = random(seed * 7919);
     task = createTaskStore();
     queue = queueOf(task);
@@ -456,17 +483,22 @@ describe("no message runs looser than what was picked (random sequences)", () =>
     let pending: SafetyLevel | null = null;
     let running = false;
     /** A change was refused: the line holds, and Resume says "send at the level on screen". */
-    let refusal = false;
     let latest: { level: SafetyLevel; refused: boolean } | null = null;
-    /** Per message: the level shown when it was queued, and every pick made since (each replaces the one before). */
-    const shownFor = new Map<string, SafetyLevel[]>();
+    let online = true;
+    /** The page has this socket's Safety state. */
+    let told = true;
+    /** Per message: the level in force and the level shown when it was queued. */
+    const queuedAt = new Map<string, SafetyLevel[]>();
     const history: string[] = [];
     /** Whether `next` is the latest pick, or the part of it that only tightens what is in force: never an older pick. */
     const current = (next: SafetyLevel) => !latest || same(next, latest.level)
       || (rank[next.sandbox] === Math.min(rank[level.sandbox], rank[latest.level.sandbox]) && next.ask === (next.sandbox !== "allow-all" && (level.ask || latest.level.ask)));
-    const publish = () => task.setState({ safety: { changeable: true, level, pending, changing: null, failed: null } });
+    const publish = () => { if (online) { told = true; task.setState({ safety: { changeable: true, level, pending, changing: null, failed: null } }); } };
     const bridgePick = (next: SafetyLevel, confirmed: boolean) => {
       history.push(`bridge ${next.sandbox}/${next.ask}`);
+      expect(online && told, history.join("\n")).toBe(true);
+      // The latest pick asked for again after a refusal is owed again.
+      if (latest && current(next)) latest.refused = false;
       expect(current(next), history.join("\n")).toBe(true);
       if (same(next, level)) { pending = null; publish(); return; }
       expect(next.sandbox !== "allow-all" || confirmed, history.join("\n")).toBe(true);
@@ -476,10 +508,12 @@ describe("no message runs looser than what was picked (random sequences)", () =>
     publish();
     const sender: Sender = {
       message: (item) => {
+        // A change the bridge holds that this socket has not been told of: the bridge holds the prompt until it is made.
+        if (!told) make();
         history.push(`send ${item.text} at ${level.sandbox}/${level.ask}`);
         const about = history.join("\n");
         expect(pending, about).toBeNull();
-        expect(shownFor.get(item.text)!.some((shown) => within(level, shown)), about).toBe(true);
+        expect(queuedAt.get(item.text)!.some((then) => within(level, then)), about).toBe(true);
         if (latest && !latest.refused) expect(within(level, latest.level), about).toBe(true);
         task.getState().addUser(item.text, "pending");
         return true;
@@ -492,10 +526,9 @@ describe("no message runs looser than what was picked (random sequences)", () =>
       if (running || !pending) return;
       if (roll(8) === 0) {
         history.push("refused");
-        refusal = true;
         if (latest) latest.refused = true;
         pending = null;
-        task.setState({ safety: { changeable: true, level, pending: null, changing: null, failed: { level: LEVELS[0]!, outcome: "kept" } } });
+        if (online) { told = true; task.setState({ safety: { changeable: true, level, pending: null, changing: null, failed: { level: LEVELS[0]!, outcome: "kept" } } }); }
         return;
       }
       expect(current(pending), history.join("\n")).toBe(true);
@@ -504,16 +537,17 @@ describe("no message runs looser than what was picked (random sequences)", () =>
       history.push(`made ${level.sandbox}/${level.ask}`);
       publish();
     };
-    const begin = () => { running = true; task.getState().messages.forEach((m) => task.getState().settlePrompt(m.id, "queued")); start(); };
-    const finish = (reason = "done") => { running = false; end(reason); };
+    const begin = () => { running = true; task.getState().messages.forEach((m) => task.getState().settlePrompt(m.id, "queued")); if (online) start(); };
+    const finish = (reason = "done") => { running = false; if (online) end(reason); };
     const prompted = () => task.getState().messages.some((m) => m.promptStatus === "pending");
     let written = 0;
-    for (let turn = 0; turn < 60; turn++) {
-      switch (roll(10)) {
+    for (let turn = 0; turn < 80; turn++) {
+      switch (roll(12)) {
         case 0: case 1: {
           // Typed while it waits its turn: it is shown the waiting choice, if any, or what is in force.
-          if (!running && !waitsItsTurn(false, queue.store.getState())) {
-            if (prompted() || pending) break;
+          if (!online) break;
+          if (!running && !waitsItsTurn(false, queue.store.getState()) && !heldForSafety(queue.store.getState(), task.getState())) {
+            if (prompted() || pending || !told) break;
             history.push(`direct at ${level.sandbox}/${level.ask}`);
             if (latest && !latest.refused) expect(within(level, latest.level), history.join("\n")).toBe(true);
             task.getState().addUser("direct", "pending");
@@ -521,15 +555,15 @@ describe("no message runs looser than what was picked (random sequences)", () =>
           }
           const text = `m${++written}`;
           const row = queue.store.getState().items.find((i) => i.kind === "safety");
-          shownFor.set(text, [row?.kind === "safety" ? row.level : pending ?? level]);
+          queuedAt.set(text, [level, row?.kind === "safety" && !row.failed ? row.level : pending ?? level]);
           history.push(`queue ${text}`);
           queue.add(text, []);
           break;
         }
         case 2: case 3: {
+          if (!online || !told) break; // no menu without the Safety state
           const next = LEVELS[roll(LEVELS.length)]!;
           latest = { level: next, refused: false };
-          shownFor.forEach((picks) => picks.push(next));
           history.push(`pick ${next.sandbox}/${next.ask}`);
           if (!queue.takeSafety(next, next.sandbox === "allow-all", () => { history.push("cancel"); pending = null; publish(); })) bridgePick(next, next.sandbox === "allow-all");
           break;
@@ -537,11 +571,11 @@ describe("no message runs looser than what was picked (random sequences)", () =>
         case 4: if (running) { history.push("stop"); task.getState().noteStop(); finish("interrupted"); } break;
         case 5:
           history.push("resume");
-          if (refusal) { refusal = false; shownFor.forEach((shown) => shown.push(level)); }
+          if (latest && queue.store.getState().items.some((i) => i.kind === "safety" && i.failed)) latest.refused = false;
           queue.resume();
           break;
         case 6: {
-          if (roll(6) === 0) { history.push("clear"); queue.clear(); break; }
+          if (roll(3) === 0) { history.push("clear"); queue.clear(); break; }
           const items = queue.store.getState().items.filter((i) => i.kind === "message");
           if (!items.length) break;
           const item = items[roll(items.length)]!;
@@ -549,6 +583,11 @@ describe("no message runs looser than what was picked (random sequences)", () =>
           break;
         }
         case 7: queue.edit(null); break;
+        case 8:
+          if (online) { history.push("lost"); online = false; told = false; task.getState().setConnection("closed"); }
+          else { history.push("back"); online = true; task.getState().setConnection("open"); if (running) start(); }
+          break;
+        case 9: if (online && !told) { history.push("told"); publish(); } break;
         default: if (running) finish(); else if (prompted()) begin(); else make(); break;
       }
       queue.step(sender);

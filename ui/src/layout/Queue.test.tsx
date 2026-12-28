@@ -419,3 +419,112 @@ it("an edit too long to send is refused on Save, and the words stay in the edito
   await act(async () => {});
   expect(world.prompts()).toHaveLength(1);
 });
+
+/** A stricter pick waits behind a running reply, the socket is lost, and a new one opens with no Safety state yet. */
+async function lostWithStricterRow() {
+  const w = await safetyWorld();
+  await w.u.type(w.world.box(), "second{Enter}");
+  await w.pick(/^Read only/);
+  const old = w.world.socket();
+  act(() => old.onclose?.({ code: 1006 }));
+  const reconnect = async () => {
+    await waitFor(() => expect(w.world.socket()).not.toBe(old), { timeout: 3000 });
+    act(() => w.world.socket().onopen?.());
+    w.world.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null });
+  };
+  return { ...w, reconnect };
+}
+
+it("Clear all while disconnected keeps a waiting Safety choice, which goes before the next message", async () => {
+  const { world, u, safety, sent, reconnect } = await lostWithStricterRow();
+  await u.click(world.panel().getByRole("button", { name: en["queue.clear"] }));
+  expect(world.rows()).toEqual(["Then change Safety to Read only"]);
+  await reconnect();
+  safety(EDIT);
+  await waitFor(() => expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]));
+  expect(world.prompts()).toHaveLength(0);
+});
+
+it("after a reconnect, nothing is sent ahead of a waiting Safety choice before the level in force is known", async () => {
+  const { world, u, safety, sent, reconnect } = await lostWithStricterRow();
+  await reconnect();
+  await u.click(world.panel().getByRole("button", { name: en["queue.resume"] }));
+  await u.type(world.box(), "third{Enter}");
+  expect(world.prompts()).toHaveLength(0);
+  expect(world.rows()).toEqual([`First change Safety to Read only${en["queue.before_note"]}`, "second", "third"]);
+  safety(EDIT);
+  await waitFor(() => expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]));
+  expect(world.prompts()).toHaveLength(0);
+  safety({ sandbox: "read-only", ask: false });
+  await waitFor(() => expect(world.prompts().map((p) => p.text)).toEqual(["second"]));
+});
+
+it("in that window a message typed in a paused queue waits behind the Safety choice", async () => {
+  const { world, u, reconnect } = await lostWithStricterRow();
+  await reconnect();
+  expect(world.panel().getByRole("button", { name: en["queue.add_waiting"] })).toBeInTheDocument();
+  await u.type(world.box(), "urgent{Enter}");
+  expect(world.prompts()).toHaveLength(0);
+  expect(world.rows()).toContain("urgent");
+});
+
+it("a queued message chela ends without starting leaves the queue paused and usable", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  await u.type(world.box(), "second{Enter}third{Enter}");
+  world.end();
+  await waitFor(() => expect(world.prompts()).toHaveLength(2));
+  world.received();
+  world.end("interrupted");
+  expect(world.queue()).toHaveTextContent("Paused (1)");
+  await u.type(world.box(), "now{Enter}");
+  expect(world.prompts().map((p) => p.text)).toEqual(["first", "second", "now"]);
+});
+
+it("after a refusal the Safety menu says what the row says, and the level can be picked again", async () => {
+  const { world, u, safety, sent, pick, chip } = await safetyWorld();
+  await u.type(world.box(), "second{Enter}");
+  await pick(/^Read only/);
+  world.end();
+  await waitFor(() => expect(sent()).toHaveLength(1));
+  safety(EDIT, { failed: { level: { sandbox: "read-only", ask: false }, outcome: "kept" } });
+  await waitFor(() => expect(world.queue()).toHaveTextContent(en["queue.change_failed"]));
+  await u.click(chip());
+  const option = screen.getByRole("radio", { name: /^Read only/ });
+  expect(option).toHaveAccessibleName(new RegExp(en["queue.change_failed"]));
+  expect(option).not.toHaveAccessibleName(new RegExp(en["queue.before_waiting"]));
+  await u.click(option);
+  await waitFor(() => expect(sent()).toHaveLength(2));
+});
+
+it("closing a file notice does not take the focus from where the person has gone", async () => {
+  const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
+  w.__TAURI_INTERNALS__ = { invoke: async (command: string) => { if (command !== "attach_files") throw "unavailable"; return { files: [{ name: "a.txt", nameOnly: false }], pictures: 0, outside: 0, unusable: 0, over: 2 }; } };
+  const frames: FrameRequestCallback[] = [];
+  let spy: ReturnType<typeof vi.spyOn> | undefined;
+  try {
+    const world = app();
+    world.frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null });
+    const u = userEvent.setup();
+    const close = async () => {
+      await u.click(world.panel().getByRole("button", { name: "Add files" }));
+      return world.panel().findByRole("button", { name: en["attach.dismiss"] });
+    };
+    const first = await close();
+    spy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((f) => { frames.push(f); return 0; });
+    fireEvent.click(first);
+    act(() => world.box().focus());
+    act(() => frames.splice(0).forEach((f) => f(0)));
+    expect(world.box()).toHaveFocus();
+    // Still on the closed button (or nowhere): it goes to "Add files", as before.
+    const second = await close();
+    act(() => second.focus());
+    fireEvent.click(second);
+    act(() => frames.splice(0).forEach((f) => f(0)));
+    expect(world.panel().getByRole("button", { name: "Add files" })).toHaveFocus();
+  } finally {
+    spy?.mockRestore();
+    delete w.__TAURI_INTERNALS__;
+  }
+});

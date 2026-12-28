@@ -22,7 +22,7 @@ export function useQueueState<T>(select: (state: QueueState) => T): T {
 }
 
 /** The level and the model waiting in the line, for the menus that show what was picked. */
-export const useQueuedSafety = () => useQueueState((q) => q.items.find((item): item is SafetyItem => item.kind === "safety")?.level ?? null);
+export const useQueuedSafety = () => useQueueState((q) => q.items.find((item): item is SafetyItem => item.kind === "safety") ?? null);
 export const useQueuedModel = () => useQueueState((q) => [...q.items].reverse().flatMap((item) => (item.kind === "model" ? [item.model] : []))[0] ?? null);
 
 /**
@@ -67,6 +67,9 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
   const open = useOwner((s) => s.connection === "open" && s.stopped === null);
   const level = useOwner((s) => s.safety?.level ?? null);
   const inForce = useOwner(levelInForce);
+  // While a lost socket leaves it unknown, a waiting choice keeps the place it was last shown in.
+  const known = useRef(inForce);
+  if (inForce) known.current = inForce;
   const name = useLevelName();
   const list = useRef<HTMLOListElement>(null);
   // Where the focus goes once the row or button that had it is gone or back.
@@ -97,7 +100,7 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
   };
   let number = 0;
   // A level that only tightens is shown first: that is when it applies.
-  const order = (item: SafetyItem) => (inForce ? safetyOrder(item.level, inForce) : "after");
+  const order = (item: SafetyItem) => (known.current ? safetyOrder(item.level, known.current) : "after");
   const early = items.find((item) => item.kind === "safety" && count > 0 && order(item) === "before");
   const shown = early ? [early, ...items.filter((item) => item !== early)] : items;
 

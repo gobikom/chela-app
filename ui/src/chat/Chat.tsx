@@ -56,7 +56,7 @@ import { usePacedText } from "./usePacedText";
 import type { Step, TurnSummary } from "../bridge/store";
 import { AskNotice, useAskHeldReason } from "../layout/AskNotice";
 import { useSafetyChoice } from "../layout/safety";
-import { MAX_QUEUED, waitsItsTurn, type MessageItem } from "../bridge/queue";
+import { heldForSafety, levelInForce, MAX_QUEUED, waitsItsTurn, type MessageItem } from "../bridge/queue";
 import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "../bridge/prompt-limit";
 import { QueuePanel, useQueue, useQueueRunner, useQueueState } from "./QueuePanel";
 
@@ -458,7 +458,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const convertShown = useReplyConverter(shown, convert);
   // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
   const queue = useQueue();
-  const holding = useQueueState((q) => waitsItsTurn(busy, q));
+  const levelUnknown = useOwner((s) => levelInForce(s) === null);
+  const holding = useQueueState((q) => waitsItsTurn(busy, q) || (levelUnknown && q.items.some((item) => item.kind === "safety" && !item.failed)));
   // "After this reply" is said only when there is one: the line can also wait on a change with no reply running.
   const owedReply = useQueueState((q) => q.owed);
   const addLabel = busy || owedReply ? "queue.add" : "queue.add_waiting";
@@ -493,7 +494,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const raw = textOf(message);
       const text = raw.trim();
       if (!text) return;
-      if (waitsItsTurn(busy, queue.store.getState()) && onlineNow.current && !askBlockedNow.current) {
+      if ((waitsItsTurn(busy, queue.store.getState()) || heldForSafety(queue.store.getState(), owner.getState())) && onlineNow.current && !askBlockedNow.current) {
         // assistant-ui has cleared the composer: put the draft back when the queue could not take it.
         if (!enqueue(raw)) setTimeout(() => restoreDraft.current?.(raw), 0);
         return;
