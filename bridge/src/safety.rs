@@ -421,6 +421,11 @@ impl Safety {
         }
     }
 
+    /// The level this chat ends at if nothing else is asked.
+    pub(crate) fn heading(&self) -> SafetyLevel {
+        self.pending.unwrap_or(self.level)
+    }
+
     pub(crate) fn pending(&self) -> Option<SafetyLevel> {
         self.pending
     }

@@ -4,7 +4,7 @@
  * what each message may run at from what the person did and what the page had been told.
  */
 import { expect, it } from "vitest";
-import { initial, nextStep, reduce, type Event, type Level, type State } from "./queue-reducer";
+import { initial, nextStep, safetyLine, reduce, type Event, type Level, type State } from "./queue-reducer";
 
 const RO: Level = { sandbox: "read-only", ask: false };
 const WW: Level = { sandbox: "workspace-write", ask: false };
@@ -46,7 +46,7 @@ type World = {
     /** Where the level should end up; null when nothing says. */
     goal: Level | null;
     undo: { pick: Level | null; goal: Level | null; level: Level; allowed: Record<string, Level> } | null;
-    fate: Record<string, "ran" | "given" | "removed" | "reload">;
+    fate: Record<string, "ran" | "given" | "removed" | "reload" | "lost">;
     other: boolean;
     failures: number;
     /** The command number in the last report read. */
@@ -58,7 +58,7 @@ type World = {
   next: number;
 };
 
-const report = (w: World): void => { const { level, pending, changing, failed, heard } = w.bridge; w.toPage.push({ report: { level, pending, changing, failed, heard } }); };
+const report = (w: World): void => { const { level, pending, changing, failed, heard } = w.bridge; if (w.page.open) w.toPage.push({ report: { level, pending, changing, failed, heard } }); };
 
 function dispatch(w: World, event: Event): void {
   w.page = reduce(w.page, event);
@@ -217,7 +217,7 @@ function pageReads(w: World): void {
 type Move = [name: string, can: (w: World) => boolean, make: (w: World) => void];
 
 const person: Move[] = [
-  ["type", (w) => w.typed < 2, (w) => {
+  ["type", (w) => w.typed < 3, (w) => {
     const id = `m${++w.typed}`;
     w.o.base[id] = w.o.shown;
     w.o.allowed[id] = w.o.pick ?? w.o.shown;
@@ -247,7 +247,8 @@ const person: Move[] = [
     }
     dispatch(w, { type: "clear" });
   }],
-  ["retry", (w) => w.page.failed, (w) => { dispatch(w, { type: "retry" }); }],
+  // "Try again" asks for the pick anew: picked, as the first time.
+  ["retry", (w) => w.page.failed && w.page.wanted !== null, (w) => MOVES.find((m) => m[0] === `pick ${w.page.wanted!.sandbox}${w.page.wanted!.ask ? "+ask" : ""}`)![2](w)],
   ["without asking", (w) => w.page.failed && w.page.wanted?.ask === true, (w) => {
     const o = w.o;
     o.pick = o.pick && unasked(o.pick);
@@ -266,8 +267,31 @@ const person: Move[] = [
   ["save", (w) => w.page.editing !== null, (w) => dispatch(w, { type: "save", id: w.page.editing!, text: "new" })],
   ["stop", (w) => w.page.items.length > 0 && w.page.paused === null, (w) => dispatch(w, { type: "pause", reason: "stopped" })],
   ["resume", (w) => w.page.paused !== null || w.page.elsewhere, (w) => dispatch(w, { type: "resume" })],
-  ["offline", (w) => w.page.open, (w) => dispatch(w, { type: "link", open: false })],
-  ["online", (w) => !w.page.open, (w) => dispatch(w, { type: "link", open: true })],
+  ["link lost", (w) => w.page.open, (w) => {
+    // What was written and not read is gone, and so is what was on its way here.
+    for (const c of w.toBridge) {
+      if ("prompt" in c) w.o.fate[c.prompt] = "lost";
+      // A lost pick may never happen: nothing says where the level ends.
+      else w.o.goal = null;
+    }
+    for (const f of w.toPage) if ("back" in f || "given" in f) w.o.fate["back" in f ? f.back : f.given] ??= "lost";
+    w.toBridge = [];
+    w.toPage = [];
+    w.out = null;
+    dispatch(w, { type: "link", open: false, dropped: true });
+  }],
+  ["reconnect", (w) => !w.page.open, (w) => {
+    w.replying = w.bridge.replying;
+    dispatch(w, { type: "link", open: true });
+    report(w);
+  }],
+  ["close notice", (w) => w.page.open && w.bridge.failed !== null, (w) => {
+    // With nothing waiting, the pick the notice was about goes with it.
+    if (w.page.items.length === 0 && w.o.pick && equal(w.o.pick, w.bridge.failed!.level)) { w.o.pick = null; w.o.undo = null; w.o.goal = null; }
+    dispatch(w, { type: "dismiss" });
+    w.bridge.failed = null;
+    report(w);
+  }],
   ["reload", () => true, (w) => {
     for (const item of w.page.items) w.o.fate[item.id] = "reload";
     for (const c of w.toBridge) if ("prompt" in c) w.o.fate[c.prompt] = "reload";
@@ -332,13 +356,25 @@ function accounted(w: World): void {
   }
 }
 
+/** A line that does not send says why, and the word comes with a way on: Resume, or the Safety line's own buttons. */
+function explained(w: World): void {
+  const s = w.page;
+  const moving = !s.open || s.busy || s.stale || s.asked !== null || s.editing !== null || s.holding || w.bridge.replying
+    || w.bridge.pending !== null || w.bridge.changing !== null || w.toPage.length > 0 || w.toBridge.length > 0;
+  if (s.items.length === 0 || moving || nextStep(s) !== null) return;
+  expect(s.paused !== null || safetyLine(s)?.note != null, `waits without a word: ${JSON.stringify({ wanted: s.wanted, items: s.items, line: safetyLine(s) })}`).toBe(true);
+}
+
 /** With no failure and every report in, everything goes and the level ends where the person last put it. */
 function finishes(start_: World): void {
   const w = structuredClone(start_);
   if (w.page.failed || w.o.failures > 0) return;
-  if (!w.page.open) dispatch(w, { type: "link", open: true });
+  if (!w.page.open) MOVES.find((m) => m[0] === "reconnect")![2](w);
   if (w.page.editing !== null) dispatch(w, { type: "edit", id: null });
   // After another window's change the person chooses: here, to send.
+  // A message held to something stricter than that takes the level down after it.
+  const limits = [...w.page.items.map((i) => (i.kind === "message" ? i.limit : null)), ...w.bridge.held.map((h) => h.limit), ...w.toBridge.map((c) => ("prompt" in c ? c.limit : null))];
+  const stricter = !!w.o.goal && limits.some((limit) => limit && !within(w.o.goal!, limit));
   const choose = () => { if (w.page.paused !== null || w.page.elsewhere) dispatch(w, { type: "resume" }); };
   choose();
   for (let i = 0; i < 80; i++) {
@@ -351,7 +387,7 @@ function finishes(start_: World): void {
   if (w.o.failures > 0 || w.page.failed) return;
   expect(w.page.items.map((i) => i.id), "left waiting").toEqual([]);
   expect(w.bridge.held, "left held").toEqual([]);
-  if (w.o.goal && !w.o.other) expect(w.bridge.level, "did not end at the latest pick").toEqual(w.o.goal);
+  if (w.o.goal && !w.o.other && !stricter) expect(w.bridge.level, "did not end at the latest pick").toEqual(w.o.goal);
 }
 
 function world(level: Level): World {
@@ -383,6 +419,7 @@ function walk(starts: World[], depth: number): { states: number; reached: number
           if (seen.has(key)) continue;
           seen.add(key);
           accounted(copy);
+          explained(copy);
           finishes(copy);
         } catch (error) {
           throw new Error(`${(error as Error).message}\nfrom ${w.o.shown.sandbox}: ${[...path, name].join(", ")}`, { cause: error });
@@ -406,6 +443,23 @@ it("every sequence: never looser than allowed, never twice, never lost, and it f
 }, 300_000);
 
 // Deeper where it matters: a message waits behind a running reply, so every order of picks and reports is reached sooner.
+it("every sequence after the message Home started a task with", () => {
+  // Read only was chosen at Home and the task runs looser: the second start.
+  const starts = ([[WW, WW], [WW, RO], [ALL, ALL]] as const).map(([level, first]) => {
+    const w = world(level);
+    w.typed = 1;
+    w.o.base.m1 = first;
+    w.o.allowed.m1 = first;
+    w.o.goal = null;
+    dispatch(w, { type: "add", id: "m1", text: "m1", files: [], first: { level: first } });
+    run(w);
+    return w;
+  });
+  const { states, reached } = walk(starts, DEPTH);
+  process.stdout.write(`queue walk from Home's first message: depth ${reached}, ${states} states\n`);
+  expect(states).toBeGreaterThan(1000);
+}, 300_000);
+
 it("every sequence after a message is waiting behind a reply", () => {
   const starts = [WW, ALL].map((level) => {
     const w = world(level);

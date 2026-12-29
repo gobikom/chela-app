@@ -279,6 +279,7 @@ impl Task {
             sandbox,
             ask,
             confirm_allow_all: sandbox == AllowAll,
+            tighten: false,
             id: None,
         })
         .await;
@@ -313,6 +314,7 @@ impl Task {
             sandbox,
             ask: false,
             confirm_allow_all: sandbox == AllowAll,
+            tighten: false,
             id: None,
         })
         .await;
@@ -431,6 +433,7 @@ async fn allow_all_without_its_confirmation_is_refused_and_a_bot_has_no_change()
         sandbox: AllowAll,
         ask: false,
         confirm_allow_all: false,
+        tighten: false,
         id: None,
     })
     .await;

@@ -1628,13 +1628,18 @@ async fn drive(
                         }
                         result
                     }
-                    UiCommand::SetSafety { sandbox, ask, confirm_allow_all, id } => {
+                    UiCommand::SetSafety { sandbox, ask, confirm_allow_all, tighten, id } => {
+                        let mut to = SafetyLevel { sandbox, ask };
+                        if let Some(c) = changer.as_ref().filter(|_| tighten) {
+                            to = to.strictest(c.safety.heading());
+                        }
+                        let SafetyLevel { sandbox, ask } = to;
                         match changer.as_mut() {
                             Some(c) => match c.safety.pick(sandbox, ask, confirm_allow_all) {
                                 Ok(()) => {
                                     // The level in use, asked for without asking: the person
                                     // turned asking off for this chat, and it is no longer owed.
-                                    if !ask && sandbox == c.safety.level.sandbox && c.unmet {
+                                    if !tighten && !ask && sandbox == c.safety.level.sandbox && c.unmet {
                                         c.unmet = false;
                                         c.info.ask = crate::folder::AskCommands::Off;
                                         c.safety.remember_asking(false);

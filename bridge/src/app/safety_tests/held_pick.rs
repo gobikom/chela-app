@@ -25,9 +25,37 @@ impl Task {
             sandbox,
             ask: false,
             confirm_allow_all: sandbox == AllowAll,
+            tighten: false,
             id: None,
         })
         .await;
+    }
+}
+
+impl Task {
+    /// Waits until each of these prompts is written, or is said to have been kept back.
+    async fn settled(&mut self, prompts: &[(u32, usize)]) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                while let Ok(event) = self.events.try_recv() {
+                    self.seen.push(event);
+                }
+                let fates = self.fates();
+                let done = |step: u32| {
+                    !self.sent_to(&format!("msg-{step}-x")).is_empty()
+                        || fates.iter().any(|(id, fate)| {
+                            *id == step + 1
+                                && matches!(fate, PromptFate::OverLimit | PromptFate::NotSent)
+                        })
+                };
+                if prompts.iter().all(|(step, _)| done(*step)) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a prompt was neither written nor kept back");
     }
 }
 
@@ -38,6 +66,23 @@ async fn waiting(to: SandboxPreset) -> Task {
     task.turn_ends().await;
     task.pick(to).await;
     task
+}
+
+#[tokio::test]
+async fn a_command_that_may_only_tighten_goes_no_looser_than_where_the_chat_is_heading() {
+    let task = waiting(ReadOnly).await;
+    for (id, sandbox) in [(5, AllowAll), (6, WorkspaceWrite)] {
+        task.send(UiCommand::SetSafety {
+            sandbox,
+            ask: false,
+            confirm_allow_all: false,
+            tighten: true,
+            id: Some(id),
+        })
+        .await;
+        let state = task.state("heard", |s| s["heard"] == id).await;
+        assert_eq!(state["pending"]["sandbox"], "read-only", "{state}");
+    }
 }
 
 /// A change to read only, with one prompt held behind it that may run no looser.
@@ -142,6 +187,7 @@ async fn a_refused_pick_changes_no_limit() {
         sandbox: AllowAll,
         ask: false,
         confirm_allow_all: false,
+        tighten: false,
         id: None,
     })
     .await;
@@ -220,6 +266,7 @@ async fn the_report_names_the_last_pick_or_cancel_taken() {
         sandbox: AllowAll,
         ask: false,
         confirm_allow_all: false,
+        tighten: false,
         id: Some(4),
     })
     .await;
@@ -228,6 +275,7 @@ async fn the_report_names_the_last_pick_or_cancel_taken() {
         sandbox: ReadOnly,
         ask: false,
         confirm_allow_all: false,
+        tighten: false,
         id: Some(5),
     })
     .await;
@@ -236,4 +284,108 @@ async fn the_report_names_the_last_pick_or_cancel_taken() {
     task.send(UiCommand::CancelSafety { id: Some(6) }).await;
     task.state("cancelled", |s| s["heard"] == 6 && s["pending"].is_null())
         .await;
+}
+
+/// Random picks, cancels and limited prompts against the real driver: it only refuses or lowers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_random_walk_never_writes_a_prompt_over_its_limit() {
+    let levels = [
+        (ReadOnly, false),
+        (WorkspaceWrite, false),
+        (AllowAll, false),
+    ];
+    let rank = |s: &str| match s {
+        "read-only" => 0,
+        "workspace-write" => 1,
+        _ => 2,
+    };
+    let (mut ran, mut over, mut back) = (0, 0, 0);
+    for seed in 1u64..=40 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) % n
+        };
+        let flags: &[&str] = match seed % 4 {
+            0 => &[],
+            1 => &["fail-read-only"],
+            2 => &["fail-allow-all"],
+            _ => &["slow-allow-all"],
+        };
+        let mut task = Task::start(flags, false).await;
+        let helper = next(2) == 0;
+        if helper {
+            task.prompt("HELPER").await;
+            task.turn_ends().await;
+        }
+        let mut limits: Vec<(u32, usize)> = Vec::new();
+        for step in 0..14u32 {
+            match next(10) {
+                0..=3 => {
+                    let at = next(3) as usize;
+                    let (s, _) = levels[at];
+                    // A later stricter pick lowers what is held; one already written is past it. The first limit is the ceiling.
+                    task.limited(step + 1, &format!("msg-{step}-x"), limit(s, false))
+                        .await;
+                    limits.push((step, at));
+                }
+                4..=7 => {
+                    let (s, _) = levels[next(3) as usize];
+                    task.pick(s).await;
+                }
+                8 => {
+                    task.send(UiCommand::CancelSafety {
+                        id: Some(step.into()),
+                    })
+                    .await
+                }
+                _ => tokio::time::sleep(Duration::from_millis(next(60))).await,
+            }
+        }
+        task.touch("end-helper");
+        task.send(UiCommand::CancelSafety { id: Some(999) }).await;
+        task.state("rest", |s| {
+            s["heard"] == 999 && s["pending"].is_null() && s["changing"].is_null()
+        })
+        .await;
+        task.settled(&limits).await;
+        let fates = task.fates();
+        for (step, at) in limits {
+            let got = task.sent_to(&format!("msg-{step}-x"));
+            let end = fates
+                .iter()
+                .filter(|(id, f)| {
+                    *id == step + 1 && matches!(f, PromptFate::OverLimit | PromptFate::NotSent)
+                })
+                .count();
+            assert!(
+                got.len() <= 1,
+                "seed {seed} msg {step} written twice {got:?}"
+            );
+            assert_eq!(
+                got.len() + end,
+                1,
+                "seed {seed} msg {step}: written {got:?}, fates {fates:?}"
+            );
+            if let Some(l) = got.first() {
+                ran += 1;
+                assert!(
+                    rank(l) <= at,
+                    "seed {seed} msg {step} limit {at} ran at {l}"
+                );
+            }
+            over += fates
+                .iter()
+                .filter(|(id, f)| *id == step + 1 && *f == PromptFate::OverLimit)
+                .count();
+            back += fates
+                .iter()
+                .filter(|(id, f)| *id == step + 1 && *f == PromptFate::NotSent)
+                .count();
+        }
+        task.one_at_a_time();
+    }
+    assert!(ran > 0 && over + back > 0, "{ran} {over} {back}");
 }

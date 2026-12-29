@@ -146,6 +146,10 @@ pub enum UiCommand {
         /// Required to pick Allow all, at every pick.
         #[serde(default)]
         confirm_allow_all: bool,
+        /// Never loosen: take no looser than where the chat is heading. Sent for what a window
+        /// asks without a new pick, as it may not have heard of another window's change yet.
+        #[serde(default)]
+        tighten: bool,
         /// The window's number for this command; the Safety report names the last one read (`heard`).
         #[serde(default)]
         id: Option<u64>,

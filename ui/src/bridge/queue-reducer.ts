@@ -74,7 +74,7 @@ export type Event =
   | { type: "add"; id: string; text: string; files: readonly AttachedFile[]; first?: { display?: PromptDisplay; level: Level | null } }
   | { type: "items"; items: readonly QueueItem[] }
   | { type: "pick"; level: Level }
-  | { type: "cancel" | "retry" | "without_asking" | "refused" | "clear" | "resume" | "dismiss" }
+  | { type: "cancel" | "without_asking" | "refused" | "clear" | "resume" | "dismiss" }
   | { type: "report"; report: Report }
   | { type: "link"; open: boolean; dropped?: boolean }
   | { type: "busy"; busy: boolean; holding: boolean }
@@ -222,6 +222,8 @@ function hear(s: State, r: Report): State {
       // The socket went first and it never arrived. Again only where it can only tighten; a newer pick goes by itself.
       next.asked = null;
       if (asked.level === null) Object.assign(next, { cancelling: !!r.pending, resend: asked });
+      // A pick made since is a new one, even of the same level: it is not that command again.
+      else if (s.superseded && same(asked.level, s.wanted)) { /* it goes by itself */ }
       else if (satisfies(asked.level, now)) next.resend = asked;
       else if (same(asked.level, s.wanted)) Object.assign(next, { failed: true, lost: true });
     }
@@ -294,12 +296,10 @@ function apply(s: State, e: Event): State {
       const was = undo.wanted ?? inForce(s);
       return { ...s, ...each(s, (item) => ({ ...item, limit: item.id in undo.limits ? undo.limits[item.id]! : was && strictest(item.base, was) })), wanted: undo.wanted, failed: undo.failed, asked: null, undo: null };
     }
-    case "retry": case "resume": {
-      // Going on never asks for a pick that did not happen: what waits goes under its own limit. Trying again does,
-      // where the pick is not looser than the level in use.
-      const now = inForce(s);
-      const drop = s.failed && !!s.wanted && (e.type === "resume" || (!!now && !satisfies(s.wanted, now)));
-      return { ...s, ...chosen, ...(drop && { wanted: null }), returned: false, ...(e.type === "resume" && { paused: null }), items: s.items.map((item) => (item.kind === "model" ? { kind: item.kind, id: item.id, model: item.model } : item)) };
+    case "resume": {
+      // Going on never asks for a pick that did not happen: what waits goes under its own limit. Trying again is a pick.
+      const drop = s.failed && !!s.wanted;
+      return { ...s, ...chosen, ...(drop && { wanted: null }), returned: false, paused: null, items: s.items.map((item) => (item.kind === "model" ? { kind: item.kind, id: item.id, model: item.model } : item)) };
     }
     case "without_asking": {
       const unask = (level: Level | null) => level && { sandbox: level.sandbox, ask: false };
