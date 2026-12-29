@@ -173,7 +173,8 @@ fn supervise<C: Owned>(child: &mut C, sup: &Supervisor, initial: Option<StopCaus
                 let recovered = false;
                 return Terminal::Exited {
                     status,
-                    stop: None,
+                    // Asked to end: not an exit of its own.
+                    stop: sup.closing().then_some(StopCause::Requested),
                     recovered,
                 };
             }
@@ -201,6 +202,9 @@ fn observe<C: Owned>(child: &mut C, sup: &Supervisor) -> Result<ExitStatus, Stop
         }
         if let Some(cause) = sup.selected_stop() {
             return Err(cause);
+        }
+        if sup.close_overdue() {
+            return Err(StopCause::Requested);
         }
         thread::sleep(policy.poll);
     }

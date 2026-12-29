@@ -253,7 +253,8 @@ def smoke(binary, scratch, case, mounted):
 
                 if mode != "writable":
                     capacity = saturate(fill_fd)
-                deadline = time.monotonic() + 10
+                # A live chela that ignores its closed input is killed after 8 s; the app allows 10 s.
+                deadline = time.monotonic() + 15
                 act({"setup": "close-setup", "toolkit-nonzero": "quit-7"}.get(fault, "quit"))
                 if mode == "red":
                     until(deadline, lambda: "inline warning entered" in status.read_text().splitlines(),
@@ -267,7 +268,7 @@ def smoke(binary, scratch, case, mounted):
                     os.read(read_fd, capacity)
                     print(f"{case}: synchronous warning stalled until stderr was drained", flush=True)
                 until(deadline, lambda: "stop exited" in status.read_text().splitlines()
-                      and not child.exists(), "native action did not observe and reap chela in 10 s")
+                      and not child.exists(), "native action did not observe and reap chela in 15 s")
                 print(f"full-stderr-{case}: native action observed and reaped chela", flush=True)
                 presented = None
                 if synthetic and mounted:

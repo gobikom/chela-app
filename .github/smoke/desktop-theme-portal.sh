@@ -82,7 +82,7 @@ theme_case() {
     waitfor "$S" "theme paint wrong" 30 || fail "$tag: control: wrong-preference paint was not observed; the arm cannot tell"
   fi
   echo quit >"$CHELA_APP_SMOKE_ACT_FILE" || fail "$tag: could not request Quit"
-  gone "$APP" 100 || fail "$tag: app did not quit"
+  gone "$APP" 150 || fail "$tag: app did not quit"
   waitp "$APP" || fail "$tag: app exited nonzero"
   gone "$CPID" 50 || fail "$tag: fake chela still running after Quit"
   theme_app=

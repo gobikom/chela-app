@@ -101,7 +101,7 @@ if not display:
 ignore_transient_error = error_handler(lambda _display, _event: 0)
 set_error_handler(ignore_transient_error)
 try:
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + 15
     focused, revert = window_id(), c.c_int()
     while True:
         if notice := dialog(display, int(expected_pid)):

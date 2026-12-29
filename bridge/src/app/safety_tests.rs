@@ -50,7 +50,9 @@ printf '%s %s %s\n' "$model" "$level" "$session" >> "$D/starts"
 echo $$ > "$D/pid"
 if [ -n "$CHELA_SESSION_ID_FILE" ]; then
     printf '%s\n' "$CHELA_SESSION_ID_FILE" >> "$D/id-paths"
-    [ -e "$D/no-id" ] || (umask 077; printf session-1 > "$CHELA_SESSION_ID_FILE")
+    n=1
+    [ ! -e "$D/new-id" ] || n=$(($(wc -l < "$D/starts")))
+    [ -e "$D/no-id" ] || (umask 077; printf 'session-%s' "$n" > "$CHELA_SESSION_ID_FILE")
 fi
 read -r init || exit 1
 read -r probe || exit 1
@@ -68,6 +70,8 @@ say() { seq=$((seq+1)); printf '{"seq":%s,%s}\n' "$seq" "$1"; }
 while IFS= read -r line; do
     printf '%s %s\n' "$level" "$line" >> "$D/received"
     case "$line" in
+        *STOP-READING*) touch "$D/stopped-reading"; exec sleep 60 ;;
+        *SHUT-INPUT*) exec 0<&-; touch "$D/input-shut"; exec sleep 60 ;;
         *'"interrupt"'*) say '"type":"turn_end","stop_reason":"interrupted"' ;;
         *'"set_model"'*) id=$(printf '%s' "$line" | sed 's/.*"\(bridge-model-[^"]*\)".*/\1/')
             to=$(printf '%s' "$line" | sed 's/.*"model":"\([^"]*\)".*/\1/')
@@ -141,6 +145,9 @@ while IFS= read -r line; do
         *) say '"type":"turn_start"'; say '"type":"turn_end","stop_reason":"done"' ;;
     esac
 done
+echo $$ >> "$D/eof"
+# A chela that does not end when its input does.
+[ ! -e "$D/deaf" ] || exec sleep 60
 # Closed while its command was still running.
 if [ -s "$D/command-pid" ] && kill -0 "$(cat "$D/command-pid")" 2>/dev/null; then echo "$level" >> "$D/cut-off"; fi
 "#;
@@ -1185,4 +1192,232 @@ async fn no_answer_after_an_earlier_report_is_still_no_answer_about_asking() {
         .state("no answer", |s| s["failed"]["outcome"] == "ask_unanswered")
         .await;
     assert_eq!(state["level"]["sandbox"], "workspace-write");
+}
+
+// Closing a task lets chela end by itself (so it releases its session), and the host is told that session.
+
+use crate::child_owner::Terminal;
+use crate::journal::{Note, Sink, TEST_SINK, TurnEnd};
+use std::os::unix::process::ExitStatusExt;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default, Clone)]
+struct Engines(Arc<Mutex<Vec<(String, PathBuf)>>>);
+impl crate::journal::Task for Engines {
+    fn user(&self, _text: &str, _note: Option<Note>) {}
+    fn reply(&self, _text: &str) {}
+    fn turn(&self, _end: TurnEnd) {}
+    fn close(&self) {}
+    fn engine(&self, session: &str, folder: &std::path::Path) {
+        self.0.lock().unwrap().push((session.into(), folder.into()));
+    }
+}
+impl Sink for Engines {
+    fn open(&self, _folder: &str) -> Option<(String, Box<dyn crate::journal::Task>)> {
+        Some(("c".repeat(32), Box::new(self.clone())))
+    }
+}
+
+async fn journaled(flags: &[&str], bot: bool) -> (Task, Engines) {
+    let engines = Engines::default();
+    TEST_SINK.set(Some(Arc::new(engines.clone())));
+    let task = Task::start(flags, bot).await;
+    TEST_SINK.set(None);
+    (task, engines)
+}
+
+impl Engines {
+    fn told(&self) -> Vec<(String, PathBuf)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+async fn ended(handle: &Handle) -> std::process::ExitStatus {
+    let child = handle.child_observer();
+    let end = tokio::time::timeout(Duration::from_secs(40), child.terminal())
+        .await
+        .expect("chela's end was never observed");
+    let Terminal::Exited { status, .. } = end else {
+        panic!("{end:?}");
+    };
+    status
+}
+
+#[tokio::test]
+async fn the_host_is_told_the_session_and_real_folder_and_again_after_a_change() {
+    let (mut task, engines) = journaled(&["new-id"], false).await;
+    let work = task.dir.path().join("work").canonicalize().unwrap();
+    assert_eq!(engines.told(), [("session-1".to_owned(), work.clone())]);
+    task.pick(ReadOnly).await;
+    task.changed_to("read-only").await;
+    assert_eq!(
+        engines.told(),
+        [
+            ("session-1".to_owned(), work.clone()),
+            ("session-2".to_owned(), work)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_bot_is_asked_for_no_session_and_a_chela_that_says_none_reports_none() {
+    let (task, engines) = journaled(&[], true).await;
+    assert!(engines.told().is_empty());
+    assert!(task.lines("id-paths").is_empty());
+    let (task, engines) = journaled(&["no-id"], false).await;
+    assert!(engines.told().is_empty());
+    assert_eq!(task.lines("id-paths").len(), 1);
+}
+
+/// A close during a reply: chela is told to run nothing more and to stop the reply, its input closes, and it ends by
+/// itself. The message the bridge was holding is never sent and chela is not started again for the waiting change.
+#[tokio::test]
+async fn a_close_during_a_reply_ends_chela_by_itself_and_sends_nothing_that_waited() {
+    let mut task = Task::start(&[], false).await;
+    task.managed(1, "HOLD").await;
+    task.until("the reply", |e| matches!(e, UiEvent::TurnStarted))
+        .await;
+    task.pick(ReadOnly).await;
+    task.managed(2, "NEXT-WAITING").await;
+    task.fate(2, PromptFate::Held).await;
+    task.handle.request_child_stop();
+    // Whatever arrives after the close is not sent either.
+    task.managed(3, "NEXT-LATE").await;
+    assert!(ended(&task.handle).await.success(), "chela was killed");
+    let received = task.lines("received");
+    let at = |word: &str| received.iter().position(|l| l.contains(word));
+    let end = at(r#""type":"end""#).expect("no end frame");
+    let interrupt = at(r#""type":"interrupt""#).expect("no interrupt");
+    assert!(end < interrupt, "{received:?}");
+    assert!(at("NEXT-").is_none(), "{received:?}");
+    assert_eq!(task.lines("starts").len(), 1);
+    let end = task.handle.child_observer().terminal().await;
+    assert!(
+        matches!(
+            end,
+            Terminal::Exited {
+                stop: Some(crate::child_owner::StopCause::Requested),
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_close_waited_for_on_a_thread_returns_once_chela_has_ended() {
+    let task = Task::start(&[], false).await;
+    let Task { handle, dir, .. } = task;
+    let end = tokio::task::spawn_blocking(move || {
+        handle.stop_until(std::time::Instant::now() + Duration::from_secs(30))
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(end, crate::lifecycle::Teardown::Exited(status) if status.success()),
+        "{end:?}"
+    );
+    assert!(dir.path().join("eof").exists());
+}
+
+/// Each is asked to end at once, not one after another: all have seen their input close while all still run. None
+/// ends by itself, so each is killed.
+#[tokio::test]
+async fn several_chelas_that_ignore_eof_are_closed_together_and_all_killed() {
+    let mut tasks = Vec::new();
+    for _ in 0..3 {
+        tasks.push(Task::start(&["deaf"], false).await);
+    }
+    for task in &tasks {
+        task.handle.request_child_stop();
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while tasks.iter().any(|t| t.lines("eof").is_empty()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a chela's input was not closed");
+    for task in &tasks {
+        let pid = task.lines("pid")[0].clone();
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", &pid])
+            .status()
+            .unwrap();
+        assert!(alive.success(), "one was ended before another was asked");
+    }
+    for task in &tasks {
+        assert_eq!(ended(&task.handle).await.signal(), Some(9));
+    }
+}
+
+/// A caller with less time than the usual grace: the kill comes early enough to be seen in it.
+#[tokio::test]
+async fn a_short_deadline_shortens_the_wait_for_a_deaf_chela() {
+    let task = Task::start(&["deaf"], false).await;
+    let Task {
+        handle, dir: _dir, ..
+    } = task;
+    let end = tokio::task::spawn_blocking(move || {
+        handle.stop_until(std::time::Instant::now() + Duration::from_secs(3))
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(end, crate::lifecycle::Teardown::Exited(status) if status.signal() == Some(9)),
+        "{end:?}"
+    );
+}
+
+/// Waits until `done`; the limit only turns a hang into a failure.
+async fn waited(what: &str, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} never happened"));
+}
+
+/// Well inside the time a chela that can be told gets to end.
+const AT_ONCE: Duration = Duration::from_secs(4);
+
+/// chela stops reading and a write is stuck on the full pipe: a close does not wait for that write, or for a chela it
+/// cannot tell anything.
+#[tokio::test]
+async fn a_close_during_a_blocked_write_kills_chela_at_once() {
+    crate::wire::WRITE_WAITING.set(false);
+    let task = Task::start(&[], false).await;
+    task.managed(1, "STOP-READING").await;
+    waited("the stop", || {
+        task.dir.path().join("stopped-reading").exists()
+    })
+    .await;
+    // Two of the largest prompts are more than a pipe holds.
+    let big = "a".repeat(crate::protocol::MAX_TEXT);
+    task.managed(2, &big).await;
+    task.managed(3, &big).await;
+    waited("a blocked write", || crate::wire::WRITE_WAITING.get()).await;
+    task.handle.request_child_stop();
+    let status = tokio::time::timeout(AT_ONCE, ended(&task.handle))
+        .await
+        .expect("chela was left running");
+    assert_eq!(status.signal(), Some(9));
+}
+
+/// The close itself cannot be written: chela is not left to go on for the grace time.
+#[tokio::test]
+async fn a_close_that_cannot_be_written_kills_chela_at_once() {
+    let task = Task::start(&[], false).await;
+    task.managed(1, "SHUT-INPUT").await;
+    waited("the closed pipe", || {
+        task.dir.path().join("input-shut").exists()
+    })
+    .await;
+    task.handle.request_child_stop();
+    let status = tokio::time::timeout(AT_ONCE, ended(&task.handle))
+        .await
+        .expect("chela was left running");
+    assert_eq!(status.signal(), Some(9));
 }

@@ -3,12 +3,16 @@
 
 # Hold two accepted Close commands before their stop requests. The first proves slot
 # retention and reap-before-Create. The second overlaps native Quit with a live peer.
+#
+# A closed task's chela has 8 s to end by itself before the app kills it. multi and natural need each
+# Close to be over sooner (the page gives a Close 5 s, and Quit has 10 s for the live and the detached
+# child together), so their fakes exit 1 s after their input closes (FAKE_EOF_BACKSTOP=1).
 MULTI=$T/multi-result; MULTIPIDS=$T/multi-pids; MULTITRACE=$T/multi-trace
 MULTIHOLD=$T/multi-stop; MULTISTATUS=$T/multi-status
 rm -f "$MULTI" "$MULTI.close-held" "$MULTI.create" "$MULTIPIDS" "$MULTITRACE" \
   "$MULTIHOLD" "$MULTIHOLD.held" "$MULTISTATUS" "$T/multi-seen"
 multi_wait_reap() {
-  for _ in $(seq 60); do
+  for _ in $(seq 100); do
     [ ! -e "/proc/$1" ] && return 0
     sleep 0.05
   done
@@ -18,7 +22,7 @@ CHELA_APP_SMOKE_MULTI_FILE=$MULTI FAKE_PID_HISTORY=$MULTIPIDS FAKE_ROUTING_TRACE
   CHELA_APP_SMOKE_HOLD_TASK_CLOSE=$MULTIHOLD CHELA_APP_SMOKE_STATUS_FILE=$MULTISTATUS \
   FAKE_SEEN=$T/multi-seen FAKE_PROMPT="multi A" FAKE_REPLY="reply alpha" \
   FAKE_PROMPT2="multi B" FAKE_REPLY2="reply beta" \
-  FAKE_PROMPT3="multi B again" FAKE_REPLY3="reply beta again" FAKE_EOF_BACKSTOP=20 start multi
+  FAKE_PROMPT3="multi B again" FAKE_REPLY3="reply beta again" FAKE_EOF_BACKSTOP=1 start multi
 probe multi
 waitfor "$MULTI.close-held" "held" 45 || fail "multi: WebView did not confirm the first held Close"
 [ -s "$MULTIHOLD.held" ] || fail "multi: native Close did not reach the hold"
@@ -51,12 +55,12 @@ fi
 expected=$(printf 'prompt %s\nprompt2 %s\nprompt3 %s' "$original" "$second" "$second")
 [ "$(cat "$MULTITRACE")" = "$expected" ] || fail "multi: prompts did not reach their own children"
 echo quit > "$CHELA_APP_SMOKE_ACT_FILE" || fail "multi: could not request native Quit"
-waitfor "$MULTISTATUS" "multi quit waiting for detached child" 3 ||
+waitfor "$MULTISTATUS" "multi quit waiting for detached child" 8 ||
   fail "multi: native Quit did not reach the detached wait"
 [ ! -e "/proc/$second" ] || fail "multi: native Quit did not reap the live peer with Close held"
 alive "$APP" && alive "$replacement" || fail "multi: Quit did not wait with the detached child still live"
 touch "$MULTIHOLD" || fail "multi: could not release the detached Close during Quit"
-gone "$APP" 100 || fail "multi: native Quit did not finish"
+gone "$APP" 150 || fail "multi: native Quit did not finish"
 waitp "$APP" || fail "multi: native Quit returned nonzero"
 [[ ! -e "/proc/$second" && ! -e "/proc/$replacement" ]] ||
   fail "multi: native Quit exited before both children were reaped"
@@ -76,7 +80,7 @@ CHELA_APP_SMOKE_MULTI_FILE=$NATURAL CHELA_APP_SMOKE_NATURAL_EXIT=1 \
   FAKE_NATURAL_EXIT_AFTER_REPLY=1 FAKE_PID_HISTORY=$NATURALPIDS FAKE_ROUTING_TRACE=$NATURALTRACE \
   FAKE_SEEN=$natural_root/seen FAKE_PROMPT="natural tail prompt" FAKE_REPLY="natural tail reply" \
   FAKE_PROMPT2="ordinary close prompt" FAKE_REPLY2="ordinary close reply" \
-  FAKE_PROMPT3="live peer prompt" FAKE_REPLY3="live peer reply" FAKE_EOF_BACKSTOP=20 start natural
+  FAKE_PROMPT3="live peer prompt" FAKE_REPLY3="live peer reply" FAKE_EOF_BACKSTOP=1 start natural
 probe natural
 waitfor "$NATURAL" "" 45 || fail "natural: no WebView result"
 [ "$(cat "$NATURAL")" = "multi ok" ] || fail "natural: reply or ordinary Close was not visible"
@@ -89,7 +93,7 @@ for p in "${natural_pids[@]}"; do
   [ ! -e "/proc/$p" ] || fail "natural: expected actual reap before native Quit"
 done
 echo quit > "$CHELA_APP_SMOKE_ACT_FILE" || fail "natural: could not request native Quit"
-gone "$APP" 100 || fail "natural: app still running after Quit"
+gone "$APP" 150 || fail "natural: app still running after Quit"
 waitp "$APP" || fail "natural: native Quit returned nonzero"
 check_panic natural
 scan natural
@@ -112,10 +116,11 @@ mapfile -t held_pids < "$HOLDPIDS" || fail "quit-held: no child history"
 for p in "${held_pids[@]}"; do [[ "$p" =~ ^[1-9][0-9]*$ ]] || fail "quit-held: invalid fixture PID"; done
 alive "${held_pids[0]}" && alive "${held_pids[1]}" || fail "quit-held: expected two live children"
 echo quit > "$CHELA_APP_SMOKE_ACT_FILE" || fail "quit-held: could not request native Quit"
-waitfor "$HOLDSTATUS" "multi quit waiting for detached child" 3 || fail "quit-held: no detached observation"
+# The live peer ignores its closed input and is killed after 8 s; only then does Quit turn to the detached one.
+waitfor "$HOLDSTATUS" "multi quit waiting for detached child" 12 || fail "quit-held: no detached observation"
 detached_eof="$HOLDEOF.${held_pids[0]}"
 [ ! -e "$detached_eof" ] || fail "quit-held: detached stdin closed before the native wait"
-timeout 10s python3 "$HERE/quit-notice-x11.py" "$DISPLAY" "$APP" ||
+timeout 20s python3 "$HERE/quit-notice-x11.py" "$DISPLAY" "$APP" ||
   fail "quit-held: no keyboard-dismissible native warning"
 gone "$APP" 30 || fail "quit-held: Return did not dismiss the warning and complete Quit"
 held_rc=0; waitp "$APP" || held_rc=$?

@@ -4,6 +4,9 @@
 //! token file for the scan and test markers; the token is never printed.
 //! Invariant (vi), C2b: one attempt owns the stop capability through `Life`, on the main
 //! thread; a terminal event records the end first, then stops what it took (bounded OS wait).
+#[cfg(target_os = "macos")]
+use crate::shutdown::Exit;
+use crate::shutdown::SHUTDOWN;
 use crate::{
     diag::{self, Notice},
     life::{Activated, Life, Stop},
@@ -117,7 +120,9 @@ const OVERRIDES: [&str; 4] = [
 ];
 /// The one fixed log line when a bundled build ignores overrides; only variable names follow it.
 const IGNORED: &str = "chela-app: this installed build ignores environment overrides (it reads only config.json and its bundled UI):";
-const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// How long a close or Quit waits for chela's end: the bridge lets it end by itself for up to 8 s (so it
+/// releases its session and the chat can be continued) before it is killed, and the kill must be seen within this.
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 /// Fixed text for a readiness worker that panicked or was aborted: its payload is never formatted.
 const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
 /// Debug smoke holds release on their own after this, so a dead smoke never pins the app.
@@ -184,6 +189,9 @@ fn focus_label(
 /// Single-instance callback (#408): show, unminimize and focus the existing window. Another launch
 /// carries a command line and a folder, and neither is read here: they are never acted on or logged.
 pub(crate) fn focus_existing(handle: &AppHandle) {
+    if SHUTDOWN.quitting() {
+        return; // the windows stay hidden until the app is gone
+    }
     let chat = handle.get_webview_window("chat");
     let setup = handle.get_webview_window("setup");
     let flag = |check: fn(&WebviewWindow) -> tauri::Result<bool>| {
@@ -2344,6 +2352,12 @@ fn deliver(
 
 /// Chat close or native exit (main thread): end first, then stop. A replayed exit finds nothing.
 pub fn stop(handle: &AppHandle) -> bool {
+    begin_stop(handle)(handle)
+}
+
+/// The part of [`stop`] that never waits: from here on nothing new starts and every child was asked to end. The
+/// closure returned does the bounded wait, on any thread.
+fn begin_stop(handle: &AppHandle) -> impl FnOnce(&AppHandle) -> bool + Send + 'static {
     // Any `chela mcp` run in flight (a connector check, an add) stops its process group now.
     crate::connectors::shutdown();
     crate::ai_services::shutdown();
@@ -2355,7 +2369,71 @@ pub fn stop(handle: &AppHandle) -> bool {
     let bridge = handle.state::<Bridge>();
     let cutoff = bridge.shutdown_deadline(Instant::now());
     smoke_reveal_cutoff("Quit wait", Some(cutoff));
-    bridge.stop_until(cutoff, report_stop)
+    let stopping = bridge.begin_stop();
+    move |handle: &AppHandle| {
+        handle
+            .state::<Bridge>()
+            .end_stop(stopping, cutoff, report_stop)
+    }
+}
+
+/// Longer than [`EXIT_WAIT`]: the stop keeps to its own limit, this only bounds a stop that did not.
+#[cfg(target_os = "macos")]
+const STOP_WAIT_LIMIT: Duration = Duration::from_secs(12);
+
+/// Gone at once to the person: the wait that follows leaves no frozen window.
+#[cfg(target_os = "macos")]
+fn hide_windows(handle: &AppHandle) {
+    for window in handle.webview_windows().values() {
+        let _ = window.hide();
+    }
+}
+
+/// macOS `ExitRequested`, after the Quit save: the windows go, the stop runs off the main thread and the exit comes
+/// back with `code` when it is over. A second request meanwhile is held.
+#[cfg(target_os = "macos")]
+pub(crate) fn quit_requested(handle: &AppHandle, code: i32) -> Exit {
+    let exit = handle.clone();
+    SHUTDOWN.exit_requested(
+        code,
+        || {
+            hide_windows(handle);
+            let wait = begin_stop(handle);
+            let handle = handle.clone();
+            move || {
+                wait(&handle);
+            }
+        },
+        move |code| exit.exit(code),
+    )
+}
+
+/// macOS: the Chat window is gone. Stopped off the main thread; an exit that follows waits for it.
+#[cfg(target_os = "macos")]
+pub(crate) fn chat_destroyed(handle: &AppHandle) {
+    SHUTDOWN.stop(|| {
+        let wait = begin_stop(handle);
+        let handle = handle.clone();
+        move || {
+            wait(&handle);
+        }
+    });
+}
+
+/// macOS `Exit`: nothing can be held any more (`terminate:` from the Dock, or a logout), so a running stop is waited
+/// for here, then whatever it did not cover is stopped.
+#[cfg(target_os = "macos")]
+pub(crate) fn exiting(handle: &AppHandle) {
+    hide_windows(handle);
+    SHUTDOWN.wait(STOP_WAIT_LIMIT);
+    stop(handle);
+}
+
+/// What [`Bridge::begin_stop`] asked to end: the live tasks, and the closes already under way.
+struct Stopping {
+    stops: Vec<Stop<Startup, TaskDriver>>,
+    closing: Vec<ChildObservation>,
+    skipped: bool,
 }
 
 impl Bridge {
@@ -2363,14 +2441,48 @@ impl Bridge {
         *self.shutdown_cutoff.get_or_init(|| started + EXIT_WAIT)
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     fn stop_until(
         &self,
         deadline: Instant,
-        mut report: impl FnMut(&Teardown, Option<Instant>),
+        report: impl FnMut(&Teardown, Option<Instant>),
     ) -> bool {
+        self.end_stop(self.begin_stop(), deadline, report)
+    }
+
+    /// Ends the lifecycle (no task or prompt starts after this), asks every child to end and closes the control
+    /// listener. Waits for no child.
+    fn begin_stop(&self) -> Stopping {
         let (stops, closing) = self.life.quit_with_detached();
         if skip_stop() {
             std::mem::forget(stops); // the existing debug-only omitted stop control
+            return Stopping {
+                stops: Vec::new(),
+                closing: Vec::new(),
+                skipped: true,
+            };
+        }
+        stops.iter().for_each(request_task_stop);
+        self.managed.close_listener();
+        Stopping {
+            stops,
+            closing,
+            skipped: false,
+        }
+    }
+
+    fn end_stop(
+        &self,
+        stopping: Stopping,
+        deadline: Instant,
+        mut report: impl FnMut(&Teardown, Option<Instant>),
+    ) -> bool {
+        let Stopping {
+            stops,
+            closing,
+            skipped,
+        } = stopping;
+        if skipped {
             return false;
         }
         #[cfg(debug_assertions)]
@@ -2379,8 +2491,8 @@ impl Bridge {
             stops,
             closing,
             deadline,
-            request_task_stop,
-            || self.managed.close_listener(),
+            |_| {},
+            || {},
             |stop, deadline| {
                 let end = halt_until(stop, deadline)?;
                 self.record_shutdown_stop(&end);
@@ -2424,6 +2536,26 @@ pub fn setup_closed(handle: &AppHandle) {
         return;
     };
     handle.state::<Bridge>().shutdown_deadline(Instant::now());
+    // macOS: the same, but the wait is off the main thread.
+    #[cfg(target_os = "macos")]
+    {
+        let chat = handle.get_webview_window("chat");
+        SHUTDOWN.stop(|| {
+            request_task_stop(&stop);
+            let handle = handle.clone();
+            move || {
+                finish(&handle, stop);
+                managed(&handle).close_listener();
+                chat.iter().for_each(destroy);
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    finish_setup_close(handle, stop);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn finish_setup_close(handle: &AppHandle, stop: Stop<Startup, TaskDriver>) {
     let destroy_chat = || handle.get_webview_window("chat").iter().for_each(destroy);
     #[cfg(all(target_os = "linux", debug_assertions))]
     if smoke_old_destroy_order() {
@@ -2487,6 +2619,26 @@ mod tests {
     use std::{cell::Cell, fs};
 
     const SENTINEL: &str = "sentinel-secret-9137";
+
+    /// The part of the stop that runs on the main thread: after it nothing new starts, whenever the wait ends.
+    #[test]
+    fn a_begun_stop_refuses_anything_new() {
+        let bridge = Bridge::default();
+        let stopping = bridge.begin_stop();
+        assert!(matches!(
+            bridge
+                .life
+                .prepare_task::<(), ()>(1, || panic!("a task after the stop")),
+            Ok(crate::life::TaskAdmission::NotVisible)
+        ));
+        assert!(matches!(
+            bridge
+                .life
+                .prepare::<(), ()>(|| panic!("a launch after the stop")),
+            Ok(None)
+        ));
+        assert!(!bridge.end_stop(stopping, Instant::now() + EXIT_WAIT, |_, _| {}));
+    }
 
     #[test]
     fn chat_window_opens_at_1280x800_and_keeps_960x640_minimum() {
@@ -3452,7 +3604,7 @@ exec sleep 60
     fn timed_out_and_unconfirmed_stay_distinct() {
         assert_eq!(unconfirmed(&Teardown::NotSpawned), None);
         let late = unconfirmed(&Teardown::TimedOut).expect("timeout is reported");
-        assert!(late.contains("did not stop within 5 s"), "{late}");
+        assert!(late.contains("did not stop within 10 s"), "{late}");
         let why = unconfirmed(&Teardown::Unconfirmed("no exit after kill".into()))
             .expect("unconfirmed is reported");
         assert!(why.contains("not confirmed (no exit after kill)"), "{why}");
@@ -3717,7 +3869,7 @@ exec sleep 60
         );
         assert_eq!(
             notice_code(
-                "chela did not stop within 5 s; it may still be running; could not show the chat window",
+                "chela did not stop within 10 s; it may still be running; could not show the chat window",
                 Some(&Teardown::TimedOut)
             ),
             "failed:app_failed+stop_unconfirmed"

@@ -39,6 +39,21 @@ use tokio::{
 /// How long a caller waits for the owner to publish chela's end. Above the owner's own
 /// bounded reap (default policy: 3 kills x 2 s), so `TimedOut` means the owner stalled.
 pub const STOP_DEADLINE: Duration = Duration::from_secs(10);
+/// How long chela has to end by itself when a task is closed, before it is killed. A killed chela
+/// holds its session for 120 s and `--continue` is refused for that long. Measured with chela
+/// 1.64.0: idle it exits in under 1 s; interrupted during a command it kills the command at once
+/// but exits only after 5 to 6 s, when its provider call has ended.
+pub(crate) const CLOSE_GRACE: Duration = Duration::from_secs(8);
+/// What of a caller's deadline is kept for the kill and for seeing the exit.
+const KILL_MARGIN: Duration = Duration::from_secs(1);
+
+/// The time chela gets to end by itself for a caller that waits until `deadline`.
+fn grace_until(deadline: Instant) -> Duration {
+    deadline
+        .saturating_duration_since(Instant::now())
+        .saturating_sub(KILL_MARGIN)
+        .min(CLOSE_GRACE)
+}
 
 /// How a stop ended, as the OS owner observed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,14 +327,21 @@ impl Handle {
         }
     }
 
-    /// Publishes the child stop without touching its controller or runtime.
+    /// Asks chela to end, without touching its controller: no new command starts, the driver
+    /// closes it (see [`end_chela`]), and it is killed after [`CLOSE_GRACE`]. Does not wait.
     pub(crate) fn request_child_stop(&self) {
-        self.owner.stop();
+        self.owner.close_within(CLOSE_GRACE);
     }
 
-    /// Publish the child and controller stop intentions before runtime teardown.
+    /// [`Handle::request_child_stop`] with the controller sockets closing too.
+    fn request_close(&self, grace: Duration) {
+        self.closing.store(true, Ordering::Relaxed);
+        self.owner.close_within(grace);
+    }
+
+    /// Kills chela now and publishes the controller stop, before runtime teardown.
     pub(crate) fn request_stop(&self) {
-        self.request_child_stop();
+        self.owner.stop();
         self.closing.store(true, Ordering::Relaxed);
     }
 
@@ -328,9 +350,11 @@ impl Handle {
         self.task.abort();
     }
 
-    /// Requests the stop before joining anything, then waits up to [`STOP_DEADLINE`] for
-    /// the OS owner to observe chela's exit.
+    /// Closes chela (see [`Handle::request_child_stop`]), waits up to [`STOP_DEADLINE`] for the
+    /// OS owner to observe its exit, then stops the driver.
     pub async fn shutdown(self) -> Teardown {
+        self.request_close(CLOSE_GRACE);
+        let _ = tokio::time::timeout(STOP_DEADLINE, self.owner.watched().terminal()).await;
         self.abort();
         if let Err(e) = self.task.await
             && e.is_panic()
@@ -343,12 +367,14 @@ impl Handle {
         }
     }
 
-    /// [`Handle::shutdown`] for a plain OS thread: requests the stop, then blocks up to
-    /// `timeout` for the OS owner without joining the driver task, so it needs no runtime
-    /// progress. The driver's cancellation and the socket closes are only scheduled: a
-    /// stalled runtime runs them later, and an observed exit does not certify them.
+    /// [`Handle::shutdown`] for a plain OS thread: asks chela to end, then blocks up to
+    /// `timeout` for the OS owner without joining the driver task. It needs no runtime
+    /// progress: without it chela is only not closed politely, and is killed in time. The
+    /// driver's cancellation and the socket closes are only scheduled: a stalled runtime runs
+    /// them later, and an observed exit does not certify them.
     pub(crate) fn stop_blocking(self, timeout: Duration) -> Teardown {
-        self.stop_and_observe(|child| {
+        let grace = grace_until(Instant::now() + timeout);
+        self.stop_and_observe(grace, |child| {
             child
                 .wait_blocking(timeout)
                 .map_or(Teardown::TimedOut, teardown_of)
@@ -356,14 +382,21 @@ impl Handle {
     }
 
     pub(crate) fn stop_until(self, deadline: Instant) -> Teardown {
-        self.stop_and_observe(|child| {
+        self.stop_and_observe(grace_until(deadline), |child| {
             child
                 .wait_until(deadline)
                 .map_or(Teardown::TimedOut, teardown_of)
         })
     }
 
-    fn stop_and_observe(self, wait: impl FnOnce(&Watched) -> Teardown) -> Teardown {
+    fn stop_and_observe(
+        self,
+        grace: Duration,
+        wait: impl FnOnce(&Watched) -> Teardown,
+    ) -> Teardown {
+        self.request_close(grace);
+        let end = wait(&self.owner.watched());
+        // Kills a chela that is still there, after the wait.
         self.abort();
         let mut task = self.task;
         if let Some(Err(e)) = finished(&mut task)
@@ -371,7 +404,7 @@ impl Handle {
         {
             tracing::warn!("the chela supervisor task panicked: {e}");
         }
-        wait(&self.owner.watched())
+        end
     }
 }
 
@@ -399,7 +432,25 @@ pub fn spawn_with_preview_limits(
     slots: &'static std::sync::atomic::AtomicUsize,
     wait: Duration,
 ) -> Handle {
-    spawn_task(wire, info, root, slots, wait, None)
+    spawn_task(wire, info, root, slots, wait, None, None)
+}
+
+/// [`spawn`] for a task whose chela said the id of its conversation (never a bot's).
+pub(crate) fn spawn_known(
+    wire: Wire,
+    info: TaskInfo,
+    root: Option<PathBuf>,
+    session: Option<SessionId>,
+) -> Handle {
+    spawn_task(
+        wire,
+        info,
+        root,
+        crate::preview::global_slots(),
+        crate::preview::READ_WAIT,
+        None,
+        session,
+    )
 }
 
 /// [`spawn`] for a task whose Safety can be changed while it runs (#559).
@@ -409,6 +460,7 @@ pub(crate) fn spawn_replaceable(
     root: Option<PathBuf>,
     replaceable: Replaceable,
 ) -> Handle {
+    let session = replaceable.session.clone();
     spawn_task(
         wire,
         info,
@@ -416,6 +468,7 @@ pub(crate) fn spawn_replaceable(
         crate::preview::global_slots(),
         crate::preview::READ_WAIT,
         Some(replaceable),
+        session,
     )
 }
 
@@ -426,12 +479,16 @@ fn spawn_task(
     slots: &'static std::sync::atomic::AtomicUsize,
     wait: Duration,
     replaceable: Option<Replaceable>,
+    session: Option<SessionId>,
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
     let mut lists = lists_from_start(&wire.start);
     let journal = crate::journal::Journal::open(&info.folder);
     lists.history_id = journal.as_ref().map(|j| j.id().to_owned());
+    if let (Some(journal), Some(session)) = (&journal, &session) {
+        journal.engine(session.as_str(), wire.folder.path());
+    }
     match wire.set_model {
         Some(true) => {
             lists.switch_from = Some(info.model.clone()).filter(|model| !model.is_empty());
@@ -668,10 +725,7 @@ async fn replace_chela(
     let Some(old) = slot.upgrade().map(|slot| slot.current()) else {
         return Replaced::Lost;
     };
-    input.close();
-    // Its last lines are read and dropped, so it never blocks on a full pipe while it ends.
-    let drained = async { while lines.recv().await.is_some() {} };
-    let _ = tokio::time::timeout(CLOSE_WAIT, drained).await;
+    let _ = tokio::time::timeout(CLOSE_WAIT, close_input(input, lines)).await;
     if observe(&old, CLOSE_WAIT).await == Teardown::TimedOut
         && let Some(slot) = slot.upgrade()
     {
@@ -1126,12 +1180,14 @@ async fn drive(
     mut state: Shared,
     mut changer: Option<Changer>,
 ) {
+    input.slot = Some(owner.clone());
     // Every way out of the driver tells the host its journal is finished (#488), so it holds no file for an ended task.
     let _journal_closed = CloseJournal(state.journal.clone());
     // Gone only once the `Handle` dropped it, which already stopped chela.
     let slot = owner.clone();
     let stop = move |cause| {
-        if let Some(owner) = slot.upgrade() {
+        // A chela that is closing is left to end: the owner kills it in time.
+        if let Some(owner) = slot.upgrade().filter(|slot| !slot.closing()) {
             owner.stop_with_cause(cause);
         }
     };
@@ -1248,7 +1304,13 @@ async fn drive(
     let previewing = Arc::new(AtomicBool::new(false));
     // The same for a skill's description (D2): one read in flight per task.
     let skill_reading = Arc::new(AtomicBool::new(false));
+    let mut moves = owner.upgrade().map(|slot| slot.moves());
+    let closing = || owner.upgrade().is_some_and(|slot| slot.closing());
     loop {
+        // Before anything more is read or written: nothing held or queued may start now.
+        if closing() {
+            break;
+        }
         let waiting_change = changer
             .as_ref()
             .is_some_and(|c| c.safety.pending().is_some());
@@ -1275,6 +1337,7 @@ async fn drive(
             next_look.map_or(at, |next| next.min(at))
         });
         tokio::select! {
+            () = moved(&mut moves) => {}
             () = tokio::time::sleep_until(next_look.unwrap_or_else(tokio::time::Instant::now)),
                 if next_look.is_some() => {
                 next_look = None;
@@ -1729,6 +1792,7 @@ async fn drive(
         (lines, reader) = read_events(fresh.events);
         reader_done = false;
         input = fresh.input;
+        input.slot = Some(owner.clone());
         if let Some(slot) = owner.upgrade() {
             exit = slot.current();
         }
@@ -1777,6 +1841,9 @@ async fn drive(
         }
         c.model = fresh.base;
         c.session = fresh.session.or(Some(session_id));
+        if let (Some(journal), Some(session)) = (&state.journal, &c.session) {
+            journal.engine(session.as_str(), c.relaunch.folder.path());
+        }
         c.info.sandbox = Some(level.sandbox);
         // A change the person made without asking ends what an unmet wish still owed.
         if failed.is_none() && !level.ask && level.sandbox != SandboxPreset::AllowAll {
@@ -1812,7 +1879,65 @@ async fn drive(
         publish(&session);
         drop(replacing);
     }
+    if closing() {
+        // The journal ends here: what chela says while closing is not part of the chat.
+        drop(_journal_closed);
+        end_chela(&owner, !stopped, &mut input, &mut lines, &exit).await;
+        if !stopped {
+            let reason = StopReason::ChelaEnded;
+            state.stopped.send_replace(Some(reason));
+            let _ = out.send(UiEvent::AgentStopped { reason });
+        }
+        return;
+    }
     stop(StopRequest::DriverEnded);
+}
+
+/// Waits for the task's chela to be asked to close, or replaced.
+async fn moved(moves: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    if let Some(moves) = moves
+        && moves.changed().await.is_ok()
+    {
+        return;
+    }
+    std::future::pending().await
+}
+
+/// Ends chela so that it releases its session, which a killed one does not.
+///
+/// The order is what chela 1.64.0 was seen to do. Closing its input alone is not enough and not
+/// safe: it lets the running reply and its command run to their end, and then runs a prompt queued
+/// behind them. So first `end`, after which a queued prompt is answered as not delivered; then
+/// `interrupt`, which stops the reply and the command (harmless when idle); then the end of
+/// input. A background command ends with chela. SIGTERM does no better than this, so what is left
+/// for a chela that does not exit is the owner's kill (`Slot::close_within`, already armed).
+///
+/// A chela that cannot be told (`live` is false: the chat was already told its agent stopped; or a
+/// write fails, or does not finish in [`crate::wire::CLOSING_WRITE_LIMIT`]) is not waited for: it
+/// would go on working, so it is killed at once.
+async fn end_chela(
+    slot: &Weak<Slot>,
+    live: bool,
+    input: &mut Input,
+    lines: &mut mpsc::Receiver<(serde_json::Value, bool)>,
+    exit: &Observer,
+) {
+    // Written without a claim: these are the close itself.
+    let told = live
+        && input.send("end", None, json!({})).await.is_ok()
+        && input.send("interrupt", None, json!({})).await.is_ok();
+    if !told && let Some(slot) = slot.upgrade() {
+        slot.stop();
+    }
+    close_input(input, lines).await;
+    exit.terminal().await;
+}
+
+/// Closes chela's input, then reads and drops its last lines, so it never blocks on a full
+/// pipe while it ends.
+async fn close_input(input: &mut Input, lines: &mut mpsc::Receiver<(serde_json::Value, bool)>) {
+    input.close();
+    while lines.recv().await.is_some() {}
 }
 
 /// The next command, and whether it is a prompt that was held: first what arrived while chela was

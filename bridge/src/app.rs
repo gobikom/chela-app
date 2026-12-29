@@ -216,7 +216,7 @@ impl TaskDriver {
     }
 
     pub async fn stop(mut self) -> Teardown {
-        self.request_stop();
+        self.routes.withdraw(self.task, &self.controller);
         match self.driver.take() {
             Some(driver) => driver.stop().await,
             None => Teardown::NotSpawned,
@@ -224,7 +224,7 @@ impl TaskDriver {
     }
 
     pub fn stop_until(mut self, deadline: Instant) -> Teardown {
-        self.request_stop();
+        self.routes.withdraw(self.task, &self.controller);
         match self.driver.take() {
             Some(driver) => driver.stop_blocking(|handle| handle.stop_until(deadline)),
             None => Teardown::NotSpawned,
@@ -474,7 +474,6 @@ impl Running {
     /// Requests chela's stop and closes controller sockets first, then stops the server and
     /// waits for the OS owner to observe chela's exit. Only `Exited` means it is gone.
     pub async fn stop(mut self) -> Teardown {
-        self.driver.request_stop();
         self.serving.stop().await;
         self.driver.stop().await
     }
@@ -506,7 +505,10 @@ impl Running {
     }
 
     fn stop_driver(mut self) -> Driver {
-        self.driver.request_stop();
+        // Asked before anything else; the wait that follows may shorten the time.
+        if let Some(handle) = &self.driver.0 {
+            handle.request_child_stop();
+        }
         self.serving.stop_blocking();
         self.driver
     }
@@ -639,12 +641,10 @@ fn prepare_driver(
         .as_ref()
         .map(|f| f(model))
         .unwrap_or_default();
-    // Where this task's Safety can be changed while it runs (#559), chela is asked for the id of
-    // its conversation, so it can be continued.
+    // Chela is asked for the id of a chat's conversation, so it can be continued: by a change of its
+    // Safety while it runs (#559) and by the host once it is closed. Never for a bot.
     let changes = wire::SANDBOX_CHOICE && sandbox.is_some();
-    let id_file = (changes && !start.bot)
-        .then(crate::safety::IdFile::new)
-        .flatten();
+    let id_file = (!start.bot).then(crate::safety::IdFile::new).flatten();
     let id_path = id_file.as_ref().map(crate::safety::IdFile::path);
     let (owner, handshake) = wire::prepare_resumable(
         &config.chela,
@@ -837,7 +837,7 @@ impl Startup {
                     bot: changes.bot,
                 },
             ),
-            None => lifecycle::spawn(wire, self.info, self.root),
+            None => lifecycle::spawn_known(wire, self.info, self.root, ready.session),
         }
     }
 }
@@ -1181,6 +1181,7 @@ mod tests {
             ran: Arc<AtomicBool>,
             publish: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
             driver: (tokio::runtime::Runtime, tokio::task::AbortHandle),
+            child: crate::child_owner::Observer,
         }
 
         impl Layer<Registry> for WarningDelay {
@@ -1190,7 +1191,9 @@ mod tests {
                 _: tracing_subscriber::layer::Context<'_, Registry>,
             ) {
                 self.driver.0.block_on(tokio::task::yield_now());
-                assert!(self.driver.1.is_finished());
+                // chela was asked to end; its driver stays to close it.
+                assert!(self.child.claim_command().is_none());
+                assert!(!self.driver.1.is_finished());
                 thread::sleep(
                     self.deadline.saturating_duration_since(Instant::now())
                         + Duration::from_millis(1),
@@ -1244,6 +1247,7 @@ mod tests {
             ran: delayed.clone(),
             publish: Mutex::new(publish_during_warning.then(|| (release.clone(), published))),
             driver: (runtime, driver_abort),
+            child: observed.clone(),
         });
         let result = tracing::subscriber::with_default(subscriber, || running.stop_until(deadline));
         let _ = release.send(());

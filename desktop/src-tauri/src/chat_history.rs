@@ -13,6 +13,8 @@
 //! id differs from its name is renamed `*.json.bad` (rename never follows a link) and noted once. Every failure
 //! is a fixed code; the log gets a fixed ASCII line and nothing else.
 //!
+//! Beside a chat that was journaled, `engine-<32hex>.id` keeps what continuing it in chela needs (`engine`).
+//!
 //! The store takes its mutable state from the caller (`State`), so each test is its own "process".
 use crate::keys::{self, Folder};
 use chela_bridge::folder;
@@ -25,6 +27,7 @@ use tauri::{Manager, WebviewWindow};
 use tempfile::NamedTempFile;
 
 pub(crate) mod command;
+mod engine;
 pub(crate) mod journal;
 pub(crate) mod quit;
 
@@ -495,6 +498,7 @@ impl Store {
             }
             // Over the cap: the oldest goes. A failed delete keeps it out of the list, not off the disk.
             let _ = std::fs::remove_file(self.path(&entry.id));
+            self.drop_engine(&entry.id);
             false
         });
         st.index = Some(
@@ -656,6 +660,7 @@ impl Store {
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
             };
             if gone {
+                self.drop_engine(&id);
                 index.remove(&id);
             }
         }
@@ -673,7 +678,8 @@ impl Store {
             let open_bad = self.dir().join(format!("open-{id}.jsonl.bad"));
             // The journal first: a removed chat must not come back from its safety copy.
             journal::forget(id);
-            for path in [self.path(id), bad, open, open_bad] {
+            // What continues it goes last: a write on the journal's thread then finds no chat.
+            for path in [self.path(id), bad, open, open_bad, self.engine_path(id)] {
                 Self::remove_entry(&path).map_err(|_| HistoryError::NotRemoved)?;
             }
         }
@@ -689,12 +695,22 @@ impl Store {
     /// An id is recorded as removed only when both of its exact paths are confirmed absent afterwards; any error
     /// (a delete, or the folder walk itself) makes the whole Clear fail, so nothing is reported cleared that is not.
     pub(crate) fn clear(&self, st: &mut State) -> Result<(), HistoryError> {
+        self.clear_with(st, journal::stop_all, journal::sweep)
+    }
+
+    /// [`Self::clear`] with the journal writer's two steps passed in.
+    fn clear_with(
+        &self,
+        st: &mut State,
+        stop_all: impl FnOnce() -> Option<bool>,
+        sweep: impl FnOnce(),
+    ) -> Result<(), HistoryError> {
         st.generation += 1;
         st.notice = None;
         st.restored.clear();
-        // The writer stops every live journal and deletes the journal files, in order, so a task that starts during Clear gets a
+        // The writer stops every live journal and deletes the journal and engine files, in order, so a task that starts during Clear gets a
         // fresh journal that no walk touches. Without a writer there is nothing live and the walk below deletes them.
-        let purged = journal::stop_all();
+        let purged = stop_all();
         let known: Vec<String> = st.index.iter().flat_map(|i| i.keys().cloned()).collect();
         st.index = None;
         if !self.ready(false)? {
@@ -708,6 +724,7 @@ impl Store {
             entries.map(|e| e.map(|e| e.file_name())),
             purged.is_none(),
         );
+        sweep();
         if purged == Some(false) {
             walked = Err(HistoryError::NotSaved);
         }
@@ -734,14 +751,15 @@ impl Store {
             if let Some(id) = id_of(name).or_else(|| bad_id_of(name)) {
                 seen.insert(id.to_owned());
                 complete &= Self::remove_entry(&dir.join(name)).is_ok();
-            } else if journals
-                && journal::id_of(name)
-                    .or_else(|| journal::bad_id_of(name))
-                    .is_some()
+            } else if (name.starts_with(STAGED_PREFIX) && name.ends_with(STAGED_SUFFIX))
+                || (journals
+                    && (journal::id_of(name)
+                        .or_else(|| journal::bad_id_of(name))
+                        .or_else(|| engine::id_of(name))
+                        .is_some()
+                        || engine::staged(name)))
             {
                 complete &= Self::remove_entry(&dir.join(name)).is_ok();
-            } else if name.starts_with(STAGED_PREFIX) && name.ends_with(STAGED_SUFFIX) {
-                complete &= std::fs::remove_file(dir.join(name)).is_ok();
             }
         }
         let absent = |path: PathBuf| matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound);
