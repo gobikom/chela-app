@@ -1061,6 +1061,19 @@ fn an_id_is_recorded_only_when_both_exact_paths_are_confirmed_absent() {
     );
 }
 
+/// A staged file is renamed or deleted by its writer at any moment.
+#[test]
+fn a_staged_file_that_is_gone_when_the_walk_reaches_it_does_not_fail_the_clear() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    let walk = [".chat-gone.tmp", ".engine-gone.tmp"].map(|n| Ok(std::ffi::OsString::from(n)));
+    assert_eq!(
+        store.clear_walk(&mut st, Vec::new(), walk.into_iter(), true),
+        Ok(())
+    );
+}
+
 #[test]
 fn sources_are_not_offered_off_macos() {
     assert!(!offered(false));

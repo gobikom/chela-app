@@ -1324,3 +1324,100 @@ fn the_tasks_hook_hands_over_the_session_and_never_drops_it() {
     };
     assert!(engine.session() == SESSION && engine.folder() == "/w");
 }
+
+/// Clear as the app runs it, with `writer` as the journal thread; `during` is what reaches it while the walk runs.
+fn clear_through(
+    store: &Store,
+    st: &mut State,
+    writer: &mut Core<RealDisk>,
+    during: impl FnOnce(&mut Core<RealDisk>),
+) {
+    let writer = std::cell::RefCell::new(writer);
+    store
+        .clear_with(
+            st,
+            || {
+                let (done, answer) = std::sync::mpsc::channel();
+                writer.borrow_mut().apply(Cmd::StopAll(done));
+                let purged = answer.recv().ok();
+                assert!(
+                    !files(store).iter().any(|f| f.contains("engine-")),
+                    "the writer's own step takes the engine files"
+                );
+                during(&mut writer.borrow_mut());
+                purged
+            },
+            || {
+                let (done, answer) = std::sync::mpsc::channel();
+                writer.borrow_mut().apply(Cmd::Sweep(done));
+                answer.recv().unwrap();
+            },
+        )
+        .unwrap();
+}
+
+/// What `put` does with the writer that runs in the app.
+fn save(store: &Store, st: &mut State, writer: &mut Core<RealDisk>, n: u32) {
+    store.put(st, &chat(n, 5)).unwrap();
+    assert_eq!(writer.apply(Cmd::Forget { id: id(n) }), None);
+}
+
+#[test]
+fn an_open_chat_saved_after_clear_gets_its_file_back_and_a_cleared_one_has_none() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    let mut st = State::new();
+    // Chat 1: open. Chat 2: saved and its task over. Chat 3: open, its session changes after Clear.
+    for n in [1, 2, 3] {
+        write_chat(&mut writer, n);
+        engine(&mut writer, n, SESSION);
+    }
+    save(&store, &mut st, &mut writer, 2);
+    writer.apply(Cmd::Close { id: id(2) });
+    std::fs::write(store.dir().join(".engine-x.tmp"), "x").unwrap();
+    store.list(&mut st).unwrap();
+
+    clear_through(&store, &mut st, &mut writer, |_| {});
+    assert!(files(&store).is_empty());
+
+    assert_eq!(engine(&mut writer, 3, "later-1"), None);
+    assert!(files(&store).is_empty(), "nothing without a chat");
+    // A task that ended but whose chat the page still shows is saved the same way.
+    writer.apply(Cmd::Close { id: id(1) });
+    save(&store, &mut st, &mut writer, 1);
+    save(&store, &mut st, &mut writer, 3);
+    assert_eq!(
+        kept_engine(&store, 1),
+        Some((SESSION.into(), "/work/proj".into()))
+    );
+    assert_eq!(kept_engine(&store, 3).unwrap().0, "later-1");
+    assert!(!there(&engine_at(&store, 2)) && !there(&store.path(&id(2))));
+}
+
+#[test]
+fn a_session_that_arrives_while_clear_walks_leaves_no_file_for_a_cleared_chat() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    let mut st = State::new();
+    write_chat(&mut writer, 1);
+    engine(&mut writer, 1, SESSION);
+    save(&store, &mut st, &mut writer, 1);
+    clear_through(&store, &mut st, &mut writer, |writer| {
+        // The saved copy is still there, so this is written.
+        assert_eq!(engine(writer, 1, "during-1"), None);
+        assert!(there(&engine_at(&store, 1)));
+    });
+    assert!(files(&store).is_empty());
+}
+
+#[test]
+fn a_session_that_could_not_be_kept_is_not_brought_back_by_a_save() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    let mut st = State::new();
+    write_chat(&mut writer, 1);
+    engine(&mut writer, 1, SESSION);
+    engine(&mut writer, 1, "--resume");
+    save(&store, &mut st, &mut writer, 1);
+    assert!(!there(&engine_at(&store, 1)));
+}

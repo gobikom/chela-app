@@ -10,7 +10,7 @@
 //! waits on the disk) and one writer thread appends JSON Lines. A write error, a full queue or a size cap stops that
 //! task's journal for good (a `gap` or `cap` marker if it can be written): the file is always a faithful prefix, never
 //! one with a hole. Recovery (`Store::recover`) runs once at startup under the profile lock, before any task can start.
-use super::engine::Engine;
+use super::engine::{self, Engine};
 use super::{
     CLOSED_LIMIT, Entry, FILE_MAX, HistoryError, MESSAGES_MAX, NAME_MAX, NUMBER_MAX, Note, Role,
     Source, State, Store, StoredMessage, TEXT_MAX, TIME_MAX, valid_id,
@@ -225,6 +225,8 @@ enum Cmd {
     /// Clear: every journal stops, then every journal file is deleted, in this order on the writer thread, so a task that
     /// starts later gets a fresh journal that nothing deletes. Answers whether every file is gone.
     StopAll(std::sync::mpsc::Sender<bool>),
+    /// Clear, after its walk: an engine file written while it ran, for a chat it then deleted, goes.
+    Sweep(std::sync::mpsc::Sender<()>),
 }
 
 struct Live {
@@ -243,6 +245,9 @@ struct Core<D: Disk> {
     live: BTreeMap<String, Live>,
     /// Ids that must not be written again: stopped by a failure, a cap, a save, a removal or a Clear.
     stopped: BTreeSet<String>,
+    /// What each task of this run last said continues it, so a chat saved after Clear gets its file back. In memory
+    /// only.
+    engines: BTreeMap<String, Engine>,
 }
 
 /// Which fixed log line a failure gets (never an id, a name, a path or an error text).
@@ -271,6 +276,7 @@ impl<D: Disk> Core<D> {
             disk,
             live: BTreeMap::new(),
             stopped: BTreeSet::new(),
+            engines: BTreeMap::new(),
         }
     }
 
@@ -286,7 +292,9 @@ impl<D: Disk> Core<D> {
                 self.live.remove(&id);
                 self.stopped.insert(id.clone());
                 let _ = std::fs::remove_file(self.path(&id));
-                None
+                // Saved (or removed, which `keep_engine` sees): Clear may have taken the file since it was written.
+                let engine = self.engines.get(&id).cloned()?;
+                self.keep_engine(&id, Some(engine))
             }
             Cmd::Close { id } => {
                 if let Some(live) = self.live.remove(&id)
@@ -301,11 +309,22 @@ impl<D: Disk> Core<D> {
                 }
                 None
             }
-            Cmd::Engine { id, engine } => self.keep_engine(&id, engine),
+            Cmd::Engine { id, engine } => {
+                match &engine {
+                    Some(engine) => self.engines.insert(id.clone(), engine.clone()),
+                    None => self.engines.remove(&id),
+                };
+                self.keep_engine(&id, engine)
+            }
             Cmd::StopAll(done) => {
                 self.stopped
                     .extend(std::mem::take(&mut self.live).into_keys());
                 let _ = done.send(self.purge());
+                None
+            }
+            Cmd::Sweep(done) => {
+                self.store.sweep_engines();
+                let _ = done.send(());
                 None
             }
         }
@@ -331,7 +350,8 @@ impl<D: Disk> Core<D> {
         None
     }
 
-    /// Deletes every journal file and set-aside journal in the folder. `false`: one could not be (or the folder could not be read).
+    /// Deletes every journal file, set-aside journal and engine file (staged ones too) in the folder: the engine
+    /// files are written by this thread only, so none of them changes under it. `false`: one could not be (or the folder could not be read).
     fn purge(&self) -> bool {
         let Ok(names) = std::fs::read_dir(&self.dir) else {
             // No folder, no journals.
@@ -345,7 +365,11 @@ impl<D: Disk> Core<D> {
             };
             let name = name.file_name();
             if let Some(name) = name.to_str()
-                && (id_of(name).or_else(|| bad_id_of(name))).is_some()
+                && (id_of(name)
+                    .or_else(|| bad_id_of(name))
+                    .or_else(|| engine::id_of(name))
+                    .is_some()
+                    || engine::staged(name))
             {
                 complete &= Store::remove_entry(&self.dir.join(name)).is_ok();
             }
@@ -492,6 +516,16 @@ pub(super) fn stop_all() -> Option<bool> {
     let (done, wait) = std::sync::mpsc::channel();
     writer.tx.send(Cmd::StopAll(done)).ok()?;
     wait.recv().ok()
+}
+
+/// Clear's last step, on the writer's thread (the only one that writes engine files), waited for.
+pub(super) fn sweep() {
+    if let Some(writer) = WRITER.get() {
+        let (done, wait) = std::sync::mpsc::channel();
+        if writer.tx.send(Cmd::Sweep(done)).is_ok() {
+            let _ = wait.recv();
+        }
+    }
 }
 
 /// The page names or renumbers a task. Best effort; the last one wins.
