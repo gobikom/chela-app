@@ -602,6 +602,14 @@ impl Changer {
         })
     }
 
+    /// What the running chela was started with, and whether it does ask.
+    fn running(&self) -> SafetyLevel {
+        SafetyLevel {
+            sandbox: self.safety.level.sandbox,
+            ask: self.info.ask == crate::folder::AskCommands::On,
+        }
+    }
+
     /// What the chat says about asking, for a chela started again on `channel` at `level`.
     fn asking(
         &mut self,
@@ -1438,7 +1446,10 @@ async fn drive(
             }
             command = next_command(&mut commands, &mut backlog, &mut held, holding) => {
                 let Some((command, was_held)) = command else { break };
-                if holding && let UiCommand::Prompt { ticket, .. } = &command {
+                // One that arrives while held ones are being let go waits its turn behind them.
+                if (holding || (!was_held && !held.is_empty()))
+                    && let UiCommand::Prompt { ticket, .. } = &command
+                {
                     let ticket = *ticket;
                     if held.len() < MAX_HELD {
                         held.push_back(command);
@@ -1480,9 +1491,17 @@ async fn drive(
                     fail("agent_stopped");
                     continue;
                 };
+                // The last word on the access a prompt was sent with (#568), whether it was held or not.
+                // A chat whose level is not known cannot keep a promise about it.
+                if let UiCommand::Prompt { limit: Some(limit), ticket, .. } = &command
+                    && changer.as_ref().is_none_or(|c| c.running().allows_more_than(*limit))
+                {
+                    tell(*ticket, PromptFate::NotSent);
+                    continue;
+                }
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text, skill, shown, ticket } => {
+                    UiCommand::Prompt { text, skill, shown, ticket, limit: _ } => {
                         // What the journal keeps if the prompt reaches chela (#488): never the attachment.
                         let journaled = state.journal.as_ref().map(|_| (text.clone(), shown));
                         // Bound to this frame's id, so only an ack for it can drop its baseline.
@@ -1535,15 +1554,7 @@ async fn drive(
                         }
                         result
                     }
-                    UiCommand::SetSafety { sandbox, ask, confirm_allow_all } => {
-                        // A held prompt was sent for the change that waits: before a looser pick it goes back (#568).
-                        if changer.as_ref().is_some_and(|c| c.safety.loosens(sandbox, ask, confirm_allow_all)) {
-                            for command in held.drain(..) {
-                                if let UiCommand::Prompt { ticket, .. } = command {
-                                    tell(ticket, PromptFate::NotSent);
-                                }
-                            }
-                        }
+                    UiCommand::SetSafety { sandbox, ask, confirm_allow_all, drop_asking } => {
                         match changer.as_mut() {
                             Some(c) => match c.safety.pick(sandbox, ask, confirm_allow_all) {
                                 Ok(()) => {
@@ -1554,6 +1565,18 @@ async fn drive(
                                         c.info.ask = crate::folder::AskCommands::Off;
                                         c.safety.remember_asking(false);
                                         state.published.send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
+                                    }
+                                    // A held prompt keeps its limit, made stricter by a stricter pick.
+                                    // Only the person takes it higher: the level in use raises it to
+                                    // that, "without asking" drops the asking alone.
+                                    let picked = SafetyLevel { sandbox, ask: ask && sandbox != SandboxPreset::AllowAll };
+                                    let taken_back = !drop_asking && picked == c.safety.level;
+                                    let running = c.running();
+                                    for limit in limits_of(&mut held) {
+                                        if drop_asking {
+                                            limit.ask = false;
+                                        }
+                                        *limit = if taken_back { running } else { limit.strictest(picked) };
                                     }
                                     state.safety.send_replace(Some(c.safety.event(None)));
                                 }
@@ -1566,6 +1589,8 @@ async fn drive(
                     UiCommand::CancelSafety {} => {
                         if let Some(c) = changer.as_mut() {
                             c.safety.cancel();
+                            let running = c.running();
+                            limits_of(&mut held).for_each(|limit| *limit = running);
                             state.safety.send_replace(Some(c.safety.event(None)));
                         }
                         Ok(())
@@ -1823,8 +1848,17 @@ async fn drive(
     stop(StopRequest::DriverEnded);
 }
 
+/// The limits of the prompts that are held.
+fn limits_of(held: &mut VecDeque<UiCommand>) -> impl Iterator<Item = &mut SafetyLevel> {
+    held.iter_mut().filter_map(|command| match command {
+        UiCommand::Prompt { limit, .. } => limit.as_mut(),
+        _ => None,
+    })
+}
+
 /// The next command, and whether it is a prompt that was held: first what arrived while chela was
-/// being started again, then one held back once nothing holds it, else the next to arrive.
+/// being started again, then one held back once nothing holds it, else the next to arrive. What
+/// has arrived goes before a held prompt: a pick made while chela was starting is heard first.
 async fn next_command(
     commands: &mut mpsc::Receiver<UiCommand>,
     backlog: &mut VecDeque<UiCommand>,
@@ -1834,8 +1868,11 @@ async fn next_command(
     if let Some(command) = backlog.pop_front() {
         return Some((command, false));
     }
-    if !holding && let Some(command) = held.pop_front() {
-        return Some((command, true));
+    if !holding && !held.is_empty() {
+        if let Ok(command) = commands.try_recv() {
+            return Some((command, false));
+        }
+        return held.pop_front().map(|command| (command, true));
     }
     commands.recv().await.map(|command| (command, false))
 }
@@ -2575,6 +2612,7 @@ mod tests {
             shown: None,
             text: "go".into(),
             skill: None,
+            limit: None,
         })
         .await
         .unwrap();
@@ -2659,6 +2697,7 @@ mod tests {
                 text: "typed".into(),
                 note: Some(Note::ClaudeCode),
             }),
+            limit: None,
         })
         .await
         .unwrap();
@@ -2776,6 +2815,7 @@ mod tests {
                 text: "never delivered".into(),
                 note: None,
             }),
+            limit: None,
         })
         .await
         .unwrap();
@@ -2858,6 +2898,7 @@ mod tests {
             shown: None,
             text: "x".into(),
             skill: Some("nope".into()),
+            limit: None,
         })
         .await
         .unwrap();
@@ -2885,6 +2926,7 @@ mod tests {
             shown: None,
             text: "again".into(),
             skill: None,
+            limit: None,
         })
         .await
         .unwrap();
@@ -2928,6 +2970,7 @@ mod tests {
                 shown: None,
                 text: "fixture".into(),
                 skill: None,
+                limit: None,
             };
             send.send(prompt()).await.unwrap();
             let receive = |mut events: broadcast::Receiver<UiEvent>| async move {

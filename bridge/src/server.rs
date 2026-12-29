@@ -8,8 +8,8 @@ use crate::{
     lifecycle::{Handle, SANDBOX_NOTICE},
     preview::Refusal,
     protocol::{
-        ActivityCategory, MAX_TEXT, ModelSwitchCode, Ticket, UiCommand, UiEvent, parse_command,
-        valid_skill_prompt,
+        ActivityCategory, MAX_TEXT, ModelSwitchCode, SafetyLevel, Ticket, UiCommand, UiEvent,
+        parse_command, valid_skill_prompt,
     },
 };
 use axum::{
@@ -462,6 +462,9 @@ enum ManagedCommand {
         /// What the bubble shows when it differs from `text` (#488); for the host's journal only.
         #[serde(default)]
         shown: Option<crate::journal::Shown>,
+        /// The loosest Safety level this prompt may be written at (#568).
+        #[serde(default)]
+        limit: Option<SafetyLevel>,
     },
 }
 
@@ -475,17 +478,21 @@ fn parse_controller_command(
             text,
             skill,
             shown,
+            limit,
         }) = serde_json::from_str(raw)
     {
         return (valid_skill_prompt(&text, skill.as_deref())
             && shown
                 .as_ref()
-                .is_none_or(|s| s.text.len() <= crate::journal::SHOWN_MAX))
+                .is_none_or(|s| s.text.len() <= crate::journal::SHOWN_MAX)
+            // The level the app never offers cannot be a limit either.
+            && limit.is_none_or(|l| l.sandbox != crate::wire::SandboxPreset::DangerFullAccess))
         .then_some((
             UiCommand::Prompt {
                 text,
                 skill,
                 shown,
+                limit,
                 // The socket is filled in by the loop that read it.
                 ticket: Some(Ticket {
                     socket: 0,

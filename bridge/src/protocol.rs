@@ -100,6 +100,10 @@ pub enum UiCommand {
         /// Whom to tell if it does not go straight to chela (#559); only the managed envelope sets it.
         #[serde(skip)]
         ticket: Option<Ticket>,
+        /// The loosest level chela may be running at when this is written (#568); at any looser one it is
+        /// not written. Only the managed envelope sets it; without one, the level is not looked at.
+        #[serde(skip)]
+        limit: Option<SafetyLevel>,
     },
     /// `nonce`: the card nonce of the `approval_asked` this answers (#251). A reply whose nonce
     /// is not that of the card pending for `id` is refused with `stale_approval`.
@@ -140,6 +144,10 @@ pub enum UiCommand {
         /// Required to pick Allow all, at every pick.
         #[serde(default)]
         confirm_allow_all: bool,
+        /// "Try again without asking": held prompts no longer need chela to ask, and keep the rest of their
+        /// limit (#568).
+        #[serde(default)]
+        drop_asking: bool,
     },
     /// Drop the waiting Safety change.
     CancelSafety {},
@@ -150,7 +158,8 @@ pub enum UiCommand {
 }
 
 /// A Safety level: chela's preset (Allow all included) and "Ask before running commands".
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SafetyLevel {
     pub sandbox: SandboxPreset,
     pub ask: bool,
@@ -928,7 +937,8 @@ mod tests {
                 ticket: None,
                 shown: None,
                 text: "hi".into(),
-                skill: None
+                skill: None,
+                limit: None
             })
         );
         assert_eq!(
@@ -937,7 +947,8 @@ mod tests {
                 ticket: None,
                 shown: None,
                 text: "fix it".into(),
-                skill: Some("review:quick".into())
+                skill: Some("review:quick".into()),
+                limit: None
             })
         );
         // The arguments of a skill may be blank (chela's `$ARGUMENTS`); a plain prompt may not.

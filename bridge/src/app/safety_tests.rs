@@ -218,6 +218,7 @@ impl Task {
             text: text.into(),
             skill: None,
             shown: None,
+            limit: None,
         })
         .await;
     }
@@ -229,6 +230,7 @@ impl Task {
             text: text.into(),
             skill: None,
             shown: None,
+            limit: None,
         })
         .await;
     }
@@ -270,6 +272,7 @@ impl Task {
             sandbox,
             ask,
             confirm_allow_all: sandbox == AllowAll,
+            drop_asking: false,
         })
         .await;
     }
@@ -303,6 +306,7 @@ impl Task {
             sandbox,
             ask: false,
             confirm_allow_all: sandbox == AllowAll,
+            drop_asking: false,
         })
         .await;
     }
@@ -420,6 +424,7 @@ async fn allow_all_without_its_confirmation_is_refused_and_a_bot_has_no_change()
         sandbox: AllowAll,
         ask: false,
         confirm_allow_all: false,
+        drop_asking: false,
     })
     .await;
     assert_eq!(task.error().await, "confirm_required");
