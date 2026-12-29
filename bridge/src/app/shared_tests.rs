@@ -131,8 +131,10 @@ fn received_frames(dir: &Path) -> Vec<Value> {
     std::fs::read_to_string(dir.join("received"))
         .unwrap()
         .lines()
-        .map(|line| {
-            let frame: Value = serde_json::from_str(line).unwrap();
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        // What a close writes.
+        .filter(|frame| frame["type"] != "end" && frame["type"] != "interrupt")
+        .map(|frame| {
             assert_eq!(frame["type"], "prompt");
             frame
         })

@@ -56,8 +56,10 @@ const END_DEADLINE: u8 = 3;
 const DRIVER_ENDED: u8 = 4;
 const SUPERVISOR_STOP: u8 = 5;
 const OWNER_DROPPED: u8 = 6;
+/// The child was asked to end by itself: no new command, and it is killed at `close_by`.
+const CLOSING: u8 = 1 << 6;
 const COMMANDS_RETIRED: u8 = 1 << 7;
-const STOP_CAUSE_MASK: u8 = !COMMANDS_RETIRED;
+const STOP_CAUSE_MASK: u8 = !(COMMANDS_RETIRED | CLOSING);
 
 /// Request causes that can be published across threads in one atomic operation.
 #[derive(Clone, Copy, Debug)]
@@ -185,6 +187,8 @@ struct Shared {
     state: Mutex<State>,
     terminal: OnceLock<TerminalRecord>,
     stop_cause: AtomicU8,
+    /// When a child that was asked to end by itself is killed; only ever moved earlier.
+    close_by: Mutex<Option<Instant>>,
     changed: Condvar,
     notify: Notify,
     #[cfg(all(test, unix))]
@@ -217,6 +221,10 @@ impl Shared {
     // Poison is tolerated everywhere: `State` is `Copy` and assigned whole, so never torn.
     fn get(&self) -> State {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn close_by(&self) -> std::sync::MutexGuard<'_, Option<Instant>> {
+        self.close_by.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn requested_stop(&self) -> Option<StopCause> {
@@ -409,6 +417,8 @@ struct View {
     replacing: bool,
     /// The task's chela is being stopped for good.
     closed: bool,
+    /// And it is given time to end by itself first: the driver is to close it.
+    closing: bool,
 }
 
 struct Followed {
@@ -424,8 +434,12 @@ impl Followed {
         self.moved.send_modify(|n| *n += 1);
     }
 
+    fn view(&self) -> std::sync::MutexGuard<'_, View> {
+        self.view.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn get(&self) -> (Observer, bool) {
-        let view = self.view.lock().unwrap_or_else(|e| e.into_inner());
+        let view = self.view();
         (view.current.clone(), view.replacing)
     }
 }
@@ -444,6 +458,7 @@ impl Slot {
                 current: owner.observer(),
                 replacing: false,
                 closed: false,
+                closing: false,
             }),
             changed: Condvar::new(),
             moved: tokio::sync::watch::channel(0).0,
@@ -483,6 +498,28 @@ impl Slot {
         owner.0.stop_with_cause(cause);
     }
 
+    /// Ends the task's chela for good, giving it `grace` to end by itself: no replacement
+    /// starts and no command is claimed after this.
+    pub(crate) fn close_within(&self, grace: Duration) {
+        let mut owner = self.owner();
+        owner.1 = true;
+        owner.0.close_within(grace);
+        self.followed.update(|view| {
+            view.closed = true;
+            view.closing = true;
+        });
+    }
+
+    /// The driver is to close chela.
+    pub(crate) fn closing(&self) -> bool {
+        self.followed.view().closing
+    }
+
+    /// Changes whenever [`Slot::closing`] may have.
+    pub(crate) fn moves(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.followed.moved.subscribe()
+    }
+
     pub(crate) fn closed(&self) -> bool {
         self.owner().1
     }
@@ -509,7 +546,13 @@ impl Slot {
         self.followed.update(|view| view.current = new.observer());
         owner.0 = new;
         if owner.1 {
-            owner.0.stop();
+            // Closing: the caller drops the new child's input, so it ends by itself and
+            // releases the session it just took.
+            if self.closing() {
+                owner.0.close_within(crate::lifecycle::CLOSE_GRACE);
+            } else {
+                owner.0.stop();
+            }
         }
         !owner.1
     }
@@ -538,6 +581,7 @@ impl Watched {
                 current: observer,
                 replacing: false,
                 closed: false,
+                closing: false,
             }),
             changed: Condvar::new(),
             moved: tokio::sync::watch::channel(0).0,
@@ -643,6 +687,21 @@ impl Owner {
         self.publish_stop(cause as u8);
     }
 
+    /// The child is to end by itself (the driver closes its input): no new command starts, and
+    /// the owner thread kills it if it is still there after `grace`, with or without a runtime.
+    /// Idempotent and non-blocking; a later call can only shorten the time.
+    pub(crate) fn close_within(&self, grace: Duration) {
+        let by = Instant::now() + grace;
+        {
+            let mut close_by = self.observer.0.close_by();
+            *close_by = Some(close_by.map_or(by, |old| old.min(by)));
+        }
+        self.observer
+            .0
+            .stop_cause
+            .fetch_or(CLOSING, Ordering::Relaxed);
+    }
+
     /// `true` once cleanup has been selected by either side; never reset.
     pub fn stop_requested(&self) -> bool {
         self.observer.0.stop_cause.load(Ordering::Relaxed) & STOP_CAUSE_MASK != NO_STOP
@@ -687,6 +746,18 @@ impl Supervisor {
         }
     }
 
+    /// The child was asked to end by itself.
+    pub(crate) fn closing(&self) -> bool {
+        self.shared.close_by().is_some()
+    }
+
+    /// The time it had for that has passed.
+    pub(crate) fn close_overdue(&self) -> bool {
+        self.shared
+            .close_by()
+            .is_some_and(|by| Instant::now() >= by)
+    }
+
     /// The budget `pair` validated; read-only, so it cannot leave the bounds afterwards.
     pub fn policy(&self) -> Policy {
         self.policy
@@ -729,6 +800,7 @@ pub(crate) fn pair(policy: Policy) -> io::Result<(Owner, Supervisor)> {
         state: Mutex::new(State::Starting),
         terminal: OnceLock::new(),
         stop_cause: AtomicU8::new(NO_STOP),
+        close_by: Mutex::new(None),
         changed: Condvar::new(),
         notify: Notify::new(),
         #[cfg(all(test, unix))]
