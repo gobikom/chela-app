@@ -154,7 +154,7 @@ function createQueue(task: TaskStore): Queue {
     if (owed && !s.running && s.strayEnds !== was.strayEnds) { owed = false; lost = true; }
     if (owed && !s.running) {
       const status = prompt?.promptStatus;
-      const gone = was.messages.some((m) => m.role === "user" && m.id !== last?.ref && !s.messages.some((n) => n.id === m.id));
+      const gone = was.messages.some((m) => m.role === "user" && !s.messages.some((n) => n.id === m.id));
       if (status === "unknown" || gone || (s.error !== null && s.error !== was.error)) { owed = false; lost = true; }
     }
     // Let go by the bridge after a change: written now, and its reply has not started.
@@ -192,7 +192,6 @@ function createQueue(task: TaskStore): Queue {
 
   /** The one place a message is written from. It leaves the line first. */
   const write = (item: MessageItem, sender: Sender): boolean => {
-    store.setState({ owed: true });
     dispatch({ type: "sent", id: item.id, ref: null });
     const ref = sender.message(item);
     if (ref !== null) dispatch({ type: "sent", id: item.id, ref });
@@ -226,6 +225,7 @@ function createQueue(task: TaskStore): Queue {
         if (task.getState().switching.length === 0) settleModel(task.getState());
       } else if (next?.do === "send" && !sender.blocked) {
         const messages = messagesWaiting(get().items);
+        store.setState({ owed: true });
         if (write(next.item, sender)) { if (messages > 0 && !next.item.first) say("queue.said.sending"); }
         // Why it was not written, unless something larger (chela ended, the connection went) already says.
         else if (get().paused === null || get().paused === "failed") { store.setState({ paused: null }); pause("unsent"); }

@@ -552,8 +552,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (firstPrompt === null || firstPromptSent) return;
     if (firstPromptFailed) queue.dropFirst();
     else if (stopped !== null || connection === "terminal" || connection === "failed") onFirstPromptFailed?.();
-    else queue.addFirst(firstPrompt, firstPromptDisplay, firstPromptLevel);
-  }, [firstPrompt, firstPromptDisplay, firstPromptLevel, firstPromptSent, firstPromptFailed, connection, stopped, queue, onFirstPromptFailed]);
+    else {
+      queue.addFirst(firstPrompt, firstPromptDisplay, firstPromptLevel);
+      // In this same turn where nothing stands in its way.
+      if (interactive) queue.step(sender);
+    }
+  }, [firstPrompt, firstPromptDisplay, firstPromptLevel, firstPromptSent, firstPromptFailed, connection, stopped, online, interactive, queue, sender, onFirstPromptFailed]);
   const writeFirst = (item: MessageItem): string | null => {
     const display = item.first!.display;
     const sent = client.sendPrompt ? client.sendPrompt(item.text, display, undefined, item.limit) : client.send({ type: "prompt", text: item.text });
@@ -694,7 +698,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   outlet.current = {
     message: (item) => {
       if (item.first) return writeFirst(item);
-      return sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files, item.limit) === true ? owner.getState().messages.at(-1)!.id : null;
+      return sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files, item.limit) === true ? owner.getState().messages.at(-1)?.id ?? "" : null;
     },
     model: switchModel,
     safety: sendSafety,
