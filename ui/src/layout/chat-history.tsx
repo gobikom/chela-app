@@ -140,6 +140,9 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   // While the host clears, the queue waits; it resumes with the generation the Clear returned.
   const clearing = useRef(false);
 
+  // Chats written with only their newest part (the page was loaded again while the chat was carried on): read back once saved.
+  const partial = useRef(new Set<string>());
+
   const rowFor = useCallback((historyId: string) => closedTasks.getState().find((row) => row.historyId === historyId), [closedTasks]);
 
   const settle = useCallback((entry: HistoryEntry, result: "saved" | "stale" | "not_saved") => {
@@ -147,6 +150,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     if (result === "stale") return;
     const row = rowFor(entry.id);
     if (row) closedTasks.markUnsaved(row.id, result === "not_saved");
+    if (row && result === "saved" && partial.current.delete(entry.id)) closedTasks.unload(row.id);
     setFailed((now) => {
       if ((result === "not_saved") === now.has(entry.id)) return now;
       const next = new Set(now);
@@ -219,7 +223,23 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     if (closedTasks.getState().some((row) => row.id === input.id)) return;
     // A task the desktop keeps a safety copy of brings its own id: the saved chat and the copy are one (#488).
     const historyId = input.historyId ?? newHistoryId();
-    closedTasks.add({ ...input, historyId });
+    // A chat that was carried on is already a row: the two become one, never two rows of the same chat.
+    const old = rowFor(historyId);
+    // Nothing to keep: the old row stays as it is.
+    if (old && !input.messages.some((m) => m.text.trim() !== "")) return;
+    if (!old) closedTasks.add({ ...input, historyId });
+    else {
+      const first = old.messages?.[0];
+      if (old.unloaded === true || (first && input.messages[0]?.text !== first.text)) partial.current.add(historyId);
+      // Over what one chat may hold, the oldest messages go, never the whole text.
+      let from = 0;
+      while (from < input.messages.length - 1 && !fitsCap(input.messages.slice(from))) from += 1;
+      closedTasks.remove(old.id);
+      closedTasks.add({
+        ...input, historyId, name: input.name ?? old.name, folder: input.folder ?? old.folder, messages: input.messages.slice(from),
+        ...((from > 0 || old.truncated === true) && { truncated: true }),
+      });
+    }
     save(rowFor(historyId));
   }, [closedTasks, rowFor, save]);
 

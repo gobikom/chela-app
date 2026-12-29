@@ -54,7 +54,7 @@ function bytes(messages: readonly { text: string }[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "truncated" | "unsaved" | "unloaded" | "recovered"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "unsaved" | "unloaded" | "recovered"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;
@@ -70,6 +70,8 @@ export type ClosedTasks = {
   load: (rows: readonly ClosedTask[]) => void;
   /** Gives a listed row its messages once the host has read the chat (#511). A row that is gone or already loaded is left alone. */
   fill: (id: TaskId, messages: readonly ClosedMessage[]) => void;
+  /** Drops a row's messages so the host's copy, which is the whole chat, is read when it is opened. */
+  unload: (id: TaskId) => void;
   /** Ties a row to its stored chat. */
   setHistoryId: (id: TaskId, historyId: string) => void;
   /** Marks a row the desktop could not save (or clears the mark once it could). */
@@ -130,6 +132,9 @@ export function createClosedTasks(): ClosedTasks {
         delete next.unloaded;
         return next;
       }));
+    },
+    unload: (id) => {
+      if (list.some((row) => row.id === id && row.messages !== null)) set(list.map((row) => row.id === id && row.messages !== null ? { ...row, messages: [], unloaded: true } : row));
     },
     remove: (id) => { if (list.some((row) => row.id === id)) set(list.filter((row) => row.id !== id)); },
     load: (rows) => {

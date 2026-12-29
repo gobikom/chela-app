@@ -1,0 +1,372 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearHistory, continueInfo, dismissRestored, getHistory, labelHistory, listHistory, putHistory, quitReady, removeHistory, type ContinueInfo, type HistoryEntry, type StoredChat, type StoredSummary } from "../bridge/chat-history";
+import i18n from "../i18n";
+import en from "../i18n/en.json";
+import th from "../i18n/th.json";
+import { ManagedApp } from "../ManagedApp";
+import { FixtureSocket } from "../test/fixture-socket";
+
+vi.mock("../bridge/chat-history", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../bridge/chat-history")>()),
+  listHistory: vi.fn(), getHistory: vi.fn(), putHistory: vi.fn(), removeHistory: vi.fn(), clearHistory: vi.fn(), dismissHistoryNotice: vi.fn(), quitReady: vi.fn(), labelHistory: vi.fn(), dismissRestored: vi.fn(), continueInfo: vi.fn(),
+}));
+
+const first = "0000000000000001";
+const second = "0000000000000002";
+const H = "1".padStart(32, "0");
+const chat = (extra: Partial<StoredChat> = {}): StoredChat => ({
+  version: 1, id: H, source: "closed", number: 7, name: null, folder: "~/shop", closedAt: Date.now() - 60_000,
+  truncated: false, tooLong: false, messages: [{ role: "user", text: "the code word is teal" }, { role: "assistant", text: "Noted." }], ...extra,
+});
+const summaryOf = ({ messages, ...rest }: StoredChat): StoredSummary => ({ ...rest, messageCount: messages.length });
+function host(chats: StoredChat[] = [chat()]) {
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: chats.map(summaryOf), restored: [] });
+  vi.mocked(getHistory).mockImplementation(async (id) => chats.find((c) => c.id === id) ?? "failed");
+}
+const says = (state: ContinueInfo["state"], folder: string | null = "shop") => vi.mocked(continueInfo).mockResolvedValue({ state, folder });
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+  host();
+  says("yes");
+  vi.mocked(putHistory).mockResolvedValue("saved");
+  vi.mocked(removeHistory).mockResolvedValue("removed");
+  vi.mocked(clearHistory).mockResolvedValue({ cleared: true, generation: 2 });
+  vi.mocked(quitReady).mockResolvedValue(undefined);
+  vi.mocked(labelHistory).mockResolvedValue(undefined);
+  vi.mocked(dismissRestored).mockResolvedValue(undefined);
+});
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+function app(tasks: object[] = []) {
+  const sockets = new Map<string, FixtureSocket>();
+  render(<ManagedApp token="fixture" open={(url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; }} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  const snapshot = (list: object[], extra: object = {}) => act(() => management.frame({ type: "snapshot", tasks: list, sandbox_choice: true, ...extra }));
+  snapshot(tasks);
+  const creates = () => management.sent.map((l) => JSON.parse(l) as Record<string, unknown>).filter((c) => c.type === "create");
+  const closes = () => management.sent.map((l) => JSON.parse(l) as Record<string, unknown>).filter((c) => c.type === "close");
+  const result = (disposition: string, operation = "create", id = creates().at(-1)!.request as string) => act(() => management.frame({ type: "result", operation, id, disposition }));
+  const socket = (task = first) => sockets.get(`ws://127.0.0.1:44125/task/${task}/ws`)!;
+  return { management, sockets, snapshot, creates, closes, result, socket };
+}
+type App = ReturnType<typeof app>;
+
+const q = <T extends Element = HTMLElement>(selector: string) => document.querySelector(selector) as unknown as T;
+const rows = () => Array.from(document.querySelectorAll<HTMLElement>("[data-closed-task]"));
+const bar = () => q("[data-resume-continue]");
+const box = () => within(q("[data-closed-view]")).queryByRole("textbox", { name: "Message to chela" });
+async function openChat(index = 0) {
+  await waitFor(() => expect(rows().length).toBeGreaterThan(index));
+  await userEvent.click(rows()[index]!);
+  await screen.findByText("Noted.");
+}
+async function press() {
+  await waitFor(() => expect(bar()).not.toBeNull());
+  await userEvent.click(bar());
+}
+/** Press, and the host takes it: the task is listed ready and its socket is open and has said which chat it carries. */
+async function carryOn(it: App, task = first, history: string | undefined = H) {
+  await press();
+  const request = it.creates().at(-1)!.request as string;
+  it.result("accepted");
+  it.snapshot([{ task, request, phase: "ready" }]);
+  const socket = it.socket(task);
+  act(() => {
+    socket.onopen?.();
+    socket.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null, ...(history && { history_id: history }) });
+  });
+  return socket;
+}
+const say = async (socket: FixtureSocket, text: string, reply: string) => {
+  await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), `${text}{Enter}`);
+  const id = socket.sent.map((l) => JSON.parse(l) as { type: string; id?: number }).filter((c) => c.type === "managed_prompt").at(-1)!.id!;
+  act(() => { socket.frame({ type: "managed_prompt_queued", id }); });
+  act(() => { socket.frame({ type: "turn_started" }); socket.frame({ type: "text", text: reply }); socket.frame({ type: "turn_ended", stop_reason: "done" }); });
+};
+async function close(it: App, task = first) {
+  await userEvent.click(q('[data-task-action="close"]'));
+  it.result("accepted", "close", task);
+  it.snapshot([]);
+}
+const puts = () => vi.mocked(putHistory).mock.calls.map(([entry]) => entry as HistoryEntry);
+const home = async () => {
+  await waitFor(() => expect(screen.queryAllByRole("tab")).toHaveLength(0));
+  await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+};
+
+describe("a chat chela can carry on", () => {
+  it("offers one button with the folder's short name, and no copy box", async () => {
+    app();
+    await openChat();
+    await waitFor(() => expect(bar()).toHaveTextContent(en["resume.button"]));
+    expect(q("[data-resume-bar]")).toHaveTextContent(en["resume.title"]);
+    expect(q("[data-resume-bar]")).toHaveTextContent(en["resume.body"].replace("{{folder}}", "shop"));
+    expect(box()).toBeNull();
+    expect(continueInfo).toHaveBeenCalledWith(H);
+  });
+
+  it("asks the host by history id only, once, however often it is pressed", async () => {
+    const it_ = app();
+    await openChat();
+    await press();
+    await userEvent.click(bar());
+    await userEvent.click(bar());
+    expect(it_.creates()).toHaveLength(1);
+    const sent = it_.creates()[0]!;
+    expect(sent.continue_chat).toBe(H);
+    expect(sent).not.toHaveProperty("folder");
+    expect(sent.sandbox).toBe("workspace-write");
+    expect(bar()).toHaveTextContent(en["resume.starting"]);
+    expect(bar()).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("shows the earlier messages above a ready message box, and lists no second row", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true"));
+    const panel = q(`#panel-${first}`);
+    expect(within(panel).getByText("the code word is teal")).toBeInTheDocument();
+    expect(within(panel).getByText("Noted.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveFocus());
+    // Nothing of the old chat is sent again: chela has it.
+    expect(socket.sent.some((l) => l.includes("managed_prompt"))).toBe(false);
+    await userEvent.click(screen.SENTINEL);
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("closes into one row, under the same id, holding old and new messages; and can be carried on again", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "what is it?", "teal");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.id).toBe(H);
+    expect(puts()[0]!.messages.map((m) => m.text)).toEqual(["the code word is teal", "Noted.", "what is it?", "teal"]);
+    await home();
+    expect(rows()).toHaveLength(1);
+    // Carried on again from that row.
+    await openChat();
+    const again = await carryOn(it_, second);
+    await say(again, "and now?", "still teal");
+    await close(it_, second);
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(puts()[1]!.messages.map((m) => m.text)).toEqual(["the code word is teal", "Noted.", "what is it?", "teal", "and now?", "still teal"]);
+    await home();
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("keeps the one row under the chat's id even before the task has said it", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_, first, undefined);
+    await say(socket, "more", "ok");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.id).toBe(H);
+    await home();
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("a failed save keeps the whole chat in memory, on its one row", async () => {
+    vi.mocked(putHistory).mockResolvedValue("not_saved");
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "more", "ok");
+    await close(it_);
+    await home();
+    expect(rows()).toHaveLength(1);
+    await userEvent.click(rows()[0]!);
+    expect(await screen.findByText("the code word is teal")).toBeVisible();
+    expect(screen.getByText("more")).toBeVisible();
+  });
+
+  it("over the size cap, the oldest messages go and the newest stay", async () => {
+    host([chat({ messages: [{ role: "user", text: "old ".repeat(400_000) }, { role: "assistant", text: "Noted." }] })]);
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "big", "x".repeat(600_000));
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.tooLong).toBe(false);
+    expect(puts()[0]!.truncated).toBe(true);
+    expect(puts()[0]!.messages.map((m) => m.text.slice(0, 6))).toEqual(["Noted.", "big", "xxxxxx"]);
+  });
+
+  it("after the page was loaded again, the saved chat is read back from the host, not shown with its newest part only", async () => {
+    // A task already open that carries H: this page never had its earlier messages.
+    const it_ = app([{ task: first, request: null, phase: "ready" }]);
+    const socket = it_.socket();
+    act(() => { socket.onopen?.(); socket.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null, history_id: H }); });
+    act(() => { socket.frame({ type: "turn_started" }); socket.frame({ type: "text", text: "new reply" }); socket.frame({ type: "turn_ended", stop_reason: "done" }); });
+    await userEvent.click(screen.SENTINEL);
+    await waitFor(() => expect(listHistory).toHaveBeenCalled());
+    expect(rows()).toHaveLength(0);
+    await userEvent.click(screen.getByRole("tab"));
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    host([chat({ messages: [...chat().messages, { role: "assistant", text: "new reply" }] })]);
+    await home();
+    expect(rows()).toHaveLength(1);
+    await userEvent.click(rows()[0]!);
+    expect(await screen.findByText("the code word is teal")).toBeVisible();
+    expect(getHistory).toHaveBeenCalledWith(H);
+  });
+
+  it("Clear while it is open removes the earlier chat; closing the task saves it whole again", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await userEvent.click(screen.getByRole("button", { name: "Settings", exact: true }));
+    await userEvent.click(screen.getByRole("tab", { name: "Chat history" }));
+    await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear"] }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("chela keeps its own copy");
+    await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear_yes"] }));
+    await waitFor(() => expect(clearHistory).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    await say(socket, "after clear", "ok");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.messages.map((m) => m.text)).toEqual(["the code word is teal", "Noted.", "after clear", "ok"]);
+  });
+
+  it("Remove says that chela keeps its own copy", async () => {
+    app();
+    await openChat();
+    expect(q("[data-closed-own-copy]")).toHaveTextContent(en["resume.remove_note"]);
+  });
+});
+
+describe("a chat chela cannot carry on", () => {
+  it("with no usable id file: today's copy box, unchanged", async () => {
+    says("no", null);
+    app();
+    await openChat();
+    await waitFor(() => expect(box()).not.toBeNull());
+    expect(bar()).toBeNull();
+    expect(q("[data-resume-notice]")).toBeNull();
+    expect(q("[data-continue]")).not.toBeNull();
+  });
+
+  it("with the folder gone: says chela no longer remembers, above the copy box, in Thai too", async () => {
+    await i18n.changeLanguage("th");
+    says("gone");
+    app();
+    await openChat();
+    await waitFor(() => expect(q('[data-resume-notice="gone"]')).toHaveTextContent(th["resume.gone_title"]));
+    expect(bar()).toBeNull();
+    expect(q("[data-continue]")).not.toBeNull();
+  });
+
+  /** The host takes the press, then chela refuses the start. */
+  async function refuse(it_: App, reason: "unknown" | "in_use", task = first) {
+    await press();
+    const request = it_.creates().at(-1)!.request as string;
+    it_.result("accepted");
+    it_.snapshot([{ task, request, phase: "failed" }], { failed: task, continue_failed: [{ task, reason }] });
+  }
+
+  it("chela no longer knows it: the failed task goes away by itself and the notice stands above the copy box", async () => {
+    const it_ = app();
+    await openChat();
+    await refuse(it_, "unknown");
+    await waitFor(() => expect(it_.closes()).toEqual([{ type: "close", task: first }]));
+    it_.result("accepted", "close", first);
+    it_.snapshot([], { failed: first, continue_failed: [{ task: first, reason: "unknown" }] });
+    await waitFor(() => expect(q('[data-resume-notice="gone"]')).not.toBeNull());
+    expect(q("[data-continue]")).not.toBeNull();
+    expect(screen.queryByText(en["tabs.phase.failed"])).toBeNull();
+    expect(putHistory).not.toHaveBeenCalled();
+    expect(rows()).toHaveLength(0);
+  });
+
+  it("open somewhere else: Try again presses again, Start a copy instead brings the box", async () => {
+    const it_ = app();
+    await openChat();
+    await refuse(it_, "in_use");
+    await waitFor(() => expect(it_.closes()).toHaveLength(1));
+    it_.result("accepted", "close", first);
+    it_.snapshot([], { continue_failed: [{ task: first, reason: "in_use" }] });
+    await waitFor(() => expect(q('[data-resume-notice="in_use"]')).toHaveTextContent(en["resume.busy_title"]));
+    expect(q("[data-continue]")).toBeNull();
+    await userEvent.click(q("[data-resume-retry]"));
+    expect(it_.creates()).toHaveLength(2);
+    // The same refusal still listed is not read as this press's answer.
+    it_.result("accepted");
+    const request = it_.creates()[1]!.request as string;
+    it_.snapshot([{ task: second, request, phase: "failed" }], { continue_failed: [{ task: first, reason: "in_use" }, { task: second, reason: "in_use" }] });
+    await waitFor(() => expect(it_.closes()).toHaveLength(2));
+    it_.result("accepted", "close", second);
+    it_.snapshot([]);
+    await waitFor(() => expect(q("[data-resume-copy]")).not.toBeNull());
+    await userEvent.click(q("[data-resume-copy]"));
+    await waitFor(() => expect(box()).toHaveFocus());
+    expect(q('[data-resume-notice="in_use"]')).not.toBeNull();
+    expect(q("[data-resume-retry]")).toBeNull();
+  });
+
+  it.each([
+    ["gone", "gone"],
+    ["no", "in_use"],
+  ] as const)("a create that is not taken asks the host why (%s)", async (state, shown) => {
+    const it_ = app();
+    await openChat();
+    await press();
+    says(state);
+    it_.management.manual = true;
+    act(() => it_.management.frame({ type: "rejected", reason: "invalid" }));
+    await waitFor(() => expect(q(`[data-resume-notice="${shown}"]`)).not.toBeNull());
+  });
+
+  it("any other refusal is told in the app's usual words, and the button stays", async () => {
+    const it_ = app();
+    await openChat();
+    await press();
+    it_.management.manual = true;
+    act(() => it_.management.frame({ type: "rejected", reason: "invalid" }));
+    await waitFor(() => expect(within(q("[data-closed-view]")).getByRole("alert")).toHaveTextContent(en["tabs.manager.invalid"]));
+    expect(bar()).toHaveTextContent(en["resume.button"]);
+    await userEvent.click(bar());
+    expect(it_.creates()).toHaveLength(2);
+  });
+
+  it("a task that could not start for another reason is shown with its own error", async () => {
+    const it_ = app();
+    await openChat();
+    await press();
+    const request = it_.creates()[0]!.request as string;
+    it_.result("accepted");
+    it_.snapshot([{ task: first, request, phase: "starting" }]);
+    it_.snapshot([{ task: first, request, phase: "failed" }], { failed: first });
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true"));
+    expect(q("[data-closed-view]")).toBeNull();
+    expect(it_.closes()).toHaveLength(0);
+  });
+
+  it("accepted and then not listed: says it did not start", async () => {
+    const it_ = app();
+    await openChat();
+    await press();
+    it_.result("accepted");
+    it_.snapshot([]);
+    await waitFor(() => expect(within(q("[data-closed-view]")).getByRole("alert")).toHaveTextContent(en["home.not_started"]));
+    expect(bar()).toHaveTextContent(en["resume.button"]);
+  });
+
+  it("with two tasks open the button says why it cannot run", async () => {
+    const it_ = app([{ task: first, request: null, phase: "ready" }, { task: second, request: null, phase: "ready" }]);
+    await userEvent.click(screen.SENTINEL);
+    await openChat();
+    await waitFor(() => expect(bar()).toHaveAttribute("aria-disabled", "true"));
+    expect(q("[data-resume]")).toHaveTextContent(en["tabs.reason.limit"]);
+    await userEvent.click(bar());
+    expect(it_.creates()).toHaveLength(0);
+  });
+});

@@ -143,6 +143,22 @@ export async function putHistory(entry: HistoryEntry, generation: number): Promi
   return word === "saved" || word === "stale" ? word : "not_saved";
 }
 
+export type ContinueInfo = { state: "yes" | "gone" | "no"; folder: string | null };
+
+/**
+ * Whether chela can carry this kept chat on, and the short name of its folder. The host keeps the id and the whole path:
+ * neither comes to the page. Anything unexpected reads as "no" (today's copy box).
+ */
+export async function continueInfo(id: string): Promise<ContinueInfo> {
+  const no: ContinueInfo = { state: "no", folder: null };
+  if (!desktopInvoke()) return no;
+  const answer = await ask({ action: "continue_info", id });
+  if (outcome(answer) !== "continue_info" || !isRecord(answer)) return no;
+  const { state, folder } = answer;
+  if (state !== "yes" && state !== "gone") return no;
+  return { state, folder: typeof folder === "string" && folder !== "" ? folder : null };
+}
+
 /** Deletes one stored chat (and, on the host, refuses any later write of it). Plain web and a host without history have nothing stored. */
 export async function removeHistory(id: string): Promise<"removed" | "failed"> {
   if (!desktopInvoke()) return "removed";

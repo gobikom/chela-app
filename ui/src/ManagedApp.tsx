@@ -118,6 +118,7 @@ function ManagedSession({ token, open }: Props & { token: string }) {
         saving={state.saving}
         startupFailures={state.startupFailures}
         allowAllFailed={state.allowAllFailed}
+        continueFailed={state.continueFailed}
         pendingClose={state.pendingClose}
         acceptedCloses={state.acceptedCloses}
         outcome={state.outcome}

@@ -5,7 +5,7 @@ import { useAttentionNotify, taskForNotification } from "../bridge/attention-not
 import { connect, type Client } from "../bridge/client";
 import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from "../bridge/manager-client";
-import { type AllowAllFailed, type Bot, BOT_LIMIT, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
+import { type AllowAllFailed, type Bot, BOT_LIMIT, type ContinueFailed, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
@@ -48,6 +48,7 @@ import { importedParts, unsafeName } from "./drawable";
 import { useTaskNumbers } from "./taskNumbers";
 import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
 import { ChatHistoryContext, ChatHistoryStatus, ChatImportContext, useChatHistory } from "./chat-history";
+import { useContinueChat } from "./continue-chat";
 import { ImportChatNotice, useImportChat, useImportFound } from "./import-chat";
 import { SaveChatNotice, useHasChat, useSaveChat } from "./save-chat";
 import { Welcome } from "./Welcome";
@@ -259,6 +260,8 @@ type Props = {
   saving?: boolean;
   startupFailures: TaskId[];
   allowAllFailed?: AllowAllFailed[];
+  /** Why chela refused to carry a kept chat on, for the latest ones. */
+  continueFailed?: ContinueFailed[];
   pendingClose?: TaskId;
   acceptedCloses?: TaskId[];
   /** Send the create with the chosen folder (and Safety level, when the host has one); false when it could not be sent. */
@@ -290,7 +293,7 @@ export function ManagedDeck(props: Props) {
   return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
 }
 
-function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = false, startupFailures, allowAllFailed, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
+function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = false, startupFailures, allowAllFailed, continueFailed, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
   reports: Record<TaskId, TaskReport>;
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
@@ -419,6 +422,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const closedList = useClosedTasks(closedTasks);
   const stores = useRef(new Map<TaskId, TaskStore>());
   const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null }>());
+  // The history id a task carries on: set by "Continue this chat" before the task's own info says it.
+  const carriedBy = useRef<(id: TaskId) => string | undefined>(() => undefined);
   tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name ?? null, folder: folderOf(task.task) }); });
   // Where the desktop offers it (#483), closed tasks and imported chats are also kept in a user-only folder: when a task closes, when a chat
   // is imported or refreshed, and at Quit.
@@ -450,7 +455,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const { messages, running, taskInfo, notSent } = store.getState();
     const last = messages.length - 1;
     // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
-    return { id, ...info, ...(taskInfo?.historyId !== undefined && { historyId: taskInfo.historyId }), messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
+    const historyId = carriedBy.current(id) ?? taskInfo?.historyId;
+    return { id, ...info, ...(historyId !== undefined && { historyId }), messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
       ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }), ...queuedAsMessages(store)] };
   }, []);
   // Quit (#483): the desktop asks the page to close every open task through the normal close path (no bot-notes request) and write the chats
@@ -469,6 +475,61 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   }, [closedInputOf, quitHistory]);
   const [viewing, setViewing] = useState<TaskId | null>(null);
   viewingNow.current = viewing;
+  // "Continue this chat": chela carries the viewed chat on. The task is shown once it can take a message.
+  const [wantsComposer, setWantsComposer] = useState<TaskId | null>(null);
+  const startContinue = useCallback((options: Pick<CreateOptions, "continueChat" | "onRequest">) => {
+    // The app's usual choices for a new task; an earlier "Allow all" is never brought back.
+    const sent = create({
+      ...options,
+      ...(safetyMode === "choose" && { sandbox: preset }),
+      ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
+      ...(askAvailable !== undefined && ask !== null && { askCommands: ask }),
+    }) !== false;
+    if (sent) {
+      createSent.current = true;
+      // The chat's page stays while its task starts: without tasks open, the task view is Home only until one appears.
+      show("home");
+    }
+    return sent;
+  }, [create, safetyMode, preset, modelChoice.sendId, askAvailable, ask, show]);
+  const onContinueTask = useCallback((id: TaskId, folder: string | null) => {
+    if (folder !== null && !spoofable(folder)) setFolderByTask((all) => ({ ...all, [id]: basename(folder) }));
+  }, []);
+  const onContinueReady = useCallback((id: TaskId, row: TaskId) => {
+    // Only for someone still looking at the chat they pressed it on.
+    if (viewingNow.current !== row) return;
+    setWantsComposer(id);
+    setViewing(null);
+    setRequested(id);
+    show("tasks");
+  }, [show]);
+  const onContinueError = useCallback((key: string, row: TaskId) => { if (viewingNow.current !== row) setHomeError(key); }, []);
+  const resume = useContinueChat({
+    viewed: closedList.find((row) => row.id === viewing) ?? null, kept: history.kept, tasks, inFlight, outcome, failed: continueFailed,
+    connected, busy, stores: stores.current, create: startContinue, close, onTask: onContinueTask, onReady: onContinueReady, onStartError: onContinueError,
+  });
+  carriedBy.current = resume.historyOf;
+  // A chat that is open again is that task, not also an Earlier chat.
+  const listedClosed = resume.open.size === 0 ? closedList : closedList.filter((row) => row.historyId === undefined || !resume.open.has(row.historyId));
+  useEffect(() => {
+    if (wantsComposer === null) return;
+    // A move to another task gives the wish up.
+    if (section !== "tasks" || current?.task !== wantsComposer) { setWantsComposer(null); return; }
+    // The box can be used only once its task is connected, which the deck is not told about: watch the box itself.
+    const take = () => {
+      const box = document.getElementById(`composer-${wantsComposer}`) as HTMLTextAreaElement | null;
+      if (!box || box.disabled) return;
+      // Never taken from somewhere the person has since moved to.
+      const at = document.activeElement;
+      if (at === null || at === document.body || at.id === `tab-${wantsComposer}`) box.focus();
+      watch.disconnect();
+      setWantsComposer(null);
+    };
+    const watch = new MutationObserver(take);
+    watch.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+    take();
+    return () => watch.disconnect();
+  }, [wantsComposer, section, current?.task]);
   const homeOn = section === "home" || (section === "tasks" && !current);
   const homeOnRef = useRef(false);
   homeOnRef.current = homeOn;
@@ -724,7 +785,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   };
 
   const unlistedFailures = failedNotices.filter((id) =>
-    !tasks.some((task) => task.task === id && startupFailed(task.phase)));
+    !tasks.some((task) => task.task === id && startupFailed(task.phase))
+    // A refused "Continue this chat" is said on that chat's own page.
+    && !continueFailed?.some((refusal) => refusal.task === id));
   const unlistedAll = unlistedFailures.find((id) => startedAll.includes(id));
 
   // Home is always reachable: it says itself why Send cannot run (offline, two tasks open, busy), in words.
@@ -781,7 +844,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       current: section === "tasks" && current?.task === task.task,
       open: () => { setRequested(task.task); show("tasks"); },
     }));
-    const earlier: RecentItem[] = closedList.map((row) => {
+    const earlier: RecentItem[] = listedClosed.map((row) => {
       const name = row.name && !unsafeName(row.name) ? row.name : null;
       const folder = row.folder !== null && !unsafeName(row.folder) ? row.folder : null;
       const imported = importedParts(row);
@@ -1352,7 +1415,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       </TaskView>
       {homeOn && viewedClosed && (
         <ClosedTaskView task={viewedClosed} onBack={backFromClosed} load={closedLoad} onRetry={() => setLoadAttempt((n) => n + 1)}
-          onContinue={(typed, confirmed) => sendContinue(viewedClosed, typed, confirmed)}
+          onContinue={(typed, confirmed) => sendContinue(viewedClosed, typed, confirmed)} resume={resume.footer}
           start={{ folder: continueFolderOf(viewedClosed), recent: chatFolderOf(viewedClosed) !== null && !recent.includes(chatFolderOf(viewedClosed)!) ? [chatFolderOf(viewedClosed)!, ...recent] : recent, onFolder: (folder) => { setContinueFolder({ row: viewedClosed.id, folder }); setPickedFolder(folder); setHomeError(null); }, full: tasks.length >= 2, connected, busy, creating: inFlight, sending: homeSending, error: homeError,
             modelOpen: homeModelOpen, onModelOpened: () => setHomeModelOpen(false) }}
           onRefresh={canRereadChat() ? importChat.refresh : undefined} refreshing={importChat.busy}
@@ -1378,7 +1441,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           }} />
       )}
       {homeOn && !viewedClosed && (
-        <Home closedTasks={closedList} historyKept={history.kept} historyNotices={history.notices} onDismissHistoryNotice={history.dismiss}
+        <Home closedTasks={listedClosed} historyKept={history.kept} historyNotices={history.notices} onDismissHistoryNotice={history.dismiss}
           restored={history.restored} onDismissRestored={() => { history.hideRestored(); document.getElementById("closed-tasks-title")?.focus(); }}
           onOpenClosed={(id) => { const row = closedList.find((r) => r.id === id); if (row) history.viewedRestored(row); setHomeError(null); setViewing(id); }} openTasks={ordered.map((task) => ({
             id: task.task, number: numberOf(task.task), folder: folderOf(task.task),

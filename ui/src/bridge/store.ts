@@ -1,7 +1,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
 import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
-import { composeWithFiles } from "../chat/files-prompt";
+import { composeWithFiles, splitFiles } from "../chat/files-prompt";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -337,6 +337,8 @@ export type State = {
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
   setConnection: (connection: Connection) => void;
+  /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
+  seed: (earlier: readonly Pick<Message, "role" | "text" | "incomplete" | "promptStatus">[]) => void;
   addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
@@ -666,6 +668,21 @@ export function createTaskStore(): TaskStore {
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
         ...(connection === "open" ? { error: null } : afterDrop(s)),
       })),
+    seed: (earlier) => set((s) => {
+      // Negative numbers: they sort before every message made in this task (`savedMessages`).
+      if (earlier.length === 0 || s.messages.some((m) => m.id.startsWith("m-"))) return {};
+      const before = earlier.map(({ role, text, incomplete, promptStatus }, i): Message => {
+        const sent = role === "user" ? splitFiles(text) : null;
+        return {
+          id: `m${i - earlier.length}`, role, text,
+          ...(incomplete === true && { incomplete }),
+          // No receipt can come for an old message any more.
+          ...(promptStatus && { promptStatus: "unknown" as const }),
+          ...(sent && { files: { typed: sent.typed, list: sent.names.map((name) => ({ name, nameOnly: false })) } }),
+        };
+      });
+      return { messages: [...before, ...s.messages] };
+    }),
     addUser: (text, promptStatus, note, earlier, files) => {
       const id = nextId();
       const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };

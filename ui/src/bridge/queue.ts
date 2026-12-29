@@ -159,7 +159,8 @@ function createQueue(task: TaskStore): Queue {
   task.subscribe((s, was) => {
     lastKnown = levelInForce(s) ?? lastKnown;
     const q = store.getState();
-    const prompt = [...s.messages].reverse().find((m) => m.role === "user");
+    // Not a message of a kept chat put above the task (`seed`): nothing was written, so no reply is owed for it.
+    const prompt = [...s.messages].reverse().find((m) => m.role === "user" && !m.id.startsWith("m-"));
     let owed = q.owed;
     if (prompt && s.messages !== was.messages && !was.messages.some((m) => m.id === prompt.id)) owed = true;
     const started = s.running && !was.running;
