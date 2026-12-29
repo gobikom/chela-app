@@ -569,6 +569,10 @@ impl Store {
         })
     }
 
+    pub(super) fn has_saved_chat(&self, id: &str) -> bool {
+        !matches!(std::fs::symlink_metadata(self.path(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }
+
     /// Reads one stored chat whole, for the page to open it (#511). Same strict checks as the list; a file that
     /// is missing or unreadable is `Invalid` (the next list sets an odd one aside).
     pub(crate) fn get(&self, id: &str) -> Result<Entry, HistoryError> {

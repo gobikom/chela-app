@@ -119,7 +119,7 @@ pub(crate) fn continuation(chat: &str) -> Option<Continuation> {
 
 /// One task's writer. Every call is best effort and must not block on the disk.
 pub trait Task: Send + Sync {
-    fn user(&self, text: &str, note: Option<Note>);
+    fn user(&self, text: &str, note: Option<Note>, prompt_id: Option<&str>);
     fn reply(&self, text: &str);
     fn turn(&self, end: TurnEnd);
     /// The task's driver ended: nothing more will be written. The host closes its file, and drops it if it holds no text.
@@ -199,11 +199,11 @@ impl Journal {
     }
 
     /// The prompt chela was just sent: what the person sees of it.
-    pub(crate) fn user(&self, text: &str, shown: Option<&Shown>) {
+    pub(crate) fn user(&self, text: &str, shown: Option<&Shown>, prompt_id: Option<&str>) {
         self.mid_turn.store(true, Ordering::Relaxed);
         match shown {
-            Some(shown) => self.task.user(&shown.text, shown.note),
-            None => self.task.user(text, None),
+            Some(shown) => self.task.user(&shown.text, shown.note, prompt_id),
+            None => self.task.user(text, None, prompt_id),
         }
     }
 
@@ -249,7 +249,7 @@ mod tests {
     struct Log(Mutex<Vec<String>>);
     struct Spy(Arc<Log>);
     impl Task for Spy {
-        fn user(&self, text: &str, note: Option<Note>) {
+        fn user(&self, text: &str, note: Option<Note>, _prompt_id: Option<&str>) {
             self.0
                 .0
                 .lock()
@@ -277,7 +277,7 @@ mod tests {
         let log = Arc::new(Log::default());
         let journal = Journal::with(&Host(log.clone()), "~/w").unwrap();
         if let Some((text, shown)) = prompt {
-            journal.user(text, shown.as_ref());
+            journal.user(text, shown.as_ref(), None);
         }
         for event in events {
             journal.event(event);

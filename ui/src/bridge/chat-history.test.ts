@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearHistory, continueInfo, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
 
@@ -16,6 +17,14 @@ const stored = (n: number, extra: object = {}) => ({
 const entry = (n: number): HistoryEntry => stored(n) as unknown as HistoryEntry;
 
 describe("chat-history bridge", () => {
+  it("sends the shared close request and reads the committed row", async () => {
+    const fixture = JSON.parse(readFileSync("../contract/fixtures/task/history-close.json", "utf8"));
+    const { messages, ...fields } = fixture.entry;
+    const summary = { ...fields, messageCount: messages.length };
+    const invoke = desktop({ outcome: "saved_part", entry: summary });
+    expect(await putHistory(fixture.entry, fixture.generation, fixture.part)).toEqual({ outcome: "saved", entry: summary });
+    expect(invoke).toHaveBeenCalledWith("chat_history", { request: fixture });
+  });
   it("is memory-only on plain web: no call, every answer says so", async () => {
     expect(await listHistory()).toBeNull();
     expect(await putHistory(entry(1), 0)).toBe("not_saved");

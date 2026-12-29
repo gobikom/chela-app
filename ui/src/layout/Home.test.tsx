@@ -199,7 +199,7 @@ it("Send creates the task with the chosen folder, Safety and (non-default) model
   expect(task(second).sent).toHaveLength(0);
   act(() => task(second).onopen?.());
   const prompts = task(second).sent.map((line) => JSON.parse(line) as { type: string; text?: string });
-  expect(prompts).toEqual([{ type: "managed_prompt", id: 1, text: "Tidy this folder" }]);
+  expect(prompts).toEqual([{ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "Tidy this folder" }]);
   // Delivered once: a re-render or reconnect does not send it again.
   act(() => task(second).frame({ type: "turn_started" }));
   expect(task(second).sent).toHaveLength(1);

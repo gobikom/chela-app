@@ -777,7 +777,7 @@ fn the_name_the_prompt_and_a_turns_end_are_synced_and_a_reply_is_not() {
         }),
         None
     );
-    task.user("q", None);
+    task.user("q", None, None);
     task.reply("a");
     task.turn(TurnEnd::Clean);
     while let Ok(cmd) = rx.try_recv() {
@@ -909,7 +909,7 @@ fn the_hook_queues_and_a_full_queue_stops_the_task_at_the_hole() {
         dead: dead.clone(),
         tx,
     };
-    task.user("question", Some(HookNote::Codex)); // 2
+    task.user("question", Some(HookNote::Codex), None); // 2
     task.reply("answer"); // 3
     task.turn(TurnEnd::Clean); // 4
     task.reply("fits"); // 5

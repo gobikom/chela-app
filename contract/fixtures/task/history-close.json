@@ -1,0 +1,24 @@
+{
+  "action": "put",
+  "generation": 0,
+  "entry": {
+    "version": 1,
+    "id": "00000000000000000000000000000801",
+    "source": "closed",
+    "number": 2,
+    "name": null,
+    "folder": "~/shop",
+    "closedAt": 3000,
+    "truncated": false,
+    "tooLong": false,
+    "messages": [
+      { "role": "user", "text": "delivered", "promptStatus": "queued" },
+      { "role": "assistant", "text": "reply" },
+      { "role": "user", "text": "not delivered", "promptStatus": "unknown" }
+    ]
+  },
+  "part": {
+    "whole": false,
+    "promptIds": ["00000000000000000000000000000001", null, "00000000000000000000000000000002"]
+  }
+}

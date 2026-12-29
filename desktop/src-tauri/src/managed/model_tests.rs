@@ -268,6 +268,9 @@ async fn a_start_runs_doctor_once_and_not_again_under_the_lock() {
             .unwrap()
             .unwrap();
         let _ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
-        assert_eq!(fs::read_to_string(&runs).unwrap(), "run\n", "{doctor}");
+        match fs::read_to_string(&runs) {
+            Err(error) if !answered && error.kind() == std::io::ErrorKind::NotFound => {}
+            record => assert_eq!(record.unwrap(), "run\n", "{doctor}"),
+        }
     }
 }

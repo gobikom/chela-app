@@ -10,7 +10,7 @@ export const CLOSED_LIMIT = 50;
 /** The most UTF-8 text one kept chat may hold. */
 export const CLOSED_CHAT_BYTES = 2 * 1024 * 1024;
 
-export type ClosedMessage = Pick<Message, "id" | "role" | "text" | "incomplete" | "promptStatus" | "note">;
+export type ClosedMessage = Pick<Message, "id" | "promptId" | "role" | "text" | "incomplete" | "promptStatus" | "note">;
 /** Where a row came from: a task closed this session, or a chat imported from a Claude Code / Codex file (#352). */
 export type ClosedSource = "closed" | "imported-claude-code" | "imported-codex";
 export type ClosedTask = {
@@ -45,8 +45,8 @@ const encoder = new TextEncoder();
 /** The messages a closed chat keeps, as it keeps them. */
 export function keptMessages(messages: readonly Message[]): ClosedMessage[] {
   return messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
-    .map(({ id, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
-      id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus: promptStatus === "held" ? "unknown" as const : promptStatus }), ...(note && { note }),
+    .map(({ id, promptId, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
+      id, role, text, ...(promptId && { promptId }), ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus: promptStatus === "held" ? "unknown" as const : promptStatus }), ...(note && { note }),
     }));
 }
 
@@ -71,6 +71,7 @@ export type ClosedTasks = {
   getState: () => readonly ClosedTask[];
   /** Keeps the chat of a task that just closed; a task with no text is not kept. Newest first, oldest evicted. */
   add: (input: ClosedInput) => void;
+  replaceSaved: (row: ClosedTask) => void;
   remove: (id: TaskId) => void;
   /** Keeps an imported chat as a row (same list, same cap). Returns its row id. */
   addImported: (input: ImportedInput) => TaskId;
@@ -96,7 +97,11 @@ function newestFirst(a: ClosedTask, b: ClosedTask): number {
   return b.closedAt - a.closedAt || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
 }
 
-export function createClosedTasks(): ClosedTasks {
+export function createClosedTasks(protectedIds: () => ReadonlySet<string> = () => new Set()): ClosedTasks {
+  const cap = (rows: ClosedTask[]) => {
+    const held = protectedIds();
+    return rows.sort(newestFirst).filter((row, at) => at < CLOSED_LIMIT || (row.historyId !== undefined && held.has(row.historyId)));
+  };
   let list: readonly ClosedTask[] = [];
   let imports = 0;
   const listeners = new Set<() => void>();
@@ -109,7 +114,7 @@ export function createClosedTasks(): ClosedTasks {
       if (!messages.some((message) => message.text.trim() !== "")) return;
       const kept = keptMessages(messages);
       const entry: ClosedTask = { ...row, source: "closed", closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
-      set([entry, ...list.filter((old) => old.id !== row.id)].sort(newestFirst).slice(0, CLOSED_LIMIT));
+      set(cap([entry, ...list.filter((old) => old.id !== row.id)]));
     },
     addImported: ({ historyId, source, messages, truncated, importId, origin, importedAt, name, folder }) => {
       imports += 1;
@@ -119,7 +124,7 @@ export function createClosedTasks(): ClosedTasks {
         closedAt: importedAt ?? Date.now(), messages: messages.map(({ id: mid, role, text }): ClosedMessage => ({ id: mid, role, text })),
         truncated, ...(importId !== undefined && { importId }), ...(origin !== undefined && { origin }), ...(historyId !== undefined && { historyId }),
       };
-      set([entry, ...list].sort(newestFirst).slice(0, CLOSED_LIMIT));
+      set(cap([entry, ...list]));
       return id;
     },
     replaceImported: (id, { messages, truncated }) => {
@@ -143,13 +148,14 @@ export function createClosedTasks(): ClosedTasks {
     unload: (id) => {
       if (list.some((row) => row.id === id && row.messages !== null)) set(list.map((row) => row.id === id && row.messages !== null ? { ...row, messages: [], unloaded: true } : row));
     },
+    replaceSaved: (row) => set(cap([row, ...list.filter((old) => old.historyId !== row.historyId)])),
     remove: (id) => { if (list.some((row) => row.id === id)) set(list.filter((row) => row.id !== id)); },
     load: (rows) => {
       // A row already here (kept this session before the list came back) wins over its stored copy.
       const known = new Set(list.map((row) => row.historyId).filter((id) => id !== undefined));
       const fresh = rows.filter((row) => row.historyId === undefined || !known.has(row.historyId));
       if (fresh.length === 0) return;
-      set([...list, ...fresh].sort(newestFirst).slice(0, CLOSED_LIMIT));
+      set(cap([...list, ...fresh]));
     },
     setHistoryId: (id, historyId) => {
       if (list.some((row) => row.id === id && row.historyId !== historyId)) set(list.map((row) => row.id === id ? { ...row, historyId } : row));

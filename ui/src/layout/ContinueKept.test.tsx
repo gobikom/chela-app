@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearHistory, continueInfo, dismissRestored, getHistory, labelHistory, listHistory, putHistory, quitReady, removeHistory, type ContinueInfo, type HistoryEntry, type StoredChat, type StoredSummary } from "../bridge/chat-history";
+import { clearHistory, continueInfo, dismissRestored, getHistory, labelHistory, listHistory, putHistory, quitReady, removeHistory, type PagePart, type ContinueInfo, type HistoryEntry, type StoredChat, type StoredSummary } from "../bridge/chat-history";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -166,7 +166,7 @@ describe("a chat chela can carry on", () => {
     await close(it_, second);
     await waitFor(() => expect(puts()).toHaveLength(2));
     expect(texts(1)).toEqual(["and now?", "still teal"]);
-    expect(parts()[1]).toEqual({ kept: true, whole: true, unsent: [] });
+    expect(parts()[1]).toEqual(identified(1, true));
     await home();
     expect(rows()).toHaveLength(1);
   });
@@ -208,6 +208,51 @@ describe("a chat chela can carry on", () => {
     expect(puts()[0]!.tooLong).toBe(false);
     expect(puts()[0]!.truncated).toBe(true);
     expect(texts().map((t) => t.slice(0, 6))).toEqual(["again", "yyyyyy"]);
+    expect(parts()[0]).toEqual(identified(0, true));
+  });
+
+  it.each([false, true])("keeps the oldest reopened row while another task closes (large base: %s)", async (large) => {
+    const remembered = chat({ truncated: true, closedAt: 1, messages: [
+      { role: "user", text: large ? "x".repeat(1_100_000) : "old question" }, { role: "assistant", text: "Noted." },
+    ] });
+    host([remembered, ...Array.from({ length: 49 }, (_, i) => chat({ id: (i + 2).toString(16).padStart(32, "0"), closedAt: i + 2 }))]);
+    const it_ = app();
+    await openChat(49);
+    const continued = await carryOn(it_);
+    const firstTask = { task: first, request: it_.creates()[0]!.request, phase: "ready" };
+    it_.snapshot([firstTask, { task: second, request: "00000000000000aa", phase: "ready" }]);
+    await userEvent.click(document.getElementById(`tab-${second}`)!);
+    const another = it_.socket(second);
+    act(() => another.onopen?.());
+    await say(another, "other question", "Other reply.");
+    await userEvent.click(q('[data-task-action="close"]'));
+    it_.snapshot([firstTask, { task: second, request: "00000000000000aa", phase: "closing" }]);
+    it_.result("accepted", "close", second);
+    it_.snapshot([firstTask]);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    await say(continued, "more", large ? "y".repeat(1_100_000) : "More reply.");
+    // If the close cannot be saved, the optimistic row still carries the earlier truncation flag.
+    vi.mocked(putHistory).mockResolvedValueOnce("not_saved");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(2));
+    expect(puts()[1]).toMatchObject({ id: H, tooLong: false });
+    expect(parts()[1]).toEqual(identified(1, true));
+    expect(texts(1)).toEqual(["more", large ? "y".repeat(1_100_000) : "More reply."]);
+    await home();
+    await userEvent.click(rows()[0]!);
+    expect(await screen.findByText(en["closed.imported_truncated"])).toBeVisible();
+  });
+
+  it("a latest message too large to send asks the host to keep the journal prefix", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "big", "x".repeat(2_100_000));
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.tooLong).toBe(true);
+    expect(texts()).toEqual([]);
+    expect(parts()[0]).toEqual({ whole: true, promptIds: [] });
   });
 
   it("after the page was loaded again, the saved chat is read back from the host, not shown with its newest part only", async () => {
@@ -554,7 +599,8 @@ describe("Chinese wording", () => {
   });
 });
 
-const parts = () => vi.mocked(putHistory).mock.calls.map((call) => (call as unknown[])[2] as { kept: boolean; whole: boolean; unsent: number[] } | undefined);
+const parts = () => vi.mocked(putHistory).mock.calls.map(([, , part]) => part);
+const identified = (n: number, whole: boolean): PagePart => ({ whole, promptIds: puts()[n]!.messages.map((m) => m.role === "user" ? expect.stringMatching(/^[a-f0-9]{32}$/) : null) });
 const texts = (n = 0) => puts()[n]!.messages.map((m) => m.text);
 const OTHER = "2".padStart(32, "0");
 
@@ -580,13 +626,58 @@ async function ask(socket: FixtureSocket, text: string) {
 }
 
 describe("what the page hands the host at close", () => {
-  it.each([["a carried-on chat", H, true], ["an ordinary chat", OTHER, false]] as const)("R4 %s, page loaded again: says it has not seen it all, and sends only what came since", async (_, id, kept) => {
+  it.each([[H, "held"], [H, "pending"], [OTHER, "held"], [OTHER, "pending"]] as const)("close after a drop preserves prompt identity (%s, %s)", async (history, fate) => {
+    const { it_, socket } = await reloaded(history);
+    await say(socket, "delivered", "reply");
+    await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "not delivered{Enter}");
+    const prompts = socket.sent.map((line) => JSON.parse(line) as { type: string; id: number; prompt_id?: string }).filter((frame) => frame.type === "managed_prompt");
+    if (fate === "held") act(() => socket.frame({ type: "managed_prompt_state", id: prompts[1]!.id, state: "held" }));
+    act(() => socket.onclose?.({ code: 1006 }));
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(texts()).toEqual(["delivered", "reply", "not delivered"]);
+    expect(prompts[0]!.prompt_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(prompts[1]!.prompt_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(parts()[0]).toEqual({ whole: false, promptIds: [prompts[0]!.prompt_id, null, prompts[1]!.prompt_id] });
+  });
+
+  it("a fresh page does not reuse the first prompt identity", async () => {
+    const promptId = async () => {
+      const { socket } = await reloaded(OTHER);
+      await say(socket, "same", "reply");
+      return socket.sent.map((line) => JSON.parse(line) as { type: string; prompt_id?: string }).find((frame) => frame.type === "managed_prompt")?.prompt_id;
+    };
+    const before = await promptId();
+    cleanup();
+    const after = await promptId();
+    expect(before).toMatch(/^[0-9a-f]{32}$/);
+    expect(after).toMatch(/^[0-9a-f]{32}$/);
+    expect(after).not.toBe(before);
+  });
+
+  it("an ordinary journal with nothing said after reload is saved and listed immediately, then Clear removes it", async () => {
+    const { it_ } = await reloaded(OTHER);
+    vi.mocked(putHistory).mockResolvedValue({ outcome: "saved", entry: summaryOf(chat({ id: OTHER, name: "journal chat" })) });
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(texts()).toEqual([]);
+    expect(parts()[0]).toEqual({ whole: false, promptIds: [] });
+    expect(await screen.findByText("journal chat", { exact: true })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Chat history" }));
+    await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear"] }));
+    await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear_yes"] }));
+    await waitFor(() => expect(clearHistory).toHaveBeenCalled());
+    await userEvent.click(q('[data-rail="home"]'));
+    expect(rows()).toHaveLength(0);
+  });
+  it.each([["a carried-on chat", H], ["an ordinary chat", OTHER]] as const)("R4 %s, page loaded again: says it has not seen it all, and sends only what came since", async (_, id) => {
     const { it_, socket } = await reloaded(id);
       await say(socket, "after the reload", "yes");
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(texts()).toEqual(["after the reload", "yes"]);
-    expect(parts()[0]).toEqual({ kept, whole: false, unsent: [] });
+    expect(parts()[0]).toEqual(identified(0, false));
     expect(puts()[0]!.closedAt).toBeGreaterThan(Date.now() - 30_000);
   });
 
@@ -595,7 +686,7 @@ describe("what the page hands the host at close", () => {
       await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(texts()).toEqual([]);
-    expect(parts()[0]).toEqual({ kept: true, whole: false, unsent: [] });
+    expect(parts()[0]).toEqual({ whole: false, promptIds: [] });
     // There may be new words the page never saw, so this close dates the chat.
     expect(puts()[0]!.closedAt).toBeGreaterThan(Date.now() - 30_000);
   });
@@ -608,7 +699,7 @@ describe("what the page hands the host at close", () => {
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(texts()).toEqual(["what is it?", "teal"]);
-    expect(parts()[0]).toEqual({ kept: true, whole: true, unsent: [] });
+    expect(parts()[0]).toEqual(identified(0, true));
   });
 
   it("new words equal to the kept ones are sent all the same", async () => {
@@ -629,7 +720,7 @@ describe("what the page hands the host at close", () => {
     act(() => socket.onclose?.({ code: 1006 }));
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
-    expect(parts()[0]).toMatchObject({ kept: true, whole: false });
+    expect(parts()[0]).toMatchObject({ whole: false });
   });
 
   it("a task whose socket the page took down and put back: not seen it all", async () => {
@@ -644,7 +735,7 @@ describe("what the page hands the host at close", () => {
     act(() => { it_.socket(first).onopen?.(); });
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
-    expect(parts()[0]).toMatchObject({ kept: true, whole: false });
+    expect(parts()[0]).toMatchObject({ whole: false });
   });
 
   it("closed with nothing new said: the kept chat keeps its date", async () => {
@@ -669,10 +760,10 @@ describe("what the page hands the host at close", () => {
     act(() => { socket.frame({ type: "error", code: "events_lost" }); });
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
-    expect(parts()[0]).toMatchObject({ kept: true, whole: false });
+    expect(parts()[0]).toMatchObject({ whole: false });
   });
 
-  it("says which messages chela never got, by their place", async () => {
+  it("identifies both sent prompts and prompts still waiting in the page queue", async () => {
     const it_ = app();
     await openChat();
     const socket = await carryOn(it_);
@@ -682,7 +773,7 @@ describe("what the page hands the host at close", () => {
     await waitFor(() => expect(puts()).toHaveLength(1));
     const at = texts().indexOf("two");
     expect(at).toBeGreaterThan(0);
-    expect(parts()[0]!.unsent).toEqual([at]);
+    expect(parts()[0]).toEqual(identified(0, true));
   });
 
   it("a chat saved apart is saved: no mark, and the kept chat stays listed once", async () => {

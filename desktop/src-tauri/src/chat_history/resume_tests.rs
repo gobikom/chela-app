@@ -127,7 +127,12 @@ impl Fixture {
 }
 
 fn say(core: &mut Core<RealDisk>, j: u32, prompt: &str) {
+    say_with_id(core, j, prompt, None);
+}
+
+fn say_with_id(core: &mut Core<RealDisk>, j: u32, prompt: &str, prompt_id: Option<String>) {
     let mut user = Line::new(Kind::User, 2_000);
+    user.id = prompt_id;
     user.text = Some(prompt.into());
     let mut reply = Line::new(Kind::Reply, 2_001);
     reply.text = Some(format!("re: {prompt}"));
@@ -152,15 +157,26 @@ const NEW: [(Role, &str); 2] = [(Role::User, "new q"), (Role::Assistant, "re: ne
 fn close_of(
     f: &mut Fixture,
     entry: &Entry,
-    kept: bool,
+    continued: bool,
     whole: bool,
 ) -> Result<Written, HistoryError> {
-    let part = PagePart {
-        kept,
-        whole,
-        unsent: Vec::new(),
-    };
-    f.store.put_part(&mut f.st, entry, &part, |_| None)
+    close_with_ids(f, entry, continued, whole, vec![None; entry.messages.len()])
+}
+
+fn close_with_ids(
+    f: &mut Fixture,
+    entry: &Entry,
+    continued: bool,
+    whole: bool,
+    prompt_ids: Vec<Option<String>>,
+) -> Result<Written, HistoryError> {
+    if continued && f.store.links_to(&entry.id).is_empty() && !f.st.tombstones.contains(&entry.id) {
+        let j = crate::chat_history::journal::new_id();
+        f.store.write_link(&j, &entry.id).unwrap();
+        f.core().open(j, None, Arc::default());
+    }
+    f.store
+        .put_part(&mut f.st, entry, &PagePart { whole, prompt_ids }, |_| None)
 }
 
 /// `save`, dying right after chat `n`'s file is renamed into place: the journal and the link are still there.
@@ -291,6 +307,11 @@ fn nothing_said_leaves_the_kept_chat_as_it_was() {
     core.apply(Cmd::Close { id: id(16) });
     assert_eq!(
         (f.files("open-"), f.files("link-"), f.files("engine-")),
+        (1, 1, 1)
+    );
+    close_of(&mut f, &chat(8, 1_000, &[]), true, true).unwrap();
+    assert_eq!(
+        (f.files("open-"), f.files("link-"), f.files("engine-")),
         (0, 0, 1)
     );
     f.relaunch();
@@ -346,11 +367,73 @@ fn remove_takes_the_new_journal_with_the_chat() {
 }
 
 #[test]
+fn close_contract_keeps_every_identified_prompt_once() {
+    let fixture = include_str!("../../../../contract/fixtures/task/history-close.json");
+    for continued in [false, true] {
+        let mut f = Fixture::new(if continued { 0x801 } else { 0x800 });
+        let mut core = f.core();
+        let j = if continued { 0x802 } else { 0x801 };
+        let dead = Arc::default();
+        core.apply(if continued {
+            Cmd::Resume {
+                id: id(j),
+                chat: id(0x801),
+                folder: None,
+                dead,
+            }
+        } else {
+            Cmd::Open {
+                id: id(j),
+                folder: None,
+                dead,
+            }
+        });
+        let records = format!(
+            "{{\"k\":\"user\",\"t\":2000,\"id\":\"{}\",\"text\":\"delivered\"}}\n{{\"k\":\"reply\",\"t\":2001,\"text\":\"reply\"}}\n{{\"k\":\"turn\",\"t\":2002,\"end\":\"clean\"}}\n",
+            id(1),
+        );
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(f.store.open_path(&id(j)))
+            .unwrap()
+            .write_all(records.as_bytes())
+            .unwrap();
+        let request = command::decode(serde_json::from_str(fixture).unwrap());
+        assert!(
+            request.is_ok(),
+            "the host must accept the page close contract"
+        );
+        assert_eq!(
+            handle(&f.store, &mut f.st, request.unwrap()).code(),
+            "saved"
+        );
+        let mut expected = if continued {
+            vec!["old q", "old a"]
+        } else {
+            vec![]
+        };
+        expected.extend(["delivered", "reply", "not delivered"]);
+        assert_eq!(f.texts(0x801), expected);
+        assert!(matches!(
+            f.store
+                .get(&id(0x801))
+                .unwrap()
+                .messages
+                .last()
+                .unwrap()
+                .prompt_status,
+            Some(crate::chat_history::PromptStatus::Unknown)
+        ));
+    }
+}
+
+#[test]
 fn the_writer_forgets_the_new_journal_with_the_chat() {
     let f = Fixture::new(23);
     let mut core = f.carry_on(23, 24, "new q");
     core.apply(Cmd::Forget { id: id(23) });
     say(&mut core, 24, "late");
+    assert!(core.links.is_empty());
     assert_eq!((f.files("open-"), f.files("link-")), (0, 0));
 }
 
@@ -422,8 +505,18 @@ fn the_cap_does_not_evict_a_chat_that_is_open_again() {
 fn a_page_that_lost_the_old_messages_does_not_lose_them_from_the_file() {
     let mut f = Fixture::new(30);
     let claim = f.store.claim(&id(30)).unwrap();
+    let mut core = f.core();
+    core.apply(Cmd::Resume {
+        id: id(130),
+        chat: id(30),
+        folder: None,
+        dead: Arc::default(),
+    });
+    // The journal already has the new turn, even though the page missed the earlier part.
+    say_with_id(&mut core, 130, "new q", Some(id(1)));
+    core.apply(Cmd::Close { id: id(130) });
     let only_new = chat(30, 3_000, &NEW);
-    close_of(&mut f, &only_new, true, false).unwrap();
+    close_with_ids(&mut f, &only_new, true, false, vec![Some(id(1)), None]).unwrap();
     assert_eq!(f.texts(30), BOTH);
     // Writing a whole chat over it (an older page) adds nothing.
     let whole = f.store.get(&id(30)).unwrap();
@@ -852,6 +945,7 @@ fn session(f: &mut Fixture, n: u32, case: &Case, at: usize) -> (usize, bool) {
             let kind = if at % 2 == 0 { Kind::User } else { Kind::Reply };
             let mut line = Line::new(kind, 2_000);
             line.text = Some(text.clone());
+            line.id = (kind == Kind::User).then(|| id(at as u32 + 1));
             core.apply(Cmd::Line {
                 id: id(j),
                 line,
@@ -888,7 +982,11 @@ fn session(f: &mut Fixture, n: u32, case: &Case, at: usize) -> (usize, bool) {
                 })
                 .collect();
             if continued || case.reloaded {
-                close_of(f, &part, continued, !case.reloaded).unwrap();
+                let start = if case.reloaded { 2 } else { 0 };
+                let ids = (start..texts.len())
+                    .map(|at| (at % 2 == 0).then(|| id(at as u32 + 1)))
+                    .collect();
+                close_with_ids(f, &part, continued, !case.reloaded, ids).unwrap();
             } else {
                 f.store.put(&mut f.st, &part).unwrap();
             }
@@ -1073,7 +1171,22 @@ fn r3_a_reloaded_part_that_repeats_the_last_words_does_not_replace_a_shortened_c
         ],
     );
     part.truncated = true;
-    close_of(&mut f, &part, true, false).unwrap();
+    let mut core = f.core();
+    core.apply(Cmd::Resume {
+        id: id(1703),
+        chat: id(703),
+        folder: None,
+        dead: Arc::default(),
+    });
+    turn_with_id(&mut core, 1703, "continue", "Done.", Some(id(1)));
+    close_with_ids(
+        &mut f,
+        &part,
+        true,
+        false,
+        vec![Some(id(1)), None, Some(id(2))],
+    )
+    .unwrap();
     drop(claim);
     assert_eq!(
         f.texts(703),
@@ -1104,9 +1217,16 @@ fn r4_a_part_from_a_reloaded_page_does_not_drop_what_was_said_before_it_ordinary
         dead: Arc::default(),
     });
     say(&mut core, 718, "before reload");
-    say(&mut core, 718, "after reload");
+    say_with_id(&mut core, 718, "after reload", Some(id(2)));
     drop(core);
-    close_of(&mut f, &chat(718, 3_000, &RELOADED), false, false).unwrap();
+    close_with_ids(
+        &mut f,
+        &chat(718, 3_000, &RELOADED),
+        false,
+        false,
+        vec![Some(id(2)), None],
+    )
+    .unwrap();
     f.relaunch();
     assert_eq!(
         f.texts(718),
@@ -1124,9 +1244,16 @@ fn r4_a_part_from_a_reloaded_page_does_not_drop_what_was_said_before_it_continue
     let mut f = Fixture::new(709);
     let claim = f.store.claim(&id(709)).unwrap();
     let mut core = f.carry_on(709, 719, "before reload");
-    say(&mut core, 719, "after reload");
+    say_with_id(&mut core, 719, "after reload", Some(id(2)));
     drop(core);
-    close_of(&mut f, &chat(709, 3_000, &RELOADED), true, false).unwrap();
+    close_with_ids(
+        &mut f,
+        &chat(709, 3_000, &RELOADED),
+        true,
+        false,
+        vec![Some(id(2)), None],
+    )
+    .unwrap();
     drop(claim);
     f.store.forget_claims(&id(709));
     f.relaunch();
@@ -1144,25 +1271,45 @@ fn r4_a_part_from_a_reloaded_page_does_not_drop_what_was_said_before_it_continue
 }
 
 #[test]
-fn what_chela_never_got_is_kept_after_the_journals_part() {
+fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their_place() {
     let mut f = Fixture::new(720);
-    drop(f.carry_on(720, 721, "new q"));
+    let mut core = f.carry_on(720, 721, "old-format prompt");
+    say_with_id(&mut core, 721, "new q", Some(id(1)));
+    say_with_id(&mut core, 721, "next", Some(id(3)));
+    drop(core);
     let entry = chat(
         720,
         3_000,
-        &[(Role::User, "new q"), (Role::User, "never sent")],
+        &[
+            (Role::User, "new q"),
+            (Role::User, "never sent"),
+            (Role::User, "old-format prompt"),
+            (Role::User, "next"),
+            (Role::User, "last"),
+        ],
     );
     let part = PagePart {
-        kept: true,
         whole: false,
-        unsent: vec![1, 9],
+        prompt_ids: [1, 2, 4, 3, 5].into_iter().map(|n| Some(id(n))).collect(),
     };
     f.store
         .put_part(&mut f.st, &entry, &part, |_| None)
         .unwrap();
     assert_eq!(
         f.texts(720),
-        ["old q", "old a", "new q", "re: new q", "never sent"]
+        [
+            "old q",
+            "old a",
+            "old-format prompt",
+            "re: old-format prompt",
+            "new q",
+            "re: new q",
+            "never sent",
+            "old-format prompt",
+            "next",
+            "re: next",
+            "last"
+        ]
     );
 }
 
@@ -1177,9 +1324,8 @@ fn a_reloaded_page_and_a_journal_that_stopped_early_make_two_rows_then_join() {
         }
         drop(core);
         let part = PagePart {
-            kept: true,
             whole: false,
-            unsent: Vec::new(),
+            prompt_ids: vec![None, None],
         };
         let written = f
             .store
@@ -1204,6 +1350,7 @@ fn a_reloaded_page_and_a_journal_that_stopped_early_make_two_rows_then_join() {
 #[test]
 fn a_kept_file_that_cannot_be_read_is_not_written_over() {
     let mut f = Fixture::new(750);
+    drop(f.carry_on(750, 1750, "new q"));
     std::fs::write(f.store.path(&id(750)), b"not a chat").unwrap();
     let written = close_of(&mut f, &chat(750, 3_000, &NEW), true, true).unwrap();
     assert_eq!(written, Written::Apart);
@@ -1216,6 +1363,7 @@ fn a_kept_file_that_cannot_be_read_is_not_written_over() {
 #[test]
 fn a_new_part_whose_kept_chat_is_gone_says_it_is_shortened() {
     let mut f = Fixture::new(751);
+    drop(f.carry_on(751, 1751, "new q"));
     std::fs::remove_file(f.store.path(&id(751))).unwrap();
     close_of(&mut f, &chat(751, 3_000, &NEW), true, true).unwrap();
     assert_eq!(f.texts(751), ["new q", "re: new q"]);
@@ -1306,6 +1454,7 @@ fn the_mark_of_a_missing_part_is_listed_and_goes_with_the_chat() {
 #[test]
 fn the_page_part_of_a_put_is_read_and_answered() {
     let mut f = Fixture::new(770);
+    drop(f.carry_on(770, 771, "new q"));
     let entry = serde_json::to_value(chat(770, 3_000, &NEW)).unwrap();
     let ask = |f: &mut Fixture, part: serde_json::Value| {
         let request = command::decode(serde_json::json!({
@@ -1316,14 +1465,220 @@ fn the_page_part_of_a_put_is_read_and_answered() {
             Err(reply) => reply.code(),
         }
     };
-    let part = serde_json::json!({ "kept": true, "whole": true });
+    let part = serde_json::json!({ "promptIds": [null, null], "whole": true });
     assert_eq!(ask(&mut f, part), "saved");
     assert_eq!(f.texts(770), BOTH);
-    let odd = serde_json::json!({ "kept": true, "whole": true, "more": 1 });
+    let odd = serde_json::json!({ "promptIds": [null, null], "whole": true, "more": 1 });
     assert_eq!(ask(&mut f, odd), "invalid");
     std::fs::write(f.store.path(&id(770)), b"not a chat").unwrap();
-    let part = serde_json::json!({ "kept": true, "whole": true });
+    let part = serde_json::json!({ "promptIds": [null, null], "whole": true });
     assert_eq!(ask(&mut f, part), "saved_apart");
+}
+
+#[test]
+fn a_stuck_writer_keeps_the_close_apart_without_waiting_for_release() {
+    let mut f = Fixture::new(0x810);
+    drop(f.carry_on(0x810, 0x811, "on disk"));
+    let (tx, rx) = sync_channel(1);
+    let writer = Writer { tx };
+    let (blocked, entered) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let command = rx.recv().unwrap();
+        blocked.send(()).unwrap();
+        let _ = resume.recv();
+        drop(command);
+    });
+    let (result, saved) = std::sync::mpsc::channel();
+    let save = std::thread::spawn(move || {
+        let entry = chat(0x810, 3_000, &[(Role::User, "page only")]);
+        let part = PagePart {
+            whole: false,
+            prompt_ids: vec![Some(id(1))],
+        };
+        let written = f
+            .store
+            .put_part(&mut f.st, &entry, &part, |id| Some(writer.flush(id)));
+        result.send((written, f)).ok();
+    });
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    let answer = saved.recv_timeout(Duration::from_secs(5));
+    drop(release);
+    worker.join().unwrap();
+    save.join().unwrap();
+    let (written, mut f) = answer.expect("save must return while the writer is still blocked");
+    assert_eq!(written, Ok(Written::Apart));
+    assert_eq!((f.files("open-"), f.files("link-")), (1, 1));
+    assert_eq!(f.texts(0x810), ["old q", "old a"]);
+    let apart = f.rows().into_iter().find(|row| *row != id(0x810)).unwrap();
+    assert_eq!(f.store.get(&apart).unwrap().messages[0].text, "page only");
+}
+
+#[test]
+fn a_page_that_holds_the_whole_chat_is_one_uncut_row_even_when_the_journal_has_a_hole() {
+    let mut f = Fixture::new(0x830);
+    let entry = chat(0x831, 3_000, &[(Role::User, "q"), (Role::Assistant, "a")]);
+    let part = PagePart {
+        whole: true,
+        prompt_ids: vec![Some(id(1)), None],
+    };
+    let written = f.store.put_part(&mut f.st, &entry, &part, |_| Some(false));
+    assert_eq!(written, Ok(Written::Chat));
+    assert_eq!(f.texts(0x831), ["q", "a"]);
+    assert!(!f.store.get(&id(0x831)).unwrap().truncated);
+    assert_eq!(f.rows().iter().filter(|row| **row != id(0x830)).count(), 1);
+}
+
+#[test]
+fn an_empty_page_close_keeps_and_lists_an_ordinary_journal_then_clear_removes_it() {
+    let mut f = Fixture::new(0x812);
+    let mut core = f.core();
+    core.apply(Cmd::Open {
+        id: id(0x813),
+        folder: None,
+        dead: Arc::default(),
+    });
+    say(&mut core, 0x813, "before reload");
+    core.apply(Cmd::Close { id: id(0x813) });
+    assert_eq!(
+        close_of(&mut f, &chat(0x813, 3_000, &[]), false, false),
+        Ok(Written::Chat)
+    );
+    assert_eq!(f.rows()[0], id(0x813));
+    assert_eq!(f.texts(0x813), ["before reload", "re: before reload"]);
+    assert_eq!(
+        handle(&f.store, &mut f.st, Request::Clear {}).code(),
+        "cleared"
+    );
+    assert!(f.rows().is_empty());
+    assert_eq!(f.files("open-"), 0);
+}
+
+#[test]
+fn oldest_carried_on_chat_survives_the_row_cap_and_keeps_readable_oversize_prefix() {
+    for oversized in [false, true] {
+        let mut f = Fixture::new(0x820);
+        let mut base = old(0x820);
+        base.messages[0].text = "a".repeat(1_100_000);
+        base.truncated = true;
+        f.store.put(&mut f.st, &base).unwrap();
+        let claim = f.store.claim(&base.id).unwrap();
+        let mut core = f.carry_on(0x820, 0x821, "new q");
+        let mut reply = Line::new(Kind::Reply, 2_003);
+        reply.text = Some("b".repeat(1_100_000));
+        core.apply(Cmd::Line {
+            id: id(0x821),
+            line: reply,
+            sync: false,
+        });
+        let mut end = Line::new(Kind::Turn, 2_004);
+        end.end = Some(End::Clean);
+        core.apply(Cmd::Line {
+            id: id(0x821),
+            line: end,
+            sync: false,
+        });
+        if oversized {
+            overflow(&mut core, 0x821);
+        }
+        for n in 0..CLOSED_LIMIT as u32 {
+            let newer = chat(0x900 + n, 2_010 + i64::from(n), &[(Role::User, "other")]);
+            f.store.put(&mut f.st, &newer).unwrap();
+        }
+        assert!(f.rows().contains(&base.id));
+        let mut part = chat(0x820, 3_000, &NEW);
+        if oversized {
+            part.messages.clear();
+            part.too_long = true;
+        } else {
+            part.messages
+                .push(message(Role::Assistant, &"b".repeat(1_100_000)));
+        }
+        close_of(&mut f, &part, true, true).unwrap();
+        drop(claim);
+        let saved = f.store.get(&base.id).unwrap();
+        assert!(saved.truncated && !saved.too_long);
+        assert_eq!(saved.messages[0].text, "old a");
+        assert_eq!(saved.messages[1].text, "new q");
+        assert_eq!(saved.messages[2].text, "re: new q");
+        assert_eq!(saved.messages[3].text.len(), 1_100_000);
+        assert_eq!(f.store.cut(&base.id), oversized);
+        assert_eq!(f.rows().len(), CLOSED_LIMIT);
+    }
+}
+
+#[test]
+fn a_random_close_walk_keeps_each_independently_recorded_prompt_once_when_identified() {
+    for seed in [3_u32, 21, 42, 559] {
+        for (legacy, incomplete) in [(false, false), (true, false), (false, true)] {
+            let mut f = Fixture::new(0xa00);
+            let mut core = f.carry_on(0xa00, 0xa01, "before reload");
+            let mut expected = vec!["before reload".to_owned()];
+            let mut page = chat(0xa00, 4_000, &[]);
+            let mut ids = Vec::new();
+            let mut pending = Vec::<(String, String)>::new();
+            let mut state = seed;
+            let mut connected = true;
+            for n in 1..=72 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                match (state >> 16) % 6 {
+                    0 | 1 if connected => {
+                        // say, possibly held
+                        let text = format!("prompt {n}");
+                        expected.push(text.clone());
+                        page.messages.push(message(Role::User, &text));
+                        ids.push(Some(id(n)));
+                        pending.push((text, id(n)));
+                    }
+                    2 => connected = false, // drop
+                    3 => connected = true,  // reconnect
+                    4 if connected => {
+                        // reply to one held prompt
+                        if let Some((text, prompt)) = pending.pop() {
+                            say_with_id(&mut core, 0xa01, &text, (!legacy).then_some(prompt));
+                        }
+                    }
+                    5 if pending.is_empty() => {
+                        // reload once everything the page owns is durable
+                        page.messages.clear();
+                        ids.clear();
+                    }
+                    _ => {}
+                }
+            }
+            if incomplete {
+                core.apply(Cmd::Line {
+                    id: id(0xa01),
+                    line: Line::new(Kind::Gap, 3_000),
+                    sync: true,
+                });
+            }
+            close_with_ids(&mut f, &page, true, false, ids).unwrap();
+            if incomplete {
+                drop(core);
+                f.relaunch();
+            }
+            let saved: Vec<_> = f
+                .rows()
+                .into_iter()
+                .flat_map(|row| {
+                    f.store
+                        .get(&row)
+                        .unwrap()
+                        .messages
+                        .into_iter()
+                        .map(|message| message.text)
+                })
+                .collect();
+            for text in expected {
+                let count = saved.iter().filter(|value| **value == text).count();
+                assert!(
+                    count >= 1 && (legacy || incomplete || count == 1),
+                    "seed {seed}, legacy {legacy}, incomplete {incomplete}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1410,7 +1765,18 @@ fn a_close_after_a_remove_is_stale_even_with_nothing_said() {
 }
 
 fn turn(core: &mut Core<RealDisk>, j: u32, prompt: &str, answer: &str) {
+    turn_with_id(core, j, prompt, answer, None);
+}
+
+fn turn_with_id(
+    core: &mut Core<RealDisk>,
+    j: u32,
+    prompt: &str,
+    answer: &str,
+    prompt_id: Option<String>,
+) {
     let mut user = Line::new(Kind::User, 2_000);
+    user.id = prompt_id;
     user.text = Some(prompt.into());
     let mut reply = Line::new(Kind::Reply, 2_001);
     reply.text = Some(answer.into());

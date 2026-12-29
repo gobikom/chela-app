@@ -456,6 +456,8 @@ async fn wait_for_admission_end(controller: &Controller, route: &ControlRoute, p
 enum ManagedCommand {
     ManagedPrompt {
         id: std::num::NonZeroU32,
+        #[serde(default)]
+        prompt_id: Option<String>,
         text: String,
         #[serde(default)]
         skill: Option<String>,
@@ -472,11 +474,22 @@ fn parse_controller_command(
     if route.managed()
         && let Ok(ManagedCommand::ManagedPrompt {
             id,
+            prompt_id,
             text,
             skill,
             shown,
         }) = serde_json::from_str(raw)
     {
+        let prompt_id = prompt_id
+            .map(|id| {
+                let bytes: [u8; 32] = id.into_bytes().try_into().map_err(|_| "bad_command")?;
+                bytes
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+                    .then_some(bytes)
+                    .ok_or("bad_command")
+            })
+            .transpose()?;
         return (valid_skill_prompt(&text, skill.as_deref())
             && shown
                 .as_ref()
@@ -490,6 +503,7 @@ fn parse_controller_command(
                 ticket: Some(Ticket {
                     socket: 0,
                     id: id.get(),
+                    prompt_id,
                 }),
             },
             Some(id),

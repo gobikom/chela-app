@@ -212,7 +212,7 @@ it("says whether a new message waits", () => {
   expect(waitsItsTurn(false, none)).toBe(false);
   expect(waitsItsTurn(true, none)).toBe(true);
   expect(waitsItsTurn(false, { ...none, owed: true })).toBe(true);
-  const one = [{ kind: "message", id: "q", text: "a", files: [] }] as const;
+  const one = [{ kind: "message", id: "q", promptId: "fixture", text: "a", files: [] }] as const;
   expect(waitsItsTurn(false, { owed: false, items: one, paused: null })).toBe(true);
   expect(waitsItsTurn(false, { owed: false, items: one, paused: "stopped" })).toBe(false);
 });

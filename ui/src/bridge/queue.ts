@@ -21,6 +21,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { composeWithFiles } from "../chat/files-prompt";
 import { approvalWaiting } from "./attention";
+import { newHistoryId } from "./chat-history";
 import type { SafetyLevel, SandboxPreset } from "../protocol";
 import type { AttachedFile } from "./attach";
 import type { ClosedMessage } from "./closed-tasks";
@@ -29,7 +30,7 @@ import type { SafetyState, State, TaskStore } from "./store";
 /** The most messages that wait in one task (chela itself holds 64; a saved chat holds 2 MiB of text). */
 export const MAX_QUEUED = 20;
 
-export type MessageItem = { kind: "message"; id: string; text: string; files: readonly AttachedFile[] };
+export type MessageItem = { kind: "message"; id: string; promptId: string; text: string; files: readonly AttachedFile[] };
 export type ModelItem = { kind: "model"; id: string; model: string; failed?: true };
 export type SafetyItem = { kind: "safety"; id: string; level: SafetyLevel; confirmed: boolean; failed?: true };
 export type QueueItem = MessageItem | ModelItem | SafetyItem;
@@ -302,7 +303,7 @@ function createQueue(task: TaskStore): Queue {
       const { items } = store.getState();
       const count = messagesWaiting(items);
       if (count >= MAX_QUEUED) return "full";
-      put([...items, { kind: "message", id: `q${++ids}`, text, files }], { said: say("queue.said.added", count + 1) });
+      put([...items, { kind: "message", id: `q${++ids}`, promptId: newHistoryId(), text, files }], { said: say("queue.said.added", count + 1) });
       return "ok";
     },
     edit: (id) => store.setState({ editing: id }),
@@ -401,5 +402,5 @@ export function queueOf(task: TaskStore): Queue {
  */
 export function queuedAsMessages(task: TaskStore): ClosedMessage[] {
   return (queues.get(task)?.store.getState().items ?? []).filter(isMessage)
-    .map((item) => ({ id: `waiting-${item.id}`, role: "user" as const, text: composeWithFiles(item.text, item.files), promptStatus: "unknown" as const }));
+    .map((item) => ({ id: `waiting-${item.id}`, promptId: item.promptId, role: "user" as const, text: composeWithFiles(item.text, item.files), promptStatus: "unknown" as const }));
 }

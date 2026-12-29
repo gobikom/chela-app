@@ -119,6 +119,11 @@ pub(crate) enum Reply {
         entry: Box<Entry>,
     },
     Saved,
+    /// The actual row written for a journaled close, or none for an empty task.
+    #[serde(rename = "saved_part")]
+    SavedPart {
+        entry: Option<Box<Summary>>,
+    },
     /// Written, as a row of its own beside the chat (`resume::Written::Apart`).
     SavedApart,
     /// The write was dropped on purpose (removed, cleared or from before a Clear): not a failure.
@@ -193,7 +198,7 @@ impl Reply {
         match self {
             Self::Ok { .. } => "ok",
             Self::Chat { .. } => "chat",
-            Self::Saved => "saved",
+            Self::Saved | Self::SavedPart { .. } => "saved",
             Self::SavedApart => "saved_apart",
             Self::Stale => "stale",
             Self::Removed => "removed",
@@ -290,7 +295,13 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
                 Some(part) => store
                     .put_part(st, &entry, &part, journal::flush)
                     .map_or_else(failed, |written| match written {
-                        Written::Chat => Reply::Saved,
+                        Written::Chat => Reply::SavedPart {
+                            entry: store.get(&entry.id).ok().map(|saved| {
+                                let mut summary = saved.summary();
+                                summary.cut = store.cut(&entry.id);
+                                Box::new(summary)
+                            }),
+                        },
                         Written::Apart => Reply::SavedApart,
                     }),
                 None => store.put(st, &entry).map_or_else(failed, |()| Reply::Saved),

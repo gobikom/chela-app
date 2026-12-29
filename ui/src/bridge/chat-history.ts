@@ -50,7 +50,7 @@ const NOTICES: readonly string[] = ["none", "set_aside", "not_kept"];
 
 /** A fresh chat id: 32 lowercase hex digits (the host refuses any other shape). */
 export function newHistoryId(): string {
-  return crypto.randomUUID().replaceAll("-", "");
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -142,16 +142,17 @@ export async function getHistory(id: string): Promise<StoredChat | "failed"> {
  * them after what it already has.
  */
 export async function putHistory(entry: HistoryEntry, generation: number, part?: PagePart): Promise<PutOutcome> {
-  const word = outcome(await ask({ action: "put", entry, generation, ...(part && { part }) }));
+  const reply = await ask({ action: "put", entry, generation, ...(part && { part }) });
+  const word = outcome(reply);
+  if (word === "saved_part" && isRecord(reply)) {
+    const stored = summary(reply.entry);
+    if (stored !== null || reply.entry === null) return { outcome: "saved", entry: stored };
+  }
   return word === "saved" || word === "saved_apart" || word === "stale" ? word : "not_saved";
 }
 
-/**
- * `kept`: this chat was an Earlier chat already. `whole`: the page has seen everything said since. `unsent`: the places, in the entry's
- * messages, of those chela never got.
- */
-export type PagePart = { kept: boolean; whole: boolean; unsent: number[] };
-export type PutOutcome = "saved" | "saved_apart" | "stale" | "not_saved";
+export type PagePart = { whole: boolean; promptIds: (string | null)[] };
+export type PutOutcome = "saved" | "saved_apart" | "stale" | "not_saved" | { outcome: "saved"; entry: StoredSummary | null };
 
 /** `chip`: the chat's own folder for the copy box's folder chip (`~/Work/shop`), when a new task may start in it. */
 export type ContinueInfo = { state: "yes" | "gone" | "no"; folder: string | null; chip: string | null };

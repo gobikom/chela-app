@@ -68,17 +68,13 @@ impl Drop for Claim {
     }
 }
 
-/// What the page says about the messages it writes for a task it had open.
+/// What the page knows about its own new part. The link on disk says whether there is a kept part.
 #[derive(Deserialize, Clone, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct PagePart {
-    /// The chat was carried on: what was kept before is not in the entry.
-    pub(super) kept: bool,
-    /// The page saw this task from its start and lost nothing: the entry holds everything said in it.
     pub(super) whole: bool,
-    /// Places in the entry's messages of those chela never got, so no journal has them.
-    #[serde(default)]
-    pub(super) unsent: Vec<usize>,
+    /// Parallel to the entry's messages; only user messages can have an id.
+    pub(super) prompt_ids: Vec<Option<String>>,
 }
 
 /// Where a page's write went.
@@ -377,9 +373,7 @@ impl Store {
         }
     }
 
-    /// The page writes the chat of a task it had open (`part`). A carried-on chat is the kept file followed by the new
-    /// part: the page's when it saw all of it, else the journal's and what chela never got. `flush` waits for the
-    /// journal's writer and answers whether that journal is complete.
+    /// The host joins a journaled close to the kept file, if linked, and trims the result once.
     pub(super) fn put_part(
         &self,
         st: &mut State,
@@ -391,69 +385,76 @@ impl Store {
         if st.tombstones.contains(&entry.id) {
             return Err(HistoryError::Stale);
         }
-        let link = self.links_to(&entry.id).into_iter().next();
+        if part.prompt_ids.len() != entry.messages.len()
+            || part
+                .prompt_ids
+                .iter()
+                .zip(&entry.messages)
+                .any(|(id, message)| {
+                    id.as_deref()
+                        .is_some_and(|id| message.role != super::Role::User || !valid_id(id))
+                })
+        {
+            return Err(HistoryError::Invalid);
+        }
+        // Always waited for: a carried-on chat's link is written by the same thread. Only a page that lacks messages needs
+        // the journal itself, so a journal with a hole must not split a chat the page holds in full.
+        let needs_journal = !part.whole || entry.too_long;
+        if flush(&entry.id) == Some(false) && needs_journal {
+            return self.put_apart(st, entry);
+        }
+        let links = self.links_to(&entry.id);
+        let link = links.first();
+        let mut whole = entry.clone();
+        whole.messages.clear();
+        if links.len() > 1 {
+            return self.put_apart(st, entry);
+        }
+        if link.is_some() {
+            if let Ok(base) = self.get(&entry.id) {
+                whole.name = whole.name.or(base.name);
+                whole.folder = whole.folder.or(base.folder);
+                whole.truncated |= base.truncated;
+                whole.messages = base.messages;
+            } else if self.has_saved_chat(&entry.id) {
+                return self.put_apart(st, entry);
+            } else {
+                whole.truncated = true;
+            }
+        } else if self.has_saved_chat(&entry.id) {
+            return self.put_apart(st, entry);
+        }
         let mut new = entry.messages.clone();
-        if !part.whole {
-            let journal = link.as_deref().unwrap_or(&entry.id);
-            let complete = flush(&entry.id).unwrap_or(true);
-            let path = self.open_path(journal);
-            match journal::read(&path, journal) {
-                Some(said) if complete && !said.short => {
-                    new = said.messages;
-                    new.extend(
-                        part.unsent
-                            .iter()
-                            .filter_map(|&at| entry.messages.get(at).cloned()),
-                    );
+        if needs_journal {
+            let id = link.unwrap_or(&entry.id);
+            let path = self.open_path(id);
+            match journal::read(&path, id) {
+                Some(said) if !said.short || (entry.too_long && said.too_long) => {
+                    whole.name = whole.name.or_else(|| said.name.clone());
+                    whole.folder = whole.folder.or_else(|| said.folder.clone());
+                    new = said.with_page(entry, part);
                 }
-                // The journal stopped early or cannot be read. Nothing tells which of the page's messages it holds,
-                // so the two stay apart and the next launch adds the journal.
-                Some(_) => return self.put_apart(st, entry),
-                None if std::fs::symlink_metadata(&path).is_ok() => {
+                _ if link.is_some()
+                    || !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == io::ErrorKind::NotFound) =>
+                {
                     return self.put_apart(st, entry);
                 }
-                None => {}
+                _ => {}
             }
         }
-        let carried = part.kept || link.is_some() || !part.whole;
-        let base = if carried && std::fs::symlink_metadata(self.path(&entry.id)).is_ok() {
-            match self.get(&entry.id) {
-                Ok(base) => Some(base),
-                Err(_) => return self.put_apart(st, entry),
-            }
-        } else {
-            None
-        };
-        let mut whole = entry.clone();
-        whole.too_long = false;
-        let whole = match base {
-            Some(base) => {
-                whole.name = whole.name.or(base.name.clone());
-                whole.folder = whole.folder.or(base.folder.clone());
-                whole.truncated |= base.truncated;
-                // The new part was one the page could not hold: the chat ends before it, and says so.
-                if entry.too_long {
-                    self.mark_cut(&entry.id)?;
-                }
-                whole.messages = base.messages;
-                joined(whole, new)
-            }
-            None => {
-                // What was kept before is gone.
-                whole.truncated |= part.kept;
-                whole.messages = Vec::new();
-                whole.too_long = entry.too_long;
-                joined(whole, new)
-            }
-        };
-        if whole.messages.is_empty() && !whole.too_long {
-            return Ok(Written::Chat);
+        whole = joined(whole, new);
+        whole.too_long = entry.too_long && whole.messages.is_empty();
+        if entry.too_long && !whole.too_long {
+            self.mark_cut(&entry.id)?;
         }
-        self.put(st, &whole).map(|()| Written::Chat)
+        if !whole.messages.is_empty() || whole.too_long {
+            self.put(st, &whole)?;
+        }
+        Ok(Written::Chat)
     }
 
     fn put_apart(&self, st: &mut State, entry: &Entry) -> Result<Written, HistoryError> {
-        if !entry.messages.is_empty() {
+        if !entry.messages.is_empty() || entry.too_long {
             let mut own = entry.clone();
             own.id = journal::new_id();
             own.truncated = true;

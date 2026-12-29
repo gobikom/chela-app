@@ -9,9 +9,9 @@ export const ACTIVITY_LIMIT = 20;
 export type PromptStatus = "pending" | "queued" | "unknown" | "held";
 /** A prompt the bridge gave back: chela never got it (`written` false), or may not have. */
 /** `safety`: it was waiting for a Safety change, which is why it was given back. */
-export type NotSentPrompt = { id: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true };
+export type NotSentPrompt = { id: string; promptId?: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true };
 export type Message = {
-  id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
+  id: string; promptId?: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
   /** The fixed class the bridge gave a generic failure (shown as "Details"); only with `failure`. */
   failureDetail?: FailureClass;
@@ -342,7 +342,7 @@ export type State = {
   markMissed: () => void;
   /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
   seed: (earlier: readonly Pick<Message, "role" | "text" | "incomplete" | "promptStatus" | "note">[]) => void;
-  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles) => string;
+  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles, promptId?: string) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
@@ -537,7 +537,7 @@ export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[]
   const all = [...s.messages];
   for (const given of s.notSent) {
     const at = all.findIndex((m) => order(m.id) > order(given.id));
-    all.splice(at === -1 ? all.length : at, 0, { id: given.id, role: "user", text: composeWithFiles(given.text, given.files ?? []), promptStatus: "unknown" });
+    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), promptStatus: "unknown" });
   }
   return all;
 }
@@ -638,7 +638,7 @@ export function createTaskStore(): TaskStore {
       const text = message.files?.typed ?? message.text;
       return {
         messages: s.messages.filter((m) => m !== message),
-        notSent: [...s.notSent, { id, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
+        notSent: [...s.notSent, { id, promptId: message.promptId, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
           ...(fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) && { safety: true as const }) }],
       };
     }),
@@ -690,9 +690,9 @@ export function createTaskStore(): TaskStore {
       });
       return { messages: [...before, ...s.messages] };
     }),
-    addUser: (text, promptStatus, note, earlier, files) => {
+    addUser: (text, promptStatus, note, earlier, files, promptId) => {
       const id = nextId();
-      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
+      const message: Message = { id, role: "user", text, ...(promptId && { promptId }), ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
       set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null }));
       return id;
     },

@@ -114,8 +114,8 @@ function build(row: ClosedTask): HistoryEntry {
   };
 }
 
-/** A task being closed: `whole` when the page has seen everything it said; `unsent`, the ids of what chela never got. */
-export type TaskClose = ClosedInput & { whole?: boolean; unsent?: readonly string[] };
+/** A task being closed: `whole` when the page has seen everything it said. */
+export type TaskClose = ClosedInput & { whole?: boolean };
 type Write = { entry: HistoryEntry; part?: PagePart };
 
 /** Over what one chat may hold, the oldest messages go, never the whole text. */
@@ -152,17 +152,20 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   // While the host clears, the queue waits; it resumes with the generation the Clear returned.
   const clearing = useRef(false);
 
-  // Chats the host put together (their rows do not hold what it wrote): read back once saved.
-  const partial = useRef(new Set<string>());
+  const cleared = useRef(new Set<string>());
 
   const rowFor = useCallback((historyId: string) => closedTasks.getState().find((row) => row.historyId === historyId), [closedTasks]);
 
-  const settle = useCallback((entry: HistoryEntry, result: PutOutcome) => {
+  const settle = useCallback((entry: HistoryEntry, result: PutOutcome, part?: PagePart) => {
     // Dropped on purpose (removed or cleared): not a failure, nothing to show.
     if (result === "stale") return;
     const row = rowFor(entry.id);
-    if (row) closedTasks.markUnsaved(row.id, result === "not_saved");
-    if (row && result === "saved" && partial.current.delete(entry.id)) closedTasks.unload(row.id);
+    if (typeof result === "object" && result.entry) {
+      if (row || part?.promptIds.length === 0) closedTasks.replaceSaved({ ...rowOf(result.entry), ...(row && { id: row.id }) });
+    } else if (row) {
+      closedTasks.markUnsaved(row.id, result === "not_saved");
+      if (result === "saved" && part) closedTasks.unload(row.id);
+    }
     setFailed((now) => {
       if ((result === "not_saved") === now.has(entry.id)) return now;
       const next = new Set(now);
@@ -180,8 +183,10 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
       queued.current.delete(id);
       if (modeRef.current !== "kept") continue;
       // The wrapper answers instead of throwing; a throw anyway is a failed save, never a stuck queue.
-      const answer = part ? putHistory(entry, generation.current, part) : putHistory(entry, generation.current);
-      settle(entry, await answer.catch(() => "not_saved" as const));
+      const sentIn = generation.current;
+      const answer = part ? putHistory(entry, sentIn, part) : putHistory(entry, sentIn);
+      const result = await answer.catch(() => "not_saved" as const);
+      if (generation.current === sentIn) settle(entry, result, part);
     }
     running.current = false;
     if (queued.current.size === 0) waiters.current.splice(0).forEach((resume) => resume());
@@ -231,41 +236,28 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     persist(build(row), part);
   }, [persist]);
 
-  const closeTask = useCallback(({ whole = true, unsent = [], ...input }: TaskClose) => {
-    // One close per task: Quit and a close already under way both reach here, and the second finds the row.
+  const closeTask = useCallback(({ whole = true, ...input }: TaskClose) => {
     if (closedTasks.getState().some((row) => row.id === input.id)) return;
-    // A task the desktop keeps a safety copy of brings its own id: the saved chat and the copy are one (#488).
     const historyId = input.historyId ?? newHistoryId();
-    // A chat that was carried on is already a row: the two become one, never two rows of the same chat.
     const old = rowFor(historyId);
-    if (!old && whole) {
-      closedTasks.add({ ...input, historyId });
+    const said = keptMessages(input.messages.filter((m) => !m.id.startsWith("m-") || cleared.current.has(historyId)));
+    const all = input.messages.some((m) => m.id.startsWith("m-")) ? input.messages : [...(old?.messages ?? []), ...input.messages];
+    if (said.length > 0) {
+      const shown = old ? newest(all) : all;
+      if (old) closedTasks.remove(old.id);
+      closedTasks.add({ ...input, historyId, name: input.name ?? old?.name ?? null, folder: input.folder ?? old?.folder ?? null,
+        messages: shown, truncated: shown.length < all.length || old?.truncated, cut: old?.cut });
+    }
+    if (input.historyId === undefined) {
       save(rowFor(historyId));
       return;
     }
-    // The host has the kept part already, so it is given only what came after it: the seeded messages (`m-`) are not sent back.
-    const seeded = (message: { id: string }) => message.id.startsWith("m-");
-    const said = keptMessages(old ? input.messages.filter((message) => !seeded(message)) : input.messages);
-    if (!old) closedTasks.add({ ...input, historyId });
-    else if (said.length > 0) {
-      const all = input.messages.some(seeded) ? input.messages : [...(old.messages ?? []), ...input.messages];
-      const shown = newest(all);
-      closedTasks.remove(old.id);
-      closedTasks.add({
-        ...input, historyId, name: input.name ?? old.name, folder: input.folder ?? old.folder, messages: shown,
-        ...((shown.length < all.length || old.truncated === true) && { truncated: true }),
-        ...(old.cut && { cut: true as const }),
-      });
-    }
-    const row = rowFor(historyId);
-    if (!row) return;
-    partial.current.add(historyId);
     const sent = newest(said);
-    const ids = new Set(unsent);
-    // What a page loaded again did not see may still be new: the chat is dated by this close.
-    const closedAt = whole ? row.closedAt : input.closedAt ?? Date.now();
-    save({ ...row, closedAt, messages: [...sent], truncated: sent.length < said.length }, { kept: old !== undefined, whole, unsent: sent.flatMap((message, at) => (ids.has(message.id) ? [at] : [])) });
-  }, [closedTasks, rowFor, save]);
+    const entry = build({ ...input, historyId, source: "closed", messages: [...sent],
+      truncated: sent.length < said.length || (cleared.current.has(historyId) && old?.truncated === true),
+      closedAt: whole && said.length === 0 && old ? old.closedAt : input.closedAt ?? Date.now() });
+    persist(entry, { whole, promptIds: entry.messages.map((_, at) => sent[at]?.promptId ?? null) });
+  }, [closedTasks, rowFor, save, persist]);
 
   /** An imported row (its id came with it) or a refreshed one (same id): written again whole. */
   const persistImported = useCallback((rowId: TaskId) => {
@@ -299,7 +291,10 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
       if (result.generation !== undefined) generation.current = result.generation;
       if (!result.cleared) return "failed";
       for (const row of targeted) {
-        if (row.historyId !== undefined) queued.current.delete(row.historyId);
+        if (row.historyId !== undefined) {
+          cleared.current.add(row.historyId);
+          queued.current.delete(row.historyId);
+        }
         closedTasks.remove(row.id);
       }
       setFailed((now) => {

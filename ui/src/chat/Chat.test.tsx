@@ -114,7 +114,7 @@ describe("Chat", () => {
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(progress).toHaveTextContent(en["chat.prompt_pending"]);
     const prompt = JSON.parse(socket.send.mock.calls[0]![0]);
-    expect(prompt).toEqual({ type: "managed_prompt", id: 1, text: "accepted prompt" });
+    expect(prompt).toEqual({ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "accepted prompt" });
     await userEvent.type(screen.getByRole("textbox"), "next draft");
     expect(screen.getByRole("textbox")).toHaveValue("next draft");
     // Nothing else is written until that reply is over: Send now adds to the queue (#message queue).

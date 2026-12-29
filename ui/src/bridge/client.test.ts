@@ -99,11 +99,11 @@ describe("connect", () => {
     const { sockets, client } = harness(true);
     sockets[0]!.onopen!();
     expect(client.sendPrompt?.("args", { text: "/deploy args" }, "deploy")).toBe(true);
-    expect(JSON.parse(sockets[0]!.sent[0]!)).toEqual({ type: "managed_prompt", id: 1, text: "args", skill: "deploy", shown: { text: "/deploy args" } });
+    expect(JSON.parse(sockets[0]!.sent[0]!)).toEqual({ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "args", skill: "deploy", shown: { text: "/deploy args" } });
     expect(useStore.getState().messages.at(-1)).toMatchObject({ role: "user", text: "/deploy args" });
     sockets[0]!.onmessage!({ data: JSON.stringify({ type: "managed_prompt_queued", id: 1 }) });
     expect(client.sendPrompt?.("")).toBe(true);
-    expect(JSON.parse(sockets[0]!.sent[1]!)).toEqual({ type: "managed_prompt", id: 2, text: "" });
+    expect(JSON.parse(sockets[0]!.sent[1]!)).toEqual({ type: "managed_prompt", id: 2, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "" });
     client.close();
   });
 

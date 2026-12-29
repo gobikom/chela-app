@@ -249,7 +249,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
  * (the name in `skill`, the rest as its arguments); any other goes as typed. The bubble shows what was typed either way.
  * Returns what the client returned; the bubble is added here when the client does not add it itself.
  */
-function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void, files: readonly AttachedFile[]): boolean | "too_long" {
+function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void, files: readonly AttachedFile[], promptId?: string): boolean | "too_long" {
   const info = owner.getState().taskInfo;
   const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info));
   onSkill(skill ?? null);
@@ -257,7 +257,7 @@ function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnTyp
   // With files the message keeps what was sent; the bubble draws the typed words and the files.
   const display: PromptDisplay | undefined = files.length > 0 ? { text: composeWithFiles(typed, files), files: { typed, list: files } }
     : skill === undefined ? undefined : { text: typed };
-  if (client.sendPrompt) return client.sendPrompt(body, display, skill);
+  if (client.sendPrompt) return client.sendPrompt(body, display, skill, promptId);
   const sent = client.send({ type: "prompt", text: body, ...(skill !== undefined && { skill }) });
   if (sent === true) owner.getState().addUser(display?.text ?? typed, undefined, undefined, undefined, display?.files);
   return sent;
@@ -666,7 +666,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     return sent;
   }, [queue, sendSafety, owner]);
   useQueueRunner({
-    message: (item: MessageItem) => sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files) === true,
+    message: (item: MessageItem) => sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files, item.promptId) === true,
     model: switchModel,
     safety: (level, confirmed) => sendSafety({ type: "set_safety", ...level, confirm_allow_all: confirmed }),
   }, interactive && online && !askBlocked);

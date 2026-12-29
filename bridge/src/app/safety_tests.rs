@@ -236,7 +236,11 @@ impl Task {
     /// A window's prompt, numbered `id`: the bridge says what became of it.
     async fn managed(&self, id: u32, text: &str) {
         self.send(UiCommand::Prompt {
-            ticket: Some(Ticket { socket: 7, id }),
+            ticket: Some(Ticket {
+                socket: 7,
+                id,
+                prompt_id: None,
+            }),
             text: text.into(),
             skill: None,
             shown: None,
@@ -1210,7 +1214,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default, Clone)]
 struct Engines(Arc<Mutex<Vec<(String, PathBuf)>>>);
 impl crate::journal::Task for Engines {
-    fn user(&self, _text: &str, _note: Option<Note>) {}
+    fn user(&self, _text: &str, _note: Option<Note>, _prompt_id: Option<&str>) {}
     fn reply(&self, _text: &str) {}
     fn turn(&self, _end: TurnEnd) {}
     fn close(&self) {}

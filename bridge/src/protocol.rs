@@ -63,10 +63,17 @@ pub(crate) fn valid_skill_prompt(text: &str, skill: Option<&str>) -> bool {
 }
 
 /// Which window sent a prompt and that window's own number for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Ticket {
     pub(crate) socket: u64,
     pub(crate) id: u32,
+    pub(crate) prompt_id: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for Ticket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ticket(****)")
+    }
 }
 
 /// What became of a prompt that did not go straight to chela.

@@ -425,7 +425,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const deferredRemoval = useRef<ManagedTask | undefined>(undefined);
   // Closed tasks of this session (#348), memory only. `stores` and `meta` remember what a task looked like while open: by the
   // time the list drops it, its panel, report and label are already gone.
-  const [closedTasks] = useState(createClosedTasks);
+  const protectedChats = useRef<ReadonlySet<string>>(new Set());
+  const [closedTasks] = useState(() => createClosedTasks(() => protectedChats.current));
   const closedList = useClosedTasks(closedTasks);
   const stores = useRef(new Map<TaskId, TaskStore>());
   const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null; request: string | null }>());
@@ -470,7 +471,6 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
         ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }), ...waiting],
       whole: request !== null && mine.current.has(request) && !missed,
-      unsent: [...notSent, ...waiting, ...messages.filter((m) => m.promptStatus === "held")].map((m) => m.id),
     };
   }, []);
   // Quit (#483): the desktop asks the page to close every open task through the normal close path (no bot-notes request) and write the chats
@@ -528,6 +528,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     connected, busy, stores: stores.current, create: startContinue, close, onHold: setCarrying, onChip: onContinueChip, onTask: onContinueTask, onReady: onContinueReady, onStartError: onContinueError,
   });
   carriedBy.current = resume.historyOf;
+  protectedChats.current = resume.open;
   // A chat that is open again is that task, not also an Earlier chat.
   const listedClosed = resume.open.size === 0 ? closedList : closedList.filter((row) => row.historyId === undefined || !resume.open.has(row.historyId));
   useEffect(() => {

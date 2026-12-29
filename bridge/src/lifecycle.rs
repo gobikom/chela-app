@@ -1279,7 +1279,7 @@ async fn drive(
     };
     // What became of a prompt that did not go straight to chela: told to the window that sent it.
     let tell = |ticket: Option<Ticket>, state: PromptFate| match ticket {
-        Some(Ticket { socket, id }) => emit(UiEvent::ManagedPromptState { socket, id, state }),
+        Some(Ticket { socket, id, .. }) => emit(UiEvent::ManagedPromptState { socket, id, state }),
         None if state == PromptFate::NotSent => emit(UiEvent::Error {
             code: "input_rejected".into(),
             id: None,
@@ -1592,7 +1592,8 @@ async fn drive(
                             // Never delivered: no turn will start for it.
                             sent.retain(|s| s.id != id);
                         } else if let (Some(journal), Some((text, shown))) = (&state.journal, &journaled) {
-                            journal.user(text, shown.as_ref());
+                            let prompt_id = ticket.as_ref().and_then(|t| t.prompt_id.as_ref()).and_then(|id| std::str::from_utf8(id).ok());
+                            journal.user(text, shown.as_ref(), prompt_id);
                         }
                         result
                     }
@@ -2737,9 +2738,11 @@ mod tests {
     async fn the_driver_journals_the_shown_prompt_the_reply_text_and_the_turn_end() {
         use crate::journal::{Journal, Note, Shown, Sink, Task, TurnEnd};
         use std::sync::Mutex;
+        const PROMPT: [u8; 32] = *b"00000000000000000000000000000001";
         struct Spy(Arc<Mutex<Vec<String>>>);
         impl Task for Spy {
-            fn user(&self, text: &str, note: Option<Note>) {
+            fn user(&self, text: &str, note: Option<Note>, prompt_id: Option<&str>) {
+                assert!(prompt_id.is_some_and(|id| id.as_bytes() == PROMPT.as_slice()));
                 self.0.lock().unwrap().push(format!("user:{text}:{note:?}"));
             }
             fn reply(&self, text: &str) {
@@ -2778,7 +2781,11 @@ mod tests {
             None,
         )));
         send.send(UiCommand::Prompt {
-            ticket: None,
+            ticket: Some(Ticket {
+                socket: 1,
+                id: 1,
+                prompt_id: Some(PROMPT),
+            }),
             text: "ATTACHED EARLIER CHAT then typed".into(),
             skill: None,
             shown: Some(Shown {
@@ -2825,7 +2832,7 @@ mod tests {
         use std::sync::Mutex;
         struct Spy(Arc<Mutex<Vec<String>>>);
         impl Task for Spy {
-            fn user(&self, text: &str, _: Option<Note>) {
+            fn user(&self, text: &str, _: Option<Note>, _prompt_id: Option<&str>) {
                 self.0.lock().unwrap().push(format!("user:{text}"));
             }
             fn reply(&self, text: &str) {
