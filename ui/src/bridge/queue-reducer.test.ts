@@ -481,6 +481,17 @@ it("cancel goes back to what the message was typed at, not to what chela has sin
   expect(s.items).toMatchObject([{ limit: RO }]);
 });
 
+it("several messages given back at once all return, in the order they were written", () => {
+  const state = after(
+    at(WW),
+    typed, { type: "sent", id: "m1", ref: "r1" },
+    { type: "add", id: "m2", text: "m2", files: [] }, { type: "sent", id: "m2", ref: "r2" },
+    { type: "add", id: "m3", text: "m3", files: [] },
+    { type: "returned", refs: ["r2", "r1"] },
+  );
+  expect(state.items.map((item) => item.id)).toEqual(["m1", "m2", "m3"]);
+});
+
 it("a message given back comes back once, however often chela says so", () => {
   const back: Event = { type: "returned", refs: ["r1"] };
   const s = after(at(WW), typed, { type: "sent", id: "m1", ref: "r1" }, back, back, { type: "unsent" });
