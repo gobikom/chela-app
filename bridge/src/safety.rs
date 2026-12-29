@@ -367,6 +367,18 @@ impl SafetyLevel {
         };
         rank(self.sandbox) > rank(other.sandbox) || (other.ask && !self.ask)
     }
+
+    /// The strictest of both: the tighter sandbox, and asking when either asks.
+    pub(crate) fn strictest(self, other: Self) -> Self {
+        let tighter = Self { ask: false, ..self }.allows_more_than(Self {
+            ask: false,
+            ..other
+        });
+        Self {
+            sandbox: if tighter { other.sandbox } else { self.sandbox },
+            ask: self.ask || other.ask,
+        }
+    }
 }
 
 /// The level a task runs at, and the change that waits or failed.
@@ -389,6 +401,8 @@ pub(crate) struct Safety {
     /// What a waiting change said about asking when Allow all was picked in its place.
     replaced_ask: Option<bool>,
     failed: Option<SafetyFailure>,
+    /// The number of the last pick or cancel taken.
+    pub(crate) heard: Option<u64>,
 }
 
 impl Safety {
@@ -403,7 +417,13 @@ impl Safety {
             ask_before: (level.sandbox != SandboxPreset::AllowAll).then_some(level.ask),
             replaced_ask: None,
             failed: None,
+            heard: None,
         }
+    }
+
+    /// The level this chat ends at if nothing else is asked.
+    pub(crate) fn heading(&self) -> SafetyLevel {
+        self.pending.unwrap_or(self.level)
     }
 
     pub(crate) fn pending(&self) -> Option<SafetyLevel> {
@@ -533,6 +553,7 @@ impl Safety {
                 }) => self.replaced_ask.or(self.ask_before),
                 _ => self.ask_before,
             },
+            heard: self.heard,
         }
     }
 }

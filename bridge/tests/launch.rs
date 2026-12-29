@@ -720,12 +720,19 @@ fn marker_chela(dir: &Path, start: &str, body: &str) -> std::path::PathBuf {
 #[test]
 fn chela_stderr_and_its_end_reason_never_reach_the_bridge_stderr() {
     let dir = tempfile::tempdir().unwrap();
+    let url_file = dir.path().join("launch.url");
+    // It ends only once the bridge is serving. A chela that ends before that refuses the launch,
+    // which is another path: no stop is logged there.
     let chela = marker_chela(
         dir.path(),
         support::PROCESS_START,
-        r#"printf '%s\n' '{"type":"process_end","reason":"ac21_marker"}'; exit 0"#,
+        &format!(
+            r#"while [ ! -s '{url}' ] && [ -d '{dir}' ]; do sleep 0.05; done
+printf '%s\n' '{{"type":"process_end","reason":"ac21_marker"}}'; exit 0"#,
+            url = url_file.display(),
+            dir = dir.path().display(),
+        ),
     );
-    let url_file = dir.path().join("launch.url");
     let stderr_file = dir.path().join("stderr.log");
     let stdout = tempfile::tempfile().unwrap();
     let child = Spawned::spawn(

@@ -3,6 +3,8 @@
 //! Every wait is for an event; the time limit only turns a hang into a failure.
 
 use super::*;
+
+mod held_pick;
 use crate::{
     folder::TaskStart,
     lifecycle::Handle,
@@ -223,6 +225,7 @@ impl Task {
             text: text.into(),
             skill: None,
             shown: None,
+            limit: None,
         })
         .await;
     }
@@ -234,6 +237,7 @@ impl Task {
             text: text.into(),
             skill: None,
             shown: None,
+            limit: None,
         })
         .await;
     }
@@ -275,6 +279,8 @@ impl Task {
             sandbox,
             ask,
             confirm_allow_all: sandbox == AllowAll,
+            tighten: false,
+            id: None,
         })
         .await;
     }
@@ -308,6 +314,8 @@ impl Task {
             sandbox,
             ask: false,
             confirm_allow_all: sandbox == AllowAll,
+            tighten: false,
+            id: None,
         })
         .await;
     }
@@ -425,6 +433,8 @@ async fn allow_all_without_its_confirmation_is_refused_and_a_bot_has_no_change()
         sandbox: AllowAll,
         ask: false,
         confirm_allow_all: false,
+        tighten: false,
+        id: None,
     })
     .await;
     assert_eq!(task.error().await, "confirm_required");
@@ -467,7 +477,7 @@ async fn a_change_waits_for_the_reply_and_goes_before_the_waiting_message() {
     task.state("the level in use cancels", |s| s["pending"].is_null())
         .await;
     task.pick(AllowAll).await;
-    task.send(UiCommand::CancelSafety {}).await;
+    task.send(UiCommand::CancelSafety { id: None }).await;
     task.state("cancelled", |s| s["pending"].is_null()).await;
 
     task.pick(ReadOnly).await;
@@ -539,7 +549,7 @@ async fn a_cancelled_change_lets_the_waiting_message_go_at_the_level_in_use() {
     task.pick(ReadOnly).await;
     task.managed(1, "meanwhile").await;
     task.fate(1, PromptFate::Held).await;
-    task.send(UiCommand::CancelSafety {}).await;
+    task.send(UiCommand::CancelSafety { id: None }).await;
     task.fate(1, PromptFate::Sent).await;
     task.turn_ends().await;
     assert_eq!(task.sent_to("meanwhile"), ["workspace-write"]);

@@ -243,7 +243,7 @@ it.each(["close", "quit"])("a message given back as not sent, or maybe not, is i
   }
   await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
   expect(vi.mocked(putHistory).mock.calls[0]![0].messages!.map((m) => [m.text, m.promptStatus])).toEqual([
-    ["first", "queued"], ["one", undefined], ["never sent", "unknown"], ["maybe sent", "unknown"], ["last", "queued"], ["two", undefined],
+    ["first", "queued"], ["one", undefined], ["never sent", "pending"], ["maybe sent", "unknown"], ["last", "queued"], ["two", undefined],
   ]);
 });
 

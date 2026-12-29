@@ -2,6 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import en from "../src/i18n/en.json" with { type: "json" };
 import th from "../src/i18n/th.json" with { type: "json" };
+import ja from "../src/i18n/ja.json" with { type: "json" };
+import zh from "../src/i18n/zh-Hans.json" with { type: "json" };
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
 // Messages written while chela replies: they wait above the message box, can be changed or removed, are sent one at a
@@ -35,7 +37,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       const queue = page.locator("[data-queue]");
       const rows = queue.locator("li");
       await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
-      bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null });
+      bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: null });
 
       bridge.holdTurn = true;
       await composer.fill(first);
@@ -136,7 +138,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
         await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
         const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
         const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${lang}-${scheme}-${width}.png` }); };
-        const state = (more: object) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, ...more });
+        const state = (more: object) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: (bridge.sent.filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
         const [first, second] = TEXTS[lang];
         await page.goto(MANAGED_ROUTE);
         const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
@@ -171,4 +173,67 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       });
     }
   }
+}
+
+// #568: at the smallest window every banner that can stack, a full queue and both Safety rows leave the message box and
+// its buttons on the screen, and the level promised to the waiting messages in sight.
+for (const [lang, words] of [["en", en], ["th", th], ["ja", ja], ["zh-Hans", zh]] as const) {
+  test(`stacked banners and a full queue keep the composer on a 960x640 window: ${lang}`, async ({ page }) => {
+    await page.setViewportSize({ width: 960, height: 640 });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
+    const state = (more: object) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: (bridge.sent.filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
+    await page.goto(MANAGED_ROUTE);
+    const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
+    await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
+    state({});
+    const prompts = () => bridge.sent.filter((c) => c.type === "managed_prompt");
+    // A message given back, with its card.
+    bridge.holdPrompt = true;
+    for (const [n, text] of TEXTS.en.slice(0, 1).entries()) {
+      await composer.fill(text);
+      await composer.press("Enter");
+      await expect.poll(() => prompts().length).toBe(n + 1);
+      bridge.push({ type: "managed_prompt_state", id: prompts()[n]!.id, state: "not_sent" });
+      await expect(composer).toHaveValue("");
+    }
+    bridge.holdPrompt = false;
+    bridge.holdTurn = true;
+    await composer.fill("go");
+    await composer.press("Enter");
+    await expect(page.getByRole("button", { name: words["chat.interrupt"] })).toBeVisible();
+    for (let i = 0; i < 17; i++) {
+      await composer.fill(`message ${i + 1}`);
+      await composer.press("Enter");
+    }
+    await page.locator('[data-chip="safety"]').click();
+    await page.locator('[data-level="read-only"]').press("Enter");
+    for (let i = 17; i < 20; i++) {
+      await composer.fill(`message ${i + 1}`);
+      await composer.press("Enter");
+    }
+    await page.locator('[data-chip="safety"]').click();
+    await page.locator('[data-level="allow-all"]').press("Enter");
+    await page.locator("[data-allow-all-confirm]").click();
+    const rows = page.locator('[data-queue] [data-change="safety"]');
+    await expect(rows).toHaveCount(1);
+    bridge.push({ type: "error", code: "server_error" });
+    await composer.fill(TEXTS[lang === "th" ? "th" : "en"].join("\n"));
+    const inSight = async () => {
+      await expect(composer).toBeInViewport({ ratio: 1 });
+      const buttons = page.locator("[data-composer] button:visible");
+      expect(await buttons.count()).toBeGreaterThan(3);
+      for (const button of await buttons.all()) await expect(button).toBeInViewport({ ratio: 1 });
+      await expect(rows.first()).toBeInViewport({ ratio: 1 });
+    };
+    await inSight();
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/stacked-960x640-${lang}.png` });
+    await expectAxeClean(page, "stacked banners");
+    // Paused by a failed change, with its notice too.
+    state({ failed: { level: { sandbox: "read-only", ask: false }, outcome: "kept" } });
+    await expect(page.locator("[data-queue]")).toHaveAttribute("data-queue", "paused");
+    await inSight();
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/stacked-paused-960x640-${lang}.png` });
+    await expectAxeClean(page, "stacked banners, paused");
+  });
 }

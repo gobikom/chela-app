@@ -373,6 +373,48 @@ mod tests {
         }
     }
 
+    /// #568: the envelope may say the loosest level the prompt may be written at, and nothing else.
+    #[test]
+    fn managed_prompt_may_carry_a_whole_and_known_limit() {
+        let managed = ControlRoute::Managed(Arc::default());
+        let frame = |limit: serde_json::Value| {
+            serde_json::json!({"type":"managed_prompt","id":3,"text":"t","limit":limit}).to_string()
+        };
+        assert!(matches!(
+            parse_controller_command(
+                &frame(serde_json::json!({"sandbox":"read-only","ask":true})),
+                &managed,
+            ),
+            Ok((
+                UiCommand::Prompt {
+                    limit: Some(crate::protocol::SafetyLevel {
+                        sandbox: crate::wire::SandboxPreset::ReadOnly,
+                        ask: true,
+                    }),
+                    ..
+                },
+                Some(_),
+            ))
+        ));
+        for bad in [
+            serde_json::json!({"sandbox":"read-only"}),
+            serde_json::json!({"ask":false}),
+            serde_json::json!({"sandbox":"danger-full-access","ask":false}),
+            serde_json::json!({"sandbox":"anything","ask":false}),
+            serde_json::json!({"sandbox":"read-only","ask":"yes"}),
+            serde_json::json!({"sandbox":"read-only","ask":false,"extra":1}),
+            serde_json::json!("read-only"),
+        ] {
+            assert!(
+                matches!(
+                    parse_controller_command(&frame(bad.clone()), &managed),
+                    Err("bad_command")
+                ),
+                "{bad} was accepted"
+            );
+        }
+    }
+
     #[test]
     fn managed_prompt_with_a_skill_is_checked_like_a_skill_prompt() {
         let managed = ControlRoute::Managed(Arc::default());
@@ -459,7 +501,7 @@ mod tests {
         // The managed envelope's own number goes with it, for what may be said about it later.
         assert!(matches!(
             task.received.try_recv(),
-            Ok(UiCommand::Prompt { text, skill: None, shown: None, ticket: Some(t) })
+            Ok(UiCommand::Prompt { text, skill: None, shown: None, limit: None, ticket: Some(t) })
                 if text == "live" && t.id == 1 && t.socket != 0
         ));
 
@@ -797,6 +839,7 @@ mod tests {
                 shown: None,
                 text: "live".into(),
                 skill: None,
+                limit: None,
             })
         );
         server.abort();
@@ -1012,6 +1055,7 @@ mod tests {
             shown: None,
             text: "already queued".into(),
             skill: None,
+            limit: None,
         };
         let capacity = controller.commands.max_capacity();
         for _ in 0..capacity {
