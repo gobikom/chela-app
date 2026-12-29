@@ -432,7 +432,7 @@ pub fn spawn_with_preview_limits(
     slots: &'static std::sync::atomic::AtomicUsize,
     wait: Duration,
 ) -> Handle {
-    spawn_task(wire, info, root, slots, wait, None, None)
+    spawn_task(wire, info, root, slots, wait, None, None, None)
 }
 
 /// [`spawn`] for a task whose chela said the id of its conversation (never a bot's).
@@ -441,6 +441,7 @@ pub(crate) fn spawn_known(
     info: TaskInfo,
     root: Option<PathBuf>,
     session: Option<SessionId>,
+    continuing: Option<crate::journal::Continuation>,
 ) -> Handle {
     spawn_task(
         wire,
@@ -450,6 +451,7 @@ pub(crate) fn spawn_known(
         crate::preview::READ_WAIT,
         None,
         session,
+        continuing,
     )
 }
 
@@ -459,6 +461,7 @@ pub(crate) fn spawn_replaceable(
     info: TaskInfo,
     root: Option<PathBuf>,
     replaceable: Replaceable,
+    continuing: Option<crate::journal::Continuation>,
 ) -> Handle {
     let session = replaceable.session.clone();
     spawn_task(
@@ -469,9 +472,11 @@ pub(crate) fn spawn_replaceable(
         crate::preview::READ_WAIT,
         Some(replaceable),
         session,
+        continuing,
     )
 }
 
+#[allow(clippy::too_many_arguments)] // one start, one call site each
 fn spawn_task(
     wire: Wire,
     info: TaskInfo,
@@ -480,11 +485,15 @@ fn spawn_task(
     wait: Duration,
     replaceable: Option<Replaceable>,
     session: Option<SessionId>,
+    continuing: Option<crate::journal::Continuation>,
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
     let mut lists = lists_from_start(&wire.start);
-    let journal = crate::journal::Journal::open(&info.folder);
+    let journal = match continuing {
+        Some(continuing) => crate::journal::Journal::continuing(continuing, &info.folder),
+        None => crate::journal::Journal::open(&info.folder),
+    };
     lists.history_id = journal.as_ref().map(|j| j.id().to_owned());
     if let (Some(journal), Some(session)) = (&journal, &session) {
         journal.engine(session.as_str(), wire.folder.path());

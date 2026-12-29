@@ -52,13 +52,10 @@ impl Engine {
             && !folder::spoofable(&self.folder)
     }
 
-    /// For the "Continue this chat" start that is built on this; only the tests call these today.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn session(&self) -> &str {
         &self.session
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn folder(&self) -> &str {
         &self.folder
     }
@@ -81,7 +78,6 @@ impl Store {
     }
 
     /// What was kept for `id`; `None` for a chat that cannot be continued, whatever the reason.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn engine(&self, id: &str) -> Option<Engine> {
         if !valid_id(id) || !matches!(self.ready(false), Ok(true)) {
             return None;

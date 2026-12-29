@@ -30,6 +30,7 @@ pub(crate) mod command;
 mod engine;
 pub(crate) mod journal;
 pub(crate) mod quit;
+mod resume;
 
 const DIR_NAME: &str = "chat-history";
 const FILE_PREFIX: &str = "chat-";
@@ -493,7 +494,7 @@ impl Store {
         let mut kept = 0;
         loaded.retain(|entry| {
             kept += 1;
-            if kept <= CLOSED_LIMIT {
+            if kept <= CLOSED_LIMIT || self.claimed(&entry.id) {
                 return true;
             }
             // Over the cap: the oldest goes. A failed delete keeps it out of the list, not off the disk.
@@ -598,8 +599,10 @@ impl Store {
         if st.tombstones.contains(&entry.id) {
             return Err(HistoryError::Stale);
         }
-        let bytes = encode(entry)?;
         self.ready(true)?;
+        // A chat that was carried on keeps what it held before.
+        let entry = &*self.keep_base(entry);
+        let bytes = encode(entry)?;
         if st.index.is_none() {
             self.scan(st)?;
         }
@@ -655,6 +658,10 @@ impl Store {
             .collect();
         all.sort_by(|a, b| (b.0, &a.1).cmp(&(a.0, &b.1)));
         for (_, id) in all.into_iter().skip(CLOSED_LIMIT) {
+            // Open again in a task: it is not the oldest any more.
+            if self.claimed(&id) {
+                continue;
+            }
             let gone = match std::fs::remove_file(self.path(&id)) {
                 Ok(()) => true,
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
@@ -678,6 +685,8 @@ impl Store {
             let open_bad = self.dir().join(format!("open-{id}.jsonl.bad"));
             // The journal first: a removed chat must not come back from its safety copy.
             journal::forget(id);
+            self.drop_links_to(id)
+                .map_err(|_| HistoryError::NotRemoved)?;
             // What continues it goes last: a write on the journal's thread then finds no chat.
             for path in [self.path(id), bad, open, open_bad, self.engine_path(id)] {
                 Self::remove_entry(&path).map_err(|_| HistoryError::NotRemoved)?;
@@ -714,7 +723,9 @@ impl Store {
         let known: Vec<String> = st.index.iter().flat_map(|i| i.keys().cloned()).collect();
         st.index = None;
         if !self.ready(false)? {
-            st.tombstones.extend(known);
+            // A chat that is open again is written when its task closes, like any open chat.
+            st.tombstones
+                .extend(known.into_iter().filter(|id| !self.claimed(id)));
             return Ok(());
         }
         let entries = std::fs::read_dir(self.dir()).map_err(|_| HistoryError::Unavailable)?;
@@ -756,8 +767,10 @@ impl Store {
                     && (journal::id_of(name)
                         .or_else(|| journal::bad_id_of(name))
                         .or_else(|| engine::id_of(name))
+                        .or_else(|| resume::id_of(name))
                         .is_some()
-                        || engine::staged(name)))
+                        || engine::staged(name)
+                        || resume::staged(name)))
             {
                 complete &= Self::remove_entry(&dir.join(name)).is_ok();
             }
@@ -766,7 +779,9 @@ impl Store {
         for id in seen {
             let bad = dir.join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
             if absent(self.path(&id)) && absent(bad) {
-                st.tombstones.insert(id);
+                if !self.claimed(&id) {
+                    st.tombstones.insert(id);
+                }
             } else {
                 complete = false;
             }

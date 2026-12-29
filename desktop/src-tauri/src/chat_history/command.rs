@@ -4,6 +4,7 @@ use super::{
     Entry, HistoryError, NAME_MAX, NUMBER_MAX, Notice, State, Store, Summary, journal, quit,
     valid_id,
 };
+use super::resume::ContinueState;
 use crate::chat_sources::{Item, Row, Source, SourceState};
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +48,10 @@ pub(crate) enum Request {
     ContinueFolder {
         folder: String,
     },
+    /// Whether chela can carry this kept chat on (`resume`).
+    ContinueInfo {
+        id: String,
+    },
     /// Read ticked chats of the latest scan, by their ids (#492). At most `chat_sources::IMPORT_MAX`.
     ImportSources {
         scan: u32,
@@ -69,6 +74,7 @@ impl std::fmt::Debug for Request {
             Self::Sources { .. } => "Request::Sources",
             Self::ImportSources { .. } => "Request::ImportSources",
             Self::ContinueFolder { .. } => "Request::ContinueFolder",
+            Self::ContinueInfo { .. } => "Request::ContinueInfo",
         })
     }
 }
@@ -88,6 +94,7 @@ impl Request {
             Self::Sources { .. } => "sources",
             Self::ImportSources { .. } => "import_sources",
             Self::ContinueFolder { .. } => "continue_folder",
+            Self::ContinueInfo { .. } => "continue_info",
         }
     }
 }
@@ -142,6 +149,11 @@ pub(crate) enum Reply {
     ContinueFolder {
         folder: Option<String>,
     },
+    /// The answer to `continue_info`: a fixed word and the folder's short name, never chela's id or a full path.
+    ContinueInfo {
+        state: ContinueState,
+        folder: Option<String>,
+    },
     /// More chats than one import request takes: none was read.
     TooMany,
     /// A scan or an import is already running.
@@ -190,6 +202,7 @@ impl Reply {
             Self::Busy => "busy",
             Self::Imported { .. } => "imported",
             Self::ContinueFolder { .. } => "continue_folder",
+            Self::ContinueInfo { .. } => "continue_info",
             Self::TooMany => "too_many",
         }
     }
@@ -268,6 +281,10 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
                 Ok(()) => Reply::Cleared { generation },
                 Err(_) => Reply::NotCleared { generation },
             }
+        }
+        Request::ContinueInfo { id } => {
+            let (state, folder) = store.continue_state(&id);
+            Reply::ContinueInfo { state, folder }
         }
         Request::QuitReady { .. } => {
             quit::ready();

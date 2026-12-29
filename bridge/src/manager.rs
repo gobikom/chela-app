@@ -4,9 +4,10 @@
 #[cfg(test)]
 pub(crate) mod tests;
 pub use crate::manager_owner::{
-    AllowAllFailed, AllowAllFailure, Command, Disposition, Owner, Phase, Revision, Snapshot, Task,
+    AllowAllFailed, AllowAllFailure, Command, ContinueFailed, Disposition, Owner, Phase, Revision, Snapshot, Task,
     WireCommand, WireId,
 };
+use crate::journal::Continuation;
 use crate::{
     admission::StartupFailures,
     auth::Guard,
@@ -199,6 +200,8 @@ enum Event<'a> {
         failed: Option<FailureIds<'a>>,
         #[serde(skip_serializing_if = "<[AllowAllFailed]>::is_empty")]
         allow_all_failed: &'a [AllowAllFailed],
+        #[serde(skip_serializing_if = "<[ContinueFailed]>::is_empty")]
+        continue_failed: &'a [ContinueFailed],
         recent_folders: &'a [String],
         sandbox_choice: bool,
         models: Vec<ModelEntry<'a>>,
@@ -265,6 +268,7 @@ struct Checking {
     model: Option<ModelId>,
     ask: AskCommands,
     bot: bool,
+    continuing: Option<Continuation>,
     check: Pin<Box<dyn Future<Output = Result<WorkFolder, FolderError>> + Send>>,
 }
 
@@ -278,6 +282,7 @@ enum Checked {
         model: Option<ModelId>,
         ask: AskCommands,
         bot: bool,
+        continuing: Option<Continuation>,
     },
 }
 
@@ -304,7 +309,7 @@ fn check(
     snapshot: &Snapshot,
 ) -> Result<Checked, &'static str> {
     let catalog = &snapshot.models;
-    let (request, folder, sandbox, confirm, (confirm_all, bot), model, from_chat, ask) =
+    let (request, folder, sandbox, confirm, (confirm_all, bot), model, from_chat, ask, chat) =
         match command {
             WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
             WireCommand::Preferences {
@@ -370,6 +375,7 @@ fn check(
                 model,
                 folder_from_chat,
                 ask_commands,
+                continue_chat,
             } => (
                 request,
                 folder,
@@ -379,6 +385,7 @@ fn check(
                 model,
                 folder_from_chat == Some(true),
                 ask_commands,
+                continue_chat,
             ),
         };
     let saved = || snapshot.preferences.as_ref().and_then(|p| p.ask_commands);
@@ -407,7 +414,27 @@ fn check(
     if from_chat && folder.is_none() {
         return Err("invalid");
     }
+    // A kept chat brings its own folder, and no bot's task carries one on.
+    if chat.is_some() && (folder.is_some() || bot) {
+        return Err("invalid");
+    }
     let model = resolve_model(model, catalog)?;
+    // Taken last: an earlier refusal must not hold the chat. The host answers with chela's id and folder; the
+    // page sent neither.
+    let continuing = match chat {
+        None => None,
+        Some(chat) => Some(crate::journal::continuation(&chat).ok_or("invalid")?),
+    };
+    let folder = match &continuing {
+        Some(continuing) => Some(
+            continuing
+                .folder()
+                .to_str()
+                .ok_or("invalid")?
+                .to_owned(),
+        ),
+        None => folder,
+    };
     Ok(match folder {
         None => Checked::Ready(Command::Create {
             request,
@@ -418,6 +445,7 @@ fn check(
                 model,
                 ask,
                 bot,
+                continuing: None,
             },
         }),
         Some(raw) => Checked::Folder {
@@ -428,6 +456,7 @@ fn check(
             model,
             ask,
             bot,
+            continuing,
         },
     })
 }
@@ -445,8 +474,16 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         model,
         ask,
         bot,
+        continuing,
         ..
     } = slot.take().expect("a running folder check");
+    // A link put where the folder was resolves elsewhere: that is not the folder chela ran in.
+    let result = result.and_then(|folder| {
+        match &continuing {
+            Some(continuing) if folder.path() != continuing.folder() => Err(FolderError::Missing),
+            _ => Ok(folder),
+        }
+    });
     let (folder, result) = match result {
         Ok(folder) => (Some(folder), Ok(())),
         Err(error) => (None, Err(error)),
@@ -458,6 +495,7 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         model,
         ask,
         bot,
+        continuing,
     };
     (request, start, result)
 }
@@ -676,6 +714,7 @@ where
                     StartupFailures::Two(ids) => Some(FailureIds::Two(ids)),
                 },
                 allow_all_failed: &view.snapshot.allow_all_failed,
+                continue_failed: &view.snapshot.continue_failed,
                 recent_folders: recent,
                 sandbox_choice: view.snapshot.sandbox_choice,
                 models: catalog
@@ -743,6 +782,7 @@ where
                                 model,
                                 ask,
                                 bot,
+                                continuing,
                             }) => {
                                 // Off this task: the carrier keeps serving snapshots and pings.
                                 let check = folder::resolve_bounded(
@@ -761,6 +801,7 @@ where
                                     model,
                                     ask,
                                     bot,
+                                    continuing,
                                     check: Box::pin(check),
                                 });
                                 continue;

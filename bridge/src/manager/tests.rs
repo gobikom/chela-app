@@ -24,6 +24,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
         phase: Phase::FailedUnconfirmed,
     }];
     let event = serde_json::to_value(Event::Snapshot {
+        continue_failed: &[],
         tasks: &tasks,
         failed: Some(FailureIds::One(&failed)),
         recent_folders: &["~/a".into()],
@@ -60,6 +61,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
 #[test]
 fn setup_check_absent_preserves_snapshot_bytes() {
     let snapshot = Event::Snapshot {
+        continue_failed: &[],
         tasks: &[],
         failed: None,
         recent_folders: &[],
@@ -1417,6 +1419,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         decode("management/create_minimal.json"),
         WireCommand::Create {
+            continue_chat: None,
             request: request.clone(),
             folder: None,
             sandbox: None,
@@ -1431,6 +1434,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         decode("management/create_options.json"),
         WireCommand::Create {
+            continue_chat: None,
             request: request.clone(),
             folder: Some("~/Downloads".into()),
             sandbox: Some(SandboxPreset::WorkspaceWrite),
@@ -1445,6 +1449,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         decode("management/create_from_chat.json"),
         WireCommand::Create {
+            continue_chat: None,
             request: WireId::from(0x0011_2233_aabb_ccdd),
             folder: Some("~/Work/shop".into()),
             sandbox: None,
@@ -1460,6 +1465,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         full,
         WireCommand::Create {
+            continue_chat: None,
             request,
             folder: Some("/Users/a/p".into()),
             sandbox: Some(SandboxPreset::DangerFullAccess),
@@ -1480,6 +1486,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         with_model,
         WireCommand::Create {
+            continue_chat: None,
             request: WireId::from(0x0011_2233_aabb_ccdd),
             folder: Some("~/shop".into()),
             sandbox: Some(SandboxPreset::WorkspaceWrite),
@@ -1506,6 +1513,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         })
         .collect();
     let snapshot = Event::Snapshot {
+        continue_failed: &[],
         tasks: &[],
         failed: None,
         recent_folders: &[],
@@ -1530,6 +1538,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         phase: Phase::Ready,
     }];
     let snapshot = Event::Snapshot {
+        continue_failed: &[],
         tasks: &tasks,
         failed: None,
         recent_folders: &["~/Downloads".into(), "~/Documents/shop".into()],
@@ -1613,6 +1622,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         })
         .collect();
     let snapshot = Event::Snapshot {
+        continue_failed: &[],
         tasks: &[],
         failed: None,
         recent_folders: &["~/shop".into()],
@@ -1659,6 +1669,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         unreachable!("built above")
     };
     let snapshot = Event::Snapshot {
+        continue_failed: &[],
         tasks,
         failed,
         recent_folders,
@@ -2325,6 +2336,7 @@ async fn a_bots_command_with_a_bad_entry_or_no_store_is_refused_whole() {
 #[test]
 fn bots_snapshot_key_is_absent_without_a_store() {
     let snapshot = Event::Snapshot {
+        continue_failed: &[],
         tasks: &[],
         failed: None,
         recent_folders: &[],
@@ -2549,6 +2561,7 @@ fn bots_frames_match_their_contract_fixtures() {
         }
     );
     let snapshot = Event::Snapshot {
+        continue_failed: &[],
         tasks: &[],
         failed: None,
         recent_folders: &[],
@@ -2740,6 +2753,7 @@ fn a_failed_allow_all_start_is_reported_as_a_fixed_code() {
     ];
     let id = WireId::from(9);
     let snapshot = Event::Snapshot {
+        continue_failed: &[],
         tasks: &[],
         failed: Some(FailureIds::One(&id)),
         allow_all_failed: &failed,
@@ -2758,4 +2772,146 @@ fn a_failed_allow_all_start_is_reported_as_a_fixed_code() {
         serde_json::to_string(&snapshot).unwrap(),
         fixture("management/snapshot_allow_all_failed.json")
     );
+}
+
+mod continuing {
+    use super::*;
+    use crate::journal::{Continuation, Continued, Sink, TEST_SINK, Task};
+    use crate::manager_owner::{ContinueFailed, ContinueFailure};
+    use std::sync::Arc;
+
+    const CHAT: &str = "0123456789abcdef0123456789abcdef";
+
+    struct Held;
+    impl Continued for Held {
+        fn open(&self, _folder: &str) -> Option<(String, Box<dyn Task>)> {
+            None
+        }
+    }
+
+    /// A host that can continue [`CHAT`] in `folder`, once.
+    struct Host(std::path::PathBuf, Arc<std::sync::atomic::AtomicUsize>);
+    impl Sink for Host {
+        fn open(&self, _folder: &str) -> Option<(String, Box<dyn Task>)> {
+            None
+        }
+        fn continuation(&self, chat: &str) -> Option<Continuation> {
+            (chat == CHAT).then(|| {
+                self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Continuation::new("sess-1", self.0.clone(), Arc::new(Held))
+            })
+        }
+    }
+
+    fn with_host(folder: &std::path::Path) -> Arc<std::sync::atomic::AtomicUsize> {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        TEST_SINK.set(Some(Arc::new(Host(folder.to_owned(), asked.clone()))));
+        asked
+    }
+
+    #[test]
+    fn a_continuing_create_takes_chelas_folder_and_id_from_the_host_alone() {
+        let asked = with_host(std::path::Path::new("/work/proj"));
+        let body = format!(r#","continue_chat":"{CHAT}""#);
+        let Ok(Checked::Folder {
+            raw,
+            from_chat,
+            bot,
+            continuing,
+            ..
+        }) = check_json(&body, true)
+        else {
+            panic!("not a folder check");
+        };
+        assert_eq!((raw.as_str(), from_chat, bot), ("/work/proj", false, false));
+        assert!(continuing.is_some());
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // The page names no folder of its own, and no bot's task carries a chat on; the host is not even asked.
+        for extra in [r#","folder":"/elsewhere""#, r#","bot":true"#] {
+            let refused = check_json(&format!("{body}{extra}"), true).err();
+            assert_eq!(refused, Some("invalid"), "{extra}");
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // A chat the host cannot continue.
+        let other = r#","continue_chat":"ffffffffffffffffffffffffffffffff""#;
+        assert_eq!(check_json(other, true).err(), Some("invalid"));
+        TEST_SINK.set(None);
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_now_resolves_elsewhere_refuses_the_continuing_start() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (kept, other) = (root.join("kept"), root.join("other"));
+        std::fs::create_dir(&kept).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let continuation = Continuation::new("sess-1", kept.clone(), Arc::new(Held));
+        for (resolved, ok) in [(&kept, true), (&other, false)] {
+            let folder = crate::folder::resolve(resolved.to_str().unwrap()).unwrap();
+            let mut slot = Some(Checking {
+                request: WireId::from(1),
+                sandbox: None,
+                model: None,
+                ask: AskCommands::Off,
+                bot: false,
+                continuing: Some(continuation.clone()),
+                check: Box::pin(std::future::ready(Ok(folder))),
+            });
+            let (_, start, result) = folder_check(&mut slot).await;
+            assert_eq!(result.is_ok(), ok);
+            assert_eq!(start.folder.is_some(), ok);
+        }
+    }
+
+    #[test]
+    fn a_refused_continue_is_reported_as_a_fixed_code() {
+        use crate::wire::{CONTINUE_IN_USE, CONTINUE_UNKNOWN};
+        for (error, reason) in [
+            (CONTINUE_UNKNOWN, Some(ContinueFailure::Unknown)),
+            (CONTINUE_IN_USE, Some(ContinueFailure::InUse)),
+            ("chela readiness timed out: no cause reported", None),
+        ] {
+            assert_eq!(ContinueFailure::of(error), reason, "{error}");
+            let noted = format!("{error}; chela may still be running");
+            assert_eq!(ContinueFailure::of(&noted), reason, "{noted}");
+        }
+        let failed = [
+            ContinueFailed {
+                task: 9.into(),
+                reason: ContinueFailure::Unknown,
+            },
+            ContinueFailed {
+                task: 7.into(),
+                reason: ContinueFailure::InUse,
+            },
+        ];
+        let id = WireId::from(9);
+        let snapshot = Event::Snapshot {
+            continue_failed: &failed,
+            tasks: &[],
+            failed: Some(FailureIds::One(&id)),
+            allow_all_failed: &[],
+            recent_folders: &[],
+            sandbox_choice: true,
+            models: Vec::new(),
+            default_model: None,
+            preferences: None,
+            preferences_revision: None,
+            bots: None,
+            bots_revision: None,
+            setup_check: None,
+            ask_available: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&snapshot).unwrap(),
+            fixture("management/snapshot_continue_failed.json")
+        );
+        let command: WireCommand =
+            serde_json::from_str(&fixture("management/create_continue.json")).unwrap();
+        assert!(matches!(
+            command,
+            WireCommand::Create { continue_chat: Some(chat), folder: None, .. } if chat == CHAT
+        ));
+    }
 }

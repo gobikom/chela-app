@@ -64,6 +64,12 @@ else
     facts="\"sandbox\":\"$said\",\"policy\":\"headless\",\"confinement_active\":true"
 fi
 printf '{"type":"process_start","seq":0,"version":"1.64.0",%s}\n' "$facts"
+# `--continue` refused, as chela words it: the reason is in the file `refuse`.
+if [ "$session" != - ] && [ -e "$D/refuse" ]; then
+    printf '{"type":"error","code":"session-select-failed","fatal":true,"message":"--continue: session %s %s"}\n' "$session" "$(cat "$D/refuse")"
+    echo '{"type":"process_end","exit_code":2,"reason":"startup_failed"}'
+    exit 2
+fi
 echo '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
 seq=0
 say() { seq=$((seq+1)); printf '{"seq":%s,%s}\n' "$seq" "$1"; }
@@ -1420,4 +1426,133 @@ async fn a_close_that_cannot_be_written_kills_chela_at_once() {
         .await
         .expect("chela was left running");
     assert_eq!(status.signal(), Some(9));
+}
+
+/// The host's side of a chat carried on: what it was told, and whether it is still held.
+struct Held(Engines, Arc<Mutex<Vec<String>>>);
+impl crate::journal::Continued for Held {
+    fn open(&self, folder: &str) -> Option<(String, Box<dyn crate::journal::Task>)> {
+        self.1.lock().unwrap().push(folder.to_owned());
+        Some(("d".repeat(32), Box::new(self.0.clone())))
+    }
+}
+
+struct Continuing {
+    dir: tempfile::TempDir,
+    config: Config,
+    start: TaskStart,
+    engines: Engines,
+    opened: Arc<Mutex<Vec<String>>>,
+    held: std::sync::Weak<Held>,
+}
+
+/// A start that carries the conversation `sess-9` on in the fake chela's folder.
+fn continuing(files: &[(&str, &str)]) -> Continuing {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let work = work.canonicalize().unwrap();
+    let script = dir.path().join("chela");
+    std::fs::write(&script, FAKE.replace("@DIR@", dir.path().to_str().unwrap())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let engines = Engines::default();
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let host = Arc::new(Held(engines.clone(), opened.clone()));
+    let held = Arc::downgrade(&host);
+    let start = TaskStart {
+        folder: Some(crate::folder::resolve(work.to_str().unwrap()).unwrap()),
+        continuing: Some(crate::journal::Continuation::new("sess-9", work.clone(), host)),
+        ..TaskStart::default()
+    };
+    let config = Config {
+        chela: script,
+        cwd: work,
+        model: "m1".into(),
+        port: 0,
+        ui_dir: None,
+        launch_env: None,
+    };
+    Continuing {
+        dir,
+        config,
+        start,
+        engines,
+        opened,
+        held,
+    }
+}
+
+#[tokio::test]
+async fn a_continuing_start_runs_chela_with_continue_and_keeps_the_chat_until_it_ends() {
+    let c = continuing(&[("no-id", "")]);
+    let (startup, pending) = prepare_driver(&c.config, &c.start, None).unwrap();
+    let ready = pending.ready().await.unwrap();
+    startup.check_ready(&ready).unwrap();
+    let handle = startup.into_handle(ready);
+    drop(c.start);
+    let starts = std::fs::read_to_string(c.dir.path().join("starts")).unwrap();
+    assert_eq!(starts, "m1 workspace-write sess-9\n");
+    assert_eq!(c.opened.lock().unwrap().len(), 1);
+    // chela wrote no id file: the conversation it was told to continue is still the one.
+    let work = c.config.cwd.clone();
+    assert_eq!(c.engines.told(), [("sess-9".to_owned(), work)]);
+    assert!(c.held.upgrade().is_some(), "held while the task runs");
+    handle.shutdown().await;
+    for _ in 0..1000 {
+        if c.held.upgrade().is_none() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(c.held.upgrade().is_none(), "let go once the task ended");
+}
+
+#[tokio::test]
+async fn chelas_refusals_are_told_apart_by_their_exact_words_and_let_the_chat_go() {
+    use crate::wire::{CONTINUE_IN_USE, CONTINUE_UNKNOWN};
+    for (words, expected) in [
+        (
+            "does not exist for this working directory",
+            Some(CONTINUE_UNKNOWN),
+        ),
+        ("is in use by another live chela process", Some(CONTINUE_IN_USE)),
+        ("cannot be read", None),
+        ("does not exist for this working directory.", None),
+    ] {
+        let c = continuing(&[("refuse", words)]);
+        let (startup, pending) = prepare_driver(&c.config, &c.start, None).unwrap();
+        let error = pending.ready().await.err().expect(words).to_string();
+        match expected {
+            Some(expected) => assert!(error.starts_with(expected), "{words}: {error}"),
+            None => assert!(
+                !error.starts_with(CONTINUE_UNKNOWN) && !error.starts_with(CONTINUE_IN_USE),
+                "{words}: {error}"
+            ),
+        }
+        assert!(!error.contains("sess-9"), "{error}");
+        drop(startup);
+        drop(c.start);
+        assert!(c.opened.lock().unwrap().is_empty(), "no journal: {words}");
+        for _ in 0..1000 {
+            if c.held.upgrade().is_none() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(c.held.upgrade().is_none(), "{words}");
+    }
+}
+
+#[tokio::test]
+async fn a_continuation_is_never_started_for_a_bot_or_in_another_folder() {
+    let mut c = continuing(&[]);
+    c.start.bot = true;
+    assert!(prepare_driver(&c.config, &c.start, None).is_err());
+    c.start.bot = false;
+    c.start.folder = None;
+    assert!(prepare_driver(&c.config, &c.start, None).is_err());
+    assert!(!c.dir.path().join("starts").exists());
 }

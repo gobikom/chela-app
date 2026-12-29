@@ -30,7 +30,7 @@ pub(crate) struct SessionId(String);
 
 impl SessionId {
     /// `None` for anything that is not a short token, or that chela could read as a flag.
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         let text = text.trim_end_matches(['\r', '\n']);
         let ok = (1..=MAX_SESSION_ID).contains(&text.len())
             && !text.starts_with('-')

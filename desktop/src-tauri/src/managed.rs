@@ -15,7 +15,9 @@ use chela_bridge::{
         WorkFolder,
     },
     bots::{self, Bot},
-    manager_owner::{AllowAllFailed, AllowAllFailure, Revision},
+    manager_owner::{
+        AllowAllFailed, AllowAllFailure, ContinueFailed, ContinueFailure, Revision,
+    },
     models::{self, Provider},
 };
 use std::path::PathBuf;
@@ -87,6 +89,7 @@ struct Session {
     ask_retrying: bool,
     /// The latest Allow all starts that failed for a known reason, oldest first (at most 2).
     allow_all_failed: Vec<AllowAllFailed>,
+    continue_failed: Vec<ContinueFailed>,
     setup_inputs: Option<SetupInputs>,
     /// The one-time "settings were reset" notice; cleared by Dismiss (#366).
     reset_notice: Option<ResetNotice>,
@@ -524,6 +527,7 @@ impl Managed {
             ask_unanswered: false,
             ask_retrying: false,
             allow_all_failed: Vec::new(),
+            continue_failed: Vec::new(),
             setup_inputs: None,
             reset_notice,
             preferences_revision: 1,
@@ -584,6 +588,7 @@ impl Managed {
             ask,
             checked,
             bot: false,
+            continuing: None,
         }
     }
 
@@ -1333,9 +1338,21 @@ impl Managed {
         true
     }
 
-    /// Keeps the fixed reason of a failed Allow all start for the snapshots; `error` itself goes
-    /// nowhere. Call before publishing the failure.
+    /// Keeps the fixed reason of a failed Allow all or continuing start for the snapshots; `error`
+    /// itself goes nowhere. Call before publishing the failure.
     pub(crate) fn note_start_failure(&self, id: TaskId, error: &str) {
+        if let Some(reason) = ContinueFailure::of(error)
+            && let Some(session) = self.session().as_mut()
+        {
+            let failed = &mut session.continue_failed;
+            if failed.len() == 2 {
+                failed.remove(0);
+            }
+            failed.push(ContinueFailed {
+                task: id.value().into(),
+                reason,
+            });
+        }
         let Some(reason) = AllowAllFailure::of(error) else {
             return;
         };
@@ -1396,6 +1413,7 @@ impl Managed {
                         setup_check: session.setup_check,
                         ask_available: session.ask_available,
                         allow_all_failed: session.allow_all_failed.clone(),
+                        continue_failed: session.continue_failed.clone(),
                     });
                 }
             },
