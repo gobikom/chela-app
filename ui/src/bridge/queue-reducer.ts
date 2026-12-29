@@ -124,10 +124,8 @@ export function nextStep(s: State): Step | null {
     ? { do: "ask", level: to, confirm: to.sandbox === "allow-all" && same(to, s.wanted) }
     : null;
   // A level stricter in any way than the one chela is on its way to goes at once, whatever else holds the line.
-  // For a message's own limit that raises nothing: only what is stricter in either is asked for.
-  if (to && change && (s.asked || changing || pending) && !satisfies(heading(s)!, to)) {
-    return s.wanted ? change : { do: "ask", level: strictest(heading(s), to), confirm: false };
-  }
+  // Only for a pick of the person's: another window's change waits its turn, and the message with it.
+  if (s.wanted && change && (s.asked || changing || pending) && !satisfies(heading(s)!, to!)) return change;
   // Of the pauses only the person's Stop holds a change back; every one holds the messages.
   if (s.failed || s.stale || s.paused === "stopped") return null;
   const head = s.items[0];
@@ -189,7 +187,7 @@ function apply(s: State, e: Event): State {
     case "pick": {
       if (same(e.level, inForce(s)) && !s.asked && !s.report?.changing) return cancel(s);
       const limits = Object.fromEntries(s.items.filter(isMessage).map((item) => [item.id, item.limit]));
-      return { ...s, ...each(s, lower(e.level)), wanted: e.level, failed: false, superseded: true, cancelling: false, told: s.report?.pending ?? null, undo: { wanted: s.wanted, failed: s.failed, limits } };
+      return { ...s, ...each(s, lower(e.level)), wanted: e.level, failed: false, superseded: true, cancelling: false, told: s.asked?.level ?? s.report?.pending ?? null, undo: { wanted: s.wanted, failed: s.failed, limits } };
     }
     case "cancel": return cancel(s);
     case "refused": {
@@ -204,7 +202,7 @@ function apply(s: State, e: Event): State {
       return { ...s, failed: false, ...(e.type === "resume" && { paused: null }), items: s.items.map((item) => (item.kind === "model" ? { kind: item.kind, id: item.id, model: item.model } : item)) };
     case "without_asking": {
       const unask = (level: Level | null) => level && { sandbox: level.sandbox, ask: false };
-      return { ...s, ...each(s, (item) => ({ ...item, limit: unask(item.limit), base: unask(item.base) })), wanted: unask(s.wanted), failed: false, superseded: true, told: s.report?.pending ?? null };
+      return { ...s, ...each(s, (item) => ({ ...item, limit: unask(item.limit), base: unask(item.base) })), wanted: unask(s.wanted), failed: false, superseded: true, told: s.asked?.level ?? s.report?.pending ?? null };
     }
     case "report": return report(s, e.report);
     // After a lost socket nothing is sent until chela says again where it stands.

@@ -42,8 +42,9 @@ function app(tasks: object[]) {
   const prompts = () => sent().filter((c) => c.type === "prompt" || c.type === "managed_prompt");
   const info = (sandbox: string, ask = false) => frame({ type: "task_info", folder: "~/shop", sandbox, confined: sandbox !== "allow-all", model: GPT.id, provider: "chatgpt", skills: null, connectors: null, ...(ask && { ask_commands: true }) });
   const safety = (level: Level, more: object = {}) => frame({ type: "safety", changeable: true, level, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: commands().filter((c) => c.id !== undefined).at(-1)?.id ?? null, ...more });
-  const open = (level: Level) => { act(() => socket().onopen?.()); info(level.sandbox, level.ask); safety(level); };
-  return { management, frame, sent, commands, prompts, info, safety, open };
+  const connect = () => act(() => socket().onopen?.());
+  const open = (level: Level) => { connect(); info(level.sandbox, level.ask); safety(level); };
+  return { management, frame, sent, commands, prompts, info, safety, connect, open };
 }
 
 const box = () => screen.getByRole("textbox", { name: "Message to chela" });
@@ -98,7 +99,7 @@ it("the first message keeps the level the task was made with when a looser one i
 it("the first message carries its limit before chela has reported a level", async () => {
   const { world, appear } = await fromHome();
   appear();
-  act(() => undefined);
+  world.connect();
   world.info("workspace-write");
   await waitFor(() => expect(world.prompts()).toHaveLength(1));
   expect(world.prompts()[0]!.limit).toEqual(WW);
@@ -139,9 +140,12 @@ it("a message typed waits when a looser change failed first and the stricter one
   expect(world.prompts()).toHaveLength(0);
 });
 
-it("try again without asking asks for the level that was picked, not the one in use", async () => {
-  const world = await replying({ sandbox: "read-only", ask: false });
-  await pick(/^Edit/);
+it.each([
+  ["picked on this page", true],
+  ["found waiting when the page loaded", false],
+])("try again without asking asks for the level that was picked, not the one in use: %s", async (_, mine) => {
+  const world = await replying(RO);
+  if (mine) await pick(/^Edit/);
   world.safety(RO, { pending: WWa });
   await type("second");
   end(world);
@@ -151,6 +155,14 @@ it("try again without asking asks for the level that was picked, not the one in 
   world.safety(RO);
   const resume = screen.queryByRole("button", { name: en["queue.resume"] });
   if (resume) await userEvent.click(resume);
+  // A message typed under another window's waiting change goes first, under the level it was typed at.
+  if (!mine) {
+    await waitFor(() => expect(world.prompts()).toHaveLength(2));
+    expect(world.prompts()[1]!.limit).toEqual(RO);
+    world.frame({ type: "managed_prompt_queued", id: world.prompts()[1]!.id });
+    world.frame({ type: "turn_started" });
+    end(world);
+  }
   await waitFor(() => expect(asked(world).at(-1)).toBe("workspace-write"));
 });
 
@@ -175,8 +187,11 @@ it("the level ends at the latest pick after the message it waited for was remove
   await type("second");
   await pick(/^Read only/);
   await userEvent.click(screen.getByRole("button", { name: "Remove waiting message 1" }));
-  await pick(/^Edit/);
   end(world);
+  // chela says it has the stricter pick waiting, then a newer pick replaces it.
+  await waitFor(() => expect(asked(world).at(-1)).toBe("read-only"));
+  world.safety(ALL, { pending: RO });
+  await pick(/^Edit/);
   await waitFor(() => expect(asked(world).at(-1)).toBe("workspace-write"));
 });
 
@@ -190,5 +205,14 @@ it("during a change, a stricter pick made twice and then the level being made en
   await pick(/^Read only/);
   await pick(/^Read only/);
   await pick(/^Edit/);
-  expect(asked(world).at(-1)).toBe("workspace-write");
+  world.safety(ALL, { changing: WW, pending: RO });
+  world.safety(WW, { pending: RO });
+  // The waiting message was lowered by the stricter pick: it goes under that, and the newer level follows it.
+  world.safety(RO);
+  await waitFor(() => expect(world.prompts()).toHaveLength(2));
+  expect(world.prompts()[1]!.limit).toEqual(RO);
+  world.frame({ type: "managed_prompt_queued", id: world.prompts()[1]!.id });
+  world.frame({ type: "turn_started" });
+  end(world);
+  await waitFor(() => expect(asked(world).at(-1)).toBe("workspace-write"));
 });
