@@ -1363,7 +1363,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
             {t(tasks.length > 1 ? "tabs.unconfirmed_hint" : "tabs.unconfirmed_quit_hint")}
           </p>
         )}
-        <p role="status" className={continueAway !== null ? "text-warn" : "sr-only"}>{continueAway !== null ? t(continueAway.key) : ""}</p>
+        {continueAway !== null && <p className="text-warn">{t(continueAway.key)}</p>}
         {unlistedFailures.length > 0 && (
           <p key={unlistedFailures.join(",")} className="text-warn">
             {unlistedAll !== undefined ? t(allowNotStarted(allowAllFailed, unlistedAll)) : unlistedFailures.length === 1
