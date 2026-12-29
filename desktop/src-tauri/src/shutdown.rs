@@ -199,7 +199,12 @@ mod tests {
         );
         at.recv().unwrap();
         release_exit.send(()).unwrap();
-        assert!(exited.try_recv().is_err(), "the first stop still runs");
+        // The exit's own worker has counted out, and the exit is still held for the first stop.
+        while S.lock().running > 1 {
+            std::thread::yield_now();
+        }
+        assert!(S.lock().exit.is_some(), "the first stop still runs");
+        assert!(exited.try_recv().is_err());
         release_window.send(()).unwrap();
         assert_eq!(exited.recv().unwrap(), 0);
     }
