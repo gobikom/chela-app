@@ -11,6 +11,14 @@ export const CLOSED_LIMIT = 50;
 export const CLOSED_CHAT_BYTES = 2 * 1024 * 1024;
 
 export type ClosedMessage = Pick<Message, "id" | "role" | "text" | "incomplete" | "promptStatus" | "note">;
+/**
+ * How a saved chat marks a message that was never written. The stored chat refuses fields and values it does not know, so
+ * it is said with two it has, in a pair nothing else makes on a message of the person's (only a reply is `incomplete`).
+ * Older builds open the chat.
+ */
+export const NEVER_SENT = { incomplete: true, promptStatus: "pending" } as const;
+export const neverSent = (m: Pick<ClosedMessage, "role" | "incomplete" | "promptStatus">): boolean =>
+  m.role === "user" && m.incomplete === NEVER_SENT.incomplete && m.promptStatus === NEVER_SENT.promptStatus;
 /** Where a row came from: a task closed this session, or a chat imported from a Claude Code / Codex file (#352). */
 export type ClosedSource = "closed" | "imported-claude-code" | "imported-codex";
 export type ClosedTask = {

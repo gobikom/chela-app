@@ -206,8 +206,7 @@ it.each(["close", "quit"])("what still waits is in the chat saved at %s, marked 
     await act(async () => {});
   } else {
     await u.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
-    const confirm = screen.queryByRole("alertdialog") ?? screen.queryByRole("dialog");
-    if (confirm) await u.click(within(confirm).getByRole("button", { name: /close/i }));
+    await u.click(within(screen.getByRole("dialog", { name: en["queue.close_title"] })).getByRole("button", { name: en["queue.close_confirm"] }));
     // A reply that ends while the task is closing sends nothing more.
     world.end();
     await act(async () => {});
@@ -218,7 +217,38 @@ it.each(["close", "quit"])("what still waits is in the chat saved at %s, marked 
   await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
   expect(world.prompts()).toHaveLength(1);
   const saved = vi.mocked(putHistory).mock.calls[0]![0].messages!;
-  expect(saved.slice(-2).map((m) => [m.role, m.text, m.promptStatus])).toEqual([["user", "second", "unknown"], ["user", "third", "unknown"]]);
+  expect(saved.slice(-2).map((m) => [m.role, m.text, m.promptStatus, m.incomplete])).toEqual([["user", "second", "pending", true], ["user", "third", "pending", true]]);
+  if (how === "close") {
+    await u.click(document.querySelector<HTMLElement>("[data-closed-task]")!);
+    const shown = [...document.querySelectorAll<HTMLElement>('[data-closed-message="user"]')].slice(-2);
+    for (const message of shown) {
+      expect(message).toHaveTextContent(en["chat.prompt_not_sent"]);
+      expect(message).not.toHaveTextContent(en["chat.prompt_unknown"]);
+      expect(message).not.toHaveTextContent(en["chat.incomplete"]);
+    }
+  }
+});
+
+it("closing a task with waiting messages asks first, and keeping it open changes nothing", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  world.frame({ type: "text", text: "working" });
+  await u.type(world.box(), "second{Enter}third{Enter}");
+  const close = () => document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!;
+  const asked = () => screen.queryByRole("dialog", { name: en["queue.close_title"] });
+  await u.click(close());
+  expect(asked()).toHaveAccessibleDescription(en["queue.close_body_other"].replace("{{count}}", "2"));
+  expect(screen.getByRole("button", { name: en["queue.close_keep"] })).toHaveFocus();
+  await u.keyboard("{Escape}");
+  expect(asked()).toBeNull();
+  await u.click(close());
+  await u.keyboard("{Enter}");
+  expect(asked()).toBeNull();
+  expect(world.management.sent.filter((frame) => JSON.parse(frame).type === "close")).toEqual([]);
+  // Still a line that moves: the reply ends and the next message goes.
+  world.end();
+  await waitFor(() => expect(world.prompts()).toHaveLength(2));
 });
 
 const EDIT = { sandbox: "workspace-write", ask: false };
@@ -576,17 +606,18 @@ it("Allow all picked over a waiting choice that asks keeps that wish for the way
   const wished = { sandbox: "workspace-write", ask: true };
   safety(READ, { pending: wished, ask_before: false });
   await u.type(world.box(), "second{Enter}");
+  const before = safetyCommands(world).length;
   await pick(/^Allow all/);
-  expect(safetyCommands(world).at(-1)?.type).toBe("cancel_safety");
-  safety(READ, { ask_before: false });
-  await pick(/^Edit/);
-  // The asking is stricter than what is in use: it comes first. The looser sandbox follows the message that waited.
+  // The change that waits there is what "second" was written under: it is neither taken back nor replaced.
+  expect(safetyCommands(world)).toHaveLength(before);
+  safety({ sandbox: "workspace-write", ask: true }, { ask_before: true });
   world.end();
-  const last = () => safetyCommands(world).at(-1);
-  await waitFor(() => expect(last()).toMatchObject({ type: "set_safety", sandbox: "read-only", ask: true }));
-  safety({ sandbox: "read-only", ask: true });
   await waitFor(() => expect(world.prompts()).toHaveLength(2));
   world.received(); world.start(); world.end();
+  const last = () => safetyCommands(world).at(-1);
+  await waitFor(() => expect(last()).toMatchObject({ type: "set_safety", sandbox: "allow-all" }));
+  safety(ALL, { ask_before: true });
+  await pick(/^Edit/);
   await waitFor(() => expect(last()).toMatchObject({ type: "set_safety", sandbox: "workspace-write", ask: true }));
 });
 
@@ -643,4 +674,33 @@ it("at Allow all, taking back a waiting stricter choice asks for no confirmation
   await u.click(within(menu()).getByRole("radio", { name: /^Allow all/ }));
   expect(screen.queryByRole("dialog", { name: en["safety.change.confirm_title"] })).toBeNull();
   expect(world.rows()).toEqual(["second"]);
+});
+
+it("with a message held on chela's side and nothing in the line, a looser pick waits in the line", async () => {
+  const { world, u, safety, sent, pick } = await safetyWorld();
+  await pick(/^Read only/);
+  safety(EDIT, { pending: READ, on_command: true });
+  world.end();
+  await u.type(world.box(), "held{Enter}");
+  world.frame({ type: "managed_prompt_state", id: world.prompts().at(-1)!.id, state: "held" });
+  await pick(/^Allow all/);
+  expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]);
+  expect(world.rows()).toHaveLength(1);
+  expect(world.rows()[0]).toContain("Allow all");
+  expect(world.panel().getByRole("button", { name: /^Cancel: / })).toBeEnabled();
+});
+
+it("a stricter choice made before a message stays ahead of it when a looser one is picked after", async () => {
+  const { world, u, safety, sent, pick } = await safetyWorld();
+  await pick(/^Read only/);
+  safety(EDIT, { pending: READ });
+  await u.type(world.box(), "second{Enter}");
+  await pick(/^Allow all/);
+  expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]);
+  expect(safetyCommands(world).map((c) => c.type)).toEqual(["set_safety"]);
+  world.end();
+  await act(async () => {});
+  expect(world.prompts()).toHaveLength(1);
+  safety({ sandbox: "read-only", ask: false });
+  await waitFor(() => expect(world.prompts()).toHaveLength(2));
 });

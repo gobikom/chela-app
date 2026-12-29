@@ -1,6 +1,6 @@
 import { useId, useState, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
-import { safetyOrder, useQueue, useQueuedSafety, useQueueState } from "../chat/QueuePanel";
-import { levelInForce, messagesWaiting } from "../bridge/queue";
+import { useFirstSafety, useQueue, useQueueState, useThenSafety } from "../chat/QueuePanel";
+import { messagesWaiting } from "../bridge/queue";
 import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
@@ -52,27 +52,29 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   const confined = useOwner((s) => s.taskInfo?.confined === true);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const { level } = safety;
-  // A level waiting in the message queue is shown and taken back like one waiting in the bridge.
-  const waitingRow = useQueuedSafety();
+  // A level waiting in the message queue is shown and taken back like one waiting in the bridge: the latest pick, or
+  // the one made before the waiting messages when that is all there is.
+  const first = useFirstSafety();
+  const then = useThenSafety();
   // A refused one no longer waits: it can be picked again, and the badge says what its row says.
-  const queued = waitingRow && !waitingRow.failed ? waitingRow.level : null;
-  const refused = waitingRow?.failed ? waitingRow.level : null;
+  const shown = then && !then.failed ? then : first && !first.failed ? first : null;
+  const queued = shown?.level ?? null;
+  const refused = first?.failed ? first.level : then?.failed ? then.level : null;
   const pending = queued ?? safety.pending;
   const inLine = useQueueState((q) => messagesWaiting(q.items) > 0);
-  const inForce = useOwner(levelInForce);
-  const handed = useQueueState((q) => q.applying !== null && q.applying.id === waitingRow?.id);
-  // Where a waiting choice stands, said as it is: before the waiting messages, after them, or both.
-  const order = queued && inLine && inForce ? safetyOrder(queued, inForce) : null;
+  const handed = useQueueState((q) => q.applying !== null && (q.applying.id === first?.id || q.applying.id === then?.id));
   // The bridge waiting on a command speaks for the choice it holds, not for one that still waits in the line.
   const onCommand = safety.on_command && (!queued || handed);
+  // Where a waiting choice stands, said as it is: before the waiting messages, after them, or both.
+  const order = shown && shown === then ? (first && !first.failed ? "split" : "after") : shown && inLine ? "before" : null;
   const waitsTag = onCommand ? "safety.change.pending_tag_command" : !queued ? "safety.change.pending_tag" : order === "before" ? "queue.before_waiting" : order === "split" ? "queue.split_tag" : order === "after" ? "queue.after_waiting" : "safety.change.pending_tag";
   const queue = useQueue();
   const askWish = useQueueState((q) => q.askWish);
   // A choice that only waits here is taken out of the line; asking for the level in use again would, at Allow all, ask to
   // confirm it.
   const cancel = () => {
-    if (waitingRow) queue.remove(waitingRow.id);
-    if (!waitingRow || safety.pending) actions.send({ type: "cancel_safety" });
+    for (const row of [first, then]) if (row) queue.remove(row.id);
+    if ((!first && !then) || safety.pending) actions.send({ type: "cancel_safety" });
     else if (safety.failed) actions.send({ type: "dismiss_safety" });
   };
   // Opened from the Safety chip: the focus starts on the level in use. The panel's own first focus runs before this.

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
+import { useStore as useZustand } from "zustand";
 import { useTranslation } from "react-i18next";
 import { useAttentionNotify, taskForNotification } from "../bridge/attention-notify";
 import { connect, type Client } from "../bridge/client";
@@ -9,7 +10,7 @@ import { type AllowAllFailed, type Bot, BOT_LIMIT, type ManagedTask, type Revisi
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
-import { queuedAsMessages, queueOf } from "../bridge/queue";
+import { messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
@@ -23,6 +24,7 @@ import { Icon } from "../ui/icons";
 import { TASK_TAB_LIST, taskTabClass } from "../ui/taskTab";
 import { TipButton } from "../ui/Tooltip";
 import { TaskView, useBotsSlot, useChatHistoryTab, useChangesRegistry, useNewTaskAction, useRecentRegistry, useSection, type RecentItem } from "./AppShell";
+import { CloseWaitingDialog } from "./CloseWaiting";
 import { BotForm, type BotDraft, type BotPresetDraft } from "./BotForm";
 import { BotPresetPicker } from "./BotPresetPicker";
 import { Bots, type BotRow } from "./Bots";
@@ -143,6 +145,15 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   useLayoutEffect(() => { onStore(task.task, store); }, [onStore, task.task, store]);
   const [client, setClient] = useState<Client | null>(null);
   const notes = useSaveNotesClose({ client, store, isBot, closeReason, close: onClose });
+  // Closing with messages waiting asks first: they are never sent.
+  const waiting = useZustand(queueOf(store).store, (q) => messagesWaiting(q.items));
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  if (leaving && waiting === 0) setLeaving(null);
+  const closing = (run: () => void) => {
+    const leave = () => { queueOf(store).pause("closing"); run(); };
+    if (messagesWaiting(queueOf(store).store.getState().items) === 0) leave();
+    else setLeaving(() => leave);
+  };
   const active = useRef<Client | null>(null);
   const url = taskSocket(task.task);
   const ready = task.phase === "ready";
@@ -194,10 +205,10 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
           <FolderBar />
           <div className="ms-auto flex shrink-0 items-center gap-1.5">
           {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || null, true, botName)} state={state} onHide={onHide}
-            onCloseNow={isBot ? () => { queueOf(store).pause("closing"); notes.closeNow(); } : undefined} closeNowReason={closeReason}
+            onCloseNow={isBot ? () => closing(notes.closeNow) : undefined} closeNowReason={closeReason}
             onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
           <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
-            reason={notes.saving ? t("bots.saving_notes") : closeReason} side="below-end" onActivate={() => { queueOf(store).pause("closing"); notes.requestClose(); }}
+            reason={notes.saving ? t("bots.saving_notes") : closeReason} side="below-end" onActivate={() => closing(notes.requestClose)}
             className={iconButtonClasses()}>
             <Icon name="x" size={14} />
           </TipButton>
@@ -209,6 +220,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
             {allNotStarted ? <span role="alert">{t(allNotStarted)}</span> : t(`tabs.phase.${task.phase}`)}
           </Notice>
         ) : task.phase !== "ready" && <p>{t(`tabs.phase.${task.phase}`)}</p>}
+        {leaving && waiting > 0 && <CloseWaitingDialog count={waiting} onKeep={() => setLeaving(null)} onClose={() => { setLeaving(null); leaving(); }} />}
         {/* Mounted for good (a live region inserted already filled is often not announced); only its text comes and goes. */}
         <p role="status" className={notes.saving ? "shrink-0 px-5 py-1.5 text-sm text-muted" : "sr-only"}>{notes.saving ? t("bots.saving_notes") : ""}</p>
         {notes.notSaved && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t("bots.notes_not_saved")}</p>}

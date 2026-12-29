@@ -2,7 +2,7 @@ import { Card } from "../ui/Card";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BreakHints } from "../i18n/BreakHints";
-import type { ClosedMessage, ClosedTask } from "../bridge/closed-tasks";
+import { neverSent, type ClosedMessage, type ClosedTask } from "../bridge/closed-tasks";
 import { splitFiles } from "../chat/files-prompt";
 import { FindProvider, useFind } from "../chat/FindBar";
 import { findMarkClass, findMatches } from "../chat/find-text";
@@ -64,9 +64,10 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
           </p>
         )}
       {message.note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(message.note))}</p>}
-      {message.incomplete === true && <p className="text-xs text-warn">{t(message.text === "" ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
+      {neverSent(message) && <p data-never-sent className="text-xs text-warn">{t("chat.prompt_not_sent")}</p>}
+      {message.incomplete === true && !neverSent(message) && <p className="text-xs text-warn">{t(message.text === "" ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {/* Status by exception, like the live chat (#467, #507): a stored "pending" is "unknown" (the chat closed before a receipt). */}
-      {(message.promptStatus === "unknown" || message.promptStatus === "pending") && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
+      {(message.promptStatus === "unknown" || message.promptStatus === "pending") && !neverSent(message) && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
     </Card>
   );
 }

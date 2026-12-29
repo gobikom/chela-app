@@ -2,10 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useOwner, useOwnerStore } from "../bridge/owner";
-import { levelInForce, messagesWaiting, queueOf, tightenFirst, type MessageItem, type Queue, type QueueState, type SafetyItem, type Sender } from "../bridge/queue";
+import { messagesWaiting, queueOf, type MessageItem, type Queue, type QueueState, type ModelItem, type SafetyItem, type Sender } from "../bridge/queue";
 import { SentFiles } from "../layout/AttachFiles";
 import { modelLabel } from "../layout/model-choice";
-import type { SafetyLevel } from "../protocol";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { FieldArea } from "../ui/Field";
@@ -21,19 +20,13 @@ export function useQueueState<T>(select: (state: QueueState) => T): T {
   return useStore(useQueue().store, select);
 }
 
-/** The level and the model waiting in the line, for the menus that show what was picked. */
-export const useQueuedSafety = () => useQueueState((q) => q.items.find((item): item is SafetyItem => item.kind === "safety") ?? null);
-export const useQueuedModel = () => useQueueState((q) => [...q.items].reverse().flatMap((item) => (item.kind === "model" ? [item.model] : []))[0] ?? null);
-
 /**
- * When a waiting Safety level applies, as it stands now: before the waiting messages (it only tightens), after them (it
- * only loosens), or both (the tightening part first).
+ * The levels and the model waiting in the line, for the menus that show what was picked: the level made before the
+ * waiting messages, and the latest pick after them.
  */
-export function safetyOrder(to: SafetyLevel, from: SafetyLevel): "before" | "after" | "split" {
-  const first = tightenFirst(to, from);
-  if (!first) return "after";
-  return first.sandbox === to.sandbox && first.ask === to.ask ? "before" : "split";
-}
+export const useFirstSafety = () => useQueueState((q) => q.items.find((item): item is SafetyItem => item.kind === "safety" && item.first === true) ?? null);
+export const useThenSafety = () => useQueueState((q) => q.items.find((item): item is SafetyItem => item.kind === "safety" && !item.first) ?? null);
+export const useQueuedModel = () => useQueueState((q) => [...q.items].reverse().flatMap((item) => (item.kind === "model" ? [item.model] : []))[0] ?? null);
 
 /**
  * Sends the next in line whenever the task or the line changes and nothing stands in the way. `ready`: this window may send
@@ -66,19 +59,15 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
   const said = useQueueState((q) => q.said);
   const open = useOwner((s) => s.connection === "open" && s.stopped === null);
   const level = useOwner((s) => s.safety?.level ?? null);
-  const inForce = useOwner(levelInForce);
-  // While a lost socket leaves it unknown, a waiting choice keeps the place it was last shown in.
-  const known = useRef(inForce);
-  if (inForce) known.current = inForce;
   const name = useLevelName();
-  const list = useRef<HTMLOListElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
   // Where the focus goes once the row or button that had it is gone or back.
   const focusNext = useRef<{ row: string; action: "edit" | "remove" } | "composer" | null>(null);
   useLayoutEffect(() => {
     const next = focusNext.current;
     if (next === null) return;
     focusNext.current = null;
-    const button = next === "composer" ? null : list.current?.querySelector<HTMLElement>(`[data-row="${next.row}"] [data-action="${next.action}"]`);
+    const button = next === "composer" ? null : panel.current?.querySelector<HTMLElement>(`[data-row="${next.row}"] [data-action="${next.action}"]`);
     (button ?? document.getElementById(composer))?.focus();
   });
   const count = messagesWaiting(items);
@@ -99,10 +88,35 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
     else queue.save(id, text);
   };
   let number = 0;
-  // A level that only tightens is shown first: that is when it applies.
-  const order = (item: SafetyItem) => (known.current ? safetyOrder(item.level, known.current) : "after");
-  const early = items.find((item) => item.kind === "safety" && count > 0 && order(item) === "before");
-  const shown = early ? [early, ...items.filter((item) => item !== early)] : items;
+  // What every waiting message was promised stands above them, outside the part that scrolls.
+  const first = items.find((item): item is SafetyItem => item.kind === "safety" && item.first === true) ?? null;
+  const rest = items.filter((item) => item !== first);
+
+  const change = (item: ModelItem | SafetyItem) => {
+    const ahead = item === first;
+    const then = ahead && count > 0 ? "queue.first" : "queue.then";
+    // Said against what will be in use by then.
+    const from = ahead ? level : first?.level ?? level;
+    const words = item.kind === "model" ? t("queue.then_model", { model: modelLabel(item.model) })
+      : from && item.level.sandbox === from.sandbox ? t(item.level.ask ? `${then}_ask_on` : `${then}_ask_off`)
+        : t(`${then}_safety`, { level: name(item.level.sandbox) });
+    return (
+      <li key={item.id} data-row={item.id} data-change={item.kind}
+        className={`flex items-center gap-2 bg-ctl px-3 py-1 text-text2 ${item.kind === "safety" && !ahead ? "sticky bottom-0" : ""}`}>
+        <span aria-hidden="true" className="grid w-4 shrink-0 place-items-center"><Icon name="settings" size={14} /></span>
+        <p className="m-0 min-w-0 flex-1 py-1.5 text-13 [overflow-wrap:anywhere]">
+          {words}
+          {item.failed && <span className="ms-2 text-warn">{t("queue.change_failed")}</span>}
+          {/* Once handed over, the Safety notice says what it waits for: a reply, or a background command. */}
+          {ahead && !item.failed && count > 0 && applying !== item.id && <span className="block text-xs text-muted">{t("queue.before_note")}</span>}
+        </p>
+        <IconButton data-action="remove" aria-label={t("queue.cancel_change", { change: words })} title={t("queue.cancel_change", { change: words })}
+          disabled={applying === item.id} onClick={() => remove(item.id)}>
+          <Icon name="x" size={14} />
+        </IconButton>
+      </li>
+    );
+  };
 
   return (
     <>
@@ -110,7 +124,7 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
         {said && said.n > before && <span key={said.n}>{t(said.key, { count: said.count })}</span>}
       </p>
       {items.length > 0 && (
-        <div className="px-3">
+        <div ref={panel} className="shrink-0 px-3">
           <Card as="section" variant="list" aria-labelledby={`${composer}-queue-title`} data-queue={paused ? "paused" : "waiting"}>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
               <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
@@ -126,8 +140,9 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
                 </span>
               )}
             </div>
-            <ol ref={list} className={`m-0 list-none divide-y divide-row-line overflow-y-auto p-0 ${compact ? "max-h-20" : "max-h-[min(13rem,24vh)]"}`}>
-              {shown.map((item) => {
+            {first && <ul className="m-0 list-none border-b border-row-line p-0">{change(first)}</ul>}
+            <ol className={`m-0 list-none divide-y divide-row-line overflow-y-auto p-0 ${compact ? "max-h-20" : "max-h-[min(13rem,24vh)] [@media(max-height:700px)]:max-h-20"}`}>
+              {rest.map((item) => {
                 if (item.kind === "message") {
                   const at = ++number;
                   return (
@@ -152,26 +167,7 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
                     </li>
                   );
                 }
-                const when = item.kind === "safety" && count > 0 ? order(item) : "after";
-                const then = when === "before" ? "queue.first" : "queue.then";
-                const words = item.kind === "model" ? t("queue.then_model", { model: modelLabel(item.model) })
-                  : level && item.level.sandbox === level.sandbox ? t(item.level.ask ? `${then}_ask_on` : `${then}_ask_off`)
-                    : t(`${then}_safety`, { level: name(item.level.sandbox) });
-                return (
-                  <li key={item.id} data-row={item.id} data-change={item.kind} className="flex items-center gap-2 bg-ctl px-3 py-1 text-text2">
-                    <span aria-hidden="true" className="grid w-4 shrink-0 place-items-center"><Icon name="settings" size={14} /></span>
-                    <p className="m-0 min-w-0 flex-1 py-1.5 text-13 [overflow-wrap:anywhere]">
-                      {words}
-                      {item.failed && <span className="ms-2 text-warn">{t("queue.change_failed")}</span>}
-                      {/* Once handed over, the Safety notice says what it waits for: a reply, or a background command. */}
-                      {!item.failed && when !== "after" && applying !== item.id && <span className="block text-xs text-muted">{t(when === "before" ? "queue.before_note" : "queue.split_note")}</span>}
-                    </p>
-                    <IconButton data-action="remove" aria-label={t("queue.cancel_change", { change: words })} title={t("queue.cancel_change", { change: words })}
-                      disabled={applying === item.id} onClick={() => remove(item.id)}>
-                      <Icon name="x" size={14} />
-                    </IconButton>
-                  </li>
-                );
+                return change(item);
               })}
             </ol>
           </Card>

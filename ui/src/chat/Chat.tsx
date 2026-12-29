@@ -792,6 +792,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {/* v6: a Stop is ■, never ✓. */}
           {endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
         </p>
+        {/* Everything that can stack above the queue and the box. When the window is short this part gives way and scrolls:
+            the box and its buttons stay on the screen (#568). */}
+        <div data-dock className="relative flex min-h-0 flex-col overflow-y-auto [&>*]:shrink-0">
         {firstPrompt !== null && firstPromptFailed && (
           <div className="min-h-14 overflow-y-auto">
             <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} files={firstPromptDisplay?.files?.list} written={firstPromptWritten} boxEmpty={boxEmpty} boxElsewhere
@@ -840,9 +843,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </div>
         {/* A waiting approval needs the room, so the refusals step aside until it is answered. */}
         <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} /></div>
+        </div>
         <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} />
         {/* While a reply runs the library leaves Enter alone (a new line): here it adds the message to the queue instead. */}
-        <ComposerPrimitive.Root data-composer className={`m-3 ${COMPOSER_BOX}`} onKeyDown={(event) => {
+        <ComposerPrimitive.Root data-composer className={`m-3 shrink-0 ${COMPOSER_BOX}`} onKeyDown={(event) => {
           if (!busy || inputDisabled || event.key !== "Enter" || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
           if ((event.target as HTMLElement).id !== composerId) return;
           event.preventDefault();
