@@ -685,6 +685,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (command.type === "without_asking") queue.withoutAsking(command.level, sendSafety);
     else if (command.type === "set_safety") queue.pick({ sandbox: command.sandbox, ask: command.ask }, sendSafety);
     else if (command.type === "cancel_safety") queue.cancel(sendSafety);
+    else if (command.type === "dismiss_safety") return queue.dismiss(sendSafety);
     else {
       const stops = command.type === "safety_now" && owner.getState().running;
       const sent = sendSafety(command);

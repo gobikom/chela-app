@@ -328,7 +328,7 @@ export const EVENT_TYPES = [
 
 export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model", "set_safety", "cancel_safety", "safety_now", "dismiss_safety"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "boolean|null" | "safety-failure|null" | "prompt-fate";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "number|null?" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "boolean|null" | "safety-failure|null" | "prompt-fate";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -364,7 +364,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
   skill_info: { id: "string", status: "string", description: "string?" },
-  safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null", on_command: "boolean", command_left: "boolean", ask_before: "boolean|null", heard: "number|null" },
+  safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null", on_command: "boolean", command_left: "boolean", ask_before: "boolean|null", heard: "number|null?" },
   managed_prompt_state: { id: "count", state: "prompt-fate" },
   safety_changed: { left_allow_all: "boolean", may_run: "boolean", level: "safety-level" },
   error: { code: "string", id: "string?" },
@@ -523,6 +523,8 @@ const fieldOk = (value: unknown, field: Field) => {
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
   if (field === "number|null") return value === null || typeof value === "number";
+  // Absent from a bridge older than the page.
+  if (field === "number|null?") return value === undefined || value === null || typeof value === "number";
   if (field === "string[]") return Array.isArray(value) && value.every((item) => typeof item === "string");
   // A Rust `u32`: a non-negative integer.
   if (field === "count") return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -679,7 +681,7 @@ function classifyInner(raw: string): Classified {
   if (type === "safety") {
     return {
       kind: "known",
-      event: { type, changeable: record.changeable === true, level: readSafetyLevel(record.level)!, pending: readOptionalLevel(record.pending)!, changing: readOptionalLevel(record.changing)!, failed: readSafetyFailure(record.failed)!, on_command: record.on_command === true, command_left: record.command_left === true, ask_before: typeof record.ask_before === "boolean" ? record.ask_before : null, heard: typeof record.heard === "number" ? record.heard : null },
+      event: { type, changeable: record.changeable === true, level: readSafetyLevel(record.level)!, pending: readOptionalLevel(record.pending)!, changing: readOptionalLevel(record.changing)!, failed: readSafetyFailure(record.failed)!, on_command: record.on_command === true, command_left: record.command_left === true, ask_before: typeof record.ask_before === "boolean" ? record.ask_before : null, heard: "heard" in record ? (record.heard as number | null) : undefined },
     };
   }
   if (type === "safety_changed") return { kind: "known", event: { type, left_allow_all: record.left_allow_all === true, may_run: record.may_run === true, level: readSafetyLevel(record.level)! } };

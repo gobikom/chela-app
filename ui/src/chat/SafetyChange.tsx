@@ -148,7 +148,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
         <div role="alert" className="px-3">
             <Notice tone="bad"
               title={askOnly(failed.level) ? t("safety.change.failed_ask") : t("safety.change.failed", { level: name(failed.level.sandbox) })}
-              action={<IconButton aria-label={t("safety.change.close")} onClick={() => { toBox(); if (!open || !actions?.send({ type: "dismiss_safety" }) || failed.outcome === "lost") hide(); }}><Icon name="x" size={14} /></IconButton>}>
+              action={<IconButton aria-label={t("safety.change.close")} onClick={() => { toBox(); if (!actions?.send({ type: "dismiss_safety" }) || !open || failed.outcome === "lost") hide(); }}><Icon name="x" size={14} /></IconButton>}>
               <span>{failed.outcome === "lost" ? t("safety.change.lost") : cannotAsk
                 ? t("safety.change.cannot_ask", { level: name(level.sandbox) })
                 : unanswered

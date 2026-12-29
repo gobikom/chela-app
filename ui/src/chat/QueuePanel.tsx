@@ -1,9 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useOwner, useOwnerStore } from "../bridge/owner";
-import { messagesWaiting, queueOf, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
-import { firstMessage, needsChange, same, handed } from "../bridge/queue-reducer";
+import { queueOf, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
+import { firstMessage, safetyLine, same, type Level } from "../bridge/queue-reducer";
 import { SentFiles } from "../layout/AttachFiles";
 import { modelLabel } from "../layout/model-choice";
 import { Button } from "../ui/Button";
@@ -43,18 +43,6 @@ export function useQueueRunner(send: Sender, ready: boolean, online: boolean, bl
   }, [task, queue, send, ready, online, blocked]);
 }
 
-/**
- * The one line that says what Safety changes on the way: before the waiting messages when the first of them needs it,
- * after them when the pick is something else.
- */
-function safetyLine(q: QueueState) {
-  const head = firstMessage(q)?.limit ?? null;
-  const waits = messagesWaiting(q.items) > 0;
-  if (waits && head && needsChange(q, head)) return { ahead: true, level: head };
-  // With no message here, only a pick chela does not have yet is the line's to show.
-  return q.wanted && (waits || (!q.failed && !handed(q))) && !same(q.wanted, head) ? { ahead: false, level: q.wanted } : null;
-}
-
 /** Above the message box: what waits to be sent, in order, with what can be done about it. */
 export function QueuePanel({ composer, fits, compact = false }: { composer: string; /** False says why and keeps the edit open. */ fits: (item: MessageItem, text: string) => boolean; compact?: boolean }) {
   const { t } = useTranslation();
@@ -71,8 +59,9 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
   const actions = useSafetyActions();
   // A task's first message is on its way, not waiting, unless something holds it.
   const items = all.filter((item) => item.kind !== "message" || !item.first || paused !== null || state.wanted !== null);
+  // The one line that says what Safety changes on the way.
   const line = safetyLine(state);
-  const asked = line !== null && state.asked !== null && same(state.asked.level, line.level);
+  const asked = !!line?.level && state.asked !== null && same(state.asked.level, line.level);
   const panel = useRef<HTMLDivElement>(null);
   // Where the focus goes once the row or button that had it is gone or back.
   const focusNext = useRef<{ row: string; action: "edit" | "remove" } | "composer" | null>(null);
@@ -104,7 +93,7 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
   };
   let number = 0;
 
-  const change = (row: string, words: string, ahead: boolean, note: { failed: boolean; before?: boolean; disabled: boolean }, kind: "safety" | ModelItem["kind"]) => (
+  const change = (row: string, words: string, ahead: boolean, note: { failed: boolean; before?: boolean; more?: ReactNode; cancels?: string; disabled: boolean }, kind: "safety" | ModelItem["kind"]) => (
     <li key={row} data-row={row} data-change={kind}
       className={`flex items-center gap-2 bg-ctl px-3 py-1 text-text2 ${kind === "safety" && !ahead ? "sticky bottom-0" : ""}`}>
       <span aria-hidden="true" className="grid w-4 shrink-0 place-items-center"><Icon name="settings" size={14} /></span>
@@ -112,8 +101,9 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
         {words}
         {note.failed && <span className="ms-2 text-warn">{t("queue.change_failed")}</span>}
         {note.before && <span className="block text-xs text-muted">{t("queue.before_note")}</span>}
+        {note.more}
       </p>
-      <IconButton data-action="remove" aria-label={t("queue.cancel_change", { change: words })} title={t("queue.cancel_change", { change: words })}
+      <IconButton data-action="remove" aria-label={t("queue.cancel_change", { change: note.cancels ?? words })} title={t("queue.cancel_change", { change: note.cancels ?? words })}
         disabled={note.disabled} onClick={() => remove(row)}>
         <Icon name="x" size={14} />
       </IconButton>
@@ -122,11 +112,28 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
   const safety = () => {
     if (!line) return null;
     // Said against what will be in use by then.
-    const from = line.ahead ? level : firstMessage(state)?.limit ?? level;
-    const then = line.ahead ? "queue.first" : "queue.then";
-    const words = from && line.level.sandbox === from.sandbox ? t(line.level.ask ? `${then}_ask_on` : `${then}_ask_off`) : t(`${then}_safety`, { level: name(line.level.sandbox) });
+    const say = (to: Level, ahead: boolean, from: Level | null) => {
+      const then = ahead ? "queue.first" : "queue.then";
+      return from && to.sandbox === from.sandbox ? t(to.ask ? `${then}_ask_on` : `${then}_ask_off`) : t(`${then}_safety`, { level: name(to.sandbox) });
+    };
+    const words = line.level ? say(line.level, line.ahead, line.ahead ? level : firstMessage(state)?.limit ?? level) : t("queue.elsewhere");
+    // A pick made after the one the first message needs: the x takes both back.
+    const next = line.next && say(line.next, false, line.level);
+    // Looser is asked about again, as the first time.
+    const wanted = state.failed ? state.wanted : null;
+    // While chela's notice of the failure shows, the way on is in it.
+    const way = actions && !state.report?.failed && (wanted
+      ? (event: MouseEvent<HTMLButtonElement>) => actions.request(wanted, event.currentTarget)
+      : line.note === "elsewhere" && line.level ? () => queue.resume() : null);
+    const more = (
+      <>
+        {next && <span className="block">{next}</span>}
+        {line.note === "elsewhere" && line.level && <span className="block text-xs text-warn">{t("queue.elsewhere_held")}</span>}
+        {way && <Button variant="secondary" size="sm" className="mt-1 block" disabled={!open} onClick={way}>{t("safety.change.retry")}</Button>}
+      </>
+    );
     // Once asked for, the Safety notice says what it waits for: a reply, or a background command.
-    return change("safety", words, line.ahead, { failed: state.failed, before: line.ahead && !state.failed && !asked && state.paused !== "stopped", disabled: asked }, "safety");
+    return change("safety", words, line.ahead, { failed: line.note === "failed", before: line.ahead && !line.note && !asked && state.paused !== "stopped", more, cancels: next ? `${words}, ${next}` : words, disabled: asked }, "safety");
   };
 
   return (

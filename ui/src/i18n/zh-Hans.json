@@ -1955,7 +1955,9 @@
   "queue.first_safety": "先将安全级别改为{{level}}",
   "queue.first_ask_on": "先开启运行命令前询问",
   "queue.first_ask_off": "先关闭运行命令前询问",
-  "queue.before_note": "此设置更严格，即使队列已暂停，也会在本次回复结束时生效。",
+  "queue.before_note": "此设置更严格，会在本次回复结束时生效。",
+  "queue.elsewhere_held": "另一个窗口更改了安全设置。请重试，或取消后按当前级别发送。",
+  "queue.elsewhere": "另一个窗口更改了安全设置。您在此处的更改已不再等待。",
   "queue.before_waiting": "在等待的消息之前",
   "queue.split_tag": "严格部分先生效",
   "queue.safety_note": "有消息在等待时：更严格的级别在它们之前生效，更宽松的级别在它们之后生效。"

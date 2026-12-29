@@ -33,7 +33,7 @@ export function AskNotice({ id, composer, changeable = false, level }: { id: str
     setAsk(false);
     preferences?.change({ askCommands: false });
     // Said to the chat too, so that a later change of its level does not ask for what was turned off.
-    if (level) actions?.request({ sandbox: level.sandbox, ask: false }, null);
+    if (level) actions?.send({ type: "without_asking", level: { sandbox: level.sandbox, ask: false } });
   };
   const action = canAsk
     ? newTask && <Button variant="secondary" size="sm" onClick={newTask.open}>{t("newtask.title")}</Button>

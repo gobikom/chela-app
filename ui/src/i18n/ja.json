@@ -1955,7 +1955,9 @@
   "queue.first_safety": "最初に安全性を{{level}}に変更",
   "queue.first_ask_on": "最初にコマンド実行前の確認をオンにする",
   "queue.first_ask_off": "最初にコマンド実行前の確認をオフにする",
-  "queue.before_note": "より厳しい設定のため、一時停止中でもこの返信が終わると適用されます。",
+  "queue.before_note": "より厳しい設定のため、この返信が終わると適用されます。",
+  "queue.elsewhere_held": "別のウィンドウで安全性が変更されました。もう一度試すか、取り消して現在のレベルで送信してください。",
+  "queue.elsewhere": "別のウィンドウで安全性が変更されました。ここで指定した変更は待機していません。",
   "queue.before_waiting": "待機中のメッセージの前",
   "queue.split_tag": "厳しい部分を先に適用",
   "queue.safety_note": "待機中のメッセージがある場合、厳しいレベルはその前に、緩いレベルはその後に適用されます。"

@@ -49,6 +49,8 @@ type World = {
     fate: Record<string, "ran" | "given" | "removed" | "reload">;
     other: boolean;
     failures: number;
+    /** The command number in the last report read. */
+    heard: number | null;
   };
   typed: number;
   others: number;
@@ -176,6 +178,9 @@ function pageReads(w: World): void {
   const o = w.o;
   if ("report" in frame) {
     const r = frame.report;
+    // Another window's change is the truth from here: the person is told, and their own pick is over.
+    if (r.heard === 1 && o.heard !== 1) { o.pick = null; o.undo = null; o.goal = null; }
+    o.heard = r.heard;
     o.shown = r.level;
     o.shownChanging = r.changing !== null;
     if (!o.reported) o.pick ??= r.pending ?? r.changing;
@@ -189,7 +194,7 @@ function pageReads(w: World): void {
   } else if ("ended" in frame) w.replying = false;
   else if ("back" in frame) {
     if (w.out === frame.back) w.out = null;
-    dispatch(w, { type: "returned", ref: frame.back });
+    dispatch(w, { type: "returned", refs: [frame.back] });
     if (w.page.items.some((i) => i.id === frame.back)) {
       if (o.pick) o.allowed[frame.back] = tighten(o.allowed[frame.back]!, o.pick);
     } else o.fate[frame.back] ??= "reload";
@@ -256,7 +261,7 @@ const person: Move[] = [
   ["edit", (w) => w.page.items.length > 0 && w.page.editing === null, (w) => dispatch(w, { type: "edit", id: w.page.items[0]!.id })],
   ["save", (w) => w.page.editing !== null, (w) => dispatch(w, { type: "save", id: w.page.editing!, text: "new" })],
   ["stop", (w) => w.page.items.length > 0 && w.page.paused === null, (w) => dispatch(w, { type: "pause", reason: "stopped" })],
-  ["resume", (w) => w.page.paused !== null, (w) => dispatch(w, { type: "resume" })],
+  ["resume", (w) => w.page.paused !== null || w.page.elsewhere, (w) => dispatch(w, { type: "resume" })],
   ["offline", (w) => w.page.open, (w) => dispatch(w, { type: "link", open: false })],
   ["online", (w) => !w.page.open, (w) => dispatch(w, { type: "link", open: true })],
   ["reload", () => true, (w) => {
@@ -329,13 +334,15 @@ function finishes(start_: World): void {
   if (w.page.failed || w.o.failures > 0) return;
   if (!w.page.open) dispatch(w, { type: "link", open: true });
   if (w.page.editing !== null) dispatch(w, { type: "edit", id: null });
-  if (w.page.paused !== null) dispatch(w, { type: "resume" });
+  // After another window's change the person chooses: here, to send.
+  const choose = () => { if (w.page.paused !== null || w.page.elsewhere) dispatch(w, { type: "resume" }); };
+  choose();
   for (let i = 0; i < 80; i++) {
     run(w);
     const move = chela.find(([name, can]) => name !== "change fails" && name !== "cannot ask" && can(w));
     if (!move) break;
     move[2](w);
-    if (w.page.paused !== null) dispatch(w, { type: "resume" });
+    choose();
   }
   if (w.o.failures > 0 || w.page.failed) return;
   expect(w.page.items.map((i) => i.id), "left waiting").toEqual([]);
@@ -347,7 +354,7 @@ function world(level: Level): World {
   const w: World = {
     page: initial, out: null, replying: false, toBridge: [], toPage: [],
     bridge: { level, pending: null, changing: null, failed: null, replying: false, held: [], heard: null },
-    o: { allowed: {}, base: {}, pick: null, shown: level, shownChanging: false, reported: true, goal: level, undo: null, fate: {}, other: false, failures: 0 },
+    o: { allowed: {}, base: {}, pick: null, shown: level, shownChanging: false, reported: true, goal: level, undo: null, fate: {}, other: false, failures: 0, heard: null },
     typed: 0, others: 0, next: 100,
   };
   report(w);
@@ -417,7 +424,7 @@ it("cancel goes back to what the message was typed at, not to what chela has sin
 });
 
 it("a message given back comes back once, however often chela says so", () => {
-  const back: Event = { type: "returned", ref: "r1" };
+  const back: Event = { type: "returned", refs: ["r1"] };
   const s = after(at(WW), typed, { type: "sent", id: "m1", ref: "r1" }, back, back, { type: "unsent" });
   expect(s.items.map((item) => item.id)).toEqual(["m1"]);
 });

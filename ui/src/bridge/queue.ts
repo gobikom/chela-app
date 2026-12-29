@@ -70,6 +70,8 @@ export type Queue = {
   cancel: (tell: Sender["safety"]) => void;
   /** "Try again without asking": only the asking is taken back, from the messages and the change alike. */
   withoutAsking: (level: Level, tell: Sender["safety"]) => void;
+  /** The "change failed" notice is closed; true when chela was told. */
+  dismiss: (tell: Sender["safety"]) => boolean;
   edit: (id: string | null) => void;
   save: (id: string, text: string) => void;
   remove: (id: string) => void;
@@ -126,20 +128,20 @@ function createQueue(task: TaskStore): Queue {
   const report = (s: State) => {
     const safety = s.reportedSafety ?? s.safety;
     if (!safety) return;
-    const { level, pending, changing, failed, heard = null } = safety;
+    const { level, pending, changing, failed, heard } = safety;
     const before = get().failed;
     dispatch({ type: "report", report: { level, pending, changing, failed, heard, unmet: s.taskInfo?.askUnmet === true } });
     if (get().failed && !before) pause("change");
   };
 
   task.subscribe((s, was) => {
-    const last = get().last;
     // Over its limit where it was to be written: it is this line's again, not a card to copy from.
-    const back = s.notSent.find((p) => p.over && p.id === last?.ref);
-    if (back) {
-      s.dismissNotSent(back.id);
+    const refs = s.notSent.filter((p) => p.over && get().written.some((sent) => sent.ref === p.id)).map((p) => p.id);
+    if (refs.length > 0) {
       store.setState({ owed: false });
-      dispatch({ type: "returned", ref: back.id });
+      dispatch({ type: "returned", refs });
+      // Each dismissal is an event of its own here, and by then the line has these.
+      for (const id of refs) s.dismissNotSent(id);
       return;
     }
     const prompt = [...s.messages].reverse().find((m) => m.role === "user");
@@ -213,11 +215,13 @@ function createQueue(task: TaskStore): Queue {
       if (next?.do === "ask") {
         // An earlier refusal is over with this new try; left there, a second one could not be told from it.
         if (s.error !== null && REFUSED.has(s.error)) task.setState({ error: null });
-        dispatch({ type: "asked", level: next.level, id: ++command });
-        if (!sender.safety({ type: "set_safety", ...next.level, confirm_allow_all: next.confirm, id: command })) dispatch({ type: "refused" });
+        const id = next.id ?? ++command;
+        dispatch({ type: "asked", level: next.level, id });
+        if (!sender.safety({ type: "set_safety", ...next.level, confirm_allow_all: next.confirm, id })) dispatch({ type: "refused" });
       } else if (next?.do === "cancel") {
-        dispatch({ type: "asked", level: null, id: ++command });
-        sender.safety({ type: "cancel_safety", id: command });
+        const id = next.id ?? ++command;
+        dispatch({ type: "asked", level: null, id });
+        sender.safety({ type: "cancel_safety", id });
       } else if (next?.do === "model" && !sender.blocked && !next.item.failed) {
         if (s.taskInfo?.model === next.item.model) return dispatch({ type: "remove", id: next.item.id });
         store.setState({ applying: next.item.id });
@@ -271,6 +275,7 @@ function createQueue(task: TaskStore): Queue {
 
   report(task.getState());
   return {
+    dismiss: (tell) => { dispatch({ type: "dismiss" }); return tell({ type: "dismiss_safety" }); },
     store,
     step,
     pause,
@@ -299,7 +304,7 @@ function createQueue(task: TaskStore): Queue {
     },
     addFirst: (text, display, level) => {
       const q = get();
-      if (q.items.some((item) => line.isMessage(item) && item.first) || q.last?.item.first) return;
+      if (q.items.some((item) => line.isMessage(item) && item.first) || q.written.some((sent) => sent.item.first)) return;
       dispatch({ type: "add", id: `q${++ids}`, text, files: [], first: { display, level } });
     },
     dropFirst: () => dispatch({ type: "items", items: get().items.filter((item) => !(line.isMessage(item) && item.first)) }),
@@ -313,11 +318,14 @@ function createQueue(task: TaskStore): Queue {
     },
     withoutAsking: (level, tell) => {
       const unasked = { sandbox: level.sandbox, ask: false };
-      if (get().wanted === null) return pick(unasked, tell);
+      const had = get().wanted !== null;
       const failed = task.getState().safety?.failed;
-      if (failed && failed.outcome !== "lost") tell({ type: "dismiss_safety" });
+      // With no pick here, the new one says for itself whether the old notice goes.
+      if (had && failed && failed.outcome !== "lost") tell({ type: "dismiss_safety" });
+      // The messages first: a level picked next must not give them their asking back.
       dispatch({ type: "without_asking" });
-      settleInUse(tell, unasked);
+      if (had) settleInUse(tell, unasked);
+      else pick(unasked, tell);
     },
     edit: (id) => dispatch({ type: "edit", id }),
     save: (id, text) => { dispatch({ type: "save", id, text }); say("queue.said.saved"); },
