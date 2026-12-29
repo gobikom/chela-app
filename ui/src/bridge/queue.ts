@@ -129,9 +129,11 @@ function createQueue(task: TaskStore): Queue {
     const safety = s.reportedSafety ?? s.safety;
     if (!safety) return;
     const { level, pending, changing, failed, heard } = safety;
-    const before = get().failed;
+    const before = get();
     dispatch({ type: "report", report: { level, pending, changing, failed, heard, unmet: s.taskInfo?.askUnmet === true } });
-    if (get().failed && !before) pause("change");
+    const after = get();
+    if (after.failed && !before.failed) pause("change");
+    if (after.elsewhere && !before.elsewhere) say("queue.said.elsewhere");
   };
 
   task.subscribe((s, was) => {
@@ -292,7 +294,7 @@ function createQueue(task: TaskStore): Queue {
       const q = get();
       // With nothing before it, or past a line that is held.
       if ((q.items.length === 0 || q.paused !== null) && !q.busy && sender.online && !sender.blocked && task.getState().connection === "open" && meetsNothing(item)) {
-        dispatch({ type: "items", items: [item, ...q.items] });
+        dispatch({ type: "add", id: item.id, text, files, front: true });
         if (write(item, sender)) return "sent";
         dispatch({ type: "remove", id: item.id });
         return "failed";

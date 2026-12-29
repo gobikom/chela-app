@@ -1941,6 +1941,7 @@
   "queue.said.sending": "次のメッセージを送信します。",
   "queue.said.change_added": "変更を送信待ちに追加しました。",
   "queue.said.change_removed": "変更を取り消しました。",
+  "queue.said.elsewhere": "別のウィンドウで安全性が変更されました。",
   "queue.paused.stopped": "一時停止：停止を押しました。",
   "queue.paused.failed": "一時停止：直前の返信が完了しませんでした。",
   "queue.paused.ended": "一時停止：chela が停止しました。",

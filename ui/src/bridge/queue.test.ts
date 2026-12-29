@@ -155,6 +155,24 @@ describe("pausing", () => {
     expect(log).toEqual([]);
   });
 
+  it("a bot chat sends again after reconnect and Resume without a Safety report", () => {
+    end();
+    expect(queue.submit("before reconnect", [], send)).toBe("sent");
+    receipt(); start();
+    expect(queue.submit("after reconnect", [], send)).toBe("waits");
+
+    task.getState().setConnection("closed");
+    task.getState().setConnection("open");
+    end(); step();
+    expect(paused()).toBe("lost");
+    expect(log).toEqual(["before reconnect"]);
+    expect(queue.store.getState().report).toBeNull();
+
+    queue.resume(); step(); step();
+    expect(log).toEqual(["before reconnect", "after reconnect"]);
+    expect(items()).toEqual([]);
+  });
+
   it("lost events pause", () => {
     add("a");
     task.getState().apply({ type: "error", code: "events_lost" } as never);
@@ -518,6 +536,38 @@ it("a waiting change taken back elsewhere drops its row", () => {
   expect(wanted()).toBeNull();
   queue.resume(); step();
   expect(log).toEqual(["a", "safety:allow-all", "b"]);
+});
+
+it("announces a Safety change from another window once, even if the report repeats", () => {
+  safety(EDIT);
+  pick(READ);
+  safety(EDIT, { pending: READ });
+  expect(queue.store.getState().elsewhere).toBe(false);
+  expect(queue.store.getState().said).toBeNull();
+
+  heard = -1; // Not this window's command.
+  safety(EDIT);
+  expect(queue.store.getState().elsewhere).toBe(true);
+  const announcement = queue.store.getState().said;
+  expect(announcement).toEqual({ n: 1, key: "queue.said.elsewhere" });
+
+  safety(EDIT);
+  expect(queue.store.getState().said).toBe(announcement);
+});
+
+it("an immediate send from an empty queue clears the other window's Safety notice", () => {
+  safety(EDIT);
+  pick(READ);
+  safety(EDIT, { pending: READ });
+  heard = -1;
+  safety(EDIT);
+  end();
+  expect(items()).toEqual([]);
+  expect(queue.store.getState().elsewhere).toBe(true);
+
+  expect(queue.submit("send now", [], send)).toBe("sent");
+  expect(log).toEqual(["safety:read-only", "send now"]);
+  expect(queue.store.getState().elsewhere).toBe(false);
 });
 
 it("another window's change that chela read before this pick does not replace it", () => {

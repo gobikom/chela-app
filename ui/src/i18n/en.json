@@ -1941,6 +1941,7 @@
   "queue.said.sending": "Sending the next message.",
   "queue.said.change_added": "Change added to the queue.",
   "queue.said.change_removed": "Change cancelled.",
+  "queue.said.elsewhere": "Another window changed Safety.",
   "queue.paused.stopped": "Queue paused: you pressed Stop.",
   "queue.paused.failed": "Queue paused: the last reply didn't finish.",
   "queue.paused.ended": "Queue paused: chela stopped.",

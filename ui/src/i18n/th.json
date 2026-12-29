@@ -1941,6 +1941,7 @@
   "queue.said.sending": "กำลังส่งข้อความถัดไป",
   "queue.said.change_added": "เพิ่มการเปลี่ยนค่าเข้าคิวแล้ว",
   "queue.said.change_removed": "ยกเลิกการเปลี่ยนค่าแล้ว",
+  "queue.said.elsewhere": "มีหน้าต่างอื่นเปลี่ยนความปลอดภัย",
   "queue.paused.stopped": "พักคิว: คุณกดหยุด",
   "queue.paused.failed": "พักคิว: คำตอบล่าสุดไม่จบ",
   "queue.paused.ended": "พักคิว: chela หยุดทำงานแล้ว",

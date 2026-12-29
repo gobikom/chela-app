@@ -71,7 +71,7 @@ export type State = {
 };
 
 export type Event =
-  | { type: "add"; id: string; text: string; files: readonly AttachedFile[]; first?: { display?: PromptDisplay; level: Level | null } }
+  | { type: "add"; id: string; text: string; files: readonly AttachedFile[]; first?: { display?: PromptDisplay; level: Level | null }; front?: true }
   | { type: "items"; items: readonly QueueItem[] }
   | { type: "pick"; level: Level }
   | { type: "cancel" | "without_asking" | "refused" | "clear" | "resume" | "dismiss" }
@@ -279,7 +279,7 @@ function apply(s: State, e: Event): State {
     case "add": {
       const level = e.first ? e.first.level : stamp(s);
       const item: MessageItem = { kind: "message", id: e.id, text: e.text, files: e.files, limit: level, base: e.first ? level : inForce(s), ...(e.first && { first: { display: e.first.display } }) };
-      return { ...s, ...(!s.items.some(isMessage) && { elsewhere: false }), items: e.first ? [item, ...s.items] : [...s.items, item] };
+      return { ...s, ...(!s.items.some(isMessage) && { elsewhere: false }), items: e.first || e.front ? [item, ...s.items] : [...s.items, item] };
     }
     case "items": return { ...s, items: e.items };
     case "pick": {

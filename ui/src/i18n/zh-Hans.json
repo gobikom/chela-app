@@ -1941,6 +1941,7 @@
   "queue.said.sending": "正在发送下一条消息。",
   "queue.said.change_added": "更改已加入队列。",
   "queue.said.change_removed": "更改已取消。",
+  "queue.said.elsewhere": "另一个窗口更改了安全设置。",
   "queue.paused.stopped": "队列已暂停：你按了停止。",
   "queue.paused.failed": "队列已暂停：上一条回复没有完成。",
   "queue.paused.ended": "队列已暂停：chela 已停止。",
