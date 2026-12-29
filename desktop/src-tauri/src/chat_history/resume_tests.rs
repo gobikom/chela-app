@@ -1311,6 +1311,17 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
             "last"
         ]
     );
+    // Only what the page alone holds is said to be of unknown fate.
+    let saved = f.store.get(&id(720)).unwrap();
+    let unknown: Vec<usize> = (0..saved.messages.len())
+        .filter(|at| {
+            matches!(
+                saved.messages[*at].prompt_status,
+                Some(crate::chat_history::PromptStatus::Unknown)
+            )
+        })
+        .collect();
+    assert_eq!(unknown, [6, 7, 10]);
 }
 
 #[test]
@@ -1470,6 +1481,11 @@ fn the_page_part_of_a_put_is_read_and_answered() {
     assert_eq!(f.texts(770), BOTH);
     let odd = serde_json::json!({ "promptIds": [null, null], "whole": true, "more": 1 });
     assert_eq!(ask(&mut f, odd), "invalid");
+    // An id belongs to a prompt, and is 32 lowercase hex digits.
+    let on_an_answer = serde_json::json!({ "promptIds": [null, id(1)], "whole": true });
+    assert_eq!(ask(&mut f, on_an_answer), "invalid");
+    let malformed = serde_json::json!({ "promptIds": ["not-an-id", null], "whole": true });
+    assert_eq!(ask(&mut f, malformed), "invalid");
     std::fs::write(f.store.path(&id(770)), b"not a chat").unwrap();
     let part = serde_json::json!({ "promptIds": [null, null], "whole": true });
     assert_eq!(ask(&mut f, part), "saved_apart");
