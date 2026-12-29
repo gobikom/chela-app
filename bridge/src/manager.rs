@@ -3,11 +3,11 @@
 
 #[cfg(test)]
 pub(crate) mod tests;
-pub use crate::manager_owner::{
-    AllowAllFailed, AllowAllFailure, Command, ContinueFailed, Disposition, Owner, Phase, Revision, Snapshot, Task,
-    WireCommand, WireId,
-};
 use crate::journal::Continuation;
+pub use crate::manager_owner::{
+    AllowAllFailed, AllowAllFailure, Command, ContinueFailed, Disposition, Owner, Phase, Revision,
+    Snapshot, Task, WireCommand, WireId,
+};
 use crate::{
     admission::StartupFailures,
     auth::Guard,
@@ -426,13 +426,7 @@ fn check(
         Some(chat) => Some(crate::journal::continuation(&chat).ok_or("invalid")?),
     };
     let folder = match &continuing {
-        Some(continuing) => Some(
-            continuing
-                .folder()
-                .to_str()
-                .ok_or("invalid")?
-                .to_owned(),
-        ),
+        Some(continuing) => Some(continuing.folder().to_str().ok_or("invalid")?.to_owned()),
         None => folder,
     };
     Ok(match folder {
@@ -478,11 +472,9 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         ..
     } = slot.take().expect("a running folder check");
     // A link put where the folder was resolves elsewhere: that is not the folder chela ran in.
-    let result = result.and_then(|folder| {
-        match &continuing {
-            Some(continuing) if folder.path() != continuing.folder() => Err(FolderError::Missing),
-            _ => Ok(folder),
-        }
+    let result = result.and_then(|folder| match &continuing {
+        Some(continuing) if folder.path() != continuing.folder() => Err(FolderError::Missing),
+        _ => Ok(folder),
     });
     let (folder, result) = match result {
         Ok(folder) => (Some(folder), Ok(())),

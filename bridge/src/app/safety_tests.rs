@@ -1464,7 +1464,11 @@ fn continuing(files: &[(&str, &str)]) -> Continuing {
     let held = Arc::downgrade(&host);
     let start = TaskStart {
         folder: Some(crate::folder::resolve(work.to_str().unwrap()).unwrap()),
-        continuing: Some(crate::journal::Continuation::new("sess-9", work.clone(), host)),
+        continuing: Some(crate::journal::Continuation::new(
+            "sess-9",
+            work.clone(),
+            host,
+        )),
         ..TaskStart::default()
     };
     let config = Config {
@@ -1518,7 +1522,10 @@ async fn chelas_refusals_are_told_apart_by_their_exact_words_and_let_the_chat_go
             "does not exist for this working directory",
             Some(CONTINUE_UNKNOWN),
         ),
-        ("is in use by another live chela process", Some(CONTINUE_IN_USE)),
+        (
+            "is in use by another live chela process",
+            Some(CONTINUE_IN_USE),
+        ),
         ("cannot be read", None),
         ("does not exist for this working directory.", None),
     ] {

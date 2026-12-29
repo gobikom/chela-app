@@ -15,9 +15,7 @@ use chela_bridge::{
         WorkFolder,
     },
     bots::{self, Bot},
-    manager_owner::{
-        AllowAllFailed, AllowAllFailure, ContinueFailed, ContinueFailure, Revision,
-    },
+    manager_owner::{AllowAllFailed, AllowAllFailure, ContinueFailed, ContinueFailure, Revision},
     models::{self, Provider},
 };
 use std::path::PathBuf;

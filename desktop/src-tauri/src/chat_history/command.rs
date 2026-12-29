@@ -1,10 +1,10 @@
 //! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
 //! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
+use super::resume::ContinueState;
 use super::{
     Entry, HistoryError, NAME_MAX, NUMBER_MAX, Notice, State, Store, Summary, journal, quit,
     valid_id,
 };
-use super::resume::ContinueState;
 use crate::chat_sources::{Item, Row, Source, SourceState};
 use serde::{Deserialize, Serialize};
 

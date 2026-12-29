@@ -37,7 +37,11 @@ fn chat(n: u32, closed_at: i64, texts: &[(Role, &str)]) -> Entry {
 }
 
 fn old(n: u32) -> Entry {
-    chat(n, 1_000, &[(Role::User, "old q"), (Role::Assistant, "old a")])
+    chat(
+        n,
+        1_000,
+        &[(Role::User, "old q"), (Role::Assistant, "old a")],
+    )
 }
 
 /// A store with one kept chat `n` that chela can continue in a real folder.
@@ -167,7 +171,11 @@ fn a_close_writes_one_chat_and_drops_the_journal() {
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let role = if i % 2 == 0 { Role::User } else { Role::Assistant };
+            let role = if i % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
             message(role, t)
         })
         .collect();
@@ -210,7 +218,10 @@ fn a_journal_already_in_the_saved_chat_is_not_added_twice() {
     drop(f.carry_on(4, 12, "new q"));
     let journal = f.store.open_path(&id(12));
     let link = f.store.link_path(&id(12));
-    let (kept_journal, kept_link) = (std::fs::read(&journal).unwrap(), std::fs::read(&link).unwrap());
+    let (kept_journal, kept_link) = (
+        std::fs::read(&journal).unwrap(),
+        std::fs::read(&link).unwrap(),
+    );
     let mut whole = old(4);
     whole.closed_at = 3_000;
     whole.messages.push(message(Role::User, "new q"));
@@ -257,7 +268,10 @@ fn nothing_said_leaves_the_kept_chat_as_it_was() {
     });
     assert_eq!(f.files("link-"), 1);
     core.apply(Cmd::Close { id: id(16) });
-    assert_eq!((f.files("open-"), f.files("link-"), f.files("engine-")), (0, 0, 1));
+    assert_eq!(
+        (f.files("open-"), f.files("link-"), f.files("engine-")),
+        (0, 0, 1)
+    );
     f.relaunch();
     assert_eq!(f.texts(8), ["old q", "old a"]);
 }
@@ -298,7 +312,12 @@ fn remove_takes_the_new_journal_with_the_chat() {
     drop(f.carry_on(21, 22, "new q"));
     f.store.remove(&mut f.st, &id(21)).unwrap();
     assert_eq!(
-        (f.files("chat-"), f.files("open-"), f.files("link-"), f.files("engine-")),
+        (
+            f.files("chat-"),
+            f.files("open-"),
+            f.files("link-"),
+            f.files("engine-")
+        ),
         (0, 0, 0, 0)
     );
     f.relaunch();
@@ -332,7 +351,12 @@ fn clear_leaves_the_open_chat_to_be_saved_at_close() {
         )
         .unwrap();
     assert_eq!(
-        (f.files("chat-"), f.files("open-"), f.files("link-"), f.files("engine-")),
+        (
+            f.files("chat-"),
+            f.files("open-"),
+            f.files("link-"),
+            f.files("engine-")
+        ),
         (0, 0, 0, 0)
     );
     // The open task still shows the whole chat: its close keeps it, under the same id.
@@ -359,7 +383,10 @@ fn the_cap_does_not_evict_a_chat_that_is_open_again() {
     let claim = f.store.claim(&id(29)).unwrap();
     for n in 0..CLOSED_LIMIT as u32 {
         f.store
-            .put(&mut f.st, &chat(1_000 + n, 5_000 + i64::from(n), &[(Role::User, "x")]))
+            .put(
+                &mut f.st,
+                &chat(1_000 + n, 5_000 + i64::from(n), &[(Role::User, "x")]),
+            )
             .unwrap();
     }
     assert!(f.store.get(&id(29)).is_ok());
@@ -374,7 +401,11 @@ fn the_cap_does_not_evict_a_chat_that_is_open_again() {
 fn a_page_that_lost_the_old_messages_does_not_lose_them_from_the_file() {
     let mut f = Fixture::new(30);
     let claim = f.store.claim(&id(30)).unwrap();
-    let only_new = chat(30, 3_000, &[(Role::User, "new q"), (Role::Assistant, "re: new q")]);
+    let only_new = chat(
+        30,
+        3_000,
+        &[(Role::User, "new q"), (Role::Assistant, "re: new q")],
+    );
     f.store.put(&mut f.st, &only_new).unwrap();
     assert_eq!(f.texts(30), BOTH);
     // Writing the whole chat (again) adds nothing.
@@ -411,10 +442,17 @@ fn only_a_closed_chat_with_text_and_an_id_file_is_offered() {
 
     f.store.put(&mut f.st, &old(35)).unwrap();
     std::fs::write(f.store.engine_path(&id(35)), b"{\"version\":1,").unwrap();
-    assert_eq!(f.store.continue_state(&id(35)), (ContinueState::No, None), "damaged");
+    assert_eq!(
+        f.store.continue_state(&id(35)),
+        (ContinueState::No, None),
+        "damaged"
+    );
 
     std::os::unix::fs::symlink(f.store.engine_path(&id(32)), f.store.engine_path(&id(34))).unwrap();
-    assert!(f.store.continuable(&id(34)).is_none(), "a link for an id file");
+    assert!(
+        f.store.continuable(&id(34)).is_none(),
+        "a link for an id file"
+    );
 }
 
 #[test]
@@ -423,12 +461,24 @@ fn a_folder_removed_or_replaced_is_gone() {
     let folder = PathBuf::from(f.folder());
     let elsewhere = folder.with_file_name("elsewhere");
     std::fs::rename(&folder, &elsewhere).unwrap();
-    assert_eq!(f.store.continue_state(&id(36)).0, ContinueState::Gone, "moved");
+    assert_eq!(
+        f.store.continue_state(&id(36)).0,
+        ContinueState::Gone,
+        "moved"
+    );
     std::os::unix::fs::symlink(&elsewhere, &folder).unwrap();
-    assert_eq!(f.store.continue_state(&id(36)).0, ContinueState::Gone, "a link");
+    assert_eq!(
+        f.store.continue_state(&id(36)).0,
+        ContinueState::Gone,
+        "a link"
+    );
     std::fs::remove_file(&folder).unwrap();
     std::fs::write(&folder, b"").unwrap();
-    assert_eq!(f.store.continue_state(&id(36)).0, ContinueState::Gone, "a file");
+    assert_eq!(
+        f.store.continue_state(&id(36)).0,
+        ContinueState::Gone,
+        "a file"
+    );
 }
 
 #[test]
