@@ -294,11 +294,13 @@ export function connect({
       clearTimeout(drainTimer);
       settlePrompt("unknown");
       if (closed) return;
+      const had = store().connection === "open";
       if (retired || stopped || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
         retired = true;
         store().setConnection("terminal");
         return;
       }
+      if (had) store().markMissed();
       // A refused or flapping socket never stays open, so `attempt` is not reset and it reaches the cap.
       if (attempt >= MAX_ATTEMPTS) {
         console.warn("chela-app: connection failed", { attempts: attempt, code: safeCode(event?.code) });

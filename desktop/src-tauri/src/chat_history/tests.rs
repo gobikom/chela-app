@@ -475,6 +475,7 @@ fn debug_and_errors_carry_no_content() {
     let request = command::Request::Put {
         entry: entry.clone(),
         generation: 0,
+        part: None,
     };
     let mut shown = vec![format!("{entry:?}"), format!("{request:?}")];
     for e in [

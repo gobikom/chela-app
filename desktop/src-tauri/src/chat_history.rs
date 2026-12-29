@@ -140,6 +140,9 @@ pub(crate) struct Summary {
     origin: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     recovered: bool,
+    /// The newest part of the chat is missing (`resume`); not part of the chat's file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
 }
 
 impl Entry {
@@ -158,6 +161,7 @@ impl Entry {
             message_count: self.messages.len(),
             origin: self.origin.clone(),
             recovered: self.recovered,
+            cut: false,
         }
     }
 
@@ -435,6 +439,10 @@ impl Store {
     /// 0700 data folder, so a same-user process swapping folders between the checks is out of scope, as for the
     /// key file (`keys.rs`); there is no directory-descriptor walk.
     fn read_one(path: &Path, id: &str) -> Result<Entry, HistoryError> {
+        decode(&Self::read_bytes(path)?, id)
+    }
+
+    fn read_bytes(path: &Path) -> Result<Vec<u8>, HistoryError> {
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_file() => {}
             _ => return Err(HistoryError::Invalid),
@@ -457,7 +465,7 @@ impl Store {
         if bytes.len() as u64 > FILE_MAX {
             return Err(HistoryError::Invalid);
         }
-        decode(&bytes, id)
+        Ok(bytes)
     }
 
     /// Renames an unreadable file to `.bad` and notes it; a failed rename leaves it and says `NotKept`.
@@ -501,7 +509,7 @@ impl Store {
             // Over the cap: the oldest goes. A failed delete keeps it out of the list, not off the disk.
             step();
             let _ = std::fs::remove_file(self.path(&entry.id));
-            self.drop_engine(&entry.id);
+            self.drop_beside(&entry.id);
             false
         });
         st.index = Some(
@@ -603,8 +611,6 @@ impl Store {
             return Err(HistoryError::Stale);
         }
         self.ready(true)?;
-        // A chat that was carried on keeps what it held before.
-        let entry = &*self.keep_base(entry);
         let bytes = encode(entry)?;
         if st.index.is_none() {
             self.scan(st)?;
@@ -630,6 +636,9 @@ impl Store {
         }
         step();
         if write(staged.as_file_mut(), &bytes).is_err() || sync(staged.as_file()).is_err() {
+            return Err(discard(staged));
+        }
+        if self.note_next(&entry.id, &bytes).is_err() {
             return Err(discard(staged));
         }
         step();
@@ -673,7 +682,7 @@ impl Store {
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
             };
             if gone {
-                self.drop_engine(&id);
+                self.drop_beside(&id);
                 index.remove(&id);
             }
         }
@@ -687,7 +696,7 @@ impl Store {
         }
         // Held while it goes, so no task can start to carry it on. One that already has would write it again at its
         // close, under an id recorded as removed, and what was said would be lost.
-        let _hold = self.hold(id).ok_or(HistoryError::NotRemoved)?;
+        let _hold = self.claim(id).ok_or(HistoryError::NotRemoved)?;
         if self.ready(false)? {
             let bad = self.dir().join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
             let open = self.dir().join(format!("open-{id}.jsonl"));
@@ -700,6 +709,7 @@ impl Store {
             for path in [self.path(id), bad, open, open_bad, self.engine_path(id)] {
                 Self::remove_entry(&path).map_err(|_| HistoryError::NotRemoved)?;
             }
+            self.drop_beside(id);
         }
         st.tombstones.insert(id.to_owned());
         if let Some(index) = st.index.as_mut() {

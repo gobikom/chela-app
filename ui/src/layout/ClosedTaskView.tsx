@@ -201,6 +201,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         {/* Always mounted, so the line is announced when it appears. */}
         <p role="status" data-closed-remove-failed className={removeFailed ? "m-0 text-13 text-warn" : "sr-only"}>{removeFailed ? t("closed.remove_failed") : ""}</p>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
+        {task.cut === true && <p className="text-13 text-muted" data-closed-cut>{t("closed.cut")}</p>}
         {/* A chat kept from when the app closed (#488): what was kept, and what was not. Static text, no focus move; the last reply keeps its own "may be incomplete" line. */}
         {task.recovered === true && (
           <Notice data-recover-chat-notice as="section" tone="info" icon="info" title={t("recover.chat_title")}>

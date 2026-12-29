@@ -1,6 +1,6 @@
 //! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
 //! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
-use super::resume::ContinueState;
+use super::resume::{ContinueState, PagePart, Written};
 use super::{
     Entry, HistoryError, NAME_MAX, NUMBER_MAX, Notice, State, Store, Summary, journal, quit,
     valid_id,
@@ -16,6 +16,9 @@ pub(crate) enum Request {
     Put {
         entry: Entry,
         generation: u64,
+        /// For the chat of a task that was open (`resume`); absent for an imported or refreshed one.
+        #[serde(default)]
+        part: Option<PagePart>,
     },
     Remove {
         id: String,
@@ -116,6 +119,8 @@ pub(crate) enum Reply {
         entry: Box<Entry>,
     },
     Saved,
+    /// Written, as a row of its own beside the chat (`resume::Written::Apart`).
+    SavedApart,
     /// The write was dropped on purpose (removed, cleared or from before a Clear): not a failure.
     Stale,
     Removed,
@@ -189,6 +194,7 @@ impl Reply {
             Self::Ok { .. } => "ok",
             Self::Chat { .. } => "chat",
             Self::Saved => "saved",
+            Self::SavedApart => "saved_apart",
             Self::Stale => "stale",
             Self::Removed => "removed",
             Self::Cleared { .. } => "cleared",
@@ -256,19 +262,39 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
     match request {
         Request::List { .. } => match store.list(st) {
             Ok(listing) => Reply::Ok {
-                entries: listing.entries.iter().map(Entry::summary).collect(),
+                entries: listing
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let mut summary = Entry::summary(entry);
+                        summary.cut = store.cut(&summary.id);
+                        summary
+                    })
+                    .collect(),
                 notice: Notice::word(st.notice()),
                 generation: st.generation(),
                 restored: st.restored(),
             },
             Err(e) => failed(e),
         },
-        Request::Put { entry, generation } => {
+        Request::Put {
+            entry,
+            generation,
+            part,
+        } => {
             // The host is the one authority: a write from before the last Clear is dropped here.
             if generation != st.generation() {
                 return Reply::Stale;
             }
-            store.put(st, &entry).map_or_else(failed, |()| Reply::Saved)
+            match part {
+                Some(part) => store
+                    .put_part(st, &entry, &part, journal::flush)
+                    .map_or_else(failed, |written| match written {
+                        Written::Chat => Reply::Saved,
+                        Written::Apart => Reply::SavedApart,
+                    }),
+                None => store.put(st, &entry).map_or_else(failed, |()| Reply::Saved),
+            }
         }
         Request::Remove { id } => store
             .remove(st, &id)

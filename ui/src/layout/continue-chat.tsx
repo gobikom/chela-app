@@ -131,17 +131,20 @@ export function useContinueChat(input: {
       settle({ ...pending, waiting: false, acceptedAt: tasks });
       return;
     }
-    const { history: chat } = pending;
+    const { history: chat, row } = pending;
     settle(null);
     void continueInfo(chat).then((value) => {
       setInfo({ history: chat, value });
       const key = createErrorKey(outcome);
       // It could be carried on a moment ago and no longer can: another window took it.
-      setResult(chat, value.state === "gone" ? { history: chat, kind: "unknown", copy: false }
+      const result: Result | null = value.state === "gone" ? { history: chat, kind: "unknown", copy: false }
         : value.state === "no" ? { history: chat, kind: "in_use", copy: false }
-          : key === null ? null : { history: chat, kind: "error", key });
+          : key === null ? null : { history: chat, kind: "error", key };
+      setResult(chat, result);
+      // Said to someone who has left the chat's page, too.
+      if (result !== null) onStartError("resume.not_continued", row);
     });
-  }, [pending, inFlight, outcome, connected, tasks, settle, setResult]);
+  }, [pending, inFlight, outcome, connected, tasks, settle, setResult, onStartError]);
 
   // Accepted, and the task is gone: said on the chat's page, and on Home for someone who left it.
   const notStarted = useCallback((of: Pending) => {

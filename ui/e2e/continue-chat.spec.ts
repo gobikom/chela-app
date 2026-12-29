@@ -83,6 +83,10 @@ for (const scheme of ["light", "dark"] as const) {
           await expect(button).toHaveText(text["resume.starting"]!);
           await clean(page);
           await shot(page, `2-starting-${tag}`);
+          const remove = page.locator("[data-closed-remove]");
+          await expect(remove).toHaveAttribute("aria-disabled", "true");
+          await remove.scrollIntoViewIfNeeded();
+          await shot(page, `10-remove-off-${tag}`);
           bridge.release();
           const box = page.locator("textarea[id^=composer-]");
           await expect(box).toBeFocused();
@@ -141,6 +145,14 @@ for (const scheme of ["light", "dark"] as const) {
           await expect(page.getByRole("status").filter({ hasText: text["resume.not_continued"]! })).toBeVisible();
           await clean(page);
           await noOverflow(page);
+          // It starts where Home's own column starts.
+          const textLeft = await page.getByText(text["resume.not_continued"]!, { exact: true }).evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getBoundingClientRect().left;
+          });
+          const column = (await page.locator("[data-home-tasks]").boundingBox())!.x;
+          expect(Math.abs(textLeft - column)).toBeLessThanOrEqual(1);
           await shot(page, `9-not-continued-${tag}`);
         });
 

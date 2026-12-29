@@ -1,24 +1,32 @@
 //! "Continue this chat": a kept chat that chela carries on, and stays **one** chat while it does.
 //!
 //! The kept file `chat-<H>.json` is not touched while the chat is open again. What is said then goes to a journal of
-//! its own, `open-<J>.jsonl`, with `link-<J>.id` beside it naming `H` (and the kept file it started from). So:
-//! - a close writes `H` whole (old and new messages), and only then drops the journal and the link;
+//! its own, `open-<J>.jsonl`, with `link-<J>.id` beside it naming `H`. So:
+//! - a close writes `H` whole (the kept file, then the new part), and only then drops the journal and the link;
 //! - a failed save leaves all three, and the next launch adds the journal to the end of `H`;
 //! - a crash does the same;
 //! - an older build ignores the link and restores the journal as a chat of its own: two rows there, nothing lost.
+//!
+//! Whether a save was done is decided by which file is there, never by what it says. The link holds the digest of the
+//! file the journal started from (`base`) and, from just before each rename, of the bytes about to replace it
+//! (`next`). At launch: `next` there, the journal is in it; `base` there, it is not and is added; neither, the file is
+//! left alone and the journal becomes a row of its own.
+//!
+//! The page never sends the kept messages back. It sends the new part, or says it did not see all of it (it was loaded
+//! again, or lost the connection), and then the new part is the journal's.
 //!
 //! `J` is a new id, so a late line of the task that first had `H` can never land in this journal.
 //!
 //! Same rules as the rest of `chat_history`: the link is 0600 in the 0700 folder, staged and renamed, never followed,
 //! never logged. It holds no chat text.
 use super::engine::Engine;
-use super::journal::Recovery;
+use super::journal::{Recovery, Replayed};
 use super::{
-    Entry, HistoryError, MESSAGES_MAX, Role, Source, State, Store, StoredMessage, TEXT_MAX,
+    Entry, HistoryError, MESSAGES_MAX, Source, State, Store, StoredMessage, TEXT_MAX, check,
     journal, valid_id,
 };
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -29,6 +37,8 @@ const SUFFIX: &str = ".id";
 const STAGED_PREFIX: &str = ".link-";
 const STAGED_SUFFIX: &str = ".tmp";
 const FILE_MAX: u64 = 1024;
+/// `cut-<id>.id`, empty, beside a chat that lost its newest part: a mark older builds leave alone.
+const CUT_PREFIX: &str = "cut-";
 
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -36,25 +46,16 @@ pub(super) struct Link {
     version: u32,
     /// The kept chat this journal carries on.
     chat: String,
-    /// When that chat's file was closed and how many messages it held: tells whether it was written since.
-    closed_at: i64,
-    messages: usize,
+    /// The digest of that chat's file when the journal started.
+    base: String,
+    /// The digest of the bytes last about to be written over it.
+    next: Option<String>,
 }
 
-/// Chats of this process that are, or were, carried on again; by the kept file's path.
-struct Claims {
-    /// A task has it open now: it is not offered again, not evicted and not removed by the cap.
-    live: BTreeSet<PathBuf>,
-    /// A task has had it in this process: a write of it must not lose what was kept before ([`Store::keep_base`]).
-    continued: BTreeSet<PathBuf>,
-}
+/// Chats a task of this process has open again, by the kept file's path: not offered again, not evicted.
+static CLAIMS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-static CLAIMS: Mutex<Claims> = Mutex::new(Claims {
-    live: BTreeSet::new(),
-    continued: BTreeSet::new(),
-});
-
-fn claims() -> MutexGuard<'static, Claims> {
+fn claims() -> MutexGuard<'static, BTreeSet<PathBuf>> {
     CLAIMS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -63,8 +64,30 @@ pub(super) struct Claim(PathBuf);
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        claims().live.remove(&self.0);
+        claims().remove(&self.0);
     }
+}
+
+/// What the page says about the messages it writes for a task it had open.
+#[derive(Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PagePart {
+    /// The chat was carried on: what was kept before is not in the entry.
+    pub(super) kept: bool,
+    /// The page saw this task from its start and lost nothing: the entry holds everything said in it.
+    pub(super) whole: bool,
+    /// Places in the entry's messages of those chela never got, so no journal has them.
+    #[serde(default)]
+    pub(super) unsent: Vec<usize>,
+}
+
+/// Where a page's write went.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Written {
+    /// Under the chat's own id.
+    Chat,
+    /// As a row of its own: the chat's file could not be completed from here without risking a loss.
+    Apart,
 }
 
 /// What the page is told about continuing one chat: never the session id or the full path.
@@ -78,9 +101,15 @@ pub(crate) enum ContinueState {
 }
 
 /// The id in `link-<32hex>.id`, if the name has exactly that shape.
-pub(super) fn id_of(name: &str) -> Option<&str> {
+fn link_id_of(name: &str) -> Option<&str> {
     let id = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
     valid_id(id).then_some(id)
+}
+
+/// The id in a file this module makes (`link-<32hex>.id`, `cut-<32hex>.id`).
+pub(super) fn id_of(name: &str) -> Option<&str> {
+    let cut = || name.strip_prefix(CUT_PREFIX)?.strip_suffix(SUFFIX);
+    link_id_of(name).or_else(|| cut().filter(|id| valid_id(id)))
 }
 
 /// The staged file of a write that never finished.
@@ -88,34 +117,14 @@ pub(super) fn staged(name: &str) -> bool {
     name.starts_with(STAGED_PREFIX) && name.ends_with(STAGED_SUFFIX)
 }
 
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 /// The folder is still the very directory chela ran in: there, a directory, and no link anywhere in its path.
 fn unchanged(folder: &str) -> bool {
     let folder = Path::new(folder);
     std::fs::canonicalize(folder).is_ok_and(|real| real == folder && real.is_dir())
-}
-
-/// Who said what, without the blank messages.
-fn said_in(messages: &[StoredMessage]) -> Vec<(Role, &str)> {
-    messages
-        .iter()
-        .filter(|m| !m.text.trim().is_empty())
-        .map(|m| (m.role, m.text.as_str()))
-        .collect()
-}
-
-/// Every prompt of the journal is, in order, among the messages the chat file gained since the journal started: it
-/// was saved, and only the journal was left behind.
-fn saved_in(base: &Entry, link: &Link, said: &[StoredMessage]) -> bool {
-    // A shortened chat lost messages at its start, so the count no longer tells where the new ones begin.
-    let from = if base.truncated { 0 } else { link.messages };
-    let mut added = base
-        .messages
-        .iter()
-        .skip(from)
-        .filter(|m| m.role == Role::User);
-    said.iter()
-        .filter(|m| m.role == Role::User)
-        .all(|prompt| added.any(|m| m.text == prompt.text))
 }
 
 /// Drops the oldest messages until the chat fits what may be kept.
@@ -134,35 +143,33 @@ fn trim(entry: &mut Entry) {
     }
 }
 
+/// The kept chat with what was said after it, fitted to what may be kept. The one place messages are dropped.
+fn joined(mut base: Entry, said: Vec<StoredMessage>) -> Entry {
+    base.messages.extend(said);
+    trim(&mut base);
+    base
+}
+
 impl Store {
     pub(super) fn link_path(&self, journal: &str) -> PathBuf {
         self.dir().join(format!("{PREFIX}{journal}{SUFFIX}"))
     }
 
     pub(super) fn claimed(&self, chat: &str) -> bool {
-        claims().live.contains(&self.path(chat))
+        claims().contains(&self.path(chat))
     }
 
     /// As a new process finds it.
     #[cfg(all(test, unix))]
     pub(super) fn forget_claims(&self, chat: &str) {
-        let path = self.path(chat);
-        let mut claims = claims();
-        claims.live.remove(&path);
-        claims.continued.remove(&path);
+        claims().remove(&self.path(chat));
     }
 
-    /// Keeps others off the chat: `None` when it is held already.
-    pub(super) fn hold(&self, chat: &str) -> Option<Claim> {
-        let path = self.path(chat);
-        claims().live.insert(path.clone()).then(|| Claim(path))
-    }
-
-    /// The hold of a task that carries the chat on: one chela for one chat, however many presses or windows.
+    /// Keeps others off the chat, `None` when it is held already: one chela for one chat, however many presses or
+    /// windows.
     pub(super) fn claim(&self, chat: &str) -> Option<Claim> {
-        let claim = self.hold(chat)?;
-        claims().continued.insert(claim.0.clone());
-        Some(claim)
+        let path = self.path(chat);
+        claims().insert(path.clone()).then(|| Claim(path))
     }
 
     /// Not to be evicted: a task has it open, or a journal still waits to be added to it (a crash, a failed save).
@@ -231,7 +238,7 @@ impl Store {
         }
         serde_json::from_slice::<Link>(&bytes)
             .ok()
-            .filter(|link| link.version == 1 && valid_id(&link.chat))
+            .filter(|link| link.version == 2 && valid_id(&link.chat))
     }
 
     /// Written before the journal it names, so a journal that holds text always has it.
@@ -239,13 +246,17 @@ impl Store {
         if !valid_id(journal) || !valid_id(chat) || !matches!(self.ready(true), Ok(true)) {
             return Err(io::ErrorKind::Other.into());
         }
-        let base = self.get(chat).map_err(|_| io::ErrorKind::NotFound)?;
+        let (_, base) = self.kept(chat).ok_or(io::ErrorKind::NotFound)?;
         let link = Link {
-            version: 1,
+            version: 2,
             chat: chat.to_owned(),
-            closed_at: base.closed_at,
-            messages: base.messages.len(),
+            base,
+            next: None,
         };
+        self.store_link(journal, &link)
+    }
+
+    fn store_link(&self, journal: &str, link: &Link) -> io::Result<()> {
         let dir = self.dir();
         let mut staged = tempfile::Builder::new()
             .prefix(STAGED_PREFIX)
@@ -258,7 +269,7 @@ impl Store {
                 .as_file()
                 .set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        staged.write_all(&serde_json::to_vec(&link)?)?;
+        staged.write_all(&serde_json::to_vec(link)?)?;
         staged.as_file().sync_all()?;
         super::step();
         staged
@@ -269,6 +280,54 @@ impl Store {
         Ok(())
     }
 
+    /// Called right before `bytes` are renamed over the chat's file: each journal that carries it on records them,
+    /// durably, so a later launch knows whether the rename happened.
+    pub(super) fn note_next(&self, chat: &str, bytes: &[u8]) -> io::Result<()> {
+        for id in self.links_to(chat) {
+            let Some(mut link) = self.read_link(&id) else {
+                continue;
+            };
+            link.next = Some(digest(bytes));
+            self.store_link(&id, &link)?;
+        }
+        Ok(())
+    }
+
+    /// The kept chat and the digest of its file.
+    fn kept(&self, chat: &str) -> Option<(Entry, String)> {
+        let bytes = Self::read_bytes(&self.path(chat)).ok()?;
+        let entry = super::decode(&bytes, chat).ok()?;
+        Some((entry, digest(&bytes)))
+    }
+
+    fn cut_path(&self, id: &str) -> PathBuf {
+        self.dir().join(format!("{CUT_PREFIX}{id}{SUFFIX}"))
+    }
+
+    /// Whether the chat lost its newest part.
+    pub(super) fn cut(&self, id: &str) -> bool {
+        std::fs::symlink_metadata(self.cut_path(id)).is_ok_and(|m| m.is_file())
+    }
+
+    /// Before the chat is written, so a chat that lost its newest part is never there without saying so.
+    fn mark_cut(&self, id: &str) -> Result<(), HistoryError> {
+        super::step();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(self.cut_path(id)) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(HistoryError::NotSaved),
+            _ => Ok(()),
+        }
+    }
+
+    /// What goes with a chat's file when the chat goes.
+    pub(super) fn drop_beside(&self, id: &str) {
+        self.drop_engine(id);
+        let _ = Self::remove_entry(&self.cut_path(id));
+    }
+
     /// Every link file, as the journal id in its name.
     fn link_ids(&self) -> Vec<String> {
         let Ok(names) = std::fs::read_dir(self.dir()) else {
@@ -276,7 +335,7 @@ impl Store {
         };
         names
             .flatten()
-            .filter_map(|e| id_of(e.file_name().to_str()?).map(str::to_owned))
+            .filter_map(|e| link_id_of(e.file_name().to_str()?).map(str::to_owned))
             .collect()
     }
 
@@ -297,51 +356,110 @@ impl Store {
         Ok(())
     }
 
-    /// The links whose journal is gone, and the staged files of unfinished writes.
+    /// The links whose journal is gone, the marks whose chat is gone, and the staged files of unfinished writes.
     pub(super) fn sweep_links(&self) {
-        for id in self.link_ids() {
-            if std::fs::symlink_metadata(self.open_path(&id)).is_err() {
-                let _ = Self::remove_entry(&self.link_path(&id));
-            }
-        }
         let Ok(names) = std::fs::read_dir(self.dir()) else {
             return;
         };
         for name in names.flatten().map(|e| e.file_name()) {
-            if name.to_str().is_some_and(staged) {
+            let Some(name) = name.to_str() else { continue };
+            let orphan = id_of(name).is_some_and(|id| {
+                let needs = if link_id_of(name).is_some() {
+                    self.open_path(id)
+                } else {
+                    self.path(id)
+                };
+                std::fs::symlink_metadata(needs).is_err()
+            });
+            if orphan || staged(name) {
                 let _ = std::fs::remove_file(self.dir().join(name));
             }
         }
     }
 
-    /// The page writes a chat that was carried on. It writes the whole chat; a page that was loaded again while the
-    /// task was open holds only the new part, so what was kept before is put back in front of it.
-    pub(super) fn keep_base<'a>(&self, entry: &'a Entry) -> Cow<'a, Entry> {
-        if !claims().continued.contains(&self.path(&entry.id)) {
-            return Cow::Borrowed(entry);
+    /// The page writes the chat of a task it had open (`part`). A carried-on chat is the kept file followed by the new
+    /// part: the page's when it saw all of it, else the journal's and what chela never got. `flush` waits for the
+    /// journal's writer and answers whether that journal is complete.
+    pub(super) fn put_part(
+        &self,
+        st: &mut State,
+        entry: &Entry,
+        part: &PagePart,
+        flush: impl FnOnce(&str) -> Option<bool>,
+    ) -> Result<Written, HistoryError> {
+        check(entry)?;
+        if st.tombstones.contains(&entry.id) {
+            return Err(HistoryError::Stale);
         }
-        let Ok(base) = self.get(&entry.id) else {
-            return Cow::Borrowed(entry);
+        let link = self.links_to(&entry.id).into_iter().next();
+        let mut new = entry.messages.clone();
+        if !part.whole {
+            let journal = link.as_deref().unwrap_or(&entry.id);
+            let complete = flush(&entry.id).unwrap_or(true);
+            let path = self.open_path(journal);
+            match journal::read(&path, journal) {
+                Some(said) if complete && !said.short => {
+                    new = said.messages;
+                    new.extend(
+                        part.unsent
+                            .iter()
+                            .filter_map(|&at| entry.messages.get(at).cloned()),
+                    );
+                }
+                // The journal stopped early or cannot be read. Nothing tells which of the page's messages it holds,
+                // so the two stay apart and the next launch adds the journal.
+                Some(_) => return self.put_apart(st, entry),
+                None if std::fs::symlink_metadata(&path).is_ok() => {
+                    return self.put_apart(st, entry);
+                }
+                None => {}
+            }
+        }
+        let carried = part.kept || link.is_some() || !part.whole;
+        let base = if carried && std::fs::symlink_metadata(self.path(&entry.id)).is_ok() {
+            match self.get(&entry.id) {
+                Ok(base) => Some(base),
+                Err(_) => return self.put_apart(st, entry),
+            }
+        } else {
+            None
         };
-        // Whole means: it begins with everything the kept chat holds, in order. Words that only turn up somewhere in
-        // it do not. Blank messages are left out of this: the page does not keep them.
-        let said = |entry: &'a Entry| said_in(&entry.messages);
-        let kept = said_in(&base.messages);
-        let now = said(entry);
-        // A chat the page had to shorten lost its oldest messages only.
-        if now.starts_with(&kept)
-            || entry.truncated && (1..kept.len()).any(|from| now.starts_with(&kept[from..]))
-        {
-            return Cow::Borrowed(entry);
-        }
         let mut whole = entry.clone();
-        let mut messages = base.messages.clone();
-        messages.append(&mut whole.messages);
-        whole.messages = messages;
         whole.too_long = false;
-        whole.truncated |= base.truncated;
-        trim(&mut whole);
-        Cow::Owned(whole)
+        let whole = match base {
+            Some(base) => {
+                whole.name = whole.name.or(base.name.clone());
+                whole.folder = whole.folder.or(base.folder.clone());
+                whole.truncated |= base.truncated;
+                // The new part was one the page could not hold: the chat ends before it, and says so.
+                if entry.too_long {
+                    self.mark_cut(&entry.id)?;
+                }
+                whole.messages = base.messages;
+                joined(whole, new)
+            }
+            None => {
+                // What was kept before is gone.
+                whole.truncated |= part.kept;
+                whole.messages = Vec::new();
+                whole.too_long = entry.too_long;
+                joined(whole, new)
+            }
+        };
+        if whole.messages.is_empty() && !whole.too_long {
+            return Ok(Written::Chat);
+        }
+        self.put(st, &whole).map(|()| Written::Chat)
+    }
+
+    fn put_apart(&self, st: &mut State, entry: &Entry) -> Result<Written, HistoryError> {
+        if !entry.messages.is_empty() {
+            let mut own = entry.clone();
+            own.id = journal::new_id();
+            own.truncated = true;
+            self.put(st, &own)?;
+        }
+        Ok(Written::Apart)
     }
 
     /// Startup, before the other journals: adds each carried-on journal to the end of its chat. Answers the journals
@@ -358,50 +476,34 @@ impl Store {
                 continue;
             };
             // The chat is gone (the cap): the journal is all there is, and is restored on its own.
-            let Ok(base) = self.get(&link.chat) else {
+            let Some((base, now)) = self.kept(&link.chat) else {
                 let _ = Self::remove_entry(&self.link_path(&id));
                 continue;
             };
-            // More than could be read back (the journal's cap) and nothing before it, or a kept chat with no room
-            // for more: the journal is restored on its own, as the "too long" row. Never deleted unseen.
-            if said.too_long && said.messages.is_empty()
-                || base.too_long && !said.messages.is_empty()
-            {
-                let _ = Self::remove_entry(&self.link_path(&id));
-                continue;
-            }
-            let written_since =
-                base.closed_at != link.closed_at || base.messages.len() != link.messages;
-            // Nothing said, or all of it saved already: the kept chat stays as it is.
-            if said.messages.is_empty() || written_since && saved_in(&base, &link, &said.messages) {
+            let nothing = said.messages.is_empty() && !said.too_long;
+            // Saved already (only the journal was left behind), or nothing was said: the chat stays as it is.
+            if link.next.as_ref() == Some(&now) || nothing {
                 let _ = Self::remove_entry(&self.open_path(&id));
                 let _ = Self::remove_entry(&self.link_path(&id));
                 continue;
             }
-            let mut entry = base;
-            entry.messages.extend(said.messages);
-            entry.closed_at = entry.closed_at.max(said.last_t);
-            entry.name = said.name.or(entry.name);
-            if said.number != 0 {
-                entry.number = said.number;
+            // More than could be read back (the journal's cap) and nothing before it, or a kept chat with no room
+            // for more: the journal is restored on its own, as the "too long" row. Never deleted unseen.
+            if said.messages.is_empty() || base.too_long {
+                let _ = Self::remove_entry(&self.link_path(&id));
+                continue;
             }
-            entry.recovered = true;
-            // Cut off at the journal's cap: what could be read is kept, and the chat says it is shortened.
-            entry.truncated |= said.too_long;
-            if said.too_long
-                && let Some(last) = entry.messages.last_mut()
-            {
-                last.incomplete = true;
-            }
-            trim(&mut entry);
-            match self.put(st, &entry) {
-                // The write dropped the journal and the link.
-                Ok(()) => {
-                    st.restored.push(entry.id);
+            // A file that is neither the one the journal started from nor the one written over it is not added to:
+            // the journal becomes a row of its own.
+            match self.restore(st, &id, base, said, link.base == now) {
+                Ok(chat) => {
+                    st.restored.push(chat);
                     done.restored += 1;
+                    let _ = Self::remove_entry(&self.link_path(&id));
                 }
                 Err(HistoryError::Stale) => {
-                    let _ = self.drop_links_to(&entry.id);
+                    let _ = Self::remove_entry(&self.open_path(&id));
+                    let _ = Self::remove_entry(&self.link_path(&id));
                 }
                 Err(_) => {
                     held.insert(id);
@@ -410,5 +512,44 @@ impl Store {
             }
         }
         held
+    }
+
+    /// Writes what the journal `id` holds: after `base` (`add`), or as a chat of its own. The write drops the journal.
+    fn restore(
+        &self,
+        st: &mut State,
+        id: &str,
+        base: Entry,
+        said: Replayed,
+        add: bool,
+    ) -> Result<String, HistoryError> {
+        let mut entry = base;
+        if add {
+            entry.closed_at = entry.closed_at.max(said.last_t);
+            entry.name = said.name.or(entry.name);
+        } else {
+            entry.id = id.to_owned();
+            entry.source = Source::Closed;
+            entry.closed_at = said.last_t;
+            entry.name = said.name;
+            entry.folder = said.folder;
+            entry.truncated = false;
+            entry.messages = Vec::new();
+        }
+        if said.number != 0 {
+            entry.number = said.number;
+        }
+        entry.recovered = true;
+        let mut new = said.messages;
+        // Cut off at the journal's cap: what could be read is kept, and the chat says its newest part is missing.
+        if said.too_long {
+            if let Some(last) = new.last_mut() {
+                last.incomplete = true;
+            }
+            self.mark_cut(&entry.id)?;
+        }
+        let entry = joined(entry, new);
+        self.put(st, &entry)?;
+        Ok(entry.id)
     }
 }

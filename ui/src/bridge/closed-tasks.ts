@@ -30,6 +30,8 @@ export type ClosedTask = {
   origin?: string;
   /** Imported rows only: older messages were dropped to fit the byte cap. */
   truncated?: boolean;
+  /** The newest part was too long to keep: messages are missing at the end. */
+  cut?: true;
   /** The id of this chat in the desktop's history store (#483); none while it is only in memory. */
   historyId?: string;
   /** The desktop could not write this chat; it stays in memory until the app closes (#483). */
@@ -39,6 +41,14 @@ export type ClosedTask = {
 };
 
 const encoder = new TextEncoder();
+
+/** The messages a closed chat keeps, as it keeps them. */
+export function keptMessages(messages: readonly Message[]): ClosedMessage[] {
+  return messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
+    .map(({ id, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
+      id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus: promptStatus === "held" ? "unknown" as const : promptStatus }), ...(note && { note }),
+    }));
+}
 
 /** Whether a chat's text is within the byte cap, so the whole chat can be kept. */
 export function fitsCap(messages: readonly { text: string }[]): boolean {
@@ -97,10 +107,7 @@ export function createClosedTasks(): ClosedTasks {
     add: ({ messages, closedAt, ...row }) => {
       // An interrupted reply with no text stays (it says so); a task with no text at all is not kept.
       if (!messages.some((message) => message.text.trim() !== "")) return;
-      const kept = messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
-        .map(({ id, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
-          id, role, text, ...(incomplete === true && { incomplete }), ...(promptStatus && { promptStatus: promptStatus === "held" ? "unknown" as const : promptStatus }), ...(note && { note }),
-        }));
+      const kept = keptMessages(messages);
       const entry: ClosedTask = { ...row, source: "closed", closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
       set([entry, ...list.filter((old) => old.id !== row.id)].sort(newestFirst).slice(0, CLOSED_LIMIT));
     },

@@ -166,6 +166,8 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
     } else if (url && ready) {
       const { connection, stopped } = store.getState();
       if (!active.current && connection !== "terminal" && stopped === null) {
+        // A socket this page took down earlier: what was said in between is not coming.
+        if (connection === "closed") store.getState().markMissed();
         active.current = connect({ store, token, url, socket: open, stopReconnectOnAgentStop: true });
       }
       setClient(active.current);
@@ -293,11 +295,14 @@ export function ManagedDeck(props: Props) {
   return <TaskLabelsProvider ids={ids} reports={reports}><Deck {...props} reports={reports} setReports={setReports} /></TaskLabelsProvider>;
 }
 
-function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = false, startupFailures, allowAllFailed, continueFailed, pendingClose, acceptedCloses, create, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
+function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = false, startupFailures, allowAllFailed, continueFailed, pendingClose, acceptedCloses, create: send, close, notice, outcome = null, recentFolders = [], bots = null, botsRevision, snapshotSeq = 0, botsUnknownAt, savingBots = false, botsOutcome = null, saveBots, reports, setReports }: Props & {
   reports: Record<TaskId, TaskReport>;
   setReports: React.Dispatch<React.SetStateAction<Record<TaskId, TaskReport>>>;
 }) {
   const { t } = useTranslation();
+  // The creates this page sent: only such a task has been followed since its first word (a page loaded again has not seen the rest).
+  const mine = useRef(new Set<string>());
+  const create = useCallback((options: CreateOptions) => send({ ...options, onRequest: (request) => { mine.current.add(request); options.onRequest?.(request); } }), [send]);
   const { section, show, settingsTab } = useSection();
   const safetyMode = useSafetyMode();
   const { allowAll, setAllowAll, preset, ask } = useSafetyChoice();
@@ -423,10 +428,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const [closedTasks] = useState(createClosedTasks);
   const closedList = useClosedTasks(closedTasks);
   const stores = useRef(new Map<TaskId, TaskStore>());
-  const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null }>());
+  const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null; request: string | null }>());
   // The history id a task carries on: set by "Continue this chat" before the task's own info says it.
   const carriedBy = useRef<(id: TaskId) => string | undefined>(() => undefined);
-  tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name ?? null, folder: folderOf(task.task) }); });
+  tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name ?? null, folder: folderOf(task.task), request: task.request }); });
   // Where the desktop offers it (#483), closed tasks and imported chats are also kept in a user-only folder: when a task closes, when a chat
   // is imported or refreshed, and at Quit.
   const history = useChatHistory({ closedTasks });
@@ -454,12 +459,19 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const store = stores.current.get(id);
     const info = meta.current.get(id);
     if (!store || !info) return null;
-    const { messages, running, taskInfo, notSent } = store.getState();
+    const { messages, running, taskInfo, notSent, missed } = store.getState();
+    const { request, ...shown } = info;
     const last = messages.length - 1;
     // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
     const historyId = carriedBy.current(id) ?? taskInfo?.historyId;
-    return { id, ...info, ...(historyId !== undefined && { historyId }), messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
-      ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }), ...queuedAsMessages(store)] };
+    const waiting = queuedAsMessages(store);
+    return {
+      id, ...shown, ...(historyId !== undefined && { historyId }),
+      messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
+        ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }), ...waiting],
+      whole: request !== null && mine.current.has(request) && !missed,
+      unsent: [...notSent, ...waiting, ...messages.filter((m) => m.promptStatus === "held")].map((m) => m.id),
+    };
   }, []);
   // Quit (#483): the desktop asks the page to close every open task through the normal close path (no bot-notes request) and write the chats
   // before it stops anything. Cmd+Q, the app menu's Quit and closing the window reach it (not the Dock's Quit or a system shutdown).
@@ -509,7 +521,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     if (viewingNow.current === row) return;
     if (key === "resume.not_continued") setContinueAway({ row, key }); else setHomeError(key);
   }, []);
-  useEffect(() => { setContinueAway((now) => (now !== null && now.row === viewing ? null : now)); }, [viewing]);
+  // Gone on the chat it is about, and with that chat's row (Clear chat history).
+  useEffect(() => { setContinueAway((now) => (now !== null && (now.row === viewing || !closedList.some((row) => row.id === now.row)) ? null : now)); }, [viewing, closedList]);
   const resume = useContinueChat({
     viewed: closedList.find((row) => row.id === viewing) ?? null, kept: history.kept, tasks, inFlight, outcome, failed: continueFailed,
     connected, busy, stores: stores.current, create: startContinue, close, onHold: setCarrying, onChip: onContinueChip, onTask: onContinueTask, onReady: onContinueReady, onStartError: onContinueError,
@@ -1363,7 +1376,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
             {t(tasks.length > 1 ? "tabs.unconfirmed_hint" : "tabs.unconfirmed_quit_hint")}
           </p>
         )}
-        {continueAway !== null && <p className="text-warn">{t(continueAway.key)}</p>}
+        {/* On Home it stands in the content column, like what Home itself says about a start. */}
+        {continueAway !== null && <p className={homeOn ? "mx-auto w-full max-w-[756px] px-5 pt-3 text-warn" : "text-warn"}>{t(continueAway.key)}</p>}
         {unlistedFailures.length > 0 && (
           <p key={unlistedFailures.join(",")} className="text-warn">
             {unlistedAll !== undefined ? t(allowNotStarted(allowAllFailed, unlistedAll)) : unlistedFailures.length === 1

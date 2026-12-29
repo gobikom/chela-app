@@ -230,6 +230,11 @@ enum Cmd {
         id: String,
         engine: Option<Engine>,
     },
+    /// Answers, once every line queued before it is written, whether the journal of chat `id` is missing none.
+    Flush {
+        id: String,
+        done: std::sync::mpsc::Sender<bool>,
+    },
     /// Clear: every journal stops, then every journal file is deleted, in this order on the writer thread, so a task that
     /// starts later gets a fresh journal that nothing deletes. Answers whether every file is gone.
     StopAll(std::sync::mpsc::Sender<bool>),
@@ -258,6 +263,8 @@ struct Core<D: Disk> {
     engines: BTreeMap<String, Engine>,
     /// The journals that carry a kept chat on: journal id to chat id. The page knows only the chat id.
     links: BTreeMap<String, String>,
+    /// Journals a failure left short of records.
+    broken: BTreeSet<String>,
 }
 
 /// Which fixed log line a failure gets (never an id, a name, a path or an error text).
@@ -288,6 +295,7 @@ impl<D: Disk> Core<D> {
             stopped: BTreeSet::new(),
             engines: BTreeMap::new(),
             links: BTreeMap::new(),
+            broken: BTreeSet::new(),
         }
     }
 
@@ -348,6 +356,14 @@ impl<D: Disk> Core<D> {
                 self.keep_engine(&id, Some(engine))
             }
             Cmd::Close { id } => {
+                // A record dropped after the last one written is marked before the file is let go.
+                if self
+                    .live
+                    .get(&id)
+                    .is_some_and(|l| l.dead.load(Ordering::Relaxed))
+                {
+                    self.fail(&id);
+                }
                 if let Some(live) = self.live.remove(&id)
                     && live.text == 0
                     && live.messages == 0
@@ -371,6 +387,17 @@ impl<D: Disk> Core<D> {
                     None => self.engines.remove(&id),
                 };
                 self.keep_engine(&id, engine)
+            }
+            Cmd::Flush { id, done } => {
+                let id = self.journal_of(&id);
+                let failure = self
+                    .live
+                    .get(&id)
+                    .is_some_and(|l| l.dead.load(Ordering::Relaxed))
+                    .then(|| self.fail(&id))
+                    .flatten();
+                let _ = done.send(!self.broken.contains(&id));
+                failure
             }
             Cmd::StopAll(done) => {
                 self.stopped
@@ -484,6 +511,7 @@ impl<D: Disk> Core<D> {
             let _ = self.disk.append(&mut live.file, &bytes);
         }
         self.stopped.insert(id.to_owned());
+        self.broken.insert(id.to_owned());
         Some(Failure::Write)
     }
 
@@ -573,6 +601,20 @@ pub(super) fn forget(id: &str) {
     }
 }
 
+/// Waits for the lines queued so far; answers whether the journal of chat `id` is missing none. `None`: no writer.
+pub(super) fn flush(id: &str) -> Option<bool> {
+    let writer = WRITER.get()?;
+    let (done, wait) = std::sync::mpsc::channel();
+    writer
+        .tx
+        .send(Cmd::Flush {
+            id: id.to_owned(),
+            done,
+        })
+        .ok()?;
+    wait.recv().ok()
+}
+
 /// Clear: every live journal stops and every journal file is deleted, by the writer, in that order. `None`: no writer is
 /// running (nothing is live, so the caller's own walk deletes the files); `Some(false)`: a file could not be deleted.
 pub(super) fn stop_all() -> Option<bool> {
@@ -643,7 +685,7 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh id: 128 bits of the OS-seeded hasher, the clock and a counter. It names a file; it is not a secret, and a
 /// clash only means that task is not journaled (the file is created exclusively).
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut halves = [0u64; 2];
     for (n, half) in halves.iter_mut().enumerate() {
@@ -777,12 +819,14 @@ impl hook::Task for TaskJournal {
 
 /// What a journal holds, read back.
 pub(super) struct Replayed {
-    folder: Option<String>,
+    pub(super) folder: Option<String>,
     pub(super) number: u32,
     pub(super) name: Option<String>,
     pub(super) last_t: i64,
     pub(super) messages: Vec<StoredMessage>,
     pub(super) too_long: bool,
+    /// It ends before the task did: a failed write or the cap.
+    pub(super) short: bool,
 }
 
 fn user_message(text: String, note: Option<Note>) -> StoredMessage {
@@ -824,6 +868,7 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
         last_t: head.t,
         messages: Vec::new(),
         too_long: false,
+        short: false,
     };
     let (mut turn_open, mut reply_open) = (false, false);
     for line in lines {
@@ -853,9 +898,12 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
                 }
                 (turn_open, reply_open) = (false, false);
             }
-            Kind::Gap => break,
+            Kind::Gap => {
+                out.short = true;
+                break;
+            }
             Kind::Cap => {
-                out.too_long = true;
+                (out.too_long, out.short) = (true, true);
                 break;
             }
         }

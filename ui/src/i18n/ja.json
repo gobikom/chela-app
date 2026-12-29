@@ -1246,6 +1246,7 @@
   "closed.imported_row": "{{name}} · {{source}}",
   "closed.imported_codex": "Codex からインポート",
   "closed.imported_truncated": "古いメッセージは表示されません。",
+  "closed.cut": "このチャットの一部は長すぎて保存できなかったため、一部のメッセージがありません。",
   "closed.log_imported": "インポートしたチャット",
   "closed.scroll_region": "チャットのメッセージ（スクロール可）",
   "import.failed": "このチャットをインポートできませんでした。",

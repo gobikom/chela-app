@@ -1246,6 +1246,7 @@
   "closed.imported_row": "{{name}} · {{source}}",
   "closed.imported_codex": "นำเข้าจาก Codex",
   "closed.imported_truncated": "ไม่แสดงข้อความที่เก่ากว่านี้",
+  "closed.cut": "บางส่วนของแชตนี้ยาวเกินกว่าจะเก็บได้ จึงมีบางข้อความหายไป",
   "closed.log_imported": "แชทที่นำเข้า",
   "closed.scroll_region": "ข้อความในแชท (เลื่อนดูได้)",
   "import.failed": "นำเข้าแชทนี้ไม่ได้",

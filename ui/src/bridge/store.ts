@@ -337,6 +337,9 @@ export type State = {
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
   setConnection: (connection: Connection) => void;
+  /** Something the task said may not have reached this page: a socket that had opened dropped, or events were lost. */
+  missed: boolean;
+  markMissed: () => void;
   /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
   seed: (earlier: readonly Pick<Message, "role" | "text" | "incomplete" | "promptStatus" | "note">[]) => void;
   addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles) => string;
@@ -624,6 +627,7 @@ export function createTaskStore(): TaskStore {
     reportedLevel: null,
     reportedSafety: null,
     notSent: [],
+    missed: false,
     promptFate: (id, fate) => set((s) => {
       const message = s.messages.find((m) => m.id === id);
       if (!message) return {};
@@ -648,6 +652,7 @@ export function createTaskStore(): TaskStore {
     // yet), so a dropped socket ends the running state; the conversation itself is kept.
     // A drop mid-turn may have lost events, so the last reply is marked incomplete.
     // Approval status, changed files and Activity are per socket; neither carries over on reconnect.
+    markMissed: () => set({ missed: true }),
     setConnection: (connection) =>
       set((s) => ({
         connection,
@@ -895,6 +900,7 @@ export function createTaskStore(): TaskStore {
               error: event.code,
               // Replies may have been lost with the events: nothing is still coming for the request in flight. A late
               // reply of that request is ignored (its id is no longer the one in flight).
+              ...(event.code === "events_lost" && { missed: true }),
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),

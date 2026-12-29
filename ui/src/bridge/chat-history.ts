@@ -33,7 +33,7 @@ export type HistoryEntry = {
 /** What the desktop returns for one chat it is asked for: the same chat it was given. */
 export type StoredChat = HistoryEntry;
 /** What the desktop lists (#511): every chat without its messages; one transcript is read with `getHistory` when the chat is opened. */
-export type StoredSummary = Omit<HistoryEntry, "messages"> & { messageCount: number };
+export type StoredSummary = Omit<HistoryEntry, "messages"> & { messageCount: number; /** Its newest part was too long to keep: messages are missing at the end. */ cut?: true };
 export type HistoryNotice = "none" | "set_aside" | "not_kept";
 /**
  * `generation`: the host's write generation; every write carries the one the page last saw (a Clear bumps it).
@@ -93,7 +93,7 @@ function summary(value: unknown): StoredSummary | null {
   if (parsed === null || !isRecord(value)) return null;
   const { version, id, source, number, name, folder, closedAt, truncated, tooLong, origin, recovered } = parsed;
   const count = value.messageCount;
-  return { version, id, source, number, name, folder, closedAt, truncated, tooLong, ...(origin !== undefined && { origin }), ...(recovered && { recovered }), messageCount: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : 0 };
+  return { version, id, source, number, name, folder, closedAt, truncated, tooLong, ...(origin !== undefined && { origin }), ...(recovered && { recovered }), ...(value.cut === true && { cut: true as const }), messageCount: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : 0 };
 }
 
 async function ask(request: object): Promise<unknown> {
@@ -137,12 +137,21 @@ export async function getHistory(id: string): Promise<StoredChat | "failed"> {
 
 /**
  * Writes one chat under the generation the page last saw. `stale`: the host dropped it on purpose (the chat was removed or cleared, or
- * the Clear came first): nothing to show. Anything else that is not `saved` is `not_saved`.
+ * the Clear came first): nothing to show. `saved_apart`: written, as a chat of its own beside the kept one. Anything else is `not_saved`.
+ * With a `part`, the entry's messages are only what was said since the chat was carried on (or since the page was loaded): the host puts
+ * them after what it already has.
  */
-export async function putHistory(entry: HistoryEntry, generation: number): Promise<"saved" | "stale" | "not_saved"> {
-  const word = outcome(await ask({ action: "put", entry, generation }));
-  return word === "saved" || word === "stale" ? word : "not_saved";
+export async function putHistory(entry: HistoryEntry, generation: number, part?: PagePart): Promise<PutOutcome> {
+  const word = outcome(await ask({ action: "put", entry, generation, ...(part && { part }) }));
+  return word === "saved" || word === "saved_apart" || word === "stale" ? word : "not_saved";
 }
+
+/**
+ * `kept`: this chat was an Earlier chat already. `whole`: the page has seen everything said since. `unsent`: the places, in the entry's
+ * messages, of those chela never got.
+ */
+export type PagePart = { kept: boolean; whole: boolean; unsent: number[] };
+export type PutOutcome = "saved" | "saved_apart" | "stale" | "not_saved";
 
 /** `chip`: the chat's own folder for the copy box's folder chip (`~/Work/shop`), when a new task may start in it. */
 export type ContinueInfo = { state: "yes" | "gone" | "no"; folder: string | null; chip: string | null };

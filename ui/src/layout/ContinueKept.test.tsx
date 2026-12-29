@@ -156,7 +156,7 @@ describe("a chat chela can carry on", () => {
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(puts()[0]!.id).toBe(H);
-    expect(puts()[0]!.messages.map((m) => m.text)).toEqual(["the code word is teal", "Noted.", "what is it?", "teal"]);
+    expect(texts()).toEqual(["what is it?", "teal"]);
     await home();
     expect(rows()).toHaveLength(1);
     // Carried on again from that row.
@@ -165,7 +165,8 @@ describe("a chat chela can carry on", () => {
     await say(again, "and now?", "still teal");
     await close(it_, second);
     await waitFor(() => expect(puts()).toHaveLength(2));
-    expect(puts()[1]!.messages.map((m) => m.text)).toEqual(["the code word is teal", "Noted.", "what is it?", "teal", "and now?", "still teal"]);
+    expect(texts(1)).toEqual(["and now?", "still teal"]);
+    expect(parts()[1]).toEqual({ kept: true, whole: true, unsent: [] });
     await home();
     expect(rows()).toHaveLength(1);
   });
@@ -196,17 +197,17 @@ describe("a chat chela can carry on", () => {
     expect(screen.getByText("more")).toBeVisible();
   });
 
-  it("over the size cap, the oldest messages go and the newest stay", async () => {
-    host([chat({ messages: [{ role: "user", text: "old ".repeat(400_000) }, { role: "assistant", text: "Noted." }] })]);
+  it("a new part over the size cap: its oldest messages go and the newest stay", async () => {
     const it_ = app();
     await openChat();
     const socket = await carryOn(it_);
-    await say(socket, "big", "x".repeat(600_000));
+    await say(socket, "big", "x".repeat(1_100_000));
+    await say(socket, "again", "y".repeat(1_100_000));
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(puts()[0]!.tooLong).toBe(false);
     expect(puts()[0]!.truncated).toBe(true);
-    expect(puts()[0]!.messages.map((m) => m.text.slice(0, 6))).toEqual(["Noted.", "big", "xxxxxx"]);
+    expect(texts().map((t) => t.slice(0, 6))).toEqual(["again", "yyyyyy"]);
   });
 
   it("after the page was loaded again, the saved chat is read back from the host, not shown with its newest part only", async () => {
@@ -546,22 +547,192 @@ describe("the connection drops after the start went out", () => {
   });
 });
 
-describe("the note of an attached import", () => {
-  it("is kept when the chat is carried on and closed again", async () => {
-    host([chat({ messages: [{ role: "user", text: "the code word is teal", note: "claude-code" }, { role: "assistant", text: "Noted." }] })]);
+describe("Chinese wording", () => {
+  it("calls it what the lines around it call it", () => {
+    const wrong = Object.entries(zh).filter(([key, value]) => key.startsWith("resume.") && value.includes("对话"));
+    expect(wrong).toEqual([]);
+  });
+});
+
+const parts = () => vi.mocked(putHistory).mock.calls.map((call) => (call as unknown[])[2] as { kept: boolean; whole: boolean; unsent: number[] } | undefined);
+const texts = (n = 0) => puts()[n]!.messages.map((m) => m.text);
+const OTHER = "2".padStart(32, "0");
+
+/** The page was loaded again: the host lists a task this page never started, and its socket has only what comes now. */
+async function reloaded(history: string) {
+  const it_ = app();
+  await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+  it_.snapshot([{ task: first, request: "00000000000000aa", phase: "ready" }]);
+  await userEvent.click(q("[data-brand]"));
+  await waitFor(() => expect(it_.socket(first)).toBeDefined());
+  const socket = it_.socket(first);
+  act(() => {
+    socket.onopen?.();
+    socket.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null, history_id: history });
+  });
+  await screen.findByRole("textbox", { name: "Message to chela" });
+  return { it_, socket };
+}
+async function ask(socket: FixtureSocket, text: string) {
+  await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), `${text}{Enter}`);
+  const id = socket.sent.map((l) => JSON.parse(l) as { type: string; id?: number }).filter((c) => c.type === "managed_prompt").at(-1)!.id!;
+  act(() => { socket.frame({ type: "managed_prompt_queued", id }); socket.frame({ type: "turn_started" }); });
+}
+
+describe("what the page hands the host at close", () => {
+  it.each([["a carried-on chat", H, true], ["an ordinary chat", OTHER, false]] as const)("R4 %s, page loaded again: says it has not seen it all, and sends only what came since", async (_, id, kept) => {
+    const { it_, socket } = await reloaded(id);
+      await say(socket, "after the reload", "yes");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(texts()).toEqual(["after the reload", "yes"]);
+    expect(parts()[0]).toEqual({ kept, whole: false, unsent: [] });
+    expect(puts()[0]!.closedAt).toBeGreaterThan(Date.now() - 30_000);
+  });
+
+  it("R4: loaded again with nothing said since, the host is still asked to write what it has", async () => {
+    const { it_ } = await reloaded(H);
+      await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(texts()).toEqual([]);
+    expect(parts()[0]).toEqual({ kept: true, whole: false, unsent: [] });
+  });
+
+  it("seen from the start: only the new part is sent, never the kept part to match", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "what is it?", "teal");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(texts()).toEqual(["what is it?", "teal"]);
+    expect(parts()[0]).toEqual({ kept: true, whole: true, unsent: [] });
+  });
+
+  it("new words equal to the kept ones are sent all the same", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "the code word is teal", "Noted.");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(texts()).toEqual(["the code word is teal", "Noted."]);
+  });
+
+  it("a dropped connection: the page no longer says it has seen it all", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "one", "1");
+    act(() => socket.onclose?.({ code: 1006 }));
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(parts()[0]).toMatchObject({ kept: true, whole: false });
+  });
+
+  it("a task whose socket the page took down and put back: not seen it all", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "one", "1");
+    const request = it_.creates().at(-1)!.request as string;
+    it_.snapshot([{ task: first, request, phase: "starting" }]);
+    it_.snapshot([{ task: first, request, phase: "ready" }]);
+    await waitFor(() => expect(it_.socket(first)).not.toBe(socket));
+    act(() => { it_.socket(first).onopen?.(); });
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(parts()[0]).toMatchObject({ kept: true, whole: false });
+  });
+
+  it("closed with nothing new said: the kept chat keeps its date", async () => {
+    const at = Date.now() - 3_600_000;
+    host([chat({ closedAt: at })]);
+    const it_ = app();
+    await openChat();
+    await carryOn(it_);
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.closedAt).toBe(at);
+    expect(texts()).toEqual([]);
+    await home();
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("lost events: the page no longer says it has seen it all", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "one", "1");
+    act(() => { socket.frame({ type: "error", code: "events_lost" }); });
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(parts()[0]).toMatchObject({ kept: true, whole: false });
+  });
+
+  it("says which messages chela never got, by their place", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await ask(socket, "one");
+    await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "two{Enter}");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    const at = texts().indexOf("two");
+    expect(at).toBeGreaterThan(0);
+    expect(parts()[0]!.unsent).toEqual([at]);
+  });
+
+  it("a chat saved apart is saved: no mark, and the kept chat stays listed once", async () => {
+    vi.mocked(putHistory).mockResolvedValue("saved_apart");
     const it_ = app();
     await openChat();
     const socket = await carryOn(it_);
     await say(socket, "more", "ok");
     await close(it_);
-    await waitFor(() => expect(puts()).toHaveLength(1));
-    expect(puts()[0]!.messages[0]).toMatchObject({ text: "the code word is teal", note: "claude-code" });
+    await home();
+    expect(rows()).toHaveLength(1);
+    expect(screen.queryByText(en["closed.unsaved"])).toBeNull();
+    // The row is not read back from the kept chat, which does not have these words.
+    await userEvent.click(rows()[0]!);
+    expect(await screen.findByText("more")).toBeVisible();
+    expect(screen.getByText("the code word is teal")).toBeVisible();
+  });
+
+  it("a chat that is missing its newest part says so, in its own words", async () => {
+    vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [{ ...summaryOf(chat()), cut: true }], restored: [] });
+    app();
+    await openChat();
+    expect(q("[data-closed-cut]")).toHaveTextContent(en["closed.cut"]);
+    expect(screen.queryByText(en["closed.imported_truncated"])).toBeNull();
   });
 });
 
-describe("Chinese wording", () => {
-  it("calls it what the lines around it call it", () => {
-    const wrong = Object.entries(zh).filter(([key, value]) => key.startsWith("resume.") && value.includes("对话"));
-    expect(wrong).toEqual([]);
+describe("a start refused after the person left", () => {
+  it.each(["folder_missing", "invalid"])("%s: said where they are", async (outcome) => {
+    const it_ = app();
+    await openChat();
+    await press();
+    await userEvent.click(screen.getByRole("button", { name: en["closed.back"] }));
+    it_.management.manual = true;
+    act(() => it_.management.frame({ type: "rejected", reason: outcome }));
+    await waitFor(() => expect(screen.getByText(en["resume.not_continued"])).toBeInTheDocument());
+  });
+
+  it("the line goes when Clear chat history removes its row", async () => {
+    const it_ = app();
+    await openChat();
+    await press();
+    await userEvent.click(screen.getByRole("button", { name: en["closed.back"] }));
+    it_.management.manual = true;
+    act(() => it_.management.frame({ type: "rejected", reason: "invalid" }));
+    await waitFor(() => expect(screen.getByText(en["resume.not_continued"])).toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Chat history" }));
+    await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear"] }));
+    await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear_yes"] }));
+    await waitFor(() => expect(clearHistory).toHaveBeenCalled());
+    await userEvent.click(q('[data-rail="home"]'));
+    await waitFor(() => expect(screen.queryByText(en["resume.not_continued"])).toBeNull());
   });
 });

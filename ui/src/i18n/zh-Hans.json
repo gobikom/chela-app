@@ -1246,6 +1246,7 @@
   "closed.imported_row": "{{name}} · {{source}}",
   "closed.imported_codex": "从 Codex 导入",
   "closed.imported_truncated": "不显示较早的消息。",
+  "closed.cut": "此聊天的一部分过长，无法保存，因此缺少一些消息。",
   "closed.log_imported": "导入的聊天",
   "closed.scroll_region": "聊天消息（可滚动）",
   "import.failed": "无法导入此聊天。",

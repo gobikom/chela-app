@@ -1246,6 +1246,7 @@
   "closed.imported_row": "{{name}} · {{source}}",
   "closed.imported_codex": "Imported from Codex",
   "closed.imported_truncated": "Older messages aren't shown.",
+  "closed.cut": "Part of this chat was too long to keep, so some messages are missing.",
   "closed.log_imported": "Imported chat",
   "closed.scroll_region": "Chat messages (scrollable)",
   "import.failed": "Couldn't import this chat.",

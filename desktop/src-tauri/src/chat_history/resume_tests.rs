@@ -1,7 +1,8 @@
 //! One chat stays one chat: continue, crash, failed save, Remove, Clear. No sleeps and no chela.
 use super::*;
-use crate::chat_history::resume::ContinueState;
-use crate::chat_history::{CLOSED_LIMIT, info_reply};
+use crate::chat_history::command::{self, Request, handle};
+use crate::chat_history::resume::{ContinueState, PagePart, Written};
+use crate::chat_history::{CLOSED_LIMIT, Note, info_reply};
 use crate::chat_history::{HistoryError, TEXT_MAX};
 
 const SESSION: &str = "sess-1";
@@ -145,6 +146,36 @@ fn say(core: &mut Core<RealDisk>, j: u32, prompt: &str) {
 }
 
 const BOTH: [&str; 4] = ["old q", "old a", "new q", "re: new q"];
+const NEW: [(Role, &str); 2] = [(Role::User, "new q"), (Role::Assistant, "re: new q")];
+
+/// The page's close of a task it had open.
+fn close_of(
+    f: &mut Fixture,
+    entry: &Entry,
+    kept: bool,
+    whole: bool,
+) -> Result<Written, HistoryError> {
+    let part = PagePart {
+        kept,
+        whole,
+        unsent: Vec::new(),
+    };
+    f.store.put_part(&mut f.st, entry, &part, |_| None)
+}
+
+/// `save`, dying right after chat `n`'s file is renamed into place: the journal and the link are still there.
+fn die_after_write(f: &mut Fixture, n: u32, save: impl Fn(&mut Fixture)) {
+    let path = f.store.path(&id(n));
+    let before = std::fs::read(&path).ok();
+    for at in 0.. {
+        assert!(!until(at, || save(f)), "it must be stopped");
+        if std::fs::read(&path).ok() != before {
+            break;
+        }
+    }
+    assert!(f.files("open-") > 0, "the journal is still there");
+    f.store.forget_claims(&id(n));
+}
 
 #[test]
 fn a_crash_while_carried_on_leaves_one_chat_with_old_and_new_messages() {
@@ -217,20 +248,9 @@ fn a_failed_save_keeps_everything_and_the_next_launch_joins_it() {
 fn a_journal_already_in_the_saved_chat_is_not_added_twice() {
     let mut f = Fixture::new(4);
     drop(f.carry_on(4, 12, "new q"));
-    let journal = f.store.open_path(&id(12));
-    let link = f.store.link_path(&id(12));
-    let (kept_journal, kept_link) = (
-        std::fs::read(&journal).unwrap(),
-        std::fs::read(&link).unwrap(),
-    );
-    let mut whole = old(4);
-    whole.closed_at = 3_000;
-    whole.messages.push(message(Role::User, "new q"));
-    whole.messages.push(message(Role::Assistant, "re: new q"));
-    f.store.put(&mut f.st, &whole).unwrap();
-    // The process died between writing the chat and dropping the journal.
-    std::fs::write(&journal, kept_journal).unwrap();
-    std::fs::write(&link, kept_link).unwrap();
+    die_after_write(&mut f, 4, |f| {
+        close_of(f, &chat(4, 3_000, &NEW), true, true).unwrap();
+    });
     f.relaunch();
     assert_eq!(f.rows(), [id(4)]);
     assert_eq!(f.texts(4), BOTH);
@@ -402,14 +422,10 @@ fn the_cap_does_not_evict_a_chat_that_is_open_again() {
 fn a_page_that_lost_the_old_messages_does_not_lose_them_from_the_file() {
     let mut f = Fixture::new(30);
     let claim = f.store.claim(&id(30)).unwrap();
-    let only_new = chat(
-        30,
-        3_000,
-        &[(Role::User, "new q"), (Role::Assistant, "re: new q")],
-    );
-    f.store.put(&mut f.st, &only_new).unwrap();
+    let only_new = chat(30, 3_000, &NEW);
+    close_of(&mut f, &only_new, true, false).unwrap();
     assert_eq!(f.texts(30), BOTH);
-    // Writing the whole chat (again) adds nothing.
+    // Writing a whole chat over it (an older page) adds nothing.
     let whole = f.store.get(&id(30)).unwrap();
     f.store.put(&mut f.st, &whole).unwrap();
     assert_eq!(f.texts(30), BOTH);
@@ -607,7 +623,8 @@ fn a_capped_continuation_keeps_what_can_be_read_in_the_same_chat() {
     assert_eq!(f.rows(), [id(502)]);
     assert_eq!(f.texts(502), BOTH);
     let entry = f.store.get(&id(502)).unwrap();
-    assert!(entry.truncated && !entry.too_long, "marked as shortened");
+    assert!(!entry.truncated && !entry.too_long);
+    assert!(f.store.cut(&id(502)), "marked as missing its newest part");
     assert!(entry.messages.last().unwrap().incomplete);
     assert_eq!((f.files("open-"), f.files("link-")), (0, 0));
 }
@@ -639,17 +656,21 @@ fn a_capped_continuation_with_nothing_readable_keeps_a_too_long_row() {
 }
 
 #[test]
-fn words_said_long_ago_are_not_taken_for_already_saved() {
+fn a_file_that_is_neither_the_start_nor_the_write_is_left_alone_beside_the_journal() {
     let mut f = Fixture::new(508);
-    drop(f.carry_on(508, 518, "old q"));
-    // The chat file is not the one the journal started from, and does not hold what the journal says.
-    let link = f.store.link_path(&id(518));
-    let other = std::fs::read_to_string(&link)
-        .unwrap()
-        .replace("\"closed_at\":1000", "\"closed_at\":900");
-    std::fs::write(&link, other).unwrap();
-    f.relaunch();
-    assert_eq!(f.texts(508), ["old q", "old a", "old q", "re: old q"]);
+    drop(f.carry_on(508, 518, "new q"));
+    let other = chat(508, 900, &[(Role::User, "written by someone else")]);
+    std::fs::write(
+        f.store.path(&id(508)),
+        crate::chat_history::encode(&other).unwrap(),
+    )
+    .unwrap();
+    let done = f.relaunch();
+    assert_eq!((done.restored, done.failed), (1, 0));
+    assert_eq!(f.texts(508), ["written by someone else"]);
+    assert_eq!(f.texts(518), ["new q", "re: new q"]);
+    assert_eq!(f.rows().len(), 2);
+    assert_eq!((f.files("open-"), f.files("link-")), (0, 0));
 }
 
 #[test]
@@ -703,25 +724,11 @@ fn a_part_that_shares_words_with_the_kept_chat_is_not_taken_for_the_whole() {
         3_000,
         &[(Role::User, "continue"), (Role::Assistant, "Done.")],
     );
-    f.store.put(&mut f.st, &part).unwrap();
+    close_of(&mut f, &part, true, true).unwrap();
     assert_eq!(
         f.texts(505),
         ["continue", "the plan", "go", "Done.", "continue", "Done."]
     );
-    drop(claim);
-}
-
-#[test]
-fn a_blank_message_the_page_leaves_out_does_not_double_the_chat() {
-    let mut f = Fixture::new(509);
-    let mut base = old(509);
-    base.messages.insert(1, message(Role::Assistant, " "));
-    f.store.put(&mut f.st, &base).unwrap();
-    let claim = f.store.claim(&id(509)).unwrap();
-    let mut whole = old(509);
-    whole.messages.push(message(Role::User, "new q"));
-    f.store.put(&mut f.st, &whole).unwrap();
-    assert_eq!(f.texts(509), ["old q", "old a", "new q"]);
     drop(claim);
 }
 
@@ -735,69 +742,156 @@ fn until(at: usize, work: impl FnOnce()) -> bool {
     done
 }
 
-/// What a run of "continue, then close" had got onto the disk when it stopped.
-#[derive(Default)]
-struct Kept {
-    prompt: bool,
-    reply: bool,
+// The crash-safety table: what was kept before, crossed with a page that saw everything or was loaded again, stopped
+// before every write, rename and remove, and again during the recovery.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Before {
+    /// Not a continued chat: a new task.
+    Nothing,
+    Ordinary,
+    Blank,
+    Shortened,
+    Repeated,
+    OverTheCap,
+    ContinuedThrice,
 }
 
-/// A continuation of chat `n` in journal `n + 1`: one turn, then (with `close`) the close.
-fn session(f: &mut Fixture, n: u32, close: bool, at: usize) -> (Kept, bool) {
-    let j = n + 1;
-    let mut kept = Kept::default();
+struct Case {
+    before: Before,
+    close: bool,
+    reloaded: bool,
+}
+
+/// What is said in the session, two turns.
+fn said(before: Before) -> [String; 4] {
+    match before {
+        Before::Repeated => ["continue", "Done.", "continue", "Done."].map(str::to_owned),
+        Before::OverTheCap => [
+            "new q".into(),
+            "re: new q".into(),
+            "more".into(),
+            "b".repeat(1_100_000),
+        ],
+        _ => ["new q", "re: new q", "more", "re: more"].map(str::to_owned),
+    }
+}
+
+/// Sets the kept chat up; answers its texts.
+fn kept_before(f: &mut Fixture, n: u32, before: Before) -> Vec<String> {
+    let mut base = old(n);
+    match before {
+        Before::Nothing => {
+            std::fs::remove_file(f.store.path(&id(n))).unwrap();
+            return Vec::new();
+        }
+        Before::Ordinary => {}
+        Before::Blank => base.messages.push(message(Role::Assistant, "\n\n")),
+        Before::Shortened => base.truncated = true,
+        Before::Repeated => {
+            base.messages = [
+                (Role::User, "continue"),
+                (Role::Assistant, "Done."),
+                (Role::User, "continue"),
+                (Role::Assistant, "Done."),
+            ]
+            .map(|(r, t)| message(r, t))
+            .to_vec();
+        }
+        Before::OverTheCap => base.messages[0].text = "a".repeat(1_100_000),
+        Before::ContinuedThrice => {}
+    }
+    f.store.put(&mut f.st, &base).unwrap();
+    let mut texts: Vec<String> = base.messages.into_iter().map(|m| m.text).collect();
+    if before == Before::ContinuedThrice {
+        for round in 0..3 {
+            let claim = f.store.claim(&id(n)).unwrap();
+            let prompt = format!("round {round}");
+            let mut core = f.carry_on(n, 900_000 + n * 4 + round, &prompt);
+            let new = [
+                (Role::User, prompt.clone()),
+                (Role::Assistant, format!("re: {prompt}")),
+            ];
+            let mut part = chat(n, 1_100 + i64::from(round), &[]);
+            part.messages = new.iter().map(|(r, t)| message(*r, t)).collect();
+            close_of(f, &part, true, true).unwrap();
+            core.apply(Cmd::Forget { id: id(n) });
+            texts.extend(new.into_iter().map(|(_, t)| t));
+            drop(claim);
+        }
+    }
+    texts
+}
+
+/// The session, stopped before change `at`. Answers how many of its messages had reached the disk, and whether it got
+/// to the end.
+fn session(f: &mut Fixture, n: u32, case: &Case, at: usize) -> (usize, bool) {
+    let continued = case.before != Before::Nothing;
+    let j = if continued { n + 1 } else { n };
+    let texts = said(case.before);
+    let mut durable = 0;
     let claim = f.store.claim(&id(n)).unwrap();
     let mut core = f.core();
     let folder = f.folder();
     let done = until(at, || {
-        core.apply(Cmd::Resume {
-            id: id(j),
-            chat: id(n),
-            folder: Some("~/proj".into()),
-            dead: Arc::default(),
+        core.apply(if continued {
+            Cmd::Resume {
+                id: id(j),
+                chat: id(n),
+                folder: Some("~/proj".into()),
+                dead: Arc::default(),
+            }
+        } else {
+            Cmd::Open {
+                id: id(j),
+                folder: Some("~/proj".into()),
+                dead: Arc::default(),
+            }
         });
-        let mut user = Line::new(Kind::User, 2_000);
-        user.text = Some("new q".into());
-        core.apply(Cmd::Line {
-            id: id(j),
-            line: user,
-            sync: false,
-        });
-        kept.prompt = true;
-        let mut reply = Line::new(Kind::Reply, 2_001);
-        reply.text = Some("re: new q".into());
-        core.apply(Cmd::Line {
-            id: id(j),
-            line: reply,
-            sync: false,
-        });
-        kept.reply = true;
-        let mut turn = Line::new(Kind::Turn, 2_002);
-        turn.end = Some(End::Clean);
-        core.apply(Cmd::Line {
-            id: id(j),
-            line: turn,
-            sync: false,
-        });
+        for (at, text) in texts.iter().enumerate() {
+            let kind = if at % 2 == 0 { Kind::User } else { Kind::Reply };
+            let mut line = Line::new(kind, 2_000);
+            line.text = Some(text.clone());
+            core.apply(Cmd::Line {
+                id: id(j),
+                line,
+                sync: false,
+            });
+            durable += 1;
+            if at % 2 == 1 {
+                let mut end = Line::new(Kind::Turn, 2_002);
+                end.end = Some(End::Clean);
+                core.apply(Cmd::Line {
+                    id: id(j),
+                    line: end,
+                    sync: false,
+                });
+            }
+        }
         core.apply(Cmd::Engine {
             id: id(j),
             engine: Engine::new("sess-2", &folder),
         });
-        if close {
-            let mut whole = chat(n, 3_000, &[]);
-            whole.messages = BOTH
+        if case.close {
+            let mut part = chat(n, 3_000, &[]);
+            part.messages = texts
                 .iter()
                 .enumerate()
-                .map(|(i, t)| {
-                    let role = if i % 2 == 0 {
+                .skip(if case.reloaded { 2 } else { 0 })
+                .map(|(at, text)| {
+                    let role = if at % 2 == 0 {
                         Role::User
                     } else {
                         Role::Assistant
                     };
-                    message(role, t)
+                    message(role, text)
                 })
                 .collect();
-            f.store.put(&mut f.st, &whole).unwrap();
+            if continued || case.reloaded {
+                close_of(f, &part, continued, !case.reloaded).unwrap();
+            } else {
+                f.store.put(&mut f.st, &part).unwrap();
+            }
             core.apply(Cmd::Forget { id: id(n) });
             core.apply(Cmd::Close { id: id(j) });
         }
@@ -805,46 +899,487 @@ fn session(f: &mut Fixture, n: u32, close: bool, at: usize) -> (Kept, bool) {
     drop(core);
     drop(claim);
     f.store.forget_claims(&id(n));
-    (kept, done)
+    (durable, done)
 }
 
-#[test]
-fn a_stop_at_any_change_leaves_one_chat_with_each_message_once() {
-    let mut n = 1_000_000;
+/// What may be kept of `all`: the oldest go until it fits.
+fn newest_that_fit(all: &[String]) -> &[String] {
+    let mut from = 0;
+    while all[from..].iter().map(String::len).sum::<usize>() > TEXT_MAX {
+        from += 1;
+    }
+    &all[from..]
+}
+
+/// Every message once, in order, none that reached the disk missing.
+fn one_of_each(f: &mut Fixture, n: u32, before: &[String], case: &Case, durable: usize, at: &str) {
+    let rows = f.rows();
+    if before.is_empty() && durable == 0 && rows.is_empty() {
+        return;
+    }
+    assert_eq!(rows, [id(n)], "{at}");
+    let mut texts = f.texts(n);
+    // A turn cut off before its reply reads as an empty, unfinished one.
+    if texts.last().is_some_and(String::is_empty) {
+        texts.pop();
+    }
+    let new = said(case.before);
+    let ok = (durable..=new.len()).any(|upto| {
+        let all: Vec<String> = before.iter().chain(&new[..upto]).cloned().collect();
+        texts == newest_that_fit(&all)
+    });
+    let short: Vec<String> = texts.iter().map(|t| t.chars().take(12).collect()).collect();
+    assert!(ok, "{at}: {durable} on disk, {short:?}");
+    assert_eq!(f.files("link-"), 0, "{at}");
+}
+
+fn table(befores: &[Before], first: u32) {
+    let mut n = first;
     let (mut states, mut recoveries) = (0, 0);
-    for close in [false, true] {
-        for stop in 0.. {
-            let mut session_done = false;
-            for again in 0.. {
-                n += 2;
-                let mut f = Fixture::new(n);
-                let (kept, done) = session(&mut f, n, close, stop);
-                session_done = done;
-                let recovered = until(again, || {
+    for &before in befores {
+        for (close, reloaded) in [(false, false), (true, false), (true, true)] {
+            let case = Case {
+                before,
+                close,
+                reloaded,
+            };
+            for stop in 0.. {
+                let mut session_done = false;
+                for again in 0.. {
+                    n += 2;
+                    let mut f = Fixture::new(n);
+                    let kept = kept_before(&mut f, n, before);
+                    let (durable, done) = session(&mut f, n, &case, stop);
+                    session_done = done;
+                    let recovered = until(again, || {
+                        f.relaunch();
+                    });
+                    // The launch after the one that was stopped.
                     f.relaunch();
-                });
-                // The launch after the one that was stopped.
-                f.relaunch();
-                let at = format!("close={close} stop={stop} recovery stop={again}");
-                assert_eq!(f.rows(), [id(n)], "{at}");
-                let texts = f.texts(n);
-                let count = |wanted: &str| texts.iter().filter(|t| *t == wanted).count();
-                assert_eq!((count("old q"), count("old a")), (1, 1), "{at}: {texts:?}");
-                for (said, durable) in [("new q", kept.prompt), ("re: new q", kept.reply)] {
-                    assert!(count(said) <= 1, "{at}: {texts:?}");
-                    assert!(!durable || count(said) == 1, "{at}: {said} lost, {texts:?}");
+                    let at = format!(
+                        "{before:?} close={close} reloaded={reloaded} stop={stop} recovery stop={again}"
+                    );
+                    // A close that got to its end kept everything.
+                    let durable = if done && close { 4 } else { durable };
+                    one_of_each(&mut f, n, &kept, &case, durable, &at);
+                    states += 1;
+                    if recovered {
+                        break;
+                    }
+                    recoveries += 1;
                 }
-                assert!(f.store.continuable(&id(n)).is_some(), "{at}");
-                states += 1;
-                if recovered {
+                if session_done {
                     break;
                 }
-                recoveries += 1;
-            }
-            if session_done {
-                break;
             }
         }
     }
     assert!(states > 40 && recoveries > 20, "{states} {recoveries}");
+}
+
+#[test]
+fn a_stop_at_any_change_leaves_one_chat_with_each_message_once() {
+    table(
+        &[Before::Nothing, Before::Ordinary, Before::Blank],
+        1_000_000,
+    );
+}
+
+#[test]
+fn a_stop_at_any_change_keeps_shortened_repeated_and_thrice_continued_chats_whole() {
+    table(
+        &[Before::Shortened, Before::Repeated, Before::ContinuedThrice],
+        2_000_000,
+    );
+}
+
+#[test]
+fn a_stop_at_any_change_over_the_cap_drops_only_the_oldest() {
+    table(&[Before::OverTheCap], 3_000_000);
+}
+
+#[test]
+fn r1_a_crash_after_a_trimmed_close_does_not_overwrite_the_newest_replies() {
+    let mut f = Fixture::new(702);
+    let mut core = f.carry_on(702, 712, "new 1");
+    let mut new = vec![
+        message(Role::User, "new 1"),
+        message(Role::Assistant, "re: new 1"),
+    ];
+    for (n, c) in ["a", "b", "c", "d"].iter().enumerate() {
+        let q = format!("long {n}");
+        turn(&mut core, 712, &q, &c.repeat(900_000));
+        new.push(message(Role::User, &q));
+        new.push(message(Role::Assistant, &c.repeat(900_000)));
+    }
+    drop(core);
+    // The page fits its own new part first.
+    let mut part = chat(702, 3_000, &[]);
+    part.messages = new;
+    while part.messages.iter().map(|m| m.text.len()).sum::<usize>() > TEXT_MAX {
+        part.messages.remove(0);
+        part.truncated = true;
+    }
+    die_after_write(&mut f, 702, |f| {
+        close_of(f, &part, true, true).unwrap();
+    });
+    let saved = f.texts(702);
+    assert!(saved.last().unwrap().starts_with('d'));
+    f.relaunch();
+    assert!(f.texts(702) == saved, "the saved file was rewritten");
+    assert_eq!(f.rows(), [id(702)]);
+}
+
+#[test]
+fn r2_a_blank_message_in_the_kept_chat_does_not_double_the_new_turn_after_a_crash() {
+    let mut f = Fixture::new(701);
+    let mut base = old(701);
+    base.messages.push(message(Role::Assistant, "\n\n"));
+    f.store.put(&mut f.st, &base).unwrap();
+    drop(f.carry_on(701, 711, "new q"));
+    die_after_write(&mut f, 701, |f| {
+        close_of(f, &chat(701, 3_000, &NEW), true, true).unwrap();
+    });
+    f.relaunch();
+    assert_eq!(
+        f.texts(701),
+        ["old q", "old a", "\n\n", "new q", "re: new q"]
+    );
+}
+
+#[test]
+fn r3_a_reloaded_part_that_repeats_the_last_words_does_not_replace_a_shortened_chat() {
+    let mut f = Fixture::new(703);
+    let mut base = chat(
+        703,
+        1_000,
+        &[
+            (Role::User, "the plan"),
+            (Role::Assistant, "long answer"),
+            (Role::User, "continue"),
+            (Role::Assistant, "Done."),
+        ],
+    );
+    base.truncated = true;
+    f.store.put(&mut f.st, &base).unwrap();
+    let claim = f.store.claim(&id(703)).unwrap();
+    let mut part = chat(
+        703,
+        3_000,
+        &[
+            (Role::User, "continue"),
+            (Role::Assistant, "Done."),
+            (Role::User, "bye"),
+        ],
+    );
+    part.truncated = true;
+    close_of(&mut f, &part, true, false).unwrap();
+    drop(claim);
+    assert_eq!(
+        f.texts(703),
+        [
+            "the plan",
+            "long answer",
+            "continue",
+            "Done.",
+            "continue",
+            "Done.",
+            "bye"
+        ]
+    );
+}
+
+const RELOADED: [(Role, &str); 2] = [
+    (Role::User, "after reload"),
+    (Role::Assistant, "re: after reload"),
+];
+
+#[test]
+fn r4_a_part_from_a_reloaded_page_does_not_drop_what_was_said_before_it_ordinary() {
+    let mut f = Fixture::new(708);
+    let mut core = f.core();
+    core.apply(Cmd::Open {
+        id: id(718),
+        folder: None,
+        dead: Arc::default(),
+    });
+    say(&mut core, 718, "before reload");
+    say(&mut core, 718, "after reload");
+    drop(core);
+    close_of(&mut f, &chat(718, 3_000, &RELOADED), false, false).unwrap();
+    f.relaunch();
+    assert_eq!(
+        f.texts(718),
+        [
+            "before reload",
+            "re: before reload",
+            "after reload",
+            "re: after reload"
+        ]
+    );
+}
+
+#[test]
+fn r4_a_part_from_a_reloaded_page_does_not_drop_what_was_said_before_it_continued() {
+    let mut f = Fixture::new(709);
+    let claim = f.store.claim(&id(709)).unwrap();
+    let mut core = f.carry_on(709, 719, "before reload");
+    say(&mut core, 719, "after reload");
+    drop(core);
+    close_of(&mut f, &chat(709, 3_000, &RELOADED), true, false).unwrap();
+    drop(claim);
+    f.store.forget_claims(&id(709));
+    f.relaunch();
+    assert_eq!(
+        f.texts(709),
+        [
+            "old q",
+            "old a",
+            "before reload",
+            "re: before reload",
+            "after reload",
+            "re: after reload"
+        ]
+    );
+}
+
+#[test]
+fn what_chela_never_got_is_kept_after_the_journals_part() {
+    let mut f = Fixture::new(720);
+    drop(f.carry_on(720, 721, "new q"));
+    let entry = chat(
+        720,
+        3_000,
+        &[(Role::User, "new q"), (Role::User, "never sent")],
+    );
+    let part = PagePart {
+        kept: true,
+        whole: false,
+        unsent: vec![1, 9],
+    };
+    f.store
+        .put_part(&mut f.st, &entry, &part, |_| None)
+        .unwrap();
+    assert_eq!(
+        f.texts(720),
+        ["old q", "old a", "new q", "re: new q", "never sent"]
+    );
+}
+
+#[test]
+fn a_reloaded_page_and_a_journal_that_stopped_early_make_two_rows_then_join() {
+    // A journal at its cap, and one whose writer says a record is missing.
+    for (n, capped) in [(730, true), (740, false)] {
+        let mut f = Fixture::new(n);
+        let mut core = f.carry_on(n, n + 1, "new q");
+        if capped {
+            overflow(&mut core, n + 1);
+        }
+        drop(core);
+        let part = PagePart {
+            kept: true,
+            whole: false,
+            unsent: Vec::new(),
+        };
+        let written = f
+            .store
+            .put_part(&mut f.st, &chat(n, 3_000, &RELOADED), &part, |_| {
+                Some(capped)
+            })
+            .unwrap();
+        assert_eq!(written, Written::Apart, "{n}");
+        assert_eq!(f.texts(n), ["old q", "old a"]);
+        let rows = f.rows();
+        let apart = rows.iter().find(|row| **row != id(n)).unwrap();
+        let apart = f.store.get(apart).unwrap();
+        assert!(apart.truncated);
+        assert_eq!(apart.messages.len(), 2);
+        assert_eq!((f.files("open-"), f.files("link-")), (1, 1));
+        f.relaunch();
+        assert_eq!(f.texts(n), BOTH, "{n}");
+        assert_eq!(f.rows().len(), 2);
+    }
+}
+
+#[test]
+fn a_kept_file_that_cannot_be_read_is_not_written_over() {
+    let mut f = Fixture::new(750);
+    std::fs::write(f.store.path(&id(750)), b"not a chat").unwrap();
+    let written = close_of(&mut f, &chat(750, 3_000, &NEW), true, true).unwrap();
+    assert_eq!(written, Written::Apart);
+    assert_eq!(
+        std::fs::read(f.store.path(&id(750))).unwrap(),
+        b"not a chat"
+    );
+}
+
+#[test]
+fn a_new_part_whose_kept_chat_is_gone_says_it_is_shortened() {
+    let mut f = Fixture::new(751);
+    std::fs::remove_file(f.store.path(&id(751))).unwrap();
+    close_of(&mut f, &chat(751, 3_000, &NEW), true, true).unwrap();
+    assert_eq!(f.texts(751), ["new q", "re: new q"]);
+    assert!(f.store.get(&id(751)).unwrap().truncated);
+}
+
+#[test]
+fn a_close_with_nothing_new_leaves_the_messages_as_they_were() {
+    let mut f = Fixture::new(752);
+    close_of(&mut f, &chat(752, 3_000, &[]), true, true).unwrap();
+    let entry = f.store.get(&id(752)).unwrap();
+    assert_eq!(entry.closed_at, 3_000);
+    assert_eq!(f.texts(752), ["old q", "old a"]);
+    assert!(!entry.truncated);
+}
+
+#[test]
+fn what_the_kept_chat_says_about_a_message_stays_though_the_page_does_not_send_it() {
+    let mut f = Fixture::new(759);
+    let mut base = f.store.get(&id(759)).unwrap();
+    base.messages[0].note = Some(Note::ClaudeCode);
+    f.store.put(&mut f.st, &base).unwrap();
+    close_of(&mut f, &chat(759, 3_000, &[]), true, true).unwrap();
+    assert!(matches!(
+        f.store.get(&id(759)).unwrap().messages[0].note,
+        Some(Note::ClaudeCode)
+    ));
+}
+
+#[test]
+fn a_new_part_too_long_to_hold_leaves_the_kept_chat_marked_as_missing_it() {
+    let mut f = Fixture::new(753);
+    let mut part = chat(753, 3_000, &[]);
+    part.too_long = true;
+    close_of(&mut f, &part, true, true).unwrap();
+    assert_eq!(f.texts(753), ["old q", "old a"]);
+    assert!(f.store.cut(&id(753)));
+}
+
+#[test]
+fn a_write_from_before_a_remove_stays_dropped() {
+    let mut f = Fixture::new(754);
+    f.store.remove(&mut f.st, &id(754)).unwrap();
+    let late = close_of(&mut f, &chat(754, 3_000, &NEW), true, true);
+    assert_eq!(late, Err(HistoryError::Stale));
+    assert!(f.rows().is_empty());
+}
+
+#[test]
+fn the_mark_of_a_missing_part_is_listed_and_goes_with_the_chat() {
+    let capped = |n: u32| {
+        let mut f = Fixture::new(n);
+        let mut core = f.carry_on(n, n + 1, "new q");
+        overflow(&mut core, n + 1);
+        drop(core);
+        f.relaunch();
+        assert_eq!(f.files("cut-"), 1);
+        f
+    };
+    let mut f = capped(760);
+    let listed = handle(&f.store, &mut f.st, Request::List {});
+    let listed = serde_json::to_value(&listed).unwrap();
+    assert_eq!(listed["entries"][0]["cut"], true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mark = f.store.dir().join(format!("cut-{}.id", id(760)));
+        let meta = std::fs::metadata(mark).unwrap();
+        assert_eq!((meta.permissions().mode() & 0o777, meta.len()), (0o600, 0));
+    }
+    f.store.remove(&mut f.st, &id(760)).unwrap();
+    assert_eq!(f.files("cut-"), 0);
+    let mut f = capped(762);
+    f.store.clear_with(&mut f.st, || None, || {}).unwrap();
+    assert_eq!(f.files("cut-"), 0);
+    let mut f = capped(764);
+    f.store.clear_with(&mut f.st, || Some(true), || {}).unwrap();
+    f.relaunch();
+    assert_eq!(f.files("cut-"), 0, "swept without its chat");
+    let mut f = capped(766);
+    for n in 0..CLOSED_LIMIT as u32 {
+        let newer = chat(8_000 + n, 9_000 + i64::from(n), &[(Role::User, "x")]);
+        f.store.put(&mut f.st, &newer).unwrap();
+    }
+    assert_eq!(f.files("cut-"), 0, "evicted with its chat");
+}
+
+#[test]
+fn the_page_part_of_a_put_is_read_and_answered() {
+    let mut f = Fixture::new(770);
+    let entry = serde_json::to_value(chat(770, 3_000, &NEW)).unwrap();
+    let ask = |f: &mut Fixture, part: serde_json::Value| {
+        let request = command::decode(serde_json::json!({
+            "action": "put", "entry": entry.clone(), "generation": 0, "part": part,
+        }));
+        match request {
+            Ok(request) => handle(&f.store, &mut f.st, request).code(),
+            Err(reply) => reply.code(),
+        }
+    };
+    let part = serde_json::json!({ "kept": true, "whole": true });
+    assert_eq!(ask(&mut f, part), "saved");
+    assert_eq!(f.texts(770), BOTH);
+    let odd = serde_json::json!({ "kept": true, "whole": true, "more": 1 });
+    assert_eq!(ask(&mut f, odd), "invalid");
+    std::fs::write(f.store.path(&id(770)), b"not a chat").unwrap();
+    let part = serde_json::json!({ "kept": true, "whole": true });
+    assert_eq!(ask(&mut f, part), "saved_apart");
+}
+
+#[test]
+fn a_flush_says_whether_the_journal_is_missing_a_record() {
+    let f = Fixture::new(780);
+    let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut core = f.core();
+    core.apply(Cmd::Resume {
+        id: id(781),
+        chat: id(780),
+        folder: None,
+        dead: dead.clone(),
+    });
+    say(&mut core, 781, "new q");
+    let flush = |core: &mut Core<RealDisk>| {
+        let (done, wait) = std::sync::mpsc::channel();
+        core.apply(Cmd::Flush { id: id(780), done });
+        wait.recv().unwrap()
+    };
+    assert!(flush(&mut core));
+    // A record was dropped on a full queue: the journal is marked where it stops.
+    dead.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(!flush(&mut core));
+    let journal = read(&f.store.open_path(&id(781)), &id(781)).unwrap();
+    assert!(journal.short);
+}
+
+#[test]
+fn a_record_dropped_before_the_task_ends_is_marked() {
+    let f = Fixture::new(782);
+    let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut core = f.core();
+    core.apply(Cmd::Resume {
+        id: id(783),
+        chat: id(782),
+        folder: None,
+        dead: dead.clone(),
+    });
+    say(&mut core, 783, "new q");
+    dead.store(true, std::sync::atomic::Ordering::Relaxed);
+    core.apply(Cmd::Close { id: id(783) });
+    assert!(read(&f.store.open_path(&id(783)), &id(783)).unwrap().short);
+}
+
+fn turn(core: &mut Core<RealDisk>, j: u32, prompt: &str, answer: &str) {
+    let mut user = Line::new(Kind::User, 2_000);
+    user.text = Some(prompt.into());
+    let mut reply = Line::new(Kind::Reply, 2_001);
+    reply.text = Some(answer.into());
+    let mut end = Line::new(Kind::Turn, 2_002);
+    end.end = Some(End::Clean);
+    for line in [user, reply, end] {
+        core.apply(Cmd::Line {
+            id: id(j),
+            line,
+            sync: false,
+        });
+    }
 }
