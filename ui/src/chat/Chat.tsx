@@ -1,4 +1,4 @@
-import type { UiCommand } from "../protocol";
+import type { SafetyLevel, UiCommand } from "../protocol";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -56,7 +56,7 @@ import { usePacedText } from "./usePacedText";
 import type { Step, TurnSummary } from "../bridge/store";
 import { AskNotice, useAskHeldReason } from "../layout/AskNotice";
 import { useSafetyChoice } from "../layout/safety";
-import { heldForSafety, levelInForce, MAX_QUEUED, waitsItsTurn, type MessageItem } from "../bridge/queue";
+import { MAX_QUEUED, waitsItsTurn, type MessageItem } from "../bridge/queue";
 import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "../bridge/prompt-limit";
 import { QueuePanel, useQueue, useQueueRunner, useQueueState } from "./QueuePanel";
 
@@ -247,9 +247,10 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
 /**
  * Sends what the person typed. A message that starts with `/name` of a skill chela listed for this task goes as a skill prompt
  * (the name in `skill`, the rest as its arguments); any other goes as typed. The bubble shows what was typed either way.
- * Returns what the client returned; the bubble is added here when the client does not add it itself.
+ * Returns what the client returned; the bubble is added here when the client does not add it itself. `limit` is the loosest
+ * Safety level it may be written at.
  */
-function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void, files: readonly AttachedFile[]): boolean | "too_long" {
+function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void, files: readonly AttachedFile[], limit: SafetyLevel | null): boolean | "too_long" {
   const info = owner.getState().taskInfo;
   const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info));
   onSkill(skill ?? null);
@@ -257,20 +258,19 @@ function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnTyp
   // With files the message keeps what was sent; the bubble draws the typed words and the files.
   const display: PromptDisplay | undefined = files.length > 0 ? { text: composeWithFiles(typed, files), files: { typed, list: files } }
     : skill === undefined ? undefined : { text: typed };
-  if (client.sendPrompt) return client.sendPrompt(body, display, skill);
+  if (client.sendPrompt) return client.sendPrompt(body, display, skill, limit);
   const sent = client.send({ type: "prompt", text: body, ...(skill !== undefined && { skill }) });
   if (sent === true) owner.getState().addUser(display?.text ?? typed, undefined, undefined, undefined, display?.files);
   return sent;
 }
 
-function SendFailed({ held, canRetry, client, onSent, onSkill, files }: { held: string | null; canRetry: boolean; client: Pick<Client, "send" | "sendPrompt">; onSent: () => void; onSkill: (name: string | null) => void; files: readonly AttachedFile[] }) {
+function SendFailed({ held, canRetry, send, onSent, files }: { held: string | null; canRetry: boolean; send: (typed: string, files: readonly AttachedFile[]) => boolean | "too_long"; onSent: () => void; files: readonly AttachedFile[] }) {
   const { t } = useTranslation();
   const aui = useAui();
-  const owner = useOwnerStore();
   if (held === null) return null;
   const retry = () => {
     if (!canRetry) return;
-    if (sendTyped(client, owner, held, onSkill, files) !== true) return;
+    if (send(held, files) !== true) return;
     onSent();
     if (aui.composer().getState().text.trim() === held.trim()) aui.composer().setText("");
   };
@@ -458,8 +458,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const convertShown = useReplyConverter(shown, convert);
   // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
   const queue = useQueue();
-  const levelUnknown = useOwner((s) => levelInForce(s) === null);
-  const holding = useQueueState((q) => waitsItsTurn(busy, q) || (levelUnknown && q.items.some((item) => item.kind === "safety" && !item.failed)));
+  // A message stamped now that may not be written now waits as well (bridge/queue.ts). `may` reads both stores.
+  useOwner((s) => s.safety);
+  useQueueState((q) => q.picked);
+  useQueueState((q) => q.items);
+  const holding = useQueueState((q) => waitsItsTurn(busy, q)) || !queue.may(queue.stamp());
   // "After this reply" is said only when there is one: the line can also wait on a change with no reply running.
   const owedReply = useQueueState((q) => q.owed);
   const addLabel = busy || owedReply ? "queue.add" : "queue.add_waiting";
@@ -485,6 +488,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     attach.clear();
     return true;
   };
+  /** The one way a message goes out from here: it is written only if its limit allows, and waits in the line if not. */
+  const sendNow = (typed: string, files: readonly AttachedFile[]): boolean | "too_long" => {
+    const limit = queue.stamp();
+    if (!queue.may(limit)) return queue.add(typed, files, limit) === "ok";
+    return sendTyped(client, owner, typed, (name) => { lastSkill.current = name; }, files, limit);
+  };
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
     isRunning: busy,
@@ -494,7 +503,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const raw = textOf(message);
       const text = raw.trim();
       if (!text) return;
-      if ((waitsItsTurn(busy, queue.store.getState()) || heldForSafety(queue.store.getState(), owner.getState())) && onlineNow.current && !askBlockedNow.current) {
+      if ((waitsItsTurn(busy, queue.store.getState()) || !queue.may(queue.stamp())) && onlineNow.current && !askBlockedNow.current) {
         // assistant-ui has cleared the composer: put the draft back when the queue could not take it.
         if (!enqueue(raw)) setTimeout(() => restoreDraft.current?.(raw), 0);
         return;
@@ -504,7 +513,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error(!onlineNow.current ? "offline" : changingNow.current ? "changing_safety" : "ask_unavailable");
       }
-      const sent = sendTyped(client, owner, text, (name) => { lastSkill.current = name; }, attach.files);
+      const sent = sendNow(text, attach.files);
       if (sent !== true) {
         const reason = sent === "too_long" ? "prompt_too_long" : "send_failed";
         setFailedPrompt(reason === "send_failed" ? text : null);
@@ -540,14 +549,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     // Offline it waits (nothing is sent, nothing is lost) and goes out when the network is back.
     if (!(interactive && connection === "open" && online)) return;
     firstHandled.current = true;
-    const sent = client.sendPrompt ? client.sendPrompt(firstPrompt, firstPromptDisplay) : client.send({ type: "prompt", text: firstPrompt });
+    const sent = client.sendPrompt ? client.sendPrompt(firstPrompt, firstPromptDisplay, undefined, queue.stamp()) : client.send({ type: "prompt", text: firstPrompt });
     if (sent !== true) onFirstPromptFailed?.();
     else if (client.sendPrompt) onFirstPromptSent?.(owner.getState().messages.at(-1)?.id ?? null);
     else {
       owner.getState().addUser(firstPromptDisplay?.text ?? firstPrompt, undefined, firstPromptDisplay?.note, firstPromptDisplay?.earlier, firstPromptDisplay?.files);
       onFirstPromptDone?.("queued");
     }
-  }, [firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, interactive, connection, online, stopped, client, owner, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
+  }, [firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, interactive, connection, online, stopped, client, owner, queue, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed]);
   // The receipt is the exact-id `managed_prompt_queued`: the client marks that prompt's message "queued" (even after its
   // own timeout), and the message is found by its store id, never by text. A late receipt clears the copy and any card.
   // No receipt yet ("unknown") shows nothing.
@@ -658,21 +667,27 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // A change picked while messages wait takes its place in the line; the line makes it through the same two paths.
   const pickModel = useCallback((model: string) => { if (!queue.takeModel(model)) switchModel(model); }, [queue, switchModel]);
   const pickSafety = useCallback((command: UiCommand) => {
-    if (command.type === "set_safety" && queue.takeSafety({ sandbox: command.sandbox, ask: command.ask }, command.confirm_allow_all, sendSafety)) return true;
+    if (command.type === "set_safety") {
+      const level = { sandbox: command.sandbox, ask: command.ask };
+      if (command.drop_asking) { queue.retryWithoutAsking(level, sendSafety); return true; }
+      if (queue.takeSafety(level, command.confirm_allow_all, sendSafety)) return true;
+    }
+    if (command.type === "cancel_safety") queue.cancelSafety();
     const stops = command.type === "safety_now" && owner.getState().running;
     const sent = sendSafety(command);
+    if (!sent && command.type === "set_safety") queue.refused();
     // "Stop and change now" is a Stop: what waits is not sent by itself after it.
     if (sent && stops) queue.pause("stopped");
     return sent;
   }, [queue, sendSafety, owner]);
   useQueueRunner({
-    message: (item: MessageItem) => sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files) === true,
+    message: (item: MessageItem) => sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files, item.limit) === true,
     model: switchModel,
     safety: (level, confirmed) => sendSafety({ type: "set_safety", ...level, confirm_allow_all: confirmed }),
   }, interactive && online && !askBlocked);
   const sendAgain = (message: Message) => {
     if (!canRetry) return;
-    if (sendTyped(client, owner, message.files?.typed ?? message.text, (name) => { lastSkill.current = name; }, message.files?.list ?? []) === true) setFailedPrompt(null);
+    if (sendNow(message.files?.typed ?? message.text, message.files?.list ?? []) === true) setFailedPrompt(null);
   };
   // A waiting approval makes the composer compact (above). Focus on something it hides goes to the message box.
   const asked = card?.id;
@@ -811,7 +826,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <SafetyStatus composer={composerId} compact={cards.length > 0} />
         {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} level={settledLevel} /></div>}
         <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />
-        <SendFailed held={sendFailed} canRetry={canRetry} client={client} onSent={() => { setFailedPrompt(null); attach.clear(); }} onSkill={(name) => { lastSkill.current = name; }} files={attach.files} />
+        <SendFailed held={sendFailed} canRetry={canRetry} send={sendNow} onSent={() => { setFailedPrompt(null); attach.clear(); }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
           {note}

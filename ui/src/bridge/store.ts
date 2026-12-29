@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
 import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles } from "../chat/files-prompt";
+import { NEVER_SENT } from "./closed-tasks";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -532,7 +533,7 @@ export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[]
   const all = [...s.messages];
   for (const given of s.notSent) {
     const at = all.findIndex((m) => order(m.id) > order(given.id));
-    all.splice(at === -1 ? all.length : at, 0, { id: given.id, role: "user", text: composeWithFiles(given.text, given.files ?? []), promptStatus: "unknown" });
+    all.splice(at === -1 ? all.length : at, 0, { id: given.id, role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
   }
   return all;
 }

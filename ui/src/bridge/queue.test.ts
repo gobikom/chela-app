@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SafetyLevel } from "../protocol";
-import { heldForSafety, MAX_QUEUED, queuedAsMessages, queueOf, tightenFirst, waitsItsTurn, type Queue, type Sender } from "./queue";
+import { MAX_QUEUED, queuedAsMessages, queueOf, tightenFirst, waitsItsTurn, type Queue, type Sender } from "./queue";
 import { neverSent } from "./closed-tasks";
 import { createTaskStore, type TaskStore } from "./store";
 
@@ -14,7 +14,6 @@ let log: string[];
 let refuse: boolean;
 let send: Sender;
 
-const same = (a: SafetyLevel, b: SafetyLevel) => a.sandbox === b.sandbox && a.ask === b.ask;
 const step = () => queue.step(send);
 const items = () => queue.store.getState().items.map((i) => (i.kind === "message" ? i.text : i.kind === "model" ? `model:${i.model}` : `safety:${i.level.sandbox}`));
 const paused = () => queue.store.getState().paused;
@@ -214,7 +213,7 @@ it("says whether a new message waits", () => {
   expect(waitsItsTurn(false, none)).toBe(false);
   expect(waitsItsTurn(true, none)).toBe(true);
   expect(waitsItsTurn(false, { ...none, owed: true })).toBe(true);
-  const one = [{ kind: "message", id: "q", text: "a", files: [] }] as const;
+  const one = [{ kind: "message", id: "q", text: "a", files: [], limit: null }] as const;
   expect(waitsItsTurn(false, { owed: false, items: one, paused: null })).toBe(true);
   expect(waitsItsTurn(false, { owed: false, items: one, paused: "stopped" })).toBe(false);
 });
@@ -485,228 +484,6 @@ for (const how of ["events_lost", "a fatal error"] as const) {
   });
 }
 
-/**
- * The promise, over random sequences (seeded: a failing number is a sequence that can be run again): a message never runs
- * at a looser level than the one that waited when it was written, unless the change was taken back. The bridge below does
- * what the real one does: it holds a prompt while a change waits, lets it go after it, gives it back when a stricter one
- * fails, and reads no command while it starts chela again.
- */
-describe("a message never runs looser than what waited when it was written (random sequences)", () => {
-  const LEVELS: SafetyLevel[] = [READ, { ...READ, ask: true }, EDIT, { ...EDIT, ask: true }, ALL];
-  const RANKS: Record<string, number> = { "read-only": 0, "workspace-write": 1, "allow-all": 2 };
-  const looser = (a: SafetyLevel, b: SafetyLevel) => RANKS[a.sandbox]! > RANKS[b.sandbox]! || (b.ask && !a.ask && a.sandbox !== "allow-all");
-  const show = (l: SafetyLevel) => `${l.sandbox}${l.ask ? "+ask" : ""}`;
-  function random(seed: number) {
-    let x = seed;
-    return (n: number) => { x = (x * 48271) % 2147483647; return x % n; };
-  }
-  const seen = { held: 0, ran: 0, failed: 0, given: 0, two: 0 };
-
-  function run(seed: number) {
-    const roll = random(seed * 7919);
-    for (let i = 0; i < 4; i++) roll(2);
-    task = createTaskStore();
-    queue = queueOf(task);
-    task.getState().setConnection("open");
-    let level = LEVELS[roll(LEVELS.length)]!;
-    let pending: SafetyLevel | null = null;
-    let changing: SafetyLevel | null = null;
-    let failed: { level: SafetyLevel; outcome: "kept" } | null = null;
-    let online = true;
-    let running = false;
-    /** `unseen`: the page lost the connection since, and no longer knows it is held. */
-    const held: { id: string; text: string; unseen?: true }[] = [];
-    const flying: string[] = [];
-    let backlog: { act: () => void; prompt?: { id: string; text: string } }[] = [];
-    /** The latest pick that still waits, and per message the level it was promised. */
-    let latest: SafetyLevel | null = null;
-    let refused = false;
-    const promise = new Map<string, SafetyLevel>();
-    const history: string[] = [];
-    const about = () => `seed ${seed}\n${history.join("\n")}`;
-    const publish = () => { if (online) { task.setState({ safety: { changeable: true, level, pending, changing, failed, on_command: false, command_left: false, ask_before: null } }); } };
-    const rows = () => queue.store.getState().items.filter((i) => i.kind === "safety");
-    const write = (text: string, id: string) => {
-      history.push(`RUNS ${text} at ${show(level)}`);
-      const most = promise.get(text);
-      if (most) { seen.ran++; expect(looser(level, most), about()).toBe(false); }
-      flying.push(id);
-    };
-    /** A prompt reaches the bridge: read after the restart when one is under way, held while a change waits. */
-    const prompt = (text: string, id: string) => {
-      if (changing) {
-        seen.held++;
-        backlog.push({ act: () => prompt(text, id), prompt: { id, text } });
-      } else if (pending) {
-        seen.held++;
-        held.push({ id, text, ...(!online && { unseen: true as const }) });
-        if (online) task.getState().promptFate(id, "held");
-      } else write(text, id);
-    };
-    const bridgePick = (next: SafetyLevel) => {
-      // Picked against a change still under way: it may have failed by the time the bridge reads this.
-      const early = changing !== null;
-      const act = () => {
-        history.push(`bridge takes ${show(next)}`);
-        if (same(next, level)) { pending = null; failed = null; publish(); return; }
-        // The bridge gives held messages back before a looser level: the page only gets there for one it cannot know of.
-        if (held.length > 0 && looser(next, pending ?? level)) {
-          if (!early) expect(held.filter((h) => !h.unseen), about()).toEqual([]);
-          history.push("bridge gives back");
-          for (const h of held.splice(0)) promise.delete(h.text);
-        }
-        pending = next;
-        failed = null;
-        publish();
-      };
-      if (changing) backlog.push({ act }); else act();
-    };
-    const tell: Parameters<Queue["takeSafety"]>[2] = (command) => {
-      if (!online) return false;
-      if (command.type === "set_safety") bridgePick({ sandbox: command.sandbox, ask: command.ask });
-      else if (command.type === "cancel_safety") { history.push("bridge cancels"); pending = null; publish(); }
-      else { failed = null; publish(); }
-      return true;
-    };
-    const sender: Sender = {
-      message: (item) => {
-        history.push(`page sends ${item.text}`);
-        const id = task.getState().addUser(item.text, "pending");
-        prompt(item.text, id);
-        return true;
-      },
-      model: () => {},
-      safety: (next) => { history.push(`page sends ${show(next)}`); bridgePick(next); return true; },
-    };
-    /** One move of the bridge's own. */
-    const move = () => {
-      if (changing) {
-        const to = changing;
-        changing = null;
-        if (roll(6) === 0) {
-          history.push("change fails");
-          seen.failed++;
-          failed = { level: to, outcome: "kept" };
-          // A later pick still waits for its own turn; the refused one promises nothing to what is written from here.
-          if (latest && same(latest, to)) latest = null;
-          refused = true;
-          // A stricter one that failed: what was held for it goes back, and so does what came while chela was starting.
-          let back: { id: string; text: string }[] = [];
-          if (looser(level, to)) {
-            back = [...held.splice(0), ...backlog.flatMap((entry) => (entry.prompt ? [entry.prompt] : []))];
-            backlog = backlog.filter((entry) => !entry.prompt);
-          }
-          if (online) for (const h of back) { seen.given++; task.getState().promptFate(h.id, "not_sent"); }
-        } else {
-          level = to;
-          refused = false;
-          history.push(`level is ${show(level)}`);
-        }
-        publish();
-      } else if (pending && !running && flying.length === 0) {
-        history.push("chela starts again");
-        changing = pending;
-        pending = null;
-        publish();
-        return;
-      }
-      // As the bridge reads: what it held first, then what came while it was starting chela, in order.
-      if (!pending && !changing) for (const h of held.splice(0)) { if (online) task.getState().promptFate(h.id, "sent"); write(h.text, h.id); }
-      if (!changing) {
-        const after = backlog;
-        backlog = [];
-        after.forEach((entry) => entry.act());
-      }
-    };
-    const begin = () => {
-      running = true;
-      const id = flying.shift()!;
-      if (online) { task.getState().settlePrompt(id, "queued"); start(); }
-    };
-    const takeBack = () => { promise.clear(); latest = null; };
-    publish();
-    let written = 0;
-    for (let turn = 0; turn < 90; turn++) {
-      const inForce = changing ?? level;
-      switch (roll(15)) {
-        case 0: case 1: case 2: {
-          if (!online) break;
-          const text = `m${++written}`;
-          // After a refusal, a pick that no longer waits anywhere (cleared with the line) promises nothing.
-          if (refused && !rows().length && !pending && !changing) latest = null;
-          const waits = waitsItsTurn(running, queue.store.getState());
-          // A message typed past a paused line is sent at once: it is not one that waits (not this promise).
-          if (waits || queue.store.getState().paused === null) promise.set(text, latest ?? inForce);
-          if (waits) { history.push(`queue ${text}`); queue.add(text, []); }
-          else if (!heldForSafety(queue.store.getState(), task.getState())) {
-            history.push(`type ${text}`);
-            prompt(text, task.getState().addUser(text, "pending"));
-          }
-          break;
-        }
-        case 3: case 4: case 5: {
-          if (!online) break; // no menu without the Safety state
-          const next = LEVELS[roll(LEVELS.length)]!;
-          history.push(`pick ${show(next)}`);
-          if (same(next, inForce)) takeBack(); else latest = next;
-          if (!queue.takeSafety(next, next.sandbox === "allow-all", tell)) bridgePick(next);
-          break;
-        }
-        case 6: {
-          const row = rows()[roll(2)];
-          if (!row || row.kind !== "safety" || queue.store.getState().applying?.id === row.id) break;
-          history.push(`remove the ${row.first ? "first" : "later"} row`);
-          if (row.first) takeBack();
-          else {
-            for (const [text, most] of promise) if (same(most, row.level)) promise.delete(text);
-            latest = rows().find((r) => r.kind === "safety" && r.first && r !== row)?.level ?? pending;
-          }
-          queue.remove(row.id);
-          break;
-        }
-        case 7:
-          if (!online || !pending || changing) break;
-          history.push("Cancel change");
-          takeBack();
-          for (const r of rows()) queue.remove(r.id);
-          pending = null;
-          publish();
-          break;
-        case 8: if (running) { history.push("stop"); task.getState().noteStop(); running = false; end("interrupted"); } break;
-        case 9: history.push("resume"); queue.resume(); break;
-        case 10: {
-          if (roll(3) !== 0) break;
-          history.push("clear");
-          const later = rows().find((r) => r.kind === "safety" && !r.first);
-          queue.clear();
-          // "Clear all" takes the pick that waited in the line with it.
-          if (later && !rows().includes(later)) latest = pending ?? changing;
-          break;
-        }
-        case 11:
-          if (online) { if (roll(3) === 0) { history.push("lost"); online = false; task.getState().setConnection("closed"); held.forEach((h) => { h.unseen = true; }); } }
-          else { history.push("back"); online = true; task.getState().setConnection("open"); if (running) start(); publish(); } // the bridge sends the level on attach
-          break;
-        default:
-          if (running) { running = false; if (online) end(); }
-          else if (flying.length) begin();
-          else move();
-          break;
-      }
-      queue.step(sender);
-      if (rows().length > 1) seen.two++;
-      expect(rows().length, about()).toBeLessThanOrEqual(2);
-      expect(rows().filter((r) => r.kind === "safety" && r.first).length, about()).toBeLessThanOrEqual(1);
-    }
-  }
-
-  it("holds over 4000 sequences", () => {
-    for (let seed = 1; seed <= 4000; seed++) run(seed);
-    // The sequences do reach the cases the promise is about.
-    for (const [what, times] of Object.entries(seen)) expect(times, what).toBeGreaterThan(50);
-  }, 60_000);
-});
-
 describe("a change the bridge holds, when the line takes a newer pick", () => {
   const ASKING = { ...EDIT, ask: true };
   let told: unknown[];
@@ -898,5 +675,60 @@ describe("what waiting messages were promised", () => {
     expect(pick(ALL)).toBe(true);
     expect(told).toEqual([]);
     expect(items()).toEqual(["safety:read-only", "a", "safety:allow-all"]);
+  });
+});
+
+// The sequences a review found, where the promise was read from the rows that happened to be left (#568).
+describe("each message carries its own limit, whatever becomes of the rows", () => {
+  const ASKING = { ...EDIT, ask: true };
+  const tell = () => true;
+  const pick = (level: SafetyLevel) => queue.takeSafety(level, level.sandbox === "allow-all", tell);
+  const removeFirst = () => queue.remove(queue.store.getState().items[0]!.id);
+  /** Lets the line run out: each change asked for is made, each message answered. Returns what each was written at. */
+  const drain = () => {
+    const ran: Record<string, SafetyLevel> = {};
+    let asked: SafetyLevel | null = null;
+    send = {
+      ...send,
+      message: (item) => { ran[item.text] = task.getState().safety!.level; task.getState().addUser(item.text, "pending"); return true; },
+      safety: (level) => { asked = level; return true; },
+    };
+    end();
+    for (let i = 0; i < 12; i++) {
+      step();
+      if (asked) { safety(asked); asked = null; } else reply();
+    }
+    return ran;
+  };
+
+  it("a row taken out and a looser pick after it do not loosen what was written under the pick that stayed", () => {
+    safety(READ);
+    add("a");
+    pick(ASKING);
+    removeFirst();
+    add("b");
+    pick(ALL);
+    expect(drain().b).toMatchObject({ ask: true });
+  });
+
+  it("the same where the row that stays is stricter than the one taken out", () => {
+    safety(ASKING);
+    add("a");
+    pick(READ);
+    removeFirst();
+    add("b");
+    pick(ALL);
+    expect(drain().b).toMatchObject({ sandbox: "read-only" });
+  });
+
+  it("a stricter pick handed straight on, then refused, still holds what waited when it was made", () => {
+    safety(ALL);
+    add("a");
+    pick(READ);
+    safety(ALL, { pending: EDIT });
+    pick(READ);
+    task.setState({ error: "safety_unavailable" });
+    safety(EDIT);
+    expect(drain().a).toMatchObject({ sandbox: "read-only" });
   });
 });

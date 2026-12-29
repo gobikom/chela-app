@@ -251,6 +251,26 @@ it("closing a task with waiting messages asks first, and keeping it open changes
   await waitFor(() => expect(world.prompts()).toHaveLength(2));
 });
 
+it("closing with a message chela's side still holds asks too, and it is saved as not sent", async () => {
+  const world = app();
+  const u = userEvent.setup();
+  await replying(world, u);
+  world.frame({ type: "text", text: "working" });
+  world.end();
+  await u.type(world.box(), "held{Enter}");
+  world.frame({ type: "managed_prompt_state", id: world.prompts().at(-1)!.id, state: "held" });
+  expect(world.queue()).toBeNull();
+  await u.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
+  const dialog = screen.getByRole("dialog", { name: en["queue.close_title"] });
+  expect(dialog).toHaveAccessibleDescription(en["queue.close_body_one"]);
+  await u.click(within(dialog).getByRole("button", { name: en["queue.close_confirm"] }));
+  act(() => world.management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  act(() => world.management.frame({ type: "snapshot", tasks: [] }));
+  await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+  const saved = vi.mocked(putHistory).mock.calls[0]![0].messages!.at(-1)!;
+  expect([saved.text, saved.promptStatus, saved.incomplete]).toEqual(["held", "pending", true]);
+});
+
 const EDIT = { sandbox: "workspace-write", ask: false };
 
 it("a looser Safety level picked while messages wait is a row in their order, made by the same command, and can be cancelled", async () => {
@@ -703,4 +723,36 @@ it("a stricter choice made before a message stays ahead of it when a looser one 
   expect(world.prompts()).toHaveLength(1);
   safety({ sandbox: "read-only", ask: false });
   await waitFor(() => expect(world.prompts()).toHaveLength(2));
+});
+
+it("chela cannot ask: trying without asking is one try, and the message goes at the level picked", async () => {
+  const { world, u, safety, sent, pick } = await safetyWorld(ALL);
+  await u.type(world.box(), "second{Enter}");
+  await pick(/^Edit/);
+  world.end();
+  await waitFor(() => expect(sent()).toHaveLength(1));
+  const asked = { sandbox: "workspace-write", ask: true };
+  safety(ALL, { failed: { level: asked, outcome: "cannot_ask" } });
+  await act(async () => {});
+  await u.click(world.panel().getByRole("button", { name: en["safety.change.without_ask"] }));
+  safety(ALL);
+  await act(async () => {});
+  await u.click(world.panel().getByRole("button", { name: en["queue.resume"] }));
+  await waitFor(() => expect(sent().at(-1)).toMatchObject({ sandbox: "workspace-write", ask: false }));
+  expect(world.prompts()).toHaveLength(1);
+  safety(EDIT);
+  await waitFor(() => expect(world.prompts().map((p) => p.text)).toEqual(["first", "second"]));
+});
+
+it("a message typed while a stricter choice has failed waits with the others", async () => {
+  const { world, u, safety, sent, pick } = await safetyWorld(ALL);
+  await u.type(world.box(), "second{Enter}");
+  await pick(/^Read only/);
+  world.end();
+  await waitFor(() => expect(sent()).toHaveLength(1));
+  safety(ALL, { failed: { level: READ, outcome: "kept" } });
+  await act(async () => {});
+  await u.type(world.box(), "urgent{Enter}");
+  expect(world.prompts()).toHaveLength(1);
+  expect(world.rows().at(-1)).toBe("urgent");
 });

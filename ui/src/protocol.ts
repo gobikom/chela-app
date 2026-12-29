@@ -19,7 +19,7 @@ export type UiCommand =
   /** Change the task's model from the next turn. The host checks `model` against its own list; the one reply is `model_switch_result` with the same `request`. */
   | { type: "set_model"; model: string; request: string }
   /** Change this task's Safety level (#559). `confirm_allow_all` must be true for Allow all, every time. */
-  | { type: "set_safety"; sandbox: SandboxPreset; ask: boolean; confirm_allow_all: boolean }
+  | { type: "set_safety"; sandbox: SandboxPreset; ask: boolean; confirm_allow_all: boolean; /** "Try again without asking" (#568): held prompts lose only the asking of their limit. */ drop_asking?: true }
   | { type: "cancel_safety" }
   /** Stop the reply and make the waiting change now. */
   | { type: "safety_now" }

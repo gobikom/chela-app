@@ -10,7 +10,7 @@ import { type AllowAllFailed, type Bot, BOT_LIMIT, type ManagedTask, type Revisi
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
-import { messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
+import { messagesHeld, messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
@@ -146,12 +146,14 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   const [client, setClient] = useState<Client | null>(null);
   const notes = useSaveNotesClose({ client, store, isBot, closeReason, close: onClose });
   // Closing with messages waiting asks first: they are never sent.
-  const waiting = useZustand(queueOf(store).store, (q) => messagesWaiting(q.items));
+  // One the bridge holds for a Safety change has not been written either.
+  const inLine = useZustand(queueOf(store).store, (q) => messagesWaiting(q.items));
+  const waiting = inLine + useZustand(store, messagesHeld);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   if (leaving && waiting === 0) setLeaving(null);
   const closing = (run: () => void) => {
     const leave = () => { queueOf(store).pause("closing"); run(); };
-    if (messagesWaiting(queueOf(store).store.getState().items) === 0) leave();
+    if (messagesWaiting(queueOf(store).store.getState().items) + messagesHeld(store.getState()) === 0) leave();
     else setLeaving(() => leave);
   };
   const active = useRef<Client | null>(null);

@@ -15,7 +15,7 @@ import { Notice } from "../ui/Notice";
 export type SafetyActions = {
   /** Pick `level`. "Allow all" asks first, every time; `opener` gets the focus back. */
   request: (level: SafetyLevel, opener: HTMLElement | null) => void;
-  send: (command: Extract<UiCommand, { type: "cancel_safety" | "safety_now" | "dismiss_safety" }>) => boolean;
+  send: (command: Extract<UiCommand, { type: "cancel_safety" | "safety_now" | "dismiss_safety" }> | (Extract<UiCommand, { type: "set_safety" }> & { drop_asking: true })) => boolean;
 };
 const Actions = createContext<SafetyActions | null>(null);
 export const useSafetyActions = () => useContext(Actions);
@@ -113,7 +113,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
     const box = document.getElementById(composer);
     box?.focus();
     // Only this chat: the choice for new tasks stays. At the level in use this records it and clears the notice.
-    actions?.request({ sandbox: to.sandbox, ask: false }, box);
+    actions?.send({ type: "set_safety", sandbox: to.sandbox, ask: false, confirm_allow_all: false, drop_asking: true });
   };
   const waitingAsk = (to: SafetyLevel) => to.ask
     ? (onCommand ? "safety.change.waiting_ask_on_command" : "safety.change.waiting_ask_on")

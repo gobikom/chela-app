@@ -73,7 +73,7 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   // A choice that only waits here is taken out of the line; asking for the level in use again would, at Allow all, ask to
   // confirm it.
   const cancel = () => {
-    for (const row of [first, then]) if (row) queue.remove(row.id);
+    queue.cancelSafety();
     if ((!first && !then) || safety.pending) actions.send({ type: "cancel_safety" });
     else if (safety.failed) actions.send({ type: "dismiss_safety" });
   };

@@ -374,7 +374,7 @@ it("says chela cannot ask, and offers to turn asking off and make the change", a
   expect(alert).toHaveTextContent("This chela can’t ask before running commands, so this chat is still on Edit inside the work folder. Your messages are kept.");
   expect(screen.getByRole("button", { name: en["safety.change.retry"] })).toBeInTheDocument();
   await user().click(screen.getByRole("button", { name: en["safety.change.without_ask"] }));
-  expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask: false, confirm_allow_all: false }]);
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "read-only", ask: false, confirm_allow_all: false, drop_asking: true }]);
   // Only this chat: the choice for new tasks is not written.
   expect(saved()).toEqual([]);
   expect(message()).toHaveFocus();
@@ -385,7 +385,7 @@ it("turns asking off, and only that, where asking alone was refused", async () =
   state({ failed: { level: { sandbox: "workspace-write", ask: true }, outcome: "cannot_ask" } });
   await user().click(screen.getByRole("button", { name: en["safety.ask_turn_off"] }));
   // The level in use, without asking: the bridge records it for this chat and clears the notice.
-  expect(sent()).toEqual([{ type: "set_safety", sandbox: "workspace-write", ask: false, confirm_allow_all: false }]);
+  expect(sent()).toEqual([{ type: "set_safety", sandbox: "workspace-write", ask: false, confirm_allow_all: false, drop_asking: true }]);
   expect(saved()).toEqual([]);
 });
 

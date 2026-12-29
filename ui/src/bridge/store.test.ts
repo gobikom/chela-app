@@ -1192,7 +1192,7 @@ describe("streamed reply and tool steps (#467)", () => {
     useStore.getState().promptFate(id, "not_sent");
     const saved = savedMessages(useStore.getState());
     expect(saved.map((m) => m.text.split("\n")[0])).toEqual(["one", "two", "three"]);
-    expect(saved[1]).toMatchObject({ role: "user", promptStatus: "unknown" });
+    expect(saved[1]).toMatchObject({ role: "user", promptStatus: "pending", incomplete: true });
     expect(saved[1]!.text).toContain('- "plan.md"');
     expect(useStore.getState().messages).toHaveLength(2);
   });
