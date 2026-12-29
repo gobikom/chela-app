@@ -405,3 +405,19 @@ it("every sequence after a message is waiting behind a reply", () => {
   process.stdout.write(`queue walk from a waiting message: depth ${reached}, ${states} states\n`);
   expect(states).toBeGreaterThan(1000);
 }, 300_000);
+
+const at = (level: Level): Event => ({ type: "report", report: { level, pending: null, changing: null, failed: null, unmet: false, heard: null } });
+const after = (...events: Event[]): State => events.reduce(reduce, initial);
+const typed: Event = { type: "add", id: "m1", text: "m1", files: [] };
+
+// The walk does not get this far: another window loosens after the message was typed.
+it("cancel goes back to what the message was typed at, not to what chela has since been loosened to", () => {
+  const s = after(at(RO), { type: "pause", reason: "stopped" }, typed, at(ALL), { type: "pick", level: WW }, { type: "cancel" });
+  expect(s.items).toMatchObject([{ limit: RO }]);
+});
+
+it("a message given back comes back once, however often chela says so", () => {
+  const back: Event = { type: "returned", ref: "r1" };
+  const s = after(at(WW), typed, { type: "sent", id: "m1", ref: "r1" }, back, back, { type: "unsent" });
+  expect(s.items.map((item) => item.id)).toEqual(["m1"]);
+});
