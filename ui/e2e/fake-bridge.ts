@@ -162,6 +162,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let askCommands: boolean | undefined = ask?.saved;
   /** The task created last was started with "Allow all": its `task_info` says so, as the host's does. */
   let allowAll = false;
+  /** The task created last carries a kept chat on: it keeps that chat's folder and has changed nothing yet. */
+  let carried = false;
   /** Whether the task created last asks. */
   let asking = false;
   let notifications: boolean | null = null;
@@ -240,6 +242,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         created.push(command.request);
         asking = command.ask_commands === true;
         allowAll = command.sandbox === "allow-all";
+        carried = "continue_chat" in command;
         const answer = () => {
           ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
           const refused = "continue_chat" in command ? bridge.continueFails : false;
@@ -266,9 +269,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
     bridge.push = (frame) => ws.send(JSON.stringify(frame));
     bridge.drop = () => ws.close();
-    const info = allowAll ? { ...taskInfo, sandbox: "allow-all", confined: false } : taskInfo;
+    const own = carried ? { ...taskInfo, folder: "~/shop" } : taskInfo;
+    const info = allowAll ? { ...own, sandbox: "allow-all", confined: false } : own;
     ws.send(JSON.stringify(ask?.unmet ? { ...info, ask_unmet: true } : asking ? { ...info, ask_commands: true } : info));
-    ws.send(JSON.stringify(changedFiles));
+    ws.send(JSON.stringify(carried ? { type: "changed_files", files: [], more: 0, outside: 0, unshown: 0, unlisted: false } : changedFiles));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as Record<string, unknown>;
       bridge.sent.push(command);
