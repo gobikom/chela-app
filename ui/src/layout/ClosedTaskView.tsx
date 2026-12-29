@@ -106,10 +106,12 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
  * A closed task's chat, read-only (#348): no composer, no approvals, no activity. Back / Esc returns to Home; Save and
  * Remove are the only actions. The heading takes focus when the view opens.
  */
-export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = false, onRefresh, refreshing = false, onContinue, start, load, onRetry, resume }: {
+export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = false, removeBlocked = false, onRefresh, refreshing = false, onContinue, start, load, onRetry, resume }: {
   task: ClosedTask; onBack: () => void; onSave: (task: ClosedTask) => void; onRemove: (task: ClosedTask) => void;
   /** The desktop could not delete the stored copy (#483): the row stays and one fixed line says so. */
   removeFailed?: boolean;
+  /** The chat is being started again: Remove waits. */
+  removeBlocked?: boolean;
   /** Imported chats picked on the desktop only (#352): read the file again. */
   onRefresh?: (task: ClosedTask) => void; refreshing?: boolean;
   /** Imported chats only (#352): start a new task with this chat as context. Without both, no composer is drawn. */
@@ -191,7 +193,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
               {t("closed.refresh")}
             </Button>
           )}
-          <Button variant="secondary" size="sm" data-closed-remove onClick={() => onRemove(task)}>
+          <Button variant="secondary" size="sm" data-closed-remove aria-disabled={removeBlocked || undefined} onClick={() => { if (!removeBlocked) onRemove(task); }}>
             {t("closed.remove")}
           </Button>
         </div>

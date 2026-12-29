@@ -1267,6 +1267,7 @@
   "resume.retry": "もう一度試す",
   "resume.copy": "代わりにコピーから始める",
   "resume.folder_gone": "このチャットのフォルダは使えません。送信する前にフォルダを確認してください。",
+  "resume.not_continued": "チャットを続けられませんでした。理由は以前のチャットで開くと確認できます。",
   "resume.remove_note": "ここで削除しても、chelaがこのコンピューターに保存している会話のコピーは消えません。",
   "closed.continue_title": "chela で続ける",
   "closed.continue_placeholder": "次に chela に何を頼みますか？ 例：「作業中のレポートを仕上げて」",

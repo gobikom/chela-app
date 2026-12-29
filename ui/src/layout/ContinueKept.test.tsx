@@ -6,6 +6,7 @@ import { clearHistory, continueInfo, dismissRestored, getHistory, labelHistory, 
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
+import zh from "../i18n/zh-Hans.json";
 import { ManagedApp } from "../ManagedApp";
 import { FixtureSocket } from "../test/fixture-socket";
 
@@ -467,5 +468,100 @@ describe("the copy box's folder", () => {
     await openChat();
     await waitFor(() => expect(box()).not.toBeNull());
     expect(q("[data-resume-folder-gone]")).toBeNull();
+  });
+});
+
+describe("Remove while the chat is starting", () => {
+  it("is off until the start is over", async () => {
+    const it_ = app();
+    await openChat();
+    const remove = () => screen.getByRole("button", { name: en["closed.remove"] });
+    await press();
+    expect(remove()).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(remove());
+    const request = it_.creates().at(-1)!.request as string;
+    it_.result("accepted");
+    it_.snapshot([{ task: first, request, phase: "starting" }]);
+    expect(remove()).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(remove());
+    expect(removeHistory).not.toHaveBeenCalled();
+  });
+});
+
+describe("a refusal that arrives after the person left the chat's page", () => {
+  it.each([["in_use", "in_use"], ["unknown", "gone"]] as const)("%s: said where they are, and still on the chat on return", async (reason, shown) => {
+    const it_ = app();
+    await openChat();
+    await press();
+    const request = it_.creates().at(-1)!.request as string;
+    it_.result("accepted");
+    it_.snapshot([{ task: first, request, phase: "starting" }]);
+    await userEvent.click(screen.getByRole("button", { name: en["closed.back"] }));
+    const before = document.activeElement;
+    it_.snapshot([{ task: first, request, phase: "failed" }], { continue_failed: [{ task: first, reason }] });
+    await waitFor(() => expect(it_.closes()).toHaveLength(1));
+    it_.result("accepted", "close", first);
+    it_.snapshot([], { continue_failed: [{ task: first, reason }] });
+    await waitFor(() => expect(screen.getByText(en["resume.not_continued"])).not.toHaveClass("sr-only"));
+    expect(screen.getByText(en["resume.not_continued"]).closest('[role="status"]')).not.toBeNull();
+    expect(document.activeElement).toBe(before);
+    await openChat();
+    expect(screen.queryByText(en["resume.not_continued"])).toBeNull();
+    await waitFor(() => expect(q(`[data-resume-notice="${shown}"]`)).not.toBeNull());
+  });
+});
+
+describe("the connection drops after the start went out", () => {
+  async function dropped() {
+    const it_ = app();
+    await openChat();
+    await press();
+    says("no", null); // the start this press made holds the chat
+    const request = it_.creates().at(-1)!.request as string;
+    act(() => it_.management.onclose?.());
+    return { it_, request };
+  }
+  const reconnect = async (it_: App, list: object[]) => {
+    await waitFor(() => expect(it_.sockets.get("ws://127.0.0.1:44125/manage")).not.toBe(it_.management));
+    const next = it_.sockets.get("ws://127.0.0.1:44125/manage")!;
+    act(() => { next.onopen?.(); next.frame({ type: "snapshot", tasks: list, sandbox_choice: true }); });
+  };
+
+  it("is not said to be open somewhere else, and the task that did start opens with the earlier messages", async () => {
+    const { it_, request } = await dropped();
+    expect(q("[data-resume-notice]")).toBeNull();
+    expect(bar()).toHaveTextContent(en["resume.starting"]);
+    await reconnect(it_, [{ task: first, request, phase: "ready" }]);
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true"));
+    expect(q(`#panel-${first}`)).toHaveTextContent("the code word is teal");
+  });
+
+  it("with no such task afterwards, says it did not start", async () => {
+    const { it_ } = await dropped();
+    says("yes");
+    await reconnect(it_, []);
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(en["home.not_started"]));
+    expect(q("[data-resume-notice]")).toBeNull();
+    expect(bar()).toHaveTextContent(en["resume.button"]);
+  });
+});
+
+describe("the note of an attached import", () => {
+  it("is kept when the chat is carried on and closed again", async () => {
+    host([chat({ messages: [{ role: "user", text: "the code word is teal", note: "claude-code" }, { role: "assistant", text: "Noted." }] })]);
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "more", "ok");
+    await close(it_);
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.messages[0]).toMatchObject({ text: "the code word is teal", note: "claude-code" });
+  });
+});
+
+describe("Chinese wording", () => {
+  it("calls it what the lines around it call it", () => {
+    const wrong = Object.entries(zh).filter(([key, value]) => key.startsWith("resume.") && value.includes("对话"));
+    expect(wrong).toEqual([]);
   });
 });

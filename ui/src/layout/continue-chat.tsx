@@ -43,6 +43,8 @@ export type ContinueChat = {
   open: ReadonlySet<string>;
   /** The history id a task carries on, known before the task says so itself. */
   historyOf: (task: TaskId) => string | undefined;
+  /** The row whose chat is being started: it cannot be removed until that is over. */
+  startingRow: TaskId | null;
 };
 
 export function useContinueChat(input: {
@@ -66,15 +68,17 @@ export function useContinueChat(input: {
   /** The new task exists (its tab may be named) and, later, is ready to type in. */
   onTask: (task: TaskId, folder: string | null) => void;
   onReady: (task: TaskId, row: TaskId) => void;
-  /** It failed in a way the chat's own page has no words for. */
-  onStartError: (key: "home.not_started", row: TaskId) => void;
+  /** It failed, and the person may not be on the chat's page to see it there. */
+  onStartError: (key: "home.not_started" | "resume.not_continued", row: TaskId) => void;
 }): ContinueChat {
   const { viewed, kept, tasks, inFlight, outcome, failed, connected, busy, stores, create, close, onHold, onChip, onTask, onReady, onStartError } = input;
   const history = kept && viewed?.source === "closed" ? viewed.historyId : undefined;
   const [info, setInfo] = useState<{ history: string; value: ContinueInfo } | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const pressed = useRef(false);
-  const [result, setResult] = useState<Result | null>(null);
+  // By history id, so what happened to one chat is still there when the person comes back to it.
+  const [results, setResults] = useState<Readonly<Record<string, Result | null>>>({});
+  const setResult = useCallback((of: string, next: Result | null) => setResults((all) => ({ ...all, [of]: next })), []);
   const [carried, setCarried] = useState<Readonly<Record<TaskId, string>>>({});
   const refused = useRef<TaskId | null>(null);
 
@@ -83,7 +87,6 @@ export function useContinueChat(input: {
   useEffect(() => { if (row !== undefined && chip !== null) onChip(row, chip); }, [row, chip, onChip]);
 
   useEffect(() => {
-    setResult(null);
     setInfo(null);
     if (history === undefined) return;
     let live = true;
@@ -100,7 +103,7 @@ export function useContinueChat(input: {
     // One press, one chela: the ref holds before the screen shows that it is starting.
     if (pressed.current || !viewed || history === undefined || !viewed.messages) return;
     pressed.current = true;
-    setResult(null);
+    setResult(history, null);
     let request: string | null = null;
     const next: Pending = {
       row: viewed.id, history, folder: info?.value.folder ?? viewed.folder, messages: viewed.messages,
@@ -123,23 +126,28 @@ export function useContinueChat(input: {
       settle({ ...pending, waiting: false, acceptedAt: tasks });
       return;
     }
+    // The link dropped before the answer: it may have started. The task list after the reconnect tells.
+    if (outcome === "unknown" && !connected) {
+      settle({ ...pending, waiting: false, acceptedAt: tasks });
+      return;
+    }
     const { history: chat } = pending;
     settle(null);
     void continueInfo(chat).then((value) => {
       setInfo({ history: chat, value });
       const key = createErrorKey(outcome);
       // It could be carried on a moment ago and no longer can: another window took it.
-      setResult(value.state === "gone" ? { history: chat, kind: "unknown", copy: false }
+      setResult(chat, value.state === "gone" ? { history: chat, kind: "unknown", copy: false }
         : value.state === "no" ? { history: chat, kind: "in_use", copy: false }
           : key === null ? null : { history: chat, kind: "error", key });
     });
-  }, [pending, inFlight, outcome, tasks, settle]);
+  }, [pending, inFlight, outcome, connected, tasks, settle, setResult]);
 
   // Accepted, and the task is gone: said on the chat's page, and on Home for someone who left it.
   const notStarted = useCallback((of: Pending) => {
-    setResult({ history: of.history, kind: "error", key: "home.not_started" });
+    setResult(of.history, { history: of.history, kind: "error", key: "home.not_started" });
     onStartError("home.not_started", of.row);
-  }, [onStartError]);
+  }, [onStartError, setResult]);
 
   // Follow the task this press started, matched by its request id.
   useEffect(() => {
@@ -152,7 +160,8 @@ export function useContinueChat(input: {
       // Close waits its turn like any command.
       if (listed && (busy || !connected)) return;
       if (listed && refused.current !== why.task) { refused.current = why.task; close(why.task); }
-      setResult({ history: pending.history, kind: why.reason, copy: false });
+      setResult(pending.history, { history: pending.history, kind: why.reason, copy: false });
+      onStartError("resume.not_continued", pending.row);
       settle(null);
       return;
     }
@@ -182,7 +191,7 @@ export function useContinueChat(input: {
       notStarted(pending);
       settle(null);
     }
-  }, [pending, tasks, failed, busy, connected, stores, close, onTask, onReady, notStarted, settle]);
+  }, [pending, tasks, failed, busy, connected, stores, close, onTask, onReady, onStartError, notStarted, settle, setResult]);
 
   const open = new Set<string>();
   for (const task of tasks) {
@@ -192,7 +201,7 @@ export function useContinueChat(input: {
 
   const starting = pending !== null && viewed !== null && pending.row === viewed.id;
   const known = info !== null && info.history === history ? info.value : null;
-  const said = result !== null && result.history === history ? result : null;
+  const said = history === undefined ? null : results[history] ?? null;
   const footer = history === undefined || viewed === null ? undefined : (copy: ReactNode) => (
     <ContinueFooter
       copy={copy}
@@ -205,10 +214,10 @@ export function useContinueChat(input: {
       busy={busy || pending !== null}
       full={tasks.length >= 2}
       onPress={press}
-      onCopy={() => setResult((now) => (now && now.kind !== "error" ? { ...now, copy: true } : now))}
+      onCopy={() => { if (said !== null && said.kind !== "error") setResult(said.history, { ...said, copy: true }); }}
     />
   );
-  return { footer, open, historyOf: (task) => carried[task] };
+  return { footer, open, historyOf: (task) => carried[task], startingRow: pending?.row ?? null };
 }
 
 function ContinueFooter({ copy, info, starting, folderGone, result, folder, connected, busy, full, onPress, onCopy }: {

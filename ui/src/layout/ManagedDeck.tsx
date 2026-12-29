@@ -503,7 +503,13 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     setRequested(id);
     show("tasks");
   }, [show]);
-  const onContinueError = useCallback((key: string, row: TaskId) => { if (viewingNow.current !== row) setHomeError(key); }, []);
+  // Said wherever the person is, without moving them or their focus, until they are back on that chat.
+  const [continueAway, setContinueAway] = useState<{ row: TaskId; key: string } | null>(null);
+  const onContinueError = useCallback((key: string, row: TaskId) => {
+    if (viewingNow.current === row) return;
+    if (key === "resume.not_continued") setContinueAway({ row, key }); else setHomeError(key);
+  }, []);
+  useEffect(() => { setContinueAway((now) => (now !== null && now.row === viewing ? null : now)); }, [viewing]);
   const resume = useContinueChat({
     viewed: closedList.find((row) => row.id === viewing) ?? null, kept: history.kept, tasks, inFlight, outcome, failed: continueFailed,
     connected, busy, stores: stores.current, create: startContinue, close, onHold: setCarrying, onChip: onContinueChip, onTask: onContinueTask, onReady: onContinueReady, onStartError: onContinueError,
@@ -1357,6 +1363,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
             {t(tasks.length > 1 ? "tabs.unconfirmed_hint" : "tabs.unconfirmed_quit_hint")}
           </p>
         )}
+        <p role="status" className={continueAway !== null ? "text-warn" : "sr-only"}>{continueAway !== null ? t(continueAway.key) : ""}</p>
         {unlistedFailures.length > 0 && (
           <p key={unlistedFailures.join(",")} className="text-warn">
             {unlistedAll !== undefined ? t(allowNotStarted(allowAllFailed, unlistedAll)) : unlistedFailures.length === 1
@@ -1427,6 +1434,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
             else saveChat.saveMessages(messages, 0, t("closed.imported_claude_code"), "Claude Code");
           }}
           removeFailed={removeFailed === viewedClosed.id}
+          removeBlocked={resume.startingRow === viewedClosed.id}
           onRemove={(row) => {
             const done = () => {
               flushSync(() => { setViewing(null); setRemoveFailed(null); });

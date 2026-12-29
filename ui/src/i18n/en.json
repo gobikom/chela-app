@@ -1267,6 +1267,7 @@
   "resume.retry": "Try again",
   "resume.copy": "Start a copy instead",
   "resume.folder_gone": "This chat's folder is not available. Check the folder before you send.",
+  "resume.not_continued": "A chat was not continued. Open it in Earlier chats to see why.",
   "resume.remove_note": "Removing it here does not delete the copy of the conversation that chela keeps on this computer.",
   "closed.continue_title": "Continue in chela",
   "closed.continue_placeholder": "What should chela do next? e.g. \"Finish the report we were working on\"",

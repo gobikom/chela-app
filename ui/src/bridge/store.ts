@@ -338,7 +338,7 @@ export type State = {
   error: string | null;
   setConnection: (connection: Connection) => void;
   /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
-  seed: (earlier: readonly Pick<Message, "role" | "text" | "incomplete" | "promptStatus">[]) => void;
+  seed: (earlier: readonly Pick<Message, "role" | "text" | "incomplete" | "promptStatus" | "note">[]) => void;
   addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
@@ -671,7 +671,7 @@ export function createTaskStore(): TaskStore {
     seed: (earlier) => set((s) => {
       // Negative numbers: they sort before every message made in this task (`savedMessages`).
       if (earlier.length === 0 || s.messages.some((m) => m.id.startsWith("m-"))) return {};
-      const before = earlier.map(({ role, text, incomplete, promptStatus }, i): Message => {
+      const before = earlier.map(({ role, text, incomplete, promptStatus, note }, i): Message => {
         const sent = role === "user" ? splitFiles(text) : null;
         return {
           id: `m${i - earlier.length}`, role, text,
@@ -679,6 +679,8 @@ export function createTaskStore(): TaskStore {
           // No receipt can come for an old message any more.
           ...(promptStatus && { promptStatus: "unknown" as const }),
           ...(sent && { files: { typed: sent.typed, list: sent.names.map((name) => ({ name, nameOnly: false })) } }),
+          // Kept so that closing again saves it.
+          ...(note && { note }),
         };
       });
       return { messages: [...before, ...s.messages] };
