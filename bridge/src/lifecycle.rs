@@ -1536,6 +1536,14 @@ async fn drive(
                         result
                     }
                     UiCommand::SetSafety { sandbox, ask, confirm_allow_all } => {
+                        // A held prompt was sent for the change that waits: before a looser pick it goes back (#568).
+                        if changer.as_ref().is_some_and(|c| c.safety.loosens(sandbox, ask, confirm_allow_all)) {
+                            for command in held.drain(..) {
+                                if let UiCommand::Prompt { ticket, .. } = command {
+                                    tell(ticket, PromptFate::NotSent);
+                                }
+                            }
+                        }
                         match changer.as_mut() {
                             Some(c) => match c.safety.pick(sandbox, ask, confirm_allow_all) {
                                 Ok(()) => {

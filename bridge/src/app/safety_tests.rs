@@ -3,6 +3,8 @@
 //! Every wait is for an event; the time limit only turns a hang into a failure.
 
 use super::*;
+
+mod held_pick;
 use crate::{
     folder::TaskStart,
     lifecycle::Handle,

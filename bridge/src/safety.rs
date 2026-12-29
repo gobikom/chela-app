@@ -414,6 +414,36 @@ impl Safety {
         self.now
     }
 
+    /// Whether taking this pick would let a prompt held for the change run looser than it was sent for: it is looser
+    /// than what waits (or runs) now, in sandbox or asking. The level in use takes the change back and does not count.
+    /// `false` for a pick that would be refused.
+    pub(crate) fn loosens(&self, sandbox: SandboxPreset, ask: bool, confirmed: bool) -> bool {
+        self.asked(sandbox, ask, confirmed).is_ok_and(|level| {
+            level != self.level && level.allows_more_than(self.pending.unwrap_or(self.level))
+        })
+    }
+
+    /// The level a pick asks for, or why it is refused. Changes nothing.
+    fn asked(
+        &self,
+        sandbox: SandboxPreset,
+        ask: bool,
+        confirmed: bool,
+    ) -> Result<SafetyLevel, &'static str> {
+        if !self.changeable || sandbox == SandboxPreset::DangerFullAccess {
+            return Err("safety_unavailable");
+        }
+        // Allow all never asks.
+        let level = SafetyLevel {
+            sandbox,
+            ask: ask && sandbox != SandboxPreset::AllowAll,
+        };
+        if level != self.level && sandbox == SandboxPreset::AllowAll && !confirmed {
+            return Err("confirm_required");
+        }
+        Ok(level)
+    }
+
     /// A pick. The level in use cancels a waiting change; another one replaces it. Allow all is
     /// refused without its confirmation, at every pick.
     pub(crate) fn pick(
@@ -422,24 +452,11 @@ impl Safety {
         ask: bool,
         confirmed: bool,
     ) -> Result<(), &'static str> {
-        if !self.changeable {
-            return Err("safety_unavailable");
-        }
-        if sandbox == SandboxPreset::DangerFullAccess {
-            return Err("safety_unavailable");
-        }
-        // Allow all never asks.
-        let level = SafetyLevel {
-            sandbox,
-            ask: ask && sandbox != SandboxPreset::AllowAll,
-        };
+        let level = self.asked(sandbox, ask, confirmed)?;
         if level == self.level {
             self.cancel();
             self.failed = None;
             return Ok(());
-        }
-        if sandbox == SandboxPreset::AllowAll && !confirmed {
-            return Err("confirm_required");
         }
         // Allow all says nothing about asking: what was chosen and still waits is not lost.
         self.replaced_ask = match self.pending {
