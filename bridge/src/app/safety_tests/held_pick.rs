@@ -125,6 +125,17 @@ async fn a_stricter_pick_that_is_made_takes_the_held_prompt_with_it() {
 }
 
 #[tokio::test]
+async fn a_stricter_picks_limit_stays_on_a_held_prompt_when_the_change_is_cancelled() {
+    let mut task = waiting(AllowAll).await;
+    task.limited(1, "meanwhile", limit(AllowAll, false)).await;
+    task.fate(1, PromptFate::Held).await;
+    task.pick(ReadOnly).await;
+    task.send(UiCommand::CancelSafety { id: None }).await;
+    task.fate(1, PromptFate::OverLimit).await;
+    assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn a_refused_pick_changes_no_limit() {
     let mut task = held_for_read_only().await;
     task.send(UiCommand::SetSafety {
