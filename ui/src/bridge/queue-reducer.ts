@@ -87,7 +87,7 @@ export type Event =
   | { type: "unsent" }
   | { type: "returned"; refs: readonly string[] };
 
-export type Step = { do: "ask"; level: Level; confirm: boolean; id?: number } | { do: "cancel"; id?: number } | { do: "send"; item: MessageItem } | { do: "model"; item: ModelItem };
+export type Step = { do: "ask"; level: Level; confirm: boolean; tighten?: true; id?: number } | { do: "cancel"; id?: number } | { do: "send"; item: MessageItem } | { do: "model"; item: ModelItem };
 
 export const initial: State = {
   items: [], written: [], wanted: null, failed: false, lost: false, asked: null, since: null, latest: null, mine: null, elsewhere: false,
@@ -129,7 +129,7 @@ export function stamp(s: State): Level | null {
   return now && next ? strictest(next, now) : now;
 }
 /** Whether the pick is on the socket and not yet answered. */
-export const handed = (s: State): boolean => !!s.wanted && !!s.asked && same(s.wanted, s.asked.level);
+export const handed = (s: State): boolean => !!s.wanted && !s.superseded && !!s.asked && same(s.wanted, s.asked.level);
 /** The level the next thing to happen needs. */
 export const target = (s: State): Level | null => firstMessage(s)?.limit ?? s.wanted;
 /**
@@ -148,15 +148,22 @@ export function nextStep(s: State): Step | null {
   if (!s.open) return null;
   const again = (level: Level | null) => (s.resend && same(s.resend.level, level) ? { id: s.resend.id } : {});
   if (s.cancelling) return { do: "cancel", ...again(null) };
+  // Only a pick not yet sent may loosen. Anything else is asked to tighten only: chela holds it to where it is heading
+  // by then, which another window may have changed since this page last heard.
+  const ask = (to: Level): Step => {
+    const level = asking(s, to);
+    const own = same(to, s.wanted);
+    const sent = again(level);
+    return { do: "ask", level, confirm: to.sandbox === "allow-all" && own, ...((!own || "id" in sent) && { tighten: true as const }), ...sent };
+  };
   const to = target(s);
   const changing = s.report?.changing ?? null;
   const pending = s.report?.pending ?? null;
-  const change: Step | null = to && needsChange(s, to)
-    ? { do: "ask", level: asking(s, to), confirm: to.sandbox === "allow-all" && same(to, s.wanted), ...again(asking(s, to)) }
-    : null;
+  const change: Step | null = to && needsChange(s, to) ? ask(to) : null;
   // A level stricter in any way than the one chela is on its way to goes at once, whatever else holds the line.
   // Only for a pick of the person's: another window's change waits its turn, and the message with it.
-  if (s.wanted && !s.failed && change && (s.asked || changing || pending) && !satisfies(heading(s)!, to!)) return change;
+  // Nothing goes over the pick while it is unanswered: it would have to be sent twice.
+  if (s.wanted && !handed(s) && !s.failed && !s.stale && change && (s.asked || changing || pending) && !satisfies(heading(s)!, to!)) return change;
   // Of the pauses only the person's Stop holds a change back; every one holds the messages.
   if (s.failed || s.stale || s.paused === "stopped") return null;
   const head = s.items[0];
@@ -209,8 +216,8 @@ function hear(s: State, r: Report): State {
   if (asked) {
     if (heard === asked.id || heard === undefined) {
       // Heard: the bridge owns it now.
-      Object.assign(next, { asked: null, undo: null, mine: same(r.pending ?? r.changing, asked.level) ? asked.level : null }, same(asked.level, s.wanted) && { wanted: null });
-    } else if (foreign) Object.assign(next, { asked: null, undo: null });
+      Object.assign(next, { asked: null, undo: null, mine: same(r.pending ?? r.changing, asked.level) ? asked.level : null }, !s.superseded && same(asked.level, s.wanted) && { wanted: null });
+    } else if (foreign && s.dropped) Object.assign(next, { asked: null, undo: null });
     else if (s.dropped) {
       // The socket went first and it never arrived. Again only where it can only tighten; a newer pick goes by itself.
       next.asked = null;
@@ -234,7 +241,8 @@ function hear(s: State, r: Report): State {
   // command chela read is not one of this page's.
   const loosened = !!before && !!head && !asked && !s.failed && !same(now, s.wanted) && !(heard != null && ours(heard)) && satisfies(inForce(s)!, head) && !satisfies(now, head);
   const theirs = foreign && (!!asked || !!s.wanted || (!!head && !satisfies(waits ?? now, head)));
-  if (taken || loosened || theirs) Object.assign(next, { elsewhere: true, wanted: null, failed: false, lost: false, mine: null, told: null, resend: null, undo: null, cancelling: false });
+  // With this page's own command still to be read, another window's is the older one: chela reads them in order.
+  if (!next.asked && (taken || loosened || theirs)) Object.assign(next, { elsewhere: true, wanted: null, failed: false, lost: false, mine: null, told: null, resend: null, undo: null, cancelling: false });
   return next;
 }
 
@@ -287,9 +295,10 @@ function apply(s: State, e: Event): State {
       return { ...s, ...each(s, (item) => ({ ...item, limit: item.id in undo.limits ? undo.limits[item.id]! : was && strictest(item.base, was) })), wanted: undo.wanted, failed: undo.failed, asked: null, undo: null };
     }
     case "retry": case "resume": {
-      // A looser level is not asked for again by this: what waits goes at the level in use.
+      // Going on never asks for a pick that did not happen: what waits goes under its own limit. Trying again does,
+      // where the pick is not looser than the level in use.
       const now = inForce(s);
-      const drop = s.failed && !!s.wanted && !!now && !satisfies(s.wanted, now);
+      const drop = s.failed && !!s.wanted && (e.type === "resume" || (!!now && !satisfies(s.wanted, now)));
       return { ...s, ...chosen, ...(drop && { wanted: null }), returned: false, ...(e.type === "resume" && { paused: null }), items: s.items.map((item) => (item.kind === "model" ? { kind: item.kind, id: item.id, model: item.model } : item)) };
     }
     case "without_asking": {

@@ -42,7 +42,7 @@ export type QueueState = line.State & {
 export type BridgeSafety =
   | { type: "dismiss_safety" }
   | { type: "cancel_safety"; id: number }
-  | ({ type: "set_safety"; confirm_allow_all: boolean; id: number } & Level);
+  | ({ type: "set_safety"; confirm_allow_all: boolean; tighten?: true; id: number } & Level);
 
 export type Sender = {
   /** The name the prompt has in the conversation; null when it was not written. */
@@ -217,7 +217,7 @@ function createQueue(task: TaskStore): Queue {
         if (s.error !== null && REFUSED.has(s.error)) task.setState({ error: null });
         const id = next.id ?? ++command;
         dispatch({ type: "asked", level: next.level, id });
-        if (!sender.safety({ type: "set_safety", ...next.level, confirm_allow_all: next.confirm, id })) dispatch({ type: "refused" });
+        if (!sender.safety({ type: "set_safety", ...next.level, confirm_allow_all: next.confirm, ...(next.tighten && { tighten: true }), id })) dispatch({ type: "refused" });
       } else if (next?.do === "cancel") {
         const id = next.id ?? ++command;
         dispatch({ type: "asked", level: null, id });

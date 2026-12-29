@@ -21,7 +21,7 @@ const tighten = (a: Level, b: Level): Level => {
 };
 const unasked = (level: Level): Level => ({ sandbox: level.sandbox, ask: false });
 
-type Command = { set: Level; confirm: boolean; heard: number; other?: true } | { cancel: true; heard: number } | { prompt: string; limit: Level | null };
+type Command = { set: Level; confirm: boolean; tighten?: boolean; heard: number; other?: true } | { cancel: true; heard: number } | { prompt: string; limit: Level | null };
 type Frame =
   | { report: { level: Level; pending: Level | null; changing: Level | null; failed: { level: Level; outcome: "kept" | "cannot_ask" } | null; heard: number | null } }
   | { started: string } | { ended: true } | { held: string } | { back: string } | { given: string } | { refused: true };
@@ -76,7 +76,7 @@ function run(w: World): void {
     if (step.do === "ask") {
       const heard = w.next++;
       dispatch(w, { type: "asked", level: step.level, id: heard });
-      w.toBridge.push({ set: step.level, confirm: step.confirm, heard });
+      w.toBridge.push({ set: step.level, confirm: step.confirm, tighten: !!step.tighten, heard });
     } else if (step.do === "cancel") {
       const heard = w.next++;
       dispatch(w, { type: "asked", level: null, id: heard });
@@ -120,6 +120,8 @@ function bridgeReads(w: World): void {
   const command = w.toBridge.shift()!;
   if ("heard" in command) b.heard = command.heard;
   if ("set" in command) {
+    // A command that may only tighten is held to where chela is heading.
+    if (command.tighten) command.set = tighten(b.pending ?? b.changing ?? b.level, command.set);
     if (command.set.sandbox === "allow-all" && !command.confirm && b.level.sandbox !== "allow-all") {
       w.toPage.push({ refused: true });
       return;
@@ -179,7 +181,9 @@ function pageReads(w: World): void {
   if ("report" in frame) {
     const r = frame.report;
     // Another window's change is the truth from here: the person is told, and their own pick is over.
-    if (r.heard === 1 && o.heard !== 1) { o.pick = null; o.undo = null; o.goal = null; }
+    // Unless this page's own command is still to be read, or its report still to come: that one is the newer.
+    const later = w.toBridge.some((c) => !("prompt" in c) && !("other" in c && c.other)) || w.toPage.some((f) => "report" in f && f.report.heard !== 1 && f.report.heard !== o.heard);
+    if (r.heard === 1 && o.heard !== 1 && !later) { o.pick = null; o.undo = null; o.goal = null; }
     o.heard = r.heard;
     o.shown = r.level;
     o.shownChanging = r.changing !== null;

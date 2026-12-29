@@ -520,6 +520,18 @@ it("a waiting change taken back elsewhere drops its row", () => {
   expect(log).toEqual(["a", "safety:allow-all", "b"]);
 });
 
+it("another window's change that chela read before this pick does not replace it", () => {
+  safety(EDIT);
+  pick(READ);
+  // The other window's command was read first: its report arrives while this one is still unread.
+  heard = 77;
+  safety(EDIT, { pending: ALL }); step();
+  add("a");
+  expect(wanted()).toEqual(READ);
+  expect(messages()[0]!.limit).toEqual(READ);
+  expect(queue.store.getState().elsewhere).toBe(false);
+});
+
 describe("a message written where it would run looser than its limit", () => {
   beforeEach(() => safety(EDIT));
 

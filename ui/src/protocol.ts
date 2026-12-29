@@ -19,7 +19,7 @@ export type UiCommand =
   /** Change the task's model from the next turn. The host checks `model` against its own list; the one reply is `model_switch_result` with the same `request`. */
   | { type: "set_model"; model: string; request: string }
   /** Change this task's Safety level (#559). `confirm_allow_all` must be true for Allow all, every time. */
-  | { type: "set_safety"; sandbox: SandboxPreset; ask: boolean; confirm_allow_all: boolean; /** The page's number for it: the `safety` state says the last one read. */ id?: number }
+  | { type: "set_safety"; sandbox: SandboxPreset; ask: boolean; confirm_allow_all: boolean; /** Never loosen: take no looser than where chela is heading. */ tighten?: boolean; /** The page's number for it: the `safety` state says the last one read. */ id?: number }
   | { type: "cancel_safety"; id?: number }
   /** Stop the reply and make the waiting change now. */
   | { type: "safety_now" }
