@@ -394,6 +394,16 @@ it("with only a model row left, a new pick replaces it: the old model is never s
   expect(world.commands().filter((c) => c.type === "set_model").map((c) => (c as unknown as { model: string }).model)).not.toContain("chatgpt-codex/gpt-6.2");
 });
 
+it("after Stop the Safety line does not say the change applies while paused: it waits for Resume", async () => {
+  const { world, u, sent, pick } = await safetyWorld();
+  await u.type(world.box(), "second{Enter}");
+  await u.click(world.panel().getByRole("button", { name: en["chat.interrupt"] }));
+  world.end("interrupted");
+  await pick(/^Read only/);
+  expect(world.rows()).toEqual(["First change Safety to Read only", "second"]);
+  expect(sent()).toEqual([]);
+});
+
 it("a stricter pick goes before every waiting message, and the looser one it replaces is never sent", async () => {
   const { world, u, safety, sent, pick } = await safetyWorld();
   await u.type(world.box(), "second{Enter}");

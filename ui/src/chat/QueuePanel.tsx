@@ -126,7 +126,7 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
     const then = line.ahead ? "queue.first" : "queue.then";
     const words = from && line.level.sandbox === from.sandbox ? t(line.level.ask ? `${then}_ask_on` : `${then}_ask_off`) : t(`${then}_safety`, { level: name(line.level.sandbox) });
     // Once asked for, the Safety notice says what it waits for: a reply, or a background command.
-    return change("safety", words, line.ahead, { failed: state.failed, before: line.ahead && !state.failed && !asked, disabled: asked }, "safety");
+    return change("safety", words, line.ahead, { failed: state.failed, before: line.ahead && !state.failed && !asked && state.paused !== "stopped", disabled: asked }, "safety");
   };
 
   return (

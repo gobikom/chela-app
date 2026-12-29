@@ -216,7 +216,7 @@ for (const [lang, words] of [["en", en], ["th", th], ["ja", ja], ["zh-Hans", zh]
     await page.locator('[data-level="allow-all"]').press("Enter");
     await page.locator("[data-allow-all-confirm]").click();
     const rows = page.locator('[data-queue] [data-change="safety"]');
-    await expect(rows).toHaveCount(2);
+    await expect(rows).toHaveCount(1);
     bridge.push({ type: "error", code: "server_error" });
     await composer.fill(TEXTS[lang === "th" ? "th" : "en"].join("\n"));
     const inSight = async () => {

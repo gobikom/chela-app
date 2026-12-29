@@ -30,7 +30,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
       const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${lang}-${scheme}.png` }); };
       const state = (more: object = {}) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: (bridge.sent.filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
-      const picks = () => bridge.sent.filter((c) => String(c.type).includes("safety"));
+      const picks = () => bridge.sent.filter((c) => String(c.type).includes("safety")).map((c) => Object.fromEntries(Object.entries(c).filter(([key]) => key !== "id")));
       await page.goto(MANAGED_ROUTE);
       const chip = page.locator('[data-chip="safety"]');
       const status = page.locator("[data-safety-status]");
@@ -85,25 +85,33 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await shot("menu-waiting");
       await page.keyboard.press("Escape");
 
-      // A message sent while the change waits is held by the bridge, and both ways out stay.
+      // The bridge takes the cancel, and the person picks Allow all again.
+      state();
+      await chip.click();
+      await menu.locator('[data-level="allow-all"]').press("Enter");
+      await confirm.getByRole("button", { name: words["safety.change.confirm"] }).click();
+      await expect.poll(() => picks().at(-1)).toEqual({ type: "set_safety", sandbox: "allow-all", ask: false, confirm_allow_all: true });
+      state({ pending: ALL });
+
+      // A message typed while the change waits stays in the app's line, and both ways out stay.
+      const prompts = () => bridge.sent.filter((c) => c.type === "managed_prompt");
+      const line = page.locator("[data-queue]");
       bridge.push({ type: "turn_ended", stop_reason: "done" });
       bridge.holdPrompt = true;
       await composer.fill("hello");
       await composer.press("Enter");
-      await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(1);
-      const id = bridge.sent.find((c) => c.type === "managed_prompt")!.id as number;
-      bridge.push({ type: "managed_prompt_state", id, state: "held" });
-      await expect(page.locator("[data-prompt-held]")).toHaveText(words["chat.prompt_held"]);
+      await expect(line.locator("li").filter({ hasText: "hello" })).toHaveCount(1);
+      expect(prompts()).toEqual([]);
       await expect(status.getByRole("button", { name: words["safety.change.now"] })).toBeVisible();
-      await expectAxeClean(page, "held");
-      await shot("held");
+      await expectAxeClean(page, "in line");
+      await shot("in-line");
 
       state({ changing: ALL });
       await expect(status).toContainText(words["safety.change.changing"]);
-      await composer.fill("hello");
+      await composer.fill("more");
       const send = page.getByRole("button", { name: words["chat.send"], exact: true });
-      // One message is held already, so the next one waits in the app's queue instead of stacking.
-      const later = page.getByRole("button", { name: words["queue.add"], exact: true });
+      // A message waits already, so the next one joins the line.
+      const later = page.getByRole("button", { name: words["queue.add_waiting"], exact: true });
       await expect(later).not.toHaveAttribute("aria-disabled", "true");
       await expect(send).toHaveCount(0);
       await expectAxeClean(page, "changing");
@@ -116,6 +124,13 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await expect(page.locator("[data-safety-changed]")).toContainText(fill(words["safety.change.changed"], all));
       await expect(chip).toContainText(words["safety.short.allow-all"]);
       await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.allow-all"]);
+      // Now the message goes, held to the level it was typed for.
+      await expect.poll(() => prompts().map((c) => c.limit)).toEqual([{ sandbox: "allow-all", ask: false }]);
+      const id = prompts()[0]!.id as number;
+      bridge.push({ type: "managed_prompt_state", id, state: "held" });
+      await expect(page.locator("[data-prompt-held]")).toHaveText(words["chat.prompt_held"]);
+      await expectAxeClean(page, "held");
+      await shot("held");
       bridge.push({ type: "managed_prompt_state", id, state: "sent" });
       await expect(page.locator("[data-prompt-held]")).toHaveCount(0);
       // Its reply starts and ends: nothing is owed, so Send is Send again.
