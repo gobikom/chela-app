@@ -237,14 +237,6 @@ it.each([
   expect(asked(world)).toEqual(["allow-all"]);
 });
 
-/** The socket goes and a new one opens. */
-async function reconnect(world: World, level: Level) {
-  const before = world.sent().length;
-  act(() => world.drop());
-  await waitFor(() => expect(world.sent().length).toBeLessThan(before), { timeout: 5000 });
-  world.open(level);
-}
-
 it("a looser pick lost with the connection is not asked again by itself, and offers Try again", async () => {
   const world = await replying(WW);
   await pick(/^Allow all/);
@@ -287,7 +279,7 @@ it("a failed change closed while a message waits still says why and how to go on
 });
 
 it("a looser pick made after a stricter one is named, and the x says it cancels both", async () => {
-  const world = await replying(ALL);
+  await replying(ALL);
   await type("second");
   await pick(/^Read only/);
   await pick(/^Edit/);
