@@ -1368,6 +1368,47 @@ fn a_record_dropped_before_the_task_ends_is_marked() {
     assert!(read(&f.store.open_path(&id(783)), &id(783)).unwrap().short);
 }
 
+#[test]
+fn a_reloaded_page_with_a_journal_that_cannot_be_read_stays_apart() {
+    let mut f = Fixture::new(790);
+    drop(f.carry_on(790, 791, "new q"));
+    std::fs::write(f.store.open_path(&id(791)), b"not a journal").unwrap();
+    let written = close_of(&mut f, &chat(790, 3_000, &NEW), true, false).unwrap();
+    assert_eq!(written, Written::Apart);
+    assert_eq!(f.texts(790), ["old q", "old a"]);
+    assert_eq!(f.rows().len(), 2);
+}
+
+#[test]
+fn a_kept_chat_already_shortened_still_says_so_after_the_next_close() {
+    let mut f = Fixture::new(792);
+    let mut base = f.store.get(&id(792)).unwrap();
+    base.truncated = true;
+    f.store.put(&mut f.st, &base).unwrap();
+    close_of(&mut f, &chat(792, 3_000, &NEW), true, true).unwrap();
+    assert!(f.store.get(&id(792)).unwrap().truncated);
+}
+
+#[test]
+fn a_close_without_a_name_or_folder_keeps_the_ones_the_chat_had() {
+    let mut f = Fixture::new(793);
+    let mut entry = chat(793, 3_000, &NEW);
+    entry.name = None;
+    entry.folder = None;
+    close_of(&mut f, &entry, true, true).unwrap();
+    let kept = f.store.get(&id(793)).unwrap();
+    assert_eq!(kept.name.as_deref(), Some("Invoices"));
+    assert_eq!(kept.folder.as_deref(), Some("~/proj"));
+}
+
+#[test]
+fn a_close_after_a_remove_is_stale_even_with_nothing_said() {
+    let mut f = Fixture::new(794);
+    f.store.remove(&mut f.st, &id(794)).unwrap();
+    let late = close_of(&mut f, &chat(794, 3_000, &[]), true, true);
+    assert!(matches!(late, Err(HistoryError::Stale)));
+}
+
 fn turn(core: &mut Core<RealDisk>, j: u32, prompt: &str, answer: &str) {
     let mut user = Line::new(Kind::User, 2_000);
     user.text = Some(prompt.into());
