@@ -232,7 +232,7 @@ describe("a chat chela can carry on", () => {
     const it_ = app();
     await openChat();
     const socket = await carryOn(it_);
-    await userEvent.click(screen.getByRole("button", { name: "Settings", exact: true }));
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(screen.getByRole("tab", { name: "Chat history" }));
     await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear"] }));
     expect(screen.getByRole("dialog")).toHaveTextContent("chela keeps its own copy");
