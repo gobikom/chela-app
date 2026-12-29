@@ -48,6 +48,8 @@ export type State = {
   /** The socket went since the command: whatever the next report says answers it. */
   dropped: boolean;
   busy: boolean;
+  /** A message is written or held by chela and has not started: a looser level would reach it. */
+  holding: boolean;
   paused: PauseReason | null;
   editing: string | null;
 };
@@ -59,7 +61,7 @@ export type Event =
   | { type: "cancel" | "retry" | "without_asking" | "refused" | "clear" | "resume" }
   | { type: "report"; report: Report }
   | { type: "link"; open: boolean; dropped?: boolean }
-  | { type: "busy"; busy: boolean }
+  | { type: "busy"; busy: boolean; holding: boolean }
   | { type: "remove"; id: string }
   | { type: "edit"; id: string | null }
   | { type: "save"; id: string; text: string }
@@ -73,7 +75,7 @@ export type Step = { do: "ask"; level: Level; confirm: boolean } | { do: "cancel
 
 export const initial: State = {
   items: [], last: null, wanted: null, failed: false, asked: null, since: null, cancelling: false, told: null, superseded: false, undo: null, report: null,
-  stale: false, open: true, dropped: false, busy: false, paused: null, editing: null,
+  stale: false, open: true, dropped: false, busy: false, holding: false, paused: null, editing: null,
 };
 
 const RANK: Record<SandboxPreset, number> = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2, "allow-all": 3 };
@@ -126,7 +128,7 @@ export function nextStep(s: State): Step | null {
   }
   if (s.failed || s.paused !== null || s.stale) return null;
   // Nothing goes over a command not answered, a change being made, or another window's waiting change.
-  if (change) return !s.asked && !changing && (!pending || same(pending, s.told)) ? change : null;
+  if (change) return !s.asked && !changing && (!pending || same(pending, s.told)) && !(s.holding && !satisfies(to!, heading(s)!)) ? change : null;
   const head = s.items[0];
   if (!head || head.id === s.editing || s.busy || s.asked || changing || pending) return null;
   return head.kind === "model" ? { do: "model", item: head } : { do: "send", item: head };
@@ -157,7 +159,12 @@ function report(s: State, r: Report): State {
   const to = target(next);
   if (news) {
     const level = r.failed!.level;
-    if (!s.superseded && (same(level, s.wanted) || same(level, firstMessage(s)?.limit))) next = { ...next, failed: true, wanted: s.wanted ?? level };
+    const now = inForce(next)!;
+    // Ours, or anyone's stricter one with messages waiting: they were typed to be read under it.
+    const theirs = !!firstMessage(s) && !satisfies(now, level);
+    if (!s.superseded && (theirs || same(level, s.wanted) || same(level, firstMessage(s)?.limit))) {
+      next = { ...next, ...(theirs && each(next, lower(level))), failed: true, wanted: s.wanted ?? level };
+    }
     next.superseded = false;
   } else if (to?.ask && r.unmet && r.level.ask && r.level.sandbox === to.sandbox && !r.pending && !r.changing) {
     // Asked for, and chela runs without it: asking again changes nothing.
@@ -195,10 +202,16 @@ function apply(s: State, e: Event): State {
       return { ...s, ...each(s, (item) => ({ ...item, limit: unask(item.limit), base: unask(item.base) })), wanted: unask(s.wanted), failed: false, superseded: true, told: s.report?.pending ?? null };
     }
     case "report": return report(s, e.report);
-    case "link": return { ...s, open: e.open, ...(e.dropped && { dropped: true, undo: null }) };
-    case "busy": return { ...s, busy: e.busy };
+    // After a lost socket nothing is sent until chela says again where it stands.
+    case "link": return { ...s, open: e.open, ...(e.dropped && { dropped: true, undo: null, stale: s.report !== null }) };
+    case "busy": return { ...s, busy: e.busy, holding: e.holding };
     case "remove": return { ...s, items: s.items.filter((item) => item.id !== e.id) };
-    case "clear": return { ...s, items: [] };
+    // A looser pick was for the messages and goes with them; a stricter one stays.
+    case "clear": {
+      const now = inForce(s);
+      const none = { ...s, items: [] };
+      return s.wanted && now && !satisfies(s.wanted, now) ? cancel(none) : none;
+    }
     case "edit": return { ...s, editing: e.id };
     case "save": return { ...s, editing: null, items: s.items.map((item) => (item.id === e.id && isMessage(item) ? { ...item, text: e.text } : item)) };
     // The first reason stands, except that a chela that has ended is what matters from then on.
@@ -206,7 +219,9 @@ function apply(s: State, e: Event): State {
     case "asked": return { ...s, asked: { level: e.level, id: e.id }, since: s.since ?? e.id, told: e.level, cancelling: false, superseded: e.level === null && s.superseded };
     case "sent": {
       const item = s.items.find((other): other is MessageItem => other.id === e.id && isMessage(other));
-      return item ? { ...s, items: s.items.filter((other) => other !== item), last: { item, ref: e.ref }, busy: true } : s;
+      if (item) return { ...s, items: s.items.filter((other) => other !== item), last: { item, ref: e.ref }, busy: true };
+      // Written: now its name in the conversation is known.
+      return s.last?.item.id === e.id ? { ...s, last: { ...s.last, ref: e.ref } } : s;
     }
     case "unsent": return s.last ? { ...s, items: [s.last.item, ...s.items], last: null, busy: false } : s;
     // Over its limit where it was to be written: back to the front, the limit as it is.

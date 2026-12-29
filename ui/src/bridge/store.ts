@@ -10,7 +10,7 @@ export const ACTIVITY_LIMIT = 20;
 export type PromptStatus = "pending" | "queued" | "unknown" | "held";
 /** A prompt the bridge gave back: chela never got it (`written` false), or may not have. */
 /** `safety`: it was waiting for a Safety change, which is why it was given back. */
-export type NotSentPrompt = { id: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true };
+export type NotSentPrompt = { id: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true; /** Over its limit where it was to be written: the queue takes it back. */ over?: true };
 export type Message = {
   id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
@@ -634,7 +634,8 @@ export function createTaskStore(): TaskStore {
       return {
         messages: s.messages.filter((m) => m !== message),
         notSent: [...s.notSent, { id, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
-          ...(fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) && { safety: true as const }) }],
+          ...((fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) || fate === "over_limit") && { safety: true as const }),
+          ...(fate === "over_limit" && { over: true as const }) }],
       };
     }),
     dismissNotSent: (id) => set((s) => ({ notSent: s.notSent.filter((p) => p.id !== id) })),
@@ -818,8 +819,8 @@ export function createTaskStore(): TaskStore {
             // A replay's steps older than the ones it carries: they count in the turn's totals, though no row shows them.
             return s.running ? { stepTotal: s.stepTotal + event.steps, stepFailed: s.stepFailed + event.failed } : {};
           case "safety": {
-            const { changeable, level, pending, changing, failed, on_command, command_left, ask_before } = event;
-            const reportedSafety = { changeable, level, pending, changing, failed, on_command, command_left, ask_before };
+            const { changeable, level, pending, changing, failed, on_command, command_left, ask_before, heard } = event;
+            const reportedSafety = { changeable, level, pending, changing, failed, on_command, command_left, ask_before, heard };
             return { reportedSafety, ...agreed(s.taskInfo, s.reportedLevel, reportedSafety) };
           }
           case "safety_changed": {

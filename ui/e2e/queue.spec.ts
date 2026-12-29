@@ -37,7 +37,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       const queue = page.locator("[data-queue]");
       const rows = queue.locator("li");
       await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);
-      bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null });
+      bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: null });
 
       bridge.holdTurn = true;
       await composer.fill(first);
@@ -138,7 +138,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
         await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
         const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
         const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${lang}-${scheme}-${width}.png` }); };
-        const state = (more: object) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, ...more });
+        const state = (more: object) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: (bridge.sent.filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
         const [first, second] = TEXTS[lang];
         await page.goto(MANAGED_ROUTE);
         const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
@@ -182,7 +182,7 @@ for (const [lang, words] of [["en", en], ["th", th], ["ja", ja], ["zh-Hans", zh]
     await page.setViewportSize({ width: 960, height: 640 });
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
     const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
-    const state = (more: object) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, ...more });
+    const state = (more: object) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: (bridge.sent.filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
     await page.goto(MANAGED_ROUTE);
     const composer = page.getByRole("textbox", { name: words["chat.input_label"] });
     await expect(page.locator("[data-folder-bar]")).toContainText(words["safety.short.workspace-write"]);

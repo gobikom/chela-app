@@ -10,6 +10,7 @@ import { type AllowAllFailed, type Bot, BOT_LIMIT, type ManagedTask, type Revisi
 import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
+import type { SafetyLevel } from "../protocol";
 import { messagesHeld, messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
@@ -92,7 +93,7 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-function Panel({ task, number, state, folder, onHide, token, open, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
+function Panel({ task, number, state, folder, onHide, token, open, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, firstPromptLevel, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -124,6 +125,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   onDismissFirstPrompt: () => void;
   onFirstPromptFailed: () => void;
   firstPromptSent: boolean;
+  firstPromptLevel?: SafetyLevel | null;
   firstPromptMessage: string | null;
   onFirstPromptSent: (message: string | null) => void;
   onFirstPromptDone: (receipt: "queued") => void;
@@ -246,6 +248,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
               onPutFirstPrompt={onPutFirstPrompt}
               onFirstPromptFailed={onFirstPromptFailed}
               firstPromptSent={firstPromptSent}
+              firstPromptLevel={firstPromptLevel}
               firstPromptMessage={firstPromptMessage}
               onFirstPromptSent={onFirstPromptSent}
               onFirstPromptDone={onFirstPromptDone}
@@ -333,6 +336,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const sending = useRef<string | null>(null);
   // With it, that message was started from an imported chat (Continue in chela): the sent text is long context and the bubble shows this instead.
   const sendingShown = useRef<PromptDisplay | undefined>(undefined);
+  const sendingLevel = useRef<SafetyLevel | null>(null);
   // The bot that message was started for (#356), so the new task can show it.
   const sendingBot = useRef<string | null>(null);
   const [botByTask, setBotByTask] = useState<Record<TaskId, string>>({});
@@ -345,7 +349,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // Held per task, owned by that task id and nothing else: a later create, or any draft, can never overwrite it.
   // `sent`: the task's socket took it (written, not yet receipted). `failed`: no receipt will come: shown as a card, as
   // "not sent" when it was never written, or as "may not have been received" when it was. A held copy never blocks Home.
-  type Held = { text: string; shown?: PromptDisplay; sent?: boolean; failed?: boolean; message?: string | null };
+  type Held = { text: string; shown?: PromptDisplay; /** The level the task was asked to start with. */ level: SafetyLevel | null; sent?: boolean; failed?: boolean; message?: string | null };
   const [held, setHeld] = useState<Record<string, Held>>({});
   const patchHeld = (task: string, patch: (now: Held) => Held | null) => setHeld((all) => {
     const now = all[task];
@@ -687,6 +691,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       // A task started from Home: hand it the message Home was holding.
       const text = sending.current!;
       const shown = sendingShown.current;
+      const level = sendingLevel.current;
       sending.current = null;
       setHomeSending(false);
       const botId = sendingBot.current;
@@ -702,7 +707,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       // the message are taken out: ones held for another folder stay.
       if (!shown || shown.files) setDraft("");
       if (shown?.files) setHomeFiles(NO_ATTACHMENTS);
-      setHeld((all) => ({ ...all, [added.task]: { text, ...(shown && { shown }) } }));
+      setHeld((all) => ({ ...all, [added.task]: { text, level, ...(shown && { shown }) } }));
     }
     if (followedRow) {
       const from = followed?.from;
@@ -1063,6 +1068,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     follow.current = null;
     sending.current = text;
     sendingShown.current = shown;
+    // What `startIn` asks the task to be, kept as the loosest its first message may run at.
+    sendingLevel.current = safetyMode !== "choose" ? null : { sandbox: all ? "allow-all" : target?.sandbox ?? preset, ask: !all && askAvailable !== undefined && ask === true };
     sendingBot.current = target?.botId ?? null;
     sendingAll.current = all;
     setHomeSending(true);
@@ -1347,13 +1354,14 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           firstPrompt={held[task.task]?.text ?? null}
           firstPromptDisplay={held[task.task]?.shown}
           firstPromptSent={held[task.task]?.sent === true}
+          firstPromptLevel={held[task.task]?.level}
           firstPromptFailed={held[task.task]?.failed === true}
           firstPromptWritten={held[task.task]?.sent === true}
           boxEmpty={homeBoxEmpty}
           onPutFirstPrompt={() => putNoticeInBox(task.task)}
           onFirstPromptFailed={() => patchHeld(task.task, (now) => (now.failed ? now : { ...now, failed: true }))}
           firstPromptMessage={held[task.task]?.message ?? null}
-          onFirstPromptSent={(message) => patchHeld(task.task, (now) => (now.sent ? now : { ...now, sent: true, message }))}
+          onFirstPromptSent={(message) => patchHeld(task.task, (now) => (now.sent && now.message === message ? now : { ...now, sent: true, message }))}
           onFirstPromptDone={() => patchHeld(task.task, () => null)}
           onDismissFirstPrompt={() => patchHeld(task.task, () => null)}
           onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}

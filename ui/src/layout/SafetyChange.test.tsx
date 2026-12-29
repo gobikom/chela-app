@@ -29,8 +29,8 @@ function managed(host: object = {}) {
   }));
   const task = () => sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   const frame = (value: object) => act(() => task().frame(value));
-  const state = (more: object = {}) => frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, ...more });
-  const sent = () => task().sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => String(c.type).includes("safety"));
+  const state = (more: object = {}) => frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: (task().sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
+  const sent = () => task().sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => String(c.type).includes("safety")).map(({ id: _, ...c }) => c);
   act(() => task().onopen?.());
   frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null });
   const saved = () => management.sent.filter((line) => line.includes("ask_commands"));

@@ -1279,7 +1279,7 @@ async fn drive(
     // What became of a prompt that did not go straight to chela: told to the window that sent it.
     let tell = |ticket: Option<Ticket>, state: PromptFate| match ticket {
         Some(Ticket { socket, id }) => emit(UiEvent::ManagedPromptState { socket, id, state }),
-        None if state == PromptFate::NotSent => emit(UiEvent::Error {
+        None if matches!(state, PromptFate::NotSent | PromptFate::OverLimit) => emit(UiEvent::Error {
             code: "input_rejected".into(),
             id: None,
         }),
@@ -1556,11 +1556,20 @@ async fn drive(
                 };
                 // The last word on the access a prompt was sent with (#568), whether it was held or not.
                 // A chat whose level is not known cannot keep a promise about it.
-                if let UiCommand::Prompt { limit: Some(limit), ticket, .. } = &command
-                    && changer.as_ref().is_none_or(|c| c.running().allows_more_than(*limit))
-                {
-                    tell(*ticket, PromptFate::NotSent);
-                    continue;
+                if let UiCommand::Prompt { limit: Some(limit), ticket, .. } = &command {
+                    match &changer {
+                        None => {
+                            tell(*ticket, PromptFate::NotSent);
+                            continue;
+                        }
+                        Some(c) if c.running().allows_more_than(*limit) => {
+                            // Where chela stands, first: the page sends it again only after reading that.
+                            emit(c.safety.event(None));
+                            tell(*ticket, PromptFate::OverLimit);
+                            continue;
+                        }
+                        Some(_) => {}
+                    }
                 }
                 n += 1;
                 let sent = match command {
@@ -1617,7 +1626,7 @@ async fn drive(
                         }
                         result
                     }
-                    UiCommand::SetSafety { sandbox, ask, confirm_allow_all, drop_asking } => {
+                    UiCommand::SetSafety { sandbox, ask, confirm_allow_all, id } => {
                         match changer.as_mut() {
                             Some(c) => match c.safety.pick(sandbox, ask, confirm_allow_all) {
                                 Ok(()) => {
@@ -1630,17 +1639,14 @@ async fn drive(
                                         state.published.send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
                                     }
                                     // A held prompt keeps its limit, made stricter by a stricter pick.
-                                    // Only the person takes it higher: the level in use raises it to
-                                    // that, "without asking" drops the asking alone.
+                                    // Nothing here raises one: the page does, by sending it again.
                                     let picked = SafetyLevel { sandbox, ask: ask && sandbox != SandboxPreset::AllowAll };
-                                    let taken_back = !drop_asking && picked == c.safety.level;
-                                    let running = c.running();
-                                    for limit in limits_of(&mut held) {
-                                        if drop_asking {
-                                            limit.ask = false;
+                                    for command in &mut held {
+                                        if let UiCommand::Prompt { limit: Some(limit), .. } = command {
+                                            *limit = limit.strictest(picked);
                                         }
-                                        *limit = if taken_back { running } else { limit.strictest(picked) };
                                     }
+                                    c.safety.heard = id.or(c.safety.heard);
                                     state.safety.send_replace(Some(c.safety.event(None)));
                                 }
                                 Err(code) => fail(code),
@@ -1649,11 +1655,10 @@ async fn drive(
                         }
                         Ok(())
                     }
-                    UiCommand::CancelSafety {} => {
+                    UiCommand::CancelSafety { id } => {
                         if let Some(c) = changer.as_mut() {
                             c.safety.cancel();
-                            let running = c.running();
-                            limits_of(&mut held).for_each(|limit| *limit = running);
+                            c.safety.heard = id.or(c.safety.heard);
                             state.safety.send_replace(Some(c.safety.event(None)));
                         }
                         Ok(())
@@ -1924,14 +1929,6 @@ async fn drive(
         return;
     }
     stop(StopRequest::DriverEnded);
-}
-
-/// The limits of the prompts that are held.
-fn limits_of(held: &mut VecDeque<UiCommand>) -> impl Iterator<Item = &mut SafetyLevel> {
-    held.iter_mut().filter_map(|command| match command {
-        UiCommand::Prompt { limit, .. } => limit.as_mut(),
-        _ => None,
-    })
 }
 
 /// Waits for the task's chela to be asked to close, or replaced.

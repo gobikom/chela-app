@@ -25,7 +25,7 @@ impl Task {
             sandbox,
             ask: false,
             confirm_allow_all: sandbox == AllowAll,
-            drop_asking: true,
+            id: None,
         })
         .await;
     }
@@ -52,11 +52,11 @@ async fn held_for_read_only() -> Task {
 async fn a_prompt_is_written_only_at_a_level_its_limit_allows() {
     let mut task = Task::start(&[], false).await;
     task.limited(1, "too-strict", limit(ReadOnly, false)).await;
-    task.fate(1, PromptFate::NotSent).await;
+    task.fate(1, PromptFate::OverLimit).await;
     // Asking was promised and is not in effect.
     task.limited(2, "unasked", limit(WorkspaceWrite, true))
         .await;
-    task.fate(2, PromptFate::NotSent).await;
+    task.fate(2, PromptFate::OverLimit).await;
     task.limited(3, "as-is", limit(WorkspaceWrite, false)).await;
     task.turn_ends().await;
     // No limit: nothing is looked at.
@@ -81,7 +81,7 @@ async fn a_chela_started_again_at_another_level_is_judged_by_that_one() {
     task.pick(AllowAll).await;
     task.changed_to("allow-all").await;
     task.limited(2, "second", limit(ReadOnly, false)).await;
-    task.fate(2, PromptFate::NotSent).await;
+    task.fate(2, PromptFate::OverLimit).await;
     assert_eq!(task.sent_to("first"), ["read-only"]);
     assert_eq!(task.sent_to("second"), Vec::<String>::new());
 }
@@ -94,7 +94,7 @@ async fn a_looser_pick_never_raises_a_held_prompts_limit() {
         .await;
     task.touch("end-helper");
     task.changed_to("allow-all").await;
-    task.fate(1, PromptFate::NotSent).await;
+    task.fate(1, PromptFate::OverLimit).await;
     assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
 }
 
@@ -108,7 +108,7 @@ async fn a_stricter_pick_lowers_a_held_prompts_limit_and_keeps_it_when_it_fails(
     task.fate(1, PromptFate::Held).await;
     task.pick(ReadOnly).await;
     task.touch("end-helper");
-    task.fate(1, PromptFate::NotSent).await;
+    task.fate(1, PromptFate::OverLimit).await;
     assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
 }
 
@@ -131,7 +131,7 @@ async fn a_refused_pick_changes_no_limit() {
         sandbox: AllowAll,
         ask: false,
         confirm_allow_all: false,
-        drop_asking: false,
+        id: None,
     })
     .await;
     assert_eq!(task.error().await, "confirm_required");
@@ -142,25 +142,23 @@ async fn a_refused_pick_changes_no_limit() {
 }
 
 #[tokio::test]
-async fn picking_the_level_in_use_takes_the_change_back_and_raises_the_held_prompt_to_it() {
+async fn picking_the_level_in_use_takes_the_change_back_and_raises_no_limit() {
     let mut task = held_for_read_only().await;
     task.pick(WorkspaceWrite).await;
-    task.fate(1, PromptFate::Sent).await;
-    task.turn_ends().await;
-    assert_eq!(task.sent_to("meanwhile"), ["workspace-write"]);
+    task.fate(1, PromptFate::OverLimit).await;
+    assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
 }
 
 #[tokio::test]
-async fn cancelling_the_change_raises_the_held_prompt_to_the_level_in_use() {
+async fn cancelling_the_change_raises_no_limit() {
     let mut task = held_for_read_only().await;
-    task.send(UiCommand::CancelSafety {}).await;
-    task.fate(1, PromptFate::Sent).await;
-    task.turn_ends().await;
-    assert_eq!(task.sent_to("meanwhile"), ["workspace-write"]);
+    task.send(UiCommand::CancelSafety { id: None }).await;
+    task.fate(1, PromptFate::OverLimit).await;
+    assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
 }
 
 #[tokio::test]
-async fn without_asking_drops_only_the_asking_from_a_held_prompt() {
+async fn a_pick_without_asking_does_not_take_the_asking_from_a_held_prompt() {
     let mut task = Task::start(&[], false).await;
     task.prompt("HELPER").await;
     task.turn_ends().await;
@@ -169,9 +167,8 @@ async fn without_asking_drops_only_the_asking_from_a_held_prompt() {
     task.fate(1, PromptFate::Held).await;
     task.pick_without_asking(ReadOnly).await;
     task.touch("end-helper");
-    task.fate(1, PromptFate::Sent).await;
-    task.turn_ends().await;
-    assert_eq!(task.sent_to("meanwhile"), ["read-only"]);
+    task.fate(1, PromptFate::OverLimit).await;
+    assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
 }
 
 /// The same for the level in use: it is not the take-back that raises the sandbox.
@@ -181,7 +178,7 @@ async fn without_asking_at_the_level_in_use_keeps_a_stricter_sandbox_limit() {
     task.limited(1, "meanwhile", limit(ReadOnly, true)).await;
     task.fate(1, PromptFate::Held).await;
     task.pick_without_asking(WorkspaceWrite).await;
-    task.fate(1, PromptFate::NotSent).await;
+    task.fate(1, PromptFate::OverLimit).await;
     assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
 }
 
@@ -200,4 +197,29 @@ async fn a_stricter_pick_made_while_chela_starts_is_heard_before_the_held_prompt
     task.fate(1, PromptFate::Sent).await;
     task.turn_ends().await;
     assert_eq!(task.sent_to("meanwhile"), ["read-only"]);
+}
+
+#[tokio::test]
+async fn the_report_names_the_last_pick_or_cancel_taken() {
+    let mut task = waiting(ReadOnly).await;
+    task.send(UiCommand::SetSafety {
+        sandbox: AllowAll,
+        ask: false,
+        confirm_allow_all: false,
+        id: Some(4),
+    })
+    .await;
+    assert_eq!(task.error().await, "confirm_required");
+    task.send(UiCommand::SetSafety {
+        sandbox: ReadOnly,
+        ask: false,
+        confirm_allow_all: false,
+        id: Some(5),
+    })
+    .await;
+    // The refused one was never "heard".
+    task.state("heard", |s| s["heard"] == 5).await;
+    task.send(UiCommand::CancelSafety { id: Some(6) }).await;
+    task.state("cancelled", |s| s["heard"] == 6 && s["pending"].is_null())
+        .await;
 }

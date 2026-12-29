@@ -19,8 +19,8 @@ export type UiCommand =
   /** Change the task's model from the next turn. The host checks `model` against its own list; the one reply is `model_switch_result` with the same `request`. */
   | { type: "set_model"; model: string; request: string }
   /** Change this task's Safety level (#559). `confirm_allow_all` must be true for Allow all, every time. */
-  | { type: "set_safety"; sandbox: SandboxPreset; ask: boolean; confirm_allow_all: boolean; /** "Try again without asking" (#568): held prompts lose only the asking of their limit. */ drop_asking?: true }
-  | { type: "cancel_safety" }
+  | { type: "set_safety"; sandbox: SandboxPreset; ask: boolean; confirm_allow_all: boolean; /** The page's number for it: the `safety` state says the last one read. */ id?: number }
+  | { type: "cancel_safety"; id?: number }
   /** Stop the reply and make the waiting change now. */
   | { type: "safety_now" }
   | { type: "dismiss_safety" };
@@ -140,7 +140,7 @@ export type SafetyLevel = { sandbox: SandboxPreset; ask: boolean };
 export const SAFETY_OUTCOMES = ["kept", "lost", "cannot_ask", "ask_unanswered"] as const;
 export type SafetyFailure = { level: SafetyLevel; outcome: (typeof SAFETY_OUTCOMES)[number] };
 
-const PROMPT_FATES = ["held", "sent", "not_sent", "unsure"] as const;
+const PROMPT_FATES = ["held", "sent", "not_sent", "unsure", "over_limit"] as const;
 export type PromptFate = (typeof PROMPT_FATES)[number];
 
 export type UiEvent =
@@ -250,7 +250,7 @@ export type UiEvent =
    * The whole Safety state of a task whose level can change (#559): `level` is what the running chela was started with,
    * `pending` waits for the reply to end, `changing` is being made now.
    */
-  | { type: "safety"; changeable: boolean; level: SafetyLevel; pending: SafetyLevel | null; changing: SafetyLevel | null; failed: SafetyFailure | null; on_command: boolean; command_left: boolean; ask_before: boolean | null }
+  | { type: "safety"; changeable: boolean; level: SafetyLevel; pending: SafetyLevel | null; changing: SafetyLevel | null; failed: SafetyFailure | null; on_command: boolean; command_left: boolean; ask_before: boolean | null; heard?: number | null }
   /** What became of one of this socket's prompts that did not go straight to chela; `id` is its `managed_prompt` number. */
   | { type: "managed_prompt_state"; id: number; state: PromptFate }
   /**
@@ -364,7 +364,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
   skill_info: { id: "string", status: "string", description: "string?" },
-  safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null", on_command: "boolean", command_left: "boolean", ask_before: "boolean|null" },
+  safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null", on_command: "boolean", command_left: "boolean", ask_before: "boolean|null", heard: "number|null" },
   managed_prompt_state: { id: "count", state: "prompt-fate" },
   safety_changed: { left_allow_all: "boolean", may_run: "boolean", level: "safety-level" },
   error: { code: "string", id: "string?" },
@@ -522,6 +522,7 @@ const fieldOk = (value: unknown, field: Field) => {
   if (field === "boolean?") return value === undefined || typeof value === "boolean";
   if (field === "string?") return value === undefined || typeof value === "string";
   if (field === "string|null") return value === null || typeof value === "string";
+  if (field === "number|null") return value === null || typeof value === "number";
   if (field === "string[]") return Array.isArray(value) && value.every((item) => typeof item === "string");
   // A Rust `u32`: a non-negative integer.
   if (field === "count") return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -678,7 +679,7 @@ function classifyInner(raw: string): Classified {
   if (type === "safety") {
     return {
       kind: "known",
-      event: { type, changeable: record.changeable === true, level: readSafetyLevel(record.level)!, pending: readOptionalLevel(record.pending)!, changing: readOptionalLevel(record.changing)!, failed: readSafetyFailure(record.failed)!, on_command: record.on_command === true, command_left: record.command_left === true, ask_before: typeof record.ask_before === "boolean" ? record.ask_before : null },
+      event: { type, changeable: record.changeable === true, level: readSafetyLevel(record.level)!, pending: readOptionalLevel(record.pending)!, changing: readOptionalLevel(record.changing)!, failed: readSafetyFailure(record.failed)!, on_command: record.on_command === true, command_left: record.command_left === true, ask_before: typeof record.ask_before === "boolean" ? record.ask_before : null, heard: typeof record.heard === "number" ? record.heard : null },
     };
   }
   if (type === "safety_changed") return { kind: "known", event: { type, left_allow_all: record.left_allow_all === true, may_run: record.may_run === true, level: readSafetyLevel(record.level)! } };

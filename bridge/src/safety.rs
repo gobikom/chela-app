@@ -401,6 +401,8 @@ pub(crate) struct Safety {
     /// What a waiting change said about asking when Allow all was picked in its place.
     replaced_ask: Option<bool>,
     failed: Option<SafetyFailure>,
+    /// The number of the last pick or cancel taken.
+    pub(crate) heard: Option<u64>,
 }
 
 impl Safety {
@@ -415,6 +417,7 @@ impl Safety {
             ask_before: (level.sandbox != SandboxPreset::AllowAll).then_some(level.ask),
             replaced_ask: None,
             failed: None,
+            heard: None,
         }
     }
 
@@ -545,6 +548,7 @@ impl Safety {
                 }) => self.replaced_ask.or(self.ask_before),
                 _ => self.ask_before,
             },
+            heard: self.heard,
         }
     }
 }

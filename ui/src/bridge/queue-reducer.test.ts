@@ -67,7 +67,8 @@ function run(w: World): void {
   for (let i = 0; ; i++) {
     if (i > 8) throw new Error("the page did not come to rest");
     const busy = w.out !== null || w.replying;
-    if (w.page.busy !== busy) dispatch(w, { type: "busy", busy });
+    const holding = w.out !== null || w.bridge.held.length > 0;
+    if (w.page.busy !== busy || w.page.holding !== holding) dispatch(w, { type: "busy", busy, holding });
     const step = nextStep(w.page);
     if (!step) return;
     if (step.do === "ask") {
@@ -227,6 +228,16 @@ const person: Move[] = [
     made(w);
   }]),
   ["cancel", (w) => w.page.wanted !== null, cancel],
+  ["clear", (w) => w.page.paused !== null, (w) => {
+    const o = w.o;
+    for (const item of w.page.items) o.fate[item.id] = "removed";
+    if (o.pick && !within(o.pick, o.shown)) {
+      o.pick = null;
+      o.undo = null;
+      o.goal = w.bridge.pending || w.bridge.changing || w.toBridge.some((c) => "set" in c) ? null : w.bridge.level;
+    }
+    dispatch(w, { type: "clear" });
+  }],
   ["retry", (w) => w.page.failed, (w) => { dispatch(w, { type: "retry" }); }],
   ["without asking", (w) => w.page.failed && w.page.wanted?.ask === true, (w) => {
     const o = w.o;

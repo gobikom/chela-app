@@ -272,12 +272,14 @@ it("closing with a message chela's side still holds asks too, and it is saved as
 });
 
 const EDIT = { sandbox: "workspace-write", ask: false };
+/** Commands without their numbers. */
+const unnumbered = (commands: object[]) => commands.map((command) => { const { id: _, ...rest } = command as { id?: unknown; type: string }; return rest; });
 
 it("a looser Safety level picked while messages wait is a row in their order, made by the same command, and can be cancelled", async () => {
   const world = app();
   const u = userEvent.setup();
-  const safety = (more: object = {}) => world.frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, ...more });
-  const sent = () => world.commands().filter((c) => c.type.includes("safety"));
+  const safety = (more: object = {}) => world.frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: (world.commands().filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
+  const sent = () => unnumbered(world.commands().filter((c) => c.type.includes("safety")));
   safety();
   await replying(world, u);
   await u.type(world.box(), "second{Enter}");
@@ -336,10 +338,10 @@ it("a model picked while messages wait is a row in their order, made by the same
 async function safetyWorld(level: { sandbox: string; ask: boolean } = EDIT) {
   const world = app();
   const u = userEvent.setup();
-  const safety = (now: { sandbox: string; ask: boolean }, more: object = {}) => world.frame({ type: "safety", changeable: true, level: now, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, ...more });
+  const safety = (now: { sandbox: string; ask: boolean }, more: object = {}) => world.frame({ type: "safety", changeable: true, level: now, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: (world.commands().filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
   safety(level);
   await replying(world, u);
-  const sent = () => world.commands().filter((c) => c.type === "set_safety") as unknown as { sandbox: string }[];
+  const sent = () => unnumbered(world.commands().filter((c) => c.type === "set_safety")) as unknown as { sandbox: string }[];
   const chip = () => screen.getByRole("button", { name: /^Safety for this task:/ });
   const pick = async (name: RegExp) => {
     await u.click(chip());
@@ -555,7 +557,7 @@ it("closing a file notice does not take the focus from where the person has gone
   let spy: ReturnType<typeof vi.spyOn> | undefined;
   try {
     const world = app();
-    world.frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null });
+    world.frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: null });
     const u = userEvent.setup();
     const close = async () => {
       await u.click(world.panel().getByRole("button", { name: "Add files" }));
@@ -581,7 +583,7 @@ it("closing a file notice does not take the focus from where the person has gone
 
 const READ = { sandbox: "read-only", ask: false };
 const ALL = { sandbox: "allow-all", ask: false };
-const safetyCommands = (world: ReturnType<typeof app>) => world.commands().filter((c) => c.type.includes("safety")) as unknown as { type: string; sandbox?: string; ask?: boolean }[];
+const safetyCommands = (world: ReturnType<typeof app>) => unnumbered(world.commands().filter((c) => c.type.includes("safety"))) as unknown as { type: string; sandbox?: string; ask?: boolean }[];
 const menu = () => screen.getByRole("dialog", { name: en["ctx.safety_label"] });
 
 it("a choice that waits for a background command holds what waits, and says it waits for the command", async () => {

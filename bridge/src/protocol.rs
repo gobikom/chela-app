@@ -79,6 +79,8 @@ pub enum PromptFate {
     Sent,
     /// chela never got it.
     NotSent,
+    /// chela never got it: it runs looser than the prompt's `limit`. The page keeps it for later (#568).
+    OverLimit,
     /// Written, or partly written, to a chela that was replaced before it started a turn for it.
     Unsure,
 }
@@ -144,13 +146,15 @@ pub enum UiCommand {
         /// Required to pick Allow all, at every pick.
         #[serde(default)]
         confirm_allow_all: bool,
-        /// "Try again without asking": held prompts no longer need chela to ask, and keep the rest of their
-        /// limit (#568).
+        /// The window's number for this command; the Safety report names the last one read (`heard`).
         #[serde(default)]
-        drop_asking: bool,
+        id: Option<u64>,
     },
     /// Drop the waiting Safety change.
-    CancelSafety {},
+    CancelSafety {
+        #[serde(default)]
+        id: Option<u64>,
+    },
     /// Stop what is running and make the waiting change now.
     SafetyNow {},
     /// Close the notice of a change that failed.
@@ -710,6 +714,8 @@ pub enum UiEvent {
         /// Whether this chat was asking, or was to ask, when it last had a level that can.
         /// `None`: it started at Allow all. Used when a change leaves Allow all.
         ask_before: AskBefore,
+        /// The `id` of the last pick or cancel taken from a window: what it asked for is in this report.
+        heard: Option<u64>,
     },
     /// The level changed; a line for the transcript.
     /// What became of a prompt of one window that did not go straight to chela (#559).

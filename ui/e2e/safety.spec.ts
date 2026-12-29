@@ -29,7 +29,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       const bridge = await installFakeBridge(page, { ask: { available: true, language: lang, openTask: true } });
       const shot = async (name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${lang}-${scheme}.png` }); };
-      const state = (more: object = {}) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, ...more });
+      const state = (more: object = {}) => bridge.push({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: (bridge.sent.filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
       const picks = () => bridge.sent.filter((c) => String(c.type).includes("safety"));
       await page.goto(MANAGED_ROUTE);
       const chip = page.locator('[data-chip="safety"]');
