@@ -53,8 +53,8 @@ if [ -n "${FAKE_REPLY:-}" ]; then
       *) echo "prompt mismatch" >> "$FAKE_SEEN" ;;
     esac
   done
-  # EOF = the app closed its pipe. FAKE_EOF_BACKSTOP=<s> (abort cleanup only): exit after that delay, which
-  # must exceed the 8 s the app gives chela before killing it so only the app's own stop can satisfy that check.
+  # EOF = the app closed its pipe. FAKE_EOF_BACKSTOP=<s>: exit after that delay. Where an arm proves the app's
+  # own stop it exceeds the 8 s the app gives chela before killing it (abort cleanup only); multi and natural use 1.
   if [ -n "${FAKE_EOF_TRACE:-}" ]; then printf '%s\n' "$$" > "$FAKE_EOF_TRACE.$$" || exit 3; fi
   [ -z "${FAKE_EOF_BACKSTOP:-}" ] || exec sleep "$FAKE_EOF_BACKSTOP"
   while :; do sleep 1; done

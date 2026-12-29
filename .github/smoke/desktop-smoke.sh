@@ -390,7 +390,7 @@ errcase() {
         [ ! -e "$CHELA_APP_SMOKE_TOKEN_FILE" ] || fail "$tag: a launch token marker exists although startup was refused"
         # Normal user close: Setup closes, the app exits 0 on its own (no signal).
         echo close-setup > "$CHELA_APP_SMOKE_ACT_FILE"
-        gone "$pid" 100 || fail "$tag: the app is still running 15 s after Setup was closed"
+        gone "$pid" 100 || fail "$tag: the app is still running 10 s after Setup was closed"
         # waitp collects the status and retires the pid before any check, so a nonzero exit is not followed by a signal.
         waitp "$pid"; local rc=$?; reaped=1
         [ "$rc" = 0 ] || fail "$tag: the app exited with $rc after Setup was closed"
