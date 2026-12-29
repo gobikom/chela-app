@@ -108,7 +108,7 @@ async fn a_stricter_pick_lowers_a_held_prompts_limit_and_keeps_it_when_it_fails(
     task.fate(1, PromptFate::Held).await;
     task.pick(ReadOnly).await;
     task.touch("end-helper");
-    task.fate(1, PromptFate::OverLimit).await;
+    task.fate(1, PromptFate::NotSent).await;
     assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
 }
 
@@ -154,6 +154,9 @@ async fn cancelling_the_change_raises_no_limit() {
     let mut task = held_for_read_only().await;
     task.send(UiCommand::CancelSafety { id: None }).await;
     task.fate(1, PromptFate::OverLimit).await;
+    // Where chela stands is told after it: the page sends again only once it has read that.
+    task.until("where chela stands", |e| frame(e)["type"] == "safety")
+        .await;
     assert_eq!(task.sent_to("meanwhile"), Vec::<String>::new());
 }
 

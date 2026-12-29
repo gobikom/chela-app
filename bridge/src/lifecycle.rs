@@ -1279,10 +1279,12 @@ async fn drive(
     // What became of a prompt that did not go straight to chela: told to the window that sent it.
     let tell = |ticket: Option<Ticket>, state: PromptFate| match ticket {
         Some(Ticket { socket, id }) => emit(UiEvent::ManagedPromptState { socket, id, state }),
-        None if matches!(state, PromptFate::NotSent | PromptFate::OverLimit) => emit(UiEvent::Error {
-            code: "input_rejected".into(),
-            id: None,
-        }),
+        None if matches!(state, PromptFate::NotSent | PromptFate::OverLimit) => {
+            emit(UiEvent::Error {
+                code: "input_rejected".into(),
+                id: None,
+            })
+        }
         None => {}
     };
     // Held prompts, and those waiting in the channel, go back to the person: none reaches chela.
