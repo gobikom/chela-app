@@ -1,7 +1,7 @@
 //! One chat stays one chat: continue, crash, failed save, Remove, Clear. No sleeps and no chela.
 use super::*;
-use crate::chat_history::CLOSED_LIMIT;
 use crate::chat_history::resume::ContinueState;
+use crate::chat_history::{CLOSED_LIMIT, info_reply};
 
 const SESSION: &str = "sess-1";
 
@@ -496,4 +496,56 @@ fn a_link_file_is_owner_only_holds_no_text_and_a_damaged_one_is_dropped() {
     // As an older build would: two chats, nothing lost.
     assert_eq!(f.rows().len(), 2);
     assert_eq!(f.files("link-"), 0);
+}
+
+/// The copy box's folder: the whole path stays on this side, and only for a chat that can be carried on now.
+#[test]
+fn the_chats_own_folder_is_looked_up_only_while_it_can_be_carried_on() {
+    let f = Fixture::new(40);
+    let path = f
+        .store
+        .continue_folder_path(&id(40))
+        .expect("can be carried on");
+    assert_eq!(path, f.store.engine(&id(40)).unwrap().folder());
+
+    let claim = f.store.claim(&id(40)).unwrap();
+    assert_eq!(f.store.continue_folder_path(&id(40)), None, "open again");
+    drop(claim);
+
+    assert_eq!(f.store.continue_folder_path(&id(41)), None, "no such chat");
+}
+
+/// What the page gets for it is the display form under home, checked by the new-task folder policy; a folder that
+/// is gone, or not an ordinary one, gives nothing.
+#[tokio::test]
+async fn the_page_gets_the_folder_in_display_form_or_nothing() {
+    let f = Fixture::new(42);
+    let path = f.store.continue_folder_path(&id(42)).unwrap();
+    let home = Path::new(&path).parent().unwrap().to_path_buf();
+    let chip = crate::chat_sources::continue_folder(home.clone(), path.clone()).await;
+    assert_eq!(chip.as_deref(), Some("~/work"));
+    let reply = info_reply(
+        ContinueState::Yes,
+        Some("work".into()),
+        Some(path.clone()),
+        Some(home.clone()),
+    )
+    .await;
+    let sent = serde_json::to_string(&reply).unwrap();
+    assert!(sent.contains("\"chip\":\"~/work\""), "{sent}");
+    assert!(!sent.contains(home.to_str().unwrap()), "no full path");
+
+    std::fs::remove_dir_all(&path).unwrap();
+    let reply = info_reply(
+        ContinueState::Gone,
+        Some("work".into()),
+        Some(path),
+        Some(home),
+    )
+    .await;
+    assert!(
+        serde_json::to_string(&reply)
+            .unwrap()
+            .contains("\"chip\":null")
+    );
 }

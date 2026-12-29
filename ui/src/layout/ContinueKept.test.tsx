@@ -26,7 +26,7 @@ function host(chats: StoredChat[] = [chat()]) {
   vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: chats.map(summaryOf), restored: [] });
   vi.mocked(getHistory).mockImplementation(async (id) => chats.find((c) => c.id === id) ?? "failed");
 }
-const says = (state: ContinueInfo["state"], folder: string | null = "shop") => vi.mocked(continueInfo).mockResolvedValue({ state, folder });
+const says = (state: ContinueInfo["state"], folder: string | null = "shop", chip: string | null = state === "yes" ? "~/shop" : null) => vi.mocked(continueInfo).mockResolvedValue({ state, folder, chip });
 
 beforeEach(async () => {
   await i18n.changeLanguage("en");
@@ -379,5 +379,93 @@ describe("a chat chela cannot carry on", () => {
     expect(q("[data-resume]")).toHaveTextContent(en["tabs.reason.limit"]);
     await userEvent.click(bar());
     expect(it_.creates()).toHaveLength(0);
+  });
+});
+
+const railNow = () => Array.from(document.querySelectorAll('[data-rail][aria-current="page"]')).map((el) => el.getAttribute("data-rail"));
+/** Press, the host takes it, chela refuses, the app closes the failed task. */
+async function refusedAndClosed(it_: App, reason: "unknown" | "in_use", meanwhile = () => {}) {
+  await press();
+  const request = it_.creates().at(-1)!.request as string;
+  it_.result("accepted");
+  it_.snapshot([{ task: first, request, phase: "starting" }]);
+  meanwhile();
+  it_.snapshot([{ task: first, request, phase: "failed" }], { failed: first, continue_failed: [{ task: first, reason }] });
+  await waitFor(() => expect(it_.closes()).toHaveLength(1));
+  it_.result("accepted", "close", first);
+  it_.snapshot([], { continue_failed: [{ task: first, reason }] });
+}
+const chipOfCopy = () => q('[data-continue] [data-chip="folder"]');
+
+describe("after a refusal", () => {
+  it("open somewhere else: the focus is on Try again, and the sidebar has not moved", async () => {
+    const it_ = app();
+    await openChat();
+    const before = railNow();
+    await refusedAndClosed(it_, "in_use", () => {
+      expect(railNow()).toEqual(before);
+      expect(q("[data-closed-view]")).not.toBeNull();
+    });
+    await waitFor(() => expect(q("[data-resume-retry]")).toHaveFocus());
+    expect(railNow()).toEqual(before);
+    // Said by one live region only; the focus is on the control, not on the text that region says.
+    const notice = q('[data-resume-notice="in_use"]');
+    expect(notice.closest("[aria-live]")).not.toBeNull();
+    expect(document.activeElement!.contains(notice)).toBe(false);
+  });
+
+  it("no longer remembered: the focus is on the copy's message box", async () => {
+    const it_ = app();
+    await openChat();
+    const before = railNow();
+    await refusedAndClosed(it_, "unknown");
+    await waitFor(() => expect(box()).toHaveFocus());
+    expect(railNow()).toEqual(before);
+  });
+
+  it("Try again keeps the focus on the button that says it is starting", async () => {
+    const it_ = app();
+    await openChat();
+    await refusedAndClosed(it_, "in_use");
+    await waitFor(() => expect(q("[data-resume-retry]")).toHaveFocus());
+    await userEvent.keyboard("{Enter}");
+    expect(it_.creates()).toHaveLength(2);
+    await waitFor(() => expect(bar()).toHaveFocus());
+  });
+
+  it("the focus is not taken from where the person moved it", async () => {
+    const it_ = app();
+    await openChat();
+    await refusedAndClosed(it_, "in_use", () => act(() => q('[data-rail="home"]').focus()));
+    await waitFor(() => expect(q('[data-resume-notice="in_use"]')).not.toBeNull());
+    expect(q('[data-rail="home"]')).toHaveFocus();
+  });
+});
+
+describe("the copy box's folder", () => {
+  it("starts on the chat's own folder, and says so to the host", async () => {
+    const it_ = app();
+    await openChat();
+    await refusedAndClosed(it_, "unknown");
+    await waitFor(() => expect(chipOfCopy()).toHaveTextContent("shop"));
+    expect(q("[data-resume-folder-gone]")).toBeNull();
+    await userEvent.type(box()!, "go on{Enter}");
+    expect(it_.creates().at(-1)).toMatchObject({ folder: "~/shop", folder_from_chat: true });
+  });
+
+  it("with the folder gone: Home's folder, and one line that says so", async () => {
+    says("gone");
+    app();
+    await openChat();
+    await waitFor(() => expect(q("[data-resume-folder-gone]")).toHaveTextContent(en["resume.folder_gone"]));
+    expect(chipOfCopy()).not.toHaveTextContent("shop");
+  });
+
+  it("with no usable id file: nothing is preselected and nothing is said", async () => {
+    says("no", null);
+    app();
+    await openChat();
+    await waitFor(() => expect(box()).not.toBeNull());
+    expect(q("[data-resume-folder-gone]")).toBeNull();
   });
 });

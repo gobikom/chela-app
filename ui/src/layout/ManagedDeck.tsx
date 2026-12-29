@@ -399,8 +399,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     return { id: task.task, number: numberOf(task.task), folder: folderOf(task.task), name: labels[task.task]?.name ?? null, bot: botNameOf(task.task), state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }), changes: report?.data ?? null, readOnly: report?.readOnly ?? false, allowAll: report?.allowAll ?? false, preview: report?.preview ?? null, openPreview: report?.openPreview ?? noPreview };
   }), [tasks, reports, labels, folderOf, botNameOf, numberOf]));
   const [requested, setRequested] = useState<TaskId | null>(null);
+  // "Continue this chat": the request of the task still starting behind the chat's page. It is not shown by itself.
+  const [carrying, setCarrying] = useState<string | null>(null);
   const current = tasks.find((task) => task.task === requested && (section === "tasks" || !labels[task.task]?.hidden))
-    ?? tasks.find((task) => !labels[task.task]?.hidden);
+    ?? tasks.find((task) => !labels[task.task]?.hidden && (carrying === null || task.request !== carrying));
   const ordered = orderTasks(tasks, labels);
   const displayed = ordered.filter((task) => !labels[task.task]?.hidden || task === current);
   const moveHomeAfterHide = () => {
@@ -485,17 +487,15 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       ...(modelChoice.sendId !== null && { model: modelChoice.sendId }),
       ...(askAvailable !== undefined && ask !== null && { askCommands: ask }),
     }) !== false;
-    if (sent) {
-      createSent.current = true;
-      // The chat's page stays while its task starts: without tasks open, the task view is Home only until one appears.
-      show("home");
-    }
+    if (sent) createSent.current = true;
     return sent;
-  }, [create, safetyMode, preset, modelChoice.sendId, askAvailable, ask, show]);
+  }, [create, safetyMode, preset, modelChoice.sendId, askAvailable, ask]);
+  const onContinueChip = useCallback((row: TaskId, chip: string) => setChatFolders((all) => (all[row] === chip ? all : { ...all, [row]: chip })), []);
   const onContinueTask = useCallback((id: TaskId, folder: string | null) => {
     if (folder !== null && !spoofable(folder)) setFolderByTask((all) => ({ ...all, [id]: basename(folder) }));
   }, []);
   const onContinueReady = useCallback((id: TaskId, row: TaskId) => {
+    setCarrying(null);
     // Only for someone still looking at the chat they pressed it on.
     if (viewingNow.current !== row) return;
     setWantsComposer(id);
@@ -506,7 +506,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const onContinueError = useCallback((key: string, row: TaskId) => { if (viewingNow.current !== row) setHomeError(key); }, []);
   const resume = useContinueChat({
     viewed: closedList.find((row) => row.id === viewing) ?? null, kept: history.kept, tasks, inFlight, outcome, failed: continueFailed,
-    connected, busy, stores: stores.current, create: startContinue, close, onTask: onContinueTask, onReady: onContinueReady, onStartError: onContinueError,
+    connected, busy, stores: stores.current, create: startContinue, close, onHold: setCarrying, onChip: onContinueChip, onTask: onContinueTask, onReady: onContinueReady, onStartError: onContinueError,
   });
   carriedBy.current = resume.historyOf;
   // A chat that is open again is that task, not also an Earlier chat.
@@ -1280,7 +1280,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
               aria-selected={on}
               title={all ? `${title} — ${t("safety.short.allow-all")} — ${words}` : `${title} — ${words}`}
               className={taskTabClass(on, all)}
-              tabIndex={selected ? 0 : -1}
+              tabIndex={selected || (!current && index === 0) ? 0 : -1}
               onClick={() => { setRequested(task.task); show("tasks"); }}
               onKeyDown={(event) => {
                 const { key } = event;

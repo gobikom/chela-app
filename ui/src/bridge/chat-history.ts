@@ -1,3 +1,4 @@
+import { shownFolder } from "./chat-sources";
 import { desktopInvoke } from "./desktop";
 
 /**
@@ -143,20 +144,21 @@ export async function putHistory(entry: HistoryEntry, generation: number): Promi
   return word === "saved" || word === "stale" ? word : "not_saved";
 }
 
-export type ContinueInfo = { state: "yes" | "gone" | "no"; folder: string | null };
+/** `chip`: the chat's own folder for the copy box's folder chip (`~/Work/shop`), when a new task may start in it. */
+export type ContinueInfo = { state: "yes" | "gone" | "no"; folder: string | null; chip: string | null };
 
 /**
- * Whether chela can carry this kept chat on, and the short name of its folder. The host keeps the id and the whole path:
- * neither comes to the page. Anything unexpected reads as "no" (today's copy box).
+ * Whether chela can carry this kept chat on, and its folder (short name, and for the chip). The host keeps the id and the
+ * whole path: neither comes to the page. Anything unexpected reads as "no" (today's copy box).
  */
 export async function continueInfo(id: string): Promise<ContinueInfo> {
-  const no: ContinueInfo = { state: "no", folder: null };
+  const no: ContinueInfo = { state: "no", folder: null, chip: null };
   if (!desktopInvoke()) return no;
   const answer = await ask({ action: "continue_info", id });
   if (outcome(answer) !== "continue_info" || !isRecord(answer)) return no;
   const { state, folder } = answer;
   if (state !== "yes" && state !== "gone") return no;
-  return { state, folder: typeof folder === "string" && folder !== "" ? folder : null };
+  return { state, folder: typeof folder === "string" && folder !== "" ? folder : null, chip: shownFolder(answer.chip) };
 }
 
 /** Deletes one stored chat (and, on the host, refuses any later write of it). Plain web and a host without history have nothing stored. */

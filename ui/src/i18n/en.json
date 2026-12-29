@@ -1266,6 +1266,7 @@
   "resume.busy_copy_note": "A copy reads only the recent text of this chat.",
   "resume.retry": "Try again",
   "resume.copy": "Start a copy instead",
+  "resume.folder_gone": "This chat's folder is not available. Check the folder before you send.",
   "resume.remove_note": "Removing it here does not delete the copy of the conversation that chela keeps on this computer.",
   "closed.continue_title": "Continue in chela",
   "closed.continue_placeholder": "What should chela do next? e.g. \"Finish the report we were working on\"",

@@ -158,6 +158,12 @@ impl Store {
         }
     }
 
+    /// The whole path of that folder, for [`super::info_reply`] only: it never goes to the page as it is.
+    pub(super) fn continue_folder_path(&self, chat: &str) -> Option<String> {
+        let (_, engine) = self.continuable(chat)?;
+        (!self.claimed(chat)).then(|| engine.folder().to_owned())
+    }
+
     pub(super) fn read_link(&self, journal: &str) -> Option<Link> {
         let path = self.link_path(journal);
         if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {

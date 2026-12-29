@@ -1266,6 +1266,7 @@
   "resume.busy_copy_note": "สำเนาจะอ่านแค่ข้อความช่วงท้ายของแชทนี้",
   "resume.retry": "ลองอีกครั้ง",
   "resume.copy": "เริ่มจากสำเนาแทน",
+  "resume.folder_gone": "ใช้โฟลเดอร์เดิมของแชทนี้ไม่ได้ ตรวจโฟลเดอร์ก่อนส่ง",
   "resume.remove_note": "การลบที่นี่ไม่ได้ลบสำเนาบทสนทนาที่ chela เก็บไว้ในเครื่องนี้",
   "closed.continue_title": "ทำต่อใน chela",
   "closed.continue_placeholder": "อยากให้ chela ทำอะไรต่อ เช่น \"ทำรายงานที่ค้างอยู่ให้เสร็จ\"",

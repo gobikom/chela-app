@@ -29,7 +29,7 @@ async function install(page: Page, state: "yes" | "gone" | "no", lang = "en", qu
         const { action, id: wanted } = args.request;
         if (action === "list") return { outcome: "ok", notice: "none", generation: 0, entries: load().map(({ messages, ...rest }) => ({ ...rest, messageCount: (messages as unknown[]).length })) };
         if (action === "get") return { outcome: "chat", entry: load().find((row) => row.id === wanted) };
-        if (action === "continue_info") return { outcome: "continue_info", state: continueState, folder: continueState === "no" ? null : "shop" };
+        if (action === "continue_info") return { outcome: "continue_info", state: continueState, folder: continueState === "no" ? null : "shop", chip: continueState === "yes" ? "~/shop" : null };
         return { outcome: action === "put" ? "saved" : "invalid" };
       },
     };
@@ -91,6 +91,7 @@ for (const scheme of ["light", "dark"] as const) {
           expect(creates).toHaveLength(1);
           expect(creates[0]).toMatchObject({ continue_chat: H });
           expect(creates[0]).not.toHaveProperty("folder");
+          await expect(page.getByRole("tabpanel")).not.toContainText("Downloads");
           await clean(page);
           await noOverflow(page);
           await shot(page, `3-continued-${tag}`);
@@ -108,11 +109,24 @@ for (const scheme of ["light", "dark"] as const) {
           await tabTo(page, "[data-resume-continue]");
           await page.keyboard.press("Enter");
           await expect(page.locator('[data-resume-notice="gone"]')).toContainText(text["resume.gone_title"]!);
-          await expect(page.locator("[data-continue]").getByRole("textbox")).toBeVisible();
+          await expect(page.locator("[data-continue]").getByRole("textbox")).toBeFocused();
+          await expect(page.locator('[data-continue] [data-chip="folder"]')).toContainText("shop");
+          await expect(page.locator('[data-rail="tasks"]')).toHaveAttribute("aria-current", "page");
           await expect(page.getByRole("tab")).toHaveCount(0);
           await clean(page);
           await noOverflow(page);
           await shot(page, `4-gone-${tag}`);
+        });
+
+        test("the folder is gone: the copy box starts elsewhere and says so", async ({ page }) => {
+          await installFakeBridge(page);
+          await install(page, "gone", lang);
+          await openChat(page);
+          await expect(page.locator("[data-resume-folder-gone]")).toHaveText(text["resume.folder_gone"]!);
+          await expect(page.locator('[data-continue] [data-chip="folder"]')).not.toContainText("shop");
+          await clean(page);
+          await noOverflow(page);
+          await shot(page, `8-folder-gone-${tag}`);
         });
 
         test("open somewhere else: try again, or start a copy", async ({ page }) => {
@@ -125,6 +139,8 @@ for (const scheme of ["light", "dark"] as const) {
           await expect(page.locator('[data-resume-notice="in_use"]')).toContainText(text["resume.busy_title"]!);
           await expect(page.getByRole("tab")).toHaveCount(0);
           await expect(page.locator("[data-continue]")).toHaveCount(0);
+          await expect(page.locator("[data-resume-retry]")).toBeFocused();
+          await expect(page.locator('[data-rail="tasks"]')).toHaveAttribute("aria-current", "page");
           await clean(page);
           await noOverflow(page);
           await shot(page, `5-in-use-${tag}`);

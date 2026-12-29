@@ -163,15 +163,20 @@ describe("origin of an imported chat (#492)", () => {
 });
 
 it("asks whether a chat can be carried on by history id only, and reads anything unexpected as no", async () => {
-  const invoke = desktop({ outcome: "continue_info", state: "yes", folder: "shop" });
-  expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop" });
+  const invoke = desktop({ outcome: "continue_info", state: "yes", folder: "shop", chip: "~/shop" });
+  expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop", chip: "~/shop" });
   expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "continue_info", id: id(1) } });
   desktop({ outcome: "continue_info", state: "gone", folder: null });
-  expect(await continueInfo(id(1))).toEqual({ state: "gone", folder: null });
+  expect(await continueInfo(id(1))).toEqual({ state: "gone", folder: null, chip: null });
   for (const answer of [{ outcome: "continue_info", state: "maybe" }, { outcome: "failed" }, null, "yes"]) {
     desktop(answer);
-    expect(await continueInfo(id(1))).toEqual({ state: "no", folder: null });
+    expect(await continueInfo(id(1))).toEqual({ state: "no", folder: null, chip: null });
+  }
+  // A chip with a hidden character, or that is no text, is not taken.
+  for (const chip of ["~/sh\u202eop", 7, ""]) {
+    desktop({ outcome: "continue_info", state: "yes", folder: "shop", chip });
+    expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop", chip: null });
   }
   delete w.__TAURI_INTERNALS__;
-  expect(await continueInfo(id(1))).toEqual({ state: "no", folder: null });
+  expect(await continueInfo(id(1))).toEqual({ state: "no", folder: null, chip: null });
 });

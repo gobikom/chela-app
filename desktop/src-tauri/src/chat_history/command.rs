@@ -153,6 +153,8 @@ pub(crate) enum Reply {
     ContinueInfo {
         state: ContinueState,
         folder: Option<String>,
+        /// What the copy box's folder chip may start on (`~/Work/shop`), as `continue_folder` answers.
+        chip: Option<String>,
     },
     /// More chats than one import request takes: none was read.
     TooMany,
@@ -284,7 +286,12 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
         }
         Request::ContinueInfo { id } => {
             let (state, folder) = store.continue_state(&id);
-            Reply::ContinueInfo { state, folder }
+            // The chip needs the home folder and the folder policy: the command adds it, off this lock.
+            Reply::ContinueInfo {
+                state,
+                folder,
+                chip: None,
+            }
         }
         Request::QuitReady { .. } => {
             quit::ready();

@@ -864,6 +864,24 @@ async fn continue_reply(window: &WebviewWindow, folder: String) -> command::Repl
     }
 }
 
+/// `continue_info`'s answer with the chat's own folder for the copy box, checked as `continue_folder` checks one.
+async fn info_reply(
+    state: resume::ContinueState,
+    folder: Option<String>,
+    path: Option<String>,
+    home: Option<PathBuf>,
+) -> command::Reply {
+    let chip = match (path, home) {
+        (Some(path), Some(home)) => crate::chat_sources::continue_folder(home, path).await,
+        _ => None,
+    };
+    command::Reply::ContinueInfo {
+        state,
+        folder,
+        chip,
+    }
+}
+
 /// An `import_sources` request: the files are read off the async runtime and outside the history lock.
 async fn import_reply(offered: bool, scan: u32, ids: Vec<u32>) -> command::Reply {
     if !offered {
@@ -909,12 +927,23 @@ pub(crate) async fn chat_history(
     };
     let store = Store::new(root.to_path_buf());
     // Disk I/O: off the async runtime's threads.
+    let chat = match &request {
+        command::Request::ContinueInfo { id } => Some(id.clone()),
+        _ => None,
+    };
     let done = tauri::async_runtime::spawn_blocking(move || match HISTORY.lock() {
-        Ok(mut st) => command::handle(&store, &mut st, request),
-        Err(_) => command::Reply::NotSaved,
+        Ok(mut st) => {
+            let path = chat.and_then(|id| store.continue_folder_path(&id));
+            (command::handle(&store, &mut st, request), path)
+        }
+        Err(_) => (command::Reply::NotSaved, None),
     })
     .await;
-    let reply = done.unwrap_or(command::Reply::NotSaved);
+    let (mut reply, path) = done.unwrap_or((command::Reply::NotSaved, None));
+    if let command::Reply::ContinueInfo { state, folder, .. } = reply {
+        let home = window.app_handle().path().home_dir().ok();
+        reply = info_reply(state, folder, path, home.filter(|h| h.is_absolute())).await;
+    }
     if reply.is_failure() {
         crate::stop_log::warning(command::log_line(action, reply.code()));
     }

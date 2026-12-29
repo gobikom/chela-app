@@ -1266,6 +1266,7 @@
   "resume.busy_copy_note": "副本只会读取这个对话最近的文字。",
   "resume.retry": "重试",
   "resume.copy": "改为从副本开始",
+  "resume.folder_gone": "无法使用此对话的文件夹。发送前请检查文件夹。",
   "resume.remove_note": "在这里移除，不会删除 chela 保存在这台电脑上的对话副本。",
   "closed.continue_title": "在 chela 中继续",
   "closed.continue_placeholder": "希望 chela 接下来做什么？例如“把我们在写的报告完成”",

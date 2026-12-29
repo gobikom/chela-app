@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { continueInfo, type ContinueInfo } from "../bridge/chat-history";
 import type { ClosedTask } from "../bridge/closed-tasks";
@@ -59,13 +59,17 @@ export function useContinueChat(input: {
   /** Sends the create with the app's usual Safety, model and Ask choices. False: nothing went out. */
   create: (options: Pick<CreateOptions, "continueChat" | "onRequest">) => boolean;
   close: (task: TaskId) => void;
+  /** The create with this request id went out: its task stays behind the chat's page until it is ready. */
+  onHold: (request: string | null) => void;
+  /** The chat's own folder, for the copy box's folder chip. */
+  onChip: (row: TaskId, chip: string) => void;
   /** The new task exists (its tab may be named) and, later, is ready to type in. */
   onTask: (task: TaskId, folder: string | null) => void;
   onReady: (task: TaskId, row: TaskId) => void;
   /** It failed in a way the chat's own page has no words for. */
   onStartError: (key: "home.not_started", row: TaskId) => void;
 }): ContinueChat {
-  const { viewed, kept, tasks, inFlight, outcome, failed, connected, busy, stores, create, close, onTask, onReady, onStartError } = input;
+  const { viewed, kept, tasks, inFlight, outcome, failed, connected, busy, stores, create, close, onHold, onChip, onTask, onReady, onStartError } = input;
   const history = kept && viewed?.source === "closed" ? viewed.historyId : undefined;
   const [info, setInfo] = useState<{ history: string; value: ContinueInfo } | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -73,6 +77,10 @@ export function useContinueChat(input: {
   const [result, setResult] = useState<Result | null>(null);
   const [carried, setCarried] = useState<Readonly<Record<TaskId, string>>>({});
   const refused = useRef<TaskId | null>(null);
+
+  const row = viewed?.id;
+  const chip = info !== null && info.history === history ? info.value.chip : null;
+  useEffect(() => { if (row !== undefined && chip !== null) onChip(row, chip); }, [row, chip, onChip]);
 
   useEffect(() => {
     setResult(null);
@@ -100,6 +108,7 @@ export function useContinueChat(input: {
     };
     const sent = create({ continueChat: history, onRequest: (id) => { request = id; } });
     if (!sent) { pressed.current = false; return; }
+    onHold(request);
     setPending({ ...next, request });
   }
 
@@ -189,6 +198,7 @@ export function useContinueChat(input: {
       copy={copy}
       info={known}
       starting={starting}
+      folderGone={known !== null && known.state !== "no" && known.chip === null}
       result={said}
       folder={known?.folder ?? null}
       connected={connected}
@@ -201,10 +211,12 @@ export function useContinueChat(input: {
   return { footer, open, historyOf: (task) => carried[task] };
 }
 
-function ContinueFooter({ copy, info, starting, result, folder, connected, busy, full, onPress, onCopy }: {
+function ContinueFooter({ copy, info, starting, folderGone, result, folder, connected, busy, full, onPress, onCopy }: {
   copy: ReactNode;
   info: ContinueInfo | null;
   starting: boolean;
+  /** The chat's own folder cannot start a task: the copy box shows another one, and says so. */
+  folderGone: boolean;
   result: Result | null;
   folder: string | null;
   connected: boolean;
@@ -223,6 +235,17 @@ function ContinueFooter({ copy, info, starting, result, folder, connected, busy,
   // "Start a copy instead" takes its button away with it: the message box of the copy gets the focus.
   useEffect(() => { if (chosen) box.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus(); }, [chosen]);
   const bar = !gone && !inUse && (starting || info?.state === "yes");
+  const refusal = starting || chosen ? null : gone && result !== null ? "gone" : inUse ? "in_use" : null;
+  // The control that had the focus goes away when a press starts or is refused. It moves to what stands in its place,
+  // and only from there: a person who has moved on keeps their focus.
+  const held = useRef(false);
+  useLayoutEffect(() => {
+    const at = document.activeElement;
+    const lost = at === null || at === document.body || (at !== null && box.current?.contains(at) === true);
+    const wanted = refusal === "in_use" ? "[data-resume-retry]" : refusal === "gone" ? "[data-continue] textarea" : starting && held.current ? "[data-resume-continue]" : null;
+    held.current = starting || refusal !== null;
+    if (wanted !== null && lost) box.current?.querySelector<HTMLElement>(wanted)?.focus();
+  }, [refusal, starting]);
   return (
     <div ref={box} className="flex flex-col gap-2" data-resume={starting ? "starting" : gone ? "gone" : inUse ? "in_use" : info?.state ?? "asking"}>
       {/* Always mounted, so a notice that appears is announced. */}
@@ -262,7 +285,12 @@ function ContinueFooter({ copy, info, starting, result, folder, connected, busy,
         {result?.kind === "error" ? t(result.key) : bar && !starting && reason !== null ? reason : starting ? t("resume.starting") : ""}
       </p>
       {/* Until the desktop has answered, nothing: a box that is swapped away under the person's typing would lose it. */}
-      {!starting && (gone || chosen || (!inUse && info?.state === "no")) && copy}
+      {!starting && (gone || chosen || (!inUse && info?.state === "no")) && (
+        <>
+          {folderGone && <p className="m-0 text-13 text-warn" data-resume-folder-gone>{t("resume.folder_gone")}</p>}
+          {copy}
+        </>
+      )}
     </div>
   );
 }

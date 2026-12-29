@@ -25,6 +25,9 @@ export const IMPORT_TOTAL_MAX = CLOSED_LIMIT;
 const TIME_MAX = 8.64e15;
 const TITLE_MAX = 200;
 const FOLDER_MAX = 1024;
+/** A folder the host gave to show: bounded, and nothing hidden in it. */
+export const shownFolder = (shown: unknown): string | null =>
+  typeof shown === "string" && shown !== "" && shown.length <= FOLDER_MAX && !/[\p{Cc}\p{Cf}]/u.test(shown) ? shown : null;
 /** The last part of a work folder, as the host sends it with a scan row. */
 const FOLDER_NAME_MAX = 255;
 // The host's rule for a work folder (`folder::spoofable`): no control and no format character (bidi, zero-width, BOM, tags). Any other
@@ -139,6 +142,5 @@ export async function continueFolder(folder: string): Promise<string | null> {
   if (!desktopInvoke()) return null;
   const answer = await ask({ action: "continue_folder", folder });
   if (!isRecord(answer) || answer.outcome !== "continue_folder") return null;
-  const shown = answer.folder;
-  return typeof shown === "string" && shown.length <= FOLDER_MAX && !/[\p{Cc}\p{Cf}]/u.test(shown) ? shown : null;
+  return shownFolder(answer.folder);
 }
