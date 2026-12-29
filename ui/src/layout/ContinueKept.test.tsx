@@ -596,6 +596,8 @@ describe("what the page hands the host at close", () => {
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(texts()).toEqual([]);
     expect(parts()[0]).toEqual({ kept: true, whole: false, unsent: [] });
+    // There may be new words the page never saw, so this close dates the chat.
+    expect(puts()[0]!.closedAt).toBeGreaterThan(Date.now() - 30_000);
   });
 
   it("seen from the start: only the new part is sent, never the kept part to match", async () => {

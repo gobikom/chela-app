@@ -161,8 +161,6 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     // Dropped on purpose (removed or cleared): not a failure, nothing to show.
     if (result === "stale") return;
     const row = rowFor(entry.id);
-    // Saved as a chat of its own: this row keeps what it has, which the kept chat does not.
-    if (result === "saved_apart") partial.current.delete(entry.id);
     if (row) closedTasks.markUnsaved(row.id, result === "not_saved");
     if (row && result === "saved" && partial.current.delete(entry.id)) closedTasks.unload(row.id);
     setFailed((now) => {

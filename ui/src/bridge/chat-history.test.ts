@@ -75,6 +75,15 @@ describe("chat-history bridge", () => {
     expect(await getHistory(id(1))).toBe("failed");
   });
 
+  it("lists the mark of a chat whose newest part is missing, only when the host says true", async () => {
+    const row = (n: number, cut: unknown) => ({ ...stored(n, { cut }), messages: undefined });
+    desktop({ outcome: "ok", notice: "none", entries: [row(1, true), row(2, "yes")] });
+    const listing = await listHistory();
+    if (listing === null || listing === "unavailable") throw new Error("expected a listing");
+    expect(listing.entries[0]!.cut).toBe(true);
+    expect(listing.entries[1]).not.toHaveProperty("cut");
+  });
+
   it("reads an unknown notice as none and an unknown put answer as not saved", async () => {
     desktop({ outcome: "ok", notice: "whatever", entries: [] });
     expect(await listHistory()).toEqual({ entries: [], notice: "none", generation: 0, restored: [] });
