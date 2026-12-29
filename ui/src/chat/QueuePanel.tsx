@@ -129,7 +129,7 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
       <>
         {next && <span className="block">{next}</span>}
         {line.note === "elsewhere" && line.level && <span className="block text-xs text-warn">{t("queue.elsewhere_held")}</span>}
-        {way && <Button variant="secondary" size="sm" className="mt-1 block" disabled={!open} onClick={way}>{t("safety.change.retry")}</Button>}
+        {way && <span className="mt-1 block"><Button variant="secondary" size="sm" disabled={!open} onClick={way}>{t("safety.change.retry")}</Button></span>}
       </>
     );
     // Once asked for, the Safety notice says what it waits for: a reply, or a background command.
