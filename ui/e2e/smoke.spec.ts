@@ -175,7 +175,7 @@ async function runFlow(page: Page, label: string, { screenshots = false, narrow 
   await expect(markdown.locator("a, img, [href], [src]")).toHaveCount(0);
   // The polite region is sr-only; assert its text, not its visibility.
   await expect(page.locator('[aria-live="polite"]').filter({ hasText: "Reply finished." })).toHaveText("Reply finished.");
-  expect(bridge.sent.filter((c) => c.type === "managed_prompt")).toEqual([{ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "Plan my folder" }]);
+  expect(bridge.sent.filter((c) => c.type === "managed_prompt")).toEqual([{ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "Plan my folder", limit: { sandbox: "workspace-write", ask: false } }]);
   await expectAxeClean(page, `${label}: reply finished`);
   if (screenshots) await page.screenshot({ path: "e2e/out/task-en.png" });
 

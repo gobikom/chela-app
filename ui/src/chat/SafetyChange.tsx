@@ -12,15 +12,17 @@ import { Notice } from "../ui/Notice";
  * Changing Safety in an open chat (#559). The bridge owns the level, the waiting change and whether a change is possible:
  * everything here draws what it said and sends what the person picked.
  */
+/** "Try again without asking": only the page knows what waits there to be asked for. */
+export type WithoutAsking = { type: "without_asking"; level: SafetyLevel };
 export type SafetyActions = {
   /** Pick `level`. "Allow all" asks first, every time; `opener` gets the focus back. */
   request: (level: SafetyLevel, opener: HTMLElement | null) => void;
-  send: (command: Extract<UiCommand, { type: "cancel_safety" | "safety_now" | "dismiss_safety" }>) => boolean;
+  send: (command: Extract<UiCommand, { type: "cancel_safety" | "safety_now" | "dismiss_safety" }> | WithoutAsking) => boolean;
 };
 const Actions = createContext<SafetyActions | null>(null);
 export const useSafetyActions = () => useContext(Actions);
 
-export function SafetyChangeProvider({ send, children }: { send: (command: UiCommand) => boolean; children: ReactNode }) {
+export function SafetyChangeProvider({ send, children }: { send: (command: UiCommand | WithoutAsking) => boolean; children: ReactNode }) {
   const folder = useOwner((s) => s.taskInfo?.folder ?? "");
   const [confirming, setConfirming] = useState<{ level: SafetyLevel; opener: HTMLElement | null } | null>(null);
   const request = useCallback((level: SafetyLevel, opener: HTMLElement | null) => {
@@ -113,7 +115,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
     const box = document.getElementById(composer);
     box?.focus();
     // Only this chat: the choice for new tasks stays. At the level in use this records it and clears the notice.
-    actions?.request({ sandbox: to.sandbox, ask: false }, box);
+    actions?.send({ type: "without_asking", level: to });
   };
   const waitingAsk = (to: SafetyLevel) => to.ask
     ? (onCommand ? "safety.change.waiting_ask_on_command" : "safety.change.waiting_ask_on")
@@ -146,7 +148,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
         <div role="alert" className="px-3">
             <Notice tone="bad"
               title={askOnly(failed.level) ? t("safety.change.failed_ask") : t("safety.change.failed", { level: name(failed.level.sandbox) })}
-              action={<IconButton aria-label={t("safety.change.close")} onClick={() => { toBox(); if (!open || !actions?.send({ type: "dismiss_safety" }) || failed.outcome === "lost") hide(); }}><Icon name="x" size={14} /></IconButton>}>
+              action={<IconButton aria-label={t("safety.change.close")} onClick={() => { toBox(); if (!actions?.send({ type: "dismiss_safety" }) || !open || failed.outcome === "lost") hide(); }}><Icon name="x" size={14} /></IconButton>}>
               <span>{failed.outcome === "lost" ? t("safety.change.lost") : cannotAsk
                 ? t("safety.change.cannot_ask", { level: name(level.sandbox) })
                 : unanswered

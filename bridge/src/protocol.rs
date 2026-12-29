@@ -86,6 +86,8 @@ pub enum PromptFate {
     Sent,
     /// chela never got it.
     NotSent,
+    /// chela never got it: it runs looser than the prompt's `limit`. The page keeps it for later (#568).
+    OverLimit,
     /// Written, or partly written, to a chela that was replaced before it started a turn for it.
     Unsure,
 }
@@ -107,6 +109,10 @@ pub enum UiCommand {
         /// Whom to tell if it does not go straight to chela (#559); only the managed envelope sets it.
         #[serde(skip)]
         ticket: Option<Ticket>,
+        /// The loosest level chela may be running at when this is written (#568); at any looser one it is
+        /// not written. Only the managed envelope sets it; without one, the level is not looked at.
+        #[serde(skip)]
+        limit: Option<SafetyLevel>,
     },
     /// `nonce`: the card nonce of the `approval_asked` this answers (#251). A reply whose nonce
     /// is not that of the card pending for `id` is refused with `stale_approval`.
@@ -147,9 +153,19 @@ pub enum UiCommand {
         /// Required to pick Allow all, at every pick.
         #[serde(default)]
         confirm_allow_all: bool,
+        /// Never loosen: take no looser than where the chat is heading. Sent for what a window
+        /// asks without a new pick, as it may not have heard of another window's change yet.
+        #[serde(default)]
+        tighten: bool,
+        /// The window's number for this command; the Safety report names the last one read (`heard`).
+        #[serde(default)]
+        id: Option<u64>,
     },
     /// Drop the waiting Safety change.
-    CancelSafety {},
+    CancelSafety {
+        #[serde(default)]
+        id: Option<u64>,
+    },
     /// Stop what is running and make the waiting change now.
     SafetyNow {},
     /// Close the notice of a change that failed.
@@ -157,7 +173,8 @@ pub enum UiCommand {
 }
 
 /// A Safety level: chela's preset (Allow all included) and "Ask before running commands".
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SafetyLevel {
     pub sandbox: SandboxPreset,
     pub ask: bool,
@@ -708,6 +725,8 @@ pub enum UiEvent {
         /// Whether this chat was asking, or was to ask, when it last had a level that can.
         /// `None`: it started at Allow all. Used when a change leaves Allow all.
         ask_before: AskBefore,
+        /// The `id` of the last pick or cancel taken from a window: what it asked for is in this report.
+        heard: Option<u64>,
     },
     /// The level changed; a line for the transcript.
     /// What became of a prompt of one window that did not go straight to chela (#559).
@@ -935,7 +954,8 @@ mod tests {
                 ticket: None,
                 shown: None,
                 text: "hi".into(),
-                skill: None
+                skill: None,
+                limit: None
             })
         );
         assert_eq!(
@@ -944,7 +964,8 @@ mod tests {
                 ticket: None,
                 shown: None,
                 text: "fix it".into(),
-                skill: Some("review:quick".into())
+                skill: Some("review:quick".into()),
+                limit: None
             })
         );
         // The arguments of a skill may be blank (chela's `$ARGUMENTS`); a plain prompt may not.

@@ -861,7 +861,10 @@ impl Replayed {
                 next = at;
             } else {
                 let mut added = message.clone();
-                added.prompt_status = Some(super::PromptStatus::Unknown);
+                if !(added.incomplete && added.prompt_status == Some(super::PromptStatus::Pending))
+                {
+                    added.prompt_status = Some(super::PromptStatus::Unknown);
+                }
                 before.entry(next).or_default().push(added);
             }
         }

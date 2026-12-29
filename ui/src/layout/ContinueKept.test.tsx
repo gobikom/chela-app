@@ -148,6 +148,22 @@ describe("a chat chela can carry on", () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it("keeps a never-written message visible above the continued task without sending or blocking on it", async () => {
+    host([chat({ messages: [...chat().messages!, { role: "user", text: "Still waiting", incomplete: true, promptStatus: "pending" }] })]);
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    const panel = within(q(`#panel-${first}`));
+    expect(await panel.findByText("Still waiting")).toBeVisible();
+    expect(panel.getByText(en["chat.prompt_not_sent"])).toBeVisible();
+    expect(panel.queryByText(en["chat.prompt_unknown"])).toBeNull();
+    expect(socket.sent.filter((line) => line.includes("managed_prompt"))).toEqual([]);
+    await say(socket, "A new question", "A new reply");
+    expect(await panel.findByText("A new reply")).toBeVisible();
+    expect(socket.sent.map((line) => JSON.parse(line) as { type: string; text?: string })
+      .filter((command) => command.type === "managed_prompt").map((command) => command.text)).toEqual(["A new question"]);
+  });
+
   it("closes into one row, under the same id, holding old and new messages; and can be carried on again", async () => {
     const it_ = app();
     await openChat();
@@ -641,6 +657,32 @@ describe("what the page hands the host at close", () => {
     expect(parts()[0]).toEqual({ whole: false, promptIds: [prompts[0]!.prompt_id, null, prompts[1]!.prompt_id] });
   });
 
+  it("passes the ids and never-written marks of waiting messages to the host at close", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await ask(socket, "Working now");
+    await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "Waiting one{Enter}Waiting two{Enter}");
+    await userEvent.click(q('[data-task-action="close"]'));
+    const dialog = screen.getByRole("dialog", { name: en["queue.close_title"] });
+    await userEvent.click(within(dialog).getByRole("button", { name: en["queue.close_confirm"] }));
+    it_.result("accepted", "close", first);
+    it_.snapshot([]);
+
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    const prompts = socket.sent.map((line) => JSON.parse(line) as { type: string; prompt_id: string }).filter((command) => command.type === "managed_prompt");
+    expect(prompts).toHaveLength(1);
+    expect(puts()[0]!.messages.slice(-2)).toEqual([
+      { role: "user", text: "Waiting one", incomplete: true, promptStatus: "pending" },
+      { role: "user", text: "Waiting two", incomplete: true, promptStatus: "pending" },
+    ]);
+    const part = parts()[0]!;
+    expect(part).toEqual(identified(0, true));
+    expect(part.promptIds[0]).toBe(prompts[0]!.prompt_id);
+    const ids = part.promptIds.filter((id) => id !== null);
+    expect(new Set(ids).size).toBe(3);
+  });
+
   it("a fresh page does not reuse the first prompt identity", async () => {
     const promptId = async () => {
       const { socket } = await reloaded(OTHER);
@@ -769,7 +811,11 @@ describe("what the page hands the host at close", () => {
     const socket = await carryOn(it_);
     await ask(socket, "one");
     await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "two{Enter}");
-    await close(it_);
+    await userEvent.click(q('[data-task-action="close"]'));
+    // Something still waits, so closing asks first.
+    await userEvent.click(within(screen.getByRole("dialog", { name: en["queue.close_title"] })).getByRole("button", { name: en["queue.close_confirm"] }));
+    it_.result("accepted", "close", first);
+    it_.snapshot([]);
     await waitFor(() => expect(puts()).toHaveLength(1));
     const at = texts().indexOf("two");
     expect(at).toBeGreaterThan(0);

@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
 import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles, splitFiles } from "../chat/files-prompt";
+import { NEVER_SENT, neverSent } from "./closed-tasks";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -9,7 +10,7 @@ export const ACTIVITY_LIMIT = 20;
 export type PromptStatus = "pending" | "queued" | "unknown" | "held";
 /** A prompt the bridge gave back: chela never got it (`written` false), or may not have. */
 /** `safety`: it was waiting for a Safety change, which is why it was given back. */
-export type NotSentPrompt = { id: string; promptId?: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true };
+export type NotSentPrompt = { id: string; promptId?: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true; /** Over its limit where it was to be written: the queue takes it back. */ over?: true };
 export type Message = {
   id: string; promptId?: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
@@ -341,7 +342,7 @@ export type State = {
   missed: boolean;
   markMissed: () => void;
   /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
-  seed: (earlier: readonly Pick<Message, "role" | "text" | "incomplete" | "promptStatus" | "note">[]) => void;
+  seed: (earlier: readonly Pick<Message, "promptId" | "role" | "text" | "incomplete" | "promptStatus" | "note">[]) => void;
   addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles, promptId?: string) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
@@ -537,7 +538,7 @@ export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[]
   const all = [...s.messages];
   for (const given of s.notSent) {
     const at = all.findIndex((m) => order(m.id) > order(given.id));
-    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), promptStatus: "unknown" });
+    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
   }
   return all;
 }
@@ -639,7 +640,8 @@ export function createTaskStore(): TaskStore {
       return {
         messages: s.messages.filter((m) => m !== message),
         notSent: [...s.notSent, { id, promptId: message.promptId, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
-          ...(fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) && { safety: true as const }) }],
+          ...((fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) || fate === "over_limit") && { safety: true as const }),
+          ...(fate === "over_limit" && { over: true as const }) }],
       };
     }),
     dismissNotSent: (id) => set((s) => ({ notSent: s.notSent.filter((p) => p.id !== id) })),
@@ -676,13 +678,13 @@ export function createTaskStore(): TaskStore {
     seed: (earlier) => set((s) => {
       // Negative numbers: they sort before every message made in this task (`savedMessages`).
       if (earlier.length === 0 || s.messages.some((m) => m.id.startsWith("m-"))) return {};
-      const before = earlier.map(({ role, text, incomplete, promptStatus, note }, i): Message => {
+      const before = earlier.map(({ promptId, role, text, incomplete, promptStatus, note }, i): Message => {
         const sent = role === "user" ? splitFiles(text) : null;
         return {
-          id: `m${i - earlier.length}`, role, text,
+          id: `m${i - earlier.length}`, role, text, ...(promptId && { promptId }),
           ...(incomplete === true && { incomplete }),
-          // No receipt can come for an old message any more.
-          ...(promptStatus && { promptStatus: "unknown" as const }),
+          // No receipt can come for an old message any more, but some were already known never to have been sent.
+          ...(neverSent({ role, incomplete, promptStatus }) ? NEVER_SENT : promptStatus && { promptStatus: "unknown" as const }),
           ...(sent && { files: { typed: sent.typed, list: sent.names.map((name) => ({ name, nameOnly: false })) } }),
           // Kept so that closing again saves it.
           ...(note && { note }),
@@ -841,15 +843,15 @@ export function createTaskStore(): TaskStore {
             // A replay's steps older than the ones it carries: they count in the turn's totals, though no row shows them.
             return s.running ? { stepTotal: s.stepTotal + event.steps, stepFailed: s.stepFailed + event.failed } : {};
           case "safety": {
-            const { changeable, level, pending, changing, failed, on_command, command_left, ask_before } = event;
-            const reportedSafety = { changeable, level, pending, changing, failed, on_command, command_left, ask_before };
+            const { changeable, level, pending, changing, failed, on_command, command_left, ask_before, heard } = event;
+            const reportedSafety = { changeable, level, pending, changing, failed, on_command, command_left, ask_before, heard };
             return { reportedSafety, ...agreed(s.taskInfo, s.reportedLevel, reportedSafety) };
           }
           case "safety_changed": {
             // A reply that ended with nothing in it is not drawn: a line placed after it would not be drawn either.
             // A message still waiting goes out after the change, so the line stands before it. One with no receipt yet
             // waits too: the state that says the change is done may arrive first, and the queue sends on it.
-            const shown = s.messages.filter((m) => m.promptStatus !== "held" && m.promptStatus !== "pending");
+            const shown = s.messages.filter((m) => m.id.startsWith("m-") || (m.promptStatus !== "held" && m.promptStatus !== "pending"));
             const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
             return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll: event.left_allow_all, mayRun: event.may_run }] };

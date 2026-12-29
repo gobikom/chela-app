@@ -29,8 +29,8 @@ function managed(host: object = {}) {
   }));
   const task = () => sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   const frame = (value: object) => act(() => task().frame(value));
-  const state = (more: object = {}) => frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, ...more });
-  const sent = () => task().sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => String(c.type).includes("safety"));
+  const state = (more: object = {}) => frame({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: (task().sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => typeof c.id === "number" && String(c.type).includes("safety")).at(-1)?.id as number | undefined) ?? null, ...more });
+  const sent = () => task().sent.map((line) => JSON.parse(line) as Record<string, unknown>).filter((c) => String(c.type).includes("safety")).map((c) => Object.fromEntries(Object.entries(c).filter(([key]) => key !== "id")));
   act(() => task().onopen?.());
   frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null });
   const saved = () => management.sent.filter((line) => line.includes("ask_commands"));
@@ -198,9 +198,11 @@ async function sendOne(world: ReturnType<typeof managed>, u: ReturnType<typeof u
 it("shows a held message as waiting, keeps both ways out, and notes the change before it", async () => {
   const world = managed();
   const { state, frame, sent } = world;
-  state({ pending: ALL });
+  state();
   const u = user();
   const id = await sendOne(world, u, "later please");
+  // Written before the change was waiting: chela holds it.
+  state({ pending: ALL });
   frame({ type: "managed_prompt_state", id, state: "held" });
   expect(document.querySelector("[data-prompt-held]")).toHaveTextContent(en["chat.prompt_held"]);
   expect(screen.getByTestId("chat-progress")).toHaveTextContent(en["chat.prompt_held"]);
@@ -218,7 +220,7 @@ it("shows a held message as waiting, keeps both ways out, and notes the change b
 it("offers back a message chela never got, and one it may not have, each in its own words", async () => {
   const world = managed();
   const { state, frame } = world;
-  state({ pending: ALL });
+  state();
   const u = user();
   const first_ = await sendOne(world, u, "never got this");
   frame({ type: "managed_prompt_state", id: first_, state: "held" });
@@ -329,8 +331,9 @@ it("does not claim asking that the Safety state says is off", () => {
 
 it("no longer says a message is waiting once the socket that would hear of it is gone", async () => {
   const world = managed();
-  world.state({ pending: ALL });
+  world.state();
   const id = await sendOne(world, user(), "later please");
+  world.state({ pending: ALL });
   world.frame({ type: "managed_prompt_state", id, state: "held" });
   act(() => world.task().onclose?.());
   expect(document.querySelector("[data-prompt-held]")).toBeNull();
@@ -488,8 +491,9 @@ it("Try again keeps the focus on the message box", async () => {
 
 it("says a message given back by a Safety change was waiting for it", async () => {
   const world = managed();
-  world.state({ pending: ALL });
+  world.state();
   const id = await sendOne(world, user(), "never got this");
+  world.state({ pending: ALL });
   world.frame({ type: "managed_prompt_state", id, state: "held" });
   world.frame({ type: "managed_prompt_state", id, state: "not_sent" });
   const card = document.querySelector("[data-not-sent]")!;

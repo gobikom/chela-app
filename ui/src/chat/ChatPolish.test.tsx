@@ -593,11 +593,11 @@ describe("a skill chosen or typed is sent as a skill", () => {
     chat({ send: client.send, retry: client.retry, sendPrompt });
     await u.type(box(), "/review the login page");
     await u.keyboard("{Enter}");
-    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith("the login page", { text: "/review the login page" }, "review", undefined);
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith("the login page", { text: "/review the login page" }, "review", null, expect.stringMatching(/^[a-f0-9]{32}$/));
     sendPrompt.mockClear();
     await u.type(box(), "hello");
     await u.keyboard("{Enter}");
-    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith("hello", undefined, undefined, undefined);
+    expect(sendPrompt).toHaveBeenCalledExactlyOnceWith("hello", undefined, undefined, null, expect.stringMatching(/^[a-f0-9]{32}$/));
   });
 
   it("Retry after a refused send sends the skill again", async () => {

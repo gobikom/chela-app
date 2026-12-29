@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SafetyLevel } from "../protocol";
-import { heldForSafety, MAX_QUEUED, queuedAsMessages, queueOf, tightenFirst, waitsItsTurn, type Queue, type Sender } from "./queue";
+import { MAX_QUEUED, queuedAsMessages, queueOf, waitsItsTurn, type Queue, type Sender } from "./queue";
+import { neverSent } from "./closed-tasks";
+import { isMessage } from "./queue-reducer";
 import { createTaskStore, type TaskStore } from "./store";
 
 const EDIT: SafetyLevel = { sandbox: "workspace-write", ask: false };
@@ -10,32 +12,46 @@ const ALL: SafetyLevel = { sandbox: "allow-all", ask: false };
 let task: TaskStore;
 let queue: Queue;
 let log: string[];
+let asks: SafetyLevel[];
+let heard: number | null;
 let refuse: boolean;
 let send: Sender;
 
-const same = (a: SafetyLevel, b: SafetyLevel) => a.sandbox === b.sandbox && a.ask === b.ask;
 const step = () => queue.step(send);
-const items = () => queue.store.getState().items.map((i) => (i.kind === "message" ? i.text : i.kind === "model" ? `model:${i.model}` : `safety:${i.level.sandbox}`));
+const items = () => queue.store.getState().items.map((i) => (i.kind === "message" ? i.text : `model:${i.model}`));
+const messages = () => queue.store.getState().items.filter(isMessage);
 const paused = () => queue.store.getState().paused;
+const wanted = () => queue.store.getState().wanted;
 const start = () => task.getState().apply({ type: "turn_started" });
 const end = (stop_reason = "done") => task.getState().apply({ type: "turn_ended", stop_reason });
 const receipt = () => task.getState().messages.forEach((m) => task.getState().settlePrompt(m.id, "queued"));
 const reply = () => { receipt(); start(); end(); };
+/** What the bridge reports: it names the last Safety command it has read. */
 const safety = (level: SafetyLevel, more: { pending?: SafetyLevel | null; failed?: object | null } = {}) =>
-  task.setState({ safety: { changeable: true, level, pending: more.pending ?? null, changing: null, failed: (more.failed ?? null) as never, on_command: false, command_left: false, ask_before: null } });
+  task.setState({ safety: { changeable: true, level, pending: more.pending ?? null, changing: null, failed: (more.failed ?? null) as never, on_command: false, command_left: false, ask_before: null, heard } });
 const add = (...texts: string[]) => texts.forEach((text) => queue.add(text, []));
+const pick = (level: SafetyLevel) => { queue.pick(level, send.safety); step(); };
 
 beforeEach(() => {
   task = createTaskStore();
   queue = queueOf(task);
   log = [];
+  asks = [];
+  heard = null;
   refuse = false;
   task.getState().setConnection("open");
   send = {
     // What the real sender does: the prompt goes on the screen, waiting for its receipt.
-    message: (item) => { if (refuse) return false; log.push(item.text); task.getState().addUser(item.text, "pending"); return true; },
+    message: (item) => { if (refuse) return null; log.push(item.text); return task.getState().addUser(item.text, "pending", undefined, undefined, undefined, item.promptId); },
     model: (model) => { log.push(`model:${model}`); task.getState().noteSwitch("r1", model); },
-    safety: (level) => { log.push(`safety:${level.sandbox}`); return true; },
+    safety: (command) => {
+      if (command.type === "set_safety") { asks.push({ sandbox: command.sandbox, ask: command.ask }); log.push(`safety:${command.sandbox}`); }
+      else log.push(command.type);
+      if ("id" in command) heard = command.id;
+      return true;
+    },
+    online: true,
+    blocked: false,
   };
   start();
 });
@@ -139,6 +155,24 @@ describe("pausing", () => {
     expect(log).toEqual([]);
   });
 
+  it("a bot chat sends again after reconnect and Resume without a Safety report", () => {
+    end();
+    expect(queue.submit("before reconnect", [], send)).toBe("sent");
+    receipt(); start();
+    expect(queue.submit("after reconnect", [], send)).toBe("waits");
+
+    task.getState().setConnection("closed");
+    task.getState().setConnection("open");
+    end(); step();
+    expect(paused()).toBe("lost");
+    expect(log).toEqual(["before reconnect"]);
+    expect(queue.store.getState().report).toBeNull();
+
+    queue.resume(); step(); step();
+    expect(log).toEqual(["before reconnect", "after reconnect"]);
+    expect(items()).toEqual([]);
+  });
+
   it("lost events pause", () => {
     add("a");
     task.getState().apply({ type: "error", code: "events_lost" } as never);
@@ -197,22 +231,23 @@ it("keeps each task's queue to itself", () => {
   expect(queueOf(task)).toBe(queue);
 });
 
-it("gives what waits to the saved chat as messages not known to be sent, in order, with their files named", () => {
+it("gives what waits to the saved chat as messages never sent, in order, with their files named", () => {
   queue.add("a", []);
   queue.add("b", [{ name: "docs/notes.txt", nameOnly: false }]);
   queue.takeModel("m-2");
   const saved = queuedAsMessages(task);
-  expect(saved.map((m) => [m.role, m.promptStatus])).toEqual([["user", "unknown"], ["user", "unknown"]]);
+  expect(saved.map((m) => [m.role, m.promptStatus, m.incomplete])).toEqual([["user", "pending", true], ["user", "pending", true]]);
+  expect(saved.every(neverSent)).toBe(true);
   expect(saved[0]!.text).toBe("a");
   expect(saved[1]!.text).toContain("docs/notes.txt");
 });
 
 it("says whether a new message waits", () => {
-  const none = { owed: false, items: [], paused: null } as const;
+  const none = { owed: false, items: [], paused: null };
   expect(waitsItsTurn(false, none)).toBe(false);
   expect(waitsItsTurn(true, none)).toBe(true);
   expect(waitsItsTurn(false, { ...none, owed: true })).toBe(true);
-  const one = [{ kind: "message", id: "q", promptId: "fixture", text: "a", files: [] }] as const;
+  const one = [{ kind: "message", id: "q", promptId: "fixture", text: "a", files: [], limit: null, base: null }] as const;
   expect(waitsItsTurn(false, { owed: false, items: one, paused: null })).toBe(true);
   expect(waitsItsTurn(false, { owed: false, items: one, paused: "stopped" })).toBe(false);
 });
@@ -220,9 +255,8 @@ it("says whether a new message waits", () => {
 describe("a change picked while messages wait", () => {
   beforeEach(() => safety(EDIT));
 
-  it("is left to the existing path when nothing waits", () => {
+  it("a model is left to the existing path when nothing waits", () => {
     expect(queue.takeModel("m-2")).toBe(false);
-    expect(queue.takeSafety(READ, false)).toBe(false);
   });
 
   it("a model keeps its place: after the message before it, before the one after it", () => {
@@ -256,174 +290,155 @@ describe("a change picked while messages wait", () => {
     expect(log).toEqual(["a", "model:m-2", "model:m-2"]);
   });
 
-  it("a Safety level keeps its place, and nothing behind it goes before it is in force", () => {
+  it("two models picked with no message between are one", () => {
     add("a");
-    expect(queue.takeSafety(ALL, true)).toBe(true);
-    add("b");
-    end(); step(); reply(); step();
-    expect(log).toEqual(["a", "safety:allow-all"]);
-    step();
-    safety(EDIT, { pending: ALL });
-    step(); step();
-    expect(log).toEqual(["a", "safety:allow-all"]);
-    expect(items()).toEqual(["safety:allow-all", "b"]);
-    safety(ALL);
-    step();
-    expect(log).toEqual(["a", "safety:allow-all", "b"]);
-  });
-
-  it("a Safety change that fails holds what is behind it", () => {
-    add("a");
-    queue.takeSafety(ALL, true);
-    add("b");
-    end(); step(); reply(); step();
-    safety(EDIT, { failed: { level: ALL, outcome: "refused" } });
-    step();
-    expect(paused()).toBe("change");
-    expect(items()).toEqual(["safety:allow-all", "b"]);
-    expect(log).toEqual(["a", "safety:allow-all"]);
-  });
-
-  it("a waiting change taken back elsewhere drops its row", () => {
-    add("a");
-    queue.takeSafety(ALL, true);
-    add("b");
-    end(); step(); reply(); step();
-    safety(EDIT, { pending: ALL });
-    step();
-    safety(EDIT);
-    step();
-    expect(log).toEqual(["a", "safety:allow-all", "b"]);
-  });
-
-  it("removing the row cancels the change", () => {
-    add("a");
-    queue.takeSafety(READ, false);
-    queue.remove(queue.store.getState().items[1]!.id);
-    add("b");
-    end(); step(); reply(); step();
-    expect(log).toEqual(["a", "b"]);
-  });
-
-  it("two picks with no message between are one, and picking what is in force again is none", () => {
-    add("a");
-    queue.takeSafety(ALL, true);
-    queue.takeSafety(READ, false);
-    expect(items()).toEqual(["a", "safety:read-only"]);
-    queue.takeSafety(EDIT, false);
-    expect(items()).toEqual(["a"]);
     queue.takeModel("m-2");
     queue.takeModel("m-3");
     expect(items()).toEqual(["a", "model:m-3"]);
   });
+});
 
-  it("a stricter level does not wait in a paused line: a message typed now must not run looser", () => {
-    add("a");
-    queue.takeSafety(READ, false);
-    task.getState().noteStop();
-    end("interrupted");
-    step(); step();
-    expect(log).toEqual(["safety:read-only"]);
-    safety(EDIT, { pending: READ });
-    step();
-    safety(READ);
-    step();
-    expect(items()).toEqual(["a"]);
-    expect(paused()).toBe("stopped");
-  });
+describe("a level picked while messages wait", () => {
+  beforeEach(() => safety(EDIT));
 
-  it("a looser level stays in its place in a paused line", () => {
-    add("a");
-    queue.takeSafety(ALL, true);
-    task.getState().noteStop();
-    end("interrupted");
-    step();
-    expect(log).toEqual([]);
-    expect(items()).toEqual(["a", "safety:allow-all"]);
-  });
-
-  it("a level still waiting in chela is taken back when the line takes a newer pick", () => {
-    safety(EDIT, { pending: ALL });
-    add("a");
-    let cancelled = 0;
-    expect(queue.takeSafety({ ...EDIT, ask: true }, false, () => cancelled++)).toBe(true);
-    expect(cancelled).toBe(1);
-  });
-
-  it("one choice that tightens one thing and loosens another: the tighter part first, the rest after what waited", () => {
-    const from = READ;
-    const to = { ...EDIT, ask: true };
-    safety(from);
-    const asked: SafetyLevel[] = [];
-    send = { ...send, safety: (level) => { asked.push(level); return true; } };
-    add("a");
-    queue.takeSafety(to, false);
-    add("b");
-    end(); step();
-    expect(asked).toEqual([{ ...READ, ask: true }]);
-    expect(log).toEqual([]);
-    safety(from, { pending: asked[0]! });
-    step();
-    safety(asked[0]!);
-    step();
-    expect(log).toEqual(["a"]);
-    expect(items()).toEqual(["safety:workspace-write", "b"]);
-    reply(); step();
-    expect(asked).toEqual([{ ...READ, ask: true }, to]);
-    safety(to);
-    step();
+  it("is made between replies, before the next message, and nothing goes until it is in force", () => {
+    add("a", "b");
+    pick(ALL);
+    expect(messages().map((m) => m.limit)).toEqual([EDIT, EDIT]);
+    // Looser: the messages typed before it run first, at the level they were typed under.
+    end(); step(); reply(); step();
     expect(log).toEqual(["a", "b"]);
+    reply(); step();
+    expect(log).toEqual(["a", "b", "safety:allow-all"]);
+    add("c");
+    safety(EDIT, { pending: ALL });
+    step();
+    expect(log.at(-1)).toBe("safety:allow-all");
+    safety(ALL); step();
+    expect(log.at(-1)).toBe("c");
+    expect(wanted()).toBeNull();
   });
 
-  it("clearing the messages keeps a choice that tightens, and drops one that loosens", () => {
+  it("a stricter one is made before what already waits, once the reply has ended", () => {
     add("a");
-    queue.takeSafety(READ, false);
-    queue.clear();
-    expect(items()).toEqual(["safety:read-only"]);
-    queue.remove(queue.store.getState().items[0]!.id);
-    add("a");
-    queue.takeSafety(ALL, true);
-    queue.clear();
-    expect(items()).toEqual([]);
-  });
-
-  it("clearing while the connection is lost drops a choice that loosens, so it is not made on the way back", () => {
-    safety(EDIT);
-    add("a");
-    queue.takeSafety(ALL, true);
-    end("interrupted");
-    task.getState().setConnection("reconnecting" as never);
-    task.setState({ safety: null, reportedSafety: null } as never);
-    queue.clear();
-    expect(items()).toEqual([]);
-    task.getState().setConnection("open");
-    safety(EDIT);
-    step(); step();
+    pick(READ);
     expect(log).toEqual([]);
+    end(); step();
+    expect(log).toEqual(["safety:read-only"]);
+    safety(READ); step();
+    expect(log).toEqual(["safety:read-only", "a"]);
+    expect(wanted()).toBeNull();
   });
 
-  it("clearing while the connection is lost keeps a choice that tightens", () => {
-    safety(EDIT);
+  it("there is one level: the latest pick, which raises no message's limit", () => {
     add("a");
-    queue.takeSafety(READ, false);
+    pick({ ...EDIT, ask: true });
+    add("b");
+    pick(ALL);
+    add("c");
+    expect(wanted()).toEqual(ALL);
+    expect(messages().map((m) => m.limit)).toEqual([{ ...EDIT, ask: true }, { ...EDIT, ask: true }, ALL]);
+  });
+
+  it("cancelling takes the pick back, and what was typed meanwhile runs at the level in use", () => {
+    pick(ALL);
+    add("a");
+    queue.cancel(send.safety); step();
+    expect(wanted()).toBeNull();
+    expect(messages().map((m) => m.limit)).toEqual([EDIT]);
+  });
+
+  it("a change that fails holds the line until the person chooses", () => {
+    add("a");
+    pick(READ);
+    end(); step();
+    safety(EDIT, { failed: { level: READ, outcome: "kept" } });
+    expect(paused()).toBe("change");
+    expect(queue.store.getState().failed).toBe(true);
+    expect(items()).toEqual(["a"]);
+    queue.resume(); step();
+    expect(log).toEqual(["safety:read-only", "safety:read-only"]);
+    safety(READ); step();
+    expect(log.at(-1)).toBe("a");
+  });
+
+  it("a looser pick after a failed stricter one does not raise what waited for it", () => {
+    add("a");
+    pick(READ);
+    safety(EDIT, { failed: { level: READ, outcome: "kept" } });
+    pick(ALL);
+    expect(messages()[0]!.limit).toEqual(READ);
+  });
+
+  it("keeping the level in use after a failure lets the messages go at it", () => {
+    add("a");
+    pick(READ);
+    safety(EDIT, { failed: { level: READ, outcome: "kept" } });
+    queue.cancel(send.safety);
+    queue.resume(); end(); step();
+    expect(log.at(-1)).toBe("a");
+  });
+
+  it("a stricter change of the bridge's that fails holds what waits", () => {
+    safety(EDIT, { pending: READ });
+    add("a");
+    end();
+    safety(EDIT, { failed: { level: READ, outcome: "kept" } });
+    step();
+    expect(paused()).toBe("change");
+    expect(messages()[0]!.limit).toEqual(READ);
+    queue.resume(); step();
+    expect(log).toEqual(["safety:read-only"]);
+  });
+
+  it("a stricter level is not asked for in a paused line until Resume; the message keeps its limit", () => {
+    add("a");
+    task.getState().noteStop();
+    end("interrupted");
+    pick(READ);
+    expect(log).toEqual([]);
+    expect(messages()[0]!.limit).toEqual(READ);
+    expect(paused()).toBe("stopped");
+    queue.resume(); step();
+    expect(log).toEqual(["safety:read-only"]);
+  });
+
+  it("clearing the messages keeps a pick that tightens", () => {
+    add("a");
+    pick(READ);
+    queue.clear();
+    expect(wanted()).toEqual(READ);
+  });
+
+  it("clearing the messages drops a pick that loosens", () => {
+    add("a");
+    pick(ALL);
+    queue.clear();
+    expect(wanted()).toBeNull();
+  });
+
+  it("clearing while the connection is lost drops a pick that loosens, so it is not made on the way back", () => {
+    add("a");
+    pick(ALL);
     end("interrupted");
     task.getState().setConnection("reconnecting" as never);
     task.setState({ safety: null, reportedSafety: null } as never);
     queue.clear();
-    expect(items()).toEqual(["safety:read-only"]);
+    task.getState().setConnection("open");
+    safety(EDIT); step(); step();
+    expect(log.filter((line) => line.startsWith("safety:"))).toEqual([]);
   });
 
-  it("knows what a choice tightens, to be made before the messages", () => {
-    expect(tightenFirst(READ, EDIT)).toEqual(READ);
-    expect(tightenFirst({ ...EDIT, ask: true }, EDIT)).toEqual({ ...EDIT, ask: true });
-    expect(tightenFirst(EDIT, ALL)).toEqual(EDIT);
-    expect(tightenFirst(ALL, EDIT)).toBeNull();
-    expect(tightenFirst(EDIT, { ...EDIT, ask: true })).toBeNull();
-    expect(tightenFirst(EDIT, EDIT)).toBeNull();
-    // Looser sandbox, stricter asking: the asking first, in the sandbox in use.
-    expect(tightenFirst({ ...EDIT, ask: true }, READ)).toEqual({ ...READ, ask: true });
-    // Stricter sandbox, asking off: the sandbox first, still asking.
-    expect(tightenFirst(READ, { ...EDIT, ask: true })).toEqual({ ...READ, ask: true });
+  it("asking for the level in use while chela could not ask is still told to the bridge", () => {
+    task.setState({ taskInfo: { sandbox: "workspace-write", askCommands: true, askUnmet: true } as never });
+    pick(EDIT);
+    expect(asks).toEqual([EDIT]);
+  });
+
+  it("asking for the level in use while a refusal shows clears it", () => {
+    safety(EDIT, { failed: { level: ALL, outcome: "refused" } });
+    pick(EDIT);
+    expect(log).toEqual(["dismiss_safety"]);
   });
 });
 
@@ -432,18 +447,15 @@ describe("an error that was already there", () => {
     it(`does not make a new Safety change read as refused, and a newer refusal does (${code})`, () => {
       safety(EDIT);
       add("a");
-      queue.takeSafety(ALL, true);
-      add("b");
-      end(); step(); reply();
       task.setState({ error: code });
-      step(); step();
-      expect(log).toEqual(["a", "safety:allow-all"]);
-      expect(items()).toEqual(["safety:allow-all", "b"]);
-      expect(paused()).toBeNull();
+      pick(READ);
+      expect(wanted()).toEqual(READ);
+      expect(queue.store.getState().failed).toBe(false);
+      end(); step();
       task.getState().apply({ type: "error", code: "safety_unavailable" } as never);
-      step();
-      expect(queue.store.getState().items[0]).toMatchObject({ kind: "safety", failed: true });
-      expect(paused()).toBe("change");
+      // A refused pick changes nothing.
+      expect(wanted()).toBeNull();
+      expect(messages()[0]!.limit).toEqual(EDIT);
     });
   }
 });
@@ -481,213 +493,221 @@ for (const how of ["events_lost", "a fatal error"] as const) {
   });
 }
 
-/**
- * Random sequences of what a person and chela do, against a stand-in bridge that keeps the real one's rules (latest pick
- * replaces, the level in use cancels, a change is made between replies, Allow all needs its confirmation, and what waits
- * in it outlives a lost connection). A new socket knows no level until its Safety frame arrives.
- */
-describe("no message runs looser than what was picked (random sequences)", () => {
-  const LEVELS: SafetyLevel[] = [];
-  for (const sandbox of ["read-only", "workspace-write", "allow-all"] as const) {
-    for (const ask of sandbox === "allow-all" ? [false] : [false, true]) LEVELS.push({ sandbox, ask });
-  }
-  const rank = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2, "allow-all": 3 };
-  /** `a` lets chela do nothing that `b` would not. */
-  const within = (a: SafetyLevel, b: SafetyLevel) => rank[a.sandbox] <= rank[b.sandbox] && (a.ask || !b.ask);
-
-  function random(seed: number) {
-    let x = seed;
-    return (n: number) => { x = (x * 48271) % 2147483647; return x % n; };
-  }
-
-  it.each(Array.from({ length: 1500 }, (_, i) => i + 1))("sequence %i", (seed) => {
-    const roll = random(seed * 7919);
-    task = createTaskStore();
-    queue = queueOf(task);
-    task.getState().setConnection("open");
-    let level = LEVELS[roll(LEVELS.length)]!;
-    let pending: SafetyLevel | null = null;
-    let running = false;
-    /** A change was refused: the line holds, and Resume says "send at the level on screen". */
-    let latest: { level: SafetyLevel; refused: boolean } | null = null;
-    let online = true;
-    /** The page has this socket's Safety state. */
-    let told = true;
-    /** Per message: the level in force and the level shown when it was queued. */
-    const queuedAt = new Map<string, SafetyLevel[]>();
-    const history: string[] = [];
-    /** Whether `next` is the latest pick, or the part of it that only tightens what is in force: never an older pick. */
-    const current = (next: SafetyLevel) => !latest || same(next, latest.level)
-      || (rank[next.sandbox] === Math.min(rank[level.sandbox], rank[latest.level.sandbox]) && next.ask === (next.sandbox !== "allow-all" && (level.ask || latest.level.ask)));
-    const publish = () => { if (online) { told = true; task.setState({ safety: { changeable: true, level, pending, changing: null, failed: null, on_command: false, command_left: false, ask_before: null } }); } };
-    const bridgePick = (next: SafetyLevel, confirmed: boolean) => {
-      history.push(`bridge ${next.sandbox}/${next.ask}`);
-      expect(online && told, history.join("\n")).toBe(true);
-      // The latest pick asked for again after a refusal is owed again.
-      if (latest && current(next)) latest.refused = false;
-      expect(current(next), history.join("\n")).toBe(true);
-      if (same(next, level)) { pending = null; publish(); return; }
-      expect(next.sandbox !== "allow-all" || confirmed, history.join("\n")).toBe(true);
-      pending = next;
-      publish();
-    };
-    publish();
-    const sender: Sender = {
-      message: (item) => {
-        // A change the bridge holds that this socket has not been told of: the bridge holds the prompt until it is made.
-        if (!told) make();
-        history.push(`send ${item.text} at ${level.sandbox}/${level.ask}`);
-        const about = history.join("\n");
-        expect(pending, about).toBeNull();
-        expect(queuedAt.get(item.text)!.some((then) => within(level, then)), about).toBe(true);
-        if (latest && !latest.refused) expect(within(level, latest.level), about).toBe(true);
-        task.getState().addUser(item.text, "pending");
-        return true;
-      },
-      model: () => {},
-      safety: (next, confirmed) => { bridgePick(next, confirmed); return true; },
-    };
-    /** What the bridge does once nothing runs. */
-    const make = () => {
-      if (running || !pending) return;
-      if (roll(8) === 0) {
-        history.push("refused");
-        if (latest) latest.refused = true;
-        pending = null;
-        if (online) { told = true; task.setState({ safety: { changeable: true, level, pending: null, changing: null, failed: { level: LEVELS[0]!, outcome: "kept" }, on_command: false, command_left: false, ask_before: null } }); }
-        return;
-      }
-      expect(current(pending), history.join("\n")).toBe(true);
-      level = pending;
-      pending = null;
-      history.push(`made ${level.sandbox}/${level.ask}`);
-      publish();
-    };
-    const begin = () => { running = true; task.getState().messages.forEach((m) => task.getState().settlePrompt(m.id, "queued")); if (online) start(); };
-    const finish = (reason = "done") => { running = false; if (online) end(reason); };
-    const prompted = () => task.getState().messages.some((m) => m.promptStatus === "pending");
-    let written = 0;
-    for (let turn = 0; turn < 80; turn++) {
-      switch (roll(12)) {
-        case 0: case 1: {
-          // Typed while it waits its turn: it is shown the waiting choice, if any, or what is in force.
-          if (!online) break;
-          if (!running && !waitsItsTurn(false, queue.store.getState()) && !heldForSafety(queue.store.getState(), task.getState())) {
-            if (prompted() || pending || !told) break;
-            history.push(`direct at ${level.sandbox}/${level.ask}`);
-            if (latest && !latest.refused) expect(within(level, latest.level), history.join("\n")).toBe(true);
-            task.getState().addUser("direct", "pending");
-            break;
-          }
-          const text = `m${++written}`;
-          const row = queue.store.getState().items.find((i) => i.kind === "safety");
-          queuedAt.set(text, [level, row?.kind === "safety" && !row.failed ? row.level : pending ?? level]);
-          history.push(`queue ${text}`);
-          queue.add(text, []);
-          break;
-        }
-        case 2: case 3: {
-          if (!online || !told) break; // no menu without the Safety state
-          const next = LEVELS[roll(LEVELS.length)]!;
-          latest = { level: next, refused: false };
-          history.push(`pick ${next.sandbox}/${next.ask}`);
-          if (!queue.takeSafety(next, next.sandbox === "allow-all", () => { history.push("cancel"); pending = null; publish(); })) bridgePick(next, next.sandbox === "allow-all");
-          break;
-        }
-        case 4: if (running) { history.push("stop"); task.getState().noteStop(); finish("interrupted"); } break;
-        case 5:
-          history.push("resume");
-          if (latest && queue.store.getState().items.some((i) => i.kind === "safety" && i.failed)) latest.refused = false;
-          queue.resume();
-          break;
-        case 6: {
-          if (roll(3) === 0) { history.push("clear"); queue.clear(); break; }
-          const items = queue.store.getState().items.filter((i) => i.kind === "message");
-          if (!items.length) break;
-          const item = items[roll(items.length)]!;
-          if (roll(2)) { history.push("remove"); queue.remove(item.id); } else { history.push("edit"); queue.edit(item.id); }
-          break;
-        }
-        case 7: queue.edit(null); break;
-        case 8:
-          if (online) { history.push("lost"); online = false; told = false; task.getState().setConnection("closed"); }
-          else { history.push("back"); online = true; task.getState().setConnection("open"); if (running) start(); }
-          break;
-        case 9: if (online && !told) { history.push("told"); publish(); } break;
-        default: if (running) finish(); else if (prompted()) begin(); else make(); break;
-      }
-      queue.step(sender);
-      if (!running && prompted() && roll(2)) begin();
-    }
-  });
-});
-
 describe("a change the bridge holds, when the line takes a newer pick", () => {
-  const ASKING = { ...EDIT, ask: true };
-  let told: unknown[];
-  const tell = (command: unknown) => { told.push(command); };
   const held = () => task.setState({ messages: [{ id: "h", role: "user", text: "held", promptStatus: "held" }] as never });
-  beforeEach(() => { told = []; safety(EDIT); add("a"); });
+  beforeEach(() => safety(EDIT));
 
-  it("is taken back when no message is held there", () => {
-    safety(EDIT, { pending: READ });
-    expect(queue.takeSafety(ALL, true, tell)).toBe(true);
-    expect(told).toEqual([{ type: "cancel_safety" }]);
-  });
-
-  it("stays when a message is held and the pick is looser", () => {
+  it("is not replaced by a looser one while a message is held there", () => {
     safety(EDIT, { pending: READ });
     held();
-    expect(queue.takeSafety(ALL, true, tell)).toBe(true);
-    expect(told).toEqual([]);
-    expect(items()).toEqual(["a", "safety:allow-all"]);
+    pick(ALL);
+    expect(asks).toEqual([]);
+    expect(wanted()).toEqual(ALL);
   });
 
-  it("is replaced there when a message is held and the pick is stricter", () => {
-    safety(EDIT, { pending: ASKING });
+  it("is replaced by a stricter one at once", () => {
+    safety(EDIT, { pending: { ...EDIT, ask: true } });
     held();
-    expect(queue.takeSafety(READ, false, tell)).toBe(true);
-    // Stricter sandbox, asking off: the bridge gets the stricter of both now, the rest keeps its place.
-    expect(told).toEqual([{ type: "set_safety", ...READ, ask: true, confirm_allow_all: false }]);
-    told = [];
-    expect(queue.takeSafety({ ...READ, ask: true }, false, tell)).toBe(false);
-    expect(told).toEqual([]);
-    expect(items()).toEqual(["a"]);
+    pick(READ);
+    // As picked. A held message keeps its own limit, asking included, and the bridge checks it where it is written.
+    expect(asks).toEqual([READ]);
   });
 
   it("remembers what the choice it replaced said about asking, only for Allow all", () => {
-    queue.takeSafety({ ...READ, ask: true }, false, tell);
-    queue.takeSafety(ALL, true, tell);
+    add("a");
+    pick({ ...READ, ask: true });
+    pick(ALL);
     expect(queue.store.getState().askWish).toBe(true);
-    queue.takeSafety(ALL, true, tell);
+    pick(ALL);
     expect(queue.store.getState().askWish).toBe(true);
-    queue.takeSafety(READ, false, tell);
-    queue.takeSafety(ALL, true, tell);
+    pick(READ);
+    pick(ALL);
     expect(queue.store.getState().askWish).toBe(false);
   });
+});
 
-  it("asking for the level in use while a refusal shows is still told to the bridge", () => {
-    queue.takeSafety(READ, false, tell);
-    safety(EDIT, { failed: { level: ASKING, outcome: "cannot_ask" } });
-    expect(queue.takeSafety(EDIT, false, tell)).toBe(false);
-    expect(items()).toEqual(["a"]);
+it("a waiting change taken back elsewhere drops its row", () => {
+  safety(EDIT);
+  add("a"); pick(ALL); add("b"); end(); step(); reply(); step();
+  safety(EDIT, { pending: ALL }); step();
+  // Another window cancels it: chela names that window's command.
+  heard = 77;
+  safety(EDIT); step();
+  expect(wanted()).toBeNull();
+  queue.resume(); step();
+  expect(log).toEqual(["a", "safety:allow-all", "b"]);
+});
+
+it("announces a Safety change from another window once, even if the report repeats", () => {
+  safety(EDIT);
+  pick(READ);
+  safety(EDIT, { pending: READ });
+  expect(queue.store.getState().elsewhere).toBe(false);
+  expect(queue.store.getState().said).toBeNull();
+
+  heard = -1; // Not this window's command.
+  safety(EDIT);
+  expect(queue.store.getState().elsewhere).toBe(true);
+  const announcement = queue.store.getState().said;
+  expect(announcement).toEqual({ n: 1, key: "queue.said.elsewhere" });
+
+  safety(EDIT);
+  expect(queue.store.getState().said).toBe(announcement);
+});
+
+it("an immediate send from an empty queue clears the other window's Safety notice", () => {
+  safety(EDIT);
+  pick(READ);
+  safety(EDIT, { pending: READ });
+  heard = -1;
+  safety(EDIT);
+  end();
+  expect(items()).toEqual([]);
+  expect(queue.store.getState().elsewhere).toBe(true);
+
+  expect(queue.submit("send now", [], send)).toBe("sent");
+  expect(log).toEqual(["safety:read-only", "send now"]);
+  expect(queue.store.getState().elsewhere).toBe(false);
+});
+
+it("another window's change that chela read before this pick does not replace it", () => {
+  safety(EDIT);
+  pick(READ);
+  // The other window's command was read first: its report arrives while this one is still unread.
+  heard = 77;
+  safety(EDIT, { pending: ALL }); step();
+  add("a");
+  expect(wanted()).toEqual(READ);
+  expect(messages()[0]!.limit).toEqual(READ);
+  expect(queue.store.getState().elsewhere).toBe(false);
+});
+
+describe("a message written where it would run looser than its limit", () => {
+  beforeEach(() => safety(EDIT));
+
+  it("comes back to the front, its limit unchanged, once", () => {
+    add("a", "b");
+    end(); step();
+    task.getState().promptFate(task.getState().messages.at(-1)!.id, "over_limit");
+    expect(items()).toEqual(["a", "b"]);
+    expect(messages()[0]!.limit).toEqual(EDIT);
+    expect(task.getState().notSent).toEqual([]);
+    step();
+    expect(log).toEqual(["a"]);
+    safety(EDIT); step();
+    expect(log).toEqual(["a", "a"]);
   });
 
-  it("asking for the level in use while chela could not ask is still told to the bridge", () => {
-    task.setState({ taskInfo: { sandbox: "workspace-write", askCommands: true, askUnmet: true } as never });
-    queue.takeSafety(READ, false, tell);
-    expect(queue.takeSafety(EDIT, false, tell)).toBe(false);
-    expect(items()).toEqual(["a"]);
-    task.setState({ taskInfo: { sandbox: "workspace-write" } as never });
-    queue.takeSafety(READ, false, tell);
-    expect(queue.takeSafety(EDIT, false, tell)).toBe(true);
+  it("keeps the prompt id through a Safety return and the second write", () => {
+    add("original");
+    const { id, promptId } = messages()[0]!;
+    expect(promptId).toMatch(/^[a-f0-9]{32}$/);
+    queue.edit(id);
+    queue.save(id, "edited");
+    queue.pause("stopped");
+    expect(queuedAsMessages(task)).toEqual([
+      { id: `waiting-${id}`, role: "user", text: "edited", promptId, incomplete: true, promptStatus: "pending" },
+    ]);
+    end();
+    queue.resume(); step();
+    const first = task.getState().messages.at(-1)!;
+    expect(first.promptId).toBe(promptId);
+    task.getState().promptFate(first.id, "over_limit");
+    expect(messages()[0]).toMatchObject({ id, promptId, text: "edited" });
+    safety(EDIT); step();
+    const second = task.getState().messages.at(-1)!;
+    expect(second.id).not.toBe(first.id);
+    expect(second.promptId).toBe(promptId);
+    expect(log).toEqual(["edited", "edited"]);
+  });
+
+  it("keeps a returned first prompt at close without saving its attached context", () => {
+    queue.addFirst("attached context and typed message", { text: "typed message" }, EDIT);
+    const { id, promptId } = messages()[0]!;
+    expect(queuedAsMessages(task)).toEqual([]); // Home still has its unsent copy.
+    queue.addFirst("attached context and typed message", { text: "typed message" }, EDIT);
+    expect(messages().map((item) => item.promptId)).toEqual([promptId]);
+    end(); step();
+    const first = task.getState().messages.at(-1)!;
+    expect(first.promptId).toBe(promptId);
+    task.getState().promptFate(first.id, "over_limit");
+    expect(queuedAsMessages(task)).toEqual([
+      { id: `waiting-${id}`, role: "user", text: "typed message", promptId, incomplete: true, promptStatus: "pending" },
+    ]);
+  });
+
+  it("comes back with every other one given back, in the order they were written", () => {
+    add("a", "b", "c");
+    end(); step();
+    const a = task.getState().messages.at(-1)!.id;
+    reply(); step();
+    const b = task.getState().messages.at(-1)!.id;
+    task.getState().promptFate(a, "over_limit");
+    task.getState().promptFate(b, "over_limit");
+    expect(items()).toEqual(["a", "b", "c"]);
+    expect(task.getState().notSent).toEqual([]);
+  });
+
+  it("is never left waiting without a word where chela says nothing more", () => {
+    add("a");
+    end(); step();
+    task.getState().promptFate(task.getState().messages.at(-1)!.id, "over_limit");
+    expect(paused()).toBe("unsent");
+    queue.resume(); step();
+    expect(log).toEqual(["a", "a"]);
+  });
+
+  it("does not come back when what happened to it is not known", () => {
+    add("a");
+    end(); step();
+    task.getState().promptFate(task.getState().messages.at(-1)!.id, "unsure" as never);
+    safety(EDIT); step();
+    expect(items()).toEqual([]);
+  });
+});
+
+// The sequences a review found, where the promise was read from what happened to be left (#568).
+describe("each message carries its own limit", () => {
+  const ASKING = { ...EDIT, ask: true };
+  /** Lets the line run out: each change asked for is made, each message answered. Returns what each was written at. */
+  const drain = () => {
+    const ran: Record<string, SafetyLevel> = {};
+    const real = send.message;
+    send = { ...send, message: (item) => { ran[item.text] = task.getState().safety!.level; return real(item); } };
+    end();
+    let made = 0;
+    for (let i = 0; i < 12; i++) {
+      step();
+      if (asks.length > made) { made = asks.length; safety(asks.at(-1)!); } else reply();
+    }
+    return ran;
+  };
+
+  it("a looser pick after a stricter one does not loosen what was written under the stricter", () => {
+    safety(READ);
+    add("a");
+    pick(ASKING);
+    add("b");
+    pick(ALL);
+    expect(drain().b).toMatchObject({ ask: true });
+  });
+
+  it("a stricter pick, then a refused one, still holds what waited when it was made", () => {
+    safety(ALL);
+    add("a");
+    pick(READ);
+    safety(ALL, { pending: EDIT });
+    pick(READ);
+    task.setState({ error: "safety_unavailable" });
+    safety(EDIT);
+    expect(drain().a).toMatchObject({ sandbox: "read-only" });
   });
 });
 
 it("the line saying the level changed stands before a message sent on the state that arrived first", () => {
   safety(EDIT);
   add("a");
-  queue.takeSafety(ALL, true);
+  pick(ALL);
   add("b");
   end(); step(); reply(); step();
   safety(ALL); step(); step();

@@ -1325,6 +1325,43 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
 }
 
 #[test]
+fn a_page_only_prompt_marked_never_written_keeps_that_status() {
+    use crate::chat_history::PromptStatus;
+
+    let mut f = Fixture::new(722);
+    drop(f.carry_on(722, 723, "new q"));
+    let mut entry = chat(
+        722,
+        3_000,
+        &[
+            (Role::User, "never written"),
+            (Role::User, "pending only"),
+            (Role::User, "incomplete only"),
+        ],
+    );
+    entry.messages[0].incomplete = true;
+    entry.messages[0].prompt_status = Some(PromptStatus::Pending);
+    entry.messages[1].prompt_status = Some(PromptStatus::Pending);
+    entry.messages[2].incomplete = true;
+    let part = PagePart {
+        whole: false,
+        prompt_ids: vec![Some(id(1)), Some(id(2)), Some(id(3))],
+    };
+    f.store
+        .put_part(&mut f.st, &entry, &part, |_| None)
+        .unwrap();
+
+    let kept = f.store.get(&id(722)).unwrap();
+    let tail = &kept.messages[kept.messages.len() - 3..];
+    assert_eq!(tail[0].text, "never written");
+    assert!(tail[0].incomplete && tail[0].prompt_status == Some(PromptStatus::Pending));
+    assert_eq!(tail[1].text, "pending only");
+    assert!(!tail[1].incomplete && tail[1].prompt_status == Some(PromptStatus::Unknown));
+    assert_eq!(tail[2].text, "incomplete only");
+    assert!(tail[2].incomplete && tail[2].prompt_status == Some(PromptStatus::Unknown));
+}
+
+#[test]
 fn a_reloaded_page_and_a_journal_that_stopped_early_make_two_rows_then_join() {
     // A journal at its cap, and one whose writer says a record is missing.
     for (n, capped) in [(730, true), (740, false)] {

@@ -1,4 +1,4 @@
-import { classifyEvent, type Classified, type UiCommand } from "../protocol";
+import { classifyEvent, type Classified, type SafetyLevel, type UiCommand } from "../protocol";
 import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "./prompt-limit";
 import { newHistoryId } from "./chat-history";
 import type { PromptDisplay, TaskStore } from "./store";
@@ -48,7 +48,8 @@ export type Client = {
   /** Managed only. Records an attempt and waits for a Bridge queue receipt. */
   /** `display`: what the bubble shows when it differs from what is sent (an imported chat is sent as context, never drawn). */
   /** `skill`: the name of a listed skill to load for this turn; `text` is then its arguments (may be empty). */
-  sendPrompt?: (text: string, display?: PromptDisplay, skill?: string, promptId?: string) => boolean | "too_long";
+  /** `limit`: the loosest Safety level the prompt may be written at (#568); the bridge looks at it again. */
+  sendPrompt?: (text: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId?: string) => boolean | "too_long";
   /** Dial again after the connection gave up (`failed`); a no-op while a socket or retry timer is live. */
   retry: () => void;
   /** Retire the client but let an already-open socket deliver its final frames. */
@@ -317,13 +318,13 @@ export function connect({
   };
   dial();
 
-  const sendPrompt = (raw: string, display?: PromptDisplay, skill?: string, promptId = newHistoryId()): boolean | "too_long" => {
+  const sendPrompt = (raw: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId = newHistoryId()): boolean | "too_long" => {
     const text = wellFormed(raw);
     if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {
-      ws.send(JSON.stringify({ type: "managed_prompt", id, prompt_id: promptId, text, ...(skill !== undefined && { skill }), ...shownOf(display, text) }));
+      ws.send(JSON.stringify({ type: "managed_prompt", id, prompt_id: promptId, text, ...(skill !== undefined && { skill }), ...shownOf(display, text), ...(limit && { limit: { sandbox: limit.sandbox, ask: limit.ask } }) }));
     } catch {
       return false;
     }
