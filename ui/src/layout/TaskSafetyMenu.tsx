@@ -1,7 +1,7 @@
 import { useId, useState, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { useQueueState } from "../chat/QueuePanel";
 import { messagesWaiting } from "../bridge/queue";
-import { firstMessage, needsChange, same } from "../bridge/queue-reducer";
+import { firstMessage, handed, needsChange, same } from "../bridge/queue-reducer";
 import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
@@ -57,13 +57,14 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
   const wanted = useQueueState((q) => q.wanted);
   const failed = useQueueState((q) => q.failed);
   const inLine = useQueueState((q) => messagesWaiting(q.items) > 0);
-  const queued = wanted && !failed && (inLine || !safety.pending || !same(wanted, safety.pending)) ? wanted : null;
+  const withChela = useQueueState(handed);
+  // With no message waiting, a level chela has is shown as chela reports it.
+  const queued = wanted && !failed && (inLine || !withChela) ? wanted : null;
   // A refused one no longer waits: it can be picked again, and the badge says what the line says.
   const refused = failed ? wanted : null;
   const pending = queued ?? safety.pending;
-  const handed = useQueueState((q) => q.asked !== null && same(q.asked.level, q.wanted));
   // The bridge waiting on a command speaks for the choice it holds, not for one that still waits in the line.
-  const onCommand = safety.on_command && (!queued || handed);
+  const onCommand = safety.on_command && (!queued || withChela);
   // Where a waiting choice stands, said as it is: before the waiting messages, after them, or both.
   const order = useQueueState((q) => {
     const head = firstMessage(q)?.limit;

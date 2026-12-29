@@ -1563,9 +1563,9 @@ async fn drive(
                             continue;
                         }
                         Some(c) if c.running().allows_more_than(*limit) => {
-                            // Where chela stands, first: the page sends it again only after reading that.
-                            emit(c.safety.event(None));
                             tell(*ticket, PromptFate::OverLimit);
+                            // Where chela stands, after it: the page sends the prompt again only after reading this.
+                            emit(c.safety.event(None));
                             continue;
                         }
                         Some(_) => {}

@@ -251,7 +251,8 @@ function createQueue(task: TaskStore): Queue {
     const q = get();
     const s = task.getState();
     if (q.wanted !== null || q.cancelling || s.connection !== "open") return;
-    if (s.taskInfo?.askUnmet === true) tell({ type: "set_safety", ...level, confirm_allow_all: false, id: ++command });
+    // Not asking, after asking could not be done: chela records that, which a mere dismissal would not.
+    if (s.taskInfo?.askUnmet === true || (s.safety?.failed?.level.ask === true && !level.ask)) tell({ type: "set_safety", ...level, confirm_allow_all: false, id: ++command });
     else if (s.safety?.failed && s.safety.failed.outcome !== "lost") tell({ type: "dismiss_safety" });
   };
   const pick = (level: Level, tell: Sender["safety"]) => {
@@ -313,6 +314,8 @@ function createQueue(task: TaskStore): Queue {
     withoutAsking: (level, tell) => {
       const unasked = { sandbox: level.sandbox, ask: false };
       if (get().wanted === null) return pick(unasked, tell);
+      const failed = task.getState().safety?.failed;
+      if (failed && failed.outcome !== "lost") tell({ type: "dismiss_safety" });
       dispatch({ type: "without_asking" });
       settleInUse(tell, unasked);
     },

@@ -273,7 +273,7 @@ it("closing with a message chela's side still holds asks too, and it is saved as
 
 const EDIT = { sandbox: "workspace-write", ask: false };
 /** Commands without their numbers. */
-const unnumbered = (commands: object[]) => commands.map((command) => { const { id: _, ...rest } = command as { id?: unknown; type: string }; return rest; });
+const unnumbered = (commands: object[]) => commands.map((command) => Object.fromEntries(Object.entries(command).filter(([key]) => key !== "id")));
 
 it("a looser Safety level picked while messages wait is a row in their order, made by the same command, and can be cancelled", async () => {
   const world = app();
@@ -352,7 +352,7 @@ async function safetyWorld(level: { sandbox: string; ask: boolean } = EDIT) {
   return { world, u, safety, sent, pick, removeFirst, chip };
 }
 
-it("with only a Safety row left, a new pick replaces it: the old Allow all is never sent", async () => {
+it("with the last message removed, a newer pick replaces the one left", async () => {
   const { world, u, safety, sent, pick, removeFirst } = await safetyWorld();
   await u.type(world.box(), "second{Enter}");
   await pick(/^Allow all/);
@@ -364,7 +364,8 @@ it("with only a Safety row left, a new pick replaces it: the old Allow all is ne
   await act(async () => {});
   safety({ sandbox: "read-only", ask: false });
   await act(async () => {});
-  expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]);
+  expect(sent().map((c) => c.sandbox)).toEqual(["allow-all", "read-only"]);
+  expect(world.prompts()).toHaveLength(1);
 });
 
 it("with only a model row left, a new pick replaces it: the old model is never sent", async () => {
@@ -621,12 +622,12 @@ it("Stop and change now is a Stop for what waits: nothing is sent until Resume, 
 });
 
 it("Allow all picked over a waiting choice that asks keeps that wish for the way back", async () => {
-  const { world, u, safety, pick } = await safetyWorld(READ);
+  const { world, u, safety, pick } = await safetyWorld({ sandbox: "read-only", ask: true });
   // Both of the bridge's reports name the level in use; the looser of the two would be shown.
-  world.frame({ type: "task_info", folder: "~/shop", sandbox: "read-only", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null });
+  world.frame({ type: "task_info", folder: "~/shop", sandbox: "read-only", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, ask_commands: true });
   await pick(/^Edit/);
   const wished = { sandbox: "workspace-write", ask: true };
-  safety(READ, { pending: wished, ask_before: false });
+  safety({ sandbox: "read-only", ask: true }, { pending: wished, ask_before: false });
   await u.type(world.box(), "second{Enter}");
   const before = safetyCommands(world).length;
   await pick(/^Allow all/);
@@ -645,10 +646,12 @@ it("Allow all picked over a waiting choice that asks keeps that wish for the way
 
 it("a message chela's side already holds is not let go by a looser pick: the waiting change stays", async () => {
   const { world, u, safety, pick, chip } = await safetyWorld();
-  await pick(/^Read only/);
-  safety(EDIT, { pending: READ, on_command: true });
+  // Written before the change was waiting: chela holds it.
   world.end();
   await u.type(world.box(), "held{Enter}");
+  world.received();
+  await pick(/^Read only/);
+  safety(EDIT, { pending: READ, on_command: true });
   world.frame({ type: "managed_prompt_state", id: world.prompts().at(-1)!.id, state: "held" });
   await u.type(world.box(), "waits{Enter}");
   expect(world.rows()).toEqual(["waits"]);
@@ -675,7 +678,6 @@ it("a refused choice that asks can be tried without asking while messages wait, 
   expect(world.queue()).toHaveAttribute("data-queue", "paused");
   await u.click(world.panel().getByRole("button", { name: en["safety.change.without_ask"] }));
   expect(safetyCommands(world).map((c) => c.type)).toContain("dismiss_safety");
-  safety(EDIT);
   // Stricter than what is in use: it goes although the line is paused, and the message still waits.
   await waitFor(() => expect(sent()).toHaveLength(2));
   expect(sent().at(-1)).toMatchObject({ sandbox: "read-only", ask: false });
@@ -700,10 +702,12 @@ it("at Allow all, taking back a waiting stricter choice asks for no confirmation
 
 it("with a message held on chela's side and nothing in the line, a looser pick waits in the line", async () => {
   const { world, u, safety, sent, pick } = await safetyWorld();
-  await pick(/^Read only/);
-  safety(EDIT, { pending: READ, on_command: true });
+  // Written before the change was waiting: chela holds it.
   world.end();
   await u.type(world.box(), "held{Enter}");
+  world.received();
+  await pick(/^Read only/);
+  safety(EDIT, { pending: READ, on_command: true });
   world.frame({ type: "managed_prompt_state", id: world.prompts().at(-1)!.id, state: "held" });
   await pick(/^Allow all/);
   expect(sent().map((c) => c.sandbox)).toEqual(["read-only"]);

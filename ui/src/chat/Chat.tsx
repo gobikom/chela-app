@@ -461,7 +461,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
   const queue = useQueue();
   // A message that would meet a Safety change on its way waits as well (bridge/queue.ts).
-  const holding = useQueueState((q) => waitsItsTurn(busy, q) || ((!changingSafety || q.wanted !== null) && !queue.goesNow()));
+  const holding = useQueueState((q) => waitsItsTurn(busy, q) || (!changingSafety && !queue.goesNow()));
   // "After this reply" is said only when there is one: the line can also wait on a change with no reply running.
   const owedReply = useQueueState((q) => q.owed);
   const addLabel = busy || owedReply ? "queue.add" : "queue.add_waiting";
@@ -519,7 +519,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       }
       // Sent as it is while chela starts again, it would be read by neither.
       const q = queue.store.getState();
-      if (changingNow.current && q.wanted === null && !waitsItsTurn(busy, q)) {
+      if (changingNow.current && !waitsItsTurn(busy, q)) {
         setTimeout(() => restoreDraft.current?.(raw), 0);
         throw new Error("changing_safety");
       }

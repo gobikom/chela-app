@@ -301,10 +301,10 @@ describe("a level picked while messages wait", () => {
     expect(wanted()).toBeNull();
   });
 
-  it("a stricter one is made before what already waits", () => {
+  it("a stricter one is made before what already waits, once the reply has ended", () => {
     add("a");
     pick(READ);
-    expect(log).toEqual(["safety:read-only"]);
+    expect(log).toEqual([]);
     end(); step();
     expect(log).toEqual(["safety:read-only"]);
     safety(READ); step();
@@ -333,8 +333,8 @@ describe("a level picked while messages wait", () => {
   it("a change that fails holds the line until the person chooses", () => {
     add("a");
     pick(READ);
-    safety(EDIT, { failed: { level: READ, outcome: "kept" } });
     end(); step();
+    safety(EDIT, { failed: { level: READ, outcome: "kept" } });
     expect(paused()).toBe("change");
     expect(queue.store.getState().failed).toBe(true);
     expect(items()).toEqual(["a"]);
@@ -433,6 +433,7 @@ describe("an error that was already there", () => {
       pick(READ);
       expect(wanted()).toEqual(READ);
       expect(queue.store.getState().failed).toBe(false);
+      end(); step();
       task.getState().apply({ type: "error", code: "safety_unavailable" } as never);
       // A refused pick changes nothing.
       expect(wanted()).toBeNull();

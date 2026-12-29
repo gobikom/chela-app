@@ -42,7 +42,7 @@ export type State = {
   undo: { wanted: Level | null; failed: boolean; limits: Record<string, Level | null> } | null;
   /** The last report; null until the first one. */
   report: Report | null;
-  /** The message came back as over its limit: nothing goes until the bridge says where it stands. */
+  /** The socket was lost, or a message came back: nothing goes until chela says again where it stands. */
   stale: boolean;
   open: boolean;
   /** The socket went since the command: whatever the next report says answers it. */
@@ -101,6 +101,8 @@ export const stamp = (s: State): Level | null => s.wanted ?? inForce(s);
 /** The level chela is heading for, as far as this page knows. */
 const heading = (s: State): Level | null =>
   s.asked ? s.asked.level ?? inForce(s) : s.report?.pending ?? s.report?.changing ?? inForce(s);
+/** Whether chela has the pick: sent and not answered, or reported as waiting or being made. */
+export const handed = (s: State): boolean => !!s.wanted && same(s.wanted, s.asked ? s.asked.level : s.report?.pending ?? s.report?.changing);
 /** The level the next thing to happen needs. */
 export const target = (s: State): Level | null => firstMessage(s)?.limit ?? s.wanted;
 /**
@@ -126,10 +128,13 @@ export function nextStep(s: State): Step | null {
   if (to && change && (s.asked || changing || pending) && !satisfies(heading(s)!, to)) {
     return s.wanted ? change : { do: "ask", level: strictest(heading(s), to), confirm: false };
   }
-  if (s.failed || s.paused !== null || s.stale) return null;
-  // Nothing goes over a command not answered, a change being made, or another window's waiting change.
-  if (change) return !s.asked && !changing && (!pending || same(pending, s.told)) && !(s.holding && !satisfies(to!, heading(s)!)) ? change : null;
+  // Of the pauses only the person's Stop holds a change back; every one holds the messages.
+  if (s.failed || s.stale || s.paused === "stopped") return null;
   const head = s.items[0];
+  // Nothing goes over a command not answered, a change being made, or another window's waiting change. With something
+  // in line, the change waits for the turn as well.
+  if (change) return !s.asked && !changing && (!pending || same(pending, s.told)) && !(head && s.busy) && !(s.holding && !satisfies(to!, heading(s)!)) ? change : null;
+  if (s.paused !== null) return null;
   if (!head || head.id === s.editing || s.busy || s.asked || changing || pending) return null;
   return head.kind === "model" ? { do: "model", item: head } : { do: "send", item: head };
 }
@@ -196,7 +201,7 @@ function apply(s: State, e: Event): State {
       return { ...s, ...each(s, (item) => ({ ...item, limit: item.id in undo.limits ? undo.limits[item.id]! : was && strictest(item.base, was) })), wanted: undo.wanted, failed: undo.failed, asked: null, undo: null };
     }
     case "retry": case "resume":
-      return { ...s, failed: false, stale: false, ...(e.type === "resume" && { paused: null }), items: s.items.map((item) => (item.kind === "model" ? { kind: item.kind, id: item.id, model: item.model } : item)) };
+      return { ...s, failed: false, ...(e.type === "resume" && { paused: null }), items: s.items.map((item) => (item.kind === "model" ? { kind: item.kind, id: item.id, model: item.model } : item)) };
     case "without_asking": {
       const unask = (level: Level | null) => level && { sandbox: level.sandbox, ask: false };
       return { ...s, ...each(s, (item) => ({ ...item, limit: unask(item.limit), base: unask(item.base) })), wanted: unask(s.wanted), failed: false, superseded: true, told: s.report?.pending ?? null };
@@ -224,7 +229,7 @@ function apply(s: State, e: Event): State {
       return s.last?.item.id === e.id ? { ...s, last: { ...s.last, ref: e.ref } } : s;
     }
     case "unsent": return s.last ? { ...s, items: [s.last.item, ...s.items], last: null, busy: false } : s;
-    // Over its limit where it was to be written: back to the front, the limit as it is.
+    // Over its limit where it was to be written: back to the front, the limit as it is. chela says where it stands next.
     case "returned": return s.last?.ref === e.ref ? { ...s, items: [s.last.item, ...s.items], last: null, busy: false, stale: true } : s;
   }
 }

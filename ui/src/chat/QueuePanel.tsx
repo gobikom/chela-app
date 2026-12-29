@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { messagesWaiting, queueOf, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
-import { firstMessage, needsChange, same } from "../bridge/queue-reducer";
+import { firstMessage, needsChange, same, handed } from "../bridge/queue-reducer";
 import { SentFiles } from "../layout/AttachFiles";
 import { modelLabel } from "../layout/model-choice";
 import { Button } from "../ui/Button";
@@ -51,8 +51,8 @@ function safetyLine(q: QueueState) {
   const head = firstMessage(q)?.limit ?? null;
   const waits = messagesWaiting(q.items) > 0;
   if (waits && head && needsChange(q, head)) return { ahead: true, level: head };
-  // With no message here, one chela holds is what it follows.
-  return q.wanted && (waits || (q.holding && !q.asked)) && !same(q.wanted, head) ? { ahead: false, level: q.wanted } : null;
+  // With no message here, only a pick chela does not have yet is the line's to show.
+  return q.wanted && (waits || (!q.failed && !handed(q))) && !same(q.wanted, head) ? { ahead: false, level: q.wanted } : null;
 }
 
 /** Above the message box: what waits to be sent, in order, with what can be done about it. */
