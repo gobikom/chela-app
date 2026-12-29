@@ -70,6 +70,8 @@ say() { seq=$((seq+1)); printf '{"seq":%s,%s}\n' "$seq" "$1"; }
 while IFS= read -r line; do
     printf '%s %s\n' "$level" "$line" >> "$D/received"
     case "$line" in
+        *STOP-READING*) touch "$D/stopped-reading"; exec sleep 60 ;;
+        *SHUT-INPUT*) exec 0<&-; touch "$D/input-shut"; exec sleep 60 ;;
         *'"interrupt"'*) say '"type":"turn_end","stop_reason":"interrupted"' ;;
         *'"set_model"'*) id=$(printf '%s' "$line" | sed 's/.*"\(bridge-model-[^"]*\)".*/\1/')
             to=$(printf '%s' "$line" | sed 's/.*"model":"\([^"]*\)".*/\1/')
@@ -1365,4 +1367,57 @@ async fn a_short_deadline_shortens_the_wait_for_a_deaf_chela() {
         matches!(end, crate::lifecycle::Teardown::Exited(status) if status.signal() == Some(9)),
         "{end:?}"
     );
+}
+
+/// Waits until `done`; the limit only turns a hang into a failure.
+async fn waited(what: &str, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what} never happened"));
+}
+
+/// Well inside the time a chela that can be told gets to end.
+const AT_ONCE: Duration = Duration::from_secs(4);
+
+/// chela stops reading and a write is stuck on the full pipe: a close does not wait for that write, or for a chela it
+/// cannot tell anything.
+#[tokio::test]
+async fn a_close_during_a_blocked_write_kills_chela_at_once() {
+    crate::wire::WRITE_WAITING.set(false);
+    let task = Task::start(&[], false).await;
+    task.managed(1, "STOP-READING").await;
+    waited("the stop", || {
+        task.dir.path().join("stopped-reading").exists()
+    })
+    .await;
+    // Two of the largest prompts are more than a pipe holds.
+    let big = "a".repeat(crate::protocol::MAX_TEXT);
+    task.managed(2, &big).await;
+    task.managed(3, &big).await;
+    waited("a blocked write", || crate::wire::WRITE_WAITING.get()).await;
+    task.handle.request_child_stop();
+    let status = tokio::time::timeout(AT_ONCE, ended(&task.handle))
+        .await
+        .expect("chela was left running");
+    assert_eq!(status.signal(), Some(9));
+}
+
+/// The close itself cannot be written: chela is not left to go on for the grace time.
+#[tokio::test]
+async fn a_close_that_cannot_be_written_kills_chela_at_once() {
+    let task = Task::start(&[], false).await;
+    task.managed(1, "SHUT-INPUT").await;
+    waited("the closed pipe", || {
+        task.dir.path().join("input-shut").exists()
+    })
+    .await;
+    task.handle.request_child_stop();
+    let status = tokio::time::timeout(AT_ONCE, ended(&task.handle))
+        .await
+        .expect("chela was left running");
+    assert_eq!(status.signal(), Some(9));
 }

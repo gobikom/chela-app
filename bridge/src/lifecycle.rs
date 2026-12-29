@@ -1180,6 +1180,7 @@ async fn drive(
     mut state: Shared,
     mut changer: Option<Changer>,
 ) {
+    input.slot = Some(owner.clone());
     // Every way out of the driver tells the host its journal is finished (#488), so it holds no file for an ended task.
     let _journal_closed = CloseJournal(state.journal.clone());
     // Gone only once the `Handle` dropped it, which already stopped chela.
@@ -1791,6 +1792,7 @@ async fn drive(
         (lines, reader) = read_events(fresh.events);
         reader_done = false;
         input = fresh.input;
+        input.slot = Some(owner.clone());
         if let Some(slot) = owner.upgrade() {
             exit = slot.current();
         }
@@ -1880,7 +1882,7 @@ async fn drive(
     if closing() {
         // The journal ends here: what chela says while closing is not part of the chat.
         drop(_journal_closed);
-        end_chela(!stopped, &mut input, &mut lines, &exit).await;
+        end_chela(&owner, !stopped, &mut input, &mut lines, &exit).await;
         if !stopped {
             let reason = StopReason::ChelaEnded;
             state.stopped.send_replace(Some(reason));
@@ -1909,17 +1911,23 @@ async fn moved(moves: &mut Option<tokio::sync::watch::Receiver<u64>>) {
 /// `interrupt`, which stops the reply and the command (harmless when idle); then the end of
 /// input. A background command ends with chela. SIGTERM does no better than this, so what is left
 /// for a chela that does not exit is the owner's kill (`Slot::close_within`, already armed).
+///
+/// A chela that cannot be told (`live` is false: the chat was already told its agent stopped; or a
+/// write fails, or does not finish in [`crate::wire::CLOSING_WRITE_LIMIT`]) is not waited for: it
+/// would go on working, so it is killed at once.
 async fn end_chela(
+    slot: &Weak<Slot>,
     live: bool,
     input: &mut Input,
     lines: &mut mpsc::Receiver<(serde_json::Value, bool)>,
     exit: &Observer,
 ) {
-    // Written without a claim: these are the close itself. A failed write leaves the rest to do.
-    // Nothing is written once the chat was told its agent stopped: only the input closes.
-    if live {
-        let _ = input.send("end", None, json!({})).await;
-        let _ = input.send("interrupt", None, json!({})).await;
+    // Written without a claim: these are the close itself.
+    let told = live
+        && input.send("end", None, json!({})).await.is_ok()
+        && input.send("interrupt", None, json!({})).await.is_ok();
+    if !told && let Some(slot) = slot.upgrade() {
+        slot.stop();
     }
     close_input(input, lines).await;
     exit.terminal().await;

@@ -38,6 +38,31 @@ pub const MAX_LINE: usize = 1 << 20;
 
 /// A write to chela's stdin that takes longer than this has failed.
 pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// What a write still has once its task is closing.
+pub(crate) const CLOSING_WRITE_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+#[cfg(test)]
+thread_local! {
+    /// A write on this thread found chela's pipe full.
+    pub(crate) static WRITE_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Returns once the slot's task is asked to close; never without a slot.
+async fn closing(slot: Option<std::sync::Weak<crate::child_owner::Slot>>) {
+    if let Some(slot) = slot
+        && let Some(mut moves) = slot.upgrade().map(|slot| slot.moves())
+    {
+        while slot.upgrade().is_some_and(|slot| !slot.closing()) {
+            if moves.changed().await.is_err() {
+                break;
+            }
+        }
+        if slot.upgrade().is_some_and(|slot| slot.closing()) {
+            return;
+        }
+    }
+    std::future::pending().await
+}
 
 pub struct Wire {
     /// The only stop-capable handle on chela, whose OS thread owns the child; dropping it
@@ -151,6 +176,8 @@ pub struct Input {
     /// partial line in the pipe and the signer has already advanced `n`, so nothing more
     /// may follow on this stream.
     poisoned: bool,
+    /// The task's slot, so a write does not outlast a close (see [`Input::send`]).
+    pub(crate) slot: Option<std::sync::Weak<crate::child_owner::Slot>>,
     /// Held for the driver's lifetime: the stderr drain ends when this `Input` drops (#200).
     pub(crate) drain: Option<Drain>,
 }
@@ -166,6 +193,7 @@ impl Input {
             signer,
             write_timeout,
             poisoned: false,
+            slot: None,
             drain: None,
         }
     }
@@ -212,10 +240,28 @@ impl Input {
         let Some(stdin) = self.stdin.as_mut() else {
             return Ok(()); // refused above
         };
-        // A chela that stops reading stdin must not wedge the driver forever.
-        let written = tokio::time::timeout(self.write_timeout, stdin.write_all(line.as_bytes()))
+        // A chela that stops reading stdin must not wedge the driver forever, and once the task is
+        // closing it gets only a moment: what is left of the close is the kill.
+        let closing = closing(self.slot.clone());
+        let write = async {
+            let write = stdin.write_all(line.as_bytes());
+            tokio::pin!(write);
+            #[cfg(test)]
+            match futures_util::poll!(&mut write) {
+                std::task::Poll::Ready(result) => return Some(result),
+                std::task::Poll::Pending => WRITE_WAITING.set(true),
+            }
+            tokio::select! {
+                biased;
+                result = &mut write => Some(result),
+                () = closing => tokio::time::timeout(CLOSING_WRITE_LIMIT, &mut write).await.ok(),
+            }
+        };
+        let written = tokio::time::timeout(self.write_timeout, write)
             .await
-            .unwrap_or_else(|_| {
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "write to chela timed out",
