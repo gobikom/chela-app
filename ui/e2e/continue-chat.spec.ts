@@ -129,6 +129,21 @@ for (const scheme of ["light", "dark"] as const) {
           await shot(page, `8-folder-gone-${tag}`);
         });
 
+        test("left the page before it was refused: said where the person is", async ({ page }) => {
+          const bridge = await installFakeBridge(page);
+          bridge.continueFails = "in_use";
+          await install(page, "yes", lang);
+          await openChat(page);
+          await page.evaluate(() => {
+            document.querySelector<HTMLElement>("[data-resume-continue]")!.click();
+            document.querySelector<HTMLElement>("[data-closed-back]")!.click();
+          });
+          await expect(page.getByRole("status").filter({ hasText: text["resume.not_continued"]! })).toBeVisible();
+          await clean(page);
+          await noOverflow(page);
+          await shot(page, `9-not-continued-${tag}`);
+        });
+
         test("open somewhere else: try again, or start a copy", async ({ page }) => {
           const bridge = await installFakeBridge(page);
           bridge.continueFails = "in_use";
