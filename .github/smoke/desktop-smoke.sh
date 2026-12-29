@@ -2,13 +2,13 @@
 # Desktop smoke (ubuntu, Xvfb, debug build). Run from desktop/src-tauri after `cargo build`;
 # every arm needs the UI built (`pnpm build` in ui/) and SMOKE_UI_DIST=<repo>/ui/dist.
 # Claims, each its own scenario:
-#  close / quit  graceful: closing the chat window, or quitting, exits the app within 10 s
+#  close / quit  graceful: closing the chat window, or quitting, exits the app within 15 s
 #                and removes chela. The fake chela ignores stdin EOF, so only the app's own
 #                shutdown can remove it.
 #  early         terminal intent before the Chat is shown, each at a known stage: Setup close
 #                and quit while startup is pending (fake chela holds its handshake behind a
 #                gate), and Setup close while the hidden Chat is registered (the app holds its
-#                reveal). Exit 0 within 10 s, chela gone (the stop only; late callbacks: `late`).
+#                reveal). Exit 0 within 15 s, chela gone (the stop only; late callbacks: `late`).
 #                Control: releasing the hold reveals the Chat (port file); the app and chela
 #                survive the Setup handoff 2 s and serve healthz, then quit is clean.
 #  late          a held (CHELA_APP_SMOKE_HOLD_READY/_REVEAL) callback released AFTER a quit (_KEEP holds
@@ -33,8 +33,8 @@
 #                file, and the app created neither the file nor its own config directory.
 #  backstop      abort cleanup of the file-only fake: FAKE_EOF_BACKSTOP (reply mode) exits it after a delay
 #                once the app's stdin pipe closes. The arm SIGKILLs the app: the fake must still be alive
-#                right after, and gone by itself within 10 s. The fileonly arm uses 20 s (> the 5 s reap
-#                window), so a normal quit can only pass through the app's own stop. No raw PID is kept.
+#                right after, and gone by itself within 10 s. The fileonly arm uses 20 s (> the 8 s before the kill),
+#                so a normal quit can only pass through the app's own stop. No raw PID is kept.
 #  negative      the same close with the stop wiring skipped (CHELA_APP_SMOKE_SKIP_STOP):
 #                chela must SURVIVE. If it did not, the graceful check proves nothing.
 #  hard-kill     SIGKILL to the app: chela (exiting on stdin EOF, like real chela) is gone
@@ -168,11 +168,11 @@ check_observed_stop() {
     fail "$1: expected exactly one observed child exit diagnostic"
 }
 
-# graceful <tag> <close|quit>: act, then the app exits <=10 s with 0 and chela is removed.
+# graceful <tag> <close|quit>: act, then the app exits <=15 s with 0 and chela is removed.
 graceful() {
   start "$1"; probe "$1"
   echo "$2" > "$CHELA_APP_SMOKE_ACT_FILE"
-  gone "$APP" 100 || fail "$1: app still running 10 s after '$2'"
+  gone "$APP" 150 || fail "$1: app still running 15 s after '$2'"
   waitp "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$1: app exited with $rc after '$2'"
   gone "$CPID" 50 || fail "$1: chela still alive 5 s after the app exited gracefully"
@@ -234,7 +234,7 @@ early() {
     PORT=$(cat "$CHELA_APP_SMOKE_PORT_FILE"); probe "$tag"
   fi
   echo "$act" > "$CHELA_APP_SMOKE_ACT_FILE"
-  gone "$APP" 100 || fail "$tag: app still running 10 s after '$act'"
+  gone "$APP" 150 || fail "$tag: app still running 15 s after '$act'"
   waitp "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$tag: app exited with $rc after '$act'"
   gone "$CPID" 50 || fail "$tag: chela still alive 5 s after the app exited"
@@ -248,7 +248,7 @@ early() {
 # Negative control: with the stop wiring skipped chela must outlive the app.
 CHELA_APP_SMOKE_SKIP_STOP=1 start negative; probe negative
 echo close > "$CHELA_APP_SMOKE_ACT_FILE"
-gone "$APP" 100 || fail "negative: app still running"
+gone "$APP" 150 || fail "negative: app still running"
 waitp "$APP" 2>/dev/null
 sleep 2
 alive "$CPID" || fail "negative: chela exited WITHOUT the stop wiring; the graceful check cannot tell"
@@ -314,7 +314,7 @@ roundtrip() {
   [ "$got" = "$3" ] || fail "$tag: round trip ended '$got', want '$3' (fake saw: '${seen% }')"
   [ "${seen% }" = "prompt ok" ] || fail "$tag: the fake saw '${seen% }', want exactly one 'prompt ok'"
   echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
-  gone "$APP" 100 || fail "$tag: app still running 10 s after 'quit'"
+  gone "$APP" 150 || fail "$tag: app still running 15 s after 'quit'"
   waitp "$APP"; rc=$?
   [ "$rc" = 0 ] || fail "$tag: app exited with $rc after 'quit'"
   gone "$CPID" 50 || fail "$tag: chela still alive 5 s after the app exited gracefully"
@@ -334,7 +334,7 @@ odd='/tmp/a"b\\c d'
 [ "$(cfgjson "$odd" /w | jq -r .executable)" = "$odd" ] || fail "cfgjson: a path with a quote and a backslash did not round-trip"
 cfgjson "$HERE/fake-chela.sh" "$FOPROJ" > "$XCFG/$CFGDIR/config.json"
 CFGSUM=$(sha256sum < "$XCFG/$CFGDIR/config.json")
-# FAKE_EOF_BACKSTOP (20 s > the 5 s reap window) only cleans up after an abort; the normal quit must reap first.
+# FAKE_EOF_BACKSTOP (20 s > the 8 s the app gives chela before killing it) only cleans up after an abort; the normal quit must reap first.
 SENV=(-u CHELA_APP_CHELA -u CHELA_APP_CWD -u CHELA_APP_MODEL "XDG_CONFIG_HOME=$XCFG" FAKE_EOF_BACKSTOP=20)
 roundtrip fileonly "native round-trip pong 7f3a" "roundtrip ok"
 SENV=()
@@ -390,7 +390,7 @@ errcase() {
         [ ! -e "$CHELA_APP_SMOKE_TOKEN_FILE" ] || fail "$tag: a launch token marker exists although startup was refused"
         # Normal user close: Setup closes, the app exits 0 on its own (no signal).
         echo close-setup > "$CHELA_APP_SMOKE_ACT_FILE"
-        gone "$pid" 100 || fail "$tag: the app is still running 10 s after Setup was closed"
+        gone "$pid" 100 || fail "$tag: the app is still running 15 s after Setup was closed"
         # waitp collects the status and retires the pid before any check, so a nonzero exit is not followed by a signal.
         waitp "$pid"; local rc=$?; reaped=1
         [ "$rc" = 0 ] || fail "$tag: the app exited with $rc after Setup was closed"
@@ -460,7 +460,7 @@ waitfor "$RL" "" 200 || fail "reload: no reload outcome within 200 s"
 got=$(cat "$RL") seen=$(tr '\n' ' ' < "$RF" 2>/dev/null)
 echo "smoke reload observed: '$got' (fake saw: '${seen% }')"
 echo quit > "$CHELA_APP_SMOKE_ACT_FILE"
-gone "$APP" 100 || fail "reload: app still running 10 s after 'quit' (observed '$got')"
+gone "$APP" 150 || fail "reload: app still running 15 s after 'quit' (observed '$got')"
 waitp "$APP"; rc=$?
 [ "$rc" = 0 ] || fail "reload: app exited with $rc after 'quit' (observed '$got')"
 gone "$CPID" 50 || fail "reload: chela still alive 5 s after the app exited (observed '$got')"

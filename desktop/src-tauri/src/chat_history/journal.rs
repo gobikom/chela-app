@@ -10,6 +10,7 @@
 //! waits on the disk) and one writer thread appends JSON Lines. A write error, a full queue or a size cap stops that
 //! task's journal for good (a `gap` or `cap` marker if it can be written): the file is always a faithful prefix, never
 //! one with a hole. Recovery (`Store::recover`) runs once at startup under the profile lock, before any task can start.
+use super::engine::Engine;
 use super::{
     CLOSED_LIMIT, Entry, FILE_MAX, HistoryError, MESSAGES_MAX, NAME_MAX, NUMBER_MAX, Note, Role,
     Source, State, Store, StoredMessage, TEXT_MAX, TIME_MAX, valid_id,
@@ -31,6 +32,10 @@ const BAD_SUFFIX: &str = ".jsonl.bad";
 const QUEUE: usize = 256;
 /// A journal stops before it could pass what recovery reads (`FILE_MAX`), whatever the records' sizes.
 const BYTES_MAX: u64 = FILE_MAX - 1024 * 1024;
+
+pub(super) fn file_name(id: &str) -> String {
+    format!("{PREFIX}{id}{SUFFIX}")
+}
 
 /// The id in `open-<32hex>.jsonl`, if the name has exactly that shape.
 pub(super) fn id_of(name: &str) -> Option<&str> {
@@ -212,6 +217,11 @@ enum Cmd {
     Close {
         id: String,
     },
+    /// What is needed to continue the chat (`None`: it cannot be, so what was kept goes).
+    Engine {
+        id: String,
+        engine: Option<Engine>,
+    },
     /// Clear: every journal stops, then every journal file is deleted, in this order on the writer thread, so a task that
     /// starts later gets a fresh journal that nothing deletes. Answers whether every file is gone.
     StopAll(std::sync::mpsc::Sender<bool>),
@@ -240,6 +250,7 @@ struct Core<D: Disk> {
 enum Failure {
     Create,
     Write,
+    Engine,
 }
 
 impl Failure {
@@ -247,6 +258,7 @@ impl Failure {
         match self {
             Self::Create => "chela-app: chat journal failed (create)\n",
             Self::Write => "chela-app: chat journal failed (write)\n",
+            Self::Engine => "chela-app: chat journal failed (engine)\n",
         }
     }
 }
@@ -283,9 +295,13 @@ impl<D: Disk> Core<D> {
                 {
                     drop(live);
                     let _ = std::fs::remove_file(self.path(&id));
+                    if !self.store.has_chat(&id) {
+                        self.store.drop_engine(&id);
+                    }
                 }
                 None
             }
+            Cmd::Engine { id, engine } => self.keep_engine(&id, engine),
             Cmd::StopAll(done) => {
                 self.stopped
                     .extend(std::mem::take(&mut self.live).into_keys());
@@ -293,6 +309,26 @@ impl<D: Disk> Core<D> {
                 None
             }
         }
+    }
+
+    /// Keeps the file only beside a chat that is kept or journaled; a saved chat's journal is gone, so this is not
+    /// gated on `stopped`. Looked at again after the write: a Remove on another thread may have passed in between
+    /// (it deletes the chat first and this file last, so one of the two sees it).
+    fn keep_engine(&self, id: &str, engine: Option<Engine>) -> Option<Failure> {
+        let Some(engine) = engine else {
+            self.store.drop_engine(id);
+            return None;
+        };
+        if !self.store.has_chat(id) {
+            return None;
+        }
+        if self.store.keep_engine(id, &engine).is_err() {
+            return Some(Failure::Engine);
+        }
+        if !self.store.has_chat(id) {
+            self.store.drop_engine(id);
+        }
+        None
     }
 
     /// Deletes every journal file and set-aside journal in the folder. `false`: one could not be (or the folder could not be read).
@@ -534,13 +570,10 @@ impl TaskJournal {
     }
 }
 
-impl hook::Task for TaskJournal {
-    fn close(&self) {
-        let cmd = Cmd::Close {
-            id: self.id.clone(),
-        };
-        // Not droppable (a lost close leaves a file open until exit), and not worth blocking the driver for: a full queue
-        // is waited out on a thread of its own.
+impl TaskJournal {
+    /// For what may not be dropped and is not worth blocking the driver for: a full queue is waited out on a thread of
+    /// its own.
+    fn must_send(&self, cmd: Cmd) {
         if let Err(std::sync::mpsc::TrySendError::Full(cmd)) = self.tx.try_send(cmd) {
             let tx = self.tx.clone();
             let _ = std::thread::Builder::new()
@@ -549,6 +582,23 @@ impl hook::Task for TaskJournal {
                     let _ = tx.send(cmd);
                 });
         }
+    }
+}
+
+impl hook::Task for TaskJournal {
+    fn close(&self) {
+        // A lost close leaves a file open until exit.
+        self.must_send(Cmd::Close {
+            id: self.id.clone(),
+        });
+    }
+
+    fn engine(&self, session: &str, folder: &Path) {
+        // A lost update would leave the file naming an earlier chela session.
+        self.must_send(Cmd::Engine {
+            id: self.id.clone(),
+            engine: folder.to_str().and_then(|f| Engine::new(session, f)),
+        });
     }
 
     fn user(&self, text: &str, note: Option<hook::Note>) {
@@ -790,6 +840,8 @@ impl Store {
                 Err(_) => done.failed += 1,
             }
         }
+        // After the journals: a restored chat now has its file, a dropped one has neither.
+        self.sweep_engines();
         #[cfg(unix)]
         let _ = File::open(&dir).and_then(|d| d.sync_all());
         done

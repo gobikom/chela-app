@@ -14,7 +14,7 @@ import tempfile
 
 HARNESS = Path(__file__).resolve().with_name("desktop-smoke.sh")
 BASH = shutil.which("bash")
-RUN_TIMEOUT = 90
+RUN_TIMEOUT = 150
 # Seconds the harness EXIT trap gets after SIGTERM before SIGKILL. Must exceed
 # theme_cleanup's worst case (desktop-theme-portal.sh: `gone "$theme_app" 100`
 # polls ~10 s before `kill -KILL -- -$theme_app`); the setsid'd theme app is in

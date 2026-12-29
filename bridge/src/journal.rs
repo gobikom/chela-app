@@ -9,6 +9,7 @@
 //! the disk for this and never learns where the host keeps it.
 use crate::protocol::UiEvent;
 use serde::Deserialize;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -62,9 +63,18 @@ pub trait Task: Send + Sync {
     fn turn(&self, end: TurnEnd);
     /// The task's driver ended: nothing more will be written. The host closes its file, and drops it if it holds no text.
     fn close(&self);
+    /// Chela's session id for this task and the real folder it runs in: what continuing the chat needs. Said when
+    /// first known and again after a restart of chela (the last one holds). Neither may be logged or reach a page.
+    fn engine(&self, _session: &str, _folder: &Path) {}
 }
 
 static SINK: OnceLock<Arc<dyn Sink>> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    /// A sink for the tasks one test starts, on its own thread: the installed one is the whole process's.
+    pub(crate) static TEST_SINK: std::cell::RefCell<Option<Arc<dyn Sink>>> = const { std::cell::RefCell::new(None) };
+}
 
 /// Installs the process's sink, once. `false`: one was already installed.
 pub fn install(sink: Arc<dyn Sink>) -> bool {
@@ -84,6 +94,10 @@ pub(crate) struct Journal {
 impl Journal {
     /// The journal of a new task, if a sink is installed and keeps one for it.
     pub(crate) fn open(folder: &str) -> Option<Arc<Self>> {
+        #[cfg(test)]
+        if let Some(sink) = TEST_SINK.with_borrow(Clone::clone) {
+            return Self::with(sink.as_ref(), folder);
+        }
         Self::with(SINK.get()?.as_ref(), folder)
     }
 
@@ -104,6 +118,10 @@ impl Journal {
     /// The driver ended (every way out of `drive()`): the host may close this task's file.
     pub(crate) fn close(&self) {
         self.task.close();
+    }
+
+    pub(crate) fn engine(&self, session: &str, folder: &Path) {
+        self.task.engine(session, folder);
     }
 
     /// The prompt chela was just sent: what the person sees of it.

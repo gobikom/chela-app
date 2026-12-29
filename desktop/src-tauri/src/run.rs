@@ -117,7 +117,9 @@ const OVERRIDES: [&str; 4] = [
 ];
 /// The one fixed log line when a bundled build ignores overrides; only variable names follow it.
 const IGNORED: &str = "chela-app: this installed build ignores environment overrides (it reads only config.json and its bundled UI):";
-const EXIT_WAIT: Duration = Duration::from_secs(5);
+/// How long a close or Quit waits for chela's end: the bridge lets it end by itself for up to 8 s (so it
+/// releases its session and the chat can be continued) before it is killed, and the kill must be seen within this.
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 /// Fixed text for a readiness worker that panicked or was aborted: its payload is never formatted.
 const WORKER_FAILED: &str = "the readiness task failed before chela was ready";
 /// Debug smoke holds release on their own after this, so a dead smoke never pins the app.
@@ -3452,7 +3454,7 @@ exec sleep 60
     fn timed_out_and_unconfirmed_stay_distinct() {
         assert_eq!(unconfirmed(&Teardown::NotSpawned), None);
         let late = unconfirmed(&Teardown::TimedOut).expect("timeout is reported");
-        assert!(late.contains("did not stop within 5 s"), "{late}");
+        assert!(late.contains("did not stop within 10 s"), "{late}");
         let why = unconfirmed(&Teardown::Unconfirmed("no exit after kill".into()))
             .expect("unconfirmed is reported");
         assert!(why.contains("not confirmed (no exit after kill)"), "{why}");
@@ -3717,7 +3719,7 @@ exec sleep 60
         );
         assert_eq!(
             notice_code(
-                "chela did not stop within 5 s; it may still be running; could not show the chat window",
+                "chela did not stop within 10 s; it may still be running; could not show the chat window",
                 Some(&Teardown::TimedOut)
             ),
             "failed:app_failed+stop_unconfirmed"

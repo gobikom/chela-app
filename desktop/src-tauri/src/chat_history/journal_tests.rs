@@ -1039,3 +1039,288 @@ fn dismissing_one_restored_chat_leaves_the_others_listed() {
         other => panic!("{other:?}"),
     }
 }
+
+// What continues a chat in chela (`engine-<id>.id`).
+
+use super::super::engine::FILE_MAX as ENGINE_MAX;
+
+const SESSION: &str = "1700000000-abc_DEF";
+
+fn engine(core: &mut Core<impl Disk>, n: u32, session: &str) -> Option<Failure> {
+    core.apply(Cmd::Engine {
+        id: id(n),
+        engine: Engine::new(session, "/work/proj"),
+    })
+}
+
+fn kept_engine(store: &Store, n: u32) -> Option<(String, String)> {
+    store
+        .engine(&id(n))
+        .map(|e| (e.session().to_owned(), e.folder().to_owned()))
+}
+
+fn engine_at(store: &Store, n: u32) -> PathBuf {
+    store.engine_path(&id(n))
+}
+
+fn there(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn files(store: &Store) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(store.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn chat(n: u32, closed_at: i64) -> Entry {
+    Entry {
+        version: 1,
+        id: id(n),
+        source: Source::Closed,
+        number: 1,
+        name: None,
+        folder: Some("~/proj".into()),
+        closed_at,
+        truncated: false,
+        too_long: false,
+        messages: vec![user_message("hello".into(), None)],
+        origin: None,
+        recovered: false,
+    }
+}
+
+/// A kept chat with its file beside it.
+fn saved_with_engine(store: &Store, st: &mut State, n: u32, closed_at: i64) {
+    store.put(st, &chat(n, closed_at)).unwrap();
+    let engine = Engine::new(SESSION, "/work/proj").unwrap();
+    store.keep_engine(&id(n), &engine).unwrap();
+}
+
+#[test]
+fn an_open_chat_keeps_its_session_and_folder_privately_and_a_later_one_replaces_them() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    write_chat(&mut writer, 1);
+    assert_eq!(engine(&mut writer, 1, SESSION), None);
+    assert_eq!(
+        kept_engine(&store, 1),
+        Some((SESSION.into(), "/work/proj".into()))
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(engine_at(&store, 1)).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+    }
+    // Saved: the journal goes, the file stays and still takes an update.
+    let mut st = State::new();
+    store.put(&mut st, &chat(1, 5)).unwrap();
+    writer.apply(Cmd::Forget { id: id(1) });
+    writer.apply(Cmd::Close { id: id(1) });
+    assert!(there(&engine_at(&store, 1)) && !there(&journal_path(&store, 1)));
+    assert_eq!(engine(&mut writer, 1, "another-1"), None);
+    assert_eq!(kept_engine(&store, 1).unwrap().0, "another-1");
+    assert_eq!(
+        files(&store),
+        [
+            format!("chat-{}.json", id(1)),
+            format!("engine-{}.id", id(1))
+        ]
+    );
+}
+
+#[test]
+fn nothing_is_kept_without_a_chat_and_an_empty_journal_takes_its_file_with_it() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    // No journal and no chat (history not kept for this task).
+    assert_eq!(engine(&mut writer, 1, SESSION), None);
+    assert!(!there(&engine_at(&store, 1)));
+    assert_eq!(open(&mut writer, 2), None);
+    assert_eq!(engine(&mut writer, 2, SESSION), None);
+    assert!(there(&engine_at(&store, 2)));
+    writer.apply(Cmd::Close { id: id(2) });
+    assert!(files(&store).is_empty());
+    // A closed chat with text keeps it for the next launch's recovery.
+    write_chat(&mut writer, 3);
+    engine(&mut writer, 3, SESSION);
+    writer.apply(Cmd::Close { id: id(3) });
+    assert!(there(&engine_at(&store, 3)));
+}
+
+#[test]
+fn a_session_that_cannot_be_kept_removes_the_earlier_one() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    write_chat(&mut writer, 1);
+    engine(&mut writer, 1, SESSION);
+    assert_eq!(engine(&mut writer, 1, "--resume"), None);
+    assert!(!there(&engine_at(&store, 1)));
+    // A write the disk refuses: a fixed failure, and what was there does not stay.
+    std::fs::create_dir(engine_at(&store, 1)).unwrap();
+    std::fs::write(engine_at(&store, 1).join("x"), "x").unwrap();
+    assert_eq!(engine(&mut writer, 1, SESSION), Some(Failure::Engine));
+    assert!(!there(&engine_at(&store, 1)));
+    assert_eq!(
+        Failure::Engine.line(),
+        "chela-app: chat journal failed (engine)\n"
+    );
+}
+
+#[test]
+fn only_a_short_token_and_a_full_plain_folder_are_taken() {
+    let long = "a".repeat(128);
+    for ok in ["a", "A-b_9", long.as_str()] {
+        assert!(Engine::new(ok, "/w").is_some(), "{ok}");
+    }
+    let longer = "a".repeat(129);
+    for bad in ["", "-x", "a b", "a/b", "../a", "a\n", "é", longer.as_str()] {
+        assert!(Engine::new(bad, "/w").is_none(), "{bad:?}");
+    }
+    let deep = format!("/{}", "a".repeat(folder::MAX_FOLDER));
+    for bad in ["", "~/w", "w", "/w\n", "/w\u{202e}", deep.as_str()] {
+        assert!(Engine::new("a", bad).is_none(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_damaged_linked_or_oversized_file_means_no_continue_and_the_chat_is_untouched() {
+    let (tmp, store) = tmp();
+    let mut st = State::new();
+    saved_with_engine(&store, &mut st, 1, 10);
+    let path = engine_at(&store, 1);
+    let good = std::fs::read(&path).unwrap();
+    let text = String::from_utf8(good.clone()).unwrap();
+    assert!(store.engine(&id(1)).is_some());
+    let mut oversized = good.clone();
+    oversized.resize(ENGINE_MAX as usize + 1, b' ');
+    let damaged = [
+        Vec::new(),
+        good[..good.len() - 2].to_vec(),
+        b"\xff\xfe".to_vec(),
+        text.replace("\"version\":1", "\"version\":2").into_bytes(),
+        text.replace("\"version\":1", "\"version\":1,\"more\":1")
+            .into_bytes(),
+        text.replace(SESSION, "-x").into_bytes(),
+        text.replace("/work/proj", "proj").into_bytes(),
+        oversized,
+    ];
+    for bytes in damaged {
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(store.engine(&id(1)).is_none(), "{} bytes", bytes.len());
+        assert_eq!(store.list(&mut st).unwrap().entries.len(), 1);
+        assert!(store.get(&id(1)).is_ok());
+        assert!(st.notice().is_none());
+    }
+    #[cfg(unix)]
+    {
+        // A link to a good file elsewhere is not followed, and writing replaces the link, not its target.
+        let outside = tmp.path().join("outside");
+        std::fs::write(&outside, &good).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert!(store.engine(&id(1)).is_none());
+        let new = Engine::new("new-1", "/w").unwrap();
+        store.keep_engine(&id(1), &new).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), good);
+        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(store.engine(&id(1)).is_none());
+    assert!(store.engine(&id(9)).is_none() && store.engine("../x").is_none());
+    drop(tmp);
+}
+
+#[test]
+fn remove_and_clear_delete_the_file_with_the_chat() {
+    let (_tmp, store) = tmp();
+    let mut st = State::new();
+    saved_with_engine(&store, &mut st, 1, 10);
+    saved_with_engine(&store, &mut st, 2, 11);
+    store.remove(&mut st, &id(1)).unwrap();
+    assert!(!there(&engine_at(&store, 1)) && there(&engine_at(&store, 2)));
+    // A late update for a removed chat writes nothing.
+    let mut writer = core(&store);
+    assert_eq!(engine(&mut writer, 1, SESSION), None);
+    assert!(!there(&engine_at(&store, 1)));
+    let staged = store.dir().join(".engine-x.tmp");
+    let other = store.dir().join("engine-notes.id");
+    std::fs::write(&staged, "x").unwrap();
+    std::fs::write(&other, "x").unwrap();
+    store.clear(&mut st).unwrap();
+    assert_eq!(files(&store), ["engine-notes.id"]);
+}
+
+#[test]
+fn a_chat_pruned_over_the_limit_loses_its_file() {
+    let (_tmp, store) = tmp();
+    let mut st = State::new();
+    saved_with_engine(&store, &mut st, 0, 1);
+    for n in 1..=CLOSED_LIMIT as u32 {
+        saved_with_engine(&store, &mut st, n, 1 + i64::from(n));
+    }
+    assert!(!there(&engine_at(&store, 0)) && there(&engine_at(&store, 1)));
+    // And when the list finds too many (files that arrived some other way).
+    let mut extra = chat(900, 0);
+    extra.closed_at = 0;
+    let bytes = serde_json::to_vec(&extra).unwrap();
+    std::fs::write(store.path(&id(900)), bytes).unwrap();
+    let engine = Engine::new(SESSION, "/w").unwrap();
+    store.keep_engine(&id(900), &engine).unwrap();
+    store.list(&mut st).unwrap();
+    assert!(!there(&engine_at(&store, 900)) && !there(&store.path(&id(900))));
+}
+
+#[test]
+fn startup_deletes_leftovers_and_keeps_those_with_a_chat() {
+    let (_tmp, store) = tmp();
+    let mut st = State::new();
+    saved_with_engine(&store, &mut st, 1, 10); // saved
+    let mut writer = core(&store);
+    write_chat(&mut writer, 2); // open when the app went away
+    engine(&mut writer, 2, SESSION);
+    assert_eq!(open(&mut writer, 3), None); // open with nothing said
+    engine(&mut writer, 3, SESSION);
+    drop(writer);
+    let left = Engine::new(SESSION, "/w").unwrap();
+    store.keep_engine(&id(4), &left).unwrap(); // no chat at all
+    std::fs::write(store.dir().join(".engine-x.tmp"), "x").unwrap();
+    std::fs::write(store.dir().join("engine-notes.id"), "x").unwrap();
+    recover(&store);
+    assert_eq!(
+        files(&store),
+        [
+            format!("chat-{}.json", id(1)),
+            format!("chat-{}.json", id(2)),
+            format!("engine-{}.id", id(1)),
+            format!("engine-{}.id", id(2)),
+            "engine-notes.id".into(),
+        ]
+    );
+}
+
+#[test]
+fn the_tasks_hook_hands_over_the_session_and_never_drops_it() {
+    let (tx, rx) = sync_channel(1);
+    let task = TaskJournal {
+        id: id(1),
+        dead: Arc::default(),
+        tx,
+    };
+    hook::Task::reply(&task, "fills the queue");
+    hook::Task::engine(&task, SESSION, Path::new("/w"));
+    assert!(matches!(rx.recv(), Ok(Cmd::Line { .. })));
+    let Ok(Cmd::Engine {
+        engine: Some(engine),
+        ..
+    }) = rx.recv()
+    else {
+        panic!("the session was lost");
+    };
+    assert!(engine.session() == SESSION && engine.folder() == "/w");
+}

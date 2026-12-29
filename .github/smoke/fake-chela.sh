@@ -54,7 +54,7 @@ if [ -n "${FAKE_REPLY:-}" ]; then
     esac
   done
   # EOF = the app closed its pipe. FAKE_EOF_BACKSTOP=<s> (abort cleanup only): exit after that delay, which
-  # must exceed the smoke's 5 s "chela gone" window so only the app's own stop can satisfy that check.
+  # must exceed the 8 s the app gives chela before killing it so only the app's own stop can satisfy that check.
   if [ -n "${FAKE_EOF_TRACE:-}" ]; then printf '%s\n' "$$" > "$FAKE_EOF_TRACE.$$" || exit 3; fi
   [ -z "${FAKE_EOF_BACKSTOP:-}" ] || exec sleep "$FAKE_EOF_BACKSTOP"
   while :; do sleep 1; done

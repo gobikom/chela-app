@@ -56,7 +56,7 @@ waitfor "$MULTISTATUS" "multi quit waiting for detached child" 3 ||
 [ ! -e "/proc/$second" ] || fail "multi: native Quit did not reap the live peer with Close held"
 alive "$APP" && alive "$replacement" || fail "multi: Quit did not wait with the detached child still live"
 touch "$MULTIHOLD" || fail "multi: could not release the detached Close during Quit"
-gone "$APP" 100 || fail "multi: native Quit did not finish"
+gone "$APP" 150 || fail "multi: native Quit did not finish"
 waitp "$APP" || fail "multi: native Quit returned nonzero"
 [[ ! -e "/proc/$second" && ! -e "/proc/$replacement" ]] ||
   fail "multi: native Quit exited before both children were reaped"
@@ -89,7 +89,7 @@ for p in "${natural_pids[@]}"; do
   [ ! -e "/proc/$p" ] || fail "natural: expected actual reap before native Quit"
 done
 echo quit > "$CHELA_APP_SMOKE_ACT_FILE" || fail "natural: could not request native Quit"
-gone "$APP" 100 || fail "natural: app still running after Quit"
+gone "$APP" 150 || fail "natural: app still running after Quit"
 waitp "$APP" || fail "natural: native Quit returned nonzero"
 check_panic natural
 scan natural
@@ -115,7 +115,7 @@ echo quit > "$CHELA_APP_SMOKE_ACT_FILE" || fail "quit-held: could not request na
 waitfor "$HOLDSTATUS" "multi quit waiting for detached child" 3 || fail "quit-held: no detached observation"
 detached_eof="$HOLDEOF.${held_pids[0]}"
 [ ! -e "$detached_eof" ] || fail "quit-held: detached stdin closed before the native wait"
-timeout 10s python3 "$HERE/quit-notice-x11.py" "$DISPLAY" "$APP" ||
+timeout 20s python3 "$HERE/quit-notice-x11.py" "$DISPLAY" "$APP" ||
   fail "quit-held: no keyboard-dismissible native warning"
 gone "$APP" 30 || fail "quit-held: Return did not dismiss the warning and complete Quit"
 held_rc=0; waitp "$APP" || held_rc=$?
