@@ -124,6 +124,14 @@ describe("a chat chela can carry on", () => {
     expect(bar()).toHaveAttribute("aria-disabled", "true");
   });
 
+  it("two presses before the screen has changed still start one chela", async () => {
+    const it_ = app();
+    await openChat();
+    await waitFor(() => expect(bar()).not.toBeNull());
+    act(() => { bar().click(); bar().click(); });
+    expect(it_.creates()).toHaveLength(1);
+  });
+
   it("shows the earlier messages above a ready message box, and lists no second row", async () => {
     const it_ = app();
     await openChat();

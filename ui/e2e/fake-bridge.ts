@@ -67,6 +67,8 @@ export type FakeBridge = {
   /** While true, the next `preferences` write is applied by the host but its result (and snapshot) are held until `releasePreferences()`. */
   /** The next `create` is answered with a task that could not start; "limited" also says "Allow all" was refused. */
   failStart: false | "plain" | "limited";
+  /** A create that carries a kept chat on (`continue_chat`) is refused by chela for this reason. */
+  continueFails: false | "unknown" | "in_use";
   holdPreferences: boolean;
   releasePreferences: () => void;
   /** How the host answered each `preferences` write, in order of receipt (`accepted` / `stale`). */
@@ -135,7 +137,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     holdPreviews: false, releasePreviews: () => {},
     skills: new Map(),
     refuse: null, holdAnswer: false, releaseAnswer: () => {}, duplicate: false, holdTurn: false, quietTurn: false, holdPrompt: false, releaseTurn: () => {},
-    failStart: false, holdPreferences: false, releasePreferences: () => {}, preferenceResults: [], manage: () => {},
+    failStart: false, continueFails: false, holdPreferences: false, releasePreferences: () => {}, preferenceResults: [], manage: () => {},
     setModels: (next) => {
       base = { ...base, models: next, default_model: next[0]?.id ?? null };
       manager?.send(current());
@@ -240,9 +242,11 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         allowAll = command.sandbox === "allow-all";
         const answer = () => {
           ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
-          const phase = bridge.failStart ? "failed" : "ready";
+          const refused = "continue_chat" in command ? bridge.continueFails : false;
+          const phase = bridge.failStart || refused ? "failed" : "ready";
           const id = second ? TASK2 : TASK;
           if (bridge.failStart) failed = { failed: id, ...(bridge.failStart === "limited" && { allow_all_failed: [{ task: id, reason: "limited" }] }) };
+          if (refused) failed = { failed: id, continue_failed: [{ task: id, reason: refused }] };
           tasks = second
             ? [...tasks.filter((t) => (t as { task: string }).task !== TASK2), { task: TASK2, request: command.request, phase }]
             : [{ task: TASK, request: command.request, phase }];
