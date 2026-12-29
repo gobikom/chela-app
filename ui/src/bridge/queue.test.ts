@@ -508,6 +508,18 @@ describe("a change the bridge holds, when the line takes a newer pick", () => {
   });
 });
 
+it("a waiting change taken back elsewhere drops its row", () => {
+  safety(EDIT);
+  add("a"); pick(ALL); add("b"); end(); step(); reply(); step();
+  safety(EDIT, { pending: ALL }); step();
+  // Another window cancels it: chela names that window's command.
+  heard = 77;
+  safety(EDIT); step();
+  expect(wanted()).toBeNull();
+  queue.resume(); step();
+  expect(log).toEqual(["a", "safety:allow-all", "b"]);
+});
+
 describe("a message written where it would run looser than its limit", () => {
   beforeEach(() => safety(EDIT));
 
@@ -521,6 +533,27 @@ describe("a message written where it would run looser than its limit", () => {
     step();
     expect(log).toEqual(["a"]);
     safety(EDIT); step();
+    expect(log).toEqual(["a", "a"]);
+  });
+
+  it("comes back with every other one given back, in the order they were written", () => {
+    add("a", "b", "c");
+    end(); step();
+    const a = task.getState().messages.at(-1)!.id;
+    reply(); step();
+    const b = task.getState().messages.at(-1)!.id;
+    task.getState().promptFate(a, "over_limit");
+    task.getState().promptFate(b, "over_limit");
+    expect(items()).toEqual(["a", "b", "c"]);
+    expect(task.getState().notSent).toEqual([]);
+  });
+
+  it("is never left waiting without a word where chela says nothing more", () => {
+    add("a");
+    end(); step();
+    task.getState().promptFate(task.getState().messages.at(-1)!.id, "over_limit");
+    expect(paused()).toBe("unsent");
+    queue.resume(); step();
     expect(log).toEqual(["a", "a"]);
   });
 

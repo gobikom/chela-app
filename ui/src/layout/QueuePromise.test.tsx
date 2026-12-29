@@ -30,11 +30,11 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-function app(tasks: object[]) {
+function app(tasks: object[], more: object = {}) {
   const sockets = new Map<string, FixtureSocket>();
   render(<ManagedApp token="fixture" open={(url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; }} />);
   const management = sockets.get("ws://127.0.0.1:44125/manage")!;
-  act(() => management.frame({ type: "snapshot", tasks, ...BASE }));
+  act(() => management.frame({ type: "snapshot", tasks, ...BASE, ...more }));
   const socket = () => sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
   const frame = (value: object) => act(() => socket().frame(value));
   const sent = () => socket().sent.map((line) => JSON.parse(line) as Record<string, unknown> & { type: string; id?: number });
@@ -44,7 +44,8 @@ function app(tasks: object[]) {
   const safety = (level: Level, more: object = {}) => frame({ type: "safety", changeable: true, level, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, heard: commands().filter((c) => c.id !== undefined).at(-1)?.id ?? null, ...more });
   const connect = () => act(() => socket().onopen?.());
   const open = (level: Level) => { connect(); info(level.sandbox, level.ask); safety(level); };
-  return { management, frame, sent, commands, prompts, info, safety, connect, open };
+  const drop = () => socket().onclose?.({ code: 1006 });
+  return { management, drop, frame, sent, commands, prompts, info, safety, connect, open };
 }
 
 const box = () => screen.getByRole("textbox", { name: "Message to chela" });
@@ -215,4 +216,114 @@ it("during a change, a stricter pick made twice and then the level being made en
   world.frame({ type: "turn_started" });
   end(world);
   await waitFor(() => expect(asked(world).at(-1)).toBe("workspace-write"));
+});
+
+const line = () => document.querySelector("[data-queue]")?.textContent ?? "";
+const other = 77;
+
+it.each([
+  ["replaced it with Read only", { pending: RO }],
+  ["cancelled it", {}],
+])("a pick chela has heard is never asked again after another window %s, and the queue says so", async (_, theirs) => {
+  const world = await replying(WW);
+  await pick(/^Allow all/);
+  await waitFor(() => expect(asked(world)).toEqual(["allow-all"]));
+  world.safety(WW, { pending: ALL });
+  world.safety(WW, { ...theirs, heard: other });
+  await waitFor(() => expect(line()).toContain(en["queue.elsewhere"]));
+  end(world);
+  world.safety(WW, { heard: other });
+  await act(async () => {});
+  expect(asked(world)).toEqual(["allow-all"]);
+});
+
+/** The socket goes and a new one opens. */
+async function reconnect(world: World, level: Level) {
+  const before = world.sent().length;
+  act(() => world.drop());
+  await waitFor(() => expect(world.sent().length).toBeLessThan(before), { timeout: 5000 });
+  world.open(level);
+}
+
+it("a looser pick lost with the connection is not asked again by itself, and offers Try again", async () => {
+  const world = await replying(WW);
+  await pick(/^Allow all/);
+  await waitFor(() => expect(asked(world)).toEqual(["allow-all"]));
+  act(() => world.drop());
+  await waitFor(() => expect(world.sent()).toEqual([]), { timeout: 5000 });
+  world.connect();
+  world.info("workspace-write");
+  world.safety(WW, { heard: null });
+  await waitFor(() => expect(line()).toContain(en["queue.change_failed"]));
+  expect(asked(world)).toEqual([]);
+  expect(screen.getByRole("button", { name: en["safety.change.retry"] })).toBeEnabled();
+});
+
+it("a failed change closed with nothing waiting does not hold the next message", async () => {
+  const world = app([{ task: first, request: null, phase: "ready" }]);
+  world.open(WW);
+  await pick(/^Allow all/);
+  world.safety(WW, { pending: ALL });
+  world.safety(WW, { changing: ALL });
+  world.safety(WW, { failed: { level: ALL, outcome: "kept" } });
+  await userEvent.click(screen.getByRole("button", { name: en["safety.change.close"] }));
+  world.safety(WW);
+  await type("hello");
+  await waitFor(() => expect(world.prompts()).toHaveLength(1));
+});
+
+it("a failed change closed while a message waits still says why and how to go on", async () => {
+  const world = await replying(WW);
+  await type("second");
+  await pick(/^Read only/);
+  end(world);
+  await waitFor(() => expect(asked(world)).toEqual(["read-only"]));
+  world.safety(WW, { changing: RO });
+  world.safety(WW, { failed: { level: RO, outcome: "kept" } });
+  await userEvent.click(screen.getByRole("button", { name: en["safety.change.close"] }));
+  world.safety(WW);
+  await waitFor(() => expect(line()).toContain(en["queue.change_failed"]));
+  expect(screen.getByRole("button", { name: en["safety.change.retry"] })).toBeEnabled();
+});
+
+it("a looser pick made after a stricter one is named, and the x says it cancels both", async () => {
+  const world = await replying(ALL);
+  await type("second");
+  await pick(/^Read only/);
+  await pick(/^Edit/);
+  expect(line()).toContain("Read only");
+  expect(line()).toContain("Edit");
+  expect(screen.getByRole("button", { name: /^Cancel: .*Read only.*Edit/ })).toBeInTheDocument();
+});
+
+it("a chela that does not say which command it heard keeps the Safety button and the limit", async () => {
+  const world = app([{ task: first, request: null, phase: "ready" }]);
+  world.connect();
+  world.info("workspace-write");
+  world.safety(WW, { heard: undefined });
+  expect(screen.getByRole("button", { name: /^Safety for this task:/ })).toBeInTheDocument();
+  await type("hello");
+  await waitFor(() => expect(world.prompts()[0]?.limit).toEqual(WW));
+});
+
+it("Turn off, where asking cannot be done, is pressed once and nothing asks again", async () => {
+  const world = app([{ task: first, request: null, phase: "ready" }], { ask_available: false });
+  world.connect();
+  world.info("workspace-write", true);
+  world.safety(WWa);
+  await type("first");
+  world.frame({ type: "managed_prompt_queued", id: world.prompts().at(-1)!.id });
+  world.frame({ type: "turn_started" });
+  await type("second");
+  world.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: GPT.id, provider: "chatgpt", skills: null, connectors: null, ask_unmet: true });
+  world.safety(WW, { ask_before: true });
+  end(world);
+  await userEvent.click(screen.getByRole("button", { name: en["safety.ask_turn_off"] }));
+  world.info("workspace-write");
+  world.safety(WW, { ask_before: false });
+  const resume = screen.queryByRole("button", { name: en["queue.resume"] });
+  if (resume) await userEvent.click(resume);
+  await waitFor(() => expect(world.prompts().map((p) => p.text)).toEqual(["first", "second"]));
+  expect(asked(world).filter((level) => level.endsWith("+ask"))).toEqual([]);
+  expect(screen.queryByRole("button", { name: en["safety.ask_turn_off"] })).toBeNull();
 });
