@@ -2,6 +2,7 @@
 use super::*;
 use crate::chat_history::resume::ContinueState;
 use crate::chat_history::{CLOSED_LIMIT, info_reply};
+use crate::chat_history::{HistoryError, TEXT_MAX};
 
 const SESSION: &str = "sess-1";
 
@@ -548,4 +549,302 @@ async fn the_page_gets_the_folder_in_display_form_or_nothing() {
             .unwrap()
             .contains("\"chip\":null")
     );
+}
+
+// Review round 1.
+
+#[test]
+fn remove_is_refused_while_the_chat_is_being_carried_on() {
+    let mut f = Fixture::new(501);
+    let claim = f.store.claim(&id(501)).unwrap();
+    assert_eq!(
+        f.store.remove(&mut f.st, &id(501)),
+        Err(HistoryError::NotRemoved)
+    );
+    assert_eq!((f.files("chat-"), f.files("engine-")), (1, 1));
+    // Its close still writes it, and after the task is gone it can be removed.
+    let mut whole = old(501);
+    whole.messages.push(message(Role::User, "new q"));
+    assert_eq!(f.store.put(&mut f.st, &whole), Ok(()));
+    drop(claim);
+    assert_eq!(f.store.remove(&mut f.st, &id(501)), Ok(()));
+}
+
+#[test]
+fn clear_before_the_journal_starts_still_journals_what_is_said() {
+    let mut f = Fixture::new(506);
+    let claim = f.store.claim(&id(506)).unwrap();
+    f.store.clear_with(&mut f.st, || None, || {}).unwrap();
+    drop(f.carry_on(506, 516, "new q"));
+    drop(claim);
+    f.relaunch();
+    assert_eq!(f.rows(), [id(516)]);
+    assert_eq!(f.texts(516), ["new q", "re: new q"]);
+}
+
+/// A reply too large to be journaled: the journal ends with its cap record.
+fn overflow(core: &mut Core<RealDisk>, j: u32) {
+    let mut big = Line::new(Kind::Reply, 2_003);
+    big.text = Some("x".repeat(TEXT_MAX));
+    assert!(
+        core.apply(Cmd::Line {
+            id: id(j),
+            line: big,
+            sync: false,
+        })
+        .is_none()
+    );
+}
+
+#[test]
+fn a_capped_continuation_keeps_what_can_be_read_in_the_same_chat() {
+    let mut f = Fixture::new(502);
+    let mut core = f.carry_on(502, 512, "new q");
+    overflow(&mut core, 512);
+    drop(core);
+    let done = f.relaunch();
+    assert_eq!((done.restored, done.failed), (1, 0));
+    assert_eq!(f.rows(), [id(502)]);
+    assert_eq!(f.texts(502), BOTH);
+    let entry = f.store.get(&id(502)).unwrap();
+    assert!(entry.truncated && !entry.too_long, "marked as shortened");
+    assert!(entry.messages.last().unwrap().incomplete);
+    assert_eq!((f.files("open-"), f.files("link-")), (0, 0));
+}
+
+#[test]
+fn a_capped_continuation_with_nothing_readable_keeps_a_too_long_row() {
+    let mut f = Fixture::new(507);
+    let mut core = f.core();
+    core.apply(Cmd::Resume {
+        id: id(517),
+        chat: id(507),
+        folder: Some("~/proj".into()),
+        dead: Arc::default(),
+    });
+    let mut big = Line::new(Kind::User, 2_003);
+    big.text = Some("x".repeat(TEXT_MAX + 1));
+    core.apply(Cmd::Line {
+        id: id(517),
+        line: big,
+        sync: false,
+    });
+    drop(core);
+    f.relaunch();
+    assert_eq!(f.texts(507), ["old q", "old a"]);
+    let row = f.store.get(&id(517)).unwrap();
+    assert!(row.too_long && row.messages.is_empty());
+    assert_eq!(f.rows().len(), 2);
+    assert_eq!((f.files("open-"), f.files("link-")), (0, 0));
+}
+
+#[test]
+fn words_said_long_ago_are_not_taken_for_already_saved() {
+    let mut f = Fixture::new(508);
+    drop(f.carry_on(508, 518, "old q"));
+    // The chat file is not the one the journal started from, and does not hold what the journal says.
+    let link = f.store.link_path(&id(518));
+    let other = std::fs::read_to_string(&link)
+        .unwrap()
+        .replace("\"closed_at\":1000", "\"closed_at\":900");
+    std::fs::write(&link, other).unwrap();
+    f.relaunch();
+    assert_eq!(f.texts(508), ["old q", "old a", "old q", "re: old q"]);
+}
+
+#[test]
+fn recovery_over_the_cap_joins_before_anything_is_evicted() {
+    let mut f = Fixture::new(503);
+    f.store.put(&mut f.st, &old(504)).unwrap();
+    f.keep_engine(504);
+    let claims = (
+        f.store.claim(&id(503)).unwrap(),
+        f.store.claim(&id(504)).unwrap(),
+    );
+    drop(f.carry_on(503, 513, "new q"));
+    drop(f.carry_on(504, 514, "new q"));
+    for n in 0..CLOSED_LIMIT as u32 {
+        f.store
+            .put(
+                &mut f.st,
+                &chat(6_000 + n, 1_100 + i64::from(n), &[(Role::User, "x")]),
+            )
+            .unwrap();
+    }
+    drop(claims);
+    f.store.forget_claims(&id(503));
+    f.store.forget_claims(&id(504));
+    f.relaunch();
+    let rows = f.rows();
+    for n in [503, 504] {
+        assert!(rows.contains(&id(n)), "{n} listed");
+        assert_eq!(f.texts(n), BOTH, "{n}");
+        assert!(
+            f.store.continuable(&id(n)).is_some(),
+            "{n} keeps its id file"
+        );
+    }
+    assert_eq!(rows.len(), CLOSED_LIMIT);
+}
+
+#[test]
+fn a_part_that_shares_words_with_the_kept_chat_is_not_taken_for_the_whole() {
+    let mut f = Fixture::new(505);
+    let said = [
+        (Role::User, "continue"),
+        (Role::Assistant, "the plan"),
+        (Role::User, "go"),
+        (Role::Assistant, "Done."),
+    ];
+    f.store.put(&mut f.st, &chat(505, 1_000, &said)).unwrap();
+    let claim = f.store.claim(&id(505)).unwrap();
+    let part = chat(
+        505,
+        3_000,
+        &[(Role::User, "continue"), (Role::Assistant, "Done.")],
+    );
+    f.store.put(&mut f.st, &part).unwrap();
+    assert_eq!(
+        f.texts(505),
+        ["continue", "the plan", "go", "Done.", "continue", "Done."]
+    );
+    drop(claim);
+}
+
+#[test]
+fn a_blank_message_the_page_leaves_out_does_not_double_the_chat() {
+    let mut f = Fixture::new(509);
+    let mut base = old(509);
+    base.messages.insert(1, message(Role::Assistant, " "));
+    f.store.put(&mut f.st, &base).unwrap();
+    let claim = f.store.claim(&id(509)).unwrap();
+    let mut whole = old(509);
+    whole.messages.push(message(Role::User, "new q"));
+    f.store.put(&mut f.st, &whole).unwrap();
+    assert_eq!(f.texts(509), ["old q", "old a", "new q"]);
+    drop(claim);
+}
+
+// The crash-safety table.
+
+/// Runs `work`, stopped before its change number `at`. True: it got to the end.
+fn until(at: usize, work: impl FnOnce()) -> bool {
+    crate::chat_history::crash::arm(at);
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_ok();
+    crate::chat_history::crash::disarm();
+    done
+}
+
+/// What a run of "continue, then close" had got onto the disk when it stopped.
+#[derive(Default)]
+struct Kept {
+    prompt: bool,
+    reply: bool,
+}
+
+/// A continuation of chat `n` in journal `n + 1`: one turn, then (with `close`) the close.
+fn session(f: &mut Fixture, n: u32, close: bool, at: usize) -> (Kept, bool) {
+    let j = n + 1;
+    let mut kept = Kept::default();
+    let claim = f.store.claim(&id(n)).unwrap();
+    let mut core = f.core();
+    let folder = f.folder();
+    let done = until(at, || {
+        core.apply(Cmd::Resume {
+            id: id(j),
+            chat: id(n),
+            folder: Some("~/proj".into()),
+            dead: Arc::default(),
+        });
+        let mut user = Line::new(Kind::User, 2_000);
+        user.text = Some("new q".into());
+        core.apply(Cmd::Line {
+            id: id(j),
+            line: user,
+            sync: false,
+        });
+        kept.prompt = true;
+        let mut reply = Line::new(Kind::Reply, 2_001);
+        reply.text = Some("re: new q".into());
+        core.apply(Cmd::Line {
+            id: id(j),
+            line: reply,
+            sync: false,
+        });
+        kept.reply = true;
+        let mut turn = Line::new(Kind::Turn, 2_002);
+        turn.end = Some(End::Clean);
+        core.apply(Cmd::Line {
+            id: id(j),
+            line: turn,
+            sync: false,
+        });
+        core.apply(Cmd::Engine {
+            id: id(j),
+            engine: Engine::new("sess-2", &folder),
+        });
+        if close {
+            let mut whole = chat(n, 3_000, &[]);
+            whole.messages = BOTH
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let role = if i % 2 == 0 {
+                        Role::User
+                    } else {
+                        Role::Assistant
+                    };
+                    message(role, t)
+                })
+                .collect();
+            f.store.put(&mut f.st, &whole).unwrap();
+            core.apply(Cmd::Forget { id: id(n) });
+            core.apply(Cmd::Close { id: id(j) });
+        }
+    });
+    drop(core);
+    drop(claim);
+    f.store.forget_claims(&id(n));
+    (kept, done)
+}
+
+#[test]
+fn a_stop_at_any_change_leaves_one_chat_with_each_message_once() {
+    let mut n = 1_000_000;
+    let (mut states, mut recoveries) = (0, 0);
+    for close in [false, true] {
+        for stop in 0.. {
+            let mut session_done = false;
+            for again in 0.. {
+                n += 2;
+                let mut f = Fixture::new(n);
+                let (kept, done) = session(&mut f, n, close, stop);
+                session_done = done;
+                let recovered = until(again, || {
+                    f.relaunch();
+                });
+                // The launch after the one that was stopped.
+                f.relaunch();
+                let at = format!("close={close} stop={stop} recovery stop={again}");
+                assert_eq!(f.rows(), [id(n)], "{at}");
+                let texts = f.texts(n);
+                let count = |wanted: &str| texts.iter().filter(|t| *t == wanted).count();
+                assert_eq!((count("old q"), count("old a")), (1, 1), "{at}: {texts:?}");
+                for (said, durable) in [("new q", kept.prompt), ("re: new q", kept.reply)] {
+                    assert!(count(said) <= 1, "{at}: {texts:?}");
+                    assert!(!durable || count(said) == 1, "{at}: {said} lost, {texts:?}");
+                }
+                assert!(f.store.continuable(&id(n)).is_some(), "{at}");
+                states += 1;
+                if recovered {
+                    break;
+                }
+                recoveries += 1;
+            }
+            if session_done {
+                break;
+            }
+        }
+    }
+    assert!(states > 40 && recoveries > 20, "{states} {recoveries}");
 }

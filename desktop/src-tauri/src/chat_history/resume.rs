@@ -13,7 +13,10 @@
 //! never logged. It holds no chat text.
 use super::engine::Engine;
 use super::journal::Recovery;
-use super::{Entry, HistoryError, MESSAGES_MAX, Source, State, Store, TEXT_MAX, journal, valid_id};
+use super::{
+    Entry, HistoryError, MESSAGES_MAX, Role, Source, State, Store, StoredMessage, TEXT_MAX,
+    journal, valid_id,
+};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -91,6 +94,30 @@ fn unchanged(folder: &str) -> bool {
     std::fs::canonicalize(folder).is_ok_and(|real| real == folder && real.is_dir())
 }
 
+/// Who said what, without the blank messages.
+fn said_in(messages: &[StoredMessage]) -> Vec<(Role, &str)> {
+    messages
+        .iter()
+        .filter(|m| !m.text.trim().is_empty())
+        .map(|m| (m.role, m.text.as_str()))
+        .collect()
+}
+
+/// Every prompt of the journal is, in order, among the messages the chat file gained since the journal started: it
+/// was saved, and only the journal was left behind.
+fn saved_in(base: &Entry, link: &Link, said: &[StoredMessage]) -> bool {
+    // A shortened chat lost messages at its start, so the count no longer tells where the new ones begin.
+    let from = if base.truncated { 0 } else { link.messages };
+    let mut added = base
+        .messages
+        .iter()
+        .skip(from)
+        .filter(|m| m.role == Role::User);
+    said.iter()
+        .filter(|m| m.role == Role::User)
+        .all(|prompt| added.any(|m| m.text == prompt.text))
+}
+
 /// Drops the oldest messages until the chat fits what may be kept.
 fn trim(entry: &mut Entry) {
     let mut text: usize = entry.messages.iter().map(|m| m.text.len()).sum();
@@ -116,15 +143,31 @@ impl Store {
         claims().live.contains(&self.path(chat))
     }
 
-    /// `None` when a task holds it already: one chela for one chat, however many presses or windows.
-    pub(super) fn claim(&self, chat: &str) -> Option<Claim> {
+    /// As a new process finds it.
+    #[cfg(all(test, unix))]
+    pub(super) fn forget_claims(&self, chat: &str) {
         let path = self.path(chat);
         let mut claims = claims();
-        if !claims.live.insert(path.clone()) {
-            return None;
-        }
-        claims.continued.insert(path.clone());
-        Some(Claim(path))
+        claims.live.remove(&path);
+        claims.continued.remove(&path);
+    }
+
+    /// Keeps others off the chat: `None` when it is held already.
+    pub(super) fn hold(&self, chat: &str) -> Option<Claim> {
+        let path = self.path(chat);
+        claims().live.insert(path.clone()).then(|| Claim(path))
+    }
+
+    /// The hold of a task that carries the chat on: one chela for one chat, however many presses or windows.
+    pub(super) fn claim(&self, chat: &str) -> Option<Claim> {
+        let claim = self.hold(chat)?;
+        claims().continued.insert(claim.0.clone());
+        Some(claim)
+    }
+
+    /// Not to be evicted: a task has it open, or a journal still waits to be added to it (a crash, a failed save).
+    pub(super) fn in_use(&self, chat: &str) -> bool {
+        self.claimed(chat) || !self.links_to(chat).is_empty()
     }
 
     /// The kept chat and what continues it: a closed chat with its text, chela's id, and nothing still waiting to
@@ -217,6 +260,7 @@ impl Store {
         }
         staged.write_all(&serde_json::to_vec(&link)?)?;
         staged.as_file().sync_all()?;
+        super::step();
         staged
             .persist(self.link_path(journal))
             .map_err(|e| e.error)?;
@@ -279,17 +323,15 @@ impl Store {
         let Ok(base) = self.get(&entry.id) else {
             return Cow::Borrowed(entry);
         };
-        let (Some(first), Some(last)) = (base.messages.first(), base.messages.last()) else {
-            return Cow::Borrowed(entry);
-        };
-        let has = |wanted: &super::StoredMessage| {
-            entry
-                .messages
-                .iter()
-                .any(|m| m.role == wanted.role && m.text == wanted.text)
-        };
+        // Whole means: it begins with everything the kept chat holds, in order. Words that only turn up somewhere in
+        // it do not. Blank messages are left out of this: the page does not keep them.
+        let said = |entry: &'a Entry| said_in(&entry.messages);
+        let kept = said_in(&base.messages);
+        let now = said(entry);
         // A chat the page had to shorten lost its oldest messages only.
-        if has(last) && (entry.truncated || has(first)) {
+        if now.starts_with(&kept)
+            || entry.truncated && (1..kept.len()).any(|from| now.starts_with(&kept[from..]))
+        {
             return Cow::Borrowed(entry);
         }
         let mut whole = entry.clone();
@@ -320,21 +362,18 @@ impl Store {
                 let _ = Self::remove_entry(&self.link_path(&id));
                 continue;
             };
+            // More than could be read back (the journal's cap) and nothing before it, or a kept chat with no room
+            // for more: the journal is restored on its own, as the "too long" row. Never deleted unseen.
+            if said.too_long && said.messages.is_empty()
+                || base.too_long && !said.messages.is_empty()
+            {
+                let _ = Self::remove_entry(&self.link_path(&id));
+                continue;
+            }
             let written_since =
                 base.closed_at != link.closed_at || base.messages.len() != link.messages;
-            let already_in = written_since
-                && said
-                    .messages
-                    .iter()
-                    .rfind(|m| m.role == super::Role::User)
-                    .is_some_and(|last| {
-                        base.messages
-                            .iter()
-                            .any(|m| m.role == super::Role::User && m.text == last.text)
-                    });
-            // Nothing said, or more than a chat may hold: the kept chat stays as it is.
-            let nothing = said.messages.is_empty() || base.too_long;
-            if nothing || already_in {
+            // Nothing said, or all of it saved already: the kept chat stays as it is.
+            if said.messages.is_empty() || written_since && saved_in(&base, &link, &said.messages) {
                 let _ = Self::remove_entry(&self.open_path(&id));
                 let _ = Self::remove_entry(&self.link_path(&id));
                 continue;
@@ -347,6 +386,13 @@ impl Store {
                 entry.number = said.number;
             }
             entry.recovered = true;
+            // Cut off at the journal's cap: what could be read is kept, and the chat says it is shortened.
+            entry.truncated |= said.too_long;
+            if said.too_long
+                && let Some(last) = entry.messages.last_mut()
+            {
+                last.incomplete = true;
+            }
             trim(&mut entry);
             match self.put(st, &entry) {
                 // The write dropped the journal and the link.

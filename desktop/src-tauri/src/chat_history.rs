@@ -464,6 +464,7 @@ impl Store {
     fn set_aside(path: &Path, st: &mut State) {
         let mut bad = path.as_os_str().to_owned();
         bad.push(".bad");
+        step();
         st.notice = if std::fs::rename(path, PathBuf::from(bad)).is_ok() {
             st.notice.or(Some(Notice::SetAside))
         } else {
@@ -494,10 +495,11 @@ impl Store {
         let mut kept = 0;
         loaded.retain(|entry| {
             kept += 1;
-            if kept <= CLOSED_LIMIT || self.claimed(&entry.id) {
+            if kept <= CLOSED_LIMIT || self.in_use(&entry.id) {
                 return true;
             }
             // Over the cap: the oldest goes. A failed delete keeps it out of the list, not off the disk.
+            step();
             let _ = std::fs::remove_file(self.path(&entry.id));
             self.drop_engine(&entry.id);
             false
@@ -523,6 +525,7 @@ impl Store {
     /// with its content, anything else (a file, a pipe, a link itself) is unlinked. Callers pass only paths built
     /// from a fully validated `chat-<32 lowercase hex>.json(.bad)` name.
     fn remove_entry(path: &Path) -> io::Result<()> {
+        step();
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(path),
             Ok(_) => std::fs::remove_file(path),
@@ -625,9 +628,11 @@ impl Store {
                 return Err(discard(staged));
             }
         }
+        step();
         if write(staged.as_file_mut(), &bytes).is_err() || sync(staged.as_file()).is_err() {
             return Err(discard(staged));
         }
+        step();
         persist(staged, &self.path(&entry.id)).map_err(discard)?;
         #[cfg(unix)]
         let _ = std::fs::File::open(&dir).and_then(|d| d.sync_all());
@@ -658,10 +663,11 @@ impl Store {
             .collect();
         all.sort_by(|a, b| (b.0, &a.1).cmp(&(a.0, &b.1)));
         for (_, id) in all.into_iter().skip(CLOSED_LIMIT) {
-            // Open again in a task: it is not the oldest any more.
-            if self.claimed(&id) {
+            // Open again, or with something still to be added to it: it is not the oldest any more.
+            if self.in_use(&id) {
                 continue;
             }
+            step();
             let gone = match std::fs::remove_file(self.path(&id)) {
                 Ok(()) => true,
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
@@ -679,6 +685,9 @@ impl Store {
         if !valid_id(id) {
             return Err(HistoryError::Invalid);
         }
+        // Held while it goes, so no task can start to carry it on. One that already has would write it again at its
+        // close, under an id recorded as removed, and what was said would be lost.
+        let _hold = self.hold(id).ok_or(HistoryError::NotRemoved)?;
         if self.ready(false)? {
             let bad = self.dir().join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
             let open = self.dir().join(format!("open-{id}.jsonl"));
@@ -790,6 +799,40 @@ impl Store {
             Ok(())
         } else {
             Err(HistoryError::NotSaved)
+        }
+    }
+}
+
+/// Comes right before every change on disk that continue, close and recovery make. In the app it does nothing; the
+/// crash-safety table in `resume_tests` stops the work here, as a dead process would.
+fn step() {
+    #[cfg(all(test, unix))]
+    crash::step();
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod crash {
+    use std::cell::Cell;
+
+    thread_local!(static LEFT: Cell<Option<usize>> = const { Cell::new(None) });
+
+    /// Stops this thread before its change number `n` (from 0).
+    pub(crate) fn arm(n: usize) {
+        LEFT.set(Some(n));
+    }
+
+    pub(crate) fn disarm() {
+        LEFT.set(None);
+    }
+
+    pub(super) fn step() {
+        match LEFT.get() {
+            Some(0) => {
+                LEFT.set(None);
+                std::panic::resume_unwind(Box::new("stopped"));
+            }
+            Some(n) => LEFT.set(Some(n - 1)),
+            None => {}
         }
     }
 }

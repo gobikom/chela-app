@@ -136,6 +136,7 @@ impl Store {
         staged.write_all(&serde_json::to_vec(engine)?)?;
         staged.as_file().sync_all()?;
         // A rename replaces a link itself, never what it points to.
+        super::step();
         staged.persist(self.engine_path(id)).map_err(|e| e.error)?;
         #[cfg(unix)]
         let _ = std::fs::File::open(&dir).and_then(|d| d.sync_all());

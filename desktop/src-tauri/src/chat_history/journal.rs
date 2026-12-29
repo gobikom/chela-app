@@ -315,8 +315,9 @@ impl<D: Disk> Core<D> {
                 folder,
                 dead,
             } => {
-                // Without its link the journal would come back as a second chat: none is made then.
-                if self.store.write_link(&id, &chat).is_err() {
+                // Without its link the journal would come back as a second chat: none is made then. A chat that was
+                // cleared meanwhile has no second row to come back beside, and what is said is still journaled.
+                if self.store.write_link(&id, &chat).is_err() && self.store.has_chat(&chat) {
                     self.stopped.insert(id);
                     return Some(Failure::Create);
                 }
@@ -330,12 +331,15 @@ impl<D: Disk> Core<D> {
             Cmd::Forget { id } => {
                 self.live.remove(&id);
                 self.stopped.insert(id.clone());
+                super::step();
                 let _ = std::fs::remove_file(self.path(&id));
                 for (journal, chat) in &self.links {
                     if *chat == id {
                         self.live.remove(journal);
                         self.stopped.insert(journal.clone());
+                        super::step();
                         let _ = std::fs::remove_file(self.path(journal));
+                        super::step();
                         let _ = std::fs::remove_file(self.store.link_path(journal));
                     }
                 }
@@ -349,7 +353,9 @@ impl<D: Disk> Core<D> {
                     && live.messages == 0
                 {
                     drop(live);
+                    super::step();
                     let _ = std::fs::remove_file(self.path(&id));
+                    super::step();
                     let _ = std::fs::remove_file(self.store.link_path(&id));
                     if !self.store.has_chat(&id) {
                         self.store.drop_engine(&id);
@@ -438,6 +444,7 @@ impl<D: Disk> Core<D> {
         if self.stopped.contains(&id) || !valid_id(&id) {
             return None;
         }
+        super::step();
         let made = self
             .store
             .ready(true)
@@ -451,6 +458,7 @@ impl<D: Disk> Core<D> {
         let mut head = Line::new(Kind::Open, now_ms());
         head.v = Some(1);
         head.id = Some(id.clone());
+        super::step();
         head.folder = folder.filter(|f| f.len() <= folder::MAX_FOLDER && !folder::spoofable(f));
         let live = Live {
             file,
@@ -505,6 +513,7 @@ impl<D: Disk> Core<D> {
             self.stopped.insert(id.to_owned());
             return None;
         }
+        super::step();
         if self.disk.append(&mut live.file, &bytes).is_err()
             || (sync && self.disk.sync(&live.file).is_err())
         {
@@ -651,8 +660,9 @@ impl hook::Sink for Host {
     fn continuation(&self, chat: &str) -> Option<hook::Continuation> {
         let writer = WRITER.get()?;
         let store = Store::new(self.data.clone());
-        let (_, engine) = store.continuable(chat)?;
+        // The claim first: between the look and the claim, a Remove could take the chat away.
         let claim = store.claim(chat)?;
+        let (_, engine) = store.continuable(chat)?;
         Some(hook::Continuation::new(
             engine.session(),
             PathBuf::from(engine.folder()),
@@ -772,7 +782,7 @@ pub(super) struct Replayed {
     pub(super) name: Option<String>,
     pub(super) last_t: i64,
     pub(super) messages: Vec<StoredMessage>,
-    too_long: bool,
+    pub(super) too_long: bool,
 }
 
 fn user_message(text: String, note: Option<Note>) -> StoredMessage {
@@ -850,8 +860,8 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
             }
         }
     }
-    // A turn that never ended (the app went away mid-reply) reads as incomplete.
-    if turn_open && !out.too_long {
+    // A turn that never ended (the app went away mid-reply, or the journal reached its cap) reads as incomplete.
+    if turn_open {
         mark_incomplete(&mut out.messages, reply_open);
     }
     // What the replay makes of the records can be more messages than a chat may hold (a prompt and its reply are two): that is
@@ -859,9 +869,7 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
     if out.messages.len() > MESSAGES_MAX {
         out.too_long = true;
     }
-    if out.too_long {
-        out.messages.clear();
-    }
+    // The messages stay, for a chat this journal carries on; restored on its own, a "too long" row holds none.
     Some(out)
 }
 
@@ -969,7 +977,11 @@ impl Store {
                 closed_at: replayed.last_t,
                 truncated: false,
                 too_long: replayed.too_long,
-                messages: replayed.messages,
+                messages: if replayed.too_long {
+                    Vec::new()
+                } else {
+                    replayed.messages
+                },
                 origin: None,
                 recovered: true,
             };
@@ -998,6 +1010,7 @@ impl Store {
     /// A chat was written under `id`, removed or cleared: its journal is closed and deleted, and never written again.
     pub(super) fn drop_journal(&self, id: &str) {
         forget(id);
+        super::step();
         let _ = std::fs::remove_file(self.open_path(id));
         let _ = self.drop_links_to(id);
     }
