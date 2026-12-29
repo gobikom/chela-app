@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
+import { clearHistory, continueInfo, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -160,4 +160,18 @@ describe("origin of an imported chat (#492)", () => {
     const sent = invoke.mock.calls.map(([, args]) => (args as { request: unknown }).request);
     expect(sent).toEqual([{ action: "label", id: id(1), number: 2, name: "Name" }, { action: "label", id: id(1), number: 3, name: null }, { action: "dismiss_restored" }, { action: "dismiss_restored", id: id(2) }]);
   });
+});
+
+it("asks whether a chat can be carried on by history id only, and reads anything unexpected as no", async () => {
+  const invoke = desktop({ outcome: "continue_info", state: "yes", folder: "shop" });
+  expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop" });
+  expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "continue_info", id: id(1) } });
+  desktop({ outcome: "continue_info", state: "gone", folder: null });
+  expect(await continueInfo(id(1))).toEqual({ state: "gone", folder: null });
+  for (const answer of [{ outcome: "continue_info", state: "maybe" }, { outcome: "failed" }, null, "yes"]) {
+    desktop(answer);
+    expect(await continueInfo(id(1))).toEqual({ state: "no", folder: null });
+  }
+  delete w.__TAURI_INTERNALS__;
+  expect(await continueInfo(id(1))).toEqual({ state: "no", folder: null });
 });

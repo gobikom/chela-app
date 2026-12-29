@@ -135,7 +135,7 @@ describe("a chat chela can carry on", () => {
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveFocus());
     // Nothing of the old chat is sent again: chela has it.
     expect(socket.sent.some((l) => l.includes("managed_prompt"))).toBe(false);
-    await userEvent.click(screen.SENTINEL);
+    await userEvent.click(q('[data-rail="home"]'));
     expect(rows()).toHaveLength(0);
   });
 
@@ -206,7 +206,7 @@ describe("a chat chela can carry on", () => {
     const socket = it_.socket();
     act(() => { socket.onopen?.(); socket.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null, history_id: H }); });
     act(() => { socket.frame({ type: "turn_started" }); socket.frame({ type: "text", text: "new reply" }); socket.frame({ type: "turn_ended", stop_reason: "done" }); });
-    await userEvent.click(screen.SENTINEL);
+    await userEvent.click(q('[data-rail="home"]'));
     await waitFor(() => expect(listHistory).toHaveBeenCalled());
     expect(rows()).toHaveLength(0);
     await userEvent.click(screen.getByRole("tab"));
@@ -361,9 +361,12 @@ describe("a chat chela cannot carry on", () => {
   });
 
   it("with two tasks open the button says why it cannot run", async () => {
-    const it_ = app([{ task: first, request: null, phase: "ready" }, { task: second, request: null, phase: "ready" }]);
-    await userEvent.click(screen.SENTINEL);
+    const it_ = app();
+    await userEvent.click(q('[data-rail="home"]'));
     await openChat();
+    await waitFor(() => expect(bar()).not.toBeNull());
+    // Two tasks appear (another window) while the chat's page is open.
+    it_.snapshot([{ task: first, request: first, phase: "ready" }, { task: second, request: second, phase: "ready" }]);
     await waitFor(() => expect(bar()).toHaveAttribute("aria-disabled", "true"));
     expect(q("[data-resume]")).toHaveTextContent(en["tabs.reason.limit"]);
     await userEvent.click(bar());
