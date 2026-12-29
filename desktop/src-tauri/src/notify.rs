@@ -264,6 +264,9 @@ impl<R: Runtime> Front for WebviewWindow<R> {
 
 /// A click: the window comes forward, then the page learns which notification it was.
 pub(crate) fn on_tap(front: &impl Front, id: u32) {
+    if crate::shutdown::SHUTDOWN.quitting() {
+        return;
+    }
     front.unminimize();
     front.show();
     front.set_focus();

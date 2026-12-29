@@ -32,6 +32,7 @@ mod save_chat;
 mod settings;
 mod setup_check;
 mod setup_cmd;
+mod shutdown;
 mod skills;
 mod stop_log;
 
@@ -43,8 +44,11 @@ fn stop_for_exit(handle: &tauri::AppHandle) {
         handle.state::<quit_notice::QuitNotice>().mark();
     }
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use run::stop as stop_for_exit;
+// macOS waits off the main thread; the exit follows the stop (see `shutdown`).
+#[cfg(target_os = "macos")]
+use run::chat_destroyed as stop_for_exit;
 
 /// Replaces the app menu's standard Quit item (it ends in `[NSApp terminate:]`, which cannot be held back) with one of the same
 /// label and Cmd+Q that goes through the Quit save (#483). The rest of the default menu is kept.
@@ -293,6 +297,19 @@ pub fn run() {
                 return;
             }
         }
+        #[cfg(target_os = "macos")]
+        {
+            if let RunEvent::ExitRequested { api, code, .. } = &event
+                && run::quit_requested(handle, code.unwrap_or(0)) == shutdown::Exit::Hold
+            {
+                api.prevent_exit();
+                return;
+            }
+            if matches!(event, RunEvent::Exit) {
+                run::exiting(handle);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
             stop_for_exit(handle); // idempotent: the second event finds the attempt ended
         }
