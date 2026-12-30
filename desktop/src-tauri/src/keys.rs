@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(any(test, target_os = "macos"))]
 use std::time::Instant;
 use tempfile::NamedTempFile;
 
@@ -125,6 +126,7 @@ impl KeyError {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum KeyNotice {
     /// A key an earlier version saved in the Keychain could not be moved to the file (locked, denied, ...).
+    #[cfg(any(test, target_os = "macos"))]
     KeychainMoveFailed,
 }
 
@@ -178,6 +180,7 @@ pub(crate) trait SecretStore: Send + Sync {
     fn delete(&self, provider: KeyProvider) -> Result<(), KeyError>;
 
     /// A counter of this slot's Saves and Removes since launch: unchanged means nobody wrote it.
+    #[cfg(any(test, target_os = "macos"))]
     fn epoch(&self, _provider: KeyProvider) -> u64 {
         0
     }
@@ -185,6 +188,7 @@ pub(crate) trait SecretStore: Send + Sync {
     /// The Keychain move's write: `Ok(false)` (nothing written) when `deadline` has passed or the slot
     /// was saved or removed since `since` was read. The file store decides this under its write lock,
     /// so a move that missed its deadline can never write after the caller went on.
+    #[cfg(any(test, target_os = "macos"))]
     fn set_if_untouched(
         &self,
         provider: KeyProvider,
@@ -211,6 +215,7 @@ struct Writes {
 }
 
 impl Writes {
+    #[cfg(any(test, target_os = "macos"))]
     fn epoch(&self, path: &Path, provider: KeyProvider) -> u64 {
         self.epochs
             .get(&(path.to_path_buf(), provider))
@@ -496,12 +501,14 @@ impl SecretStore for FileStore {
         self.write_record(&record)
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     fn epoch(&self, provider: KeyProvider) -> u64 {
         WRITE
             .lock()
             .map_or(u64::MAX, |guard| guard.epoch(&self.path, provider))
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     fn set_if_untouched(
         &self,
         provider: KeyProvider,
@@ -619,6 +626,7 @@ impl SecretStore for LegacyKeychain {
 /// has not passed and the provider's slot was not saved or removed since this pass began (a Save or Remove by
 /// the person always wins). Otherwise the legacy value is dropped from memory and the Keychain item is left
 /// alone, so nothing is lost. Any failure stops the pass with a fixed notice; the next launch tries again.
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn migrate(
     file: &dyn SecretStore,
     legacy: &dyn SecretStore,
@@ -657,10 +665,11 @@ static MIGRATION: OnceLock<Option<KeyNotice>> = OnceLock::new();
 
 /// The longest the start waits for the Keychain move. A Keychain that cannot answer in time is a
 /// failed move (the notice shows, the next launch tries again), never a stuck start.
+#[cfg(target_os = "macos")]
 const MIGRATION_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// Runs `job` on its own thread and waits at most `wait` for its answer: no answer is a failed move.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(any(test, target_os = "macos"))]
 fn run_bounded(
     job: impl FnOnce() -> Option<KeyNotice> + Send + 'static,
     wait: std::time::Duration,
@@ -679,7 +688,7 @@ fn run_bounded(
 }
 
 /// Runs the Keychain move at most once per launch, without Keychain prompts (the legacy store reads
-/// with user interaction off) and for at most [`MIGRATION_WAIT`]. Blocking: the caller runs it off
+/// with user interaction off) and for at most eight seconds. Blocking: the caller runs it off
 /// the event loop. A no-op off macOS.
 pub(crate) fn migrate_once() {
     MIGRATION.get_or_init(|| {

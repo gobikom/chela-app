@@ -625,7 +625,7 @@ impl Managed {
         changed
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn ask_available(&self) -> Option<bool> {
         self.session().as_ref().and_then(|s| s.ask_available)
     }
