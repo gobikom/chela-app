@@ -4,7 +4,7 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
 const LABELS = {
   en: { input: "Message to chela", jump: "Jump to latest", running: "Latest output (may be late or incomplete)", ended: "Seen while it ran (may be incomplete)" },
-  th: { input: "ข้อความถึง chela", jump: "ไปที่ล่าสุด", running: "ผลล่าสุดที่ออกมา (อาจช้าหรือไม่ครบ)", ended: "ผลที่เห็นระหว่างทำงาน (อาจไม่ครบ)" },
+  th: { input: "ข้อความถึง chela", jump: "ไปที่ล่าสุด", running: "ผลล่าสุดที่ออกมา (อาจแสดงช้าหรือไม่ครบ)", ended: "ผลที่เห็นระหว่างทำงาน (อาจไม่ครบ)" },
 } as const;
 
 for (const lang of ["en", "th"] as const) {
@@ -54,12 +54,18 @@ for (const lang of ["en", "th"] as const) {
       await expect(page.getByRole("button", { name: labels.jump })).toBeVisible();
       bridge.push({ type: "tool_output", id: "b", lines: ["newest line", "two", "three"] });
       await expect(box).toHaveText("newest line two three");
+      // Two frames later any scroll that the taller box could cause has run.
+      expect(await log.evaluate((el) => new Promise<number>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(el.scrollTop)))))).toBe(0);
       bridge.push({ type: "tool_output", id: "b", lines: ["two", "three", "four"] });
       await expect(box).toHaveText("two three four");
       await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(0);
       // Neither new lines nor the end of the command takes the keyboard away from the box.
       await expect(box).toBeFocused();
-      await expect(log).toHaveAttribute("aria-live", "off");
+      // The nearest live region around the box is the log itself, and it is off.
+      expect(await box.evaluate((el) => {
+        const live = el.closest("[aria-live], [role=status], [role=alert], [role=log]");
+        return [live?.getAttribute("role"), live?.getAttribute("aria-live")];
+      })).toEqual(["log", "off"]);
 
       bridge.push({ type: "tool_finished", id: "b", ok: true, code: "ok" });
       const finished = page.locator('li[data-step="ok"]').filter({ hasText: "printf" });
