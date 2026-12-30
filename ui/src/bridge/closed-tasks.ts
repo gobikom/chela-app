@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { StoredPromptStatus } from "./chat-history";
 import type { Message } from "./store";
 import type { TaskId } from "./management";
 
@@ -10,15 +11,22 @@ export const CLOSED_LIMIT = 50;
 /** The most UTF-8 text one kept chat may hold. */
 export const CLOSED_CHAT_BYTES = 2 * 1024 * 1024;
 
-export type ClosedMessage = Pick<Message, "id" | "promptId" | "role" | "text" | "incomplete" | "promptStatus" | "note">;
+export type ClosedMessage = Pick<Message, "id" | "promptId" | "role" | "text" | "incomplete" | "note"> & { promptStatus?: StoredPromptStatus };
 /**
  * How a saved chat marks a message that was never written. The stored chat refuses fields and values it does not know, so
  * it is said with two it has, in a pair nothing else makes on a message of the person's (only a reply is `incomplete`).
  * Older builds open the chat.
  */
 export const NEVER_SENT = { incomplete: true, promptStatus: "pending" } as const;
-export const neverSent = (m: Pick<ClosedMessage, "role" | "incomplete" | "promptStatus">): boolean =>
+type PromptMark = Pick<Message, "role" | "incomplete" | "promptStatus">;
+export const neverSent = (m: PromptMark): boolean =>
   m.role === "user" && m.incomplete === NEVER_SENT.incomplete && m.promptStatus === NEVER_SENT.promptStatus;
+
+/** Interpret a saved prompt without changing its receipt status. No new receipt can arrive for it. */
+export function savedPromptNotice(message: PromptMark): "never-sent" | "unknown" | null {
+  if (neverSent(message)) return "never-sent";
+  return message.promptStatus === "pending" || message.promptStatus === "unknown" ? "unknown" : null;
+}
 /** Where a row came from: a task closed this session, or a chat imported from a Claude Code / Codex file (#352). */
 export type ClosedSource = "closed" | "imported-claude-code" | "imported-codex";
 export type ClosedTask = {

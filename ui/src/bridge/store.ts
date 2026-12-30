@@ -2,7 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
 import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles, splitFiles } from "../chat/files-prompt";
-import { NEVER_SENT, neverSent } from "./closed-tasks";
+import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -342,7 +342,7 @@ export type State = {
   missed: boolean;
   markMissed: () => void;
   /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
-  seed: (earlier: readonly Pick<Message, "promptId" | "role" | "text" | "incomplete" | "promptStatus" | "note">[]) => void;
+  seed: (earlier: readonly Omit<ClosedMessage, "id">[]) => void;
   addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles, promptId?: string) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
@@ -683,8 +683,8 @@ export function createTaskStore(): TaskStore {
         return {
           id: `m${i - earlier.length}`, role, text, ...(promptId && { promptId }),
           ...(incomplete === true && { incomplete }),
-          // No receipt can come for an old message any more, but some were already known never to have been sent.
-          ...(neverSent({ role, incomplete, promptStatus }) ? NEVER_SENT : promptStatus && { promptStatus: "unknown" as const }),
+          // Keep the saved receipt as-is; the bubble interprets it as history, not a live prompt.
+          ...(promptStatus && { promptStatus }),
           ...(sent && { files: { typed: sent.typed, list: sent.names.map((name) => ({ name, nameOnly: false })) } }),
           // Kept so that closing again saves it.
           ...(note && { note }),

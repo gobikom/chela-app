@@ -5,7 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { importChat } from "../bridge/desktop";
-import type { ClosedTask } from "../bridge/closed-tasks";
+import { keptMessages, type ClosedTask } from "../bridge/closed-tasks";
+import { createTaskStore } from "../bridge/store";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { ManagedApp } from "../ManagedApp";
@@ -186,12 +187,31 @@ it("if the prompt is never confirmed, the 'not sent' card shows and copies only 
   expect(card).not.toHaveTextContent(SECRET);
 });
 
-// #507: the closed view says nothing for a sent message and one fixed line for "not sure"; never a raw key.
-it("shows the prompt status only for unknown, and never a raw key", () => {
-  const messages: ClosedTask["messages"] = (["queued", "pending", "unknown", "sent"] as const).map((promptStatus, i) => ({ id: `m${i}`, role: "user" as const, text: `msg ${i}`, promptStatus } as ClosedTask["messages"] extends (infer M)[] | null ? M : never));
-  render(<ClosedTaskView task={{ ...row("closed"), messages }} onBack={() => {}} onSave={() => {}} onRemove={() => {}} />);
-  expect(screen.getAllByText(en["chat.prompt_unknown"])).toHaveLength(2); // "unknown" and a stored "pending"
-  expect(document.body.textContent).not.toMatch(/chat\.prompt_/);
+// #507: the closed view only shows exceptions. Saving and seeding preserve the status behind each message.
+it.each([
+  ["no status", {}, {}, null],
+  ["queued", { promptStatus: "queued" }, { promptStatus: "queued" }, null],
+  ["pending", { promptStatus: "pending" }, { promptStatus: "pending" }, en["chat.prompt_unknown"]],
+  ["unknown", { promptStatus: "unknown" }, { promptStatus: "unknown" }, en["chat.prompt_unknown"]],
+  ["never sent", { promptStatus: "pending", incomplete: true }, { promptStatus: "pending", incomplete: true }, en["chat.prompt_not_sent"]],
+  ["held", { promptStatus: "held" }, { promptStatus: "pending", incomplete: true }, en["chat.prompt_not_sent"]],
+] as const)("preserves %s through repeated closes and seeds, with the right note", (_name, live, saved, note) => {
+  const user = { role: "user", text: "msg" } as const;
+  let messages = keptMessages([{ id: "m1", ...user, ...live }]);
+  const view = () => <ClosedTaskView task={{ ...row("closed"), messages }} onBack={() => {}} onSave={() => {}} onRemove={() => {}} />;
+  const { rerender } = render(view());
+  for (let round = 0; round < 3; round++) {
+    expect(messages).toEqual([{ id: expect.any(String), ...user, ...saved }]);
+    for (const text of [en["chat.prompt_unknown"], en["chat.prompt_not_sent"]]) {
+      expect(screen.queryAllByText(text)).toHaveLength(text === note ? 1 : 0);
+    }
+    expect(document.body.textContent).not.toMatch(/chat\.prompt_/);
+    const store = createTaskStore();
+    store.getState().seed(messages);
+    expect(store.getState().messages).toEqual([{ id: "m-1", ...user, ...saved }]);
+    messages = keptMessages(store.getState().messages);
+    rerender(view());
+  }
 });
 
 it("the continue box is a footer outside the scrolling message list", () => {

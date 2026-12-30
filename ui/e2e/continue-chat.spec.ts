@@ -2,7 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+import { installFakeBridge, MANAGED_ROUTE, REPLY } from "./fake-bridge";
+import type { HistoryEntry, PagePart } from "../src/bridge/chat-history";
 
 // "Continue this chat": chela carries a kept chat on. The desktop's chat history is faked in the page (one kept chat, and
 // what it answers about carrying it on); the host's side of it is covered by the Rust tests. No chela runs.
@@ -22,15 +23,22 @@ async function install(page: Page, state: "yes" | "gone" | "no", lang = "en", qu
         messages: [{ role: "user", text: first }, { role: "assistant", text: "Noted. I will remember it." }],
       }]));
     }
-    const load = (): Record<string, unknown>[] => JSON.parse(localStorage.getItem("e2e-history") ?? "[]") as Record<string, unknown>[];
+    const load = (): HistoryEntry[] => JSON.parse(localStorage.getItem("e2e-history") ?? "[]") as HistoryEntry[];
     (window as unknown as Window).__TAURI_INTERNALS__ = {
-      invoke: async (command: string, args?: { request?: { action: string; id?: string } }) => {
+      invoke: async (command: string, args?: { request?: { action: string; id?: string; entry?: HistoryEntry; part?: PagePart } }) => {
         if (command !== "chat_history" || !args?.request) throw "unavailable";
-        const { action, id: wanted } = args.request;
-        if (action === "list") return { outcome: "ok", notice: "none", generation: 0, entries: load().map(({ messages, ...rest }) => ({ ...rest, messageCount: (messages as unknown[]).length })) };
+        const { action, id: wanted, entry, part } = args.request;
+        if (action === "list") return { outcome: "ok", notice: "none", generation: 0, entries: load().map(({ messages, ...rest }) => ({ ...rest, messageCount: messages.length })) };
         if (action === "get") return { outcome: "chat", entry: load().find((row) => row.id === wanted) };
         if (action === "continue_info") return { outcome: "continue_info", state: continueState, folder: continueState === "no" ? null : "shop", chip: continueState === "yes" ? "~/shop" : null };
-        return { outcome: action === "put" ? "saved" : "invalid" };
+        if (action === "put" && entry) {
+          const rows = load();
+          const old = rows.find((row) => row.id === entry.id);
+          const messages = [...(part ? old?.messages ?? [] : []), ...entry.messages];
+          localStorage.setItem("e2e-history", JSON.stringify([...rows.filter((row) => row.id !== entry.id), { ...entry, messages }]));
+          return { outcome: "saved" };
+        }
+        return { outcome: "invalid" };
       },
     };
   }, { continueState: state, language: lang, id: H, first: question });
@@ -103,6 +111,21 @@ for (const scheme of ["light", "dark"] as const) {
           await page.keyboard.type("What is the code word?");
           await page.keyboard.press("Enter");
           await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(1);
+          const panel = page.getByRole("tabpanel");
+          const unsure = page.getByText(text["chat.prompt_unknown"]!, { exact: true });
+          await expect(panel.getByText(REPLY)).toBeVisible();
+          await expect(panel.getByText(text["chat.reply_done"]!, { exact: true })).toBeAttached();
+          await expect(unsure).toHaveCount(0);
+          await page.locator('[data-task-action="close"]').click();
+          await expect(page.getByRole("tab")).toHaveCount(0);
+          await page.locator("[data-home-closed] [data-closed-task]").first().click();
+          await expect(page.locator("[data-closed-view]").getByText(REPLY)).toBeVisible();
+          await expect(unsure).toHaveCount(0);
+          await button.click();
+          await expect(box).toBeFocused();
+          await expect(panel.getByText("What is the code word?", { exact: true })).toBeVisible();
+          await expect(panel.getByText(REPLY)).toBeVisible();
+          await expect(unsure).toHaveCount(0);
         });
 
         test("chela no longer remembers it: the notice and the copy box", async ({ page }) => {

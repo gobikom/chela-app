@@ -164,20 +164,44 @@ describe("a chat chela can carry on", () => {
       .filter((command) => command.type === "managed_prompt").map((command) => command.text)).toEqual(["A new question"]);
   });
 
-  it("closes into one row, under the same id, holding old and new messages; and can be carried on again", async () => {
+  it("keeps the same row and does not question an answered prompt through repeated Continues", async () => {
+    const uncertain = [
+      { role: "user", text: "No receipt", promptStatus: "pending" },
+      { role: "user", text: "Lost receipt", promptStatus: "unknown" },
+    ] as const;
+    const chats = [chat({ messages: [...chat().messages, ...uncertain] })];
+    host(chats);
+    // The host keeps the earlier messages as-is and appends the new part.
+    vi.mocked(putHistory).mockImplementation(async (entry) => {
+      chats[0] = { ...entry, messages: [...chats[0]!.messages, ...entry.messages] };
+      return { outcome: "saved", entry: summaryOf(chats[0]) };
+    });
     const it_ = app();
     await openChat();
     const socket = await carryOn(it_);
     await say(socket, "what is it?", "teal");
+    const note = en["chat.prompt_unknown"];
+    const checkNotes = (root: HTMLElement) => {
+      const view = within(root);
+      for (const { text } of uncertain) expect(view.getByText(text)).toBeVisible();
+      expect(view.getAllByText(note)).toHaveLength(2);
+    };
+    checkNotes(q(`#panel-${first}`));
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
     expect(puts()[0]!.id).toBe(H);
-    expect(texts()).toEqual(["what is it?", "teal"]);
+    expect(puts()[0]!.messages).toEqual([
+      { role: "user", text: "what is it?", promptStatus: "queued" }, { role: "assistant", text: "teal" },
+    ]);
     await home();
     expect(rows()).toHaveLength(1);
-    // Carried on again from that row.
     await openChat();
+    const closed = () => q("[data-closed-view]");
+    expect(within(closed()).getByText("teal", { exact: true })).toBeVisible();
+    checkNotes(closed());
     const again = await carryOn(it_, second);
+    expect(await within(q(`#panel-${second}`)).findByText("teal", { exact: true })).toBeVisible();
+    checkNotes(q(`#panel-${second}`));
     await say(again, "and now?", "still teal");
     await close(it_, second);
     await waitFor(() => expect(puts()).toHaveLength(2));
@@ -185,6 +209,14 @@ describe("a chat chela can carry on", () => {
     expect(parts()[1]).toEqual(identified(1, true));
     await home();
     expect(rows()).toHaveLength(1);
+    await openChat();
+    expect(within(closed()).getByText("still teal")).toBeVisible();
+    checkNotes(closed());
+    const third = "0000000000000003";
+    await carryOn(it_, third);
+    const panel = q(`#panel-${third}`);
+    expect(await within(panel).findByText("still teal")).toBeVisible();
+    checkNotes(panel);
   });
 
   it("keeps the one row under the chat's id even before the task has said it", async () => {
