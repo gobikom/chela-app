@@ -117,9 +117,15 @@ jobs:
       ) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     defaults:
       run:
         working-directory: ui
+    env:
+      SHARD: ${{ matrix.part }}/${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -134,10 +140,14 @@ jobs:
           cache-dependency-path: ui/pnpm-lock.yaml
       - id: install
         run: pnpm install --frozen-lockfile
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+      - if: ${{ matrix.part == 1 }}
+        run: pnpm lint
+      - if: ${{ matrix.part == 1 }}
+        run: pnpm typecheck
+      - run: pnpm test --shard="$SHARD"
+      # Verify the package build once; Playwright's webServer builds its own copy on each runner.
+      - if: ${{ matrix.part == 1 }}
+        run: pnpm build
       - id: playwright
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
@@ -152,11 +162,11 @@ jobs:
       - if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.browsers.outputs.cache-hit == 'true' }}
         run: pnpm exec playwright install-deps chromium
       - if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: pnpm e2e
+        run: pnpm e2e --shard="$SHARD"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-screenshots
+          name: e2e-screenshots-part-${{ matrix.part }}
           path: ui/e2e/out/*.png
           if-no-files-found: ignore
           retention-days: 14
