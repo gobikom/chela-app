@@ -44,10 +44,14 @@ function app(ids: string[] = [first]) {
   }
   const panel = (id = first) => within(document.getElementById(`panel-${id}`)!);
   const box = (id = first) => panel(id).getByRole("textbox", { name: "Message to chela" });
-  const commands = (id = first) => socket(id).sent.map((line) => JSON.parse(line) as { type: string; id?: number; text?: string });
+  const commands = (id = first) => socket(id).sent.map((line) => JSON.parse(line) as { type: string; id?: number; text?: string; prompt_id?: string });
   const prompts = (id = first) => commands(id).filter((c) => c.type === "managed_prompt");
   const received = (id = first) => frame({ type: "managed_prompt_queued", id: prompts(id).at(-1)!.id }, id);
-  const start = (id = first) => frame({ type: "turn_started" }, id);
+  const start = (id = first) => {
+    const prompt = prompts(id).at(-1);
+    if (prompt) frame({ type: "managed_prompt_state", id: prompt.id, state: "sent" }, id);
+    frame({ type: "turn_started" }, id);
+  };
   const end = (stop_reason = "done", id = first) => frame({ type: "turn_ended", stop_reason }, id);
   const rows = (id = first) => [...document.querySelectorAll<HTMLElement>(`#panel-${id} [data-queue] li`)].map((li) => li.querySelector("p")!.textContent);
   const queue = (id = first) => document.querySelector<HTMLElement>(`#panel-${id} [data-queue]`);
@@ -258,13 +262,20 @@ it("closing with a message chela's side still holds asks too, and it is saved as
   world.frame({ type: "text", text: "working" });
   world.end();
   await u.type(world.box(), "held{Enter}");
-  world.frame({ type: "managed_prompt_state", id: world.prompts().at(-1)!.id, state: "held" });
+  const { id, prompt_id } = world.prompts().at(-1)!;
+  world.received();
+  world.frame({ type: "managed_prompt_state", id, prompt_id, state: "held" });
   expect(world.queue()).toBeNull();
   await u.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
   const dialog = screen.getByRole("dialog", { name: en["queue.close_title"] });
   expect(dialog).toHaveAccessibleDescription(en["queue.close_body_one"]);
   await u.click(within(dialog).getByRole("button", { name: en["queue.close_confirm"] }));
   act(() => world.management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  act(() => world.management.frame({ type: "snapshot", tasks: [{ task: first, request: null, phase: "closing" }] }));
+  world.frame({ type: "managed_prompt_state", id, prompt_id, state: "not_sent" });
+  expect(putHistory).not.toHaveBeenCalled();
+  world.frame({ type: "managed_prompt_tail" });
+  act(() => world.socket().onclose?.({ code: 4001 }));
   act(() => world.management.frame({ type: "snapshot", tasks: [] }));
   await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
   const saved = vi.mocked(putHistory).mock.calls[0]![0].messages!.at(-1)!;

@@ -35,6 +35,8 @@ export type FakeBridge = {
   manage: (frame: object) => void;
   /** Closes the open task socket from the host side (the page then shows its reconnecting state). */
   drop: () => void;
+  /** The native Quit gate requests the tasks' tails without sending a management Close. */
+  finishForQuit: () => void;
   /** Commands the UI sent on `/manage`, parsed. */
   managed: Record<string, unknown>[];
   /** While true, a `create` is not answered (the create stays in flight) until `release()`. */
@@ -131,7 +133,7 @@ const CATALOG = [
 export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
   let base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
-    sent: [], push: () => {}, drop: () => {}, managed: [], hold: false, release: () => {},
+    sent: [], push: () => {}, drop: () => {}, finishForQuit: () => { for (const finish of closeTail.values()) finish(); }, managed: [], hold: false, release: () => {},
     // The bridge's own preview fixtures, so the e2e replays what the bridge tests use.
     previews: new Map<string, string | { refused: string }>([[String(previewOk.path), String(previewOk.text)], [String(previewRefused.path), { refused: String(previewRefused.refused) }]]),
     holdPreviews: false, releasePreviews: () => {},
@@ -158,6 +160,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   };
   let manager: { send: (data: string) => void } | undefined;
   const created: string[] = [];
+  const closeTail = new Map<string, () => void>();
   let language: PreferenceLanguage | null = ask?.language ?? null;
   let askCommands: boolean | undefined = ask?.saved;
   /** The task created last was started with "Allow all": its `task_info` says so, as the host's does. */
@@ -231,9 +234,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         ws.send(current());
       }
       if (command.type === "close" && typeof command.task === "string") {
-        // Closing the only task: accepted, then a list without it.
+        // Accept the close; the task socket separately delivers its final dispositions.
         ws.send(JSON.stringify({ type: "result", operation: "close", id: command.task, disposition: "accepted" }));
-        tasks = [];
+        closeTail.get(command.task)?.();
+        tasks = tasks.filter((t) => (t as { task: string }).task !== command.task);
         ws.send(current());
       }
       if (command.type === "create" && command.request) {
@@ -246,10 +250,15 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         const answer = () => {
           ws.send(JSON.stringify({ type: "result", operation: "create", id: command.request, disposition: "accepted" }));
           const refused = "continue_chat" in command ? bridge.continueFails : false;
-          const phase = bridge.failStart || refused ? "failed" : "ready";
+          const phase = bridge.failStart ? "failed" : "ready";
           const id = second ? TASK2 : TASK;
           if (bridge.failStart) failed = { failed: id, ...(bridge.failStart === "limited" && { allow_all_failed: [{ task: id, reason: "limited" }] }) };
-          if (refused) failed = { failed: id, continue_failed: [{ task: id, reason: refused }] };
+          if (refused) {
+            // The host can finish teardown before the failure snapshot reaches the page: the reason outlives the row.
+            failed = { failed: id, continue_failed: [{ task: id, reason: refused }] };
+            ws.send(current());
+            return;
+          }
           tasks = second
             ? [...tasks.filter((t) => (t as { task: string }).task !== TASK2), { task: TASK2, request: command.request, phase }]
             : [{ task: TASK, request: command.request, phase }];
@@ -263,12 +272,40 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   await page.routeWebSocket(new RegExp(`/task/${TASK2}/ws$`), (ws) => {
     ws.send(JSON.stringify(taskInfo));
     ws.send(JSON.stringify(changedFiles));
-    // The second task answers nothing, but what the UI sent is recorded (#509: the prompt that carries an Earlier chat).
-    ws.onMessage((raw) => { bridge.sent.push(JSON.parse(String(raw)) as Record<string, unknown>); });
+    closeTail.set(TASK2, () => {
+      ws.send(JSON.stringify({ type: "managed_prompt_tail" }));
+      ws.close({ code: 4001 });
+      closeTail.delete(TASK2);
+    });
+    ws.onClose(() => { closeTail.delete(TASK2); });
+    // The second task acknowledges delivery but provides no reply text (#509).
+    ws.onMessage((raw) => {
+      const command = JSON.parse(String(raw)) as Record<string, unknown>;
+      bridge.sent.push(command);
+      if (command.type === "managed_prompt") {
+        ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
+        ws.send(JSON.stringify({ type: "managed_prompt_state", id: command.id, prompt_id: command.prompt_id, state: "sent" }));
+      }
+    });
   });
   await page.routeWebSocket(new RegExp(`/task/${TASK}/ws$`), (ws) => {
-    bridge.push = (frame) => ws.send(JSON.stringify(frame));
-    bridge.drop = () => ws.close();
+    const unwritten: { id: number; prompt_id: unknown }[] = [];
+    closeTail.set(TASK, () => {
+      for (const prompt of unwritten) ws.send(JSON.stringify({ type: "managed_prompt_state", ...prompt, state: "not_sent" }));
+      ws.send(JSON.stringify({ type: "managed_prompt_tail" }));
+      ws.close({ code: 4001 });
+      closeTail.delete(TASK);
+    });
+    ws.onClose(() => { closeTail.delete(TASK); });
+    bridge.push = (frame) => {
+      const event = frame as { type?: string; id?: number; state?: string };
+      if (event.type === "managed_prompt_state" && event.state !== "held") {
+        const at = unwritten.findIndex((prompt) => prompt.id === event.id);
+        if (at !== -1) unwritten.splice(at, 1);
+      }
+      ws.send(JSON.stringify(frame));
+    };
+    bridge.drop = () => { closeTail.delete(TASK); ws.close(); };
     const own = carried ? { ...taskInfo, folder: "~/shop" } : taskInfo;
     const info = allowAll ? { ...own, sandbox: "allow-all", confined: false } : own;
     ws.send(JSON.stringify(ask?.unmet ? { ...info, ask_unmet: true } : asking ? { ...info, ask_commands: true } : info));
@@ -282,7 +319,11 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       if (command.type === "managed_prompt") {
         ws.send(JSON.stringify({ type: "managed_prompt_queued", id: command.id }));
         // A prompt the host is holding is receipted and nothing else: no turn runs until the test says so.
-        if (bridge.holdPrompt) return;
+        if (bridge.holdPrompt) {
+          if (typeof command.id === "number") unwritten.push({ id: command.id, prompt_id: command.prompt_id });
+          return;
+        }
+        ws.send(JSON.stringify({ type: "managed_prompt_state", id: command.id, prompt_id: command.prompt_id, state: "sent" }));
         const answer = bridge.refuse !== null ? { type: "error", code: bridge.refuse } : bridge.duplicate ? { type: "turn_ended", stop_reason: "duplicate_skipped" } : null;
         if (answer !== null) {
           if (bridge.holdAnswer) bridge.releaseAnswer = () => { bridge.holdAnswer = false; ws.send(JSON.stringify(answer)); };

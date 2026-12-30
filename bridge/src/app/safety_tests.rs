@@ -276,7 +276,7 @@ impl Task {
 
     async fn fate(&mut self, number: u32, want: PromptFate) {
         self.until(&format!("prompt {number} {want:?}"), |e| {
-            matches!(e, UiEvent::ManagedPromptState { socket: 7, id, state }
+            matches!(e, UiEvent::ManagedPromptState { socket: 7, id, state, .. }
                 if *id == number && *state == want)
         })
         .await;
@@ -700,6 +700,19 @@ async fn a_lost_chat_gives_the_waiting_message_back_before_it_stops() {
         task.fates(),
         [(1, PromptFate::Held), (1, PromptFate::NotSent)]
     );
+}
+
+#[tokio::test]
+async fn a_natural_exit_keeps_successful_writes_sent_even_without_a_turn() {
+    let mut task = Task::start(&[], false).await;
+    task.managed(1, "CRASHY").await;
+    task.turn_ends().await;
+    task.managed(2, "QUEUED earlier").await;
+    task.fate(2, PromptFate::Sent).await;
+    task.touch("crash");
+    task.until("the stop", |e| matches!(e, UiEvent::AgentStopped { .. }))
+        .await;
+    assert_eq!(task.fates(), [(1, PromptFate::Sent), (2, PromptFate::Sent)]);
 }
 
 #[tokio::test]
@@ -1389,12 +1402,46 @@ async fn a_close_during_a_reply_ends_chela_by_itself_and_sends_nothing_that_wait
     task.managed(1, "HOLD").await;
     task.until("the reply", |e| matches!(e, UiEvent::TurnStarted))
         .await;
+    // A completed write stays sent even when no matching turn has started.
+    task.managed(4, "QUEUED earlier").await;
+    task.fate(4, PromptFate::Sent).await;
     task.pick(ReadOnly).await;
     task.managed(2, "NEXT-WAITING").await;
     task.fate(2, PromptFate::Held).await;
+    // No yield between accepting the queued prompt and fencing dispatch.
+    task.handle
+        .commands
+        .try_send(UiCommand::Prompt {
+            ticket: Some(Ticket {
+                socket: 7,
+                id: 3,
+                prompt_id: Some(*b"00000000000000000000000000000003"),
+            }),
+            text: "NEXT-QUEUED".into(),
+            skill: None,
+            shown: None,
+            limit: None,
+        })
+        .unwrap();
     task.handle.request_child_stop();
-    // Whatever arrives after the close is not sent either.
-    task.managed(3, "NEXT-LATE").await;
+    task.until("the prompt tail", |e| {
+        matches!(e, UiEvent::ManagedPromptTail)
+    })
+    .await;
+    assert_eq!(
+        task.fates(),
+        [
+            (1, PromptFate::Sent),
+            (4, PromptFate::Sent),
+            (2, PromptFate::Held),
+            (2, PromptFate::NotSent),
+            (3, PromptFate::NotSent),
+        ]
+    );
+    assert!(task.seen.iter().any(|event| matches!(event,
+        UiEvent::ManagedPromptState { id: 3, prompt_id: Some(id), .. }
+        if id == "00000000000000000000000000000003"
+    )));
     assert!(ended(&task.handle).await.success(), "chela was killed");
     let received = task.lines("received");
     let at = |word: &str| received.iter().position(|l| l.contains(word));

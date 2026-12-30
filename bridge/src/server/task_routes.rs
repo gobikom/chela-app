@@ -267,7 +267,8 @@ mod tests {
                 safety: watch::channel(None).1,
                 offered: None,
                 closing: closing.clone(),
-                managed_stopping: AtomicBool::new(false),
+                prompt_admission: Arc::default(),
+                managed_close_by: std::sync::OnceLock::new(),
                 managed_active: watch::channel(false).0,
             }),
             received,
@@ -1231,6 +1232,48 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn managed_close_flushes_its_prompt_tail_and_retires_the_socket() {
+        let mut fixture = fixture();
+        let controller = &fixture.controller;
+        let (reads, writes) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+        let mut active = std::pin::pin!(control(
+            TestSocket::Writable(&reads, &writes, false),
+            Slot::new(controller.clone(), true),
+            ControlRoute::Managed(Arc::default()),
+        ));
+        assert!(futures_util::poll!(&mut active).is_pending());
+        let UiCommand::Prompt {
+            ticket: Some(ticket),
+            ..
+        } = fixture.received.try_recv().unwrap()
+        else {
+            panic!("the managed prompt was not admitted");
+        };
+        controller.begin_managed_close();
+        assert!(controller.managed_closed());
+        assert!(futures_util::poll!(&mut active).is_pending());
+        controller
+            .events
+            .send(UiEvent::ManagedPromptState {
+                socket: ticket.socket,
+                id: ticket.id,
+                prompt_id: None,
+                state: crate::protocol::PromptFate::NotSent,
+            })
+            .unwrap();
+        controller.events.send(UiEvent::ManagedPromptTail).unwrap();
+        assert!(futures_util::poll!(&mut active).is_ready());
+        let writes = writes.lock().unwrap();
+        assert!(matches!(
+            &writes[writes.len() - 4..],
+            [Message::Text(queued), Message::Text(fate), Message::Text(tail), Message::Close(_)]
+                if queued.as_str().contains("managed_prompt_queued")
+                    && fate.as_str() == r#"{"type":"managed_prompt_state","id":3,"state":"not_sent"}"#
+                    && tail.as_str() == r#"{"type":"managed_prompt_tail"}"#
+        ));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn managed_explicit_stop_listener_close_and_task_close_end_the_socket() {
         for action in 0..3 {
@@ -1251,11 +1294,14 @@ mod tests {
             };
             assert!(fixture.supervisor.publish(ChildState::Terminal(terminal)));
             match action {
-                0 => controller.stop_managed_output(),
+                0 => controller.begin_managed_close(),
                 1 => listener.store(true, Ordering::Relaxed),
                 _ => fixture.closing.store(true, Ordering::Relaxed),
             }
-            timeout(FENCE_POLL * 2, task)
+            let budget = controller.managed_close_by.get().map_or(FENCE_POLL, |by| {
+                by.saturating_duration_since(Instant::now())
+            });
+            timeout(budget + FENCE_POLL * 2, task)
                 .await
                 .expect("hard fence left the stalled writer in its drain window")
                 .unwrap();

@@ -625,10 +625,9 @@ fn the_chats_own_folder_is_looked_up_only_while_it_can_be_carried_on() {
     assert_eq!(f.store.continue_folder_path(&id(41)), None, "no such chat");
 }
 
-/// What the page gets for it is the display form under home, checked by the new-task folder policy; a folder that
-/// is gone, or not an ordinary one, gives nothing.
+/// What the page gets is a display form under home, or a fixed reason without a path for an existing outside folder.
 #[tokio::test]
-async fn the_page_gets_the_folder_in_display_form_or_nothing() {
+async fn the_page_distinguishes_an_outside_folder_from_a_missing_one() {
     let f = Fixture::new(42);
     let path = f.store.continue_folder_path(&id(42)).unwrap();
     let home = Path::new(&path).parent().unwrap().to_path_buf();
@@ -643,21 +642,35 @@ async fn the_page_gets_the_folder_in_display_form_or_nothing() {
     .await;
     let sent = serde_json::to_string(&reply).unwrap();
     assert!(sent.contains("\"chip\":\"~/work\""), "{sent}");
+    assert_eq!(serde_json::to_value(&reply).unwrap()["outside_home"], false);
     assert!(!sent.contains(home.to_str().unwrap()), "no full path");
 
+    let home_elsewhere = home.join("other-home");
+    std::fs::create_dir(&home_elsewhere).unwrap();
+    let reply = info_reply(
+        ContinueState::Yes,
+        Some("work".into()),
+        Some(path.clone()),
+        Some(home_elsewhere.clone()),
+    )
+    .await;
+    let sent = serde_json::to_value(&reply).unwrap();
+    assert_eq!(sent["outside_home"], true);
+    assert!(sent["chip"].is_null());
+    assert!(!sent.to_string().contains(path.as_str()), "no full path");
+
+    // Even though the path is outside this home, a missing folder is not an outside-home prefill refusal.
     std::fs::remove_dir_all(&path).unwrap();
     let reply = info_reply(
         ContinueState::Gone,
         Some("work".into()),
         Some(path),
-        Some(home),
+        Some(home_elsewhere),
     )
     .await;
-    assert!(
-        serde_json::to_string(&reply)
-            .unwrap()
-            .contains("\"chip\":null")
-    );
+    let sent = serde_json::to_value(&reply).unwrap();
+    assert_eq!(sent["outside_home"], false);
+    assert!(sent["chip"].is_null());
 }
 
 // Review round 1.
@@ -1359,6 +1372,48 @@ fn a_page_only_prompt_marked_never_written_keeps_that_status() {
     assert!(!tail[1].incomplete && tail[1].prompt_status == Some(PromptStatus::Unknown));
     assert_eq!(tail[2].text, "incomplete only");
     assert!(tail[2].incomplete && tail[2].prompt_status == Some(PromptStatus::Unknown));
+}
+
+#[test]
+fn continued_close_preserves_unwritten_and_unsure_status_without_duplicating_the_journal() {
+    use crate::chat_history::PromptStatus;
+
+    for (n, whole) in [(724, true), (726, false)] {
+        let mut f = Fixture::new(n);
+        let mut core = f.carry_on(n, n + 1, "before close");
+        say_with_id(&mut core, n + 1, "written", Some(id(1)));
+        drop(core);
+        let mut entry = chat(
+            n,
+            3_000,
+            &[
+                (Role::User, "written"),
+                (Role::Assistant, "re: written"),
+                (Role::User, "not written"),
+                (Role::User, "write uncertain"),
+            ],
+        );
+        entry.messages[2].incomplete = true;
+        entry.messages[2].prompt_status = Some(PromptStatus::Pending);
+        entry.messages[3].prompt_status = Some(PromptStatus::Unknown);
+        let part = PagePart {
+            whole,
+            prompt_ids: vec![Some(id(1)), None, Some(id(2)), Some(id(3))],
+        };
+        f.store
+            .put_part(&mut f.st, &entry, &part, |_| None)
+            .unwrap();
+        let kept = f.store.get(&id(n)).unwrap();
+        assert_eq!(
+            kept.messages.iter().filter(|m| m.text == "written").count(),
+            1
+        );
+        let tail = &kept.messages[kept.messages.len() - 2..];
+        assert_eq!(tail[0].text, "not written");
+        assert!(tail[0].incomplete && tail[0].prompt_status == Some(PromptStatus::Pending));
+        assert_eq!(tail[1].text, "write uncertain");
+        assert!(!tail[1].incomplete && tail[1].prompt_status == Some(PromptStatus::Unknown));
+    }
 }
 
 #[test]

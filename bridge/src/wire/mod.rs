@@ -48,7 +48,7 @@ thread_local! {
 }
 
 /// Returns once the slot's task is asked to close; never without a slot.
-async fn closing(slot: Option<std::sync::Weak<crate::child_owner::Slot>>) {
+pub(crate) async fn closing(slot: Option<std::sync::Weak<crate::child_owner::Slot>>) {
     if let Some(slot) = slot
         && let Some(mut moves) = slot.upgrade().map(|slot| slot.moves())
     {

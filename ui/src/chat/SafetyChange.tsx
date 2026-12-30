@@ -52,22 +52,32 @@ export function useLevelName() {
   return (sandbox: SandboxPreset) => t(NAMES[sandbox]);
 }
 
+// Both flags can be set on the same change. Use one warning, retaining the specific
+// Allow all wording when the bridge says it applies. Neither flag identifies individual commands.
+function warningFor({ leftAllowAll, mayRun }: { leftAllowAll: boolean; mayRun: boolean }) {
+  return leftAllowAll ? "safety.change.left_allow_all" : mayRun ? "safety.change.may_run" : null;
+}
+
 /** The lines in the log saying the level changed, after the message that was last then. */
 export function SafetyNotes({ after }: { after: string | null }) {
   const { t } = useTranslation();
   const name = useLevelName();
   const notes = useOwner((s) => s.safetyNotes);
-  return <>{notes.filter((note) => note.after === after).map(({ id, level, leftAllowAll, mayRun }) => (
-    <div key={id} data-safety-changed className="my-4 text-center text-xs text-muted">
-      <p className="m-0 flex items-center justify-center gap-1.5">
-        <span aria-hidden="true" className={level.sandbox === "allow-all" ? "text-warn" : undefined}><Icon name={level.sandbox === "allow-all" ? "alert" : "shield"} size={14} /></span>
-        <span className="min-w-0 [overflow-wrap:anywhere]">{t(level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(level.sandbox) })}</span>
-      </p>
-      {leftAllowAll && <p data-left-allow-all className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t("safety.change.left_allow_all")}</p>}
-      {/* The line about Allow all says the same of the same commands. */}
-      {mayRun && !leftAllowAll && <p data-may-run className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t("safety.change.may_run")}</p>}
-    </div>
-  ))}</>;
+  return <>{notes.filter((note) => note.after === after).map((note) => {
+    const { id, level } = note;
+    const warning = warningFor(note);
+    return (
+      <div key={id} data-safety-changed className="my-4 text-center text-xs text-muted">
+        <p className="m-0 flex items-center justify-center gap-1.5">
+          <span aria-hidden="true" className={level.sandbox === "allow-all" ? "text-warn" : undefined}><Icon name={level.sandbox === "allow-all" ? "alert" : "shield"} size={14} /></span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{t(level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(level.sandbox) })}</span>
+        </p>
+        {warning && <p data-left-allow-all={warning === "safety.change.left_allow_all" ? "" : undefined}
+          data-may-run={warning === "safety.change.may_run" ? "" : undefined}
+          className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t(warning)}</p>}
+      </div>
+    );
+  })}</>;
 }
 
 /** Says a change out loud: the line itself is in the log, which is not live. Only one that happens while this is mounted. */
@@ -76,12 +86,13 @@ function ChangeAnnouncer() {
   const name = useLevelName();
   const last = useOwner((s) => s.safetyNotes.at(-1));
   const [before] = useState(() => last?.id ?? 0);
+  const warning = last && warningFor(last);
   return (
     <p role="status" data-safety-announce className="sr-only">
       {last && last.id > before && [
         t(last.level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(last.level.sandbox) }),
-        ...(last.leftAllowAll ? [t("safety.change.left_allow_all")] : last.mayRun ? [t("safety.change.may_run")] : []),
-      ].join(" ")}
+        warning && t(warning),
+      ].filter(Boolean).join(" ")}
     </p>
   );
 }

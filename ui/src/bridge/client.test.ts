@@ -224,7 +224,7 @@ describe("connect", () => {
     const close = vi.spyOn(socket, "close");
     client.drain();
     expect(client.send({ type: "interrupt" })).toBe(false);
-    vi.advanceTimersByTime(999);
+    vi.advanceTimersByTime(1_999);
     expect(close).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(close).toHaveBeenCalledOnce();

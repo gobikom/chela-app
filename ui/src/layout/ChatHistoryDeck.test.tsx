@@ -151,7 +151,14 @@ it("a continued closed chat is written to the host with its text and no note fie
   await waitFor(() => expect(task.sent.some((l) => l.includes("managed_prompt"))).toBe(true));
   // While live, the bubble carries the note.
   expect(await screen.findByText(en["chat.closed_note"])).toBeVisible();
-  act(() => { task.frame({ type: "turn_started" }); task.frame({ type: "text", text: "Finished" }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
+  const prompt = task.sent.map((line) => JSON.parse(line) as { type: string; id: number }).find((frame) => frame.type === "managed_prompt")!;
+  act(() => {
+    task.frame({ type: "managed_prompt_queued", id: prompt.id });
+    task.frame({ type: "managed_prompt_state", id: prompt.id, state: "sent" });
+    task.frame({ type: "turn_started" });
+    task.frame({ type: "text", text: "Finished" });
+    task.frame({ type: "turn_ended", stop_reason: "done" });
+  });
   await screen.findByText("Finished");
   await userEvent.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
   act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
@@ -187,7 +194,7 @@ it("a task closed through the real close path is saved as a closed chat, and a f
 const second = "0000000000000002";
 const quitSave = () => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave();
 
-it("Quit closes every open task through the close path: both are saved as Earlier chats, then the host is told", async () => {
+it("Quit saves both open tasks as Earlier chats, then tells the host", async () => {
   host([], "none");
   const { sockets } = app([initial, { task: second, request: "001122aabbccddee", phase: "ready" }]);
   for (const id of [first, second]) {
@@ -223,15 +230,13 @@ it.each(["close", "quit"])("a message given back as not sent, or maybe not, is i
     act(() => { task.frame({ type: "managed_prompt_queued", id }); });
     return id;
   };
-  const reply = (text: string) => act(() => { task.frame({ type: "turn_started" }); task.frame({ type: "text", text }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
-  await send("first");
-  reply("one");
+  const reply = (id: number, text: string) => act(() => { task.frame({ type: "managed_prompt_state", id, state: "sent" }); task.frame({ type: "turn_started" }); task.frame({ type: "text", text }); task.frame({ type: "turn_ended", stop_reason: "done" }); });
+  reply(await send("first"), "one");
   const never = await send("never sent");
   act(() => { task.frame({ type: "managed_prompt_state", id: never, state: "not_sent" }); });
   const maybe = await send("maybe sent");
   act(() => { task.frame({ type: "managed_prompt_state", id: maybe, state: "unsure" }); });
-  await send("last");
-  reply("two");
+  reply(await send("last"), "two");
   await screen.findByText("two");
   if (how === "quit") {
     await waitFor(() => expect("__chelaQuitSave" in window).toBe(true));

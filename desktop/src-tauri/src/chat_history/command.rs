@@ -169,6 +169,8 @@ pub(crate) enum Reply {
         folder: Option<String>,
         /// What the copy box's folder chip may start on (`~/Work/shop`), as `continue_folder` answers.
         chip: Option<String>,
+        /// A verified, existing folder outside home cannot be prefilled. No full path is sent.
+        outside_home: bool,
     },
     /// More chats than one import request takes: none was read.
     TooMany,
@@ -332,6 +334,7 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
                 state,
                 folder,
                 chip: None,
+                outside_home: false,
             }
         }
         Request::QuitReady { .. } => {

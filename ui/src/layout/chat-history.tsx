@@ -344,8 +344,8 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   }, []);
 
   /**
-   * Quit: every open task goes through the normal close path (a bot's notes are not asked for), then the writes are awaited, then the host
-   * is told. The host bounds the wait; a write that fails here only means that chat is not kept.
+   * Quit: save the open chats as closed, wait for those writes, then tell the host. The host requests the children to
+   * stop separately and bounds the wait; a write that fails here only means that chat is not kept.
    */
   const quit = useCallback(async (open: readonly TaskClose[]) => {
     for (const input of open) closeTask(input);

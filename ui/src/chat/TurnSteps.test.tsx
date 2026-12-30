@@ -104,6 +104,9 @@ describe("TurnSteps", () => {
     expect(box.textContent).toBe("first\nsecond\n<img src=x>");
     expect(screen.queryByText("<img src=x>")).toBeNull(); // the one-line preview is gone, not shown twice
     expect(box).toHaveAttribute("tabindex", "0");
+    expect(screen.getByText("Latest output (may be late or incomplete)")).toBe(box.previousElementSibling);
+    await user.tab();
+    expect(box).toHaveFocus();
     expect(box.closest("[aria-live], [role=status]")).toBeNull();
     expect(box.querySelector("img")).toBeNull();
     rerender(running([{ ...cmd, status: "ok" }], null));
@@ -111,6 +114,17 @@ describe("TurnSteps", () => {
     await user.click(screen.getByRole("button", { name: "Ran npm" }));
     expect(screen.queryByText("<img src=x>")).toBeNull();
     expect(screen.queryByRole("region")).toBeNull();
+  });
+
+  it("uses the neutral command label when the bridge sends a command without a program name", async () => {
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    const command = "for item in one two; do echo $item; done";
+    render(running([step({ id: "c", name: "bash", command, detail: { kind: "command" }, status: "running" })], null));
+    const row = screen.getByRole("button", { name: "Running a command" });
+    expect(screen.queryByText(command)).not.toBeInTheDocument();
+    await user.click(row);
+    expect(screen.getByText(command)).toBeVisible();
   });
 
   it("shows only a running preview if the command cannot open", () => {
@@ -180,8 +194,10 @@ describe("TurnSteps", () => {
 
   it("a stopped step reads Stopped: …, with ■ and no failure", () => {
     render(running([step({ id: "1", name: "bash", status: "stopped", detail: { kind: "command", subject: "x" } })], null));
-    expect(screen.getByRole("listitem")).toHaveTextContent("Stopped: Running x");
-    expect(screen.getByText("■")).toBeInTheDocument();
+    const row = screen.getByRole("listitem");
+    expect(row).toHaveTextContent("Stopped: Running x");
+    expect(within(row).getByText("■")).toHaveClass("text-text2");
+    expect(row.querySelector(".text-bad")).toBeNull();
   });
 
   it("at the end the rows collapse into 'Worked for Ns · N steps', failures counted, and open again", async () => {

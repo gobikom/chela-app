@@ -155,7 +155,7 @@ export type PagePart = { whole: boolean; promptIds: (string | null)[] };
 export type PutOutcome = "saved" | "saved_apart" | "stale" | "not_saved" | { outcome: "saved"; entry: StoredSummary | null };
 
 /** `chip`: the chat's own folder for the copy box's folder chip (`~/Work/shop`), when a new task may start in it. */
-export type ContinueInfo = { state: "yes" | "gone" | "no"; folder: string | null; chip: string | null };
+export type ContinueInfo = { state: "yes" | "gone" | "no"; folder: string | null; chip: string | null; outsideHome?: true };
 
 /**
  * Whether chela can carry this kept chat on, and its folder (short name, and for the chip). The host keeps the id and the
@@ -168,7 +168,9 @@ export async function continueInfo(id: string): Promise<ContinueInfo> {
   if (outcome(answer) !== "continue_info" || !isRecord(answer)) return no;
   const { state, folder } = answer;
   if (state !== "yes" && state !== "gone") return no;
-  return { state, folder: typeof folder === "string" && folder !== "" ? folder : null, chip: shownFolder(answer.chip) };
+  const chip = shownFolder(answer.chip);
+  return { state, folder: typeof folder === "string" && folder !== "" ? folder : null, chip,
+    ...(chip === null && answer.outside_home === true && { outsideHome: true as const }) };
 }
 
 /** Deletes one stored chat (and, on the host, refuses any later write of it). Plain web and a host without history have nothing stored. */

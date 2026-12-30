@@ -42,6 +42,15 @@ for (const lang of ["en", "th"] as const) {
       await expect(box).toHaveText("older line newest line");
       await page.keyboard.press("Tab");
       await expect(box).toBeFocused();
+      const caption = row.getByText(labels.running, { exact: true });
+      await expect(caption).toBeVisible();
+      const [captionBounds, boxBounds] = await Promise.all([caption.boundingBox(), box.boundingBox()]);
+      const ringOutset = await box.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+      });
+      expect(ringOutset).toBeGreaterThan(0);
+      expect(boxBounds!.y - (captionBounds!.y + captionBounds!.height)).toBeGreaterThan(ringOutset);
       const { violations, passes, incomplete } = await new AxeBuilder({ page }).withTags(tags).analyze();
       expect([...passes, ...incomplete, ...violations].map((rule) => rule.id)).toContain("color-contrast");
       expect(violations.map((rule) => rule.id)).toEqual([]);

@@ -145,6 +145,7 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   expect(screen.getByRole("tab", { name: /^Task 2/ })).toBeInTheDocument();
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "closing" }] }));
   expect(plusButton()).not.toHaveAttribute("aria-disabled");
+  act(() => { b.frame({ type: "managed_prompt_tail" }); b.close(); });
   expect(b.closed).toBe(true);
   expect(closeBtn(2)).toHaveAccessibleDescription("This task is already closing.");
   act(() => management.frame({ type: "snapshot", tasks: [initial, { ...other, phase: "unconfirmed" }] }));
@@ -206,6 +207,7 @@ it("keeps two live clients and drafts independent across selection and closes an
   expect(b.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "prompt B" }]);
   act(() => {
     b.frame({ type: "managed_prompt_queued", id: 1 });
+    b.frame({ type: "managed_prompt_state", id: 1, state: "sent" });
     b.frame({ type: "turn_started" });
     b.frame({ type: "text", text: "partial B" });
     b.frame({ type: "approval_status", waiting: true });
@@ -226,6 +228,7 @@ it("keeps two live clients and drafts independent across selection and closes an
   const [firstTask, secondTask] = snapshot.tasks;
   for (const phase of ["closing", "unconfirmed"] as const) {
     view.rerender(<ManagedDeck {...props} tasks={[firstTask!, { ...secondTask!, phase }]} />);
+    if (phase === "closing") act(() => { b.frame({ type: "managed_prompt_tail" }); b.close(); });
     const panel = within(document.getElementById(`panel-${second}`)!);
     act(() => b.frame({ type: "text", text: "retired task late reply" }));
     expect(panel.queryByText("retired task late reply")).toBeNull();
@@ -478,7 +481,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   expect(within(screen.getByRole("log")).queryByText("Sent.")).toBeNull();
   expect(peer.closed).toBe(false);
   expect(screen.getByRole("alert")).toHaveTextContent("Close this task or switch to another tab.");
-  expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela-app");
+  expect(screen.getByRole("alert")).not.toHaveTextContent("Restart chela app");
   expect(within(screen.getByRole("status", { name: "Task updates" })).queryByText(/quit chela app/i)).toBeNull();
   expect(screen.getByText("last reply")).toBeVisible();
   expect(screen.getByRole("textbox")).toHaveValue("unsent draft");

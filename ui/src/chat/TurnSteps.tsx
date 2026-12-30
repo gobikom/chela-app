@@ -166,7 +166,7 @@ function PlainStepRow({ step }: { step: Step }) {
         {step.output?.length ? (
           <div className="ms-9 mb-1">
             <p className="text-xs text-muted">{caption}</p>
-            <pre className={`mt-0.5 max-h-24 ${COMMAND_BOX}`} tabIndex={0} role="region" aria-label={caption}><bdi dir="ltr">{step.output.join("\n")}</bdi></pre>
+            <pre className={`mt-1.5 max-h-24 ${COMMAND_BOX}`} tabIndex={0} role="region" aria-label={caption}><bdi dir="ltr">{step.output.join("\n")}</bdi></pre>
           </div>
         ) : null}
       </Disclosure>

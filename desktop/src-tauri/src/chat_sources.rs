@@ -1569,6 +1569,7 @@ static CONTINUE_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// (a) the stored path is already canonical (no link anywhere in it), (b) it is inside `home` and not `home`, (c) no
 /// part of it below `home` starts with a dot (`~/.ssh`, `~/.config`), (d) it still exists as a folder and (e) `policy`
 /// (the bridge's folder policy in production) accepts it. The stored path itself is kept as it is.
+#[cfg(test)]
 pub(crate) fn continue_folder_in(
     raw: &str,
     home: &Path,
@@ -1577,12 +1578,20 @@ pub(crate) fn continue_folder_in(
     folder::ordinary_in(raw, home, policy)
 }
 
-/// [`continue_folder_in`] with the bridge's real folder policy (as for a workspace-write task, the strictest), off
-/// the async runtime and within [`CONTINUE_WAIT`].
+/// Checks the prefill under the real folder policy (workspace-write), off the async runtime and within
+/// [`CONTINUE_WAIT`]. Callers that only want the chip discard the fixed refusal reason.
 pub(crate) async fn continue_folder(home: PathBuf, raw: String) -> Option<String> {
+    continue_folder_result(home, raw).await.ok()
+}
+
+pub(crate) async fn continue_folder_result(
+    home: PathBuf,
+    raw: String,
+) -> Result<String, folder::OrdinaryFolderRefusal> {
+    use folder::OrdinaryFolderRefusal::Unavailable;
     use std::sync::atomic::Ordering::AcqRel;
     if CONTINUE_BUSY.swap(true, AcqRel) {
-        return None;
+        return Err(Unavailable);
     }
     let task = tokio::task::spawn_blocking(move || {
         struct Free;
@@ -1592,7 +1601,7 @@ pub(crate) async fn continue_folder(home: PathBuf, raw: String) -> Option<String
             }
         }
         let _free = Free;
-        continue_folder_in(&raw, &home, &|folder| {
+        folder::ordinary_display(&raw, &home, &|folder| {
             folder::permit(
                 folder,
                 Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -1600,7 +1609,10 @@ pub(crate) async fn continue_folder(home: PathBuf, raw: String) -> Option<String
             .is_ok()
         })
     });
-    tokio::time::timeout(CONTINUE_WAIT, task).await.ok()?.ok()?
+    tokio::time::timeout(CONTINUE_WAIT, task)
+        .await
+        .map_err(|_| Unavailable)?
+        .map_err(|_| Unavailable)?
 }
 
 #[cfg(all(test, unix))]

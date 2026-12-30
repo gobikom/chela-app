@@ -6,7 +6,7 @@ import type { PromptDisplay, TaskStore } from "./store";
 const PROTOCOL = "chela.v1.";
 // Private to the managed task socket, mirrored by bridge/src/server.rs.
 const MANAGED_TERMINAL_CLOSE = 4001;
-const TERMINAL_DRAIN_MS = 1_000;
+export const TERMINAL_DRAIN_MS = 2_000;
 const PROMPT_RECEIPT_MS = 3_000;
 /** How long a `skill_info` request may wait for its reply (the bridge's own read gives up after 2 s). */
 /** How many sent prompts are still matched to what the bridge says of them; it holds at most 32. */
@@ -133,6 +133,7 @@ export function connect({
     clearTimeout(stable);
     if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CLOSING)) {
       drainTimer = setTimeout(() => {
+        if (store().messages.some((m) => m.awaitingWrite)) store().markMissed();
         disconnect();
         store().setConnection("terminal");
       }, TERMINAL_DRAIN_MS);
@@ -225,9 +226,19 @@ export function connect({
         }
         return;
       }
+      if (frame?.kind === "known" && frame.event.type === "managed_prompt_tail") {
+        if (stopReconnectOnAgentStop) {
+          stopped = true;
+          clearTimeout(timer);
+          clearTimeout(stable);
+          store().setConnection("terminal");
+        }
+        return;
+      }
       if (frame?.kind === "known" && frame.event.type === "managed_prompt_state") {
-        const message = sentPrompts.get(frame.event.id);
-        if (message !== undefined) store().promptFate(message, frame.event.state);
+        const { id, prompt_id: promptId, state } = frame.event;
+        const message = promptId === undefined ? sentPrompts.get(id) : store().messages.find((m) => m.promptId === promptId)?.id;
+        if (message !== undefined) store().promptFate(message, state);
         return;
       }
       if (frame?.kind === "known") {
@@ -300,6 +311,7 @@ export function connect({
       settlePrompt("unknown");
       if (closed) return;
       const had = store().connection === "open";
+      if (had && store().messages.some((m) => m.awaitingWrite)) store().markMissed();
       if (retired || stopped || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
         retired = true;
         store().setConnection("terminal");

@@ -13,6 +13,8 @@ export type PromptStatus = "pending" | "queued" | "unknown" | "held";
 export type NotSentPrompt = { id: string; promptId?: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true; /** Over its limit where it was to be written: the queue takes it back. */ over?: true };
 export type Message = {
   id: string; promptId?: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
+  /** A managed attempt without an authoritative write result (a queue receipt is not one). */
+  awaitingWrite?: true;
   failure?: TurnFailureReason;
   /** The fixed class the bridge gave a generic failure (shown as "Details"); only with `failure`. */
   failureDetail?: FailureClass;
@@ -541,7 +543,7 @@ export function approvalReply(s: Pick<State, "approvalNonces">, id: string, deci
  */
 export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[] {
   const order = (id: string) => Number(id.slice(1));
-  const all = [...s.messages];
+  const all = s.messages.map((m): Message => m.awaitingWrite || m.promptStatus === "held" ? { ...m, promptStatus: "unknown" } : m);
   for (const given of s.notSent) {
     const at = all.findIndex((m) => order(m.id) > order(given.id));
     all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
@@ -640,7 +642,10 @@ export function createTaskStore(): TaskStore {
       const message = s.messages.find((m) => m.id === id);
       if (!message) return {};
       if (fate === "held" || fate === "sent") {
-        return { messages: s.messages.map((m) => (m === message ? { ...m, promptStatus: fate === "held" ? "held" as const : "queued" as const } : m)) };
+        return { messages: s.messages.map((m) => {
+          if (m !== message) return m;
+          return fate === "held" ? { ...m, promptStatus: "held" } : { ...m, awaitingWrite: undefined, promptStatus: "queued" };
+        }) };
       }
       // Not in the conversation: it is offered back instead.
       const text = message.files?.typed ?? message.text;
@@ -702,7 +707,7 @@ export function createTaskStore(): TaskStore {
     }),
     addUser: (text, promptStatus, note, earlier, files, promptId) => {
       const id = nextId();
-      const message: Message = { id, role: "user", text, ...(promptId && { promptId }), ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
+      const message: Message = { id, role: "user", text, ...(promptId && { promptId }), ...(promptId && promptStatus === "pending" && { awaitingWrite: true }), ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
       set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null }));
       return id;
     },
@@ -847,12 +852,17 @@ export function createTaskStore(): TaskStore {
           case "tool_finished": {
             if (!s.running) return {};
             const row = s.steps.find((st) => st.id === event.id);
+            // chela can send the interrupted result before the turn ends. A result with any other
+            // code is still counted as before, even if it arrived after the person pressed Stop.
+            const stopped = !event.ok && event.code === "interrupted" && s.stopSent;
+            const failed = !event.ok && !stopped;
             // A result for a call whose row was evicted still counts (a failure is never lost to the row cap); a repeat does not.
-            if (!row) return event.ok ? {} : { stepFailed: s.stepFailed + 1 };
+            if (!row) return failed ? { stepFailed: s.stepFailed + 1 } : {};
             if (row.status !== "running") return {};
+            const status: Step["status"] = stopped ? "stopped" : failed ? "error" : event.code === "unknown" ? "unknown" : "ok";
             return {
-              steps: s.steps.map((st) => (st.id === event.id ? { ...st, status: !event.ok ? "error" as const : event.code === "unknown" ? "unknown" as const : "ok" as const, endedAt: now, ...(!event.ok && { reason: { code: event.code, ...(event.exit !== undefined && { exit: event.exit }) } }) } : st)),
-              ...(!event.ok && { stepFailed: s.stepFailed + 1 }),
+              steps: s.steps.map((st) => st === row ? { ...st, status, endedAt: now, ...(failed && { reason: { code: event.code, ...(event.exit !== undefined && { exit: event.exit }) } }) } : st),
+              ...(failed && { stepFailed: s.stepFailed + 1 }),
             };
           }
           case "earlier_steps":

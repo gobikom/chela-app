@@ -962,14 +962,22 @@ async fn info_reply(
     path: Option<String>,
     home: Option<PathBuf>,
 ) -> command::Reply {
-    let chip = match (path, home) {
-        (Some(path), Some(home)) => crate::chat_sources::continue_folder(home, path).await,
-        _ => None,
+    let (chip, outside_home) = match (path, home) {
+        (Some(path), Some(home)) => {
+            use chela_bridge::folder::OrdinaryFolderRefusal::{OutsideHome, Unavailable};
+            match crate::chat_sources::continue_folder_result(home, path).await {
+                Ok(chip) => (Some(chip), false),
+                Err(OutsideHome) => (None, true),
+                Err(Unavailable) => (None, false),
+            }
+        }
+        _ => (None, false),
     };
     command::Reply::ContinueInfo {
         state,
         folder,
         chip,
+        outside_home,
     }
 }
 

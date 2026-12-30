@@ -70,6 +70,9 @@ describe("protocol mirror", () => {
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<String>|Option<AgentName>|Option<HelperText>|Option<bool>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`)));
     body = body.replace(/^ {4}HelperProgress \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<f64>),/g, "$1: $2,"));
+    // Managed prompt dispositions omit the stable id when the sender didn't supply one.
+    body = body.replace(/^ {4}ManagedPromptState \{[^}]*\},/gm, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*prompt_id: Option<String>,/, "prompt_id: OPTIONAL,"));
     // A field that never goes on the wire.
     body = body.replace(/\n\s*#\[serde\(skip\)\]\s*\n\s*\w+: \w+,/g, "");
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
@@ -86,6 +89,15 @@ describe("protocol mirror", () => {
     return out;
   };
   const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "agent-list?": { items: [{ name: "a", source: "user" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error", "switch-list?": [{ request: "r1", model: "gpt-6.2" }], "safety-level": { sandbox: "read-only", ask: false }, "safety-level|null": null, "safety-failure|null": null, "number|null?": 1, "boolean|null": null, "prompt-fate": "held" } as const;
+
+  it("projects the managed tail and reads a prompt fate with or without its stable id", () => {
+    const prompt_id = "a".repeat(32);
+    const fate = { type: "managed_prompt_state", id: 1, state: "not_sent" };
+    expect(parseEvent(JSON.stringify({ ...fate, prompt_id, extra: "ignored" }))).toEqual({ ...fate, prompt_id });
+    expect(parseEvent(JSON.stringify(fate))).toEqual(fate);
+    expect(classifyEvent(JSON.stringify({ ...fate, prompt_id: 1 }))).toEqual({ kind: "malformed", cause: "managed_prompt_state.prompt_id" });
+    expect(parseEvent('{"type":"managed_prompt_tail","extra":"ignored"}')).toEqual({ type: "managed_prompt_tail" });
+  });
 
   it("mirrors the Rust activity categories and projects away arbitrary fields", () => {
     expect([...ACTIVITY_CATEGORIES].sort()).toEqual(variants("ActivityCategory").sort());
@@ -311,7 +323,8 @@ describe("protocol mirror", () => {
     const skip = rust.replace("error: Option<String>,", '#[serde(skip_serializing_if = "Option::is_none")]\n        error: Option<String>,');
     const rename = rust.replace("ApprovalAsked {", '#[serde(rename = "ask")]\n    ApprovalAsked {');
     const renameField = rust.replace("        reason: String,\n    },\n    ApprovalResolved", '        #[serde(rename = "why")]\n        reason: String,\n    },\n    ApprovalResolved');
-    for (const changed of [skip, rename, renameField]) {
+    const renamePromptId = rust.replace("prompt_id: Option<String>,\n        state: PromptFate,", '#[serde(rename = "prompt")]\n        prompt_id: Option<String>,\n        state: PromptFate,');
+    for (const changed of [skip, rename, renameField, renamePromptId]) {
       expect(changed).not.toBe(rust);
       expect(() => shapeOf(changed)).toThrow(/serde attribute/);
     }
@@ -327,7 +340,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
+        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : type === "tool_output" ? "ignored-tool-output" : projected ? "known" : "malformed");
       }
     }
@@ -336,7 +349,7 @@ describe("protocol mirror", () => {
     const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "tool_started", "tool_output", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed", "safety", "safety_changed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
-      "managed_prompt_state", // #559: the client maps it to its own message (safety tests)
+      "managed_prompt_state", "managed_prompt_tail", // the client settles prompt fates before closing the history snapshot
       "helper_started", "helper_progress", "helper_answer", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx
       "task_usage", // passive model-menu snapshot; also covered in store.test.ts
       "changed_files", // item 5, PR 9b: the Changed files section

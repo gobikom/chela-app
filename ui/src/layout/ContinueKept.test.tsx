@@ -1,8 +1,9 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearHistory, continueInfo, dismissRestored, getHistory, labelHistory, listHistory, putHistory, quitReady, removeHistory, type PagePart, type ContinueInfo, type HistoryEntry, type StoredChat, type StoredSummary } from "../bridge/chat-history";
+import { TERMINAL_DRAIN_MS } from "../bridge/client";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import th from "../i18n/th.json";
@@ -46,13 +47,22 @@ function app(tasks: object[] = []) {
   const sockets = new Map<string, FixtureSocket>();
   render(<ManagedApp token="fixture" open={(url: string) => { const s = new FixtureSocket(); sockets.set(url, s); return s as unknown as WebSocket; }} />);
   const management = sockets.get("ws://127.0.0.1:44125/manage")!;
-  const snapshot = (list: object[], extra: object = {}) => act(() => management.frame({ type: "snapshot", tasks: list, sandbox_choice: true, ...extra }));
+  let recent: string[] | undefined;
+  const snapshot = (list: object[], extra: { recent_folders?: string[]; [key: string]: unknown } = {}) => {
+    recent = extra.recent_folders ?? recent;
+    act(() => management.frame({ type: "snapshot", tasks: list, sandbox_choice: true, recent_folders: recent, ...extra }));
+  };
   snapshot(tasks);
   const creates = () => management.sent.map((l) => JSON.parse(l) as Record<string, unknown>).filter((c) => c.type === "create");
   const closes = () => management.sent.map((l) => JSON.parse(l) as Record<string, unknown>).filter((c) => c.type === "close");
   const result = (disposition: string, operation = "create", id = creates().at(-1)!.request as string) => act(() => management.frame({ type: "result", operation, id, disposition }));
+  // Refused startups are already being torn down by the host. A redundant UI Close, if sent, is denied.
+  const finishRefusal = (task: string, reason: "unknown" | "in_use") => {
+    if (closes().some((command) => command.task === task)) result("denied", "close", task);
+    snapshot([], { failed: task, continue_failed: [{ task, reason }] });
+  };
   const socket = (task = first) => sockets.get(`ws://127.0.0.1:44125/task/${task}/ws`)!;
-  return { management, sockets, snapshot, creates, closes, result, socket };
+  return { management, sockets, snapshot, creates, closes, result, socket, finishRefusal };
 }
 type App = ReturnType<typeof app>;
 
@@ -85,7 +95,7 @@ async function carryOn(it: App, task = first, history: string | undefined = H) {
 const say = async (socket: FixtureSocket, text: string, reply: string) => {
   await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), `${text}{Enter}`);
   const id = socket.sent.map((l) => JSON.parse(l) as { type: string; id?: number }).filter((c) => c.type === "managed_prompt").at(-1)!.id!;
-  act(() => { socket.frame({ type: "managed_prompt_queued", id }); });
+  act(() => { socket.frame({ type: "managed_prompt_queued", id }); socket.frame({ type: "managed_prompt_state", id, state: "sent" }); });
   act(() => { socket.frame({ type: "turn_started" }); socket.frame({ type: "text", text: reply }); socket.frame({ type: "turn_ended", stop_reason: "done" }); });
 };
 async function close(it: App, task = first) {
@@ -380,9 +390,9 @@ describe("a chat chela cannot carry on", () => {
     const it_ = app();
     await openChat();
     await refuse(it_, "unknown");
-    await waitFor(() => expect(it_.closes()).toEqual([{ type: "close", task: first }]));
-    it_.result("accepted", "close", first);
-    it_.snapshot([], { failed: first, continue_failed: [{ task: first, reason: "unknown" }] });
+    it_.finishRefusal(first, "unknown");
+    expect(it_.closes()).toEqual([]);
+    expect(screen.queryByText(/The task action was declined/)).not.toBeInTheDocument();
     await waitFor(() => expect(q('[data-resume-notice="gone"]')).not.toBeNull());
     expect(q("[data-continue]")).not.toBeNull();
     expect(screen.queryByText(en["tabs.phase.failed"])).toBeNull();
@@ -390,13 +400,22 @@ describe("a chat chela cannot carry on", () => {
     expect(rows()).toHaveLength(0);
   });
 
+  it("keeps the generic decline for a Close the person requested", async () => {
+    const it_ = app();
+    await openChat();
+    await carryOn(it_);
+    await waitFor(() => expect(q('[data-task-action="close"]')).toBeVisible());
+    await userEvent.click(q('[data-task-action="close"]'));
+    expect(it_.closes()).toEqual([{ type: "close", task: first }]);
+    it_.result("denied", "close", first);
+    expect(screen.getByText(/The task action was declined/)).toBeVisible();
+  });
+
   it("open somewhere else: Try again presses again, Start a copy instead brings the box", async () => {
     const it_ = app();
     await openChat();
     await refuse(it_, "in_use");
-    await waitFor(() => expect(it_.closes()).toHaveLength(1));
-    it_.result("accepted", "close", first);
-    it_.snapshot([], { continue_failed: [{ task: first, reason: "in_use" }] });
+    it_.finishRefusal(first, "in_use");
     await waitFor(() => expect(q('[data-resume-notice="in_use"]')).toHaveTextContent(en["resume.busy_title"]));
     expect(q("[data-continue]")).toBeNull();
     await userEvent.click(q("[data-resume-retry]"));
@@ -405,9 +424,7 @@ describe("a chat chela cannot carry on", () => {
     it_.result("accepted");
     const request = it_.creates()[1]!.request as string;
     it_.snapshot([{ task: second, request, phase: "failed" }], { continue_failed: [{ task: first, reason: "in_use" }, { task: second, reason: "in_use" }] });
-    await waitFor(() => expect(it_.closes()).toHaveLength(2));
-    it_.result("accepted", "close", second);
-    it_.snapshot([]);
+    it_.finishRefusal(second, "in_use");
     await waitFor(() => expect(q("[data-resume-copy]")).not.toBeNull());
     await userEvent.click(q("[data-resume-copy]"));
     await waitFor(() => expect(box()).toHaveFocus());
@@ -478,7 +495,7 @@ describe("a chat chela cannot carry on", () => {
 });
 
 const railNow = () => Array.from(document.querySelectorAll('[data-rail][aria-current="page"]')).map((el) => el.getAttribute("data-rail"));
-/** Press, the host takes it, chela refuses, the app closes the failed task. */
+/** Press, the host takes it, then chela refuses and the host tears down the task. */
 async function refusedAndClosed(it_: App, reason: "unknown" | "in_use", meanwhile = () => {}) {
   await press();
   const request = it_.creates().at(-1)!.request as string;
@@ -486,9 +503,7 @@ async function refusedAndClosed(it_: App, reason: "unknown" | "in_use", meanwhil
   it_.snapshot([{ task: first, request, phase: "starting" }]);
   meanwhile();
   it_.snapshot([{ task: first, request, phase: "failed" }], { failed: first, continue_failed: [{ task: first, reason }] });
-  await waitFor(() => expect(it_.closes()).toHaveLength(1));
-  it_.result("accepted", "close", first);
-  it_.snapshot([], { continue_failed: [{ task: first, reason }] });
+  it_.finishRefusal(first, reason);
 }
 const chipOfCopy = () => q('[data-continue] [data-chip="folder"]');
 
@@ -556,6 +571,37 @@ describe("the copy box's folder", () => {
     expect(chipOfCopy()).not.toHaveTextContent("shop");
   });
 
+  it("asks for a fresh folder choice when the existing folder is outside home", async () => {
+    vi.mocked(continueInfo).mockResolvedValue({ state: "yes", folder: "shop", chip: null, outsideHome: true });
+    const it_ = app();
+    it_.snapshot([], { recent_folders: ["~/other"] });
+    await openChat();
+    await refusedAndClosed(it_, "unknown");
+    await waitFor(() => expect(q("[data-resume-folder-outside-home]")).toHaveTextContent(en["resume.folder_outside_home"]));
+    expect(q("[data-resume-folder-gone]")).toBeNull();
+    expect(chipOfCopy()).toHaveTextContent(en["ctx.choose_short"]);
+    await userEvent.type(box()!, "go on{Enter}");
+    expect(it_.creates()).toHaveLength(1); // Only the original Continue attempt, not a copy to an unchosen folder.
+    await userEvent.click(chipOfCopy());
+    await userEvent.click(screen.getByRole("radio", { name: /other/ }));
+    expect(chipOfCopy()).toHaveTextContent("other");
+    await userEvent.type(box()!, "{Enter}");
+    expect(it_.creates()).toHaveLength(2);
+    expect(it_.creates()[1]).toMatchObject({ folder: "~/other" });
+    expect(it_.creates()[1]).not.toHaveProperty("folder_from_chat");
+  });
+
+  it("clears the earlier chip when the latest host check says not to prefill it", async () => {
+    const it_ = app();
+    it_.snapshot([], { recent_folders: ["~/other"] });
+    await openChat();
+    await press();
+    vi.mocked(continueInfo).mockResolvedValue({ state: "gone", folder: "shop", chip: null });
+    it_.result("denied");
+    await waitFor(() => expect(chipOfCopy()).toHaveTextContent("other"));
+    expect(q("[data-resume-folder-gone]")).toHaveTextContent(en["resume.folder_gone"]);
+  });
+
   it("with no usable id file: nothing is preselected and nothing is said", async () => {
     says("no", null);
     app();
@@ -593,9 +639,7 @@ describe("a refusal that arrives after the person left the chat's page", () => {
     await userEvent.click(screen.getByRole("button", { name: en["closed.back"] }));
     const before = document.activeElement;
     it_.snapshot([{ task: first, request, phase: "failed" }], { continue_failed: [{ task: first, reason }] });
-    await waitFor(() => expect(it_.closes()).toHaveLength(1));
-    it_.result("accepted", "close", first);
-    it_.snapshot([], { continue_failed: [{ task: first, reason }] });
+    it_.finishRefusal(first, reason);
     await waitFor(() => expect(screen.getByText(en["resume.not_continued"])).not.toHaveClass("sr-only"));
     expect(screen.getByText(en["resume.not_continued"]).closest('[role="status"]')).not.toBeNull();
     expect(document.activeElement).toBe(before);
@@ -670,10 +714,87 @@ async function reloaded(history: string) {
 async function ask(socket: FixtureSocket, text: string) {
   await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), `${text}{Enter}`);
   const id = socket.sent.map((l) => JSON.parse(l) as { type: string; id?: number }).filter((c) => c.type === "managed_prompt").at(-1)!.id!;
-  act(() => { socket.frame({ type: "managed_prompt_queued", id }); socket.frame({ type: "turn_started" }); });
+  act(() => { socket.frame({ type: "managed_prompt_queued", id }); socket.frame({ type: "managed_prompt_state", id, state: "sent" }); socket.frame({ type: "turn_started" }); });
 }
 
 describe("what the page hands the host at close", () => {
+  it.each(["not_sent", "unsure", "lost", "quit", "natural"] as const)("waits for a receipted prompt's close disposition (%s)", async (fate) => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "delivered", "reply");
+    await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "accepted only{Enter}");
+    const prompts = socket.sent.map((line) => JSON.parse(line) as { type: string; id: number; prompt_id: string }).filter((frame) => frame.type === "managed_prompt");
+    const last = prompts[1]!;
+    act(() => socket.frame({ type: "managed_prompt_queued", id: last.id }));
+    const request = it_.creates()[0]!.request;
+    if (fate === "quit") {
+      act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+    } else if (fate !== "natural") {
+      await userEvent.click(q('[data-task-action="close"]'));
+      it_.result("accepted", "close", first);
+      it_.snapshot([{ task: first, request, phase: "closing" }]);
+      it_.snapshot([]); // The management socket can win the race with the task socket.
+    }
+    expect(puts()).toHaveLength(0);
+    expect(socket.closed).toBe(false);
+    const neverWritten = fate !== "unsure" && fate !== "lost";
+    act(() => {
+      if (fate !== "lost") {
+        // Give it the earlier prompt's socket sequence to verify that the stable id takes precedence.
+        socket.frame({ type: "managed_prompt_state", id: prompts[0]!.id, prompt_id: last.prompt_id, state: neverWritten ? "not_sent" : "unsure" });
+        socket.frame(fate === "natural" ? { type: "agent_stopped", reason: "chela_ended" } : { type: "managed_prompt_tail" });
+      }
+      if (fate !== "natural") socket.onclose?.({ code: fate === "lost" ? 1006 : 4001 });
+    });
+    if (fate === "natural") {
+      it_.snapshot([{ task: first, request, phase: "stopped" }]);
+      await close(it_);
+    }
+    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()[0]!.messages).toEqual([
+      { role: "user", text: "delivered", promptStatus: "queued" },
+      { role: "assistant", text: "reply" },
+      { role: "user", text: "accepted only", ...(neverWritten ? { promptStatus: "pending", incomplete: true } : { promptStatus: "unknown" }) },
+    ]);
+    expect(parts()[0]).toEqual({ whole: fate !== "lost", promptIds: [prompts[0]!.prompt_id, null, last.prompt_id] });
+  });
+  it.each(["socket already gone", "no tail on Close", "no tail on Quit"] as const)("saves a receipted prompt without a disposition: %s", async (scenario) => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "delivery unknown{Enter}");
+    const prompt = socket.sent.map((line) => JSON.parse(line) as { type: string; id: number; prompt_id: string }).find((frame) => frame.type === "managed_prompt")!;
+    act(() => socket.frame({ type: "managed_prompt_queued", id: prompt.id }));
+
+    vi.useFakeTimers();
+    try {
+      if (scenario === "socket already gone") act(() => socket.onclose?.({ code: 1006 }));
+      if (scenario === "no tail on Quit") {
+        act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+      } else {
+        fireEvent.click(q('[data-task-action="close"]'));
+        expect(it_.closes()).toHaveLength(1);
+        it_.result("accepted", "close", first);
+        it_.snapshot([]);
+      }
+      await act(async () => {});
+      if (scenario !== "socket already gone") {
+        expect(puts()).toHaveLength(0);
+        await act(() => vi.advanceTimersByTimeAsync(TERMINAL_DRAIN_MS - 1));
+        expect(puts()).toHaveLength(0);
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        if (scenario === "no tail on Close") expect(socket.closed).toBe(true);
+        else expect(quitReady).toHaveBeenCalledTimes(1);
+      }
+      expect(puts()).toHaveLength(1);
+      expect(puts()[0]!.messages).toEqual([{ role: "user", text: "delivery unknown", promptStatus: "unknown" }]);
+      expect(parts()[0]).toEqual({ whole: false, promptIds: [prompt.prompt_id] });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([[H, "held"], [H, "pending"], [OTHER, "held"], [OTHER, "pending"]] as const)("close after a drop preserves prompt identity (%s, %s)", async (history, fate) => {
     const { it_, socket } = await reloaded(history);
     await say(socket, "delivered", "reply");
