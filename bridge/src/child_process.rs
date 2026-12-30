@@ -20,8 +20,12 @@ use std::{
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus},
     sync::mpsc,
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
+
+// Two brief retries at the default three attempts use at most 200 ms of the
+// lifecycle's 1 s kill margin, excluding scheduling and syscall overhead.
+const KILL_ERROR_OBSERVATION: Duration = Duration::from_millis(100);
 
 /// Piped handles taken from the child, delivered once.
 pub(crate) struct Handoff {
@@ -248,22 +252,43 @@ fn cleanup<C: Owned>(
 /// Kill the owned handle and observe an actual status, within `policy`'s bounds. Deadlines
 /// use the monotonic clock relative to each kill, never a wall-clock epoch.
 fn reap<C: Owned>(child: &mut C, policy: &Policy) -> Result<ExitStatus, Failure> {
+    let inject_kill_error = cfg!(all(target_os = "linux", debug_assertions))
+        && std::env::var_os("CHELA_APP_SMOKE_KILL_ERROR").is_some();
+    reap_with(
+        child,
+        policy,
+        inject_kill_error,
+        Instant::now,
+        thread::sleep,
+    )
+}
+
+fn reap_with<C: Owned>(
+    child: &mut C,
+    policy: &Policy,
+    inject_kill_error: bool,
+    now: impl Fn() -> Instant,
+    sleep: impl Fn(Duration),
+) -> Result<ExitStatus, Failure> {
     let mut last = Failure::NoExitAfterKill;
     for attempt in 1..=policy.kill_attempts {
-        let killed = if cfg!(all(target_os = "linux", debug_assertions))
-            && attempt == 1
-            && std::env::var_os("CHELA_APP_SMOKE_KILL_ERROR").is_some()
-        {
+        let killed = if inject_kill_error && attempt == 1 {
             // Exercise the real diagnostic and retry; the next attempt still kills the real child.
             Err(io::Error::from(io::ErrorKind::Interrupted))
         } else {
             child.kill()
         };
+        let retry_after_error = killed.is_err() && attempt < policy.kill_attempts;
         if let Err(e) = killed {
             tracing::warn!(error = %e, attempt, "child owner: kill failed");
             last = Failure::Kill(e.kind());
         }
-        let started = Instant::now();
+        let window = if retry_after_error {
+            policy.observe_after_kill.min(KILL_ERROR_OBSERVATION)
+        } else {
+            policy.observe_after_kill
+        };
+        let started = now();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return Ok(status),
@@ -275,10 +300,16 @@ fn reap<C: Owned>(child: &mut C, policy: &Policy) -> Result<ExitStatus, Failure>
                     }
                 }
             }
-            if started.elapsed() >= policy.observe_after_kill {
+            let elapsed = now().duration_since(started);
+            if elapsed >= window {
                 break;
             }
-            thread::sleep(policy.poll);
+            // Even a policy with a long poll interval must retry within the brief window.
+            sleep(if retry_after_error {
+                policy.poll.min(window - elapsed)
+            } else {
+                policy.poll
+            });
         }
     }
     Err(last)

@@ -284,9 +284,13 @@ fn a_file_must_be_an_absolute_existing_regular_file() {
     let dir = tempfile::tempdir().unwrap();
     let file = regular(dir.path(), "f.txt");
     assert!(file_ok(&file));
-    assert!(!file_ok(Path::new("relative.txt")));
+    // Cargo runs tests in the crate's folder, so this file exists and only the relative path is wrong.
+    assert!(Path::new("Cargo.toml").is_file());
+    assert!(!file_ok(Path::new("Cargo.toml")));
     assert!(!file_ok(&dir.path().join("missing.txt")));
-    assert!(!file_ok(&fs::canonicalize(dir.path()).unwrap()), "a folder");
+    let folder = fs::canonicalize(dir.path()).unwrap();
+    assert!(!file_ok(&folder), "a folder");
+    assert!(CheckedPick::new(folder).is_none(), "a picked folder");
     #[cfg(unix)]
     {
         let link = fs::canonicalize(dir.path()).unwrap().join("link.txt");
