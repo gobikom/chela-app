@@ -1,5 +1,6 @@
 //! What is needed to continue a kept chat in chela: `engine-<32hex>.id` beside the chat's files, keyed by the
-//! history id. It holds chela's own session id and the real folder chela ran in.
+//! history id. It holds chela's own session id and the real folder chela ran in. The journal writer records it for
+//! open chats, and the history store writes it when importing a Terminal chat.
 //!
 //! Same invariant as the rest of `chat_history` (0600 in the 0700 folder, staged and renamed, never followed through
 //! a link, never in a log, `Debug` text or error), and neither value goes to the page. It is an extra: a file that is
@@ -30,7 +31,7 @@ pub(crate) struct Engine {
 
 impl Engine {
     /// `None` unless the id is a short token that chela cannot read as a flag and the folder is a plain full path.
-    pub(super) fn new(session: &str, folder: &str) -> Option<Self> {
+    pub(crate) fn new(session: &str, folder: &str) -> Option<Self> {
         let engine = Self {
             version: 1,
             session: session.to_owned(),
@@ -52,11 +53,11 @@ impl Engine {
             && !folder::spoofable(&self.folder)
     }
 
-    pub(super) fn session(&self) -> &str {
+    pub(crate) fn session(&self) -> &str {
         &self.session
     }
 
-    pub(super) fn folder(&self) -> &str {
+    pub(crate) fn folder(&self) -> &str {
         &self.folder
     }
 }
@@ -152,6 +153,26 @@ impl Store {
         let chat = self.dir().join(format!("{FILE_PREFIX}{id}{FILE_SUFFIX}"));
         std::fs::symlink_metadata(chat).is_ok()
             || std::fs::symlink_metadata(self.dir().join(journal::file_name(id))).is_ok()
+    }
+
+    /// Read only engine records with a kept chat or a live journal. The caller holds the history lock.
+    pub(super) fn sessions(&self) -> io::Result<std::collections::BTreeSet<String>> {
+        let mut sessions = std::collections::BTreeSet::new();
+        if !self.ready(false).map_err(|_| io::ErrorKind::Other)? {
+            return Ok(sessions);
+        }
+        for entry in std::fs::read_dir(self.dir())? {
+            let name = entry?.file_name();
+            let Some(id) = name.to_str().and_then(id_of) else {
+                continue;
+            };
+            if self.has_chat(id)
+                && let Some(engine) = self.engine(id)
+            {
+                sessions.insert(engine.session);
+            }
+        }
+        Ok(sessions)
     }
 
     /// Deletes the files with no chat left and the staged files of unfinished writes. Only names of exactly

@@ -306,7 +306,7 @@ impl Store {
     }
 
     /// Before the chat is written, so a chat that lost its newest part is never there without saying so.
-    fn mark_cut(&self, id: &str) -> Result<(), HistoryError> {
+    pub(super) fn mark_cut(&self, id: &str) -> Result<(), HistoryError> {
         super::step();
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);

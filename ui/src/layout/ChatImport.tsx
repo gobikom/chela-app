@@ -21,9 +21,9 @@ import type { FoundResult } from "./import-chat";
 
 const P = "settings.history.";
 const HEADING = "m-0 text-xs font-semibold uppercase tracking-[.04em] text-muted";
-const SOURCES: readonly SourceId[] = ["claude_code", "codex"];
+const SOURCES: readonly SourceId[] = ["terminal", "claude_code", "codex"];
 // Product names are not translated.
-const NAME: Record<SourceId, string> = { claude_code: "Claude Code", codex: "Codex" };
+const NAME = { claude_code: "Claude Code", codex: "Codex" } as const;
 
 type Phase = "looking" | "ready" | "unavailable" | "none";
 /** More rows than this and the list gets a find field. */
@@ -69,13 +69,14 @@ function stopped(done: { why: "cancelled" | "interrupted"; ok: number; total: nu
 type Answer = Awaited<ReturnType<typeof scanSources>>;
 
 /**
- * The import picker (#492): the chats Claude Code and Codex keep on this Mac, found by the desktop. Nothing here ever shows or logs a path; a
+ * The import picker (#492): Terminal, Claude Code and Codex chats on this Mac, found by the desktop. Nothing here ever shows or logs a path; a
  * chat title is the person's own text (rule #21), so it is drawn but never logged. Off the desktop the scan answers `null` and only the intro
  * and the children (the "Choose a file instead…" link) are shown. The batch itself is owned by the deck (`importFoundBatch`), so this component
  * only drives what is on screen: leaving the tab never drops a finished batch. `rescanKey` changes when the chats were cleared: the list is then old.
  */
 export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }: { importer: ChatImportControl; fallbackIntro: string; rescanKey?: number; children: ReactNode }) {
   const { t, i18n } = useTranslation();
+  const sourceName = (source: SourceId) => source === "terminal" ? t(`${P}source_terminal`) : NAME[source];
   const importFoundBatch = importer.importFoundBatch;
   const offered = importFoundBatch !== undefined && desktopInvoke() !== undefined;
   const [phase, setPhase] = useState<Phase>(offered ? "looking" : "none");
@@ -179,9 +180,10 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
   const inList = useMemo(() => (scan?.rows ?? []).filter((row) => enabled.has(row.source)), [scan, enabled]);
   const importable = (row: FoundChat) => !row.imported && !done.has(row.id);
   const ticked = inList.filter((row) => selected.has(row.id) && importable(row));
-  const both = SOURCES.every((source) => inList.some((row) => row.source === source));
+  const listedSources = SOURCES.filter((source) => inList.some((row) => row.source === source));
+  const showSourceFilter = listedSources.length >= 2;
   const showFind = inList.length > FIND_OVER;
-  const view = both ? provider : "all";
+  const view = showSourceFilter && provider !== "all" && listedSources.includes(provider) ? provider : "all";
   // Find matches the title the row shows (localized "Untitled chat" included), never a title the row refuses to draw.
   const titleOf = useCallback((row: FoundChat) => (row.title !== null && row.title.trim() !== "" && !unsafeTitle(row.title) ? row.title : t(`${P}untitled`)), [t]);
   const inFolder = (row: FoundChat, pick: FolderChoice) => pick.kind === "all" || (pick.kind === "none" ? folderOf(row) === null : folderOf(row) === pick.name);
@@ -322,7 +324,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
               return (
                 <div key={source} className="px-3.5 py-2.5">
                   <Checkbox checked={found && enabled.has(source)} disabled={!found} aria-disabled={importing || undefined} onChange={(on) => toggleSource(source, on)} data-import-source={source}
-                    label={found ? `${NAME[source]} — ${t(`${P}source_count`, { count })}` : NAME[source]}
+                    label={found ? `${sourceName(source)} — ${t(`${P}source_count`, { count })}` : sourceName(source)}
                     description={found ? undefined : t(`${P}not_found`)} />
                 </div>
               );
@@ -345,7 +347,7 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                   {ticked.length > 0 && <Button variant="ghost" size="sm" data-import-select-none aria-disabled={importing || undefined} onClick={() => { if (!importing) setSelected(new Set()); }}>{t(`${P}select_none`)}</Button>}
                   {again}
                 </div>
-                {(showFind || both || showFolders) && (
+                {(showFind || showSourceFilter || showFolders) && (
                   <div role="search" className="flex flex-wrap items-center gap-x-3 gap-y-2">
                     {showFind && (
                       <div className="flex min-w-[180px] flex-1 flex-col gap-1">
@@ -371,9 +373,9 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                         </Select>
                       </div>
                     )}
-                    {both && (
-                      <Segmented kind="radio" name="history-provider" aria-label={t(`${P}provider_label`)} data-import-provider value={provider} onChange={(next) => { setProvider(next); setSettled(query); setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(next, query, folder).length })); }}
-                        options={[{ value: "all", label: t(`${P}provider_all`) }, { value: "claude_code", label: NAME.claude_code }, { value: "codex", label: NAME.codex }]} />
+                    {showSourceFilter && (
+                      <Segmented<Provider> kind="radio" name="history-provider" aria-label={t(`${P}provider_label`)} data-import-provider value={view} onChange={(next) => { setProvider(next); setSettled(query); setAnnounced((now) => ({ n: (now?.n ?? 0) + 1, count: narrow(next, query, folder).length })); }}
+                        options={[{ value: "all", label: t(`${P}provider_all`) }, ...listedSources.map((source) => ({ value: source, label: sourceName(source) }))]} />
                     )}
                   </div>
                 )}
@@ -402,9 +404,9 @@ export function ChatImport({ importer, fallbackIntro, rescanKey = 0, children }:
                           <span className="sr-only">{t(`${P}folder_label`)}: </span>
                           <bdi dir="auto" className="block min-w-0 truncate">{place ?? t(`${P}folder_none`)}</bdi>
                         </Badge>
-                        <Badge>{NAME[row.source]}</Badge>
+                        <Badge>{sourceName(row.source)}</Badge>
                         <span className="shrink-0 text-13 text-muted">{date.format(new Date(row.modified))}</span>
-                        <span className="hidden shrink-0 text-13 text-muted sm:inline">{size(row.bytes)}</span>
+                        {row.bytes !== undefined && <span data-import-size className="hidden shrink-0 text-13 text-muted sm:inline">{size(row.bytes)}</span>}
                         {already && <Badge id={badge} tone="ok">{t(`${P}already`)}</Badge>}
                       </div>
                     );

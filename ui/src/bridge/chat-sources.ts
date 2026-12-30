@@ -3,16 +3,16 @@ import { desktopInvoke } from "./desktop";
 
 /**
  * The desktop's chat discovery and import (#492): `chat_history` actions `sources` and `import_sources` in
- * desktop/src-tauri/src/chat_sources.rs find the chats Claude Code and Codex keep on this Mac and read the ticked ones.
- * The host never sends a path or a file name: a chat is an opaque number of the latest scan plus a title, a date, a size and the
- * source. Closed requests, closed answers: every field is type-checked and anything unknown is dropped. This module never logs and
- * an error object is never kept or shown (rule #21).
+ * desktop/src-tauri/src/chat_sources.rs find Terminal (chela), Claude Code and Codex chats on this Mac and read the ticked ones.
+ * Scan rows never carry a path or file name: they have an opaque number of the latest scan, title, date, source, short work folder name,
+ * and import status. File rows also have a size; Terminal rows do not. Closed requests, closed answers: every field is type-checked and
+ * anything unknown is dropped. This module never logs and an error object is never kept or shown (rule #21).
  */
-export type SourceId = "claude_code" | "codex";
+export type SourceId = "terminal" | "claude_code" | "codex";
 export type SourceStatus = "found" | "missing";
 export type SourceState = { source: SourceId; status: SourceStatus; count: number };
 /** One found chat. `title` is host-cleaned text; the page still runs it through `unsafeName` before showing it. */
-export type FoundChat = { id: number; title: string | null; modified: number; bytes: number; source: SourceId; imported: boolean; folder: string | null };
+export type FoundChat = { id: number; title: string | null; modified: number; bytes?: number; source: SourceId; imported: boolean; folder: string | null };
 export type Scan = { scan: number; partial: boolean; sources: SourceState[]; rows: FoundChat[] };
 
 /** The most chats one import REQUEST (one batch) takes (`IMPORT_MAX` in desktop/src-tauri/src/chat_sources.rs); a longer selection is sent as several. */
@@ -43,7 +43,7 @@ function folderName(value: unknown): string | null {
 const ORIGIN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const isSource = (value: unknown): value is SourceId => value === "claude_code" || value === "codex";
+const isSource = (value: unknown): value is SourceId => value === "terminal" || value === "claude_code" || value === "codex";
 const whole = (value: unknown, min: number): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= min;
 
 async function ask(request: object): Promise<unknown> {
@@ -59,11 +59,12 @@ async function ask(request: object): Promise<unknown> {
 function row(value: unknown): FoundChat | null {
   if (!isRecord(value)) return null;
   const { id, title, modified, bytes, source, imported, folder } = value;
-  if (!whole(id, 1) || !whole(bytes, 0) || !isSource(source) || typeof imported !== "boolean") return null;
+  if (!whole(id, 1) || !isSource(source) || typeof imported !== "boolean") return null;
+  if (source === "terminal" ? bytes !== undefined : !whole(bytes, 0)) return null;
   if (typeof modified !== "number" || !Number.isFinite(modified) || modified < 0 || modified > TIME_MAX) return null;
   if (title !== null && (typeof title !== "string" || title.length > TITLE_MAX)) return null;
   // The folder name is optional and only text: anything else (or over its cap) is no folder, never a refusal.
-  return { id, title, modified, bytes, source, imported, folder: folderName(folder) };
+  return { id, title, modified, ...(typeof bytes === "number" && { bytes }), source, imported, folder: folderName(folder) };
 }
 
 function state(value: unknown): SourceState | null {
@@ -96,14 +97,16 @@ export async function scanSources(sources: readonly SourceId[]): Promise<Scan | 
 /** What became of one ticked chat. `gone`: not in the latest scan, or no longer the file the scan saw. */
 export type ImportedItem =
   | { id: number; outcome: "picked"; text: string; importId: number; origin: string; source: SourceId; tail: boolean; title: string | null; folder: string | null }
-  | { id: number; outcome: "gone" | "failed" | "too_large" };
+  | { id: number; outcome: "saved"; entry: unknown }
+  | { id: number; outcome: "gone" | "failed" | "too_large" | "already_imported" };
 export type ImportResult = { items: ImportedItem[] } | "too_many" | "busy" | "unavailable" | null;
 
 function item(value: unknown): ImportedItem | null {
   if (!isRecord(value) || !whole(value.id, 1)) return null;
   const { id, outcome, text, import_id: importId, origin, source, tail, title, folder } = value;
-  if (outcome === "gone" || outcome === "failed" || outcome === "too_large") return { id, outcome };
-  if (outcome !== "picked" || typeof text !== "string" || !whole(importId, 1) || typeof origin !== "string" || !ORIGIN.test(origin) || !isSource(source)) return null;
+  if (outcome === "saved") return { id, outcome, entry: value.entry };
+  if (outcome === "gone" || outcome === "failed" || outcome === "too_large" || outcome === "already_imported") return { id, outcome };
+  if (outcome !== "picked" || typeof text !== "string" || !whole(importId, 1) || typeof origin !== "string" || !ORIGIN.test(origin) || (source !== "claude_code" && source !== "codex")) return null;
   // `tail` is optional (absent: false), but a value that is not a boolean is a malformed item, not a `false`.
   if (tail !== undefined && typeof tail !== "boolean") return null;
   // The title and the work folder are optional and only text: anything else (or text over its cap) is no title and no folder, never a refusal.
@@ -118,9 +121,9 @@ function item(value: unknown): ImportedItem | null {
  * Reads the ticked chats of scan `scan`, at most `IMPORT_BATCH` per request (the caller batches); more is `too_many` and nothing is read. `null`: plain web or not
  * offered. Every id ends as an item; one the host did not answer in the expected shape is `failed`.
  */
-export async function importSources(scan: number, ids: readonly number[]): Promise<ImportResult> {
+export async function importSources(scan: number, ids: readonly number[], commit?: { generation: number; stamp: number }): Promise<ImportResult> {
   if (!desktopInvoke()) return null;
-  const answer = await ask({ action: "import_sources", scan, ids });
+  const answer = await ask({ action: "import_sources", scan, ids, ...commit });
   if (!isRecord(answer)) return "unavailable";
   if (answer.outcome === "not_offered") return null;
   if (answer.outcome === "busy" || answer.outcome === "too_many") return answer.outcome;

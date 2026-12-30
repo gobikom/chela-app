@@ -681,21 +681,21 @@ fn only_the_execution_capable_requests_are_exec() {
 }
 
 #[cfg(unix)]
-mod fake {
+pub(crate) mod fake {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
     /// A `chela` that records each run's arguments (one per line, `--` between runs) and answers from
     /// `<sub>.out` / `<sub>.code` files; stderr always carries a sentinel that must never come back.
-    pub(super) struct Fake {
+    pub(crate) struct Fake {
         pub dir: tempfile::TempDir,
         pub exe: PathBuf,
     }
 
-    pub(super) const STDERR_SENTINEL: &str = "SENTINEL_STDERR_/Users/someone/.chela";
+    pub(crate) const STDERR_SENTINEL: &str = "SENTINEL_STDERR_/Users/someone/.chela";
 
     impl Fake {
-        pub(super) fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let root = fs::canonicalize(dir.path()).unwrap();
             let exe = root.join("chela");
@@ -703,6 +703,10 @@ mod fake {
                 "#!/bin/sh\n{{ for a in \"$@\"; do printf '%s\\n' \"$a\"; done; printf -- '--\\n'; }} >> '{root}/log'\n\
                  echo '{STDERR_SENTINEL}' >&2\n\
                  sub=\"$2\"\n\
+                 if [ -p '{root}/'\"$sub\".block ]; then\n\
+                     printf '%s\\n' \"$$\" > '{root}/'\"$sub\".pid\n\
+                     read -r unused < '{root}/'\"$sub\".block\n\
+                 fi\n\
                  [ -f '{root}/'\"$sub\".out ] && cat '{root}/'\"$sub\".out\n\
                  if [ -f '{root}/'\"$sub\".code ]; then exit \"$(cat '{root}/'\"$sub\".code)\"; fi\n\
                  exit 0\n",
@@ -713,17 +717,33 @@ mod fake {
             Fake { dir, exe }
         }
 
-        pub(super) fn root(&self) -> PathBuf {
+        pub(crate) fn root(&self) -> PathBuf {
             fs::canonicalize(self.dir.path()).unwrap()
         }
 
-        pub(super) fn answer(&self, sub: &str, code: i32, out: &str) {
+        pub(crate) fn answer(&self, sub: &str, code: i32, out: &str) {
             fs::write(self.root().join(format!("{sub}.code")), code.to_string()).unwrap();
             fs::write(self.root().join(format!("{sub}.out")), out).unwrap();
         }
 
+        /// Block the stand-in without a timer or a descendant, recording its PID before it waits.
+        pub(crate) fn block(&self, sub: &str) {
+            let path = self.root().join(format!("{sub}.block"));
+            let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            // SAFETY: the path is NUL-terminated and belongs to this test's temp directory.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        }
+
+        pub(crate) fn pid(&self, sub: &str) -> libc::pid_t {
+            fs::read_to_string(self.root().join(format!("{sub}.pid")))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        }
+
         /// Every recorded run, as its argument list.
-        pub(super) fn runs(&self) -> Vec<Vec<String>> {
+        pub(crate) fn runs(&self) -> Vec<Vec<String>> {
             let log = fs::read_to_string(self.root().join("log")).unwrap_or_default();
             log.split("--\n")
                 .filter(|run| !run.is_empty())

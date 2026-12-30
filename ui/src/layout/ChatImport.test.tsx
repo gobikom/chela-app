@@ -1,5 +1,5 @@
 import { StrictMode, useLayoutEffect, useRef, useState } from "react";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
@@ -8,7 +8,7 @@ import th from "../i18n/th.json";
 import { CLOSED_LIMIT, createClosedTasks, useClosedTasks, type ClosedTasks } from "../bridge/closed-tasks";
 import { IMPORT_BATCH, IMPORT_TOTAL_MAX } from "../bridge/chat-sources";
 import { ChatImport } from "./ChatImport";
-import type { ChatImportControl } from "./chat-history";
+import { useChatHistory, type ChatImportControl } from "./chat-history";
 import { useImportFound } from "./import-chat";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
@@ -94,6 +94,27 @@ beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); delete w.__TAURI_INTERNALS__; });
 
 describe("ChatImport picker", () => {
+  it("lists Terminal first, never shows its size, and filters only among sources with rows", async () => {
+    host({ rows: [row(1, { source: "terminal", bytes: undefined, title: "Terminal chat", folder: "shop" }), row(2), row(3, { source: "codex" })],
+      src: [...sources(1, 1), { source: "terminal", status: "found", count: 1 }] });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    const sourceBoxes = within(document.querySelector("[data-import-sources]")!).getAllByRole("checkbox");
+    expect(sourceBoxes.map((box) => box.getAttribute("data-import-source"))).toEqual(["terminal", "claude_code", "codex"]);
+    const filter = () => screen.queryByRole("radiogroup", { name: en["settings.history.provider_label"] });
+    expect(within(filter()!).getAllByRole("radio").map((radio) => radio.closest("label")?.textContent)).toEqual(["All", "Terminal", "Claude Code", "Codex"]);
+    const terminal = document.querySelector('[data-import-row="1"]')!;
+    expect(terminal.querySelector("[data-import-size]")).toBeNull();
+    expect(document.querySelector('[data-import-row="2"] [data-import-size]')).not.toBeNull();
+    await user.click(within(filter()!).getByRole("radio", { name: "Terminal" }));
+    expect(checks()).toHaveLength(1);
+    await user.click(sourceBoxes[1]!);
+    expect(within(filter()!).queryByRole("radio", { name: "Claude Code" })).toBeNull();
+    await user.click(sourceBoxes[2]!);
+    expect(filter()).toBeNull();
+    expect(checks()).toHaveLength(1);
+  });
   it("is not offered on plain web: only the intro and the file link", () => {
     show();
     expect(screen.getByText("file only")).toBeVisible();
@@ -120,7 +141,7 @@ describe("ChatImport picker", () => {
     const codex = document.querySelector("[data-import-source=codex]") as HTMLInputElement;
     expect(codex.disabled).toBe(true);
     expect(codex.checked).toBe(false);
-    expect(screen.getByText(en["settings.history.not_found"])).toBeVisible();
+    expect(codex).toHaveAccessibleDescription(en["settings.history.not_found"]);
     expect(screen.getByText("Claude Code — 2 chats")).toBeVisible();
   });
 
@@ -166,8 +187,64 @@ describe("ChatImport picker", () => {
     expect(kept()).toHaveLength(1);
   });
 
-  // #523: a chat the host refused as over the import budget is said to be too large, not "couldn't be read".
   const picked = (id: number) => ({ id, outcome: "picked", text: CHAT, import_id: id, origin: ORIGIN(id), source: "claude_code", tail: false });
+  it.each([
+    { batch: "mixed", terminal: true, clear: true },
+    { batch: "file-only", terminal: false, clear: true },
+    { batch: "mixed", terminal: true, clear: false },
+  ])("handles a $batch batch with Clear=$clear while its answer is in flight", async ({ terminal, clear }) => {
+    const hold = gate();
+    const h = host({
+      rows: [row(1), terminal ? row(2, { source: "terminal", bytes: undefined }) : row(2)],
+      src: terminal ? [...sources(1), { source: "terminal", status: "found", count: 1 }] : sources(),
+      importGate: hold.wait,
+      items: (ids) => ids.map((id) => terminal && id === 2 ? {
+        id, outcome: "saved", entry: { id: "a".repeat(32), source: "closed", number: 0, closedAt: 100 },
+      } : picked(id)),
+    });
+    const { invoke } = w.__TAURI_INTERNALS__ as { invoke: (_cmd: string, args: object) => Promise<unknown> };
+    w.__TAURI_INTERNALS__ = { invoke: async (cmd: string, args: { request: { action: string } }) => {
+      const { request } = args;
+      if (request.action === "list") return { outcome: "ok", generation: 1, entries: [] };
+      if (request.action === "clear") { h.requests.push(request); return { outcome: "cleared", generation: 2 }; }
+      if (request.action === "put") { h.requests.push(request); return { outcome: "saved" }; }
+      return invoke(cmd, args);
+    } };
+    const tasks = createClosedTasks();
+    function KeptPicker() {
+      const history = useChatHistory({ closedTasks: tasks });
+      const list = useClosedTasks(tasks);
+      const batch = useImportFound(tasks, history.imported, history.importGeneration, history.adoptImport);
+      return <>
+        <button type="button" onClick={() => void history.clear()}>Clear</button>
+        <ChatImport importer={{ ...batch, importFile: () => {}, busy: false, notice: null, ready: history.ready, saved: list.length }} fallbackIntro="">
+          <button type="button">Choose a file</button>
+        </ChatImport>
+      </>;
+    }
+    await act(async () => { render(<KeptPicker />); });
+    fireEvent.click(screen.getByRole("button", { name: en["settings.history.select_new"] }));
+    fireEvent.click(runButton());
+    expect(h.requests.find((r) => r.action === "import_sources")).toMatchObject({ generation: 1, ids: [1, 2] });
+    if (clear) {
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clear" })); });
+      expect(count(h, "clear")).toBe(1);
+    }
+    await act(async () => { hold.open(); });
+    if (clear) {
+      expect(result()).toHaveTextContent(en["settings.history.not_sent"]);
+      expect(tasks.getState()).toHaveLength(0);
+      expect(count(h, "put")).toBe(0);
+      expect(checks().map((box) => box.checked)).toEqual([true, true]);
+    } else {
+      expect(result()).toHaveTextContent("Imported 2 chats.");
+      expect(tasks.getState().map((chat) => chat.source)).toEqual(["imported-claude-code", "closed"]);
+      expect(count(h, "put")).toBe(1);
+      expect(checks().map((box) => box.checked)).toEqual([false, false]);
+    }
+  });
+
+  // #523: a chat the host refused as over the import budget is said to be too large, not "couldn't be read".
   it.each([
     ["one", [picked(1), { id: 2, outcome: "too_large" }], "Imported 1 of 2. 1 chat was too large to import."],
     ["several", [{ id: 1, outcome: "too_large" }, { id: 2, outcome: "too_large" }, picked(3)], "Imported 1 of 3. 2 chats were too large to import."],

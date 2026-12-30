@@ -7,7 +7,7 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 // chat texts are small inline Claude Code lines; no real chat folder is read. Every wait is on what the page shows, never on time.
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
-type Scenario = "none" | "one" | "unreadable" | "many" | "sixty" | "large" | "longfolder";
+type Scenario = "none" | "one" | "unreadable" | "many" | "sixty" | "large" | "longfolder" | "terminal";
 const WORDS = {
   en: { tab: "Chat history", selectNew: "Select all new", already: "Already imported", empty: "Nothing to import yet", again: "Check again", partial: "Imported 1 of 2. 1 chat couldn't be read.", cap: "You can import up to 50 chats at a time.", ok2: "Imported 2 chats. They're in Recent." },
   th: { tab: "ประวัติแชท", selectNew: "เลือกแชทที่ยังไม่ได้นำเข้าทั้งหมด", already: "นำเข้าแล้ว", empty: "ยังไม่มีอะไรให้นำเข้า", again: "ค้นหาอีกครั้ง", partial: "นำเข้าได้ 1 จาก 2 แชท มี 1 แชทที่อ่านไม่ได้", cap: "นำเข้าได้ครั้งละไม่เกิน 50 แชท", ok2: "นำเข้า 2 แชทแล้ว ดูได้ที่ ล่าสุด" },
@@ -27,7 +27,11 @@ async function installHost(page: Page, scenario: Scenario) {
     let imports = 0;
     // What the host has read in this run: a scan calls those chats imported at once, like the real host's own record (#541).
     const readNow = new Set<number>();
-    const count = kind === "none" ? 0 : kind === "one" ? 3 : kind === "unreadable" ? 2 : kind === "many" || kind === "longfolder" ? 22 : kind === "sixty" ? 60 : 300;
+    const count = kind === "none" ? 0 : kind === "one" || kind === "terminal" ? 3 : kind === "unreadable" ? 2 : kind === "many" || kind === "longfolder" ? 22 : kind === "sixty" ? 60 : 300;
+    const terminal = {
+      version: 1, id: "649b28cc000040008000000000000999", source: "closed", number: 0, name: "A Terminal session", folder: null,
+      closedAt: 1766400000000, truncated: false, tooLong: false,
+    };
     const titleOf = (i: number) => (kind === "longfolder" && i === 12 ? "Go through every supplier invoice from the last quarter and list the ones paid late, paid in part or still overdue" : TITLES[i] ?? `Large chat ${i + 1}`);
     w.__TAURI_INTERNALS__ = {
       invoke: async (command: string, args?: { request?: { action: string; id?: string; ids?: number[]; entry?: Record<string, unknown> } }) => {
@@ -49,7 +53,9 @@ async function installHost(page: Page, scenario: Scenario) {
             const have = new Set(load().map((row) => row.origin));
             const rows = Array.from({ length: count }, (_, i) => ({ id: i + 1, title: titleOf(i), modified: 1766400000000 - i * 86400000, bytes: 84000 + i * 9000, source: i % 3 === 2 ? "codex" : "claude_code", imported: have.has(uuid(i + 1)) || readNow.has(i + 1), folder: i % 4 === 3 ? null : i % 4 === 0 ? "shop" : i % 4 === 1 ? "receipts" : kind === "longfolder" ? "สรุปประชุมฝ่ายขายประจำไตรมาส-2026" : "สรุปประชุมประจำสัปดาห์" }));
             const cx = rows.filter((r) => r.source === "codex").length;
-            return { outcome: "sources", scan: ++scans, partial: false, rows, sources: [
+            const terminalRows = kind === "terminal" ? [{ id: 999, source: "terminal", title: terminal.name, folder: "shop", modified: terminal.closedAt, imported: load().some((row) => row.id === terminal.id) }] : [];
+            return { outcome: "sources", scan: ++scans, partial: false, rows: [...terminalRows, ...rows], sources: [
+              ...(terminalRows.length ? [{ source: "terminal", status: "found", count: 1 }] : []),
               { source: "claude_code", status: rows.length - cx > 0 ? "found" : "missing", count: rows.length - cx },
               { source: "codex", status: cx > 0 ? "found" : "missing", count: cx }] };
           }
@@ -58,6 +64,11 @@ async function installHost(page: Page, scenario: Scenario) {
             await (window as unknown as { __gate?: Promise<void> }).__gate;
             // #502: a test can hold the second batch to look at the progress line.
             if (nth === 2) await (window as unknown as { __gate2?: Promise<void> }).__gate2;
+            if (kind === "terminal" && ids?.length === 1 && ids[0] === 999) {
+              const messages = [{ role: "user", text: "A question from Terminal" }];
+              save([...load(), { ...terminal, messages }]);
+              return { outcome: "imported", items: [{ id: 999, outcome: "saved", entry: { ...terminal, messageCount: messages.length } }] };
+            }
             for (const n of ids!) readNow.add(n);
             return { outcome: "imported", items: ids!.map((n) => kind === "unreadable" && n === 2
               ? { id: n, outcome: "failed" }
@@ -161,10 +172,29 @@ async function expectControlBorderContrast(page: Page, step: string) {
 const row = (page: Page, title: string) => page.locator("[data-import-row]").filter({ hasText: title });
 const box = (page: Page, title: string) => page.getByRole("checkbox", { name: title });
 
-test("none found: the empty state, both sources disabled, Check again scans again, the file link stays", async ({ page }) => {
+for (const scheme of ["light", "dark"] as const) {
+  test(`Terminal appears alongside file sources and imports to Earlier chats (${scheme})`, async ({ page }) => {
+    const w = await start(page, "terminal", { scheme });
+    const terminalRow = row(page, "A Terminal session");
+    await expect(page.locator("[data-import-source]").first()).toHaveAttribute("data-import-source", "terminal");
+    await expect(terminalRow.getByText("Terminal", { exact: true })).toBeVisible();
+    await expect(terminalRow.locator("[data-import-size]")).toHaveCount(0);
+    await expect(row(page, "Fix the login page").locator("[data-import-size]")).toBeVisible();
+    await expectAxeClean(page, `Terminal picker ${scheme}`);
+    await expectControlBorderContrast(page, `Terminal picker ${scheme}`);
+    await noHorizontalScroll(page, `Terminal picker ${scheme}`);
+    await box(page, "A Terminal session").check();
+    await page.locator("[data-import-run]").click();
+    await expect(terminalRow.getByText(w.already)).toBeVisible();
+    await page.locator('[data-rail="home"]').click();
+    await expect(page.locator("[data-home-closed] [data-closed-task]")).toContainText("A Terminal session");
+  });
+}
+
+test("none found: the empty state, all sources disabled, Check again scans again, the file link stays", async ({ page }) => {
   const w = await start(page, "none");
   await expect(page.getByText(w.empty)).toBeVisible();
-  for (const source of ["claude_code", "codex"]) await expect(page.locator(`[data-import-source=${source}]`)).toBeDisabled();
+  for (const source of ["terminal", "claude_code", "codex"]) await expect(page.locator(`[data-import-source=${source}]`)).toBeDisabled();
   await expect(page.locator("[data-import-file]")).toBeVisible();
   await page.screenshot({ path: "e2e/out/picker-empty-en-dark.png" });
   await page.getByRole("button", { name: w.again }).click();

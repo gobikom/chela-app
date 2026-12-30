@@ -892,7 +892,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       const title = row.source !== "closed"
         ? imported.title === null ? t(row.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code")
           : t("closed.imported_row", { name: imported.folder === null ? imported.title : t("closed.imported_folder", { title: imported.title, folder: imported.folder }), source: sourceName })
-        : row.recovered === true && row.number > 0
+        : row.number === 0 ? name ?? folder ?? t("closed.recovered_untitled")
+        : row.recovered === true
           // A restored chat's number is the earlier run's, not the live "Task N" beside it (#547): it says so here too.
           ? name !== null || folder !== null ? `${t("recover.task_label", { number: row.number })} · ${name ?? folder}` : t("recover.task_label", { number: row.number })
           : name !== null || folder !== null ? t("tabs.titled", { number: row.number, folder: name ?? folder }) : t("tabs.named", { number: row.number });
@@ -1237,7 +1238,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const onImported = useCallback((id: TaskId) => { importedHistory(id); setViewing(id); show("home"); }, [importedHistory, show]);
   const importChat = useImportChat(closedTasks, onImported, refreshedHistory);
   const { importFile: pickImportFile, busy: importBusy, notice: importNotice } = importChat;
-  const { importFoundBatch, batching, progress, cancel, result: importResult, ackResult } = useImportFound(closedTasks, importedHistory);
+  const { importFoundBatch, batching, progress, cancel, result: importResult, ackResult } = useImportFound(closedTasks, importedHistory, history.importGeneration, history.adoptImport);
   const savedCount = closedList.length;
   const historyReady = history.ready;
   const importControl = useMemo(() => ({ importFile: () => { void pickImportFile(); }, busy: importBusy, notice: importNotice, importFoundBatch, batching, progress, cancel, result: importResult, ackResult, saved: savedCount, ready: historyReady }),

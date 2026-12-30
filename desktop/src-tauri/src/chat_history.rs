@@ -13,7 +13,8 @@
 //! id differs from its name is renamed `*.json.bad` (rename never follows a link) and noted once. Every failure
 //! is a fixed code; the log gets a fixed ASCII line and nothing else.
 //!
-//! Beside a chat that was journaled, `engine-<32hex>.id` keeps what continuing it in chela needs (`engine`).
+//! Beside a chat that was journaled or imported from Terminal, `engine-<32hex>.id` keeps what continuing it
+//! in chela needs (`engine`).
 //!
 //! The store takes its mutable state from the caller (`State`), so each test is its own "process".
 use crate::keys::{self, Folder};
@@ -27,7 +28,7 @@ use tauri::{Manager, WebviewWindow};
 use tempfile::NamedTempFile;
 
 pub(crate) mod command;
-mod engine;
+pub(crate) mod engine;
 pub(crate) mod journal;
 pub(crate) mod quit;
 mod resume;
@@ -53,7 +54,7 @@ const BAD_KEEP: usize = 10;
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
-enum Role {
+pub(crate) enum Role {
     User,
     Assistant,
 }
@@ -87,7 +88,7 @@ enum Source {
 /// One message of a stored chat. No `Debug` derive: it holds chat text.
 #[derive(Deserialize, Serialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct StoredMessage {
+pub(crate) struct StoredMessage {
     role: Role,
     text: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -96,6 +97,18 @@ struct StoredMessage {
     prompt_status: Option<PromptStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     note: Option<Note>,
+}
+
+impl StoredMessage {
+    pub(crate) fn from_terminal(role: Role, text: String, truncated: bool) -> Self {
+        Self {
+            role,
+            text,
+            incomplete: truncated && role == Role::Assistant,
+            prompt_status: None,
+            note: None,
+        }
+    }
 }
 
 /// One stored chat. No `Debug` derive: it holds chat text, task names and folders.
@@ -851,13 +864,34 @@ pub(crate) mod crash {
     }
 }
 
-/// The source chats the kept chats were imported from, read from the in-memory index only: no disk, no scan,
-/// no eviction (the index is built by the page's own `list`, before it can show anything). Before that, or if
-/// the lock is poisoned, there are none. Held only for this short read, so a scan never delays the store.
-pub(crate) fn origins() -> BTreeSet<(crate::chat_sources::Source, String)> {
-    HISTORY
-        .lock()
-        .map_or_else(|_| BTreeSet::new(), |st| origins_in(&st))
+/// File origins come from the in-memory index. For a scan including Terminal, also read the private
+/// engine files of kept or open chats. The authoritative check runs again when saving.
+pub(crate) fn origins(terminal: bool) -> BTreeSet<(crate::chat_sources::Source, String)> {
+    let Ok(st) = HISTORY.lock() else {
+        return BTreeSet::new();
+    };
+    let store = terminal
+        .then(root)
+        .flatten()
+        .map(|root| Store::new(root.to_path_buf()));
+    import_origins(&st, store.as_ref())
+}
+
+pub(crate) fn import_origins(
+    st: &State,
+    terminal: Option<&Store>,
+) -> BTreeSet<(crate::chat_sources::Source, String)> {
+    let mut origins = origins_in(st);
+    if let Some(store) = terminal
+        && let Ok(sessions) = store.sessions()
+    {
+        origins.extend(
+            sessions
+                .into_iter()
+                .map(|id| (crate::chat_sources::Source::Terminal, id)),
+        );
+    }
+    origins
 }
 
 fn origins_in(st: &State) -> BTreeSet<(crate::chat_sources::Source, String)> {
@@ -896,8 +930,8 @@ async fn sources_reply(
     let (true, Some(home)) = (supported(), home) else {
         return command::Reply::NotOffered;
     };
-    // No store, no lock: PR 1 only looks at the two tools' folders (the page's "already imported" flags come later).
-    let reply = crate::chat_sources::sources(home, wanted.to_vec()).await;
+    let exe = crate::run::managed(window.app_handle()).chela_path();
+    let reply = crate::chat_sources::sources(home, wanted.to_vec(), exe).await;
     if reply.is_failure() {
         crate::stop_log::warning(command::log_line("sources", reply.code()));
     }
@@ -939,12 +973,129 @@ async fn info_reply(
     }
 }
 
-/// An `import_sources` request: the files are read off the async runtime and outside the history lock.
-async fn import_reply(offered: bool, scan: u32, ids: Vec<u32>) -> command::Reply {
-    if !offered {
-        return command::Reply::NotOffered;
+/// Called under the history lock, after the worker has read the transcript.
+pub(crate) fn commit_terminal(
+    store: &Store,
+    st: &mut State,
+    generation: Option<u64>,
+    chat: crate::chat_sources::ReadChat,
+    closed_at: i64,
+) -> Result<Summary, crate::chat_sources::ItemOutcome> {
+    if generation != Some(st.generation()) {
+        return Err(crate::chat_sources::ItemOutcome::Gone);
     }
-    let reply = crate::chat_sources::import_sources(scan, ids).await;
+    save_terminal(store, st, chat, closed_at)
+}
+
+/// Save a Terminal snapshot as an ordinary Earlier chat. The real session id lives only in its engine file.
+/// The caller holds HISTORY throughout the duplicate check and both writes.
+fn save_terminal(
+    store: &Store,
+    st: &mut State,
+    chat: crate::chat_sources::ReadChat,
+    closed_at: i64,
+) -> Result<Summary, crate::chat_sources::ItemOutcome> {
+    save_terminal_with(store, st, chat, closed_at, journal::new_id(), Store::put)
+}
+
+fn save_terminal_with(
+    store: &Store,
+    st: &mut State,
+    chat: crate::chat_sources::ReadChat,
+    closed_at: i64,
+    id: String,
+    put: impl FnOnce(&Store, &mut State, &Entry) -> Result<(), HistoryError>,
+) -> Result<Summary, crate::chat_sources::ItemOutcome> {
+    use crate::chat_sources::ItemOutcome::{AlreadyImported, Failed};
+    let entry = Entry {
+        version: 1,
+        id,
+        source: Source::Closed,
+        number: 0,
+        name: chat.title,
+        folder: None,
+        closed_at,
+        truncated: chat.truncated,
+        too_long: false,
+        messages: chat.messages,
+        origin: None,
+        recovered: false,
+    };
+    check(&entry).map_err(|_| Failed)?;
+    if store
+        .sessions()
+        .map_err(|_| Failed)?
+        .contains(chat.engine.session())
+    {
+        return Err(AlreadyImported);
+    }
+    if store.has_chat(&entry.id) || store.engine(&entry.id).is_some() {
+        return Err(Failed);
+    }
+    store
+        .keep_engine(&entry.id, &chat.engine)
+        .map_err(|_| Failed)?;
+    if (chat.cut && store.mark_cut(&entry.id).is_err()) || put(store, st, &entry).is_err() {
+        store.drop_beside(&entry.id);
+        return Err(Failed);
+    }
+    if !st
+        .index
+        .as_ref()
+        .is_some_and(|index| index.contains_key(&entry.id))
+    {
+        return Err(Failed);
+    }
+    let mut summary = entry.summary();
+    summary.cut = chat.cut;
+    Ok(summary)
+}
+
+/// Keep the picker's order using its batch stamp, bounded to the last five minutes.
+fn import_closed_at(now: i64, stamp: Option<i64>, index: usize) -> i64 {
+    let at = stamp
+        .unwrap_or(now)
+        .clamp(now.saturating_sub(300_000).max(0), now);
+    (at - index as i64).max(0)
+}
+
+/// Read off the history lock; only an on-time result is allowed to save under it.
+async fn import_reply(
+    scan: u32,
+    ids: Vec<u32>,
+    generation: Option<u64>,
+    stamp: Option<i64>,
+) -> command::Reply {
+    let Some(root) = root().filter(|_| supported()) else {
+        return command::Reply::NotOffered;
+    };
+    let reply = match crate::chat_sources::import_sources(scan, ids).await {
+        Ok(reads) => tauri::async_runtime::spawn_blocking(move || {
+            let Ok(mut st) = HISTORY.lock() else {
+                return command::Reply::NotSaved;
+            };
+            let store = Store::new(root.to_path_buf());
+            let now = journal::now_ms();
+            crate::chat_sources::import_commit_with(
+                reads,
+                |path, identity, tail| {
+                    crate::import_chat::kept().remember_found(path, identity, tail)
+                },
+                |index, chat| {
+                    commit_terminal(
+                        &store,
+                        &mut st,
+                        generation,
+                        chat,
+                        import_closed_at(now, stamp, index),
+                    )
+                },
+            )
+        })
+        .await
+        .unwrap_or(command::Reply::NotSaved),
+        Err(reply) => reply,
+    };
     if reply.is_failure() {
         crate::stop_log::warning(command::log_line("import_sources", reply.code()));
     }
@@ -970,8 +1121,13 @@ pub(crate) async fn chat_history(
     let request = match request {
         // The walk never holds the history lock (Quit's write gate must not wait for it).
         command::Request::Sources { sources } => return Ok(sources_reply(&window, &sources).await),
-        command::Request::ImportSources { scan, ids } => {
-            return Ok(import_reply(supported(), scan, ids).await);
+        command::Request::ImportSources {
+            scan,
+            ids,
+            generation,
+            stamp,
+        } => {
+            return Ok(import_reply(scan, ids, generation, stamp).await);
         }
         command::Request::ContinueFolder { folder } => {
             return Ok(continue_reply(&window, folder).await);
@@ -1016,4 +1172,4 @@ fn discard(staged: NamedTempFile) -> HistoryError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

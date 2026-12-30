@@ -8,8 +8,8 @@ import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 const WORDS = {
-  en: { tab: "Chat history", file: "Choose a file instead…", importHeading: "Import chats", none: "No chats yet.", link: "Import chats from other apps", clear: "Clear", palette: "Settings › Chat history" },
-  th: { tab: "ประวัติแชท", file: "เลือกไฟล์แทน…", importHeading: "นำเข้าแชท", none: "ยังไม่มีแชท", link: "นำเข้าแชทจากแอปอื่น", clear: "ล้างข้อมูล", palette: "ตั้งค่า › ประวัติแชท" },
+  en: { tab: "Chat history", file: "Choose a file instead…", importHeading: "Import chats", none: "No chats yet.", link: "Import chats", clear: "Clear", palette: "Settings › Chat history" },
+  th: { tab: "ประวัติแชท", file: "เลือกไฟล์แทน…", importHeading: "นำเข้าแชท", none: "ยังไม่มีแชท", link: "นำเข้าแชท", clear: "ล้างข้อมูล", palette: "ตั้งค่า › ประวัติแชท" },
 } as const;
 
 async function expectAxeClean(page: Page, step: string) {
@@ -65,7 +65,7 @@ test("EN: the empty Recent link opens Settings › Chat history and Home has no 
   await page.goto(MANAGED_ROUTE);
   await expect(page.locator("[data-home-closed]").getByRole("heading", { name: "Earlier chats" })).toBeVisible();
   await expect(page.getByRole("button", { name: /Import a chat/ })).toHaveCount(0);
-  await page.getByRole("button", { name: "Import chats from other apps" }).click();
+  await page.getByRole("button", { name: "Import chats" }).click();
   await expect(page.getByRole("tab", { name: "Chat history" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused();
 });
@@ -96,7 +96,7 @@ test("EN: the Recent link from another Settings tab opens Chat history and puts 
   await page.goto(MANAGED_ROUTE);
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "About" }).click();
-  await page.getByRole("button", { name: "Import chats from other apps" }).click();
+  await page.getByRole("button", { name: "Import chats" }).click();
   await expect(page.getByRole("tab", { name: "Chat history" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeFocused();
 });

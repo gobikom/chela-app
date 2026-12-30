@@ -983,4 +983,4 @@ pub(crate) fn shutdown() {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

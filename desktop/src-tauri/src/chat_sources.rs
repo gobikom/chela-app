@@ -1,4 +1,4 @@
-//! Finding the chats Claude Code and Codex keep on this Mac (#492, PR 1: discovery only).
+//! Finding the Terminal, Claude Code and Codex chats kept on this Mac.
 //!
 //! Invariant: no source path or file name ever leaves this process (not to the page, a log line, an error
 //! text, `Debug` output or any stored file), and only regular, non-link files at the fixed
@@ -36,8 +36,8 @@
 //! (a second request answers `busy`), and its late result is discarded (a per-scan ticket decides, under
 //! lock, whether the scan may replace the table).
 //!
-//! The scan never touches the history store in this part: the keys of already-imported chats arrive from the
-//! caller (none in PR 1), and the scan holds no lock but its own table's.
+//! The source reads hold no history lock. A brief store lookup supplies the already-imported flags;
+//! Terminal uses the engine record of a kept or open chat instead of a file-source origin.
 use crate::chat_history::command::Reply;
 use crate::import_chat::{Identity, identity_of, open, same_file};
 use chela_bridge::folder;
@@ -50,6 +50,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use unicode_segmentation::UnicodeSegmentation;
+
+mod terminal;
+pub(crate) use terminal::ReadChat;
 
 /// The most chats one scan lists (the newest by modified time).
 pub(crate) const LIST_MAX: usize = 1_000;
@@ -100,12 +103,13 @@ const TIME_MAX: i64 = 8_640_000_000_000_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Source {
+    Terminal,
     ClaudeCode,
     Codex,
 }
 
-/// Both sources, in the order a reply lists them.
-const SOURCES: [Source; 2] = [Source::ClaudeCode, Source::Codex];
+/// Sources in picker order. The two file sources are walked separately from Terminal.
+const SOURCES: [Source; 3] = [Source::Terminal, Source::ClaudeCode, Source::Codex];
 
 /// Whether a source's folder is there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -129,7 +133,8 @@ pub(crate) struct Row {
     id: u32,
     title: Option<String>,
     modified: i64,
-    bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes: Option<u64>,
     source: Source,
     imported: bool,
     /// The last part of the chat's work folder (never the whole path), when it has a usable one.
@@ -157,13 +162,21 @@ impl Limits {
     };
 }
 
-/// One chat file the walk found. Holds the path: no `Debug`, no `Serialize`.
+#[derive(Clone)]
+enum Location {
+    File {
+        path: PathBuf,
+        identity: Identity,
+        bytes: u64,
+    },
+    Terminal(terminal::Session),
+}
+
+/// A chat found by the walk or by chela. Holds private data: no `Debug` or `Serialize`.
 #[derive(Clone)]
 struct Found {
-    path: PathBuf,
-    identity: Identity,
+    location: Location,
     modified: i64,
-    bytes: u64,
     source: Source,
     /// The session id from the file name (a uuid): the key for "already imported".
     origin: String,
@@ -343,10 +356,12 @@ fn modified_ms(meta: &std::fs::Metadata) -> i64 {
 
 fn found(source: Source, origin: String, path: PathBuf, meta: &std::fs::Metadata) -> Found {
     Found {
-        path,
-        identity: identity_of(meta),
+        location: Location::File {
+            path,
+            identity: identity_of(meta),
+            bytes: meta.len(),
+        },
         modified: modified_ms(meta),
-        bytes: meta.len(),
         source,
         origin,
         title: None,
@@ -446,6 +461,7 @@ fn scan(home: &Path, wanted: &[Source], limits: Limits, walk_over: &dyn Fn() -> 
         items.extend(match source {
             Source::ClaudeCode => walk_claude(&root, &mut budget),
             Source::Codex => walk_codex(&root, &mut budget),
+            Source::Terminal => unreachable!("not a file root"),
         });
     }
     // `read_dir` order is arbitrary: newest first, ties by origin then source, so the cut is stable.
@@ -547,6 +563,7 @@ fn block_texts<'a>(content: &'a Value, kind: &str) -> Vec<&'a str> {
 /// The first text a person typed in this record, by the importer's own rules.
 fn typed_in(record: &Map<String, Value>, source: Source) -> Option<String> {
     match source {
+        Source::Terminal => None,
         Source::ClaudeCode => {
             let kind = record.get("type")?.as_str()?;
             let message = record.get("message")?.as_object()?;
@@ -657,6 +674,7 @@ fn clean(text: &str) -> Option<String> {
 /// payload's `cwd`. As written; [`clean_folder`] decides whether it can be kept.
 fn cwd_in(record: &Map<String, Value>, source: Source) -> Option<&str> {
     match source {
+        Source::Terminal => None,
         Source::ClaudeCode => record.get("cwd")?.as_str(),
         Source::Codex => {
             if !matches!(
@@ -830,9 +848,12 @@ fn title_from<R: BufRead>(mut reader: R, source: Source, over: &dyn Fn() -> bool
 /// Opens a found file for reading: without following a link, and it must be a regular file with the
 /// identity the walk saw (an `InvalidData` error otherwise).
 fn open_found(item: &Found) -> std::io::Result<std::fs::File> {
-    let file = open(&item.path, false)?;
+    let Location::File { path, identity, .. } = &item.location else {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    };
+    let file = open(path, false)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || !same_file(item.identity, identity_of(&meta)) {
+    if !meta.is_file() || !same_file(*identity, identity_of(&meta)) {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     Ok(file)
@@ -999,6 +1020,8 @@ pub(crate) enum ItemOutcome {
     Gone,
     Failed,
     TooLarge,
+    AlreadyImported,
+    Saved,
 }
 
 /// One chat of an import reply: fixed words and the chat's text. The `origin` is a session id (a uuid made
@@ -1007,6 +1030,8 @@ pub(crate) enum ItemOutcome {
 pub(crate) struct Item {
     id: u32,
     outcome: ItemOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    entry: Option<Box<crate::chat_history::Summary>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1036,6 +1061,7 @@ impl Item {
         Self {
             id,
             outcome,
+            entry: None,
             text: None,
             import_id: None,
             origin: None,
@@ -1051,6 +1077,7 @@ impl Item {
 pub(crate) struct Fetched {
     item: Item,
     keep: Option<(PathBuf, Identity, bool)>,
+    terminal: Option<ReadChat>,
 }
 
 /// Whether the file named by a found chat is gone: removed, not the same file any more, or (opened without
@@ -1102,6 +1129,10 @@ fn import_one(id: u32, found: &Found, room: &mut Room) -> Fetched {
     let only = |outcome| Fetched {
         item: Item::only(id, outcome),
         keep: None,
+        terminal: None,
+    };
+    let Location::File { path, identity, .. } = &found.location else {
+        return only(ItemOutcome::Failed);
     };
     let file = match open_found(found) {
         Ok(file) => file,
@@ -1118,6 +1149,7 @@ fn import_one(id: u32, found: &Found, room: &mut Room) -> Fetched {
             let item = Item {
                 id,
                 outcome: ItemOutcome::Picked,
+                entry: None,
                 text: Some(text),
                 import_id: None,
                 origin: Some(found.origin.clone()),
@@ -1135,7 +1167,8 @@ fn import_one(id: u32, found: &Found, room: &mut Room) -> Fetched {
             room.wire -= wire;
             Fetched {
                 item,
-                keep: Some((found.path.clone(), found.identity, tail)),
+                keep: Some((path.clone(), *identity, tail)),
+                terminal: None,
             }
         }
         Err(ReadError::TooLarge) => only(ItemOutcome::TooLarge),
@@ -1159,49 +1192,99 @@ fn import_read(registry: &Registry, scan: u32, ids: &[u32]) -> Vec<Fetched> {
         text: IMPORT_TEXT_MAX,
         wire: IMPORT_WIRE_MAX - REPLY_ENVELOPE,
     };
+    // Leave room to end a timed-out `sessions show` without losing the batch.
+    let deadline = Instant::now() + IMPORT_BUDGET - WAIT_MARGIN;
     ids.iter()
         .zip(registry.lookup(scan, ids))
-        .map(|(id, found)| match found {
-            None => Fetched {
-                item: Item::only(*id, ItemOutcome::Gone),
+        .map(|(id, found)| {
+            let no_chat = |outcome| Fetched {
+                item: Item::only(*id, outcome),
                 keep: None,
-            },
-            Some(found) => import_one(*id, &found, &mut room),
+                terminal: None,
+            };
+            let Some(found) = found else {
+                return no_chat(ItemOutcome::Gone);
+            };
+            match &found.location {
+                Location::File { .. } => import_one(*id, &found, &mut room),
+                Location::Terminal(session) => match session.read(found.title, deadline) {
+                    Ok(chat) => Fetched {
+                        terminal: Some(chat),
+                        ..no_chat(ItemOutcome::Failed)
+                    },
+                    Err(outcome) => no_chat(outcome),
+                },
+            }
         })
         .collect()
 }
 
 /// Makes a finished read count: the paths of the chats read are remembered (for Refresh) and their handles
 /// go into the reply. Only the waiting request calls this, with a result that arrived in time ([`bounded_with`]).
+#[cfg(test)]
 fn import_commit(
     reads: Vec<Fetched>,
+    remember: impl FnMut(PathBuf, Identity, bool) -> u32,
+) -> Reply {
+    import_commit_with(reads, remember, |_, _| Err(ItemOutcome::Failed))
+}
+
+pub(crate) fn import_commit_with(
+    reads: Vec<Fetched>,
     mut remember: impl FnMut(PathBuf, Identity, bool) -> u32,
+    mut save: impl FnMut(usize, ReadChat) -> Result<crate::chat_history::Summary, ItemOutcome>,
 ) -> Reply {
     let items = reads
         .into_iter()
-        .map(|Fetched { mut item, keep }| {
-            item.import_id = keep.map(|(path, identity, tail)| remember(path, identity, tail));
-            item
-        })
+        .enumerate()
+        .map(
+            |(
+                index,
+                Fetched {
+                    mut item,
+                    keep,
+                    terminal,
+                },
+            )| {
+                if let Some(chat) = terminal {
+                    match save(index, chat) {
+                        Ok(entry) => {
+                            item.outcome = ItemOutcome::Saved;
+                            item.entry = Some(Box::new(entry));
+                        }
+                        Err(outcome) => item.outcome = outcome,
+                    }
+                }
+                item.import_id = keep.map(|(path, identity, tail)| remember(path, identity, tail));
+                item
+            },
+        )
         .collect();
     Reply::Imported { items }
 }
 
-/// An `import_sources` request: the real session table and wait.
-pub(crate) async fn import_sources(scan: u32, ids: Vec<u32>) -> Reply {
-    import_bounded(
+/// The worker reads only. The waiting history command commits only an on-time answer.
+pub(crate) async fn import_sources(scan: u32, ids: Vec<u32>) -> Result<Vec<Fetched>, Reply> {
+    if let Some(reply) = import_check(&ids) {
+        return Err(reply);
+    }
+    match bounded_with(
         &REGISTRY,
         IMPORT_WAIT,
-        scan,
-        ids,
-        || {},
-        |path, identity, tail| crate::import_chat::kept().remember_found(path, identity, tail),
+        move || import_read(&REGISTRY, scan, &ids),
+        |reads| reads,
     )
     .await
+    {
+        Bound::Done(reads) => Ok(reads),
+        Bound::Busy => Err(Reply::Busy),
+        Bound::Unavailable => Err(Reply::Unavailable),
+    }
 }
 
 /// An `import_sources` request on a registry and a wait of the caller's. `before` runs first on the worker
 /// thread (tests stall it); `remember` runs only if the run is still wanted when it ends.
+#[cfg(test)]
 async fn import_bounded(
     registry: &'static Registry,
     wait: Duration,
@@ -1252,17 +1335,17 @@ impl Prepared {
 }
 
 /// The scan the command runs: the real caps and clocks, on its own thread, waited for with a bound.
-pub(crate) async fn sources(home: std::path::PathBuf, wanted: Vec<Source>) -> Reply {
+pub(crate) async fn sources(home: PathBuf, wanted: Vec<Source>, exe: Option<PathBuf>) -> Reply {
     bounded(&REGISTRY, TOTAL_BUDGET + WAIT_MARGIN, move || {
         let start = Instant::now();
-        prepare(
+        prepare_with_terminal(
             &home,
             &wanted,
             Limits::DEFAULT,
             &|| start.elapsed() > WALK_BUDGET,
             &|| start.elapsed() > TOTAL_BUDGET,
-            // The in-memory index only (never the disk): see `chat_history::origins`.
-            crate::chat_history::origins,
+            || crate::chat_history::origins(wanted.contains(&Source::Terminal)),
+            || terminal::list(exe.as_deref(), &home, start + TOTAL_BUDGET - WAIT_MARGIN),
         )
     })
     .await
@@ -1364,6 +1447,7 @@ async fn bounded(
 /// One `sources` request. A source may be asked for once; none at all is invalid. `walk_over` and
 /// `title_over` say when the walk and the title reads are out of time; past `title_over` a row has no title
 /// and the reply is `partial`. Does not touch the table: see [`Registry::replace`].
+#[cfg(test)]
 fn prepare(
     home: &Path,
     wanted: &[Source],
@@ -1372,17 +1456,59 @@ fn prepare(
     title_over: &dyn Fn() -> bool,
     imported: impl FnOnce() -> BTreeSet<(Source, String)>,
 ) -> Result<Prepared, Reply> {
+    prepare_with_terminal(
+        home,
+        wanted,
+        limits,
+        walk_over,
+        title_over,
+        imported,
+        || (Status::Missing, Vec::new(), false),
+    )
+}
+
+fn prepare_with_terminal(
+    home: &Path,
+    wanted: &[Source],
+    limits: Limits,
+    walk_over: &dyn Fn() -> bool,
+    title_over: &dyn Fn() -> bool,
+    imported: impl FnOnce() -> BTreeSet<(Source, String)>,
+    list_terminal: impl FnOnce() -> (Status, Vec<Found>, bool) + Send,
+) -> Result<Prepared, Reply> {
     let distinct: BTreeSet<Source> = wanted.iter().copied().collect();
     if wanted.is_empty() || distinct.len() != wanted.len() {
         return Err(Reply::Invalid);
     }
+    // Beside the walk, not after it, so a slow start of chela does not lose its chats.
+    let (walked, listed) = std::thread::scope(|scope| {
+        let listing = wanted
+            .contains(&Source::Terminal)
+            .then(|| scope.spawn(list_terminal));
+        let walked = scan(home, wanted, limits, walk_over);
+        let listed = listing.map(|run| run.join().unwrap_or((Status::Missing, Vec::new(), true)));
+        (walked, listed)
+    });
     let Scan {
         mut partial,
-        statuses,
+        mut statuses,
         mut items,
-    } = scan(home, wanted, limits, walk_over);
+    } = walked;
+    if let Some((status, terminal_items, incomplete)) = listed {
+        statuses.push((Source::Terminal, status));
+        items.extend(terminal_items);
+        items.sort_by(|a, b| {
+            (b.modified, &a.origin, a.source).cmp(&(a.modified, &b.origin, b.source))
+        });
+        partial |= incomplete || items.len() > limits.list_max;
+        items.truncate(limits.list_max);
+    }
+    let imported = imported();
     let mut cut = false;
     for item in &mut items {
+        if matches!(&item.location, Location::Terminal(_)) {
+            continue;
+        }
         if !cut && title_over() {
             cut = true;
         }
@@ -1396,7 +1522,6 @@ fn prepare(
         item.title = titled.title;
     }
     partial |= cut;
-    let imported = imported();
     let rows: Vec<Row> = items
         .iter()
         .zip(1u32..)
@@ -1404,7 +1529,10 @@ fn prepare(
             id,
             title: item.title.clone(),
             modified: item.modified,
-            bytes: item.bytes,
+            bytes: match &item.location {
+                Location::File { bytes, .. } => Some(*bytes),
+                Location::Terminal(_) => None,
+            },
             source: item.source,
             imported: imported.contains(&(item.source, item.origin.clone())),
             folder: item.folder.as_deref().and_then(folder_name),
@@ -1475,5 +1603,7 @@ pub(crate) async fn continue_folder(home: PathBuf, raw: String) -> Option<String
     tokio::time::timeout(CONTINUE_WAIT, task).await.ok()?.ok()?
 }
 
+#[cfg(all(test, unix))]
+mod terminal_tests;
 #[cfg(test)]
 mod tests;
