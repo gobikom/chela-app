@@ -15,7 +15,7 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutE
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
-import { neverSent } from "../bridge/closed-tasks";
+import { neverSent, savedPromptNotice } from "../bridge/closed-tasks";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
 import { AttachContext, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, SentFiles, useAttachments, type Attachments } from "../layout/AttachFiles";
@@ -202,7 +202,11 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const isLast = useAuiState((s) => s.message.isLast);
   const turn = useContext(TurnContext);
   const user = who === "chat.you";
-  const notWritten = neverSent({ role: user ? "user" : "assistant", incomplete, promptStatus });
+  const prompt = { role: user ? "user" : "assistant", incomplete, promptStatus } as const;
+  const seeded = messageId.startsWith("m-");
+  const savedNotice = seeded ? savedPromptNotice(prompt) : null;
+  const notWritten = seeded ? savedNotice === "never-sent" : neverSent(prompt);
+  const unsure = seeded ? savedNotice === "unknown" : promptStatus === "unknown";
   // The turn's steps sit above the text of the last reply; the copy row waits until that reply is whole.
   // After the turn ended, the summary stays with the reply it belongs to, even when a later message (a refused prompt) follows it.
   const id = useAuiState((s) => s.message.id);
@@ -230,7 +234,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(note))}</p>}
       {/* Status by exception (#467): a sent message says nothing. Only "not sure it was sent" is worth a line. */}
-      {promptStatus === "unknown" && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
+      {unsure && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
       {promptStatus === "held" && <p data-prompt-held className="text-xs text-muted">{t("chat.prompt_held")}</p>}
       {finished && <ReplyActions beginCopy={beginCopy} getText={() => textOf(aui.message().getState())} />}
     </MessagePrimitive.Root>

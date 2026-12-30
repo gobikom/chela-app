@@ -2,7 +2,7 @@ import { Card } from "../ui/Card";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { BreakHints } from "../i18n/BreakHints";
-import { neverSent, type ClosedMessage, type ClosedTask } from "../bridge/closed-tasks";
+import { savedPromptNotice, type ClosedMessage, type ClosedTask } from "../bridge/closed-tasks";
 import { splitFiles } from "../chat/files-prompt";
 import { FindProvider, useFind } from "../chat/FindBar";
 import { findMarkClass, findMatches } from "../chat/find-text";
@@ -26,6 +26,7 @@ const noCopy = () => () => {};
 function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTask["source"] }) {
   const { t } = useTranslation();
   const assistant = message.role === "assistant";
+  const promptNotice = savedPromptNotice(message);
   // The same safe renderer as a live reply; a reply it cannot draw is plain text.
   const tree = useMemo(() => assistant && message.text.length <= MD_MAX_CHARS ? lexReply(message.text) : null, [assistant, message.text]);
   const { query, active, navigationRequest, register } = useFind();
@@ -64,10 +65,9 @@ function Bubble({ message, source }: { message: ClosedMessage; source: ClosedTas
           </p>
         )}
       {message.note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(message.note))}</p>}
-      {neverSent(message) && <p data-never-sent className="text-xs text-warn">{t("chat.prompt_not_sent")}</p>}
-      {message.incomplete === true && !neverSent(message) && <p className="text-xs text-warn">{t(message.text === "" ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
-      {/* Status by exception, like the live chat (#467, #507): a stored "pending" is "unknown" (the chat closed before a receipt). */}
-      {(message.promptStatus === "unknown" || message.promptStatus === "pending") && !neverSent(message) && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
+      {promptNotice === "never-sent" && <p data-never-sent className="text-xs text-warn">{t("chat.prompt_not_sent")}</p>}
+      {message.incomplete === true && promptNotice !== "never-sent" && <p className="text-xs text-warn">{t(message.text === "" ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
+      {promptNotice === "unknown" && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
     </Card>
   );
 }
