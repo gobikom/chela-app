@@ -380,6 +380,80 @@ fn final_failed_kill_gets_the_full_window_and_keeps_its_failure() {
     assert_eq!(child.polls, [6, 6, 11]);
 }
 
+#[test]
+fn failed_kill_retries_at_100_ms_even_with_a_long_poll_interval() {
+    use std::cell::Cell;
+
+    struct TimedKills<'a> {
+        child: RetryChild<'a>,
+        elapsed: &'a Cell<Duration>,
+        kills: Vec<Duration>,
+    }
+    impl Owned for TimedKills<'_> {
+        fn kill(&mut self) -> io::Result<()> {
+            self.kills.push(self.elapsed.get());
+            self.child.kill()
+        }
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            self.child.try_wait()
+        }
+    }
+
+    let status = ExitStatus::from_raw(9);
+    let elapsed = Cell::new(Duration::ZERO);
+    let mut child = TimedKills {
+        child: RetryChild::new(
+            &[Some(io::ErrorKind::Interrupted), None],
+            Some((2, 1, status)),
+        ),
+        elapsed: &elapsed,
+        kills: Vec::new(),
+    };
+    let policy = Policy {
+        poll: Duration::from_millis(150),
+        kill_attempts: 2,
+        observe_after_kill: Duration::from_millis(200),
+        ..Policy::default()
+    };
+    let start = Instant::now();
+    assert_eq!(
+        reap_with(
+            &mut child,
+            &policy,
+            false,
+            || start + elapsed.get(),
+            |delay| elapsed.set(elapsed.get() + delay),
+        ),
+        Ok(status)
+    );
+    assert_eq!(child.kills, [Duration::ZERO, Duration::from_millis(100)]);
+    assert_eq!(child.child.polls, [2, 1]);
+}
+
+#[test]
+fn zero_observation_window_checks_once_per_attempt_without_sleeping() {
+    use io::ErrorKind::{Interrupted, PermissionDenied};
+
+    let mut child = RetryChild::new(&[Some(Interrupted), None, Some(PermissionDenied)], None);
+    let policy = Policy {
+        kill_attempts: 3,
+        observe_after_kill: Duration::ZERO,
+        ..Policy::default()
+    };
+    let now = Instant::now();
+    assert_eq!(
+        reap_with(
+            &mut child,
+            &policy,
+            false,
+            || now,
+            |delay| panic!("unexpected sleep: {delay:?}"),
+        ),
+        Err(Failure::Kill(PermissionDenied))
+    );
+    assert_eq!(child.polls, [1, 1, 1]);
+}
+
 struct RetryChild<'a> {
     kill_errors: &'a [Option<io::ErrorKind>],
     // (kill attempt, poll on that attempt, status), both counts one-based.

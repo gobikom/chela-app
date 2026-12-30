@@ -36,8 +36,9 @@ use tokio::{
     task::JoinHandle,
 };
 
-/// How long a caller waits for the owner to publish chela's end. Above the owner's own
-/// bounded reap (default policy: 3 kills x 2 s), so `TimedOut` means the owner stalled.
+/// `STOP_DEADLINE` and the desktop's `EXIT_WAIT` bound the caller's wait, not the
+/// owner's reap. `TimedOut` means only that no exit was recorded by then: the owner may still
+/// be ending chela normally. `KILL_MARGIN` reserves time for kill and observation; it is not a limit.
 pub const STOP_DEADLINE: Duration = Duration::from_secs(10);
 /// How long chela has to end by itself when a task is closed, before it is killed. A killed chela
 /// holds its session for 120 s and `--continue` is refused for that long. Measured with chela
