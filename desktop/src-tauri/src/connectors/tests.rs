@@ -304,6 +304,25 @@ fn a_file_must_be_an_absolute_existing_regular_file() {
 }
 
 #[test]
+fn usable_refuses_a_picked_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("file.txt"), "x").unwrap();
+    assert!(usable(dir.path().to_str().unwrap()).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn usable_keeps_the_resolved_target_of_a_picked_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = regular(dir.path(), "target.txt");
+    let link = target.with_file_name("link.txt");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let pick = usable(link.to_str().unwrap()).unwrap();
+    assert_eq!(pick.path, target);
+}
+
+#[test]
 fn named_commands_check_the_name_and_ask_for_json_where_chela_has_it() {
     assert_eq!(
         strs(&build_named("test", "gh").unwrap()),
