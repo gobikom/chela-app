@@ -22,7 +22,7 @@ export const SwitchModelContext = createContext<((model: string, opener: HTMLEle
 const NOTE = "m-0 px-2.5 py-1 text-xs text-muted";
 const TITLE = "px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted";
 
-function TaskUsage({ helpers }: { helpers: boolean }) {
+function TaskUsage() {
   const { t, i18n } = useTranslation();
   const usage = useOwner((s) => s.usage);
   if (!usage) return null;
@@ -41,7 +41,7 @@ function TaskUsage({ helpers }: { helpers: boolean }) {
       </dl>
       <p className={NOTE}>{t("model.usage_unit")}</p>
       {usage.missing && <p className={NOTE}>{t("model.usage_missing")}</p>}
-      {(helpers || usage.helpers) && <p className={NOTE}>{t("model.usage_helpers")}</p>}
+      {usage.helpers && <p className={NOTE}>{t("model.usage_helpers")}</p>}
     </section>
   );
 }
@@ -173,7 +173,7 @@ export function TaskModelMenu({ model, provider, start }: { model: string; provi
           ) : <p className={NOTE}>{t("model.next_message")}</p>}
           {blocked && <p id={`${id}-new`} className={NOTE}>{t("model.new_only_hint")}</p>}
           {helpers && <p className={NOTE}>{t("model.helpers_stay", { model: modelLabel(start) })}</p>}
-          <TaskUsage helpers={helpers} />
+          <TaskUsage />
         </PopoverPanel>
       )}
     </>

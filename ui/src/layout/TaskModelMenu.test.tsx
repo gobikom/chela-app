@@ -31,10 +31,7 @@ it.each([["en", en], ["th", th]] as const)("shows the task's token snapshot and 
   expect(menu.getByText(t["model.usage_unit"])).toBeVisible();
   const notes = [t["model.usage_continued"], t["model.usage_missing"], t["model.usage_helpers"]];
   for (const note of notes) expect(menu.queryByText(note)).not.toBeInTheDocument();
-  act(() => {
-    store.getState().apply({ ...snapshot, written: 7000, missing: true, continued: true });
-    store.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null });
-  });
+  act(() => store.getState().apply({ ...snapshot, written: 7000, missing: true, helpers: true, continued: true }));
   for (const note of notes) expect(menu.getByText(note)).toBeVisible();
   expect(within(row(t["model.usage_written"])).getByText(number.format(7000), { selector: "dd" })).toBeVisible();
   await user.keyboard("{Escape}");

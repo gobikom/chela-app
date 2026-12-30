@@ -1055,6 +1055,17 @@ describe("skill details over the socket (D2)", () => {
     vi.advanceTimersByTime(SKILL_DEADLINE_MS * 2);
     expect(store.getState().skillDetail).toEqual({ name: "lint", status: "none" });
   });
+  it("an unreadable token count is passive: it ends no running turn and leaves the last count", () => {
+    const { socket } = open();
+    store.getState().apply({ type: "turn_started" });
+    const count = { type: "task_usage", read: 7, written: 2, missing: false, helpers: false, continued: false };
+    frame(socket, count);
+    frame(socket, { ...count, read: -1 });
+    frame(socket, { type: "task_usage" });
+    expect(store.getState().usage).toMatchObject({ read: 7, written: 2 });
+    expect(store.getState().running).toBe(true);
+    expect(store.getState().error).toBeNull();
+  });
   it("an unreadable skill_info reply is passive: it never ends a running turn, matching request or stale", () => {
     const { socket } = open();
     store.getState().apply({ type: "turn_started" });
