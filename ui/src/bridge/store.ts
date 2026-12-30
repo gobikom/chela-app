@@ -250,6 +250,8 @@ export type State = {
    * `approvalStatus`. It lists what chela's file tools changed and what the bridge's folder comparison found; `unlisted` says other tools may have changed more.
    */
   changes: ChangedFiles | null;
+  /** Latest host snapshot for this open task, not part of the conversation. */
+  usage: Omit<Extract<UiEvent, { type: "task_usage" }>, "type"> | null;
   /** This task's helpers, oldest first; kept across reconnects, but one still running is `stopped` when the socket drops. */
   helpers: Helper[];
   /** The file preview being shown for this task, or null. Per socket, like `changes`. */
@@ -605,6 +607,7 @@ export function createTaskStore(): TaskStore {
     stoppedByYou: false,
     approvalStatus: null,
     changes: null,
+    usage: null,
     helpers: [],
     showStepRequest: null,
     preview: null,
@@ -937,6 +940,10 @@ export function createTaskStore(): TaskStore {
             } : {};
           case "approval_status":
             return { approvalStatus: event.waiting };
+          case "task_usage": {
+            const { read, written, missing, helpers, continued } = event;
+            return { usage: { read, written, missing, helpers, continued } };
+          }
           case "changed_files": {
             const { files, more, outside, unshown, unlisted } = event;
             // A preview of a file that left the list is dropped, so it never outlives its row.

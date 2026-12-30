@@ -51,6 +51,7 @@ pub(crate) struct Controller {
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
+    usage: watch::Sender<crate::usage::Usage>,
     turn: watch::Sender<crate::turn_view::TurnView>,
     /// The `task_info` frame and what goes with it, sent on attach and again when a Safety change
     /// gave the task a new chela.
@@ -78,6 +79,7 @@ impl Controller {
             approval: handle.approval.clone(),
             sandbox_unavailable: handle.sandbox_unavailable.clone(),
             changes: handle.changes.clone(),
+            usage: handle.usage.clone(),
             turn: handle.turn.clone(),
             published: handle.published.subscribe(),
             safety: handle.safety.subscribe(),
@@ -440,6 +442,10 @@ fn changes_frame(changes: &mut watch::Receiver<ChangedFiles>) -> String {
     to_json(&changes.borrow_and_update().event())
 }
 
+fn usage_frame(usage: &mut watch::Receiver<crate::usage::Usage>) -> Option<String> {
+    usage.borrow_and_update().event().as_ref().map(to_json)
+}
+
 async fn wait_for_admission_end(controller: &Controller, route: &ControlRoute, preview: bool) {
     while !(if preview {
         route.rejects_preview(controller)
@@ -561,6 +567,7 @@ async fn serve_controller<S, E>(
     let attached_after_stop = !route.managed() && slot.0.retired_for_commands();
     let mut approval = slot.0.approval.subscribe();
     let mut changes = slot.0.changes.subscribe();
+    let mut usage = slot.0.usage.subscribe();
     // Subscribe first, then read the state: a stop is seen either way (a duplicate
     // `agent_stopped` is harmless, a missing one is not).
     if !route.managed()
@@ -610,6 +617,11 @@ async fn serve_controller<S, E>(
         .send(Message::text(changes_frame(&mut changes)))
         .await
         .is_err()
+    {
+        return;
+    }
+    if let Some(frame) = usage_frame(&mut usage)
+        && socket.send(Message::text(frame)).await.is_err()
     {
         return;
     }
@@ -721,6 +733,7 @@ async fn serve_controller<S, E>(
                 Ok(()) => vec![changes_frame(&mut changes)],
                 Err(_) => break, // the bridge is gone
             },
+            Ok(()) = usage.changed() => usage_frame(&mut usage).into_iter().collect(),
             event = events.recv() => match event {
                 Ok(event) if event == SANDBOX_NOTICE && std::mem::replace(&mut sandbox_sent, true) => vec![],
                 Ok(UiEvent::ManagedPromptState { socket: owner, .. }) if owner != socket_id => vec![],

@@ -24,10 +24,10 @@ const info = (extra: object = { switch_from: START }) => ({
 });
 const fill = (text: string, values: Record<string, string>) => text.replace(/\{\{(\w+)\}\}/g, (_, key: string) => values[key]!);
 
-async function start(page: Page, lang: "en" | "th", extra?: object) {
+async function start(page: Page, lang: "en" | "th", extra?: object, { appearance = "", models = MODELS } = {}) {
   await page.addInitScript((value) => localStorage.setItem("lang", value), lang);
-  const bridge = await installFakeBridge(page, { models: MODELS });
-  await page.goto(MANAGED_ROUTE);
+  const bridge = await installFakeBridge(page, { models });
+  await page.goto(`${MANAGED_ROUTE}${appearance}`);
   await page.locator('[data-task-action="new"]').first().click();
   const box = page.locator("textarea").first();
   await box.fill("Plan my folder");
@@ -45,6 +45,33 @@ async function check(page: Page, name: string) {
   expect(violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(" | ")}`), name).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), name).toBe(true);
 }
+
+test("token usage fits the model menu at 960×640 with large text", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  const { bridge, chip } = await start(page, "th", undefined, {
+    appearance: "&ts=l",
+    models: [...MODELS, ...["a", "b", "c"].map((suffix) => ({ id: `anthropic/claude-${suffix}`, provider: "anthropic" }))],
+  });
+  await expect(page.locator("html")).toHaveAttribute("data-text-size", "l");
+  await chip.click();
+  const menu = page.getByRole("dialog", { name: th["model.switch_title"] });
+  const title = menu.getByRole("heading", { name: th["model.usage_title"] });
+  await expect(title).toHaveCount(0);
+  bridge.push({ type: "task_usage", read: Number.MAX_SAFE_INTEGER, written: 5020, missing: true, helpers: true, continued: true });
+  await expect(title).toBeVisible();
+  const read = menu.locator("dt", { hasText: th["model.usage_read"] }).locator("xpath=../dd");
+  await expect(read).toHaveText(new Intl.NumberFormat("th").format(Number.MAX_SAFE_INTEGER));
+  const tail = menu.getByText(th["model.usage_helpers"]);
+  await tail.scrollIntoViewIfNeeded();
+  await expect(tail).toBeInViewport();
+  expect(await menu.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return box.top >= 0 && box.bottom <= innerHeight && el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight;
+  })).toBe(true);
+  await check(page, "usage-th-large-960");
+  await page.keyboard.press("Escape");
+  await expect(chip).toBeFocused();
+});
 
 for (const lang of ["en", "th"] as const) for (const scheme of ["light", "dark"] as const) for (const [width, height] of [[1280, 800], [960, 640]] as const) {
   const t = lang === "en" ? en : th;

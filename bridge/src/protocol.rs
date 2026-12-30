@@ -821,6 +821,14 @@ pub enum UiEvent {
         unshown: u32,
         unlisted: bool,
     },
+    /// Latest token totals for the open task, sent on attach and when the snapshot changes.
+    TaskUsage {
+        read: u64,
+        written: u64,
+        missing: bool,
+        helpers: bool,
+        continued: bool,
+    },
     /// The answer to a `preview` command (#214): exactly one of `text` (the file as it is now,
     /// at most 64 KiB of text) or `refused`, a fixed code: `too_large`, `binary`, `secret`,
     /// `not_found`, `not_listed`, `busy` or `unavailable`. `path` is the listed name the reply

@@ -256,6 +256,7 @@ mod tests {
                 approval,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(Default::default()).0,
+                usage: watch::channel(Default::default()).0,
                 turn: watch::channel(Default::default()).0,
                 published: watch::channel(crate::lifecycle::Published {
                     info: TASK_INFO.into(),
@@ -677,6 +678,40 @@ mod tests {
             barrier(&mut late).await; // a queued broadcast copy is skipped too
             server.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn token_usage_is_sent_live_and_snapshotted_for_a_late_socket() {
+        let (task, port, server) = legacy_fixture().await;
+        let task_path = "task/0000000000000001/ws";
+        let mut live = connect_path(port, task_path, true).await.unwrap();
+        let attach = async |socket: &mut Client| {
+            assert_eq!(frame(socket).await["type"], "approval_status");
+            assert_eq!(frame(socket).await, info());
+            assert_eq!(frame(socket).await, no_changes());
+        };
+        attach(&mut live).await;
+        barrier(&mut live).await;
+        let call = serde_json::json!({"type":"provider_usage","input_tokens":12,"output_tokens":3});
+        task.controller
+            .usage
+            .send_if_modified(|totals| totals.observe(&call));
+        let usage = serde_json::json!({"type":"task_usage","read":12,"written":3,"missing":false,"helpers":false,"continued":false});
+        assert_eq!(frame(&mut live).await, usage);
+        // The task route admits one controller. Wait for this socket to release it before reattaching.
+        live.close(None).await.unwrap();
+        timeout(LIMIT, async {
+            while task.controller.busy.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let mut late = connect_path(port, task_path, true).await.unwrap();
+        attach(&mut late).await;
+        assert_eq!(frame(&mut late).await, usage);
+        barrier(&mut late).await;
+        server.abort();
     }
 
     /// The host checks a `set_model` itself: only a model of the catalog that this task's chela

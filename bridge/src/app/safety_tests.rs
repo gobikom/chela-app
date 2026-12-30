@@ -157,10 +157,17 @@ while IFS= read -r line; do
             ( i=0; while [ ! -e "$D/crash" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
               kill -9 $$ ) & ;;
         *QUEUED*) : ;;
+        *TOKEN-USAGE*) say '"type":"turn_start"'
+            say '"type":"provider_usage","iteration":1,"input_tokens":10,"output_tokens":2'
+            say '"type":"turn_end","stop_reason":"done","input_tokens":10,"output_tokens":2' ;;
         *AGAIN*) say '"type":"turn_end","stop_reason":"duplicate_skipped"' ;;
         *) say '"type":"turn_start"'; say '"type":"turn_end","stop_reason":"done"' ;;
     esac
 done
+# A side call may finish after turn_end, in the old process's drain.
+if [ "$level" = workspace-write ] && [ -e "$D/token-tail" ]; then
+    say '"type":"provider_usage","side_call":true,"input_tokens":3,"output_tokens":1'
+fi
 echo $$ >> "$D/eof"
 # A chela that does not end when its input does.
 [ ! -e "$D/deaf" ] || exec sleep 60
@@ -405,6 +412,30 @@ impl Task {
 
 fn frame(event: &UiEvent) -> Value {
     serde_json::to_value(event).unwrap()
+}
+
+#[tokio::test]
+async fn token_totals_survive_a_safety_restart_without_counting_turn_end() {
+    let mut task = Task::start(&["token-tail"], false).await;
+    assert_eq!(task.handle.usage.borrow().event(), None);
+    let expected = |read, written| {
+        Some(UiEvent::TaskUsage {
+            read,
+            written,
+            missing: false,
+            helpers: false,
+            continued: false,
+        })
+    };
+    task.prompt("TOKEN-USAGE").await;
+    task.turn_ends().await;
+    assert_eq!(task.handle.usage.borrow().event(), expected(10, 2));
+    task.pick(AllowAll).await;
+    task.changed_to("allow-all").await;
+    assert_eq!(task.handle.usage.borrow().event(), expected(13, 3));
+    task.prompt("TOKEN-USAGE again").await;
+    task.turn_ends().await;
+    assert_eq!(task.handle.usage.borrow().event(), expected(23, 5));
 }
 
 #[tokio::test]

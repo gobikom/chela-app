@@ -16,6 +16,7 @@ use crate::{
     safety::{Background, Fresh, LaunchFailed, Relaunch, Replaceable, Safety, SessionId},
     session::{AUTO_DENY_PREFIX, MODEL_FRAME_PREFIX, ReplyError, Session},
     start_lists::{Lists, lists_from_start},
+    usage::Usage,
     wire::{Events, Input, SandboxPreset, Wire},
 };
 use serde_json::json;
@@ -241,6 +242,8 @@ pub struct Handle {
     /// The files chela's file tools changed in this task (item 5; see `Session::changes`). A
     /// read-only mirror for controller sockets; kept after chela is gone.
     pub changes: watch::Sender<ChangedFiles>,
+    /// In-memory token totals for the task, shared by successive chela processes.
+    pub(crate) usage: watch::Sender<Usage>,
     /// The running turn's steps and model switch (#467), mirrored for sockets that attach mid-turn.
     pub turn: watch::Sender<crate::turn_view::TurnView>,
     /// How many baseline walks have resolved (complete or not) in this task; `None` where the
@@ -317,6 +320,7 @@ impl Handle {
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
             changes: watch::channel(ChangedFiles::default()).0,
+            usage: watch::channel(Usage::default()).0,
             turn: watch::channel(crate::turn_view::TurnView::default()).0,
             baselines: None,
             compared: None,
@@ -491,6 +495,7 @@ fn spawn_task(
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
     let mut lists = lists_from_start(&wire.start);
+    let usage = watch::channel(Usage::new(continuing.is_some())).0;
     let journal = match continuing {
         Some(continuing) => crate::journal::Journal::continuing(continuing, &info.folder),
         None => crate::journal::Journal::open(&info.folder),
@@ -544,6 +549,7 @@ fn spawn_task(
             approval: approval.clone(),
             sandbox_unavailable: sandbox_unavailable.clone(),
             changes: changes.clone(),
+            usage: usage.clone(),
             turn: turn.clone(),
             closing: closing.clone(),
             root,
@@ -574,6 +580,7 @@ fn spawn_task(
         approval,
         sandbox_unavailable,
         changes,
+        usage,
         turn,
         baselines,
         compared,
@@ -592,6 +599,7 @@ struct Shared {
     approval: watch::Sender<bool>,
     sandbox_unavailable: watch::Sender<bool>,
     changes: watch::Sender<ChangedFiles>,
+    usage: watch::Sender<Usage>,
     turn: watch::Sender<crate::turn_view::TurnView>,
     /// The task is closing (`Handle::abort`): the one thing that refuses a preview (#268).
     closing: Arc<AtomicBool>,
@@ -781,11 +789,19 @@ async fn replace_chela(
     }
 }
 
-fn read_events(mut chela: Events) -> (mpsc::Receiver<(serde_json::Value, bool)>, AbortOnDrop) {
+fn read_events(
+    mut chela: Events,
+    usage: watch::Sender<Usage>,
+) -> (mpsc::Receiver<(serde_json::Value, bool)>, AbortOnDrop) {
     let (tx, lines) = mpsc::channel(64);
     // Abort-on-drop: if the driver is dropped the reader dies with it.
     let reader = AbortOnDrop(tokio::spawn(async move {
         while let Some(event) = chela.next_event_with_origin().await {
+            // Count at the source, including the old process's tail drained during a Safety restart.
+            if event.0["type"] == "provider_usage" {
+                usage.send_if_modified(|totals| totals.observe(&event.0));
+                continue;
+            }
             if tx.send(event).await.is_err() {
                 break;
             }
@@ -1213,7 +1229,7 @@ async fn drive(
     // The running chela, when its processes can tell whether a command still runs.
     let probe = chela.probe;
     let mut next_look = None::<tokio::time::Instant>;
-    let (mut lines, mut reader) = read_events(chela);
+    let (mut lines, mut reader) = read_events(chela, state.usage.clone());
     let session = match state.root.clone() {
         Some(root) => Session::with_root(root),
         None => Session::default(),
@@ -1247,6 +1263,9 @@ async fn drive(
         }
         if event == SANDBOX_NOTICE {
             state.sandbox_unavailable.send_replace(true); // before the broadcast: late joiners read it
+        }
+        if matches!(event, UiEvent::HelperStarted { .. }) {
+            state.usage.send_if_modified(Usage::helper_started);
         }
         // The producer, not a subscriber of the broadcast (#488): a lagging subscriber would leave holes.
         if let Some(journal) = &state.journal {
@@ -1845,7 +1864,7 @@ async fn drive(
         };
         let fresh = *fresh;
         let probe = fresh.events.probe;
-        (lines, reader) = read_events(fresh.events);
+        (lines, reader) = read_events(fresh.events, state.usage.clone());
         reader_done = false;
         input = fresh.input;
         input.slot = Some(owner.clone());
@@ -2173,6 +2192,7 @@ mod tests {
             approval: watch::channel(false).0,
             sandbox_unavailable: flag.clone(),
             changes: watch::channel(ChangedFiles::default()).0,
+            usage: watch::channel(Usage::default()).0,
             turn: watch::channel(crate::turn_view::TurnView::default()).0,
             closing: Arc::default(),
             root: None,
@@ -2213,6 +2233,7 @@ mod tests {
             stopped: watch::channel(None).0,
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
+            usage: watch::channel(Usage::default()).0,
             changes: watch::channel(ChangedFiles {
                 files: files.iter().map(|f| (*f).to_owned()).collect(),
                 ..ChangedFiles::default()
@@ -2718,6 +2739,7 @@ mod tests {
             approval: watch::channel(false).0,
             sandbox_unavailable: watch::channel(false).0,
             changes: changes.clone(),
+            usage: watch::channel(Usage::default()).0,
             turn: watch::channel(crate::turn_view::TurnView::default()).0,
             closing: Arc::default(),
             root: None,
@@ -3405,6 +3427,7 @@ mod tests {
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
+                usage: watch::channel(Usage::default()).0,
                 turn: watch::channel(crate::turn_view::TurnView::default()).0,
                 closing: Arc::default(),
                 root: None,
@@ -3703,6 +3726,7 @@ mod tests {
                 approval: watch::channel(false).0,
                 sandbox_unavailable: watch::channel(false).0,
                 changes: watch::channel(ChangedFiles::default()).0,
+                usage: watch::channel(Usage::default()).0,
                 turn: watch::channel(crate::turn_view::TurnView::default()).0,
                 baselines: None,
                 compared: None,

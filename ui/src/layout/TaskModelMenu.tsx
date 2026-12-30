@@ -20,6 +20,31 @@ import { PopoverPanel } from "./PopoverPanel";
 export const SwitchModelContext = createContext<((model: string, opener: HTMLElement | null) => void) | null>(null);
 
 const NOTE = "m-0 px-2.5 py-1 text-xs text-muted";
+const TITLE = "px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted";
+
+function TaskUsage({ helpers }: { helpers: boolean }) {
+  const { t, i18n } = useTranslation();
+  const usage = useOwner((s) => s.usage);
+  if (!usage) return null;
+  const numbers = new Intl.NumberFormat(i18n.resolvedLanguage);
+  return (
+    <section className="mt-1 border-t border-row-line">
+      <h2 className={`m-0 ${TITLE}`}>{t("model.usage_title")}</h2>
+      {usage.continued && <p className={NOTE}>{t("model.usage_continued")}</p>}
+      <dl className="m-0 space-y-1 px-2.5 py-1 text-xs text-text2">
+        <div className="grid grid-cols-2 gap-2 [overflow-wrap:anywhere]">
+          <dt>{t("model.usage_read")}</dt><dd className="m-0 text-right tabular-nums">{numbers.format(usage.read)}</dd>
+        </div>
+        <div className="grid grid-cols-2 gap-2 [overflow-wrap:anywhere]">
+          <dt>{t("model.usage_written")}</dt><dd className="m-0 text-right tabular-nums">{numbers.format(usage.written)}</dd>
+        </div>
+      </dl>
+      <p className={NOTE}>{t("model.usage_unit")}</p>
+      {usage.missing && <p className={NOTE}>{t("model.usage_missing")}</p>}
+      {(helpers || usage.helpers) && <p className={NOTE}>{t("model.usage_helpers")}</p>}
+    </section>
+  );
+}
 
 type Row = { id: string; provider: Provider };
 
@@ -125,7 +150,7 @@ export function TaskModelMenu({ model, provider, start }: { model: string; provi
       </button>
       {open && (
         <PopoverPanel anchor={chip.current} label={t("model.switch_title")} onClose={() => setOpen(false)} width={320}>
-          <span id={`${id}-t`} className="px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted">{t("model.switch_title")}</span>
+          <span id={`${id}-t`} className={TITLE}>{t("model.switch_title")}</span>
           <div role="radiogroup" aria-labelledby={`${id}-t`} className="flex flex-col gap-px" onKeyDown={move}>
             {rows.map((row) => {
               const off = row.id !== model && !switchable(start, row.id);
@@ -148,6 +173,7 @@ export function TaskModelMenu({ model, provider, start }: { model: string; provi
           ) : <p className={NOTE}>{t("model.next_message")}</p>}
           {blocked && <p id={`${id}-new`} className={NOTE}>{t("model.new_only_hint")}</p>}
           {helpers && <p className={NOTE}>{t("model.helpers_stay", { model: modelLabel(start) })}</p>}
+          <TaskUsage helpers={helpers} />
         </PopoverPanel>
       )}
     </>
