@@ -1059,6 +1059,12 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(useStore.getState().steps[0]?.output).toEqual(["same", "new"]);
     useStore.getState().clearToolOutput();
     expect(useStore.getState().steps[0]?.output).toBeUndefined();
+    // A command whose result never came gets no output once its turn is over.
+    apply({ type: "turn_started" });
+    apply({ type: "tool_started", id: "u", name: "bash", detail: { kind: "command" } });
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
+    output("u", ["after the turn"]);
+    expect(useStore.getState().steps[0]?.output).toBeUndefined();
   });
 
   it("keeps a command's text and why a call failed (#476)", () => {

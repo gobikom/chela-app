@@ -102,6 +102,7 @@ describe("TurnSteps", () => {
     await user.click(row);
     const box = screen.getByRole("region", { name: "Latest output (may be late or incomplete)" });
     expect(box.textContent).toBe("first\nsecond\n<img src=x>");
+    expect(screen.queryByText("<img src=x>")).toBeNull(); // the one-line preview is gone, not shown twice
     expect(box).toHaveAttribute("tabindex", "0");
     expect(box.closest("[aria-live], [role=status]")).toBeNull();
     expect(box.querySelector("img")).toBeNull();

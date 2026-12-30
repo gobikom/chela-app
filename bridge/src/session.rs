@@ -416,9 +416,10 @@ impl Session {
 
     fn on_tool_progress(&mut self, v: &Value) -> Option<UiEvent> {
         let id = v["id"].as_str()?;
-        if !self.active || id.is_empty() || id.len() > MAX_CALL_ID || self.quiet_ids.contains(id) {
+        if id.is_empty() || id.len() > MAX_CALL_ID {
             return None;
         }
+        // Outside a turn there is no step, and a quiet tool never gets one.
         let step = self.steps.iter_mut().rev().find(|s| s.id == id)?;
         // The command classification also includes monitor_start; chela only streams bash.
         if step.done.is_some()
