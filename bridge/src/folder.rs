@@ -118,6 +118,8 @@ pub struct TaskStart {
     pub checked: Option<crate::wire::ChelaCheck>,
     /// The task runs for a bot: its Safety level cannot be changed while it runs.
     pub bot: bool,
+    /// The kept chat the task carries on. Only the manager sets it, from the host's answer; never for a bot.
+    pub continuing: Option<crate::journal::Continuation>,
 }
 
 /// What a new task does about "Ask before running commands".

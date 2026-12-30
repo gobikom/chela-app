@@ -42,7 +42,7 @@ beforeEach(() => {
   task.getState().setConnection("open");
   send = {
     // What the real sender does: the prompt goes on the screen, waiting for its receipt.
-    message: (item) => { if (refuse) return null; log.push(item.text); task.getState().addUser(item.text, "pending"); return task.getState().messages.at(-1)!.id; },
+    message: (item) => { if (refuse) return null; log.push(item.text); return task.getState().addUser(item.text, "pending", undefined, undefined, undefined, item.promptId); },
     model: (model) => { log.push(`model:${model}`); task.getState().noteSwitch("r1", model); },
     safety: (command) => {
       if (command.type === "set_safety") { asks.push({ sandbox: command.sandbox, ask: command.ask }); log.push(`safety:${command.sandbox}`); }
@@ -247,7 +247,7 @@ it("says whether a new message waits", () => {
   expect(waitsItsTurn(false, none)).toBe(false);
   expect(waitsItsTurn(true, none)).toBe(true);
   expect(waitsItsTurn(false, { ...none, owed: true })).toBe(true);
-  const one = [{ kind: "message" as const, id: "q", text: "a", files: [], limit: null, base: null }];
+  const one = [{ kind: "message", id: "q", promptId: "fixture", text: "a", files: [], limit: null, base: null }] as const;
   expect(waitsItsTurn(false, { owed: false, items: one, paused: null })).toBe(true);
   expect(waitsItsTurn(false, { owed: false, items: one, paused: "stopped" })).toBe(false);
 });
@@ -598,6 +598,44 @@ describe("a message written where it would run looser than its limit", () => {
     expect(log).toEqual(["a", "a"]);
   });
 
+  it("keeps the prompt id through a Safety return and the second write", () => {
+    add("original");
+    const { id, promptId } = messages()[0]!;
+    expect(promptId).toMatch(/^[a-f0-9]{32}$/);
+    queue.edit(id);
+    queue.save(id, "edited");
+    queue.pause("stopped");
+    expect(queuedAsMessages(task)).toEqual([
+      { id: `waiting-${id}`, role: "user", text: "edited", promptId, incomplete: true, promptStatus: "pending" },
+    ]);
+    end();
+    queue.resume(); step();
+    const first = task.getState().messages.at(-1)!;
+    expect(first.promptId).toBe(promptId);
+    task.getState().promptFate(first.id, "over_limit");
+    expect(messages()[0]).toMatchObject({ id, promptId, text: "edited" });
+    safety(EDIT); step();
+    const second = task.getState().messages.at(-1)!;
+    expect(second.id).not.toBe(first.id);
+    expect(second.promptId).toBe(promptId);
+    expect(log).toEqual(["edited", "edited"]);
+  });
+
+  it("keeps a returned first prompt at close without saving its attached context", () => {
+    queue.addFirst("attached context and typed message", { text: "typed message" }, EDIT);
+    const { id, promptId } = messages()[0]!;
+    expect(queuedAsMessages(task)).toEqual([]); // Home still has its unsent copy.
+    queue.addFirst("attached context and typed message", { text: "typed message" }, EDIT);
+    expect(messages().map((item) => item.promptId)).toEqual([promptId]);
+    end(); step();
+    const first = task.getState().messages.at(-1)!;
+    expect(first.promptId).toBe(promptId);
+    task.getState().promptFate(first.id, "over_limit");
+    expect(queuedAsMessages(task)).toEqual([
+      { id: `waiting-${id}`, role: "user", text: "typed message", promptId, incomplete: true, promptStatus: "pending" },
+    ]);
+  });
+
   it("comes back with every other one given back, in the order they were written", () => {
     add("a", "b", "c");
     end(); step();
@@ -680,4 +718,3 @@ it("the line saying the level changed stands before a message sent on the state 
   const at = (id: string | null) => messages.findIndex((m) => m.id === id);
   expect(at(safetyNotes.at(-1)!.after)).toBeLessThan(at(prompts.at(-1)!.id));
 });
-

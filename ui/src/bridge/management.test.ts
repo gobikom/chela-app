@@ -410,3 +410,14 @@ describe("bot profiles in the management contract (#356)", () => {
     expect(managementEvent(JSON.stringify(result))).toEqual(result);
   });
 });
+
+it("reads the desktop's refused continuations, and nothing looser", () => {
+  const wire = golden("snapshot_continue_failed");
+  const parsed = managementEvent(wire);
+  expect(parsed?.type === "snapshot" ? parsed.continueFailed?.map((f) => f.reason) : null).not.toBeNull();
+  const input = JSON.parse(wire) as { continue_failed: Record<string, unknown>[] };
+  const one = input.continue_failed[0]!;
+  for (const bad of [[], [{ ...one, reason: "busy" }], [{ ...one, extra: 1 }], [one, one]]) {
+    expect(managementEvent(JSON.stringify({ ...input, continue_failed: bad }))).toBeNull();
+  }
+});

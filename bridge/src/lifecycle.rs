@@ -432,7 +432,7 @@ pub fn spawn_with_preview_limits(
     slots: &'static std::sync::atomic::AtomicUsize,
     wait: Duration,
 ) -> Handle {
-    spawn_task(wire, info, root, slots, wait, None, None)
+    spawn_task(wire, info, root, slots, wait, None, None, None)
 }
 
 /// [`spawn`] for a task whose chela said the id of its conversation (never a bot's).
@@ -441,6 +441,7 @@ pub(crate) fn spawn_known(
     info: TaskInfo,
     root: Option<PathBuf>,
     session: Option<SessionId>,
+    continuing: Option<crate::journal::Continuation>,
 ) -> Handle {
     spawn_task(
         wire,
@@ -450,6 +451,7 @@ pub(crate) fn spawn_known(
         crate::preview::READ_WAIT,
         None,
         session,
+        continuing,
     )
 }
 
@@ -459,6 +461,7 @@ pub(crate) fn spawn_replaceable(
     info: TaskInfo,
     root: Option<PathBuf>,
     replaceable: Replaceable,
+    continuing: Option<crate::journal::Continuation>,
 ) -> Handle {
     let session = replaceable.session.clone();
     spawn_task(
@@ -469,9 +472,11 @@ pub(crate) fn spawn_replaceable(
         crate::preview::READ_WAIT,
         Some(replaceable),
         session,
+        continuing,
     )
 }
 
+#[allow(clippy::too_many_arguments)] // one start, one call site each
 fn spawn_task(
     wire: Wire,
     info: TaskInfo,
@@ -480,11 +485,15 @@ fn spawn_task(
     wait: Duration,
     replaceable: Option<Replaceable>,
     session: Option<SessionId>,
+    continuing: Option<crate::journal::Continuation>,
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
     let mut lists = lists_from_start(&wire.start);
-    let journal = crate::journal::Journal::open(&info.folder);
+    let journal = match continuing {
+        Some(continuing) => crate::journal::Journal::continuing(continuing, &info.folder),
+        None => crate::journal::Journal::open(&info.folder),
+    };
     lists.history_id = journal.as_ref().map(|j| j.id().to_owned());
     if let (Some(journal), Some(session)) = (&journal, &session) {
         journal.engine(session.as_str(), wire.folder.path());
@@ -1278,7 +1287,7 @@ async fn drive(
     };
     // What became of a prompt that did not go straight to chela: told to the window that sent it.
     let tell = |ticket: Option<Ticket>, state: PromptFate| match ticket {
-        Some(Ticket { socket, id }) => emit(UiEvent::ManagedPromptState { socket, id, state }),
+        Some(Ticket { socket, id, .. }) => emit(UiEvent::ManagedPromptState { socket, id, state }),
         None if matches!(state, PromptFate::NotSent | PromptFate::OverLimit) => {
             emit(UiEvent::Error {
                 code: "input_rejected".into(),
@@ -1613,7 +1622,8 @@ async fn drive(
                             // Never delivered: no turn will start for it.
                             sent.retain(|s| s.id != id);
                         } else if let (Some(journal), Some((text, shown))) = (&state.journal, &journaled) {
-                            journal.user(text, shown.as_ref());
+                            let prompt_id = ticket.as_ref().and_then(|t| t.prompt_id.as_ref()).and_then(|id| std::str::from_utf8(id).ok());
+                            journal.user(text, shown.as_ref(), prompt_id);
                         }
                         result
                     }
@@ -2778,9 +2788,11 @@ mod tests {
     async fn the_driver_journals_the_shown_prompt_the_reply_text_and_the_turn_end() {
         use crate::journal::{Journal, Note, Shown, Sink, Task, TurnEnd};
         use std::sync::Mutex;
+        const PROMPT: [u8; 32] = *b"00000000000000000000000000000001";
         struct Spy(Arc<Mutex<Vec<String>>>);
         impl Task for Spy {
-            fn user(&self, text: &str, note: Option<Note>) {
+            fn user(&self, text: &str, note: Option<Note>, prompt_id: Option<&str>) {
+                assert!(prompt_id.is_some_and(|id| id.as_bytes() == PROMPT.as_slice()));
                 self.0.lock().unwrap().push(format!("user:{text}:{note:?}"));
             }
             fn reply(&self, text: &str) {
@@ -2819,7 +2831,11 @@ mod tests {
             None,
         )));
         send.send(UiCommand::Prompt {
-            ticket: None,
+            ticket: Some(Ticket {
+                socket: 1,
+                id: 1,
+                prompt_id: Some(PROMPT),
+            }),
             text: "ATTACHED EARLIER CHAT then typed".into(),
             skill: None,
             shown: Some(Shown {
@@ -2867,7 +2883,7 @@ mod tests {
         use std::sync::Mutex;
         struct Spy(Arc<Mutex<Vec<String>>>);
         impl Task for Spy {
-            fn user(&self, text: &str, _: Option<Note>) {
+            fn user(&self, text: &str, _: Option<Note>, _prompt_id: Option<&str>) {
                 self.0.lock().unwrap().push(format!("user:{text}"));
             }
             fn reply(&self, text: &str) {

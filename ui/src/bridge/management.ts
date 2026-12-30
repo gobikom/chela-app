@@ -86,12 +86,16 @@ export type SetupCheck = {
 /** A bot profile (#356): a named assistant with its own work folder. Identity and memory live in the folder. */
 export type Bot = { id: string; name: string; emoji: string; folder: string; model: string | null };
 
+export type ContinueFailed = { task: TaskId; reason: "unknown" | "in_use" };
+
 export type ManagementOperation = "create" | "close" | "preferences" | "bots";
 export type ManagementEvent =
   | {
     type: "snapshot"; tasks: ManagedTask[]; startupFailures: TaskId[];
     /** Why an Allow all start failed, for the latest ones the host can tell; absent when there are none. */
     allowAllFailed?: AllowAllFailed[];
+    /** Continuing starts chela refused for a known reason, the latest ones; absent when there are none. */
+    continueFailed?: ContinueFailed[];
     /** The bridge's display form of recently used work folders, most recent first; [] from an older bridge. */
     recentFolders: string[];
     /** Whether a new task may choose its sandbox preset on this host; false from an older bridge. */
@@ -154,6 +158,20 @@ function allowAllFailedOf(value: unknown): AllowAllFailed[] | null {
     if (!input || Object.keys(input).length !== 2) return null;
     const task = toId(input.task);
     const reason = allowAllFailures.find((reason) => reason === input.reason);
+    if (!task || !reason || list.some((other) => other.task === task)) return null;
+    list.push({ task, reason });
+  }
+  return list;
+}
+
+function continueFailedOf(value: unknown): ContinueFailed[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 2) return null;
+  const list: ContinueFailed[] = [];
+  for (const item of value as unknown[]) {
+    const input = record(item);
+    if (!input || Object.keys(input).length !== 2) return null;
+    const task = toId(input.task);
+    const reason = input.reason === "unknown" || input.reason === "in_use" ? input.reason : null;
     if (!task || !reason || list.some((other) => other.task === task)) return null;
     list.push({ task, reason });
   }
@@ -367,7 +385,10 @@ export function managementEvent(raw: string): ManagementEvent | null {
   const hasAllowAllFailed = Object.hasOwn(input, "allow_all_failed");
   const allowAllFailed = hasAllowAllFailed ? allowAllFailedOf(input.allow_all_failed) : null;
   if (hasAllowAllFailed && !allowAllFailed) return null;
-  const expected = Number(hasAllowAllFailed) + Number(hasAsk) + 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
+  const hasContinueFailed = Object.hasOwn(input, "continue_failed");
+  const continueFailed = hasContinueFailed ? continueFailedOf(input.continue_failed) : null;
+  if (hasContinueFailed && !continueFailed) return null;
+  const expected = Number(hasContinueFailed) + Number(hasAllowAllFailed) + Number(hasAsk) + 2 + Number(startupFailures.length > 0) + Number(hasRecent) + Number(hasChoice) + 2 * Number(hasModels)
     + 2 * Number(hasPreferences) + Number(hasBots) + Number(hasBotsRevision) + Number(hasSetupCheck);
   if (keys !== expected) return null;
   const tasks: ManagedTask[] = [];
@@ -383,6 +404,7 @@ export function managementEvent(raw: string): ManagementEvent | null {
     models, defaultModel: models[0]?.id ?? null, preferences, preferencesRevision, bots, botsRevision, setupCheck,
     ...(hasAsk && { askAvailable: input.ask_available === true }),
     ...(allowAllFailed && { allowAllFailed }),
+    ...(continueFailed && { continueFailed }),
   };
 }
 

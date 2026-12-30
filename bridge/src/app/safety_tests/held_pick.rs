@@ -11,7 +11,11 @@ impl Task {
     /// A window's prompt, numbered `id`, that may run at `limit` or anything stricter.
     async fn limited(&self, id: u32, text: &str, limit: Option<SafetyLevel>) {
         self.send(UiCommand::Prompt {
-            ticket: Some(Ticket { socket: 7, id }),
+            ticket: Some(Ticket {
+                socket: 7,
+                id,
+                prompt_id: None,
+            }),
             text: text.into(),
             skill: None,
             shown: None,

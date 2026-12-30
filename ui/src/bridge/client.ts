@@ -1,5 +1,6 @@
 import { classifyEvent, type Classified, type SafetyLevel, type UiCommand } from "../protocol";
 import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "./prompt-limit";
+import { newHistoryId } from "./chat-history";
 import type { PromptDisplay, TaskStore } from "./store";
 
 const PROTOCOL = "chela.v1.";
@@ -48,7 +49,7 @@ export type Client = {
   /** `display`: what the bubble shows when it differs from what is sent (an imported chat is sent as context, never drawn). */
   /** `skill`: the name of a listed skill to load for this turn; `text` is then its arguments (may be empty). */
   /** `limit`: the loosest Safety level the prompt may be written at (#568); the bridge looks at it again. */
-  sendPrompt?: (text: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null) => boolean | "too_long";
+  sendPrompt?: (text: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId?: string) => boolean | "too_long";
   /** Dial again after the connection gave up (`failed`); a no-op while a socket or retry timer is live. */
   retry: () => void;
   /** Retire the client but let an already-open socket deliver its final frames. */
@@ -295,11 +296,13 @@ export function connect({
       clearTimeout(drainTimer);
       settlePrompt("unknown");
       if (closed) return;
+      const had = store().connection === "open";
       if (retired || stopped || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
         retired = true;
         store().setConnection("terminal");
         return;
       }
+      if (had) store().markMissed();
       // A refused or flapping socket never stays open, so `attempt` is not reset and it reaches the cap.
       if (attempt >= MAX_ATTEMPTS) {
         console.warn("chela-app: connection failed", { attempts: attempt, code: safeCode(event?.code) });
@@ -315,18 +318,18 @@ export function connect({
   };
   dial();
 
-  const sendPrompt = (raw: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null): boolean | "too_long" => {
+  const sendPrompt = (raw: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId = newHistoryId()): boolean | "too_long" => {
     const text = wellFormed(raw);
     if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {
-      ws.send(JSON.stringify({ type: "managed_prompt", id, text, ...(skill !== undefined && { skill }), ...shownOf(display, text), ...(limit && { limit: { sandbox: limit.sandbox, ask: limit.ask } }) }));
+      ws.send(JSON.stringify({ type: "managed_prompt", id, prompt_id: promptId, text, ...(skill !== undefined && { skill }), ...shownOf(display, text), ...(limit && { limit: { sandbox: limit.sandbox, ask: limit.ask } }) }));
     } catch {
       return false;
     }
     const timeout = setTimeout(() => settlePrompt("unknown"), PROMPT_RECEIPT_MS);
-    pending = { id, message: store().addUser(display === undefined ? text : wellFormed(display.text), "pending", display?.note, display?.earlier, display?.files), timeout };
+    pending = { id, message: store().addUser(display === undefined ? text : wellFormed(display.text), "pending", display?.note, display?.earlier, display?.files, promptId), timeout };
     // What the bridge later says of a prompt names its number, on this socket only.
     sentPrompts.set(id, pending.message);
     if (sentPrompts.size > SENT_PROMPTS) sentPrompts.delete(sentPrompts.keys().next().value!);

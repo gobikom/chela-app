@@ -166,7 +166,7 @@ it("keeps the surviving task and its draft while management confirms Close", asy
   // #366: the line is announced but never drawn over the Find bar.
   expect(within(screen.getByRole("status", { name: "Task updates" })).getByText("A task closed")).toHaveClass("sr-only");
   await user.click(panel.getByRole("button", { name: "Send" }));
-  expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, text: "keep A" }]);
+  expect(a.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "keep A" }]);
   act(() => a.frame({ type: "managed_prompt_queued", id: 1 }));
   expect(within(panel.getByRole("log")).queryByText("Sent.")).toBeNull();
   expect(a.closed).toBe(false);
@@ -203,7 +203,7 @@ it("keeps two live clients and drafts independent across selection and closes an
   await user.type(active().getByRole("textbox"), "prompt B");
   await user.click(active().getByRole("button", { name: "Send" }));
   expect(a.sent).toEqual([]);
-  expect(b.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, text: "prompt B" }]);
+  expect(b.sent.map((value) => JSON.parse(value))).toEqual([{ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "prompt B" }]);
   act(() => {
     b.frame({ type: "managed_prompt_queued", id: 1 });
     b.frame({ type: "turn_started" });
@@ -460,7 +460,7 @@ it("keeps a stopped task's history and draft without connecting a stopped route 
   await userEvent.type(screen.getByRole("textbox"), "prompt awaiting receipt");
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(child.sent.map((frame) => JSON.parse(frame))).toEqual([
-    { type: "managed_prompt", id: 1, text: "prompt awaiting receipt" },
+    { type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "prompt awaiting receipt" },
   ]);
   await userEvent.type(screen.getByRole("textbox"), "unsent draft");
   act(() => management.frame({ type: "snapshot", tasks: [stopped, other] }));

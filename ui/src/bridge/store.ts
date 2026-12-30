@@ -1,8 +1,8 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
 import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
-import { composeWithFiles } from "../chat/files-prompt";
-import { NEVER_SENT } from "./closed-tasks";
+import { composeWithFiles, splitFiles } from "../chat/files-prompt";
+import { NEVER_SENT, neverSent } from "./closed-tasks";
 
 export const ACTIVITY_LIMIT = 20;
 
@@ -10,9 +10,9 @@ export const ACTIVITY_LIMIT = 20;
 export type PromptStatus = "pending" | "queued" | "unknown" | "held";
 /** A prompt the bridge gave back: chela never got it (`written` false), or may not have. */
 /** `safety`: it was waiting for a Safety change, which is why it was given back. */
-export type NotSentPrompt = { id: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true; /** Over its limit where it was to be written: the queue takes it back. */ over?: true };
+export type NotSentPrompt = { id: string; promptId?: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true; /** Over its limit where it was to be written: the queue takes it back. */ over?: true };
 export type Message = {
-  id: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
+  id: string; promptId?: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   failure?: TurnFailureReason;
   /** The fixed class the bridge gave a generic failure (shown as "Details"); only with `failure`. */
   failureDetail?: FailureClass;
@@ -338,7 +338,12 @@ export type State = {
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
   setConnection: (connection: Connection) => void;
-  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles) => string;
+  /** Something the task said may not have reached this page: a socket that had opened dropped, or events were lost. */
+  missed: boolean;
+  markMissed: () => void;
+  /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
+  seed: (earlier: readonly Pick<Message, "promptId" | "role" | "text" | "incomplete" | "promptStatus" | "note">[]) => void;
+  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles, promptId?: string) => string;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
@@ -533,7 +538,7 @@ export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[]
   const all = [...s.messages];
   for (const given of s.notSent) {
     const at = all.findIndex((m) => order(m.id) > order(given.id));
-    all.splice(at === -1 ? all.length : at, 0, { id: given.id, role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
+    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
   }
   return all;
 }
@@ -623,6 +628,7 @@ export function createTaskStore(): TaskStore {
     reportedLevel: null,
     reportedSafety: null,
     notSent: [],
+    missed: false,
     promptFate: (id, fate) => set((s) => {
       const message = s.messages.find((m) => m.id === id);
       if (!message) return {};
@@ -633,7 +639,7 @@ export function createTaskStore(): TaskStore {
       const text = message.files?.typed ?? message.text;
       return {
         messages: s.messages.filter((m) => m !== message),
-        notSent: [...s.notSent, { id, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
+        notSent: [...s.notSent, { id, promptId: message.promptId, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
           ...((fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) || fate === "over_limit") && { safety: true as const }),
           ...(fate === "over_limit" && { over: true as const }) }],
       };
@@ -648,6 +654,7 @@ export function createTaskStore(): TaskStore {
     // yet), so a dropped socket ends the running state; the conversation itself is kept.
     // A drop mid-turn may have lost events, so the last reply is marked incomplete.
     // Approval status, changed files and Activity are per socket; neither carries over on reconnect.
+    markMissed: () => set({ missed: true }),
     setConnection: (connection) =>
       set((s) => ({
         connection,
@@ -668,9 +675,26 @@ export function createTaskStore(): TaskStore {
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
         ...(connection === "open" ? { error: null } : afterDrop(s)),
       })),
-    addUser: (text, promptStatus, note, earlier, files) => {
+    seed: (earlier) => set((s) => {
+      // Negative numbers: they sort before every message made in this task (`savedMessages`).
+      if (earlier.length === 0 || s.messages.some((m) => m.id.startsWith("m-"))) return {};
+      const before = earlier.map(({ promptId, role, text, incomplete, promptStatus, note }, i): Message => {
+        const sent = role === "user" ? splitFiles(text) : null;
+        return {
+          id: `m${i - earlier.length}`, role, text, ...(promptId && { promptId }),
+          ...(incomplete === true && { incomplete }),
+          // No receipt can come for an old message any more, but some were already known never to have been sent.
+          ...(neverSent({ role, incomplete, promptStatus }) ? NEVER_SENT : promptStatus && { promptStatus: "unknown" as const }),
+          ...(sent && { files: { typed: sent.typed, list: sent.names.map((name) => ({ name, nameOnly: false })) } }),
+          // Kept so that closing again saves it.
+          ...(note && { note }),
+        };
+      });
+      return { messages: [...before, ...s.messages] };
+    }),
+    addUser: (text, promptStatus, note, earlier, files, promptId) => {
       const id = nextId();
-      const message: Message = { id, role: "user", text, ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
+      const message: Message = { id, role: "user", text, ...(promptId && { promptId }), ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
       set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null }));
       return id;
     },
@@ -827,7 +851,7 @@ export function createTaskStore(): TaskStore {
             // A reply that ended with nothing in it is not drawn: a line placed after it would not be drawn either.
             // A message still waiting goes out after the change, so the line stands before it. One with no receipt yet
             // waits too: the state that says the change is done may arrive first, and the queue sends on it.
-            const shown = s.messages.filter((m) => m.promptStatus !== "held" && m.promptStatus !== "pending");
+            const shown = s.messages.filter((m) => m.id.startsWith("m-") || (m.promptStatus !== "held" && m.promptStatus !== "pending"));
             const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
             return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll: event.left_allow_all, mayRun: event.may_run }] };
@@ -878,6 +902,7 @@ export function createTaskStore(): TaskStore {
               error: event.code,
               // Replies may have been lost with the events: nothing is still coming for the request in flight. A late
               // reply of that request is ignored (its id is no longer the one in flight).
+              ...(event.code === "events_lost" && { missed: true }),
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),

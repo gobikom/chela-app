@@ -117,6 +117,10 @@ pub enum WireCommand {
         /// omitted field never turns asking off.
         #[serde(default)]
         ask_commands: Option<bool>,
+        /// The history id of a kept chat to carry on in chela. The host alone knows chela's id and the folder;
+        /// refused with `folder` or for a bot.
+        #[serde(default)]
+        continue_chat: Option<String>,
     },
     Close {
         task: WireId,
@@ -251,12 +255,43 @@ pub struct AllowAllFailed {
     pub reason: AllowAllFailure,
 }
 
+/// Why chela would not carry a conversation on: a fixed code, never its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinueFailure {
+    /// It does not have this conversation for this folder.
+    Unknown,
+    /// Another chela has it open.
+    InUse,
+}
+
+impl ContinueFailure {
+    /// From a start's fixed error text (and whatever teardown note follows it).
+    pub fn of(error: &str) -> Option<Self> {
+        if error.starts_with(crate::wire::CONTINUE_UNKNOWN) {
+            Some(Self::Unknown)
+        } else if error.starts_with(crate::wire::CONTINUE_IN_USE) {
+            Some(Self::InUse)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ContinueFailed {
+    pub task: WireId,
+    pub reason: ContinueFailure,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub tasks: Vec<Task>,
     pub failed: StartupFailures<WireId>,
     /// The latest Allow all starts that failed for a known reason (at most 2); empty otherwise.
     pub allow_all_failed: Vec<AllowAllFailed>,
+    /// The latest continuing starts chela refused for a known reason (at most 2); empty otherwise.
+    pub continue_failed: Vec<ContinueFailed>,
     /// Display forms of recently used work folders, most recent first (at most 5).
     pub recent_folders: Vec<String>,
     /// Whether a new task may choose its sandbox preset on this host.
@@ -623,6 +658,7 @@ mod tests {
 
     fn wire_create(id: u64) -> WireCommand {
         WireCommand::Create {
+            continue_chat: None,
             request: id.into(),
             folder: None,
             sandbox: None,
@@ -681,6 +717,7 @@ mod tests {
             )
             .unwrap(),
             WireCommand::Create {
+                continue_chat: None,
                 request: 1.into(),
                 folder: Some("~/a".into()),
                 sandbox: Some(SandboxPreset::DangerFullAccess),
@@ -693,6 +730,7 @@ mod tests {
         assert_eq!(
             decode(r#"{"type":"create","request":"0000000000000001","model":"glm-5.2"}"#).unwrap(),
             WireCommand::Create {
+                continue_chat: None,
                 request: 1.into(),
                 folder: None,
                 sandbox: None,

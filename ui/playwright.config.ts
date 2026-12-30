@@ -9,6 +9,8 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
+  // The default is half the cores, and the suite then nears the CI job limit.
+  workers: process.env.CI ? 4 : undefined,
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
   use: { baseURL: "http://127.0.0.1:4173", browserName: "chromium" },
   webServer: [

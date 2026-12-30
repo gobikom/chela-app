@@ -12,6 +12,7 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { composeWithFiles } from "../chat/files-prompt";
 import { approvalWaiting } from "./attention";
+import { newHistoryId } from "./chat-history";
 import type { AttachedFile } from "./attach";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 import * as line from "./queue-reducer";
@@ -89,11 +90,13 @@ const REFUSED = new Set(["safety_unavailable", "confirm_required"]);
 /** Messages the person can see waiting: the one a task was started with is on its way, not in the line. */
 export const messagesWaiting = (items: readonly line.QueueItem[]): number => items.filter((item) => line.isMessage(item) && !item.first).length;
 /** A message the bridge holds for a change waits as much as one in the line. */
-export const messagesHeld = (s: Pick<State, "messages">): number => s.messages.filter((m) => m.promptStatus === "held").length;
+export const messagesHeld = (s: Pick<State, "messages">): number => s.messages.filter((m) => livePrompt(m) && m.promptStatus === "held").length;
 /** Whether a message written now waits: a reply is running or owed, or others wait in a line that is moving. */
 export const waitsItsTurn = (busy: boolean, queue: Pick<QueueState, "owed" | "items" | "paused">): boolean =>
   busy || queue.owed || (queue.items.length > 0 && queue.paused === null);
-const onItsWay = (s: State) => s.messages.some((m) => m.promptStatus === "pending" || m.promptStatus === "held");
+// Seeded messages are only shown above the live task; they are not this task's prompts.
+const livePrompt = (m: State["messages"][number]) => m.role === "user" && !m.id.startsWith("m-");
+const onItsWay = (s: State) => s.messages.some((m) => livePrompt(m) && (m.promptStatus === "pending" || m.promptStatus === "held"));
 
 let ids = 0;
 
@@ -146,7 +149,7 @@ function createQueue(task: TaskStore): Queue {
       for (const id of refs) s.dismissNotSent(id);
       return;
     }
-    const prompt = [...s.messages].reverse().find((m) => m.role === "user");
+    const prompt = [...s.messages].reverse().find(livePrompt);
     let owed = get().owed;
     if (prompt && s.messages !== was.messages && !was.messages.some((m) => m.id === prompt.id)) owed = true;
     const started = s.running && !was.running;
@@ -158,11 +161,11 @@ function createQueue(task: TaskStore): Queue {
     if (owed && !s.running && s.strayEnds !== was.strayEnds) { owed = false; lost = true; }
     if (owed && !s.running) {
       const status = prompt?.promptStatus;
-      const gone = was.messages.some((m) => m.role === "user" && !s.messages.some((n) => n.id === m.id));
+      const gone = was.messages.some((m) => livePrompt(m) && !s.messages.some((n) => n.id === m.id));
       if (status === "unknown" || gone || (s.error !== null && s.error !== was.error)) { owed = false; lost = true; }
     }
     // Let go by the bridge after a change: written now, and its reply has not started.
-    if (!s.running && s.messages !== was.messages && s.messages.some((m) => m.promptStatus === "queued" && was.messages.some((w) => w.id === m.id && w.promptStatus === "held"))) owed = true;
+    if (!s.running && s.messages !== was.messages && s.messages.some((m) => livePrompt(m) && m.promptStatus === "queued" && was.messages.some((w) => w.id === m.id && w.promptStatus === "held"))) owed = true;
     const dropped = was.connection === "open" && s.connection !== "open";
     if (dropped) owed = false;
     // The wait for an approval ended with no turn shown (its events were lost): chela may still be replying.
@@ -241,8 +244,10 @@ function createQueue(task: TaskStore): Queue {
     }
   };
 
-  const added = (text: string, files: readonly AttachedFile[]): MessageItem =>
-    line.reduce(get(), { type: "add", id: `q${++ids}`, text, files }).items.at(-1) as MessageItem;
+  const makeAdd = (text: string, files: readonly AttachedFile[]): Extract<Event, { type: "add" }> =>
+    ({ type: "add", id: `q${++ids}`, promptId: newHistoryId(), text, files });
+  const added = (event: Extract<Event, { type: "add" }>): MessageItem =>
+    line.reduce(get(), event).items.at(-1) as MessageItem;
   /** Whether `item`, alone, would be written: the turn and a pause are the caller's to judge. */
   const meetsNothing = (item: MessageItem) =>
     line.nextStep({ ...get(), items: [item], paused: null, busy: false, open: true, editing: null, cancelling: false })?.do === "send";
@@ -282,19 +287,20 @@ function createQueue(task: TaskStore): Queue {
     step,
     pause,
     pick,
-    goesNow: () => meetsNothing(added("", [])),
+    goesNow: () => meetsNothing(added({ type: "add", id: "", promptId: "", text: "", files: [] })),
     add: (text, files) => {
       if (full()) return "full";
-      append(added(text, files));
+      append(added(makeAdd(text, files)));
       return "ok";
     },
     submit: (text, files, sender) => {
       look();
-      const item = added(text, files);
+      const event = makeAdd(text, files);
+      const item = added(event);
       const q = get();
       // With nothing before it, or past a line that is held.
       if ((q.items.length === 0 || q.paused !== null) && !q.busy && sender.online && !sender.blocked && task.getState().connection === "open" && meetsNothing(item)) {
-        dispatch({ type: "add", id: item.id, text, files, front: true });
+        dispatch({ ...event, front: true });
         if (write(item, sender)) return "sent";
         dispatch({ type: "remove", id: item.id });
         return "failed";
@@ -307,7 +313,7 @@ function createQueue(task: TaskStore): Queue {
     addFirst: (text, display, level) => {
       const q = get();
       if (q.items.some((item) => line.isMessage(item) && item.first) || q.written.some((sent) => sent.item.first)) return;
-      dispatch({ type: "add", id: `q${++ids}`, text, files: [], first: { display, level } });
+      dispatch({ ...makeAdd(text, []), first: { display, level } });
     },
     dropFirst: () => dispatch({ type: "items", items: get().items.filter((item) => !(line.isMessage(item) && item.first)) }),
     cancel: (tell) => {
@@ -384,6 +390,8 @@ export function queueOf(task: TaskStore): Queue {
  * each marked as never written (`neverSent` in closed-tasks).
  */
 export function queuedAsMessages(task: TaskStore): ClosedMessage[] {
-  return (queues.get(task)?.store.getState().items ?? []).filter((item): item is MessageItem => line.isMessage(item) && !item.first)
-    .map((item) => ({ id: `waiting-${item.id}`, role: "user" as const, text: composeWithFiles(item.text, item.files), ...NEVER_SENT }));
+  // Home keeps the original until its receipt. A returned first prompt may be back in line after Home let go of it.
+  return (queues.get(task)?.store.getState().items ?? []).filter((item): item is MessageItem => line.isMessage(item) && (!item.first || item.bounced === true))
+    .map((item) => ({ id: `waiting-${item.id}`, promptId: item.promptId, role: "user" as const,
+      text: item.first?.display?.text ?? composeWithFiles(item.text, item.files), ...NEVER_SENT }));
 }

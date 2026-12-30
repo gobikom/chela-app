@@ -1,5 +1,6 @@
 //! The request and reply of the `chat_history` command: a closed set in, a closed set of fixed words out.
 //! Nothing of a chat (text, name, folder, id) is ever part of a reply code, a log line or a `Debug` text.
+use super::resume::{ContinueState, PagePart, Written};
 use super::{
     Entry, HistoryError, NAME_MAX, NUMBER_MAX, Notice, State, Store, Summary, journal, quit,
     valid_id,
@@ -15,6 +16,9 @@ pub(crate) enum Request {
     Put {
         entry: Entry,
         generation: u64,
+        /// For the chat of a task that was open (`resume`); absent for an imported or refreshed one.
+        #[serde(default)]
+        part: Option<PagePart>,
     },
     Remove {
         id: String,
@@ -47,6 +51,10 @@ pub(crate) enum Request {
     ContinueFolder {
         folder: String,
     },
+    /// Whether chela can carry this kept chat on (`resume`).
+    ContinueInfo {
+        id: String,
+    },
     /// Read ticked chats of the latest scan, by their ids (#492). At most `chat_sources::IMPORT_MAX`.
     ImportSources {
         scan: u32,
@@ -69,6 +77,7 @@ impl std::fmt::Debug for Request {
             Self::Sources { .. } => "Request::Sources",
             Self::ImportSources { .. } => "Request::ImportSources",
             Self::ContinueFolder { .. } => "Request::ContinueFolder",
+            Self::ContinueInfo { .. } => "Request::ContinueInfo",
         })
     }
 }
@@ -88,6 +97,7 @@ impl Request {
             Self::Sources { .. } => "sources",
             Self::ImportSources { .. } => "import_sources",
             Self::ContinueFolder { .. } => "continue_folder",
+            Self::ContinueInfo { .. } => "continue_info",
         }
     }
 }
@@ -109,6 +119,13 @@ pub(crate) enum Reply {
         entry: Box<Entry>,
     },
     Saved,
+    /// The actual row written for a journaled close, or none for an empty task.
+    #[serde(rename = "saved_part")]
+    SavedPart {
+        entry: Option<Box<Summary>>,
+    },
+    /// Written, as a row of its own beside the chat (`resume::Written::Apart`).
+    SavedApart,
     /// The write was dropped on purpose (removed, cleared or from before a Clear): not a failure.
     Stale,
     Removed,
@@ -142,6 +159,13 @@ pub(crate) enum Reply {
     ContinueFolder {
         folder: Option<String>,
     },
+    /// The answer to `continue_info`: a fixed word and the folder's short name, never chela's id or a full path.
+    ContinueInfo {
+        state: ContinueState,
+        folder: Option<String>,
+        /// What the copy box's folder chip may start on (`~/Work/shop`), as `continue_folder` answers.
+        chip: Option<String>,
+    },
     /// More chats than one import request takes: none was read.
     TooMany,
     /// A scan or an import is already running.
@@ -174,7 +198,8 @@ impl Reply {
         match self {
             Self::Ok { .. } => "ok",
             Self::Chat { .. } => "chat",
-            Self::Saved => "saved",
+            Self::Saved | Self::SavedPart { .. } => "saved",
+            Self::SavedApart => "saved_apart",
             Self::Stale => "stale",
             Self::Removed => "removed",
             Self::Cleared { .. } => "cleared",
@@ -190,6 +215,7 @@ impl Reply {
             Self::Busy => "busy",
             Self::Imported { .. } => "imported",
             Self::ContinueFolder { .. } => "continue_folder",
+            Self::ContinueInfo { .. } => "continue_info",
             Self::TooMany => "too_many",
         }
     }
@@ -241,19 +267,45 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
     match request {
         Request::List { .. } => match store.list(st) {
             Ok(listing) => Reply::Ok {
-                entries: listing.entries.iter().map(Entry::summary).collect(),
+                entries: listing
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        let mut summary = Entry::summary(entry);
+                        summary.cut = store.cut(&summary.id);
+                        summary
+                    })
+                    .collect(),
                 notice: Notice::word(st.notice()),
                 generation: st.generation(),
                 restored: st.restored(),
             },
             Err(e) => failed(e),
         },
-        Request::Put { entry, generation } => {
+        Request::Put {
+            entry,
+            generation,
+            part,
+        } => {
             // The host is the one authority: a write from before the last Clear is dropped here.
             if generation != st.generation() {
                 return Reply::Stale;
             }
-            store.put(st, &entry).map_or_else(failed, |()| Reply::Saved)
+            match part {
+                Some(part) => store
+                    .put_part(st, &entry, &part, journal::flush)
+                    .map_or_else(failed, |written| match written {
+                        Written::Chat => Reply::SavedPart {
+                            entry: store.get(&entry.id).ok().map(|saved| {
+                                let mut summary = saved.summary();
+                                summary.cut = store.cut(&entry.id);
+                                Box::new(summary)
+                            }),
+                        },
+                        Written::Apart => Reply::SavedApart,
+                    }),
+                None => store.put(st, &entry).map_or_else(failed, |()| Reply::Saved),
+            }
         }
         Request::Remove { id } => store
             .remove(st, &id)
@@ -267,6 +319,15 @@ pub(crate) fn handle(store: &Store, st: &mut State, request: Request) -> Reply {
             match outcome {
                 Ok(()) => Reply::Cleared { generation },
                 Err(_) => Reply::NotCleared { generation },
+            }
+        }
+        Request::ContinueInfo { id } => {
+            let (state, folder) = store.continue_state(&id);
+            // The chip needs the home folder and the folder policy: the command adds it, off this lock.
+            Reply::ContinueInfo {
+                state,
+                folder,
+                chip: None,
             }
         }
         Request::QuitReady { .. } => {

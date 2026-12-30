@@ -328,6 +328,26 @@ fn startup_json(line: &str) -> std::io::Result<Value> {
     })
 }
 
+/// Why chela would not carry a conversation on. Matched as chela's exact code and whole text, with the very id the
+/// bridge asked for (chela 1.64.0); anything else is an ordinary startup failure.
+pub const CONTINUE_UNKNOWN: &str = "chela does not have this conversation for this folder";
+pub const CONTINUE_IN_USE: &str = "this conversation is open in another chela";
+
+fn refuses_continue(v: &Value, session: &str) -> Option<&'static str> {
+    if v["type"] != "error" || v["code"] != "session-select-failed" {
+        return None;
+    }
+    let message = v["message"].as_str()?;
+    let rest = message
+        .strip_prefix("--continue: session ")?
+        .strip_prefix(session)?;
+    match rest {
+        " does not exist for this working directory" => Some(CONTINUE_UNKNOWN),
+        " is in use by another live chela process" => Some(CONTINUE_IN_USE),
+        _ => None,
+    }
+}
+
 /// How long, and how many lines, the bridge still reads chela's stdout after a failed write of
 /// the auth line or the probe, looking for a sign-in cause ([`codes::sign_in_cause`]).
 const AFTER_WRITE_WAIT: Duration = Duration::from_secs(2);
@@ -348,7 +368,9 @@ async fn after_failed_write<R: tokio::io::AsyncBufRead + Unpin>(
     lines: &mut R,
     cause: &mut Option<&'static str>,
     failed: std::io::Error,
+    continuing: Option<&str>,
 ) -> Box<dyn std::error::Error + Send + Sync> {
+    let mut refused = None;
     let read = async {
         for _ in 0..AFTER_WRITE_LINES {
             let Ok(Some(line)) = startup_line(lines).await else {
@@ -360,12 +382,18 @@ async fn after_failed_write<R: tokio::io::AsyncBufRead + Unpin>(
             if let Some(found) = sign_in_error(&event) {
                 cause.get_or_insert(found);
             }
+            if let Some(why) = continuing.and_then(|session| refuses_continue(&event, session)) {
+                refused = Some(why);
+            }
             if event["type"] == "process_end" {
                 return;
             }
         }
     };
     let _ = tokio::time::timeout(AFTER_WRITE_WAIT, read).await;
+    if let Some(why) = refused {
+        return error(why).into();
+    }
     match cause.and_then(codes::sign_in_cause) {
         Some(found) => error(&format!("chela ended before readiness: {found}")).into(),
         None => failed.into(),
@@ -471,6 +499,8 @@ pub(crate) struct Handshake {
     pub(crate) set_model: Option<bool>,
     /// The task was started with `--policy allow-all`: its `process_start` must bear that out.
     allow_all: bool,
+    /// The conversation chela was told to carry on (`--continue`), to read its refusal. Never logged.
+    continuing: Option<String>,
 }
 
 /// What [`prepare`] will need to know about `executable`, asked ahead of it: `doctor` can take
@@ -607,6 +637,7 @@ pub(crate) fn prepare_resumable(
         channel,
         set_model,
         allow_all: sandbox == Some(SandboxPreset::AllowAll),
+        continuing: resume.session.map(str::to_owned),
     };
     Ok((pending.owner, handshake))
 }
@@ -1116,6 +1147,7 @@ impl Handshake {
             executable,
             self.channel,
             self.allow_all,
+            self.continuing.as_deref(),
             signer,
             self.write_timeout,
             &mut cause,
@@ -1166,11 +1198,13 @@ async fn handoff(
     ))
 }
 
+#[allow(clippy::too_many_arguments)] // one start, one call site each
 async fn ready(
     rx: Receiver<std::result::Result<Handoff, io::ErrorKind>>,
     executable: &Path,
     channel: Channel,
     allow_all: bool,
+    continuing: Option<&str>,
     signer: Signer,
     write_timeout: Duration,
     cause: &mut Option<&'static str>,
@@ -1190,7 +1224,7 @@ async fn ready(
         }
         .await;
         if let Err(failed) = written {
-            return Err(after_failed_write(&mut lines, cause, failed).await);
+            return Err(after_failed_write(&mut lines, cause, failed, continuing).await);
         }
         let first = startup_line(&mut lines)
             .await?
@@ -1226,6 +1260,9 @@ async fn ready(
         }
         while let Some(line) = startup_line(&mut lines).await? {
             let event = startup_json(&line)?;
+            if let Some(why) = continuing.and_then(|session| refuses_continue(&event, session)) {
+                return Err(error(why).into());
+            }
             match event["type"].as_str().unwrap_or_default() {
                 "input_ack" if event["input_id"] == "probe-0" => {
                     // A fixed code, never chela's own reason text (#200).
@@ -2697,7 +2734,7 @@ exec cat > /dev/null
         for (out, expected) in cases {
             let mut lines = out.as_bytes();
             let mut cause = None;
-            let err = after_failed_write(&mut lines, &mut cause, broken_pipe())
+            let err = after_failed_write(&mut lines, &mut cause, broken_pipe(), None)
                 .await
                 .to_string();
             match expected {
@@ -2708,14 +2745,14 @@ exec cat > /dev/null
         }
         // A cause already recorded before the write failed also stands.
         let mut cause = Some("token_expired");
-        let err = after_failed_write(&mut &b""[..], &mut cause, broken_pipe()).await;
+        let err = after_failed_write(&mut &b""[..], &mut cause, broken_pipe(), None).await;
         assert_eq!(
             err.to_string(),
             "chela ended before readiness: token_expired"
         );
         // A recorded cause that is not a sign-in one does not.
         let mut cause = Some("usage");
-        let err = after_failed_write(&mut &b""[..], &mut cause, broken_pipe()).await;
+        let err = after_failed_write(&mut &b""[..], &mut cause, broken_pipe(), None).await;
         assert_eq!(err.to_string(), broken_pipe().to_string());
     }
 
@@ -2726,7 +2763,7 @@ exec cat > /dev/null
         let mut lines = BufReader::new(rx);
         let mut cause = None;
         let started = tokio::time::Instant::now();
-        let err = after_failed_write(&mut lines, &mut cause, broken_pipe()).await;
+        let err = after_failed_write(&mut lines, &mut cause, broken_pipe(), None).await;
         assert_eq!(err.to_string(), broken_pipe().to_string());
         assert!(started.elapsed() >= AFTER_WRITE_WAIT);
         assert!(started.elapsed() < AFTER_WRITE_WAIT + Duration::from_millis(1));

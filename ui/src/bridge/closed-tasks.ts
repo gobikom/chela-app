@@ -10,7 +10,7 @@ export const CLOSED_LIMIT = 50;
 /** The most UTF-8 text one kept chat may hold. */
 export const CLOSED_CHAT_BYTES = 2 * 1024 * 1024;
 
-export type ClosedMessage = Pick<Message, "id" | "role" | "text" | "incomplete" | "promptStatus" | "note">;
+export type ClosedMessage = Pick<Message, "id" | "promptId" | "role" | "text" | "incomplete" | "promptStatus" | "note">;
 /**
  * How a saved chat marks a message that was never written. The stored chat refuses fields and values it does not know, so
  * it is said with two it has, in a pair nothing else makes on a message of the person's (only a reply is `incomplete`).
@@ -38,6 +38,8 @@ export type ClosedTask = {
   origin?: string;
   /** Imported rows only: older messages were dropped to fit the byte cap. */
   truncated?: boolean;
+  /** The newest part was too long to keep: messages are missing at the end. */
+  cut?: true;
   /** The id of this chat in the desktop's history store (#483); none while it is only in memory. */
   historyId?: string;
   /** The desktop could not write this chat; it stays in memory until the app closes (#483). */
@@ -47,6 +49,16 @@ export type ClosedTask = {
 };
 
 const encoder = new TextEncoder();
+
+/** The messages a closed chat keeps, as it keeps them. */
+export function keptMessages(messages: readonly Message[]): ClosedMessage[] {
+  return messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
+    .map(({ id, promptId, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
+      id, role, text, ...(promptId && { promptId }), ...(incomplete === true && { incomplete }),
+      // One the bridge still held for a Safety change was never written.
+      ...(promptStatus === "held" ? NEVER_SENT : promptStatus && { promptStatus }), ...(note && { note }),
+    }));
+}
 
 /** Whether a chat's text is within the byte cap, so the whole chat can be kept. */
 export function fitsCap(messages: readonly { text: string }[]): boolean {
@@ -62,13 +74,14 @@ function bytes(messages: readonly { text: string }[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "truncated" | "unsaved" | "unloaded" | "recovered"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "unsaved" | "unloaded" | "recovered"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;
   getState: () => readonly ClosedTask[];
   /** Keeps the chat of a task that just closed; a task with no text is not kept. Newest first, oldest evicted. */
   add: (input: ClosedInput) => void;
+  replaceSaved: (row: ClosedTask) => void;
   remove: (id: TaskId) => void;
   /** Keeps an imported chat as a row (same list, same cap). Returns its row id. */
   addImported: (input: ImportedInput) => TaskId;
@@ -78,6 +91,8 @@ export type ClosedTasks = {
   load: (rows: readonly ClosedTask[]) => void;
   /** Gives a listed row its messages once the host has read the chat (#511). A row that is gone or already loaded is left alone. */
   fill: (id: TaskId, messages: readonly ClosedMessage[]) => void;
+  /** Drops a row's messages so the host's copy, which is the whole chat, is read when it is opened. */
+  unload: (id: TaskId) => void;
   /** Ties a row to its stored chat. */
   setHistoryId: (id: TaskId, historyId: string) => void;
   /** Marks a row the desktop could not save (or clears the mark once it could). */
@@ -92,7 +107,11 @@ function newestFirst(a: ClosedTask, b: ClosedTask): number {
   return b.closedAt - a.closedAt || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
 }
 
-export function createClosedTasks(): ClosedTasks {
+export function createClosedTasks(protectedIds: () => ReadonlySet<string> = () => new Set()): ClosedTasks {
+  const cap = (rows: ClosedTask[]) => {
+    const held = protectedIds();
+    return rows.sort(newestFirst).filter((row, at) => at < CLOSED_LIMIT || (row.historyId !== undefined && held.has(row.historyId)));
+  };
   let list: readonly ClosedTask[] = [];
   let imports = 0;
   const listeners = new Set<() => void>();
@@ -103,13 +122,9 @@ export function createClosedTasks(): ClosedTasks {
     add: ({ messages, closedAt, ...row }) => {
       // An interrupted reply with no text stays (it says so); a task with no text at all is not kept.
       if (!messages.some((message) => message.text.trim() !== "")) return;
-      const kept = messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
-        .map(({ id, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
-          id, role, text, ...(incomplete === true && { incomplete }), // One the bridge still held for a Safety change was never written.
-          ...(promptStatus === "held" ? NEVER_SENT : promptStatus && { promptStatus }), ...(note && { note }),
-        }));
+      const kept = keptMessages(messages);
       const entry: ClosedTask = { ...row, source: "closed", closedAt: closedAt ?? Date.now(), messages: bytes(kept) > CLOSED_CHAT_BYTES ? null : kept };
-      set([entry, ...list.filter((old) => old.id !== row.id)].sort(newestFirst).slice(0, CLOSED_LIMIT));
+      set(cap([entry, ...list.filter((old) => old.id !== row.id)]));
     },
     addImported: ({ historyId, source, messages, truncated, importId, origin, importedAt, name, folder }) => {
       imports += 1;
@@ -119,7 +134,7 @@ export function createClosedTasks(): ClosedTasks {
         closedAt: importedAt ?? Date.now(), messages: messages.map(({ id: mid, role, text }): ClosedMessage => ({ id: mid, role, text })),
         truncated, ...(importId !== undefined && { importId }), ...(origin !== undefined && { origin }), ...(historyId !== undefined && { historyId }),
       };
-      set([entry, ...list].sort(newestFirst).slice(0, CLOSED_LIMIT));
+      set(cap([entry, ...list]));
       return id;
     },
     replaceImported: (id, { messages, truncated }) => {
@@ -140,13 +155,17 @@ export function createClosedTasks(): ClosedTasks {
         return next;
       }));
     },
+    unload: (id) => {
+      if (list.some((row) => row.id === id && row.messages !== null)) set(list.map((row) => row.id === id && row.messages !== null ? { ...row, messages: [], unloaded: true } : row));
+    },
+    replaceSaved: (row) => set(cap([row, ...list.filter((old) => old.historyId !== row.historyId)])),
     remove: (id) => { if (list.some((row) => row.id === id)) set(list.filter((row) => row.id !== id)); },
     load: (rows) => {
       // A row already here (kept this session before the list came back) wins over its stored copy.
       const known = new Set(list.map((row) => row.historyId).filter((id) => id !== undefined));
       const fresh = rows.filter((row) => row.historyId === undefined || !known.has(row.historyId));
       if (fresh.length === 0) return;
-      set([...list, ...fresh].sort(newestFirst).slice(0, CLOSED_LIMIT));
+      set(cap([...list, ...fresh]));
     },
     setHistoryId: (id, historyId) => {
       if (list.some((row) => row.id === id && row.historyId !== historyId)) set(list.map((row) => row.id === id ? { ...row, historyId } : row));

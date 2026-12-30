@@ -644,6 +644,22 @@ fn prepare_driver(
     // Chela is asked for the id of a chat's conversation, so it can be continued: by a change of its
     // Safety while it runs (#559) and by the host once it is closed. Never for a bot.
     let changes = wire::SANDBOX_CHOICE && sandbox.is_some();
+    // A kept chat is carried on only in the very folder chela ran it in, and never for a bot.
+    let continued = match &start.continuing {
+        Some(continuing) => {
+            let session = crate::safety::SessionId::parse(continuing.session());
+            let same = start
+                .folder
+                .as_ref()
+                .is_some_and(|folder| folder.path() == continuing.folder());
+            Some(
+                session
+                    .filter(|_| same && !start.bot)
+                    .ok_or_else(|| crate::error(CANNOT_CONTINUE))?,
+            )
+        }
+        None => None,
+    };
     let id_file = (!start.bot).then(crate::safety::IdFile::new).flatten();
     let id_path = id_file.as_ref().map(crate::safety::IdFile::path);
     let (owner, handshake) = wire::prepare_resumable(
@@ -657,7 +673,7 @@ fn prepare_driver(
         start.checked.clone(),
         wire::Resume {
             id_file: id_path.as_deref(),
-            session: None,
+            session: continued.as_ref().map(crate::safety::SessionId::as_str),
         },
     )?;
     // What the header says follows the channel chela was actually started with, not the wish: it
@@ -668,6 +684,7 @@ fn prepare_driver(
         attempt: attempt.clone(),
         handshake,
         id_file,
+        continued,
     };
     let relaunch = changes.then(|| Changes {
         relaunch: Arc::new(crate::safety::Relaunch {
@@ -695,11 +712,15 @@ fn prepare_driver(
             launched: Box::new(Launched {
                 folder: cwd,
                 changes: relaunch,
+                continuing: start.continuing.clone(),
             }),
         },
         pending,
     ))
 }
+
+/// A continuation that does not fit the start it came with; the host never makes one.
+const CANNOT_CONTINUE: &str = "this chat cannot be continued here";
 
 /// The stop capability for one prepared start. Not `Clone`. Dropping it stops chela
 /// (never blocks); [`Startup::stop`] and [`Startup::stop_blocking`] also report how
@@ -720,6 +741,8 @@ struct Launched {
     folder: crate::folder::Pinned,
     /// Set where the task's Safety can be changed while it runs (#559).
     changes: Option<Changes>,
+    /// The kept chat the task carries on.
+    continuing: Option<crate::journal::Continuation>,
 }
 
 struct Changes {
@@ -836,8 +859,15 @@ impl Startup {
                     session: ready.session,
                     bot: changes.bot,
                 },
+                self.launched.continuing,
             ),
-            None => lifecycle::spawn_known(wire, self.info, self.root, ready.session),
+            None => lifecycle::spawn_known(
+                wire,
+                self.info,
+                self.root,
+                ready.session,
+                self.launched.continuing,
+            ),
         }
     }
 }
@@ -902,6 +932,8 @@ struct PendingDriver {
     handshake: wire::Handshake,
     /// Where chela writes its session id; removed once read.
     id_file: Option<crate::safety::IdFile>,
+    /// The id chela was started with to carry a conversation on.
+    continued: Option<crate::safety::SessionId>,
 }
 
 impl PendingDriver {
@@ -910,7 +942,10 @@ impl PendingDriver {
         let set_model = self.handshake.set_model;
         let (events, start, input) = self.handshake.run().await?;
         Ok(ReadyDriver {
-            session: self.id_file.and_then(crate::safety::IdFile::read),
+            session: self
+                .id_file
+                .and_then(crate::safety::IdFile::read)
+                .or(self.continued),
             approval_channel,
             set_model,
             attempt: self.attempt,

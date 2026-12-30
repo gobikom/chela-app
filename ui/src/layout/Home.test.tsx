@@ -199,7 +199,7 @@ it("Send creates the task with the chosen folder, Safety and (non-default) model
   expect(task(second).sent).toHaveLength(0);
   act(() => task(second).onopen?.());
   const prompts = task(second).sent.map((line) => JSON.parse(line) as { type: string; text?: string });
-  expect(prompts).toEqual([{ type: "managed_prompt", id: 1, text: "Tidy this folder", limit: { sandbox: "read-only", ask: false } }]);
+  expect(prompts).toEqual([{ type: "managed_prompt", id: 1, prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), text: "Tidy this folder", limit: { sandbox: "read-only", ask: false } }]);
   // Delivered once: a re-render or reconnect does not send it again.
   act(() => task(second).frame({ type: "turn_started" }));
   expect(task(second).sent).toHaveLength(1);
@@ -254,6 +254,26 @@ it("if the first prompt cannot be written, the task shows a read-only Message no
   const card = document.querySelector("[data-not-sent]")!;
   expect(card).toHaveTextContent(en["notsent.title"]);
   expect(card.querySelector("[data-held-text]")).toHaveTextContent("Tidy this folder");
+});
+
+it("closing before the first prompt is written keeps the unsent card, not an empty Earlier chat", async () => {
+  const { management, task } = managed({ recent_folders: ["~/shop"] }, []);
+  const u = user();
+  await startFromHome(u, { screen, within }, "~/shop", "Keep my first message");
+  const { request } = sentCreate(management);
+  act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [{ task: first, request, phase: "ready" }], sandbox_choice: true }));
+  const socket = task(first);
+  expect(socket.sent).toEqual([]);
+  await u.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
+  act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+  act(() => management.frame({ type: "snapshot", tasks: [] }));
+  await flushUi();
+  expect(socket.sent).toEqual([]);
+  expect(document.querySelector("[data-closed-task]")).toBeNull();
+  const card = document.querySelector("[data-not-sent]")!;
+  expect(card).toHaveTextContent(en["notsent.title"]);
+  expect(card.querySelector("[data-held-text]")).toHaveTextContent("Keep my first message");
 });
 
 it("a recent folder with a no-break or ideographic space (Thai, Japanese) keeps the snapshot: the manager stays ready, its name falls back", async () => {

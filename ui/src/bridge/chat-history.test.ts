@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
+import { clearHistory, continueInfo, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory, type HistoryEntry } from "./chat-history";
 
 const w = window as unknown as { __TAURI_INTERNALS__?: unknown };
 afterEach(() => { delete w.__TAURI_INTERNALS__; });
@@ -16,6 +17,14 @@ const stored = (n: number, extra: object = {}) => ({
 const entry = (n: number): HistoryEntry => stored(n) as unknown as HistoryEntry;
 
 describe("chat-history bridge", () => {
+  it("sends the shared close request and reads the committed row", async () => {
+    const fixture = JSON.parse(readFileSync("../contract/fixtures/task/history-close.json", "utf8"));
+    const { messages, ...fields } = fixture.entry;
+    const summary = { ...fields, messageCount: messages.length };
+    const invoke = desktop({ outcome: "saved_part", entry: summary });
+    expect(await putHistory(fixture.entry, fixture.generation, fixture.part)).toEqual({ outcome: "saved", entry: summary });
+    expect(invoke).toHaveBeenCalledWith("chat_history", { request: fixture });
+  });
   it("is memory-only on plain web: no call, every answer says so", async () => {
     expect(await listHistory()).toBeNull();
     expect(await putHistory(entry(1), 0)).toBe("not_saved");
@@ -73,6 +82,15 @@ describe("chat-history bridge", () => {
     expect(await getHistory(id(1))).toBe("failed");
     delete w.__TAURI_INTERNALS__;
     expect(await getHistory(id(1))).toBe("failed");
+  });
+
+  it("lists the mark of a chat whose newest part is missing, only when the host says true", async () => {
+    const row = (n: number, cut: unknown) => ({ ...stored(n, { cut }), messages: undefined });
+    desktop({ outcome: "ok", notice: "none", entries: [row(1, true), row(2, "yes")] });
+    const listing = await listHistory();
+    if (listing === null || listing === "unavailable") throw new Error("expected a listing");
+    expect(listing.entries[0]!.cut).toBe(true);
+    expect(listing.entries[1]).not.toHaveProperty("cut");
   });
 
   it("reads an unknown notice as none and an unknown put answer as not saved", async () => {
@@ -160,4 +178,23 @@ describe("origin of an imported chat (#492)", () => {
     const sent = invoke.mock.calls.map(([, args]) => (args as { request: unknown }).request);
     expect(sent).toEqual([{ action: "label", id: id(1), number: 2, name: "Name" }, { action: "label", id: id(1), number: 3, name: null }, { action: "dismiss_restored" }, { action: "dismiss_restored", id: id(2) }]);
   });
+});
+
+it("asks whether a chat can be carried on by history id only, and reads anything unexpected as no", async () => {
+  const invoke = desktop({ outcome: "continue_info", state: "yes", folder: "shop", chip: "~/shop" });
+  expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop", chip: "~/shop" });
+  expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "continue_info", id: id(1) } });
+  desktop({ outcome: "continue_info", state: "gone", folder: null });
+  expect(await continueInfo(id(1))).toEqual({ state: "gone", folder: null, chip: null });
+  for (const answer of [{ outcome: "continue_info", state: "maybe" }, { outcome: "failed" }, null, "yes"]) {
+    desktop(answer);
+    expect(await continueInfo(id(1))).toEqual({ state: "no", folder: null, chip: null });
+  }
+  // A chip with a hidden character, or that is no text, is not taken.
+  for (const chip of ["~/sh\u202eop", 7, ""]) {
+    desktop({ outcome: "continue_info", state: "yes", folder: "shop", chip });
+    expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop", chip: null });
+  }
+  delete w.__TAURI_INTERNALS__;
+  expect(await continueInfo(id(1))).toEqual({ state: "no", folder: null, chip: null });
 });

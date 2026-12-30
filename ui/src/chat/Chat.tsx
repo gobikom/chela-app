@@ -15,6 +15,7 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutE
 import { useTranslation } from "react-i18next";
 import type { Client } from "../bridge/client";
 import { approvalWaiting } from "../bridge/attention";
+import { neverSent } from "../bridge/closed-tasks";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
 import { AttachContext, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, SentFiles, useAttachments, type Attachments } from "../layout/AttachFiles";
@@ -201,6 +202,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const isLast = useAuiState((s) => s.message.isLast);
   const turn = useContext(TurnContext);
   const user = who === "chat.you";
+  const notWritten = neverSent({ role: user ? "user" : "assistant", incomplete, promptStatus });
   // The turn's steps sit above the text of the last reply; the copy row waits until that reply is whole.
   // After the turn ended, the summary stays with the reply it belongs to, even when a later message (a refused prompt) follows it.
   const id = useAuiState((s) => s.message.id);
@@ -224,7 +226,8 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
       {failure ? (
         <ErrorCard reason={failure} detail={failureDetail ?? null} replyNumber={replyNumber} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} canChangeHere={canChangeHere} />
-      ) : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
+      ) : notWritten ? <p data-never-sent className="text-xs text-warn">{t("chat.prompt_not_sent")}</p>
+        : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
       {note && <p className="text-xs text-muted" data-prompt-note>{t(noteKey(note))}</p>}
       {/* Status by exception (#467): a sent message says nothing. Only "not sure it was sent" is worth a line. */}
       {promptStatus === "unknown" && <p className="text-xs text-muted">{t("chat.prompt_unknown")}</p>}
@@ -250,7 +253,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
  * Returns what the client returned; the bubble is added here when the client does not add it itself. `limit` is the loosest
  * Safety level it may be written at.
  */
-function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void, files: readonly AttachedFile[], limit: SafetyLevel | null): boolean | "too_long" {
+function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnType<typeof useOwnerStore>, typed: string, onSkill: (name: string | null) => void, files: readonly AttachedFile[], limit: SafetyLevel | null, promptId: string): boolean | "too_long" {
   const info = owner.getState().taskInfo;
   const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info));
   onSkill(skill ?? null);
@@ -258,9 +261,9 @@ function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnTyp
   // With files the message keeps what was sent; the bubble draws the typed words and the files.
   const display: PromptDisplay | undefined = files.length > 0 ? { text: composeWithFiles(typed, files), files: { typed, list: files } }
     : skill === undefined ? undefined : { text: typed };
-  if (client.sendPrompt) return client.sendPrompt(body, display, skill, limit);
+  if (client.sendPrompt) return client.sendPrompt(body, display, skill, limit, promptId);
   const sent = client.send({ type: "prompt", text: body, ...(skill !== undefined && { skill }) });
-  if (sent === true) owner.getState().addUser(display?.text ?? typed, undefined, undefined, undefined, display?.files);
+  if (sent === true) owner.getState().addUser(display?.text ?? typed, undefined, undefined, undefined, display?.files, promptId);
   return sent;
 }
 
@@ -378,6 +381,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Only the newest managed prompt is active: a late receipt for an older one just updates its bubble.
   let promptProgress: Message["promptStatus"];
   for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.id.startsWith("m-")) continue;
     promptProgress = messages[i]?.promptStatus;
     if (promptProgress) break;
   }
@@ -560,14 +564,14 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   }, [firstPrompt, firstPromptDisplay, firstPromptLevel, firstPromptSent, firstPromptFailed, connection, stopped, online, interactive, queue, sender, onFirstPromptFailed]);
   const writeFirst = (item: MessageItem): string | null => {
     const display = item.first!.display;
-    const sent = client.sendPrompt ? client.sendPrompt(item.text, display, undefined, item.limit) : client.send({ type: "prompt", text: item.text });
+    const sent = client.sendPrompt ? client.sendPrompt(item.text, display, undefined, item.limit, item.promptId) : client.send({ type: "prompt", text: item.text });
     if (sent !== true) { onFirstPromptFailed?.(); return null; }
     if (client.sendPrompt) {
       const id = owner.getState().messages.at(-1)!.id;
       onFirstPromptSent?.(id);
       return id;
     }
-    const id = owner.getState().addUser(display?.text ?? item.text, undefined, display?.note, display?.earlier, display?.files);
+    const id = owner.getState().addUser(display?.text ?? item.text, undefined, display?.note, display?.earlier, display?.files, item.promptId);
     onFirstPromptDone?.("queued");
     return id;
   };
@@ -605,7 +609,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const settledLevel = useOwner((s) => (s.safety?.changeable && !s.safety.pending && !s.safety.changing ? s.safety.level : undefined));
   const askReason = useAskHeldReason(canChangeSafety);
   const askNoticeId = `${composerId}-ask`;
-  const canRetry = connection === "open" && !holding && online && !askBlocked && !changingSafety && !messages.some((m) => m.promptStatus === "pending");
+  const promptPending = messages.some((m) => !m.id.startsWith("m-") && m.promptStatus === "pending");
+  const canRetry = connection === "open" && !holding && online && !askBlocked && !changingSafety && !promptPending;
   const note =
     queueFull ? t("queue.full", { max: MAX_QUEUED })
     : !interactive || stopped !== null ? null
@@ -699,7 +704,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   outlet.current = {
     message: (item) => {
       if (item.first) return writeFirst(item);
-      return sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files, item.limit) === true ? owner.getState().messages.at(-1)?.id ?? "" : null;
+      return sendTyped(client, owner, item.text, (name) => { lastSkill.current = name; }, item.files, item.limit, item.promptId) === true ? owner.getState().messages.at(-1)?.id ?? "" : null;
     },
     model: switchModel,
     safety: sendSafety,
@@ -915,7 +920,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
               </WordsNeeded>
             ) : !busy ? (
               <WordsNeeded needed={attach.files.length > 0 && !inputDisabled}>
-                <ComposerPrimitive.Send asChild disabled={inputDisabled || messages.some((m) => m.promptStatus === "pending")}>
+                <ComposerPrimitive.Send asChild disabled={inputDisabled || promptPending}>
                   <Button shape="round">
                     <span className="sr-only">{t("chat.send")}</span>
                     <SendGlyph />

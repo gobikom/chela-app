@@ -2,9 +2,9 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { useTranslation } from "react-i18next";
 import {
   clearHistory, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, newHistoryId, putHistory, quitReady, removeHistory,
-  type HistoryEntry, type HistoryNotice, type StoredMessage, type StoredSummary,
+  type HistoryEntry, type HistoryNotice, type PagePart, type PutOutcome, type StoredMessage, type StoredSummary,
 } from "../bridge/chat-history";
-import { fitsCap, useClosedTasks, type ClosedInput, type ClosedMessage, type ClosedTask, type ClosedTasks } from "../bridge/closed-tasks";
+import { fitsCap, keptMessages, useClosedTasks, type ClosedInput, type ClosedMessage, type ClosedTask, type ClosedTasks } from "../bridge/closed-tasks";
 import type { TaskId } from "../bridge/management";
 import { Button } from "../ui/Button";
 import { Notice } from "../ui/Notice";
@@ -91,6 +91,7 @@ function rowOf(chat: StoredSummary): ClosedTask {
     // The list carries no text (#511): the messages come with `load` when the chat is opened.
     messages: chat.tooLong ? null : [], historyId: chat.id, ...(!chat.tooLong && { unloaded: true as const }),
     ...(chat.truncated && { truncated: true }),
+    ...(chat.cut && { cut: true as const }),
     ...(chat.origin !== undefined && { origin: chat.origin }),
     // A chat too long to keep is not a restored one in the page's words (#547): its row and its view say only "too long to keep".
     ...(chat.recovered === true && !chat.tooLong && { recovered: true as const }),
@@ -113,6 +114,17 @@ function build(row: ClosedTask): HistoryEntry {
   };
 }
 
+/** A task being closed: `whole` when the page has seen everything it said. */
+export type TaskClose = ClosedInput & { whole?: boolean };
+type Write = { entry: HistoryEntry; part?: PagePart };
+
+/** Over what one chat may hold, the oldest messages go, never the whole text. */
+function newest<T extends { text: string }>(messages: readonly T[]): readonly T[] {
+  let from = 0;
+  while (from < messages.length - 1 && !fitsCap(messages.slice(from))) from += 1;
+  return messages.slice(from);
+}
+
 export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   const [mode, setMode] = useState<Mode>("pending");
   const [hostNotice, setHostNotice] = useState<HistoryNotice>("none");
@@ -132,7 +144,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     listed.current = { promise: new Promise<void>((resolve) => { done = resolve; }), done };
   }
   // The ONE write queue: the latest entry per chat, written one at a time. An entry leaves it when it is written or dropped.
-  const queued = useRef(new Map<string, HistoryEntry>());
+  const queued = useRef(new Map<string, Write>());
   const running = useRef(false);
   const waiters = useRef<(() => void)[]>([]);
   // The host's write generation as the page last saw it (list, clear). A write from before a Clear is dropped by the host.
@@ -140,13 +152,20 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   // While the host clears, the queue waits; it resumes with the generation the Clear returned.
   const clearing = useRef(false);
 
+  const cleared = useRef(new Set<string>());
+
   const rowFor = useCallback((historyId: string) => closedTasks.getState().find((row) => row.historyId === historyId), [closedTasks]);
 
-  const settle = useCallback((entry: HistoryEntry, result: "saved" | "stale" | "not_saved") => {
+  const settle = useCallback((entry: HistoryEntry, result: PutOutcome, part?: PagePart) => {
     // Dropped on purpose (removed or cleared): not a failure, nothing to show.
     if (result === "stale") return;
     const row = rowFor(entry.id);
-    if (row) closedTasks.markUnsaved(row.id, result === "not_saved");
+    if (typeof result === "object" && result.entry) {
+      if (row || part?.promptIds.length === 0) closedTasks.replaceSaved({ ...rowOf(result.entry), ...(row && { id: row.id }) });
+    } else if (row) {
+      closedTasks.markUnsaved(row.id, result === "not_saved");
+      if (result === "saved" && part) closedTasks.unload(row.id);
+    }
     setFailed((now) => {
       if ((result === "not_saved") === now.has(entry.id)) return now;
       const next = new Set(now);
@@ -160,18 +179,21 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     running.current = true;
     await listed.current?.promise;
     for (let next = queued.current.entries().next(); !next.done && !clearing.current; next = queued.current.entries().next()) {
-      const [id, entry] = next.value;
+      const [id, { entry, part }] = next.value;
       queued.current.delete(id);
       if (modeRef.current !== "kept") continue;
       // The wrapper answers instead of throwing; a throw anyway is a failed save, never a stuck queue.
-      settle(entry, await putHistory(entry, generation.current).catch(() => "not_saved" as const));
+      const sentIn = generation.current;
+      const answer = part ? putHistory(entry, sentIn, part) : putHistory(entry, sentIn);
+      const result = await answer.catch(() => "not_saved" as const);
+      if (generation.current === sentIn) settle(entry, result, part);
     }
     running.current = false;
     if (queued.current.size === 0) waiters.current.splice(0).forEach((resume) => resume());
   }, [settle]);
 
-  const persist = useCallback((entry: HistoryEntry) => {
-    queued.current.set(entry.id, entry);
+  const persist = useCallback((entry: HistoryEntry, part?: PagePart) => {
+    queued.current.set(entry.id, { entry, ...(part && { part }) });
     void pump();
   }, [pump]);
 
@@ -208,20 +230,34 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   }, [closedTasks]);
 
   /** Queues a row's chat for writing (where history is kept, or while that is still being found out). */
-  const save = useCallback((row: ClosedTask | undefined) => {
-    // A row that was only listed has no text here: it is already stored, and writing it would empty it.
-    if (!row || row.unloaded === true || (modeRef.current !== "kept" && modeRef.current !== "pending")) return;
-    persist(build(row));
+  const save = useCallback((row: ClosedTask | undefined, part?: PagePart) => {
+    // A row that was only listed has no text here: it is already stored, and writing it would empty it. A part is added to what is stored.
+    if (!row || (row.unloaded === true && !part) || (modeRef.current !== "kept" && modeRef.current !== "pending")) return;
+    persist(build(row), part);
   }, [persist]);
 
-  const closeTask = useCallback((input: ClosedInput) => {
-    // One close per task: Quit and a close already under way both reach here, and the second finds the row.
+  const closeTask = useCallback(({ whole = true, ...input }: TaskClose) => {
     if (closedTasks.getState().some((row) => row.id === input.id)) return;
-    // A task the desktop keeps a safety copy of brings its own id: the saved chat and the copy are one (#488).
     const historyId = input.historyId ?? newHistoryId();
-    closedTasks.add({ ...input, historyId });
-    save(rowFor(historyId));
-  }, [closedTasks, rowFor, save]);
+    const old = rowFor(historyId);
+    const said = keptMessages(input.messages.filter((m) => !m.id.startsWith("m-") || cleared.current.has(historyId)));
+    const all = input.messages.some((m) => m.id.startsWith("m-")) ? input.messages : [...(old?.messages ?? []), ...input.messages];
+    if (said.length > 0) {
+      const shown = old ? newest(all) : all;
+      if (old) closedTasks.remove(old.id);
+      closedTasks.add({ ...input, historyId, name: input.name ?? old?.name ?? null, folder: input.folder ?? old?.folder ?? null,
+        messages: shown, truncated: shown.length < all.length || old?.truncated, cut: old?.cut });
+    }
+    if (input.historyId === undefined) {
+      save(rowFor(historyId));
+      return;
+    }
+    const sent = newest(said);
+    const entry = build({ ...input, historyId, source: "closed", messages: [...sent],
+      truncated: sent.length < said.length || (cleared.current.has(historyId) && old?.truncated === true),
+      closedAt: whole && said.length === 0 && old ? old.closedAt : input.closedAt ?? Date.now() });
+    persist(entry, { whole, promptIds: entry.messages.map((_, at) => sent[at]?.promptId ?? null) });
+  }, [closedTasks, rowFor, save, persist]);
 
   /** An imported row (its id came with it) or a refreshed one (same id): written again whole. */
   const persistImported = useCallback((rowId: TaskId) => {
@@ -255,7 +291,10 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
       if (result.generation !== undefined) generation.current = result.generation;
       if (!result.cleared) return "failed";
       for (const row of targeted) {
-        if (row.historyId !== undefined) queued.current.delete(row.historyId);
+        if (row.historyId !== undefined) {
+          cleared.current.add(row.historyId);
+          queued.current.delete(row.historyId);
+        }
         closedTasks.remove(row.id);
       }
       setFailed((now) => {
@@ -309,7 +348,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
    * Quit: every open task goes through the normal close path (a bot's notes are not asked for), then the writes are awaited, then the host
    * is told. The host bounds the wait; a write that fails here only means that chat is not kept.
    */
-  const quit = useCallback(async (open: readonly ClosedInput[]) => {
+  const quit = useCallback(async (open: readonly TaskClose[]) => {
     for (const input of open) closeTask(input);
     await flush();
     await quitReady();

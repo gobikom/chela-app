@@ -30,6 +30,7 @@ pub(crate) mod command;
 mod engine;
 pub(crate) mod journal;
 pub(crate) mod quit;
+mod resume;
 
 const DIR_NAME: &str = "chat-history";
 const FILE_PREFIX: &str = "chat-";
@@ -139,6 +140,9 @@ pub(crate) struct Summary {
     origin: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     recovered: bool,
+    /// The newest part of the chat is missing (`resume`); not part of the chat's file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cut: bool,
 }
 
 impl Entry {
@@ -157,6 +161,7 @@ impl Entry {
             message_count: self.messages.len(),
             origin: self.origin.clone(),
             recovered: self.recovered,
+            cut: false,
         }
     }
 
@@ -434,6 +439,10 @@ impl Store {
     /// 0700 data folder, so a same-user process swapping folders between the checks is out of scope, as for the
     /// key file (`keys.rs`); there is no directory-descriptor walk.
     fn read_one(path: &Path, id: &str) -> Result<Entry, HistoryError> {
+        decode(&Self::read_bytes(path)?, id)
+    }
+
+    fn read_bytes(path: &Path) -> Result<Vec<u8>, HistoryError> {
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_file() => {}
             _ => return Err(HistoryError::Invalid),
@@ -456,13 +465,14 @@ impl Store {
         if bytes.len() as u64 > FILE_MAX {
             return Err(HistoryError::Invalid);
         }
-        decode(&bytes, id)
+        Ok(bytes)
     }
 
     /// Renames an unreadable file to `.bad` and notes it; a failed rename leaves it and says `NotKept`.
     fn set_aside(path: &Path, st: &mut State) {
         let mut bad = path.as_os_str().to_owned();
         bad.push(".bad");
+        step();
         st.notice = if std::fs::rename(path, PathBuf::from(bad)).is_ok() {
             st.notice.or(Some(Notice::SetAside))
         } else {
@@ -493,12 +503,13 @@ impl Store {
         let mut kept = 0;
         loaded.retain(|entry| {
             kept += 1;
-            if kept <= CLOSED_LIMIT {
+            if kept <= CLOSED_LIMIT || self.in_use(&entry.id) {
                 return true;
             }
             // Over the cap: the oldest goes. A failed delete keeps it out of the list, not off the disk.
+            step();
             let _ = std::fs::remove_file(self.path(&entry.id));
-            self.drop_engine(&entry.id);
+            self.drop_beside(&entry.id);
             false
         });
         st.index = Some(
@@ -522,6 +533,7 @@ impl Store {
     /// with its content, anything else (a file, a pipe, a link itself) is unlinked. Callers pass only paths built
     /// from a fully validated `chat-<32 lowercase hex>.json(.bad)` name.
     fn remove_entry(path: &Path) -> io::Result<()> {
+        step();
         match std::fs::symlink_metadata(path) {
             Ok(meta) if meta.file_type().is_dir() => std::fs::remove_dir_all(path),
             Ok(_) => std::fs::remove_file(path),
@@ -555,6 +567,10 @@ impl Store {
         Ok(Listing {
             entries: self.scan(st)?,
         })
+    }
+
+    pub(super) fn has_saved_chat(&self, id: &str) -> bool {
+        !matches!(std::fs::symlink_metadata(self.path(id)), Err(e) if e.kind() == io::ErrorKind::NotFound)
     }
 
     /// Reads one stored chat whole, for the page to open it (#511). Same strict checks as the list; a file that
@@ -598,8 +614,8 @@ impl Store {
         if st.tombstones.contains(&entry.id) {
             return Err(HistoryError::Stale);
         }
-        let bytes = encode(entry)?;
         self.ready(true)?;
+        let bytes = encode(entry)?;
         if st.index.is_none() {
             self.scan(st)?;
         }
@@ -622,9 +638,14 @@ impl Store {
                 return Err(discard(staged));
             }
         }
+        step();
         if write(staged.as_file_mut(), &bytes).is_err() || sync(staged.as_file()).is_err() {
             return Err(discard(staged));
         }
+        if self.note_next(&entry.id, &bytes).is_err() {
+            return Err(discard(staged));
+        }
+        step();
         persist(staged, &self.path(&entry.id)).map_err(discard)?;
         #[cfg(unix)]
         let _ = std::fs::File::open(&dir).and_then(|d| d.sync_all());
@@ -655,12 +676,17 @@ impl Store {
             .collect();
         all.sort_by(|a, b| (b.0, &a.1).cmp(&(a.0, &b.1)));
         for (_, id) in all.into_iter().skip(CLOSED_LIMIT) {
+            // Open again, or with something still to be added to it: it is not the oldest any more.
+            if self.in_use(&id) {
+                continue;
+            }
+            step();
             let gone = match std::fs::remove_file(self.path(&id)) {
                 Ok(()) => true,
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
             };
             if gone {
-                self.drop_engine(&id);
+                self.drop_beside(&id);
                 index.remove(&id);
             }
         }
@@ -672,16 +698,22 @@ impl Store {
         if !valid_id(id) {
             return Err(HistoryError::Invalid);
         }
+        // Held while it goes, so no task can start to carry it on. One that already has would write it again at its
+        // close, under an id recorded as removed, and what was said would be lost.
+        let _hold = self.claim(id).ok_or(HistoryError::NotRemoved)?;
         if self.ready(false)? {
             let bad = self.dir().join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
             let open = self.dir().join(format!("open-{id}.jsonl"));
             let open_bad = self.dir().join(format!("open-{id}.jsonl.bad"));
             // The journal first: a removed chat must not come back from its safety copy.
             journal::forget(id);
+            self.drop_links_to(id)
+                .map_err(|_| HistoryError::NotRemoved)?;
             // What continues it goes last: a write on the journal's thread then finds no chat.
             for path in [self.path(id), bad, open, open_bad, self.engine_path(id)] {
                 Self::remove_entry(&path).map_err(|_| HistoryError::NotRemoved)?;
             }
+            self.drop_beside(id);
         }
         st.tombstones.insert(id.to_owned());
         if let Some(index) = st.index.as_mut() {
@@ -714,7 +746,9 @@ impl Store {
         let known: Vec<String> = st.index.iter().flat_map(|i| i.keys().cloned()).collect();
         st.index = None;
         if !self.ready(false)? {
-            st.tombstones.extend(known);
+            // A chat that is open again is written when its task closes, like any open chat.
+            st.tombstones
+                .extend(known.into_iter().filter(|id| !self.claimed(id)));
             return Ok(());
         }
         let entries = std::fs::read_dir(self.dir()).map_err(|_| HistoryError::Unavailable)?;
@@ -756,8 +790,10 @@ impl Store {
                     && (journal::id_of(name)
                         .or_else(|| journal::bad_id_of(name))
                         .or_else(|| engine::id_of(name))
+                        .or_else(|| resume::id_of(name))
                         .is_some()
-                        || engine::staged(name)))
+                        || engine::staged(name)
+                        || resume::staged(name)))
             {
                 complete &= Self::remove_entry(&dir.join(name)).is_ok();
             }
@@ -766,7 +802,9 @@ impl Store {
         for id in seen {
             let bad = dir.join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
             if absent(self.path(&id)) && absent(bad) {
-                st.tombstones.insert(id);
+                if !self.claimed(&id) {
+                    st.tombstones.insert(id);
+                }
             } else {
                 complete = false;
             }
@@ -775,6 +813,40 @@ impl Store {
             Ok(())
         } else {
             Err(HistoryError::NotSaved)
+        }
+    }
+}
+
+/// Comes right before every change on disk that continue, close and recovery make. In the app it does nothing; the
+/// crash-safety table in `resume_tests` stops the work here, as a dead process would.
+fn step() {
+    #[cfg(all(test, unix))]
+    crash::step();
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod crash {
+    use std::cell::Cell;
+
+    thread_local!(static LEFT: Cell<Option<usize>> = const { Cell::new(None) });
+
+    /// Stops this thread before its change number `n` (from 0).
+    pub(crate) fn arm(n: usize) {
+        LEFT.set(Some(n));
+    }
+
+    pub(crate) fn disarm() {
+        LEFT.set(None);
+    }
+
+    pub(super) fn step() {
+        match LEFT.get() {
+            Some(0) => {
+                LEFT.set(None);
+                std::panic::resume_unwind(Box::new("stopped"));
+            }
+            Some(n) => LEFT.set(Some(n - 1)),
+            None => {}
         }
     }
 }
@@ -849,6 +921,24 @@ async fn continue_reply(window: &WebviewWindow, folder: String) -> command::Repl
     }
 }
 
+/// `continue_info`'s answer with the chat's own folder for the copy box, checked as `continue_folder` checks one.
+async fn info_reply(
+    state: resume::ContinueState,
+    folder: Option<String>,
+    path: Option<String>,
+    home: Option<PathBuf>,
+) -> command::Reply {
+    let chip = match (path, home) {
+        (Some(path), Some(home)) => crate::chat_sources::continue_folder(home, path).await,
+        _ => None,
+    };
+    command::Reply::ContinueInfo {
+        state,
+        folder,
+        chip,
+    }
+}
+
 /// An `import_sources` request: the files are read off the async runtime and outside the history lock.
 async fn import_reply(offered: bool, scan: u32, ids: Vec<u32>) -> command::Reply {
     if !offered {
@@ -894,12 +984,23 @@ pub(crate) async fn chat_history(
     };
     let store = Store::new(root.to_path_buf());
     // Disk I/O: off the async runtime's threads.
+    let chat = match &request {
+        command::Request::ContinueInfo { id } => Some(id.clone()),
+        _ => None,
+    };
     let done = tauri::async_runtime::spawn_blocking(move || match HISTORY.lock() {
-        Ok(mut st) => command::handle(&store, &mut st, request),
-        Err(_) => command::Reply::NotSaved,
+        Ok(mut st) => {
+            let path = chat.and_then(|id| store.continue_folder_path(&id));
+            (command::handle(&store, &mut st, request), path)
+        }
+        Err(_) => (command::Reply::NotSaved, None),
     })
     .await;
-    let reply = done.unwrap_or(command::Reply::NotSaved);
+    let (mut reply, path) = done.unwrap_or((command::Reply::NotSaved, None));
+    if let command::Reply::ContinueInfo { state, folder, .. } = reply {
+        let home = window.app_handle().path().home_dir().ok();
+        reply = info_reply(state, folder, path, home.filter(|h| h.is_absolute())).await;
+    }
     if reply.is_failure() {
         crate::stop_log::warning(command::log_line(action, reply.code()));
     }

@@ -54,11 +54,72 @@ pub trait Sink: Send + Sync {
     /// A task started in `folder` (display form): its journal id (32 lowercase hex) and its writer, or `None` when
     /// this task is not journaled. Must not block on the disk.
     fn open(&self, folder: &str) -> Option<(String, Box<dyn Task>)>;
+    /// What a new task needs to carry the kept chat `chat` on. `None`: it cannot be (also while another task has
+    /// it). May read the disk, briefly.
+    fn continuation(&self, _chat: &str) -> Option<Continuation> {
+        None
+    }
+}
+
+/// The host's hold on a kept chat that a new task carries on. Dropping it lets the chat go.
+pub trait Continued: Send + Sync {
+    /// The task started in `folder` (display form): the chat's id and the writer of what is said from now on.
+    fn open(&self, folder: &str) -> Option<(String, Box<dyn Task>)>;
+}
+
+/// A kept chat to carry on: chela's id for it, the folder chela ran in, and the host's hold on it. Neither the id
+/// nor the path may be logged or reach a page; `Debug` hides them.
+#[derive(Clone)]
+pub struct Continuation {
+    session: String,
+    folder: std::path::PathBuf,
+    chat: Arc<dyn Continued>,
+}
+
+impl Continuation {
+    pub fn new(session: &str, folder: std::path::PathBuf, chat: Arc<dyn Continued>) -> Self {
+        Self {
+            session: session.to_owned(),
+            folder,
+            chat,
+        }
+    }
+
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+}
+
+impl PartialEq for Continuation {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.chat, &other.chat)
+    }
+}
+
+impl Eq for Continuation {}
+
+impl std::fmt::Debug for Continuation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Continuation(****)")
+    }
+}
+
+/// Asks the installed sink for [`Sink::continuation`].
+pub(crate) fn continuation(chat: &str) -> Option<Continuation> {
+    #[cfg(test)]
+    if let Some(sink) = TEST_SINK.with_borrow(Clone::clone) {
+        return sink.continuation(chat);
+    }
+    SINK.get()?.continuation(chat)
 }
 
 /// One task's writer. Every call is best effort and must not block on the disk.
 pub trait Task: Send + Sync {
-    fn user(&self, text: &str, note: Option<Note>);
+    fn user(&self, text: &str, note: Option<Note>, prompt_id: Option<&str>);
     fn reply(&self, text: &str);
     fn turn(&self, end: TurnEnd);
     /// The task's driver ended: nothing more will be written. The host closes its file, and drops it if it holds no text.
@@ -89,6 +150,8 @@ pub(crate) struct Journal {
     mid_turn: AtomicBool,
     /// `turn_failed` was seen since the last turn end.
     failed: AtomicBool,
+    /// Kept for as long as the task: the kept chat it carries on.
+    _continuation: Option<Continuation>,
 }
 
 impl Journal {
@@ -103,12 +166,23 @@ impl Journal {
 
     pub(crate) fn with(sink: &dyn Sink, folder: &str) -> Option<Arc<Self>> {
         let (id, task) = sink.open(folder)?;
-        Some(Arc::new(Self {
+        Some(Self::of(id, task, None))
+    }
+
+    /// The journal of a task that carries a kept chat on: it has that chat's id.
+    pub(crate) fn continuing(continuation: Continuation, folder: &str) -> Option<Arc<Self>> {
+        let (id, task) = continuation.chat.open(folder)?;
+        Some(Self::of(id, task, Some(continuation)))
+    }
+
+    fn of(id: String, task: Box<dyn Task>, continuation: Option<Continuation>) -> Arc<Self> {
+        Arc::new(Self {
             task,
             id,
             mid_turn: AtomicBool::new(false),
             failed: AtomicBool::new(false),
-        }))
+            _continuation: continuation,
+        })
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -125,11 +199,11 @@ impl Journal {
     }
 
     /// The prompt chela was just sent: what the person sees of it.
-    pub(crate) fn user(&self, text: &str, shown: Option<&Shown>) {
+    pub(crate) fn user(&self, text: &str, shown: Option<&Shown>, prompt_id: Option<&str>) {
         self.mid_turn.store(true, Ordering::Relaxed);
         match shown {
-            Some(shown) => self.task.user(&shown.text, shown.note),
-            None => self.task.user(text, None),
+            Some(shown) => self.task.user(&shown.text, shown.note, prompt_id),
+            None => self.task.user(text, None, prompt_id),
         }
     }
 
@@ -175,7 +249,7 @@ mod tests {
     struct Log(Mutex<Vec<String>>);
     struct Spy(Arc<Log>);
     impl Task for Spy {
-        fn user(&self, text: &str, note: Option<Note>) {
+        fn user(&self, text: &str, note: Option<Note>, _prompt_id: Option<&str>) {
             self.0
                 .0
                 .lock()
@@ -203,7 +277,7 @@ mod tests {
         let log = Arc::new(Log::default());
         let journal = Journal::with(&Host(log.clone()), "~/w").unwrap();
         if let Some((text, shown)) = prompt {
-            journal.user(text, shown.as_ref());
+            journal.user(text, shown.as_ref(), None);
         }
         for event in events {
             journal.event(event);

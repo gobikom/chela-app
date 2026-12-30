@@ -615,6 +615,7 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
     assert_eq!(received(a_dir.path()), ["only-a"]);
     assert_eq!(received(b_dir.path()), ["first-b", "after-a"]);
     assert!(management.publish(TaskSnapshot {
+        continue_failed: Vec::new(),
         tasks: vec![TaskStatus {
             task: 2.into(),
             request: Some(request),
@@ -1401,6 +1402,7 @@ fn mounted_limits_fit_the_worst_case_snapshot_and_bound_commands() {
             .collect();
         assert!(crate::bots::list_ok(&bots));
         let snapshot = TaskSnapshot {
+            continue_failed: Vec::new(),
             tasks,
             failed: crate::admission::StartupFailures::Two([u64::MAX.into(), 3.into()]),
             recent_folders: worst.clone(),

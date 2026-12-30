@@ -15,7 +15,7 @@ import type { AttachedFile } from "./attach";
 export type Level = SafetyLevel;
 /** `first`: the message Home started the task with, with what its bubble shows. */
 /** `bounced`: the bridge gave it back once already, so it does not go again by itself. */
-export type MessageItem = { kind: "message"; id: string; text: string; files: readonly AttachedFile[]; limit: Level | null; base: Level | null; first?: { display?: PromptDisplay }; bounced?: true };
+export type MessageItem = { kind: "message"; id: string; readonly promptId: string; text: string; files: readonly AttachedFile[]; limit: Level | null; base: Level | null; first?: { display?: PromptDisplay }; bounced?: true };
 export type ModelItem = { kind: "model"; id: string; model: string; failed?: true };
 export type QueueItem = MessageItem | ModelItem;
 export type PauseReason = "stopped" | "failed" | "unsent" | "ended" | "lost" | "closing" | "change";
@@ -71,7 +71,7 @@ export type State = {
 };
 
 export type Event =
-  | { type: "add"; id: string; text: string; files: readonly AttachedFile[]; first?: { display?: PromptDisplay; level: Level | null }; front?: true }
+  | { type: "add"; id: string; promptId: string; text: string; files: readonly AttachedFile[]; first?: { display?: PromptDisplay; level: Level | null }; front?: true }
   | { type: "items"; items: readonly QueueItem[] }
   | { type: "pick"; level: Level }
   | { type: "cancel" | "without_asking" | "refused" | "clear" | "resume" | "dismiss" }
@@ -278,7 +278,7 @@ function apply(s: State, e: Event): State {
   switch (e.type) {
     case "add": {
       const level = e.first ? e.first.level : stamp(s);
-      const item: MessageItem = { kind: "message", id: e.id, text: e.text, files: e.files, limit: level, base: e.first ? level : inForce(s), ...(e.first && { first: { display: e.first.display } }) };
+      const item: MessageItem = { kind: "message", id: e.id, promptId: e.promptId, text: e.text, files: e.files, limit: level, base: e.first ? level : inForce(s), ...(e.first && { first: { display: e.first.display } }) };
       return { ...s, ...(!s.items.some(isMessage) && { elsewhere: false }), items: e.first || e.front ? [item, ...s.items] : [...s.items, item] };
     }
     case "items": return { ...s, items: e.items };

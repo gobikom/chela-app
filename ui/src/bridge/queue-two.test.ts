@@ -239,7 +239,7 @@ const person = (n: number): Move[] => {
       // Behind messages already held to their own pick that failed, the line names that level: they join it.
       const failed = window.shown.failed && equal(window.shown.failed.level, window.own) && window.page.items.some((i) => i.kind === "message" && equal(i.limit, window.own)) ? window.own : null;
       w.o.allowed[id] = window.pick ?? failed ?? (coming && equal(coming, window.own) ? coming : window.shown.level);
-      to(window, { type: "add", id, text: id, files: [] });
+      to(window, { type: "add", id, promptId: id, text: id, files: [] });
     }],
     ...LEVELS.map((level): Move => [`${tag} picks ${level.sandbox}${level.ask ? "+ask" : ""}`, () => true, (w) => choose(w, n, level)]),
     [`${tag} cancels`, (w) => safetyLine(me(w).page) !== null, (w) => { w.o.actions++; cancel(w, n); }],

@@ -1,7 +1,7 @@
 import { backoff, MAX_ATTEMPTS, STABLE_OPEN_MS } from "./client";
 import type { SandboxPreset } from "../protocol";
 import {
-  managementEvent, managementSocket, type AllowAllFailed, type Bot, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
+  managementEvent, managementSocket, type AllowAllFailed, type ContinueFailed, type Bot, type ManagedTask, type ManagementEvent, type OfferedModel, type Preferences, type RejectedReason,
   type Revision, type SetupCheck, type TaskId,
 } from "./management";
 
@@ -43,6 +43,8 @@ export type ManagementState = {
   startupFailures: TaskId[];
   /** The last snapshot's reasons for failed Allow all starts. */
   allowAllFailed?: AllowAllFailed[];
+  /** The last snapshot's reasons for refused continuing starts. */
+  continueFailed?: ContinueFailed[];
   /** Recently used work folders in display form, most recent first; [] until the first snapshot. */
   recentFolders: string[];
   /** Whether a new task may choose its sandbox preset on this host. */
@@ -95,7 +97,9 @@ type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "prefere
 /** What a new task starts with. `sandbox` only when the host allows a choice; a folder is always sent (the UI never guesses one). */
 /** `onRequest` is called with the create's request id just before it is sent, so the caller can match the task row that carries it (`ManagedTask.request`). */
 export type CreateOptions = {
-  folder: string; sandbox?: SandboxPreset; model?: string; onRequest?: (request: string) => void;
+  folder?: string; sandbox?: SandboxPreset; model?: string; onRequest?: (request: string) => void;
+  /** Carry on the kept chat with this history id, in the folder the host holds for it (no `folder` then). */
+  continueChat?: string;
   /** The folder is the untouched prefill of an imported or closed chat (Continue): the bridge also requires it to be an ordinary folder. */
   folderFromChat?: boolean;
   /** "Ask before running commands" for this task; omitted, the host's saved choice applies. */
@@ -106,7 +110,7 @@ export type CreateOptions = {
   bot?: boolean;
 };
 type Command =
-  | { type: "create"; request: string; folder?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean; confirm_allow_all?: true; bot?: true }
+  | { type: "create"; request: string; folder?: string; continue_chat?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean; confirm_allow_all?: true; bot?: true }
   | { type: "close"; task: TaskId }
   | { type: "bots"; request: string; base: Revision; bots: Bot[] }
   | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"]; sidebar_collapsed: SavedPreferences["sidebarCollapsed"]; ask_commands?: boolean } & Omit<SavedPreferences, "textSize" | "sidebarCollapsed" | "askCommands">);
@@ -286,7 +290,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
         };
         unsettle(); // `response` belongs to the command in flight, if any, and keeps running
         publish({
-          tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures, allowAllFailed: event.allowAllFailed,
+          tasks: event.tasks, status: "ready", fault: null, startupFailures: event.startupFailures, allowAllFailed: event.allowAllFailed, continueFailed: event.continueFailed,
           recentFolders: event.recentFolders, sandboxChoice: event.sandboxChoice,
           models: event.models, defaultModel: event.defaultModel, preferences: event.preferences, bots: event.bots, askAvailable: event.askAvailable,
           preferencesRevision: event.preferencesRevision, botsRevision: event.botsRevision,
@@ -394,7 +398,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       return send({
       type: "create", request,
       ...(options && {
-        folder: options.folder,
+        ...(options.continueChat !== undefined ? { continue_chat: options.continueChat } : { folder: options.folder }),
         ...(options.folderFromChat && { folder_from_chat: true as const }),
         ...(options.sandbox && { sandbox: options.sandbox }),
         ...(options.model && { model: options.model }),

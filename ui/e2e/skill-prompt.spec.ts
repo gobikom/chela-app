@@ -121,12 +121,12 @@ test("a typed /name that is not a listed skill goes as plain text", async ({ pag
   await box.press("Escape");
   await box.press("Enter");
   await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(2);
-  expect(bridge.sent.filter((c) => c.type === "managed_prompt")[1]).toEqual({ type: "managed_prompt", id: 2, text: "/nothing here" });
+  expect(bridge.sent.filter((c) => c.type === "managed_prompt")[1]).toEqual({ type: "managed_prompt", prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), id: 2, text: "/nothing here" });
   // A hand-typed listed name with no picker is a skill all the same, and with nothing after it the text is empty.
   await box.fill("/review:quick");
   await box.press("Escape");
   await box.press("Enter");
   await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(3);
   // The saved copy keeps what the person typed, even though the wire text is empty.
-  expect(bridge.sent.filter((c) => c.type === "managed_prompt")[2]).toEqual({ type: "managed_prompt", id: 3, text: "", skill: "review:quick", shown: { text: "/review:quick" } });
+  expect(bridge.sent.filter((c) => c.type === "managed_prompt")[2]).toEqual({ type: "managed_prompt", prompt_id: expect.stringMatching(/^[a-f0-9]{32}$/), id: 3, text: "", skill: "review:quick", shown: { text: "/review:quick" } });
 });

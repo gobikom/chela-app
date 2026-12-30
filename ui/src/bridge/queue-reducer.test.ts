@@ -223,7 +223,7 @@ const person: Move[] = [
     w.o.allowed[id] = w.o.pick ?? w.o.shown;
     // Typed against a screen that had not heard of a change already made: it takes the level down again.
     if (w.o.goal && !equal(w.o.allowed[id]!, w.o.goal)) w.o.goal = null;
-    dispatch(w, { type: "add", id, text: id, files: [] });
+    dispatch(w, { type: "add", id, promptId: id, text: id, files: [] });
   }],
   ...LEVELS.map((level): Move => [`pick ${level.sandbox}${level.ask ? "+ask" : ""}`, () => true, (w) => {
     const o = w.o;
@@ -451,7 +451,7 @@ it("every sequence after the message Home started a task with", () => {
     w.o.base.m1 = first;
     w.o.allowed.m1 = first;
     w.o.goal = null;
-    dispatch(w, { type: "add", id: "m1", text: "m1", files: [], first: { level: first } });
+    dispatch(w, { type: "add", id: "m1", promptId: "p1", text: "m1", files: [], first: { level: first } });
     run(w);
     return w;
   });
@@ -473,7 +473,7 @@ it("every sequence after a message is waiting behind a reply", () => {
 
 const at = (level: Level): Event => ({ type: "report", report: { level, pending: null, changing: null, failed: null, unmet: false, heard: null } });
 const after = (...events: Event[]): State => events.reduce(reduce, initial);
-const typed: Event = { type: "add", id: "m1", text: "m1", files: [] };
+const typed: Event = { type: "add", id: "m1", promptId: "p1", text: "m1", files: [] };
 
 // The walk does not get this far: another window loosens after the message was typed.
 it("cancel goes back to what the message was typed at, not to what chela has since been loosened to", () => {
@@ -485,8 +485,8 @@ it("several messages given back at once all return, in the order they were writt
   const state = after(
     at(WW),
     typed, { type: "sent", id: "m1", ref: "r1" },
-    { type: "add", id: "m2", text: "m2", files: [] }, { type: "sent", id: "m2", ref: "r2" },
-    { type: "add", id: "m3", text: "m3", files: [] },
+    { type: "add", id: "m2", promptId: "p2", text: "m2", files: [] }, { type: "sent", id: "m2", ref: "r2" },
+    { type: "add", id: "m3", promptId: "p3", text: "m3", files: [] },
     { type: "returned", refs: ["r2", "r1"] },
   );
   expect(state.items.map((item) => item.id)).toEqual(["m1", "m2", "m3"]);

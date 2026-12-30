@@ -1,5 +1,5 @@
 import { Card } from "../ui/Card";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { BreakHints } from "../i18n/BreakHints";
 import { neverSent, type ClosedMessage, type ClosedTask } from "../bridge/closed-tasks";
@@ -107,16 +107,20 @@ function ContinueSection({ start, onContinue }: { start: ContinueStart; onContin
  * A closed task's chat, read-only (#348): no composer, no approvals, no activity. Back / Esc returns to Home; Save and
  * Remove are the only actions. The heading takes focus when the view opens.
  */
-export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = false, onRefresh, refreshing = false, onContinue, start, load, onRetry }: {
+export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = false, removeBlocked = false, onRefresh, refreshing = false, onContinue, start, load, onRetry, resume }: {
   task: ClosedTask; onBack: () => void; onSave: (task: ClosedTask) => void; onRemove: (task: ClosedTask) => void;
   /** The desktop could not delete the stored copy (#483): the row stays and one fixed line says so. */
   removeFailed?: boolean;
+  /** The chat is being started again: Remove waits. */
+  removeBlocked?: boolean;
   /** Imported chats picked on the desktop only (#352): read the file again. */
   onRefresh?: (task: ClosedTask) => void; refreshing?: boolean;
   /** Imported chats only (#352): start a new task with this chat as context. Without both, no composer is drawn. */
   onContinue?: (text: string, confirmed: Confirmed | null) => void; start?: ContinueStart;
   /** A chat from the stored list reads its text when opened (#511): still loading, or the desktop could not read it (Retry). */
   load?: "loading" | "failed"; onRetry?: () => void;
+  /** A kept chat chela may be able to carry on: decides what takes the copy box's place (it is given to it). */
+  resume?: (copy: ReactNode) => ReactNode;
 }) {
   const { t } = useTranslation();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -190,13 +194,15 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
               {t("closed.refresh")}
             </Button>
           )}
-          <Button variant="secondary" size="sm" data-closed-remove onClick={() => onRemove(task)}>
+          <Button variant="secondary" size="sm" data-closed-remove aria-disabled={removeBlocked || undefined} onClick={() => { if (!removeBlocked) onRemove(task); }}>
             {t("closed.remove")}
           </Button>
         </div>
+        {!imported && <p className="m-0 text-13 text-muted" data-closed-own-copy>{t("resume.remove_note")}</p>}
         {/* Always mounted, so the line is announced when it appears. */}
         <p role="status" data-closed-remove-failed className={removeFailed ? "m-0 text-13 text-warn" : "sr-only"}>{removeFailed ? t("closed.remove_failed") : ""}</p>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
+        {task.cut === true && <p className="text-13 text-muted" data-closed-cut>{t("closed.cut")}</p>}
         {/* A chat kept from when the app closed (#488): what was kept, and what was not. Static text, no focus move; the last reply keeps its own "may be incomplete" line. */}
         {task.recovered === true && (
           <Notice data-recover-chat-notice as="section" tone="info" icon="info" title={t("recover.chat_title")}>
@@ -222,7 +228,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
       </div>
       {task.messages !== null && task.messages.length > 0 && task.unloaded !== true && load === undefined && onContinue && start && (
         <div className="mx-auto w-full max-w-[780px] shrink-0 px-8 pb-6 pt-3" data-closed-footer>
-          <ContinueSection start={start} onContinue={onContinue} />
+          {resume ? resume(<ContinueSection start={start} onContinue={onContinue} />) : <ContinueSection start={start} onContinue={onContinue} />}
         </div>
       )}
     </div>

@@ -11,6 +11,7 @@
 //! task's journal for good (a `gap` or `cap` marker if it can be written): the file is always a faithful prefix, never
 //! one with a hole. Recovery (`Store::recover`) runs once at startup under the profile lock, before any task can start.
 use super::engine::{self, Engine};
+use super::resume;
 use super::{
     CLOSED_LIMIT, Entry, FILE_MAX, HistoryError, MESSAGES_MAX, NAME_MAX, NUMBER_MAX, Note, Role,
     Source, State, Store, StoredMessage, TEXT_MAX, TIME_MAX, valid_id,
@@ -24,6 +25,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+const FLUSH_WAIT: Duration = Duration::from_millis(500);
 
 const PREFIX: &str = "open-";
 const SUFFIX: &str = ".jsonl";
@@ -137,7 +141,10 @@ impl Line {
                         && none(&[number, name, text, note, end])
                 }
                 Kind::Label => number && none(&[v, id, folder_set, text, note, end]),
-                Kind::User => text && none(&[v, id, folder_set, number, name, end]),
+                Kind::User => {
+                    text && self.id.as_deref().is_none_or(valid_id)
+                        && none(&[v, folder_set, number, name, end])
+                }
                 Kind::Reply => text && none(&[v, id, folder_set, number, name, note, end]),
                 Kind::Turn => end && none(&[v, id, folder_set, number, name, text, note]),
                 Kind::Gap | Kind::Cap => none(&[v, id, folder_set, number, name, text, note, end]),
@@ -203,6 +210,13 @@ enum Cmd {
         folder: Option<String>,
         dead: Arc<AtomicBool>,
     },
+    /// A journal that carries the kept chat `chat` on (see `resume`).
+    Resume {
+        id: String,
+        chat: String,
+        folder: Option<String>,
+        dead: Arc<AtomicBool>,
+    },
     Line {
         id: String,
         line: Line,
@@ -221,6 +235,11 @@ enum Cmd {
     Engine {
         id: String,
         engine: Option<Engine>,
+    },
+    /// Answers, once every line queued before it is written, whether the journal of chat `id` is missing none.
+    Flush {
+        id: String,
+        done: std::sync::mpsc::Sender<bool>,
     },
     /// Clear: every journal stops, then every journal file is deleted, in this order on the writer thread, so a task that
     /// starts later gets a fresh journal that nothing deletes. Answers whether every file is gone.
@@ -248,6 +267,10 @@ struct Core<D: Disk> {
     /// What each task of this run last said continues it, so a chat saved after Clear gets its file back. In memory
     /// only.
     engines: BTreeMap<String, Engine>,
+    /// The journals that carry a kept chat on: journal id to chat id. The page knows only the chat id.
+    links: BTreeMap<String, String>,
+    /// Journals a failure left short of records.
+    broken: BTreeSet<String>,
 }
 
 /// Which fixed log line a failure gets (never an id, a name, a path or an error text).
@@ -277,6 +300,8 @@ impl<D: Disk> Core<D> {
             live: BTreeMap::new(),
             stopped: BTreeSet::new(),
             engines: BTreeMap::new(),
+            links: BTreeMap::new(),
+            broken: BTreeSet::new(),
         }
     }
 
@@ -284,25 +309,80 @@ impl<D: Disk> Core<D> {
         self.dir.join(format!("{PREFIX}{id}{SUFFIX}"))
     }
 
+    /// The journal a chat id is written to now: its own, or the one carrying it on.
+    fn journal_of(&self, id: &str) -> String {
+        if self.live.contains_key(id) {
+            return id.to_owned();
+        }
+        self.links
+            .iter()
+            .find(|(_, chat)| *chat == id)
+            .map_or_else(|| id.to_owned(), |(journal, _)| journal.clone())
+    }
+
     fn apply(&mut self, cmd: Cmd) -> Option<Failure> {
         match cmd {
             Cmd::Open { id, folder, dead } => self.open(id, folder, dead),
-            Cmd::Line { id, line, sync } => self.write(&id, line, sync),
+            Cmd::Resume {
+                id,
+                chat,
+                folder,
+                dead,
+            } => {
+                // Without its link the journal would come back as a second chat: none is made then. A chat that was
+                // cleared meanwhile has no second row to come back beside, and what is said is still journaled.
+                if self.store.write_link(&id, &chat).is_err() && self.store.has_chat(&chat) {
+                    self.broken.insert(chat);
+                    self.stopped.insert(id);
+                    return Some(Failure::Create);
+                }
+                self.links.insert(id.clone(), chat);
+                self.open(id, folder, dead)
+            }
+            Cmd::Line { id, line, sync } => {
+                let id = self.journal_of(&id);
+                self.write(&id, line, sync)
+            }
             Cmd::Forget { id } => {
                 self.live.remove(&id);
                 self.stopped.insert(id.clone());
+                super::step();
                 let _ = std::fs::remove_file(self.path(&id));
+                for (journal, chat) in std::mem::take(&mut self.links) {
+                    if chat == id || journal == id {
+                        self.live.remove(&journal);
+                        self.stopped.insert(journal.clone());
+                        super::step();
+                        let _ = std::fs::remove_file(self.path(&journal));
+                        super::step();
+                        let _ = std::fs::remove_file(self.store.link_path(&journal));
+                    } else {
+                        self.links.insert(journal, chat);
+                    }
+                }
                 // Saved (or removed, which `keep_engine` sees): Clear may have taken the file since it was written.
                 let engine = self.engines.get(&id).cloned()?;
                 self.keep_engine(&id, Some(engine))
             }
             Cmd::Close { id } => {
+                // A record dropped after the last one written is marked before the file is let go.
+                if self
+                    .live
+                    .get(&id)
+                    .is_some_and(|l| l.dead.load(Ordering::Relaxed))
+                {
+                    self.fail(&id);
+                }
                 if let Some(live) = self.live.remove(&id)
                     && live.text == 0
                     && live.messages == 0
+                    && !self.links.contains_key(&id)
                 {
                     drop(live);
+                    super::step();
                     let _ = std::fs::remove_file(self.path(&id));
+                    super::step();
+                    let _ = std::fs::remove_file(self.store.link_path(&id));
                     if !self.store.has_chat(&id) {
                         self.store.drop_engine(&id);
                     }
@@ -310,15 +390,29 @@ impl<D: Disk> Core<D> {
                 None
             }
             Cmd::Engine { id, engine } => {
+                // Kept for the chat, not for the journal that carries it on.
+                let id = self.links.get(&id).cloned().unwrap_or(id);
                 match &engine {
                     Some(engine) => self.engines.insert(id.clone(), engine.clone()),
                     None => self.engines.remove(&id),
                 };
                 self.keep_engine(&id, engine)
             }
+            Cmd::Flush { id, done } => {
+                let id = self.journal_of(&id);
+                let failure = self
+                    .live
+                    .get(&id)
+                    .is_some_and(|l| l.dead.load(Ordering::Relaxed))
+                    .then(|| self.fail(&id))
+                    .flatten();
+                let _ = done.send(!self.broken.contains(&id));
+                failure
+            }
             Cmd::StopAll(done) => {
                 self.stopped
                     .extend(std::mem::take(&mut self.live).into_keys());
+                self.links.clear();
                 let _ = done.send(self.purge());
                 None
             }
@@ -368,8 +462,10 @@ impl<D: Disk> Core<D> {
                 && (id_of(name)
                     .or_else(|| bad_id_of(name))
                     .or_else(|| engine::id_of(name))
+                    .or_else(|| resume::id_of(name))
                     .is_some()
-                    || engine::staged(name))
+                    || engine::staged(name)
+                    || resume::staged(name))
             {
                 complete &= Store::remove_entry(&self.dir.join(name)).is_ok();
             }
@@ -386,6 +482,7 @@ impl<D: Disk> Core<D> {
         if self.stopped.contains(&id) || !valid_id(&id) {
             return None;
         }
+        super::step();
         let made = self
             .store
             .ready(true)
@@ -393,12 +490,14 @@ impl<D: Disk> Core<D> {
             .and_then(|real| real.then_some(()).ok_or(()))
             .and_then(|()| self.disk.create(&self.path(&id)).map_err(|_| ()));
         let Ok(file) = made else {
+            self.broken.insert(id.clone());
             self.stopped.insert(id);
             return Some(Failure::Create);
         };
         let mut head = Line::new(Kind::Open, now_ms());
         head.v = Some(1);
         head.id = Some(id.clone());
+        super::step();
         head.folder = folder.filter(|f| f.len() <= folder::MAX_FOLDER && !folder::spoofable(f));
         let live = Live {
             file,
@@ -424,6 +523,7 @@ impl<D: Disk> Core<D> {
             let _ = self.disk.append(&mut live.file, &bytes);
         }
         self.stopped.insert(id.to_owned());
+        self.broken.insert(id.to_owned());
         Some(Failure::Write)
     }
 
@@ -453,6 +553,7 @@ impl<D: Disk> Core<D> {
             self.stopped.insert(id.to_owned());
             return None;
         }
+        super::step();
         if self.disk.append(&mut live.file, &bytes).is_err()
             || (sync && self.disk.sync(&live.file).is_err())
         {
@@ -480,9 +581,12 @@ pub(crate) fn start(data: PathBuf) {
     }
     let spawned = std::thread::Builder::new()
         .name("chat-journal".into())
-        .spawn(move || run(Core::new(Store::new(data), RealDisk), &rx));
+        .spawn({
+            let data = data.clone();
+            move || run(Core::new(Store::new(data), RealDisk), &rx)
+        });
     if spawned.is_ok() {
-        hook::install(Arc::new(Host));
+        hook::install(Arc::new(Host { data }));
     }
 }
 
@@ -506,6 +610,24 @@ pub(super) fn forget(id: &str) {
     if let Some(writer) = WRITER.get() {
         // Not droppable: a lost `Forget` would leave a journal that lives on. It waits for room (the writer is quick).
         let _ = writer.tx.send(Cmd::Forget { id: id.to_owned() });
+    }
+}
+
+/// Waits for the lines queued so far; answers whether the journal of chat `id` is missing none. `None`: no writer.
+pub(super) fn flush(id: &str) -> Option<bool> {
+    WRITER.get().map(|writer| writer.flush(id))
+}
+
+impl Writer {
+    fn flush(&self, id: &str) -> bool {
+        let (done, wait) = std::sync::mpsc::channel();
+        self.tx
+            .try_send(Cmd::Flush {
+                id: id.to_owned(),
+                done,
+            })
+            .is_ok()
+            && wait.recv_timeout(FLUSH_WAIT).unwrap_or(false)
     }
 }
 
@@ -541,13 +663,45 @@ pub(super) fn label(id: &str, number: u32, name: Option<String>) {
 }
 
 /// The bridge's sink: a task asks for a journal when it starts.
-struct Host;
+struct Host {
+    data: PathBuf,
+}
+
+/// A kept chat one new task carries on. It holds the claim for as long as the task has it.
+struct Continued {
+    chat: String,
+    tx: SyncSender<Cmd>,
+    _claim: resume::Claim,
+}
+
+impl hook::Continued for Continued {
+    fn open(&self, folder: &str) -> Option<(String, Box<dyn hook::Task>)> {
+        let id = new_id();
+        let dead = Arc::new(AtomicBool::new(false));
+        // Even with no room for this, the task keeps the chat's id: its close writes the one chat.
+        let open = Cmd::Resume {
+            id: id.clone(),
+            chat: self.chat.clone(),
+            folder: Some(folder.to_owned()),
+            dead: dead.clone(),
+        };
+        if self.tx.try_send(open).is_err() {
+            dead.store(true, Ordering::Relaxed);
+        }
+        let journal = TaskJournal {
+            id,
+            dead,
+            tx: self.tx.clone(),
+        };
+        Some((self.chat.clone(), Box::new(journal)))
+    }
+}
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh id: 128 bits of the OS-seeded hasher, the clock and a counter. It names a file; it is not a secret, and a
 /// clash only means that task is not journaled (the file is created exclusively).
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut halves = [0u64; 2];
     for (n, half) in halves.iter_mut().enumerate() {
@@ -561,6 +715,23 @@ fn new_id() -> String {
 }
 
 impl hook::Sink for Host {
+    fn continuation(&self, chat: &str) -> Option<hook::Continuation> {
+        let writer = WRITER.get()?;
+        let store = Store::new(self.data.clone());
+        // The claim first: between the look and the claim, a Remove could take the chat away.
+        let claim = store.claim(chat)?;
+        let (_, engine) = store.continuable(chat)?;
+        Some(hook::Continuation::new(
+            engine.session(),
+            PathBuf::from(engine.folder()),
+            Arc::new(Continued {
+                chat: chat.to_owned(),
+                tx: writer.tx.clone(),
+                _claim: claim,
+            }),
+        ))
+    }
+
     fn open(&self, folder: &str) -> Option<(String, Box<dyn hook::Task>)> {
         let writer = WRITER.get()?;
         let id = new_id();
@@ -635,8 +806,9 @@ impl hook::Task for TaskJournal {
         });
     }
 
-    fn user(&self, text: &str, note: Option<hook::Note>) {
+    fn user(&self, text: &str, note: Option<hook::Note>, prompt_id: Option<&str>) {
         let mut line = Line::new(Kind::User, now_ms());
+        line.id = prompt_id.map(str::to_owned);
         line.text = Some(text.to_owned());
         line.note = note.map(|n| match n {
             hook::Note::ClaudeCode => Note::ClaudeCode,
@@ -663,13 +835,47 @@ impl hook::Task for TaskJournal {
 }
 
 /// What a journal holds, read back.
-struct Replayed {
-    folder: Option<String>,
-    number: u32,
-    name: Option<String>,
-    last_t: i64,
-    messages: Vec<StoredMessage>,
-    too_long: bool,
+pub(super) struct Replayed {
+    pub(super) folder: Option<String>,
+    pub(super) number: u32,
+    pub(super) name: Option<String>,
+    pub(super) last_t: i64,
+    pub(super) messages: Vec<StoredMessage>,
+    /// Identified user records, indexed by their position in `messages`.
+    pub(super) prompts: BTreeMap<String, usize>,
+    pub(super) too_long: bool,
+    /// It ends before the task did: a failed write or the cap.
+    pub(super) short: bool,
+}
+
+impl Replayed {
+    /// Put each page-only prompt before its next journaled neighbor, or at the end.
+    pub(super) fn with_page(self, entry: &Entry, part: &resume::PagePart) -> Vec<StoredMessage> {
+        let mut before = BTreeMap::<usize, Vec<StoredMessage>>::new();
+        let mut next = self.messages.len();
+        for (message, id) in entry.messages.iter().zip(&part.prompt_ids).rev() {
+            if message.role != Role::User {
+                continue;
+            }
+            if let Some(&at) = id.as_ref().and_then(|id| self.prompts.get(id)) {
+                next = at;
+            } else {
+                let mut added = message.clone();
+                if !(added.incomplete && added.prompt_status == Some(super::PromptStatus::Pending))
+                {
+                    added.prompt_status = Some(super::PromptStatus::Unknown);
+                }
+                before.entry(next).or_default().push(added);
+            }
+        }
+        let mut messages = Vec::new();
+        for (at, message) in self.messages.into_iter().enumerate() {
+            messages.extend(before.remove(&at).into_iter().flatten().rev());
+            messages.push(message);
+        }
+        messages.extend(before.into_values().flatten().rev());
+        messages
+    }
 }
 
 fn user_message(text: String, note: Option<Note>) -> StoredMessage {
@@ -696,13 +902,13 @@ fn assistant_message(text: String, incomplete: bool) -> StoredMessage {
 /// A torn last line, a line that is not exactly an allowed record and anything after it is dropped: a middle line is
 /// never skipped, so half a chat is never shown as the chat.
 fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
-    let mut lines = bytes.split_inclusive(|b| *b == b'\n').map_while(|raw| {
+    let mut lines = bytes.split_inclusive(|b| *b == b'\n').map(|raw| {
         let body = raw.strip_suffix(b"\n")?; // an unterminated last line is torn
         serde_json::from_slice::<Line>(body)
             .ok()
             .filter(Line::well_formed)
     });
-    let head = lines.next().filter(|l| l.k == Kind::Open)?;
+    let head = lines.next().flatten().filter(|l| l.k == Kind::Open)?;
     (head.id.as_deref() == Some(expected_id)).then_some(())?;
     let mut out = Replayed {
         folder: head.folder,
@@ -710,18 +916,27 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
         name: None,
         last_t: head.t,
         messages: Vec::new(),
+        prompts: BTreeMap::new(),
         too_long: false,
+        short: false,
     };
     let (mut turn_open, mut reply_open) = (false, false);
     for line in lines {
+        let Some(line) = line.filter(|line| line.k != Kind::Open) else {
+            out.short = true;
+            break;
+        };
         out.last_t = line.t;
         match line.k {
-            Kind::Open => break, // a second header is out of order
+            Kind::Open => unreachable!("filtered header"),
             Kind::Label => {
                 out.number = line.number.unwrap_or(0);
                 out.name = line.name;
             }
             Kind::User => {
+                if let Some(id) = line.id {
+                    out.prompts.entry(id).or_insert(out.messages.len());
+                }
                 out.messages
                     .push(user_message(line.text.unwrap_or_default(), line.note));
                 (turn_open, reply_open) = (true, false);
@@ -740,15 +955,18 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
                 }
                 (turn_open, reply_open) = (false, false);
             }
-            Kind::Gap => break,
+            Kind::Gap => {
+                out.short = true;
+                break;
+            }
             Kind::Cap => {
-                out.too_long = true;
+                (out.too_long, out.short) = (true, true);
                 break;
             }
         }
     }
-    // A turn that never ended (the app went away mid-reply) reads as incomplete.
-    if turn_open && !out.too_long {
+    // A turn that never ended (the app went away mid-reply, or the journal reached its cap) reads as incomplete.
+    if turn_open {
         mark_incomplete(&mut out.messages, reply_open);
     }
     // What the replay makes of the records can be more messages than a chat may hold (a prompt and its reply are two): that is
@@ -756,9 +974,7 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
     if out.messages.len() > MESSAGES_MAX {
         out.too_long = true;
     }
-    if out.too_long {
-        out.messages.clear();
-    }
+    // The messages stay, for a chat this journal carries on; restored on its own, a "too long" row holds none.
     Some(out)
 }
 
@@ -767,6 +983,11 @@ fn mark_incomplete(messages: &mut Vec<StoredMessage>, reply_open: bool) {
         Some(last) if reply_open => last.incomplete = true,
         _ => messages.push(assistant_message(String::new(), true)),
     }
+}
+
+/// What a journal says, for adding it to the chat it carries on. `None`: it is not a readable journal.
+pub(super) fn read(path: &Path, id: &str) -> Option<Replayed> {
+    replay(&read_journal(path).ok()?, id)
 }
 
 /// Reads one journal without following a link and without blocking on a pipe (the pattern of `Store::read_one`).
@@ -803,7 +1024,7 @@ pub(crate) struct Recovery {
 }
 
 impl Store {
-    fn open_path(&self, id: &str) -> PathBuf {
+    pub(super) fn open_path(&self, id: &str) -> PathBuf {
         self.dir().join(format!("{PREFIX}{id}{SUFFIX}"))
     }
 
@@ -818,6 +1039,8 @@ impl Store {
             return done;
         }
         let dir = self.dir();
+        // Journals that carry a kept chat on are added to it first.
+        let held = self.recover_links(st, &mut done);
         let Ok(names) = std::fs::read_dir(&dir) else {
             return done;
         };
@@ -825,6 +1048,9 @@ impl Store {
         for name in names.flatten().map(|e| e.file_name()) {
             let Some(name) = name.to_str() else { continue };
             let Some(id) = id_of(name) else { continue };
+            if held.contains(id) {
+                continue;
+            }
             let path = dir.join(name);
             match read_journal(&path)
                 .ok()
@@ -856,7 +1082,11 @@ impl Store {
                 closed_at: replayed.last_t,
                 truncated: false,
                 too_long: replayed.too_long,
-                messages: replayed.messages,
+                messages: if replayed.too_long {
+                    Vec::new()
+                } else {
+                    replayed.messages
+                },
                 origin: None,
                 recovered: true,
             };
@@ -876,6 +1106,7 @@ impl Store {
         }
         // After the journals: a restored chat now has its file, a dropped one has neither.
         self.sweep_engines();
+        self.sweep_links();
         #[cfg(unix)]
         let _ = File::open(&dir).and_then(|d| d.sync_all());
         done
@@ -883,11 +1114,19 @@ impl Store {
 
     /// A chat was written under `id`, removed or cleared: its journal is closed and deleted, and never written again.
     pub(super) fn drop_journal(&self, id: &str) {
-        forget(id);
+        if std::fs::symlink_metadata(self.open_path(id)).is_ok() || !self.links_to(id).is_empty() {
+            forget(id);
+        }
+        super::step();
         let _ = std::fs::remove_file(self.open_path(id));
+        let _ = self.drop_links_to(id);
     }
 }
 
 #[cfg(test)]
 #[path = "journal_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "resume_tests.rs"]
+mod resume_tests;
