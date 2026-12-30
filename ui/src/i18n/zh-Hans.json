@@ -948,7 +948,7 @@
   "model.usage_read": "AI 读取的用量",
   "model.usage_written": "AI 写出的用量",
   "model.usage_unit": "以词元（小段文本）为单位计数。",
-  "model.usage_missing": "有些回复没有报告用量，实际数字可能更高。",
+  "model.usage_missing": "有些用量无法计入，实际数字可能更高。",
   "model.usage_helpers": "不计入助手的用量。",
   "model.next_message": "从下一条消息开始使用。之前的对话会保留。",
   "model.in_use": "使用中",

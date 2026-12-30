@@ -752,16 +752,21 @@ async fn replace_chela(
     let Some(old) = slot.upgrade().map(|slot| slot.current()) else {
         return Replaced::Lost;
     };
-    if tokio::time::timeout(CLOSE_WAIT, close_input(input, lines))
+    let mut unread = tokio::time::timeout(CLOSE_WAIT, close_input(input, lines))
         .await
-        .is_err()
-    {
-        usage.send_if_modified(Usage::output_lost);
+        .is_err();
+    if observe(&old, CLOSE_WAIT).await == Teardown::TimedOut {
+        if let Some(slot) = slot.upgrade() {
+            slot.stop_current();
+        }
+    } else if unread {
+        // Slow, but not killed: only an output that still has no end is lost.
+        unread = tokio::time::timeout(CLOSE_WAIT, drain(lines))
+            .await
+            .is_err();
     }
-    if observe(&old, CLOSE_WAIT).await == Teardown::TimedOut
-        && let Some(slot) = slot.upgrade()
-    {
-        slot.stop_current();
+    if unread {
+        usage.send_if_modified(Usage::output_lost);
     }
     if !matches!(observe(&old, STOP_DEADLINE).await, Teardown::Exited(_)) {
         return Replaced::Lost;
@@ -2016,6 +2021,10 @@ async fn end_chela(
 /// pipe while it ends.
 async fn close_input(input: &mut Input, lines: &mut mpsc::Receiver<(serde_json::Value, bool)>) {
     input.close();
+    drain(lines).await;
+}
+
+async fn drain(lines: &mut mpsc::Receiver<(serde_json::Value, bool)>) {
     while lines.recv().await.is_some() {}
 }
 

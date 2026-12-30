@@ -44,7 +44,8 @@ impl Usage {
         match event["type"].as_str() {
             Some("provider_usage") => {}
             Some("subagent_start") => {
-                self.helpers = true;
+                // Without a call id it is no start, as for the helper cards.
+                self.helpers |= event["call_id"].as_str().is_some_and(|id| !id.is_empty());
                 return self.counted && *self != before;
             }
             _ => return false, // turn_end repeats these calls; never add it
@@ -114,7 +115,7 @@ mod tests {
     fn missing_waits_for_a_count_and_stays_set() {
         let mut usage = Usage::new(true);
         assert!(!usage.observe(&json!({"type":"provider_usage","usage_missing":true})));
-        assert!(!usage.observe(&json!({"type":"subagent_start"})));
+        assert!(!usage.observe(&json!({"type":"subagent_start","call_id":"c1"})));
         assert_eq!(usage.event(), None);
         assert!(usage.observe(&json!({"type":"provider_usage","input_tokens":0})));
         assert_eq!(
@@ -129,7 +130,7 @@ mod tests {
         );
         assert!(!usage.observe(&json!({"type":"provider_usage","usage_missing":true})));
         assert!(!usage.observe(&json!({"type":"provider_usage","input_tokens":0})));
-        assert!(!usage.observe(&json!({"type":"subagent_start"})));
+        assert!(!usage.observe(&json!({"type":"subagent_start","call_id":"c2"})));
         assert!(
             usage.observe(&json!({"type":"provider_usage","output_tokens":2,"usage_missing":true}))
         );
@@ -175,7 +176,12 @@ mod tests {
         }
         assert!(usage.missing && !usage.output_lost());
         assert!(usage2.output_lost() && usage2.missing);
-        assert!(usage2.observe(&json!({"type":"subagent_start"})) && usage2.helpers);
-        assert!(!usage2.observe(&json!({"type":"subagent_start"})));
+        for call in [json!(null), json!(""), json!(7)] {
+            assert!(!usage2.observe(&json!({"type":"subagent_start","call_id":call})));
+            assert!(!usage2.helpers, "not a start: {call}");
+        }
+        let start = json!({"type":"subagent_start","call_id":"c1"});
+        assert!(usage2.observe(&start) && usage2.helpers);
+        assert!(!usage2.observe(&start));
     }
 }

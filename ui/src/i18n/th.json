@@ -948,7 +948,7 @@
   "model.usage_read": "AI อ่านไป",
   "model.usage_written": "AI เขียนไป",
   "model.usage_unit": "นับเป็นโทเคน (ข้อความชิ้นเล็กๆ)",
-  "model.usage_missing": "บางคำตอบไม่ได้ส่งตัวเลขมา ตัวเลขจริงจึงอาจสูงกว่านี้",
+  "model.usage_missing": "บางส่วนนับไม่ได้ ตัวเลขจริงจึงอาจสูงกว่านี้",
   "model.usage_helpers": "ไม่รวมการใช้งานของผู้ช่วย",
   "model.next_message": "ใช้ตั้งแต่ข้อความถัดไป บทสนทนาเดิมยังอยู่",
   "model.in_use": "ใช้อยู่",

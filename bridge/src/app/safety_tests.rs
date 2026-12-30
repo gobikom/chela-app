@@ -170,6 +170,8 @@ if [ "$level" = workspace-write ] && [ -e "$D/token-tail" ]; then
     say '"type":"subagent_start","call_id":"late"'
 fi
 echo $$ >> "$D/eof"
+# A chela that ends by itself, but later than the bridge first waits (5 s, then 5 s more).
+[ ! -e "$D/slow" ] || sleep 6
 # A chela that does not end when its input does.
 [ ! -e "$D/deaf" ] || exec sleep 60
 if [ -n "$claude_pid" ]; then
@@ -451,6 +453,21 @@ async fn token_totals_say_so_when_the_old_chela_had_to_be_killed() {
     task.pick(AllowAll).await;
     task.changed_to("allow-all").await;
     assert!(missing(&task));
+}
+
+/// It took its time, but its output was read to the end: nothing is missing.
+#[tokio::test]
+async fn token_totals_stay_exact_when_the_old_chela_was_only_slow_to_end() {
+    let mut task = Task::start(&["slow", "token-tail"], false).await;
+    task.prompt("TOKEN-USAGE").await;
+    task.turn_ends().await;
+    task.pick(AllowAll).await;
+    task.changed_to("allow-all").await;
+    let usage = frame(&task.handle.usage.borrow().event().unwrap());
+    assert_eq!(
+        (&usage["read"], &usage["missing"]),
+        (&13.into(), &false.into())
+    );
 }
 
 #[tokio::test]

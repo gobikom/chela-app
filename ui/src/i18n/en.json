@@ -948,7 +948,7 @@
   "model.usage_read": "Read by the AI",
   "model.usage_written": "Written by the AI",
   "model.usage_unit": "Counted in tokens (small pieces of text).",
-  "model.usage_missing": "Some replies gave no count, so the real numbers may be higher.",
+  "model.usage_missing": "Some use could not be counted, so the real numbers may be higher.",
   "model.usage_helpers": "Helpers are not counted.",
   "model.next_message": "Used from your next message. The chat so far is kept.",
   "model.in_use": "In use",

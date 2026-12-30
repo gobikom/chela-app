@@ -948,7 +948,7 @@
   "model.usage_read": "AIが読んだ量",
   "model.usage_written": "AIが書いた量",
   "model.usage_unit": "トークン（テキストの小さな単位）で数えます。",
-  "model.usage_missing": "使用量が報告されなかった応答があるため、実際の数はこれより多い場合があります。",
+  "model.usage_missing": "数えられなかった使用量があるため、実際の数はこれより多い場合があります。",
   "model.usage_helpers": "ヘルパーの使用量は含まれません。",
   "model.next_message": "次のメッセージから使います。これまでの会話は残ります。",
   "model.in_use": "使用中",
