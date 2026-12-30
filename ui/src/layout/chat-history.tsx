@@ -114,7 +114,7 @@ function build(row: ClosedTask): HistoryEntry {
 }
 
 /** A task being closed: `whole` when the page has seen everything it said. */
-export type TaskClose = ClosedInput & { whole?: boolean };
+export type TaskClose = ClosedInput & { whole?: boolean; unsurePromptIds?: string[] };
 type Write = { entry: HistoryEntry; part?: PagePart };
 
 /** Over what one chat may hold, the oldest messages go, never the whole text. */
@@ -235,7 +235,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     persist(build(row), part);
   }, [persist]);
 
-  const closeTask = useCallback(({ whole = true, ...input }: TaskClose) => {
+  const closeTask = useCallback(({ whole = true, unsurePromptIds = [], ...input }: TaskClose) => {
     if (closedTasks.getState().some((row) => row.id === input.id)) return;
     const historyId = input.historyId ?? newHistoryId();
     const old = rowFor(historyId);
@@ -256,8 +256,6 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
       truncated: sent.length < said.length || (cleared.current.has(historyId) && old?.truncated === true),
       closedAt: whole && said.length === 0 && old ? old.closedAt : input.closedAt ?? Date.now() });
     const promptIds = entry.messages.map((_, at) => sent[at]?.promptId ?? null);
-    const explicit = new Set(input.messages.flatMap((m) => m.unsureWritten && m.promptId ? [m.promptId] : []));
-    const unsurePromptIds = promptIds.filter((id): id is string => id !== null && explicit.has(id));
     persist(entry, { whole, promptIds, ...(unsurePromptIds.length > 0 && { unsurePromptIds }) });
   }, [closedTasks, rowFor, save, persist]);
 

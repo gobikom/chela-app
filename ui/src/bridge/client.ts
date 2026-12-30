@@ -52,8 +52,6 @@ export type Client = {
   sendPrompt?: (text: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId?: string) => boolean | "too_long";
   /** Dial again after the connection gave up (`failed`); a no-op while a socket or retry timer is live. */
   retry: () => void;
-  /** Retire the client but let an already-open socket deliver its final frames. */
-  drain: () => void;
   /**
    * The task is known to be stopped (a snapshot says so) though no `agent_stopped` came: cancel any queued redial and
    * never dial again, but leave an open socket alone, since a preview may still use it (#268).
@@ -103,7 +101,6 @@ export function connect({
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stable: ReturnType<typeof setTimeout> | undefined;
-  let drainTimer: ReturnType<typeof setTimeout> | undefined;
   const store = owner.getState;
   let promptSequence = 0;
   const sentPrompts = new Map<number, string>();
@@ -126,23 +123,6 @@ export function connect({
     settlePrompt("unknown");
     unreceipted.clear(); // a receipt can only arrive on the socket that took the prompt
     current?.close();
-  };
-
-  const drain = () => {
-    if (closed || retired) return;
-    retired = true;
-    clearTimeout(timer);
-    clearTimeout(stable);
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CLOSING)) {
-      drainTimer = setTimeout(() => {
-        if (store().messages.some((m) => m.awaitingWrite)) store().markMissed();
-        disconnect();
-        store().setConnection("terminal");
-      }, TERMINAL_DRAIN_MS);
-    } else {
-      disconnect();
-      store().setConnection("terminal");
-    }
   };
 
   const halt = () => {
@@ -309,14 +289,13 @@ export function connect({
       if (ws !== current) return;
       ws = null;
       clearTimeout(stable);
-      clearTimeout(drainTimer);
       settlePrompt("unknown");
       if (closed) return;
-      const { connection, messages, promptTail, stopped: agentStop } = store();
+      const { connection, promptTail, stopped: agentStop } = store();
       const had = connection === "open";
       if (retired || stopped || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
         // A terminal close code alone doesn't establish that the output reached the page.
-        if (had && ((!promptTail && agentStop === null) || messages.some((m) => m.awaitingWrite))) store().markMissed();
+        if (had && !promptTail && agentStop === null) store().markMissed();
         retired = true;
         store().setConnection("terminal");
         return;
@@ -369,7 +348,6 @@ export function connect({
       attempt = 0;
       dial();
     },
-    drain,
     halt,
     close: () => {
       closed = true;
@@ -377,7 +355,6 @@ export function connect({
       clearTimeout(skillTimer);
       clearTimeout(timer);
       clearTimeout(stable);
-      clearTimeout(drainTimer);
       disconnect();
     },
   };

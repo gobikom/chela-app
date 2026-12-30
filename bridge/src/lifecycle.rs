@@ -769,7 +769,7 @@ async fn replace_chela(
         .is_err();
     if observe(&old, CLOSE_WAIT).await == Teardown::TimedOut {
         if let Some(slot) = slot.upgrade() {
-            slot.stop_current();
+            slot.stop_current_unless_closing();
         }
     } else if unread {
         // Slow, but not killed: only an output that still has no end is lost.

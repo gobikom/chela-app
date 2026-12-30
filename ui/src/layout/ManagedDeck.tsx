@@ -94,8 +94,33 @@ function startupFailed(phase: TaskPhase): boolean {
   return phase === "failed" || phase === "failed_unconfirmed";
 }
 
-const promptTailEnded = (s: ReturnType<TaskStore["getState"]>) => s.connection !== "open" || s.stopped !== null;
-const needsPromptTail = (s: ReturnType<TaskStore["getState"]>) => !promptTailEnded(s) && s.messages.some((m) => m.awaitingWrite);
+const tailSeen = (s: ReturnType<TaskStore["getState"]>) => s.promptTail || s.stopped !== null;
+// Once either path starts draining, the other uses the same boundary and deadline.
+const tailWaits = new WeakMap<TaskStore, Promise<void>>();
+
+function waitForTail(store: TaskStore): Promise<void> | undefined {
+  const state = store.getState();
+  if (tailSeen(state)) return;
+  const waiting = tailWaits.get(store);
+  if (waiting) return waiting;
+  if (!state.running && !queueOf(store).store.getState().owed && !state.messages.some((m) => m.awaitingWrite)) return;
+  if (state.connection !== "open") {
+    state.markMissed();
+    return;
+  }
+  const wait = new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(deadline);
+      unwatch();
+      if (!tailSeen(store.getState())) store.getState().markMissed();
+      resolve();
+    };
+    const unwatch = store.subscribe((s) => { if (s.connection !== "open" || tailSeen(s)) finish(); });
+    const deadline = setTimeout(finish, TERMINAL_DRAIN_MS);
+  });
+  tailWaits.set(store, wait);
+  return wait;
+}
 
 function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, firstPromptLevel, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
@@ -173,9 +198,12 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
   }, [selected, store, onVisible]);
   // Socket identity outlives Ready and, if the management socket wins the race, the row itself.
   useLayoutEffect(() => () => {
-    const state = store.getState();
-    if (needsPromptTail(state)) active.current?.drain();
-    else active.current?.close();
+    const client = active.current;
+    const tail = waitForTail(store);
+    if (tail && client) {
+      client.halt();
+      void tail.then(client.close);
+    } else client?.close();
     active.current = null;
   }, [store, token, url, open]);
   useLayoutEffect(() => {
@@ -488,11 +516,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // What a task looked like while open, as the close path needs it. Closed mid-turn: the reply being written is cut off, and says so like any
   // other interrupted reply.
   const drainingCloses = useRef(new Set<TaskId>());
-  const closedInputOf = useCallback((id: TaskId, missingTail = false) => {
+  const closedInputOf = useCallback((id: TaskId) => {
     const store = stores.current.get(id);
     const info = meta.current.get(id);
     if (!store || !info) return null;
-    const { messages, running, taskInfo, notSent, missed } = store.getState();
+    const { messages, running, taskInfo, notSent, missed, unsurePromptIds } = store.getState();
     const { request, ...shown } = info;
     const last = messages.length - 1;
     // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
@@ -505,7 +533,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       id, ...shown, ...(historyId !== undefined && { historyId }),
       messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
         ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }), ...waiting],
-      whole: request !== null && mine.current.has(request) && !missed && !missingTail && !messages.some((m) => m.awaitingWrite),
+      whole: request !== null && mine.current.has(request) && !missed,
+      unsurePromptIds,
     };
   }, []);
   // The native hook runs only after any confirmation and commits to exit, even if saving fails.
@@ -517,34 +546,13 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       if (quitting.current) return;
       quitting.current = true;
       const ids = new Set([...openTasksRef.current.map((task) => task.task), ...drainingCloses.current]);
-      const waits = new Map<TaskId, TaskStore>();
-      const tails: Promise<void>[] = [];
-      for (const id of ids) {
+      const tails = [...ids].flatMap((id) => {
         const store = stores.current.get(id);
-        if (!store) continue;
-        const queue = queueOf(store);
-        queue.pause("closing");
-        const state = store.getState();
-        if (!promptTailEnded(state) && (state.running || queue.store.getState().owed || needsPromptTail(state))) {
-          waits.set(id, store);
-          tails.push(new Promise((resolve) => {
-            // Quit need not unmount the panel, so its socket's drain timer may never start.
-            const finish = () => {
-              clearTimeout(deadline);
-              unwatch();
-              resolve();
-            };
-            const unwatch = store.subscribe((state) => {
-              if (promptTailEnded(state)) finish();
-            });
-            const deadline = setTimeout(finish, TERMINAL_DRAIN_MS);
-          }));
-        }
-      }
-      void Promise.all(tails).then(() => quitHistory([...ids].flatMap((id) => {
-        const state = waits.get(id)?.getState();
-        return closedInputOf(id, state !== undefined && !state.promptTail && state.stopped === null) ?? [];
-      })));
+        if (!store) return [];
+        queueOf(store).pause("closing");
+        return waitForTail(store) ?? [];
+      });
+      void Promise.all(tails).then(() => quitHistory([...ids].flatMap((id) => closedInputOf(id) ?? [])));
     };
     return () => { delete w.__chelaQuitSave; };
   }, [closedInputOf, quitHistory]);
@@ -749,15 +757,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         stores.current.delete(row.task);
         meta.current.delete(row.task);
       };
-      if (!needsPromptTail(store.getState())) save();
+      const tail = waitForTail(store);
+      if (!tail) save();
       else {
-        // The panel's drain keeps the task socket open briefly after the row goes away.
         drainingCloses.current.add(row.task);
-        const unwatch = store.subscribe((state) => {
-          if (!promptTailEnded(state)) return;
-          unwatch();
-          save();
-        });
+        void tail.then(save);
       }
     }
     // Forget unlisted tasks, except those still awaiting a close receipt or its task-socket tail.

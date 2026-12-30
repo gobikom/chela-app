@@ -15,8 +15,6 @@ export type Message = {
   id: string; promptId?: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   /** A managed attempt without an authoritative write result (a queue receipt is not one). */
   awaitingWrite?: true;
-  /** The bridge explicitly could not tell whether this prompt ran; only used for a close merge. */
-  unsureWritten?: true;
   failure?: TurnFailureReason;
   /** The fixed class the bridge gave a generic failure (shown as "Details"); only with `failure`. */
   failureDetail?: FailureClass;
@@ -334,6 +332,8 @@ export type State = {
   reportedSafety: SafetyState | null;
   /** Prompts the bridge gave back, oldest first, until dismissed. */
   notSent: NotSentPrompt[];
+  /** Explicitly unsure prompt IDs for journal merges, even after the notice is dismissed. */
+  unsurePromptIds: string[];
   /** What the bridge said became of the prompt shown as message `id`. */
   promptFate: (id: string, fate: PromptFate) => void;
   dismissNotSent: (id: string) => void;
@@ -559,7 +559,7 @@ export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[]
   const all = s.messages.map((m): Message => m.awaitingWrite || m.promptStatus === "held" ? { ...m, promptStatus: "unknown" } : m);
   for (const given of s.notSent) {
     const at = all.findIndex((m) => order(m.id) > order(given.id));
-    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const, unsureWritten: true as const } : NEVER_SENT) });
+    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
   }
   return all;
 }
@@ -651,6 +651,7 @@ export function createTaskStore(): TaskStore {
     reportedLevel: null,
     reportedSafety: null,
     notSent: [],
+    unsurePromptIds: [],
     missed: false,
     promptTail: false,
     promptFate: (id, fate) => set((s) => {
@@ -666,6 +667,7 @@ export function createTaskStore(): TaskStore {
       const text = message.files?.typed ?? message.text;
       return {
         messages: s.messages.filter((m) => m !== message),
+        ...(fate === "unsure" && message.promptId && { unsurePromptIds: [...s.unsurePromptIds, message.promptId] }),
         notSent: [...s.notSent, { id, promptId: message.promptId, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
           ...((fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) || fate === "over_limit") && { safety: true as const }),
           ...(fate === "over_limit" && { over: true as const }) }],

@@ -75,7 +75,7 @@ pub(crate) struct PagePart {
     pub(super) whole: bool,
     /// Parallel to the entry's messages; only user messages can have an id.
     pub(super) prompt_ids: Vec<Option<String>>,
-    /// Explicit `unsure` dispositions, not inferred from a missing disposition. IPC only.
+    /// Explicit `unsure` dispositions, including dismissed notices with no entry message. IPC only.
     #[serde(default)]
     pub(super) unsure_prompt_ids: std::collections::BTreeSet<String>,
 }

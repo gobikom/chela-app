@@ -1304,19 +1304,18 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
         720,
         3_000,
         &[
-            (Role::User, "new q"),
             (Role::User, "never sent"),
             (Role::User, "old-format prompt"),
             (Role::User, "next"),
             (Role::User, "last"),
         ],
     );
-    entry.messages[0].prompt_status = Some(PromptStatus::Unknown); // Explicitly unsure.
-    entry.messages[3].prompt_status = Some(PromptStatus::Unknown); // No disposition arrived.
+    // The page dismissed the explicitly unsure prompt, so only its ID goes in the part.
+    entry.messages[2].prompt_status = Some(PromptStatus::Unknown); // No disposition arrived.
     let part = PagePart {
         unsure_prompt_ids: [id(1)].into_iter().collect(),
         whole: false,
-        prompt_ids: [1, 2, 4, 3, 5].into_iter().map(|n| Some(id(n))).collect(),
+        prompt_ids: [2, 4, 3, 5].into_iter().map(|n| Some(id(n))).collect(),
     };
     f.store
         .put_part(&mut f.st, &entry, &part, |_| None)

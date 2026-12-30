@@ -823,6 +823,78 @@ describe("what the page hands the host at close", () => {
     }
   });
 
+  it.each(["tail", "timeout", "quit", "agent_stopped"] as const)("keeps the reply after the task row is removed (%s)", async (end) => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await ask(socket, "written");
+
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(q('[data-task-action="close"]'));
+      expect(it_.closes()).toHaveLength(1);
+      it_.result("accepted", "close", first);
+      it_.snapshot([]);
+      expect(socket.closed).toBe(false);
+      await act(async () => {
+        socket.frame({ type: "text", text: "last reply" });
+        socket.frame({ type: "turn_ended", stop_reason: "done" });
+      });
+      if (end === "quit") {
+        act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+        await act(async () => {});
+      }
+      expect(puts()).toHaveLength(0);
+      expect(quitReady).not.toHaveBeenCalled();
+      if (end === "timeout") {
+        await act(() => vi.advanceTimersByTimeAsync(TERMINAL_DRAIN_MS - 1));
+        expect(puts()).toHaveLength(0);
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(socket.closed).toBe(true);
+      } else await act(async () => {
+        if (end === "agent_stopped") socket.frame({ type: "agent_stopped", reason: "chela_ended" });
+        else socket.frame({ type: "managed_prompt_tail" });
+        socket.onclose?.({ code: 4001 });
+      });
+      expect(puts()).toHaveLength(1);
+      expect(texts()).toEqual(["written", "last reply"]);
+      expect(parts()[0]).toEqual(identified(0, end !== "timeout"));
+      expect(quitReady).toHaveBeenCalledTimes(end === "quit" ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("saves the bridge's unsure ID even after the notice is dismissed", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    const prompts = () => socket.sent.map((line) => JSON.parse(line) as { type: string; id: number; prompt_id: string }).filter((frame) => frame.type === "managed_prompt");
+    const box = screen.getByRole("textbox", { name: "Message to chela" });
+    await userEvent.type(box, "unsure before restart{Enter}");
+    const [firstPrompt] = prompts();
+    const { id, prompt_id } = firstPrompt!;
+    act(() => {
+      socket.frame({ type: "managed_prompt_queued", id });
+      socket.frame({ type: "managed_prompt_state", id, prompt_id, state: "sent" });
+      // A Safety replacement can retire the child before it confirms the turn started.
+      socket.frame({ type: "managed_prompt_state", id, prompt_id, state: "unsure" });
+    });
+    await userEvent.click(screen.getByRole("button", { name: en["notsent.dismiss_label"] }));
+    expect(q("[data-given-back]")).toBeNull();
+    await userEvent.type(box, "later prompt{Enter}");
+    expect(prompts()).toHaveLength(2);
+    const later = prompts()[1]!;
+    act(() => socket.frame({ type: "managed_prompt_queued", id: later.id }));
+    await userEvent.click(q('[data-task-action="close"]'));
+    it_.result("accepted", "close", first);
+    it_.snapshot([]);
+    await act(async () => socket.onclose?.({ code: 1006 }));
+    expect(puts()).toHaveLength(1);
+    expect(puts()[0]!.messages).toEqual([{ role: "user", text: "later prompt", promptStatus: "unknown" }]);
+    expect(parts()[0]).toEqual({ whole: false, promptIds: [later.prompt_id], unsurePromptIds: [prompt_id] });
+  });
+
   it("does not send from Home or a task that becomes ready during Quit", async () => {
     const it_ = app();
     await openChat();
@@ -838,21 +910,37 @@ describe("what the page hands the host at close", () => {
     const running = { task: first, request, phase: "ready" };
     it_.snapshot([running, { task: second, request: late, phase: "starting" }]);
 
-    act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
-    it_.snapshot([running, { task: second, request: late, phase: "ready" }]);
-    const newSocket = it_.socket(second);
-    act(() => {
-      newSocket.onopen?.();
-      newSocket.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null, history_id: OTHER });
-    });
-    await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "late draft{Enter}");
-    expect(newSocket.sent.map((line) => JSON.parse(line).type)).not.toContain("managed_prompt");
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("late draft"));
-    await act(async () => socket.frame({ type: "managed_prompt_tail" }));
-    expect(puts().find((entry) => entry.id === OTHER)?.messages).toEqual([
-      { role: "user", text: "first draft", incomplete: true, promptStatus: "pending" },
-    ]);
-    expect(quitReady).toHaveBeenCalledTimes(1);
+    vi.useFakeTimers();
+    try {
+      act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+      it_.snapshot([running, { task: second, request: late, phase: "ready" }]);
+      const newSocket = it_.socket(second);
+      act(() => {
+        newSocket.onopen?.();
+        newSocket.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null, history_id: OTHER });
+      });
+      const lateBox = screen.getByRole("textbox", { name: "Message to chela" });
+      fireEvent.change(lateBox, { target: { value: "late draft" } });
+      const send = screen.getByRole("button", { name: en["chat.send"] });
+      expect(send).toBeEnabled();
+      await act(async () => { send.click(); });
+      // The refused draft goes back into the box on a zero timer.
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(newSocket.sent.map((line) => JSON.parse(line).type)).not.toContain("managed_prompt");
+      expect(lateBox).toHaveValue("late draft");
+      expect(puts()).toHaveLength(0);
+      expect(quitReady).not.toHaveBeenCalled();
+      await act(async () => {
+        socket.frame({ type: "managed_prompt_tail" });
+        socket.onclose?.({ code: 4001 });
+      });
+      expect(puts().find((entry) => entry.id === OTHER)?.messages).toEqual([
+        { role: "user", text: "first draft", incomplete: true, promptStatus: "pending" },
+      ]);
+      expect(quitReady).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
 
     await userEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "New task" }));
     // With one slot again, Home could start a task if the page-wide fence were missing.
@@ -889,8 +977,12 @@ describe("what the page hands the host at close", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: en["queue.close_confirm"] }));
     it_.result("accepted", "close", first);
     it_.snapshot([]);
+    await act(async () => {
+      socket.frame({ type: "managed_prompt_tail" });
+      socket.onclose?.({ code: 4001 });
+    });
 
-    await waitFor(() => expect(puts()).toHaveLength(1));
+    expect(puts()).toHaveLength(1);
     const prompts = socket.sent.map((line) => JSON.parse(line) as { type: string; prompt_id: string }).filter((command) => command.type === "managed_prompt");
     expect(prompts).toHaveLength(1);
     expect(puts()[0]!.messages.slice(-2)).toEqual([
@@ -1037,7 +1129,11 @@ describe("what the page hands the host at close", () => {
     await userEvent.click(within(screen.getByRole("dialog", { name: en["queue.close_title"] })).getByRole("button", { name: en["queue.close_confirm"] }));
     it_.result("accepted", "close", first);
     it_.snapshot([]);
-    await waitFor(() => expect(puts()).toHaveLength(1));
+    await act(async () => {
+      socket.frame({ type: "managed_prompt_tail" });
+      socket.onclose?.({ code: 4001 });
+    });
+    expect(puts()).toHaveLength(1);
     const at = texts().indexOf("two");
     expect(at).toBeGreaterThan(0);
     expect(parts()[0]).toEqual(identified(0, true));
