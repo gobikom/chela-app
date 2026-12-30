@@ -2239,6 +2239,57 @@ pwd -P > ran
         }
     }
 
+    /// The version chela itself reports decides about `--include-tool-progress` in a real start:
+    /// a new chat and a continued one, with the start's own look and with one taken before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_passes_the_progress_flag_only_to_a_chela_that_reports_support() {
+        for (version, supported) in [("1.64.0", false), ("1.65.0", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("fake-chela");
+            let out = dir.path().join("argv");
+            write_script(
+                &exe,
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = doctor ]; then echo '{{\"version\":\"{version}\"}}'; exit 0; fi\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
+                    out.display()
+                ),
+            );
+            let work = dir.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let folder = crate::folder::pin(&std::fs::canonicalize(&work).unwrap()).unwrap();
+            for session in [None, Some("previous-session")] {
+                for before in [false, true] {
+                    let _ = std::fs::remove_file(&out);
+                    let (owner, _handshake) = prepare_resumable(
+                        &exe,
+                        &folder,
+                        "m",
+                        Some(SandboxPreset::WorkspaceWrite),
+                        false,
+                        &[],
+                        Duration::from_secs(1),
+                        before.then(|| check(&exe, Duration::from_secs(20))),
+                        Resume {
+                            id_file: None,
+                            session,
+                        },
+                    )
+                    .unwrap();
+                    drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+                    let argv = std::fs::read_to_string(&out).unwrap();
+                    let has = |flag: &str| argv.lines().any(|a| a == flag);
+                    assert_eq!(
+                        has("--include-tool-progress"),
+                        supported,
+                        "{version}: {argv}"
+                    );
+                    assert_eq!(has("--continue"), session.is_some(), "{argv}");
+                }
+            }
+        }
+    }
+
     /// #469 B1/B2: the host's allowlisted variables reach chela's environment (over an
     /// inherited value of the same name) and never its argv; an unlisted name is dropped.
     #[cfg(unix)]

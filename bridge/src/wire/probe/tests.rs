@@ -30,7 +30,7 @@ fn only_a_report_with_a_version_that_has_it_enables_progress() {
         ("no-answer", "exit 1", false),
     ] {
         let exe = script(dir.path(), name, body);
-        // The second look is answered from memory where there was a report.
+        // The same file gives the same answer again, remembered or asked anew.
         for _ in 0..2 {
             let check = look(&exe, WAIT);
             assert_eq!(check.tool_progress, supported, "{name}");

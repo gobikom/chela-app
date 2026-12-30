@@ -100,7 +100,7 @@ describe("TurnSteps", () => {
     expect(screen.queryByText("first")).toBeNull();
     expect(screen.queryByRole("region")).toBeNull();
     await user.click(row);
-    const box = screen.getByRole("region", { name: "Latest output (may be a little behind)" });
+    const box = screen.getByRole("region", { name: "Latest output (may be late or incomplete)" });
     expect(box.textContent).toBe("first\nsecond\n<img src=x>");
     expect(box).toHaveAttribute("tabindex", "0");
     expect(box.closest("[aria-live], [role=status]")).toBeNull();

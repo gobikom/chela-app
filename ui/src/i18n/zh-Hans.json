@@ -1511,7 +1511,7 @@
   "chat.step.skill.failed_with": "{{subject}} 技能失败",
   "chat.step.skill_loaded": "已加载技能：{{subject}}",
   "chat.step.skill_loaded_open": "在技能页中打开",
-  "chat.step.output_running": "最新输出（可能略有延迟）",
+  "chat.step.output_running": "最新输出（可能有延迟或不完整）",
   "chat.step.output_ended": "运行时显示的输出（可能不完整）",
   "chat.step.skill_loaded_unavailable": "无法读取说明。",
   "chat.step.failed_timeout": "{{step}}（已超时）",

@@ -3,8 +3,8 @@ import { expect, test } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
 
 const LABELS = {
-  en: { input: "Message to chela", jump: "Jump to latest", running: "Latest output (may be a little behind)", ended: "Seen while it ran (may be incomplete)" },
-  th: { input: "ข้อความถึง chela", jump: "ไปที่ล่าสุด", running: "ผลล่าสุดที่ออกมา (อาจช้ากว่าจริงเล็กน้อย)", ended: "ผลที่เห็นระหว่างทำงาน (อาจไม่ครบ)" },
+  en: { input: "Message to chela", jump: "Jump to latest", running: "Latest output (may be late or incomplete)", ended: "Seen while it ran (may be incomplete)" },
+  th: { input: "ข้อความถึง chela", jump: "ไปที่ล่าสุด", running: "ผลล่าสุดที่ออกมา (อาจช้าหรือไม่ครบ)", ended: "ผลที่เห็นระหว่างทำงาน (อาจไม่ครบ)" },
 } as const;
 
 for (const lang of ["en", "th"] as const) {
@@ -57,10 +57,14 @@ for (const lang of ["en", "th"] as const) {
       bridge.push({ type: "tool_output", id: "b", lines: ["two", "three", "four"] });
       await expect(box).toHaveText("two three four");
       await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(0);
+      // Neither new lines nor the end of the command takes the keyboard away from the box.
+      await expect(box).toBeFocused();
+      await expect(log).toHaveAttribute("aria-live", "off");
 
       bridge.push({ type: "tool_finished", id: "b", ok: true, code: "ok" });
       const finished = page.locator('li[data-step="ok"]').filter({ hasText: "printf" });
       await expect(finished.getByRole("region", { name: labels.ended })).toHaveText("two three four");
+      await expect(finished.getByRole("region", { name: labels.ended })).toBeFocused();
       await finished.getByRole("button").press("Enter");
       await expect(finished.getByText("four")).toHaveCount(0);
       bridge.releaseTurn();
