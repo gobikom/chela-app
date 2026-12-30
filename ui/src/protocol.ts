@@ -234,6 +234,7 @@ export type UiEvent =
   /** The final answer of a helper that finished, for the person's screen only. */
   | { type: "helper_answer"; helper: number; text: string }
   | { type: "helper_ended"; helper: number; status: HelperStatus; duration_secs: number | null }
+  | { type: "task_usage"; read: number; written: number; missing: boolean; helpers: boolean; continued: boolean }
   | { type: "changed_files"; files: string[]; more: number; outside: number; unshown: number; unlisted: boolean }
   /**
    * The answer to a `preview` command: the request's own `id`, the listed `path` and exactly one of `text` (at most
@@ -317,6 +318,7 @@ export const EVENT_TYPES = [
   "helper_progress",
   "helper_answer",
   "helper_ended",
+  "task_usage",
   "changed_files",
   "preview",
   "skill_info",
@@ -361,6 +363,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
   helper_answer: { helper: "count", text: "string" },
   helper_ended: { helper: "count", status: "helper-status", duration_secs: "number|null" },
+  task_usage: { read: "count", written: "count", missing: "boolean", helpers: "boolean", continued: "boolean" },
   changed_files: { files: "string[]", more: "count", outside: "count", unshown: "count", unlisted: "boolean" },
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
   skill_info: { id: "string", status: "string", description: "string?" },
@@ -526,7 +529,7 @@ const fieldOk = (value: unknown, field: Field) => {
   // Absent from a bridge older than the page.
   if (field === "number|null?") return value === undefined || value === null || typeof value === "number";
   if (field === "string[]") return Array.isArray(value) && value.every((item) => typeof item === "string");
-  // A Rust `u32`: a non-negative integer.
+  // A non-negative integer JavaScript can represent exactly.
   if (field === "count") return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   return typeof value === field;
 };
@@ -706,6 +709,10 @@ function classifyInner(raw: string): Classified {
   if (type === "approval_asked") {
     const { id, nonce, tool, action, action_masked, reason } = record as Extract<UiEvent, { type: "approval_asked" }>;
     return { kind: "known", event: { type, id, nonce, tool, action, action_masked, reason } };
+  }
+  if (type === "task_usage") {
+    const { read, written, missing, helpers, continued } = record as Extract<UiEvent, { type: "task_usage" }>;
+    return { kind: "known", event: { type, read, written, missing, helpers, continued } };
   }
   // Read-only task state (item 5): project to the fixed fields, so nothing else rides along.
   if (type === "changed_files") {

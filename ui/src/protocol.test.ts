@@ -45,7 +45,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
+  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -328,6 +328,7 @@ describe("protocol mirror", () => {
       "task_info", // PR 7b: the folder bar
       "managed_prompt_state", // #559: the client maps it to its own message (safety tests)
       "helper_started", "helper_progress", "helper_answer", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx
+      "task_usage", // passive model-menu snapshot; also covered in store.test.ts
       "changed_files", // item 5, PR 9b: the Changed files section
       "preview", // #214: the preview pane
       "skill_info"]; // D2: the skill details; covered in store.test.ts and Skills.test.tsx
@@ -523,6 +524,14 @@ describe("protocol mirror", () => {
     expect(classifyEvent(JSON.stringify({ ...base, skills: 2, connectors: "SYNTHETIC_TOKEN" })))
       .toMatchObject({ kind: "known", event: { skills: 2, connectors: null } });
   });
+  it("projects task usage and rejects counts outside the safe integer range", () => {
+    const event = { type: "task_usage", read: Number.MAX_SAFE_INTEGER, written: 0, missing: true, helpers: false, continued: true };
+    expect(parseEvent(JSON.stringify({ ...event, input_tokens: 123, price: 42 }))).toEqual(event);
+    for (const read of [-1, 1.5, "2", null, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(classifyEvent(JSON.stringify({ ...event, read }))).toEqual({ kind: "malformed", cause: "task_usage.read" });
+    }
+  });
+
   it("reads the shared changed_files contract fixture", () => {
     const golden = readFileSync(resolve(process.cwd(), "../contract/fixtures/task/changed_files.json"), "utf8").trim();
     expect(classifyEvent(golden)).toEqual({

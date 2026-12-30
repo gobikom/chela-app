@@ -84,6 +84,8 @@ Never `rounded-[..]`. Note `rounded-md` is deliberately remapped from Tailwind's
 
 **Change of model in a task** (`layout/TaskModelMenu.tsx`, `chat/ModelSwitch.tsx`): the menu and the buttons of its notices all call `SwitchModelContext`, the one path that sends `set_model`; it asks in a `Dialog` first when the model is another company's, so no new button may send around it. The status line above the message box is one line, with no buttons, while an approval waits (the approval card keeps the room).
 
+**Task token usage:** At the end of the task's model popover, after the notes and a `row-line` divider, show the same small heading style, a definition list with left labels and right-aligned locale-formatted counts, and muted notes for units, continuation, missing counts and excluded helpers as applicable. Hide this section until a count arrives. The existing popover scrolls; the model list keeps its keyboard behaviour.
+
 Pass `className` for **layout only** (margin, width, shrink); colour, size, radius and weight come from props.
 
 ## Motion (chat)

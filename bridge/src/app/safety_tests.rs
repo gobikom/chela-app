@@ -157,11 +157,21 @@ while IFS= read -r line; do
             ( i=0; while [ ! -e "$D/crash" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
               kill -9 $$ ) & ;;
         *QUEUED*) : ;;
+        *TOKEN-USAGE*) say '"type":"turn_start"'
+            say '"type":"provider_usage","iteration":1,"input_tokens":10,"output_tokens":2'
+            say '"type":"turn_end","stop_reason":"done","input_tokens":10,"output_tokens":2' ;;
         *AGAIN*) say '"type":"turn_end","stop_reason":"duplicate_skipped"' ;;
         *) say '"type":"turn_start"'; say '"type":"turn_end","stop_reason":"done"' ;;
     esac
 done
+# A side call may finish after turn_end, in the old process's drain.
+if [ "$level" = workspace-write ] && [ -e "$D/token-tail" ]; then
+    say '"type":"provider_usage","side_call":true,"input_tokens":3,"output_tokens":1'
+    say '"type":"subagent_start","call_id":"late"'
+fi
 echo $$ >> "$D/eof"
+# A chela that ends by itself, but later than the bridge first waits (5 s, then 5 s more).
+[ ! -e "$D/slow" ] || sleep 6
 # A chela that does not end when its input does.
 [ ! -e "$D/deaf" ] || exec sleep 60
 if [ -n "$claude_pid" ]; then
@@ -405,6 +415,59 @@ impl Task {
 
 fn frame(event: &UiEvent) -> Value {
     serde_json::to_value(event).unwrap()
+}
+
+#[tokio::test]
+async fn token_totals_survive_a_safety_restart_without_counting_turn_end() {
+    let mut task = Task::start(&["token-tail"], false).await;
+    assert_eq!(task.handle.usage.borrow().event(), None);
+    let expected = |read, written, helpers| {
+        Some(UiEvent::TaskUsage {
+            read,
+            written,
+            missing: false,
+            helpers,
+            continued: false,
+        })
+    };
+    task.prompt("TOKEN-USAGE").await;
+    task.turn_ends().await;
+    assert_eq!(task.handle.usage.borrow().event(), expected(10, 2, false));
+    task.pick(AllowAll).await;
+    task.changed_to("allow-all").await;
+    assert_eq!(task.handle.usage.borrow().event(), expected(13, 3, true));
+    task.prompt("TOKEN-USAGE again").await;
+    task.turn_ends().await;
+    assert_eq!(task.handle.usage.borrow().event(), expected(23, 5, true));
+}
+
+/// Closed before its output ended: a call it never got to tell of may be missing.
+#[tokio::test]
+async fn token_totals_say_so_when_the_old_chela_had_to_be_killed() {
+    let mut task = Task::start(&["deaf"], false).await;
+    task.prompt("TOKEN-USAGE").await;
+    task.turn_ends().await;
+    let missing =
+        |task: &Task| frame(&task.handle.usage.borrow().event().unwrap())["missing"] == true;
+    assert!(!missing(&task));
+    task.pick(AllowAll).await;
+    task.changed_to("allow-all").await;
+    assert!(missing(&task));
+}
+
+/// It took its time, but its output was read to the end: nothing is missing.
+#[tokio::test]
+async fn token_totals_stay_exact_when_the_old_chela_was_only_slow_to_end() {
+    let mut task = Task::start(&["slow", "token-tail"], false).await;
+    task.prompt("TOKEN-USAGE").await;
+    task.turn_ends().await;
+    task.pick(AllowAll).await;
+    task.changed_to("allow-all").await;
+    let usage = frame(&task.handle.usage.borrow().event().unwrap());
+    assert_eq!(
+        (&usage["read"], &usage["missing"]),
+        (&13.into(), &false.into())
+    );
 }
 
 #[tokio::test]
@@ -1555,6 +1618,23 @@ async fn a_continuing_start_runs_chela_with_continue_and_keeps_the_chat_until_it
         tokio::task::yield_now().await;
     }
     assert!(c.held.upgrade().is_none(), "let go once the task ended");
+}
+
+#[tokio::test]
+async fn token_totals_of_a_continued_chat_say_that_they_start_there() {
+    let c = continuing(&[]);
+    let (startup, pending) = prepare_driver(&c.config, &c.start, None).unwrap();
+    let handle = startup.into_handle(pending.ready().await.unwrap());
+    let mut task = Task {
+        events: handle.events.subscribe(),
+        handle,
+        seen: Vec::new(),
+        dir: c.dir,
+    };
+    task.prompt("TOKEN-USAGE").await;
+    task.turn_ends().await;
+    let event = task.handle.usage.borrow().event().unwrap();
+    assert_eq!(frame(&event)["continued"], true);
 }
 
 #[tokio::test]

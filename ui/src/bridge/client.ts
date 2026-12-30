@@ -275,6 +275,8 @@ export function connect({
       // malformed frame with another id is still a dropped frame.
       // A skill_info reply that cannot be read is passive: it settles the request it names (as unavailable) and is
       // otherwise discarded. It never ends a turn or becomes a chat error.
+      // Like an unreadable skill reply, usage is passive: it never ends a turn or becomes a chat error.
+      if (frame?.kind === "malformed" && frame.cause.startsWith("task_usage.")) return;
       if (frame?.kind === "malformed" && frame.cause.startsWith("skill_info.")) {
         if (frame.previewId !== undefined) store().skillFailed(frame.previewId);
         return;

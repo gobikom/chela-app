@@ -6,6 +6,23 @@ const useStore = createTaskStore();
 
 beforeEach(() => useStore.setState(useStore.getInitialState(), true));
 
+it("replaces token totals per task, including after reconnect, without storing them as messages", () => {
+  const event = { type: "task_usage", read: 100, written: 5, missing: false, helpers: false, continued: true } as const;
+  const { apply, setConnection } = useStore.getState();
+  expect(useStore.getState().usage).toBeNull();
+  apply(event);
+  expect(useStore.getState().usage).toMatchObject({ read: 100 });
+  apply({ ...event, read: 150 });
+  expect(useStore.getState().usage).toMatchObject({ read: 150, written: 5 }); // a total, not an amount to add
+  setConnection("closed");
+  setConnection("open");
+  expect(useStore.getState().usage).toBeNull();
+  apply({ ...event, read: 200, missing: true });
+  expect(useStore.getState().usage).toEqual({ read: 200, written: 5, missing: true, helpers: false, continued: true });
+  expect(savedMessages(useStore.getState())).toEqual([]);
+  expect(createTaskStore().getState().usage).toBeNull();
+});
+
 describe("store gap handling", () => {
   it("B7: a drop mid-turn marks the last assistant message incomplete and stops running", () => {
     const s = useStore.getState();

@@ -906,7 +906,7 @@ impl Session {
             "subagent_start" => self.on_helper_start(v, &mut out),
             "subagent_end" => self.on_helper_end(v, &mut out),
             "subagent_progress" => self.on_helper_progress(v, &mut out),
-            "provider_usage" => {} // per-turn usage telemetry; not shown in the UI
+            "provider_usage" => {} // accounted for by the task's reader, not the turn view
             other => out.push(UiEvent::Diagnostic {
                 // A known chela event name or a fixed word, never chela's own text (#200).
                 message: format!(

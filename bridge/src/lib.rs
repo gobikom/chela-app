@@ -39,6 +39,7 @@ mod start_lists;
 mod test_script;
 pub mod tool_detail;
 pub mod turn_view;
+mod usage;
 pub mod wire;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
