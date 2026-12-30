@@ -816,7 +816,7 @@ async fn a_running_claude_cli_does_not_hold_a_picked_change() {
     let pid = task.lines("claude-pid")[0].parse().unwrap();
     assert!(crate::descendants::leads(pid));
     task.pick(ReadOnly).await;
-    task.changed_to("read-only").await;
+    assert_eq!(task.changed_to("read-only").await["may_run"], false);
     assert_eq!(
         task.lines("starts"),
         ["m1 workspace-write -", "m1 read-only session-1"]
