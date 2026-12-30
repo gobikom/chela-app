@@ -472,6 +472,11 @@ impl<S, R, O> Life<S, R, O> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
+pub(crate) fn native_fixture() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/life/native-fixture.sh")
+}
+
+#[cfg(all(test, target_os = "linux"))]
 #[path = "life/native_tests.rs"]
 mod native_tests;
 

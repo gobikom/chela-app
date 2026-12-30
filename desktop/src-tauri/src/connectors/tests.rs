@@ -284,9 +284,13 @@ fn a_file_must_be_an_absolute_existing_regular_file() {
     let dir = tempfile::tempdir().unwrap();
     let file = regular(dir.path(), "f.txt");
     assert!(file_ok(&file));
-    assert!(!file_ok(Path::new("relative.txt")));
+    // Cargo runs tests in the crate's folder, so this file exists and only the relative path is wrong.
+    assert!(Path::new("Cargo.toml").is_file());
+    assert!(!file_ok(Path::new("Cargo.toml")));
     assert!(!file_ok(&dir.path().join("missing.txt")));
-    assert!(!file_ok(&fs::canonicalize(dir.path()).unwrap()), "a folder");
+    let folder = fs::canonicalize(dir.path()).unwrap();
+    assert!(!file_ok(&folder), "a folder");
+    assert!(CheckedPick::new(folder).is_none(), "a picked folder");
     #[cfg(unix)]
     {
         let link = fs::canonicalize(dir.path()).unwrap().join("link.txt");
@@ -425,8 +429,16 @@ fn a_picked_file_belongs_to_one_session_one_purpose_and_the_same_file() {
         next: 1,
         items: vec![],
     };
-    let a = table.remember(7, FilePurpose::Token, a_path.clone());
-    let b = table.remember(7, FilePurpose::Env, b_path.clone());
+    let a = table.remember(
+        7,
+        FilePurpose::Token,
+        CheckedPick::new(a_path.clone()).unwrap(),
+    );
+    let b = table.remember(
+        7,
+        FilePurpose::Env,
+        CheckedPick::new(b_path.clone()).unwrap(),
+    );
     assert_eq!(table.get(a, 7, FilePurpose::Token), Some(a_path.clone()));
     assert_eq!(
         table.get(a, 7, FilePurpose::Env),
@@ -439,7 +451,7 @@ fn a_picked_file_belongs_to_one_session_one_purpose_and_the_same_file() {
         "a pick is for its Add session only"
     );
     assert_eq!(table.get(b, 7, FilePurpose::Env), Some(b_path));
-    let c = table.remember(7, FilePurpose::Token, c_path);
+    let c = table.remember(7, FilePurpose::Token, CheckedPick::new(c_path).unwrap());
     assert_eq!(
         table.get(a, 7, FilePurpose::Token),
         None,
@@ -449,18 +461,27 @@ fn a_picked_file_belongs_to_one_session_one_purpose_and_the_same_file() {
     assert_eq!(table.get(999, 7, FilePurpose::Token), None);
     assert!(table.items.len() <= KEPT_MAX);
     // The file at the picked path was swapped for another one: its identity no longer matches.
-    fs::remove_file(&a_path).unwrap();
-    let again = table.remember(7, FilePurpose::Token, regular(dir.path(), "d"));
-    let swapped = table
-        .items
-        .iter()
-        .find(|p| p.id == again)
-        .unwrap()
-        .path
-        .clone();
+    let swapped = regular(dir.path(), "d");
+    let replacement = regular(dir.path(), "replacement");
+    let again = table.remember(
+        7,
+        FilePurpose::Token,
+        CheckedPick::new(swapped.clone()).unwrap(),
+    );
     fs::remove_file(&swapped).unwrap();
-    fs::write(dir.path().join("other"), "y").unwrap();
-    fs::rename(dir.path().join("other"), &swapped).unwrap();
+    assert!(table.get(again, 7, FilePurpose::Token).is_none());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let pick = table.items.iter().find(|p| p.id == again).unwrap();
+        let original = pick._pin.metadata().unwrap();
+        assert_eq!(
+            original.nlink(),
+            0,
+            "the pick still pins the unlinked inode"
+        );
+    }
+    fs::rename(replacement, &swapped).unwrap();
     assert_eq!(
         table.get(again, 7, FilePurpose::Token),
         None,
@@ -468,10 +489,28 @@ fn a_picked_file_belongs_to_one_session_one_purpose_and_the_same_file() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pick_cannot_pin_a_replacement_between_stat_and_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = regular(dir.path(), "chosen");
+    let original = dir.path().join("original");
+    let checked = identity_of(&path).unwrap();
+    fs::rename(&path, &original).unwrap();
+    regular(dir.path(), "chosen");
+    assert!(pin_file(&path, checked).is_none());
+
+    // A symlink to the original would match its identity if the open followed it.
+    fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(original, &path).unwrap();
+    assert!(pin_file(&path, checked).is_none());
+}
+
 #[test]
 fn a_new_add_session_forgets_every_earlier_pick() {
     let dir = tempfile::tempdir().unwrap();
-    let id = kept().remember(4_000_001, FilePurpose::Token, regular(dir.path(), "t"));
+    let checked = CheckedPick::new(regular(dir.path(), "t")).unwrap();
+    let id = kept().remember(4_000_001, FilePurpose::Token, checked);
     let first = begin_session();
     let second = begin_session();
     assert_ne!(first, second);
@@ -483,7 +522,8 @@ fn forget_ends_only_its_own_session_and_a_stale_one_is_a_no_op() {
     let dir = tempfile::tempdir().unwrap();
     let old = begin_session();
     let newer = begin_session();
-    let id = kept().remember(newer, FilePurpose::Env, regular(dir.path(), "e"));
+    let checked = CheckedPick::new(regular(dir.path(), "e")).unwrap();
+    let id = kept().remember(newer, FilePurpose::Env, checked);
     end_session(old);
     assert!(
         kept().get(id, newer, FilePurpose::Env).is_some(),
@@ -499,7 +539,8 @@ fn forget_ends_only_its_own_session_and_a_stale_one_is_a_no_op() {
 fn a_document_load_voids_the_session_and_its_picks() {
     let dir = tempfile::tempdir().unwrap();
     let session = begin_session();
-    let id = kept().remember(session, FilePurpose::Token, regular(dir.path(), "t"));
+    let checked = CheckedPick::new(regular(dir.path(), "t")).unwrap();
+    let id = kept().remember(session, FilePurpose::Token, checked);
     document_loaded();
     assert_eq!(kept().get(id, session, FilePurpose::Token), None);
     assert_ne!(SESSION.load(Ordering::Acquire), session);
@@ -871,14 +912,15 @@ mod runs {
     }
 
     #[test]
-    fn a_picked_file_goes_to_chela_as_a_path_and_is_never_opened_here() {
+    fn a_picked_file_goes_to_chela_as_a_path_without_a_content_read_here() {
         let fake = Fake::new();
         fake.answer("list", 0, r#"{"servers":[]}"#);
-        // A path whose content cannot be read: if this side opened it, the read would fail or block.
+        // The desktop must not need read permission, even if it pins an inode for metadata.
         let dir = tempfile::tempdir().unwrap();
         let token = regular(dir.path(), "token.txt");
         fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-        let id = kept().remember(77, FilePurpose::Token, token.clone());
+        let checked = CheckedPick::new(token.clone()).unwrap();
+        let id = kept().remember(77, FilePurpose::Token, checked);
         let req = AddRequest {
             token_file: Some(id),
             session: 77,

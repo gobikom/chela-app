@@ -925,7 +925,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             ) : !busy ? (
               <WordsNeeded needed={attach.files.length > 0 && !inputDisabled}>
                 <ComposerPrimitive.Send asChild disabled={inputDisabled || promptPending}>
-                  <Button shape="round">
+                  <Button shape="round" data-task-action="chat-send">
                     <span className="sr-only">{t("chat.send")}</span>
                     <SendGlyph />
                   </Button>

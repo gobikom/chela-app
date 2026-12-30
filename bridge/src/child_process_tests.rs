@@ -337,6 +337,108 @@ fn stop_without_an_observed_exit_is_unconfirmed_not_exited() {
 }
 
 #[test]
+fn failed_kill_is_observed_briefly_before_retrying() {
+    let status = ExitStatus::from_raw(9);
+    let mut child = RetryChild::new(
+        &[Some(io::ErrorKind::Interrupted), None, None],
+        Some((2, 11, status)),
+    );
+    assert_eq!(reap_with_counted_polls(&mut child), Ok(status));
+    assert_eq!(child.polls, [6, 11]);
+}
+
+#[test]
+fn exit_during_brief_observation_needs_no_retry() {
+    let status = ExitStatus::from_raw(0);
+    let mut child = RetryChild::new(
+        &[Some(io::ErrorKind::Interrupted), None],
+        Some((1, 2, status)),
+    );
+    assert_eq!(reap_with_counted_polls(&mut child), Ok(status));
+    assert_eq!(child.polls, [2]);
+}
+
+#[test]
+fn successful_kill_gets_the_full_observation_window() {
+    let status = ExitStatus::from_raw(9);
+    let mut child = RetryChild::new(&[None, None], Some((1, 11, status)));
+    assert_eq!(reap_with_counted_polls(&mut child), Ok(status));
+    assert_eq!(child.polls, [11]);
+}
+
+#[test]
+fn final_failed_kill_gets_the_full_window_and_keeps_its_failure() {
+    use io::ErrorKind::{Interrupted, PermissionDenied};
+    let mut child = RetryChild::new(
+        &[Some(Interrupted), Some(Interrupted), Some(PermissionDenied)],
+        None,
+    );
+    assert_eq!(
+        reap_with_counted_polls(&mut child),
+        Err(Failure::Kill(PermissionDenied))
+    );
+    assert_eq!(child.polls, [6, 6, 11]);
+}
+
+struct RetryChild<'a> {
+    kill_errors: &'a [Option<io::ErrorKind>],
+    // (kill attempt, poll on that attempt, status), both counts one-based.
+    exit_at: Option<(usize, usize, ExitStatus)>,
+    polls: Vec<usize>,
+}
+
+impl<'a> RetryChild<'a> {
+    fn new(
+        kill_errors: &'a [Option<io::ErrorKind>],
+        exit_at: Option<(usize, usize, ExitStatus)>,
+    ) -> Self {
+        Self {
+            kill_errors,
+            exit_at,
+            polls: Vec::new(),
+        }
+    }
+}
+
+impl Owned for RetryChild<'_> {
+    fn kill(&mut self) -> io::Result<()> {
+        let error = self.kill_errors[self.polls.len()];
+        self.polls.push(0);
+        error.map_or(Ok(()), |kind| Err(kind.into()))
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let attempt = self.polls.len();
+        let polls = self.polls.last_mut().unwrap();
+        *polls += 1;
+        Ok(self
+            .exit_at
+            .filter(|&(a, p, _)| (a, p) == (attempt, *polls))
+            .map(|(_, _, status)| status))
+    }
+}
+
+fn reap_with_counted_polls(child: &mut RetryChild<'_>) -> Result<ExitStatus, Failure> {
+    use std::cell::Cell;
+
+    // Only sleeps advance time: 20 ms between polls, with a poll at both ends of each window.
+    let now = Cell::new(Instant::now());
+    let policy = Policy {
+        poll: Duration::from_millis(20),
+        kill_attempts: child.kill_errors.len().try_into().unwrap(),
+        observe_after_kill: Duration::from_millis(200),
+        ..Policy::default()
+    };
+    reap_with(
+        child,
+        &policy,
+        false,
+        || now.get(),
+        |delay| now.set(now.get() + delay),
+    )
+}
+
+#[test]
 fn wait_failures_escalate_to_a_recorded_kill_then_an_actual_status_is_required() {
     // Without escalation the third try_wait would report this status with `stop: None`.
     let status = ExitStatus::from_raw(9);

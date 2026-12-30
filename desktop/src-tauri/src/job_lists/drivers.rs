@@ -59,7 +59,7 @@ pub(super) struct Drivers {
     /// One per list, see [`Drivers::list_lock`].
     lists: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Called when a request finds its list held by another.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) waiting: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
@@ -142,7 +142,7 @@ impl Drivers {
     }
 
     pub(super) fn hold<'a>(&self, lock: &'a Mutex<()>) -> MutexGuard<'a, ()> {
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "macos"))]
         if lock.try_lock().is_err()
             && let Some(waiting) = self
                 .waiting
@@ -384,7 +384,7 @@ impl Drivers {
         self.changed.notify_all();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn wait_idle(&self, id: &str) {
         let inner = self.lock();
         let _inner = self
@@ -393,7 +393,7 @@ impl Drivers {
             .unwrap_or_else(PoisonError::into_inner);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn pid(&self, id: &str) -> Option<u32> {
         self.lock().running.get(id).map(|d| d.child.id())
     }
