@@ -4,8 +4,8 @@
 //! command as the leader of a new session (and so of a new process group). The caller looks for
 //! those leaders, remembers their pids, and calls a command ended only when its whole process
 //! group is empty: what the command left running stays in that group after the leader is gone.
-//! The arguments only tell which announced command a leader was. A command that was over between
-//! two looks is never seen.
+//! The arguments distinguish chela's Claude helper and match announced commands. A command
+//! that was over between two looks is never seen.
 //!
 //! A pid or group number used again by something else only reads as "still running".
 
@@ -13,10 +13,37 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Leader {
     pub(crate) pid: i32,
+    direct: bool,
     args: Vec<Vec<u8>>,
 }
 
 impl Leader {
+    /// Matches chela's Claude launch arguments, regardless of the executable name.
+    pub(crate) fn is_claude_helper(&self) -> bool {
+        let Some((_, args)) = self.args.split_first() else {
+            return false;
+        };
+        let stream_json = [
+            b"--output-format".as_slice(),
+            b"stream-json",
+            b"--input-format",
+            b"stream-json",
+        ];
+        self.direct
+            && args
+                .windows(4)
+                .any(|args| args.iter().map(Vec::as_slice).eq(stream_json))
+            && args
+                .iter()
+                .any(|arg| arg.as_slice() == b"--strict-mcp-config")
+            && args.windows(2).any(|args| {
+                args[0].as_slice() == b"--mcp-config"
+                    && serde_json::from_slice::<serde_json::Value>(&args[1]).is_ok_and(|config| {
+                        config["mcpServers"]["chela"]["type"].as_str() == Some("sdk")
+                    })
+            })
+    }
+
     /// Whether this is the process running `command`: a shell given it as one argument, or the
     /// single program a shell replaced itself with.
     pub(crate) fn runs(&self, command: &str) -> bool {
@@ -66,6 +93,7 @@ pub(crate) fn leaders(chela: u32) -> Vec<Leader> {
             if unsafe { libc::getsid(pid) } == pid {
                 found.push(Leader {
                     pid,
+                    direct: parent == chela,
                     args: args(pid).unwrap_or_default(),
                 });
             }
@@ -158,6 +186,17 @@ pub(crate) fn leads(_leader: i32) -> bool {
 }
 
 #[cfg(all(test, target_os = "macos"))]
+pub(crate) const CLAUDE_ARGS: [&str; 7] = [
+    "--output-format",
+    "stream-json",
+    "--input-format",
+    "stream-json",
+    "--strict-mcp-config",
+    "--mcp-config",
+    r#"{ "mcpServers": { "chela": { "type": "sdk", "name": "chela" } } }"#,
+];
+
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::{
@@ -166,18 +205,29 @@ mod tests {
         process::{Child, Command, Stdio},
     };
 
-    /// A "chela": a perl with one child, a shell given `command`, in a session of its own
-    /// or not. Returns once the child has said its pid.
-    fn parent(new_session: bool, command: &str) -> (Child, i32) {
-        let start = if new_session {
-            "use POSIX; if (fork() == 0) { POSIX::setsid(); exec '/bin/sh', '-c', $ARGV[0] } wait; sleep 60"
-        } else {
-            "if (fork() == 0) { exec '/bin/sh', '-c', $ARGV[0] } wait; sleep 60"
-        };
+    /// A stand-in chela with a shell child, direct or nested. Returns once the shell says its pid.
+    fn parent(new_session: bool, nested: bool, command: &str, args: &[&str]) -> (Child, i32) {
+        let start = r"
+            use POSIX;
+            my ($session, $nested, @shell) = @ARGV;
+            if (fork() == 0) {
+                if ($nested && fork() != 0) { wait; exit }
+                if ($session) { POSIX::setsid() } else { POSIX::setpgid(0, 0) }
+                exec '/bin/sh', '-c', @shell;
+            }
+            wait; sleep 60;
+        ";
         let mut cmd = Command::new("/usr/bin/perl");
-        cmd.args(["-e", start, command])
-            .stdout(Stdio::piped())
-            .process_group(0);
+        cmd.args([
+            "-e",
+            start,
+            if new_session { "1" } else { "0" },
+            if nested { "1" } else { "0" },
+            command,
+        ])
+        .args(args)
+        .stdout(Stdio::piped())
+        .process_group(0);
         let mut child = cmd.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap())
@@ -194,7 +244,7 @@ mod tests {
     #[test]
     fn a_session_leader_is_found_by_its_command() {
         let command = "echo $$; sleep 60; true";
-        let (mut chela, pid) = parent(true, command);
+        let (mut chela, pid) = parent(true, false, command, &[]);
         let found = leaders(chela.id());
         let leader = found.iter().find(|l| l.pid == pid).unwrap();
         assert!(leader.runs(command));
@@ -209,12 +259,27 @@ mod tests {
 
     #[test]
     fn a_child_in_a_group_of_its_own_is_not_a_leader() {
-        // As the Claude Code CLI and MCP servers are started.
-        let (mut chela, pid) = parent(false, "echo $$; sleep 60; true");
-        assert!(leaders(chela.id()).is_empty());
-        kill(pid);
+        let (mut chela, pid) = parent(false, false, "echo $$; sleep 60; true", &[]);
+        let found = leaders(chela.id());
+        kill(-pid);
         kill(chela.id() as i32);
         chela.wait().unwrap();
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn only_direct_children_with_the_claude_argument_list_match() {
+        let mut args = vec!["wrapper"];
+        args.extend(CLAUDE_ARGS);
+        for nested in [false, true] {
+            let (mut chela, pid) = parent(true, nested, "echo $$; sleep 60; true", &args);
+            let found = leaders(chela.id());
+            kill(-pid);
+            kill(-(chela.id() as i32));
+            chela.wait().unwrap();
+            let leader = found.iter().find(|l| l.pid == pid).unwrap();
+            assert_eq!(leader.is_claude_helper(), !nested);
+        }
     }
 
     #[test]

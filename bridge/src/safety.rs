@@ -3,7 +3,8 @@
 //! chela takes its Safety flags only at start, so a change closes the chat's chela and starts the
 //! same command line again with the new flags and `--continue <session id>`. This module holds
 //! what that needs: the pending change, what still keeps the old process busy, the session id
-//! file and the second start. The lifecycle driver does the replacing.
+//! file and the second start. chela's own Claude helper does not hold a change. The lifecycle
+//! driver does the replacing.
 
 use crate::{
     child_owner::{Owner, Replacing, Slot},
@@ -605,64 +606,71 @@ impl Monitor {
 /// What has been seen under the chela now running, where its processes can be looked at.
 struct Watched {
     chela: u32,
-    /// The session leaders there before anything was asked of it: not commands.
+    /// Leaders already there at readiness that have not been seen as Claude helpers.
     ready: BTreeSet<i32>,
-    /// Every session leader seen since, with the arguments it was seen with.
+    /// Commands looked at since readiness, with the arguments they were seen with.
     seen: BTreeMap<i32, Vec<Leader>>,
-    /// Those whose process group still has a process.
+    /// Command groups that still have a process.
     alive: BTreeSet<i32>,
+    /// Claude helper groups that still have a process.
+    claude_helpers: BTreeSet<i32>,
 }
 
 impl Watched {
     fn new(chela: u32) -> Self {
+        let (helpers, ready): (Vec<_>, Vec<_>) = crate::descendants::leaders(chela)
+            .into_iter()
+            .partition(Leader::is_claude_helper);
         Self {
             chela,
-            ready: crate::descendants::leaders(chela)
-                .iter()
-                .map(|leader| leader.pid)
-                .collect(),
+            ready: ready.into_iter().map(|leader| leader.pid).collect(),
             seen: BTreeMap::new(),
             alive: BTreeSet::new(),
+            claude_helpers: helpers.into_iter().map(|leader| leader.pid).collect(),
         }
     }
 
     fn look(&mut self) {
         for leader in crate::descendants::leaders(self.chela) {
-            if self.ready.contains(&leader.pid) {
+            let pid = leader.pid;
+            // A child can exec between looks. Classify it from its current arguments.
+            if leader.is_claude_helper() {
+                self.ready.remove(&pid);
+                self.alive.remove(&pid);
+                self.claude_helpers.insert(pid);
                 continue;
             }
-            if self.seen.len() >= MAX_TRACKED && !self.seen.contains_key(&leader.pid) {
+            if self.ready.contains(&pid) {
+                continue;
+            }
+            self.claude_helpers.remove(&pid);
+            self.alive.insert(pid);
+            if self.seen.len() >= MAX_TRACKED && !self.seen.contains_key(&pid) {
                 let over = self.seen.keys().find(|pid| !self.alive.contains(pid));
                 if let Some(over) = over.copied() {
                     self.seen.remove(&over);
                 }
             }
-            self.alive.insert(leader.pid);
-            let ran = self.seen.entry(leader.pid).or_default();
+            let ran = self.seen.entry(pid).or_default();
             if ran.len() < MAX_ARGS && !ran.contains(&leader) {
                 ran.push(leader);
             }
         }
-        self.alive.retain(|pid| {
-            crate::descendants::leads(*pid) || !crate::descendants::group_empty(*pid)
-        });
+        let still_there =
+            |pid: &i32| crate::descendants::leads(*pid) || !crate::descendants::group_empty(*pid);
+        self.alive.retain(still_there);
+        self.claude_helpers.retain(still_there);
     }
 }
 
-/// Work chela runs that can outlive a reply and that closing the process would cut off: helpers
-/// (their start and end events) and background commands.
+/// Work chela runs that can outlive a reply: subagents and background commands.
 ///
-/// Where chela's processes can be looked at (macOS, from a version that starts each command in a
-/// session of its own), a background command is whatever is alive: a session leader chela
-/// started after it was ready, or what is left in such a leader's process group. Between replies
-/// ordinary commands have finished. What chela announces holds nothing back: an `agent/` model
-/// announces a `monitor_start` only after its whole reply, when the command may be long over.
+/// On macOS, session leaders started after readiness and their leftover groups count as commands,
+/// except for chela's own Claude helper. Announcements can arrive after a command has ended.
+/// Elsewhere an announced monitor counts until it is stopped or its time limit passes.
 ///
-/// Elsewhere only the announcement is known, so each monitor counts until it is stopped or its
-/// time limit passes.
-///
-/// Across chela processes it also keeps what may still be running with the access it started
-/// with ([`Background::may_run`]).
+/// After a change, leftover groups (including possible Claude helpers) may still have the old
+/// access ([`Background::may_run`]).
 #[derive(Default)]
 pub(crate) struct Background {
     helpers: BTreeSet<String>,
@@ -700,6 +708,8 @@ impl Background {
         let mut left = std::mem::take(&mut self.left);
         if let Some(watched) = self.watched.take() {
             left.extend(watched.alive);
+            // A command can imitate the helper's arguments.
+            left.extend(watched.claude_helpers);
         }
         *self = Self {
             watched: probe
@@ -1076,8 +1086,7 @@ mod tests {
         assert!(!bg.may_run());
     }
 
-    /// A stand-in chela for the watched tests: a perl that starts, one at each line it is given,
-    /// a shell with that command in a session of its own, says its pid, and reaps what ends.
+    /// A stand-in chela that starts a shell with separate arguments and reaps it when it ends.
     #[cfg(target_os = "macos")]
     struct Chela {
         child: std::process::Child,
@@ -1091,7 +1100,26 @@ mod tests {
                 os::unix::process::CommandExt,
                 process::{Command, Stdio},
             };
-            let script = "use POSIX; $| = 1; $SIG{CHLD} = 'IGNORE'; while (my $c = <STDIN>) { chomp $c; my $p = fork(); if ($p == 0) { POSIX::setsid(); exec '/bin/sh', '-c', $c } print \"$p\\n\" }";
+            let script = r#"
+                use POSIX;
+                $| = 1;
+                $SIG{CHLD} = 'IGNORE';
+                while (my $line = <STDIN>) {
+                    chomp $line;
+                    my ($nested, @shell) = split /\0/, $line, -1;
+                    my $pid = fork();
+                    if ($pid == 0) {
+                        if ($nested) {
+                            $SIG{CHLD} = 'DEFAULT';
+                            my $child = fork();
+                            if ($child != 0) { print "$child\n"; wait; exit }
+                        }
+                        POSIX::setsid();
+                        exec '/bin/sh', '-c', @shell;
+                    }
+                    print "$pid\n" unless $nested;
+                }
+            "#;
             let mut child = Command::new("/usr/bin/perl")
                 .args(["-e", script])
                 .stdin(Stdio::piped())
@@ -1103,20 +1131,39 @@ mod tests {
             Self { child, said }
         }
 
-        /// Starts `command` and returns once it runs it, leading its session.
+        /// Starts `command` and waits for its shell to lead the session.
         fn run(&mut self, command: &str) -> i32 {
+            self.run_with(command, &[], false)
+        }
+
+        fn run_with(&mut self, command: &str, args: &[&str], nested: bool) -> i32 {
             use std::io::{BufRead, Write};
-            writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
+            let stdin = self.child.stdin.as_mut().unwrap();
+            write!(stdin, "{}\0{command}\0claude", u8::from(nested)).unwrap();
+            for arg in args {
+                write!(stdin, "\0{arg}").unwrap();
+            }
+            writeln!(stdin).unwrap();
             let mut line = String::new();
             self.said.read_line(&mut line).unwrap();
             let pid = line.trim().parse().unwrap();
+            self.wait_for_command(pid, command);
+            pid
+        }
+
+        fn wait_for_command(&self, pid: i32, command: &str) {
+            self.wait_for(pid, |leader| leader.runs(command));
+        }
+
+        fn wait_for(&self, pid: i32, ready: impl Fn(&Leader) -> bool) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while !crate::descendants::leaders(self.child.id())
                 .iter()
-                .any(|leader| leader.pid == pid && leader.runs(command))
+                .any(|leader| leader.pid == pid && ready(leader))
             {
+                assert!(std::time::Instant::now() < deadline, "shell did not exec");
                 std::thread::yield_now();
             }
-            pid
         }
     }
 
@@ -1162,6 +1209,156 @@ mod tests {
         bg.start(None);
         assert!(!bg.may_run());
         end(before);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_claude_helper_does_not_hold_a_change_but_its_neighbor_does() {
+        use crate::descendants::CLAUDE_ARGS;
+
+        let mut chela = Chela::new();
+        let mut bg = Background::default();
+        bg.start(Some(chela.child.id()));
+        let now = Instant::now();
+        let command = "sleep 60; true";
+        let helper = chela.run_with(command, &CLAUDE_ARGS, false);
+        bg.look();
+        assert!(!bg.busy(now));
+        assert!(!bg.only_commands(now));
+        assert!(!bg.has_commands());
+        assert!(!bg.may_outlive_chela());
+
+        let other = chela.run(command);
+        bg.look();
+        assert!(bg.busy(now));
+        assert!(bg.only_commands(now));
+        assert!(bg.has_commands());
+        end(other);
+        bg.look();
+        assert!(!bg.busy(now));
+        end(helper);
+        bg.look();
+        assert!(bg.watched.as_ref().unwrap().claude_helpers.is_empty());
+
+        let restarted = chela.run_with(command, &CLAUDE_ARGS, false);
+        bg.look();
+        assert!(!bg.busy(now));
+        assert!(
+            bg.watched
+                .as_ref()
+                .unwrap()
+                .claude_helpers
+                .contains(&restarted)
+        );
+        end(restarted);
+        bg.start(None);
+        assert!(!bg.may_run());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn near_matches_for_the_claude_helper_are_commands() {
+        use crate::descendants::CLAUDE_ARGS;
+
+        let mut chela = Chela::new();
+        let mut bg = Background::default();
+        bg.start(Some(chela.child.id()));
+        let joined = CLAUDE_ARGS.join(" ");
+        let mut other_name = CLAUDE_ARGS;
+        other_name[6] = r#"{"mcpServers":{"other":{"type":"sdk"}}}"#;
+        let mut other_type = CLAUDE_ARGS;
+        other_type[6] = r#"{"mcpServers":{"chela":{"type":"stdio"}}}"#;
+        let mut invalid_json = CLAUDE_ARGS;
+        invalid_json[6] = "{";
+        let without_strict = [&CLAUDE_ARGS[..4], &CLAUDE_ARGS[5..]].concat();
+        let now = Instant::now();
+        for (args, nested) in [
+            (&[joined.as_str()][..], false),
+            (&CLAUDE_ARGS[..], true),
+            (&CLAUDE_ARGS[..6], false),
+            (&CLAUDE_ARGS[4..], false),
+            (&without_strict, false),
+            (&invalid_json, false),
+            (&other_name, false),
+            (&other_type, false),
+        ] {
+            let pid = chela.run_with("sleep 60; true", args, nested);
+            bg.look();
+            end(pid);
+            assert!(bg.busy(now), "{args:?}, nested: {nested}");
+            bg.look();
+            assert!(!bg.busy(now));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_claude_helper_group_left_after_chela_exits_is_reported() {
+        use crate::descendants::CLAUDE_ARGS;
+
+        let mut chela = Chela::new();
+        let mut bg = Background::default();
+        bg.start(Some(chela.child.id()));
+        let gate = tempfile::tempdir().unwrap();
+        let go = gate.path().join("go");
+        let mut args = vec![go.to_str().unwrap()];
+        args.extend(CLAUDE_ARGS);
+        let group = chela.run_with(
+            "while [ -d \"${1%/*}\" ] && [ ! -e \"$1\" ]; do sleep 0.02; done; sleep 60 >/dev/null 2>&1 &",
+            &args,
+            false,
+        );
+        bg.look();
+        std::fs::write(go, "").unwrap();
+        while crate::descendants::leads(group) {
+            std::thread::yield_now();
+        }
+        bg.look();
+        assert!(!bg.busy(Instant::now()));
+        assert!(!bg.may_outlive_chela());
+        drop(chela);
+        bg.start(None);
+        assert!(bg.may_run());
+        end(group);
+        assert!(!bg.may_run());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_leader_is_reclassified_after_each_exec() {
+        use crate::descendants::CLAUDE_ARGS;
+
+        let mut chela = Chela::new();
+        let mut bg = Background::default();
+        bg.start(Some(chela.child.id()));
+        let gates = tempfile::tempdir().unwrap();
+        let to_helper = gates.path().join("to-helper");
+        let to_command = gates.path().join("to-command");
+        let second = "while [ -d \"${1%/*}\" ] && [ ! -e \"$1\" ]; do sleep 0.02; done; exec /bin/sh -c 'sleep 60; true'";
+        let flags = CLAUDE_ARGS.map(|arg| format!("'{arg}'")).join(" ");
+        let first = format!(
+            "while [ -d \"${{1%/*}}\" ] && [ ! -e \"$1\" ]; do sleep 0.02; done; exec /bin/sh -c \"$2\" claude \"$3\" {flags}"
+        );
+        let pid = chela.run_with(
+            &first,
+            &[
+                to_helper.to_str().unwrap(),
+                second,
+                to_command.to_str().unwrap(),
+            ],
+            false,
+        );
+        bg.look();
+        assert!(bg.busy(Instant::now()));
+        std::fs::write(&to_helper, "").unwrap();
+        chela.wait_for(pid, |leader| leader.runs(second) && !leader.runs(&first));
+        bg.look();
+        assert!(!bg.busy(Instant::now()));
+        std::fs::write(&to_command, "").unwrap();
+        chela.wait_for_command(pid, "sleep 60; true");
+        bg.look();
+        end(pid);
+        assert!(bg.busy(Instant::now()));
     }
 
     #[cfg(target_os = "macos")]

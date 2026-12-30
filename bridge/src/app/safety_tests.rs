@@ -131,6 +131,14 @@ while IFS= read -r line; do
         *HOLD*) say '"type":"turn_start"' ;;
         *APPROVE*) say '"type":"turn_start"'
             say '"type":"approval_request","id":"a1","action_hash":"h","tool":"bash","action":"ls"' ;;
+        *CLAUDE-CLI*) say '"type":"turn_start"'
+            /usr/bin/perl -e 'use POSIX; POSIX::setsid(); exec @ARGV' -- /bin/sh -c \
+                'echo $$ > "$1/claude-pid"; sleep 60; true' claude "$D" \
+                --output-format stream-json --input-format stream-json --strict-mcp-config \
+                --mcp-config '{"mcpServers":{"chela":{"type":"sdk"}}}' </dev/null >/dev/null 2>&1 &
+            claude_pid=$!
+            while [ ! -s "$D/claude-pid" ]; do sleep 0.05; done
+            say '"type":"turn_end","stop_reason":"done"' ;;
         *HELPER*) say '"type":"turn_start"'
             say '"type":"subagent_start","call_id":"c1","agent":"general"'
             say '"type":"turn_end","stop_reason":"done"'
@@ -156,6 +164,10 @@ done
 echo $$ >> "$D/eof"
 # A chela that does not end when its input does.
 [ ! -e "$D/deaf" ] || exec sleep 60
+if [ -n "$claude_pid" ]; then
+    kill -KILL -- "-$claude_pid" 2>/dev/null
+    wait "$claude_pid" 2>/dev/null
+fi
 # Closed while its command was still running.
 if [ -s "$D/command-pid" ] && kill -0 "$(cat "$D/command-pid")" 2>/dev/null; then echo "$level" >> "$D/cut-off"; fi
 "#;
@@ -792,6 +804,23 @@ async fn a_change_waits_for_a_background_command_and_is_made_when_it_ends() {
     let changed = task.changed_to("read-only").await;
     assert_eq!(changed["may_run"], false, "it was seen to end");
     assert_eq!(task.lines("cut-off"), Vec::<String>::new());
+    task.one_at_a_time();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_running_claude_cli_does_not_hold_a_picked_change() {
+    let mut task = Task::start(&[], false).await;
+    task.prompt("CLAUDE-CLI").await;
+    task.turn_ends().await;
+    let pid = task.lines("claude-pid")[0].parse().unwrap();
+    assert!(crate::descendants::leads(pid));
+    task.pick(ReadOnly).await;
+    assert_eq!(task.changed_to("read-only").await["may_run"], false);
+    assert_eq!(
+        task.lines("starts"),
+        ["m1 workspace-write -", "m1 read-only session-1"]
+    );
     task.one_at_a_time();
 }
 
