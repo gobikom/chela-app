@@ -210,6 +210,10 @@ mod tests {
                 "first_prompt": "Hello\nPrivate second line", "dir_missing": false
             },
             {
+                "id": "at-home", "cwd": "/home/me", "updated_at": "2026-12-28T10:00:00Z",
+                "first_prompt": null, "dir_missing": false
+            },
+            {
                 "id": "--json", "cwd": "/home/me/work", "updated_at": "2026-12-28T10:00:00Z",
                 "first_prompt": null, "dir_missing": false
             },
@@ -225,9 +229,11 @@ mod tests {
         );
         assert_eq!(status, Status::Found);
         assert!(partial);
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 2);
         assert_eq!(items[0].title.as_deref(), Some("Hello"));
         assert_eq!(items[0].modified, 1_798_452_000_000);
+        assert_eq!(items[0].folder.as_deref(), Some("/home/me/work"));
+        assert!(items[1].folder.is_none());
     }
 
     #[test]
@@ -252,6 +258,13 @@ mod tests {
         let saved = serde_json::to_string(&chat.messages).unwrap();
         assert!(!saved.contains("private-tool"));
         assert_eq!(chat.messages.len(), 2);
+        data["compacted"] = json!(false);
+        data["omitted_messages"] = json!(1);
+        data["messages"][1]["truncated"] = json!(false);
+        let chat = parse_show(&serde_json::to_vec(&data).unwrap(), &engine, None)
+            .ok()
+            .unwrap();
+        assert!(chat.truncated && !chat.cut);
         data["cwd"] = json!("/home/me/another");
         assert_eq!(
             parse_show(&serde_json::to_vec(&data).unwrap(), &engine, None).err(),

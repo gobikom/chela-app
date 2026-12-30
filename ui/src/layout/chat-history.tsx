@@ -358,11 +358,9 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     setAside: hostNotice === "set_aside", notKept: hostNotice === "not_kept", unavailable: mode === "unavailable", saveFailed: failed.size > 0, restored: restored.length > 0 ? restoredAtLaunch : 0,
   }), [hostNotice, mode, failed, restored.length, restoredAtLaunch]);
   const importGeneration = useCallback(() => modeRef.current === "kept" && !clearing.current ? generation.current : undefined, []);
-  const adoptImport = useCallback((entry: StoredSummary, started: number | undefined) => {
-    if (started === undefined || importGeneration() !== started) return false;
+  const adoptImport = useCallback((entry: StoredSummary) => {
     closedTasks.load([rowOf(entry)]);
-    return true;
-  }, [closedTasks, importGeneration]);
+  }, [closedTasks]);
 
   const kept = mode === "kept";
   const control = useMemo<ChatHistoryControl>(() => ({ kept, clear }), [kept, clear]);

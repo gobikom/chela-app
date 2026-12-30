@@ -90,7 +90,8 @@ export function ImportChatInline({ notice }: { notice: Notice }) {
  * What an import came to. `added`: scan ids kept now. `already`: scan ids whose chat is already kept (same source and origin), not added again.
  * `failed`: could not be read or parsed `tooLarge`: the host refused it as over the import budget (#523).
  * `gone`: no longer the file the scan saw (the list is out of date). `cancelled`: the person stopped it after a batch. `interrupted`: the host could not answer a later batch (busy or unavailable, for example still
- * busy with a slow one). In both, `unread` are the ids not read (the batch that was not answered, and the ones never sent): still worth ticking. A string: nothing was read, retry.
+ * busy with a slow one), or Clear invalidated the batch in flight. In both, `unread` are the ids not applied (the interrupted batch and those never sent):
+ * still worth ticking. A string: nothing was read, retry.
  */
 export type FoundBatch = { added: number[]; already: number[]; failed: number; tooLarge: number; gone: number; cancelled: boolean; interrupted: boolean; unread: number[] } | "busy" | "unavailable";
 
@@ -108,7 +109,7 @@ export type ImportProgress = { done: number; total: number; stopping: boolean } 
  * whose (source, origin) is already in the list is not added again, whatever the store did with the first copy (a slow or failed write cannot let it in twice).
  */
 export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) => void,
-  generation?: () => number | undefined, adopt?: (entry: StoredSummary, started: number | undefined) => boolean) {
+  generation?: () => number | undefined, adopt?: (entry: StoredSummary) => void) {
   const [batching, setBatching] = useState(false);
   const [progress, setProgress] = useState<ImportProgress>(null);
   // The end of the last import, for a picker opened after it started (the person left the tab mid-import, #541). The deck keeps it, not the picker.
@@ -144,6 +145,11 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
       for (let from = 0; from < ids.length; from += IMPORT_BATCH) {
         const batch = ids.slice(from, from + IMPORT_BATCH);
         const answer = await importSources(scan, batch, started === undefined ? undefined : { generation: started, stamp: base - from });
+        if (generation?.() !== started) {
+          out.interrupted = true;
+          out.unread = ids.slice(from);
+          break;
+        }
         if (answer === null || typeof answer === "string") {
           // Nothing of the import was read yet: the person can simply try again.
           if (from === 0) return (ended = answer === "busy" ? "busy" : "unavailable");
@@ -157,7 +163,8 @@ export function useImportFound(closedTasks: ClosedTasks, persist: (id: TaskId) =
             if (item.outcome === "already_imported") { out.already.push(item.id); continue; }
             if (item.outcome === "saved") {
               const entry = historySummary(item.entry);
-              if (entry?.source !== "closed" || !adopt?.(entry, started)) { out.failed += 1; continue; }
+              if (entry?.source !== "closed" || !adopt) { out.failed += 1; continue; }
+              adopt(entry);
               out.added.push(item.id);
               continue;
             }

@@ -50,6 +50,54 @@ fn terminal_import_is_continuable_and_rechecks_kept_and_open_engine_files() {
 }
 
 #[cfg(unix)]
+#[test]
+fn terminal_import_evicted_at_the_limit_is_not_saved() {
+    use crate::chat_sources::{ItemOutcome, ReadChat};
+    let (tmp, store) = store();
+    let cwd = std::fs::canonicalize(tmp.path()).unwrap();
+    let mut state = State::new();
+    let cap = CLOSED_LIMIT as u32;
+    for n in 1..=cap {
+        store
+            .put(&mut state, &closed(n, 200 + i64::from(n)))
+            .unwrap();
+    }
+    let before = ids(&store.list(&mut state).unwrap());
+    let files = names(&store.dir());
+    let chat = ReadChat {
+        engine: engine::Engine::new("terminal-session", cwd.to_str().unwrap()).unwrap(),
+        title: None,
+        messages: vec![message(Role::User, "Question")],
+        truncated: false,
+        cut: true,
+    };
+    assert_eq!(
+        save_terminal_with(&store, &mut state, chat, 100, id(cap + 1), Store::put).err(),
+        Some(ItemOutcome::Failed)
+    );
+    assert_eq!(names(&store.dir()), files);
+    assert_eq!(ids(&store.list(&mut state).unwrap()), before);
+    for n in 1..=cap {
+        let entry = closed(n, 200 + i64::from(n));
+        assert!(std::fs::read(store.path(&entry.id)).unwrap() == encode(&entry).unwrap());
+    }
+}
+
+#[test]
+fn terminal_import_stamps_keep_picker_order_and_are_clamped() {
+    let now = 1_000_000;
+    let stamp = 999_000;
+    assert_eq!(
+        [0, 1, 2].map(|index| import_closed_at(now, Some(stamp), index)),
+        [stamp, stamp - 1, stamp - 2]
+    );
+    assert_eq!(import_closed_at(now, None, 1), now - 1);
+    assert_eq!(import_closed_at(now, Some(now + 1), 2), now - 2);
+    assert_eq!(import_closed_at(now, Some(now - 300_001), 2), now - 300_002);
+    assert_eq!(import_closed_at(1, Some(-1), 2), 0);
+}
+
+#[cfg(unix)]
 pub(crate) fn open_terminal_chat(store: &Store, session: &str, cwd: &str) {
     let id = id(42);
     std::fs::File::create(store.open_path(&id)).unwrap();

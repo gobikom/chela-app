@@ -3,10 +3,10 @@ import { desktopInvoke } from "./desktop";
 
 /**
  * The desktop's chat discovery and import (#492): `chat_history` actions `sources` and `import_sources` in
- * desktop/src-tauri/src/chat_sources.rs find the chats Claude Code and Codex keep on this Mac and read the ticked ones.
- * The host never sends a path or a file name: a chat is an opaque number of the latest scan plus a title, a date, a size and the
- * source. Closed requests, closed answers: every field is type-checked and anything unknown is dropped. This module never logs and
- * an error object is never kept or shown (rule #21).
+ * desktop/src-tauri/src/chat_sources.rs find Terminal (chela), Claude Code and Codex chats on this Mac and read the ticked ones.
+ * Scan rows never carry a path or file name: they have an opaque number of the latest scan, title, date, source, short work folder name,
+ * and import status. File rows also have a size; Terminal rows do not. Closed requests, closed answers: every field is type-checked and
+ * anything unknown is dropped. This module never logs and an error object is never kept or shown (rule #21).
  */
 export type SourceId = "terminal" | "claude_code" | "codex";
 export type SourceStatus = "found" | "missing";

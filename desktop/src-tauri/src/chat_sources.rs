@@ -1192,7 +1192,8 @@ fn import_read(registry: &Registry, scan: u32, ids: &[u32]) -> Vec<Fetched> {
         text: IMPORT_TEXT_MAX,
         wire: IMPORT_WIRE_MAX - REPLY_ENVELOPE,
     };
-    let deadline = Instant::now() + IMPORT_BUDGET;
+    // Leave room to end a timed-out `sessions show` without losing the batch.
+    let deadline = Instant::now() + IMPORT_BUDGET - WAIT_MARGIN;
     ids.iter()
         .zip(registry.lookup(scan, ids))
         .map(|(id, found)| {

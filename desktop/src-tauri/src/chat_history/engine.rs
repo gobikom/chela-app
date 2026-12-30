@@ -1,5 +1,6 @@
 //! What is needed to continue a kept chat in chela: `engine-<32hex>.id` beside the chat's files, keyed by the
-//! history id. It holds chela's own session id and the real folder chela ran in.
+//! history id. It holds chela's own session id and the real folder chela ran in. The journal writer records it for
+//! open chats, and the history store writes it when importing a Terminal chat.
 //!
 //! Same invariant as the rest of `chat_history` (0600 in the 0700 folder, staged and renamed, never followed through
 //! a link, never in a log, `Debug` text or error), and neither value goes to the page. It is an extra: a file that is

@@ -13,7 +13,8 @@
 //! id differs from its name is renamed `*.json.bad` (rename never follows a link) and noted once. Every failure
 //! is a fixed code; the log gets a fixed ASCII line and nothing else.
 //!
-//! Beside a chat that was journaled, `engine-<32hex>.id` keeps what continuing it in chela needs (`engine`).
+//! Beside a chat that was journaled or imported from Terminal, `engine-<32hex>.id` keeps what continuing it
+//! in chela needs (`engine`).
 //!
 //! The store takes its mutable state from the caller (`State`), so each test is its own "process".
 use crate::keys::{self, Folder};
@@ -1038,9 +1039,24 @@ fn save_terminal_with(
         store.drop_beside(&entry.id);
         return Err(Failed);
     }
+    if !st
+        .index
+        .as_ref()
+        .is_some_and(|index| index.contains_key(&entry.id))
+    {
+        return Err(Failed);
+    }
     let mut summary = entry.summary();
     summary.cut = chat.cut;
     Ok(summary)
+}
+
+/// Keep the picker's order using its batch stamp, bounded to the last five minutes.
+fn import_closed_at(now: i64, stamp: Option<i64>, index: usize) -> i64 {
+    let at = stamp
+        .unwrap_or(now)
+        .clamp(now.saturating_sub(300_000).max(0), now);
+    (at - index as i64).max(0)
 }
 
 /// Read off the history lock; only an on-time result is allowed to save under it.
@@ -1060,9 +1076,6 @@ async fn import_reply(
             };
             let store = Store::new(root.to_path_buf());
             let now = journal::now_ms();
-            let at = stamp
-                .unwrap_or(now)
-                .clamp(now.saturating_sub(300_000).max(0), now);
             crate::chat_sources::import_commit_with(
                 reads,
                 |path, identity, tail| {
@@ -1074,7 +1087,7 @@ async fn import_reply(
                         &mut st,
                         generation,
                         chat,
-                        (at - index as i64).max(0),
+                        import_closed_at(now, stamp, index),
                     )
                 },
             )
