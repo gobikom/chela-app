@@ -1,7 +1,7 @@
 use crate::{
     helper_text::{AgentName, HelperText},
     models::Provider,
-    tool_detail::{CommandText, ToolDetail},
+    tool_detail::{CommandText, OutputLine, ToolDetail},
     wire::SandboxPreset,
 };
 use serde::{Deserialize, Serialize};
@@ -615,6 +615,11 @@ pub enum UiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         command: Option<CommandText>,
     },
+    /// The bounded, display-only tail of a running shell call (a replacement, never a delta).
+    ToolOutput {
+        id: String,
+        lines: Vec<OutputLine>,
+    },
     /// The task's model changed (chela `model_switch`); a syntax-checked id and its provider,
     /// which always change together.
     ModelSwitched {
@@ -627,7 +632,7 @@ pub enum UiEvent {
         code: ModelSwitchCode,
         request: String,
     },
-    /// A tool call finished (#467). Never chela's output: `code` is fixed (`ok`, `error`,
+    /// A tool call finished (#467). No result text on this frame: `code` is fixed (`ok`, `error`,
     /// `blocked`, `unknown` (a shell result chela cut or the bridge could not read: ok, but with no mark), or for a failed shell command `exit`, `timeout`, `interrupted`, `signal`,
     /// `output_limit`); `exit` is the exit status 1..=255 when `code` is `exit` (#476).
     ToolFinished {

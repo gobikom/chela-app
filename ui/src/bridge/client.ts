@@ -261,6 +261,7 @@ export function connect({
         }
         return;
       }
+      if (frame?.kind === "ignored-tool-output") return;
       if (frame?.kind === "ignored-activity") {
         if (!noted.has(frame.reason)) {
           noted.add(frame.reason);

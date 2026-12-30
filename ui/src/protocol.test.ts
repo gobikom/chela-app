@@ -45,7 +45,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
+  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", "Vec<OutputLine>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -286,6 +286,16 @@ describe("protocol mirror", () => {
     for (const count of [-1, 1.5, "3", null]) expect(frame(count)).toEqual({ kind: "known", event: { type: "tool_started", id: "a", name: "read_files" } });
   });
 
+  it("accepts only a bounded, clean tool output snapshot and projects its fields", () => {
+    const read = (id: unknown, lines: unknown) => parseEvent(JSON.stringify({ type: "tool_output", id, lines, chunk: "not forwarded" }));
+    const lines = ["one\ttwo", "<tag> ภาษาไทย", `${"a".repeat(300)}…`];
+    expect(read("t1", lines)).toEqual({ type: "tool_output", id: "t1", lines });
+    for (const bad of [undefined, null, "text", [], [true], ["a", "b", "c", "d"], [""], ["\t "], ["no\nnewlines"], ["no\u202Espoof"], ["\x1b[31m"], ["a".repeat(301)]]) {
+      expect(read("t1", bad)).toBeNull();
+    }
+    for (const id of [null, 1, "", "é".repeat(129)]) expect(read(id, ["line"])).toBeNull();
+  });
+
   it("SHAPE equals the Rust field names and types of every UiEvent variant", () => {
     expect(SHAPE).toEqual(shapeOf(rust));
   });
@@ -318,12 +328,12 @@ describe("protocol mirror", () => {
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
         const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
-        expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : projected ? "known" : "malformed");
+        expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : type === "tool_output" ? "ignored-tool-output" : projected ? "known" : "malformed");
       }
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "tool_started", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed", "safety", "safety_changed"];
+    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "tool_started", "tool_output", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed", "safety", "safety_changed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
       "managed_prompt_state", // #559: the client maps it to its own message (safety tests)

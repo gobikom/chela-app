@@ -1511,6 +1511,8 @@
   "chat.step.skill.failed_with": "สกิล {{subject}} ไม่สำเร็จ",
   "chat.step.skill_loaded": "โหลดสกิล: {{subject}}",
   "chat.step.skill_loaded_open": "เปิดในหน้าสกิล",
+  "chat.step.output_running": "ผลล่าสุดที่ออกมา (อาจแสดงช้าหรือไม่ครบ)",
+  "chat.step.output_ended": "ผลที่เห็นระหว่างทำงาน (อาจไม่ครบ)",
   "chat.step.skill_loaded_unavailable": "อ่านคำอธิบายไม่ได้",
   "chat.step.failed_timeout": "{{step}} (หมดเวลา)",
   "chat.step.failed_interrupted": "{{step}} (ถูกหยุด)",

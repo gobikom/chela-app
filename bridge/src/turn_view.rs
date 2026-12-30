@@ -1,12 +1,13 @@
 //! What a socket that attaches mid-turn is told (#467): chela's running turn as the events a
 //! socket would have seen, replayed from this record. It holds the steps so far (a tool's name,
-//! its allowlisted detail and, once finished, a fixed result code and count), never any text of the
-//! reply, the model the task switched to and the phase chela last reported (a closed value). Everything in it already crossed to the UI once, so
-//! replaying it adds nothing new (rule #21 as for the live events).
+//! its allowlisted detail, bounded command and live output tail and, once finished, a fixed result
+//! code and count), never any text of the reply. It also holds the model the task switched to and
+//! the phase chela last reported (a closed value).
+//! Replaying it adds no new data fields (rule #21 as for the live events).
 use crate::{
     models::Provider,
     protocol::{TurnPhase, UiEvent},
-    tool_detail::{CommandText, ToolDetail},
+    tool_detail::{CommandText, OutputLine, ToolDetail},
 };
 
 /// The most steps kept (the UI keeps at most as many rows).
@@ -19,6 +20,8 @@ pub struct StepView {
     pub detail: ToolDetail,
     /// The shell command text, for the UI's expandable row (#476). Hidden from `Debug`.
     pub command: Option<CommandText>,
+    /// What was seen while the command ran. Only retained by the bridge for this turn.
+    pub output: Vec<OutputLine>,
     /// `(ok, code, exit)` once the call finished.
     pub done: Option<(bool, String, Option<u8>)>,
 }
@@ -58,6 +61,12 @@ impl TurnView {
                 detail: step.detail.clone(),
                 command: step.command.clone(),
             });
+            if !step.output.is_empty() {
+                out.push(UiEvent::ToolOutput {
+                    id: step.id.clone(),
+                    lines: step.output.clone(),
+                });
+            }
             if let Some((ok, code, exit)) = &step.done {
                 out.push(UiEvent::ToolFinished {
                     id: step.id.clone(),

@@ -119,7 +119,9 @@ function LoadedSkillRow({ step, name }: { step: Step; name: string }) {
   );
 }
 
-/** One tool call: a plain row; an `agent` call that started a helper is its live card instead. A command row opens to show the command text the bridge sent (bounded, #476); a tool's output never reaches the page. */
+const COMMAND_BOX = "overflow-auto whitespace-pre-wrap break-words rounded-md border border-line-subtle bg-ctl px-2 py-1 font-mono text-12.5 text-fg";
+
+/** One tool call: a plain row, an expandable command with the tail seen so far, or a helper card. */
 function StepRow({ step, now }: { step: Step; now: number }) {
   const { helpers } = useContext(HelpersContext);
   const loaded = loadedSkillOf(step);
@@ -148,15 +150,27 @@ function PlainStepRow({ step }: { step: Step }) {
       )}
     </>
   );
+  const latest = step.output?.at(-1);
+  const preview = step.status === "running" && latest ? (
+    <p className="ms-9 mb-1 mt-0 truncate font-mono text-12.5 text-muted"><bdi dir="ltr">{latest}</bdi></p>
+  ) : null;
   if (!step.command) {
-    return <li data-step={step.status} className="list-none"><div className={ROW}>{content}</div></li>;
+    return <li data-step={step.status} className="list-none"><div className={ROW}>{content}</div>{preview}</li>;
   }
+  const caption = t(step.status === "running" ? "chat.step.output_running" : "chat.step.output_ended");
   return (
     <li data-step={step.status} className="list-none">
       <Disclosure variant="row" open={open} onToggle={() => setOpen(!open)} label={content}>
         {/* The command is the model's text: a text node only, left-to-right, wrapped, never markup. */}
-        <pre className="ms-9 mb-1 mt-0.5 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line-subtle bg-ctl px-2 py-1 font-mono text-12.5 text-fg"><bdi dir="ltr">{step.command}</bdi></pre>
+        <pre className={`ms-9 mb-1 mt-0.5 max-h-60 ${COMMAND_BOX}`}><bdi dir="ltr">{step.command}</bdi></pre>
+        {step.output?.length ? (
+          <div className="ms-9 mb-1">
+            <p className="text-xs text-muted">{caption}</p>
+            <pre className={`mt-0.5 max-h-24 ${COMMAND_BOX}`} tabIndex={0} role="region" aria-label={caption}><bdi dir="ltr">{step.output.join("\n")}</bdi></pre>
+          </div>
+        ) : null}
       </Disclosure>
+      {!open && preview}
     </li>
   );
 }

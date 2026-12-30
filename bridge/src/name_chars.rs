@@ -121,6 +121,11 @@ pub(crate) fn drawable(c: char) -> bool {
     (c == ' ' || in_ranges(&DRAWABLE, c)) && !in_ranges(&INVISIBLE, c)
 }
 
+/// Invisible characters excluded from display text where their presence would be misleading.
+pub(crate) fn invisible(c: char) -> bool {
+    in_ranges(&INVISIBLE, c)
+}
+
 fn mark(c: char) -> bool {
     in_ranges(&MARKS, c)
 }

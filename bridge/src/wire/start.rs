@@ -235,6 +235,19 @@ pub fn supports_login_grok(found: &str) -> bool {
 #[cfg(test)]
 pub const PARTIAL_MESSAGES: &str = ">=1.49.2";
 
+/// The chela versions that accept `--include-tool-progress` on interactive chat starts.
+const TOOL_PROGRESS: &str = ">=1.65.0";
+
+/// Whether the chela of this version has it.
+pub(super) fn supports_tool_progress(found: &str) -> bool {
+    Version::parse(found).is_ok_and(|v| {
+        supports(&v)
+            && VersionReq::parse(TOOL_PROGRESS)
+                .expect("valid TOOL_PROGRESS")
+                .matches(&v)
+    })
+}
+
 /// The chela versions that have `chela auth status --json` (first tag v1.56.0) and a
 /// `--self-test` that reads `CHELA_MODEL`: what Settings › AI services needs (#469).
 pub const AI_SERVICES: &str = ">=1.56.0";
@@ -587,7 +600,7 @@ pub(crate) fn prepare_resumable(
         .into());
     };
     let executable = &resolved;
-    // One `doctor` answers both questions. A host that must not wait here (its task list is
+    // One `doctor` answers every question. A host that must not wait here (its task list is
     // locked) asked before, with [`check`].
     // An answer from another file, or from this one before it changed, is no answer.
     let check = match checked {
@@ -611,11 +624,9 @@ pub(crate) fn prepare_resumable(
         sandbox,
         channel,
         set_model == Some(true),
+        check.tool_progress,
+        resume.session,
     );
-    // The same command line as the start, continuing the conversation it opened.
-    if let Some(session) = resume.session {
-        cmd.args(["--continue", session]);
-    }
     // Never inherited: only a file this start chose is ever written or read.
     cmd.env_remove(SESSION_ID_FILE);
     if let Some(path) = resume.id_file {
@@ -967,13 +978,14 @@ type PinnedDir = ();
 
 /// Argv order is load-bearing for the test fixtures: the model stays at `$7` and `--cwd DIR`
 /// stays last on every OS, so the optional flags sit between them: `--include-partial-messages`
-/// (#467), `--sandbox P` (or `--policy allow-all`), then `--approval-channel`.
+/// (#467), live output when supported, Safety, approval, model switching and continuation.
 ///
 /// Unix (#196): chela is started in `cwd` (the pinned canonical folder) and told `--cwd .`, so
 /// it never resolves the folder's name itself at startup: its `set_current_dir(".")` stays in
 /// the directory the spawn entered, and `id` (when given) makes the spawn refuse unless that
 /// directory is the pinned one. Windows keeps the existing behaviour: `--cwd` is the path and
 /// the working directory is inherited.
+#[allow(clippy::too_many_arguments)] // independent launch options
 fn chela_command(
     executable: &Path,
     cwd: &Path,
@@ -982,6 +994,8 @@ fn chela_command(
     sandbox: Option<SandboxPreset>,
     channel: Channel,
     set_model: bool,
+    tool_progress: bool,
+    continuing: Option<&str>,
 ) -> Command {
     let mut cmd = Command::new(executable);
     if let Some(home) = chela_home_absolute() {
@@ -990,6 +1004,9 @@ fn chela_command(
     cmd.args(["--interactive", "--input-format", "stream-json"])
         .args(["--output-format", "stream-json", "--model", model])
         .arg("--include-partial-messages");
+    if tool_progress {
+        cmd.arg("--include-tool-progress");
+    }
     if let Some(preset) = sandbox {
         cmd.args(preset_args(preset));
     }
@@ -998,6 +1015,9 @@ fn chela_command(
     // opens that frame and no other: no channel, no policy or sandbox change (chela#51).
     if set_model && channel == Channel::Off {
         cmd.arg("--allow-set-model");
+    }
+    if let Some(session) = continuing {
+        cmd.args(["--continue", session]);
     }
     // Before `--cwd`, which stays last.
     #[cfg(unix)]
@@ -1461,6 +1481,8 @@ mod tests {
                         sandbox,
                         channel,
                         false,
+                        false,
+                        None,
                     );
                     let args: Vec<&OsStr> = cmd.get_args().collect();
                     let mut expected: Vec<&str> = base.to_vec();
@@ -1491,6 +1513,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tool_progress_is_opt_in_by_version_and_keeps_argv_order_on_continue() {
+        for (version, supported) in [
+            ("1.64.9", false),
+            ("1.65.0-rc.1", false),
+            ("1.65.0", true),
+            ("1.66.1+build", true),
+            ("2.0.0", false),
+            ("unreadable", false),
+        ] {
+            assert_eq!(supports_tool_progress(version), supported);
+            for continuing in [None, Some("previous-session")] {
+                let cmd = chela_command(
+                    Path::new("chela"),
+                    Path::new("/w"),
+                    None,
+                    "agent/model",
+                    None,
+                    Channel::Off,
+                    false,
+                    supports_tool_progress(version),
+                    continuing,
+                );
+                let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+                assert_eq!(args[0], "--interactive");
+                assert_eq!(args[6], "agent/model");
+                assert_eq!(args.contains(&"--include-tool-progress"), supported);
+                assert_eq!(
+                    &args[args.len() - 2..],
+                    ["--cwd", if cfg!(unix) { "." } else { "/w" }]
+                );
+                if let Some(session) = continuing {
+                    assert_eq!(
+                        &args[args.len() - 4..args.len() - 2],
+                        ["--continue", session]
+                    );
+                }
+            }
+        }
+    }
+
     /// Allow all, workspace-write and Read only argv differ from a chela without `set_model` by
     /// this one flag, and a task with the approval channel does not get even that: `set_model`
     /// goes through the channel. The signing key is sent on every start already.
@@ -1505,6 +1568,8 @@ mod tests {
                 sandbox,
                 channel,
                 set_model,
+                false,
+                None,
             );
             cmd.get_args()
                 .map(|a| a.to_str().unwrap().to_owned())
@@ -1588,6 +1653,8 @@ mod tests {
                 sandbox,
                 channel,
                 false,
+                false,
+                None,
             );
             cmd.get_args()
                 .map(|a| a.to_str().unwrap().to_owned())
@@ -2168,6 +2235,57 @@ pwd -P > ran
             match sandbox {
                 Some(p) => assert_eq!(args[flag.unwrap() + 1], p.as_arg()),
                 None => assert_eq!(flag, None),
+            }
+        }
+    }
+
+    /// The version chela itself reports decides about `--include-tool-progress` in a real start:
+    /// a new chat and a continued one, with the start's own look and with one taken before.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_passes_the_progress_flag_only_to_a_chela_that_reports_support() {
+        for (version, supported) in [("1.64.0", false), ("1.65.0", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("fake-chela");
+            let out = dir.path().join("argv");
+            write_script(
+                &exe,
+                &format!(
+                    "#!/bin/sh\nif [ \"$1\" = doctor ]; then echo '{{\"version\":\"{version}\"}}'; exit 0; fi\nfor a do printf '%s\\n' \"$a\"; done > '{}'\n",
+                    out.display()
+                ),
+            );
+            let work = dir.path().join("work");
+            std::fs::create_dir(&work).unwrap();
+            let folder = crate::folder::pin(&std::fs::canonicalize(&work).unwrap()).unwrap();
+            for session in [None, Some("previous-session")] {
+                for before in [false, true] {
+                    let _ = std::fs::remove_file(&out);
+                    let (owner, _handshake) = prepare_resumable(
+                        &exe,
+                        &folder,
+                        "m",
+                        Some(SandboxPreset::WorkspaceWrite),
+                        false,
+                        &[],
+                        Duration::from_secs(1),
+                        before.then(|| check(&exe, Duration::from_secs(20))),
+                        Resume {
+                            id_file: None,
+                            session,
+                        },
+                    )
+                    .unwrap();
+                    drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
+                    let argv = std::fs::read_to_string(&out).unwrap();
+                    let has = |flag: &str| argv.lines().any(|a| a == flag);
+                    assert_eq!(
+                        has("--include-tool-progress"),
+                        supported,
+                        "{version}: {argv}"
+                    );
+                    assert_eq!(has("--continue"), session.is_some(), "{argv}");
+                }
             }
         }
     }

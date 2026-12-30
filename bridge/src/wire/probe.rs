@@ -1,9 +1,10 @@
 //! What the chela a task runs says it can do: `chela doctor --json` reports
-//! `approval_channel.available` (the approval channel with `--approval-commands`) and
-//! `allow_set_model` (the model can be changed during a task). Only a literal `true` in a report
-//! (a JSON object on stdout, whatever the exit code) is "yes".
+//! `approval_channel.available` (the approval channel with `--approval-commands`),
+//! `allow_set_model` (the model can be changed during a task) and its `version` (live command
+//! output). Only a literal `true`, or a version that has it, in a report (a JSON object on
+//! stdout, whatever the exit code) is "yes".
 //!
-//! A chela without `doctor` answers "no" to both: an older chela takes it for an unknown
+//! A chela without `doctor` answers "no" to all: an older chela takes it for an unknown
 //! argument (a `usage` error event on stdout, exit 10), and exit 2 with nothing on stdout means
 //! the same. Everything else is no answer, to be asked again: a crash or a signal, other text,
 //! too much text, nothing in time, a failed spawn. Nothing chela wrote is logged or kept.
@@ -60,12 +61,19 @@ fn known() -> MutexGuard<'static, Vec<(Key, bool)>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `allow_set_model` per file. It is a fact of the program itself, so a "no" in a report is
-/// remembered too; a probe that got no report is asked again.
-static SET_MODEL: Mutex<Vec<(Key, bool)>> = Mutex::new(Vec::new());
+/// What a report says about the program itself.
+#[derive(Clone, Copy)]
+struct Facts {
+    set_model: bool,
+    tool_progress: bool,
+}
 
-fn set_model_known() -> MutexGuard<'static, Vec<(Key, bool)>> {
-    SET_MODEL
+/// [`Facts`] per file. They do not change while the file does not, so a "no" in a report is
+/// remembered too; a probe that got no report is asked again.
+static FACTS: Mutex<Vec<(Key, Facts)>> = Mutex::new(Vec::new());
+
+fn facts_known() -> MutexGuard<'static, Vec<(Key, Facts)>> {
+    FACTS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -74,12 +82,12 @@ fn remember(key: Key, available: bool) {
     put(&mut known(), key, available);
 }
 
-fn put(known: &mut Vec<(Key, bool)>, key: Key, available: bool) {
+fn put<T>(known: &mut Vec<(Key, T)>, key: Key, answer: T) {
     known.retain(|(k, _)| k.path != key.path);
     if known.len() >= CACHE_MAX {
         known.remove(0);
     }
-    known.push((key, available));
+    known.push((key, answer));
 }
 
 /// `program` is the resolved path the task launch executes.
@@ -103,6 +111,8 @@ pub struct ChelaCheck {
     /// `--allow-set-model` and the `set_model` frame. `None`: the check did not work (no run, no
     /// end in time, a crash, or output that is not a report). A chela with no `doctor` is a "no".
     pub(crate) set_model: Option<bool>,
+    /// Whether it accepts `--include-tool-progress`. Without an answer it is not given the flag.
+    pub(crate) tool_progress: bool,
     /// The file that was asked, as it was before it was asked.
     of: Option<Key>,
 }
@@ -154,27 +164,26 @@ pub(crate) fn look(program: &Path, wait: Duration) -> ChelaCheck {
     let Some(before) = key(program) else {
         return ChelaCheck::default();
     };
-    let cached = |list: &[(Key, bool)]| list.iter().find(|(k, _)| *k == before).map(|(_, a)| *a);
-    let available = cached(&known());
-    let set_model = cached(&set_model_known());
+    let available = known().iter().find(|(k, _)| *k == before).map(|(_, a)| *a);
+    let facts = facts_known()
+        .iter()
+        .find(|(k, _)| *k == before)
+        .map(|(_, f)| *f);
     let of = Some(before.clone());
-    if available.is_some() && set_model.is_some() {
-        return ChelaCheck {
-            available,
-            set_model,
-            of,
-        };
-    }
-    let Some(out) = ask(program, wait, before) else {
-        return ChelaCheck {
-            available,
-            set_model,
-            of,
-        };
+    let (available, facts) = if available.is_some() && facts.is_some() {
+        (available, facts)
+    } else if let Some(out) = ask(program, wait, before) {
+        (
+            available.or_else(|| Some(says_available(&out))),
+            facts.or_else(|| read_facts(&out)),
+        )
+    } else {
+        (available, facts)
     };
     ChelaCheck {
-        available: available.or_else(|| Some(says_available(&out))),
-        set_model: set_model.or_else(|| read_set_model(&out)),
+        available,
+        set_model: facts.map(|f| f.set_model),
+        tool_progress: facts.is_some_and(|f| f.tool_progress),
         of,
     }
 }
@@ -186,14 +195,22 @@ pub(crate) fn allows_set_model(program: &Path, wait: Duration) -> Option<bool> {
 }
 
 /// What [`report`] gave: nothing is a chela without `doctor`, a JSON object is its report.
-fn read_set_model(stdout: &[u8]) -> Option<bool> {
+fn read_facts(stdout: &[u8]) -> Option<Facts> {
     if stdout.iter().all(u8::is_ascii_whitespace) {
-        return Some(false);
+        return Some(Facts {
+            set_model: false,
+            tool_progress: false,
+        });
     }
     serde_json::from_slice::<serde_json::Value>(stdout)
         .ok()
         .filter(serde_json::Value::is_object)
-        .map(|v| v["allow_set_model"] == serde_json::Value::Bool(true))
+        .map(|v| Facts {
+            set_model: v["allow_set_model"] == serde_json::Value::Bool(true),
+            tool_progress: v["version"]
+                .as_str()
+                .is_some_and(super::start::supports_tool_progress),
+        })
 }
 
 /// One `doctor` run, remembering what it answered. Nothing is remembered when the file changed
@@ -205,8 +222,8 @@ fn ask(program: &Path, wait: Duration, before: Key) -> Option<Vec<u8>> {
             remember(before.clone(), true);
         }
         // Only a report is remembered; a chela that printed nothing is asked again.
-        if let Some(answer) = read_set_model(&out).filter(|_| !out.is_empty()) {
-            put(&mut set_model_known(), before, answer);
+        if let Some(facts) = read_facts(&out).filter(|_| !out.is_empty()) {
+            put(&mut facts_known(), before, facts);
         }
     }
     Some(out)

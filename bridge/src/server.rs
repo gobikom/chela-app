@@ -605,6 +605,7 @@ async fn serve_controller<S, E>(
             return;
         }
     }
+    drop(turn); // it holds command output, which must not live as long as the socket
     let mut safety = slot.0.safety.clone();
     let state = safety.borrow_and_update().as_ref().map(to_json);
     if let Some(state) = state
