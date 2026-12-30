@@ -1621,6 +1621,23 @@ async fn a_continuing_start_runs_chela_with_continue_and_keeps_the_chat_until_it
 }
 
 #[tokio::test]
+async fn token_totals_of_a_continued_chat_say_that_they_start_there() {
+    let c = continuing(&[]);
+    let (startup, pending) = prepare_driver(&c.config, &c.start, None).unwrap();
+    let handle = startup.into_handle(pending.ready().await.unwrap());
+    let mut task = Task {
+        events: handle.events.subscribe(),
+        handle,
+        seen: Vec::new(),
+        dir: c.dir,
+    };
+    task.prompt("TOKEN-USAGE").await;
+    task.turn_ends().await;
+    let event = task.handle.usage.borrow().event().unwrap();
+    assert_eq!(frame(&event)["continued"], true);
+}
+
+#[tokio::test]
 async fn chelas_refusals_are_told_apart_by_their_exact_words_and_let_the_chat_go() {
     use crate::wire::{CONTINUE_IN_USE, CONTINUE_UNKNOWN};
     for (words, expected) in [

@@ -12,6 +12,8 @@ it("replaces token totals per task, including after reconnect, without storing t
   expect(useStore.getState().usage).toBeNull();
   apply(event);
   expect(useStore.getState().usage).toMatchObject({ read: 100 });
+  apply({ ...event, read: 150 });
+  expect(useStore.getState().usage).toMatchObject({ read: 150, written: 5 }); // a total, not an amount to add
   setConnection("closed");
   setConnection("open");
   expect(useStore.getState().usage).toBeNull();
