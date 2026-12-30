@@ -132,14 +132,16 @@ function stopHelpers(helpers: Helper[], now: number, cleanEnd = false): Helper[]
 export const STEP_LIMIT = 200;
 /**
  * One tool call of the running or last turn (#467). `detail` is the bridge's bounded display summary (untrusted text, drawn
- * as a text node, never logged). A tool's input and output never reach the page, so none is kept (live output is
- * deferred to gobikom/chela#386). `stopped`: the turn ended before the result.
+ * as a text node, never logged). Live command output is a bounded replacement tail, not the tool result.
+ * `stopped`: the turn ended before the result.
  */
 export type Step = {
   id: string; name: string; detail?: ToolDetail; status: "running" | "ok" | "unknown" | "error" | "stopped";
   startedAt: number; endedAt: number | null;
   /** The full text of a shell command (#476), for the row to open on demand: untrusted, a text node only, never logged. */
   command?: string;
+  /** Last lines seen while running; only for the open task's step list. */
+  output?: string[];
   /** Why a failed call failed: a fixed code and, for `exit`, the exit status. */
   reason?: { code: FailureCode; exit?: number };
 };
@@ -352,6 +354,8 @@ export type State = {
   /** "Show in chat" on a helper (or any step id): the chat opens that step's card and focuses it. `n` changes on every request, so asking twice works. */
   showStepRequest: { id: string; n: number } | null;
   showStep: (id: string) => void;
+  /** Drops the command output tails when the chat closes. */
+  clearToolOutput: () => void;
   /** Drops every helper's description, prompt and answer (the chat closed). The rows themselves stay as counts and states. */
   clearHelperDetails: () => void;
   /**
@@ -710,6 +714,7 @@ export function createTaskStore(): TaskStore {
     })),
     fail: (code) => set({ error: code }),
     showStep: (id) => set((s) => ({ showStepRequest: { id, n: (s.showStepRequest?.n ?? 0) + 1 } })),
+    clearToolOutput: () => set((s) => ({ steps: s.steps.map((step) => step.output === undefined ? step : { ...step, output: undefined }) })),
     clearHelperDetails: () => set((s) => ({
       helpers: s.helpers.map((h) => ({ ...h, description: null, prompt: null, answer: null })),
       showStepRequest: null,
@@ -831,6 +836,13 @@ export function createTaskStore(): TaskStore {
             const step: Step = { id: event.id, name: event.name, ...(event.detail && { detail: event.detail }), ...(event.command !== undefined && { command: event.command }), status: "running", startedAt: now, endedAt: null };
             // A tool call opens the next segment of the reply: its deltas are live again.
             return { steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false, phase: null };
+          }
+          case "tool_output": {
+            if (!s.running) return {};
+            const row = s.steps.find((st) => st.id === event.id);
+            if (!row || row.status !== "running" || row.detail?.kind !== "command" ||
+                (row.name !== "bash" && row.name !== "mcp__chela__bash")) return {};
+            return { steps: s.steps.map((st) => st === row ? { ...st, output: event.lines } : st) };
           }
           case "tool_finished": {
             if (!s.running) return {};

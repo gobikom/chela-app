@@ -1039,6 +1039,28 @@ describe("streamed reply and tool steps (#467)", () => {
     ]);
   });
 
+  it("replaces a running command's tail, ignores unrelated and late frames, and clears it on close", () => {
+    const output = (id: string, lines: string[]) => apply({ type: "tool_output", id, lines });
+    apply({ type: "turn_started" });
+    apply({ type: "tool_started", id: "a", name: "mcp__chela__bash", detail: { kind: "command" } });
+    apply({ type: "tool_started", id: "r", name: "read_file", detail: { kind: "read" } });
+    apply({ type: "tool_started", id: "m", name: "monitor_start", detail: { kind: "command" } });
+    const messages = useStore.getState().messages;
+    output("missing", ["ignored"]);
+    output("r", ["ignored"]);
+    output("m", ["ignored"]);
+    output("a", ["old", "same"]);
+    output("a", ["same", "new"]);
+    apply({ type: "tool_finished", id: "a", ok: true, code: "ok" });
+    output("a", ["late"]);
+    expect(useStore.getState().steps.map((step) => step.output)).toEqual([["same", "new"], undefined, undefined]);
+    expect(useStore.getState().messages).toBe(messages);
+    apply({ type: "turn_ended", stop_reason: "done" });
+    expect(useStore.getState().steps[0]?.output).toEqual(["same", "new"]);
+    useStore.getState().clearToolOutput();
+    expect(useStore.getState().steps[0]?.output).toBeUndefined();
+  });
+
   it("keeps a command's text and why a call failed (#476)", () => {
     apply({ type: "turn_started" }, 1000);
     apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "git" }, command: "git status" }, 2000);

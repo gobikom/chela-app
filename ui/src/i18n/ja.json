@@ -1511,6 +1511,8 @@
   "chat.step.skill.failed_with": "{{subject}} スキルが失敗しました",
   "chat.step.skill_loaded": "スキルを読み込みました: {{subject}}",
   "chat.step.skill_loaded_open": "スキルページで開く",
+  "chat.step.output_running": "最新の出力（少し遅れて表示されることがあります）",
+  "chat.step.output_ended": "実行中に表示された出力（一部のみの場合があります）",
   "chat.step.skill_loaded_unavailable": "説明を読み込めませんでした。",
   "chat.step.failed_timeout": "{{step}}（タイムアウト）",
   "chat.step.failed_interrupted": "{{step}}（停止）",

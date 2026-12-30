@@ -391,6 +391,7 @@ impl Session {
             name: SKILL_LOADED_STEP.to_owned(),
             detail: detail.clone(),
             command: None,
+            output: Vec::new(),
             done: Some((true, "ok".to_owned(), None)),
         });
         out.push(UiEvent::ToolStarted {
@@ -411,6 +412,33 @@ impl Session {
         self.agent_calls.clear();
         self.agent_results.clear();
         self.progress_sent.clear();
+    }
+
+    fn on_tool_progress(&mut self, v: &Value) -> Option<UiEvent> {
+        let id = v["id"].as_str()?;
+        if !self.active || id.is_empty() || id.len() > MAX_CALL_ID || self.quiet_ids.contains(id) {
+            return None;
+        }
+        let step = self.steps.iter_mut().rev().find(|s| s.id == id)?;
+        // The command classification also includes monitor_start; chela only streams bash.
+        if step.done.is_some()
+            || step.detail.kind != ToolKind::Command
+            || !matches!(step.name.as_str(), "bash" | "mcp__chela__bash")
+        {
+            return None;
+        }
+        let mut lines = crate::tool_detail::output_lines(v["chunk"].as_str()?).peekable();
+        lines.peek()?;
+        step.output.extend(lines);
+        let excess = step
+            .output
+            .len()
+            .saturating_sub(crate::tool_detail::OUTPUT_LINES);
+        step.output.drain(..excess);
+        Some(UiEvent::ToolOutput {
+            id: step.id.clone(),
+            lines: step.output.clone(),
+        })
     }
 
     fn finish_step(&mut self, id: &str, ok: bool, code: &str, exit: Option<u8>) {
@@ -553,6 +581,7 @@ impl Session {
         self.pending_skill = None;
         self.switches.clear();
         self.active = false;
+        self.steps.clear();
         self.phase = None;
         self.commands_blocked = false;
         self.gone = true;
@@ -656,6 +685,7 @@ impl Session {
                     name: name.clone(),
                     detail: detail.clone(),
                     command: command.clone(),
+                    output: Vec::new(),
                     done: None,
                 });
                 out.push(UiEvent::ToolStarted {
@@ -664,6 +694,11 @@ impl Session {
                     detail,
                     command,
                 });
+            }
+            "tool_progress" => {
+                if let Some(event) = self.on_tool_progress(v) {
+                    out.push(event);
+                }
             }
             "tool_result" => {
                 let (id, ok) = (s(v, "id"), v["is_error"] != true);
@@ -687,8 +722,8 @@ impl Session {
                 {
                     out.push(UiEvent::HelperAnswer { helper, text });
                 }
-                // #467: chela's output never crosses: a fixed code only (#476: and for a failed
-                // shell command the closed reason read from its output, never any text of it).
+                // #467: the result frame carries only a fixed code (#476: for a failed shell
+                // command, the closed reason read from its output). Live progress is separate.
                 // chela returns a shell command that exited nonzero as a normal result
                 // (`is_error: false`) whose output names the exit, so a shell result is read
                 // either way; any other tool fails only on `is_error`.
@@ -797,6 +832,7 @@ impl Session {
                 self.forget_agent_calls();
                 self.pending_skill = None;
                 self.active = false;
+                self.steps.clear();
                 self.phase = None;
                 self.commands_blocked = false;
                 out.push(UiEvent::TurnEnded {
@@ -886,6 +922,7 @@ impl Session {
                 self.forget_agent_calls();
                 self.pending_skill = None;
                 self.active = false;
+                self.steps.clear();
                 self.phase = None;
                 self.commands_blocked = false;
                 // A fixed code only: the UI may show it (#200).
@@ -1518,6 +1555,87 @@ mod tests {
         );
         let wire = serde_json::to_string(&out[2]).unwrap();
         assert!(wire.contains(r#""exit":2"#), "{wire}");
+    }
+
+    fn tool_progress(id: &str, chunk: &str) -> Value {
+        json!({"type":"tool_progress","id":id,"chunk":chunk})
+    }
+
+    #[test]
+    fn command_output_replaces_the_tail_and_replays_before_the_result() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        // A shell call without a usable command still gets a preview.
+        s.on_event(&json!({"type":"tool_call","id":"b","name":"bash","input":"{}"}));
+        s.on_event(&tool_progress("b", "discard me\none\ntwo\n"));
+        let (events, logs) = every_log_line(|| s.on_event(&tool_progress("b", "private-marker\n")));
+        assert!(logs.is_empty());
+        let [event] = events.as_slice() else {
+            panic!("expected one output event")
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({"type":"tool_output", "id":"b", "lines":["one", "two", "private-marker"]})
+        );
+        assert!(!format!("{event:?} {:?}", s.view()).contains("private-marker"));
+        let result = s.on_event(&result("b", true));
+        let replay = s.view().replay();
+        assert!(matches!(
+            &replay[..],
+            [
+                UiEvent::TurnStarted,
+                UiEvent::ToolStarted { .. },
+                UiEvent::ToolOutput { .. },
+                UiEvent::ToolFinished { .. }
+            ]
+        ));
+        assert_eq!(&replay[2..], &[event.clone(), result[0].clone()]);
+        assert!(s.on_event(&tool_progress("b", "late\n")).is_empty());
+        s.on_event(&json!({"type":"turn_end","stop_reason":"end_turn"}));
+        assert!(s.view().steps.is_empty());
+        assert!(s.view().replay().is_empty());
+        s.on_event(&json!({"type":"turn_start"}));
+        assert!(
+            s.on_event(&tool_progress("b", "previous turn\n"))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn invalid_command_output_is_silent() {
+        let mut s = Session::default();
+        assert!(s.on_event(&tool_progress("b", "outside turn\n")).is_empty());
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&bash_call("b", "printf line"));
+        let oversized = "x".repeat(MAX_CALL_ID + 1);
+        s.on_event(&bash_call(&oversized, "printf line"));
+        for (id, name) in [
+            ("q", "report_phase"),
+            ("h", "agent"),
+            ("r", "read_file"),
+            ("m", "monitor_start"),
+        ] {
+            s.on_event(&json!({"type":"tool_call","id":id,"name":name,"input":"{}"}));
+        }
+        let ((), logs) = every_log_line(|| {
+            for id in ["unknown", "q", "h", "r", "m", "", &oversized] {
+                assert!(
+                    s.on_event(&tool_progress(id, "ignored\n")).is_empty(),
+                    "{id}"
+                );
+            }
+            for event in [
+                json!({"type":"tool_progress","id":1,"chunk":"ignored"}),
+                json!({"type":"tool_progress","id":"b","chunk":["ignored"]}),
+                json!({"type":"tool_progress","id":"b"}),
+                tool_progress("b", &"x".repeat(1025)),
+                tool_progress("b", "\t\x1b[31m\n"),
+            ] {
+                assert!(s.on_event(&event).is_empty());
+            }
+        });
+        assert!(logs.is_empty());
+        assert!(s.view().steps.iter().all(|step| step.output.is_empty()));
     }
 
     #[test]

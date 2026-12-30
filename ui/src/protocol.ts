@@ -158,7 +158,8 @@ export type UiEvent =
   | { type: "thinking"; text: string }
   /** `command`: the full text of a shell command (#476), for the person to open on demand; untrusted text, drawn as a text node, never logged. */
   | { type: "tool_started"; id: string; name: string; detail?: ToolDetail; command?: string }
-  /** `code` is a fixed word (see `FAILURE_CODES`; `unknown` is ok but unmarked: chela did not report how a shell command ended), `exit` the exit status 1..255 when it is `exit`: chela's output never reaches the page. */
+  | { type: "tool_output"; id: string; lines: string[] }
+  /** `code` is a fixed word (see `FAILURE_CODES`; `unknown` is ok but unmarked: chela did not report how a shell command ended), `exit` the exit status 1..255 when it is `exit`: chela's final result text never rides on this frame. */
   | { type: "tool_finished"; id: string; ok: boolean; code: FailureCode; exit?: number }
   /** Sent first in a replay to a socket that attaches mid-turn: how many earlier steps (and failures) the bridge no longer holds rows for. */
   | { type: "earlier_steps"; steps: number; failed: number }
@@ -302,6 +303,7 @@ export const EVENT_TYPES = [
   "model_switch_result",
   "thinking",
   "tool_started",
+  "tool_output",
   "tool_finished",
   "earlier_steps",
   "approval_asked",
@@ -344,6 +346,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   model_switch_result: { code: "string", request: "string" },
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string", detail: "tool-detail", command: "command?" },
+  tool_output: { id: "string", lines: "string[]" },
   tool_finished: { id: "string", ok: "boolean", code: "string", exit: "exit?" },
   earlier_steps: { steps: "count", failed: "count" },
   approval_asked: { id: "string", nonce: "string", tool: "string", action: "string", action_masked: "boolean", reason: "string" },
@@ -544,6 +547,7 @@ export type Classified =
   | { kind: "known"; event: UiEvent }
   | { kind: "managed-prompt-queued"; id: number }
   | { kind: "unknown-type" }
+  | { kind: "ignored-tool-output" }
   | { kind: "ignored-activity"; reason: "malformed-category" | "unknown-category" }
   | { kind: "malformed"; cause: string; /** A `preview` reply that could not be read, with the id it carries. */ previewId?: string };
 
@@ -578,6 +582,20 @@ function classifyInner(raw: string): Classified {
     return { kind: "managed-prompt-queued", id: record.id };
   }
   if (!(EVENT_TYPES as readonly string[]).includes(type)) return { kind: "unknown-type" };
+  if (type === "tool_output") {
+    const { id, lines } = record;
+    const ignored = { kind: "ignored-tool-output" } as const;
+    if (typeof id !== "string" || id.length === 0 || id.length > 256 || new TextEncoder().encode(id).length > 256) return ignored;
+    if (!Array.isArray(lines) || lines.length < 1 || lines.length > 3) return ignored;
+    const clean: string[] = [];
+    for (const line of lines) {
+      if (typeof line !== "string" || line.length > 602 || !line.trim() || /[\u{16fe4}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Cs}\u2028\u2029\u2800\u303f\u3164\uffa0\ufffc\u{1d159}]/u.test(line.replace(/\t/g, ""))) return ignored;
+      const size = [...line].length;
+      if (size > 300 && !(size === 301 && line.endsWith("…"))) return ignored;
+      clean.push(line);
+    }
+    return { kind: "known", event: { type, id, lines: clean } };
+  }
   // Passive frames must never enter the chat's malformed-frame path. Project only fixed fields.
   if (type === "activity") {
     if (typeof record.category !== "string") return { kind: "ignored-activity", reason: "malformed-category" };

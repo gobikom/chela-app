@@ -18,6 +18,27 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     path
 }
 
+#[test]
+fn only_a_report_with_a_version_that_has_it_enables_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, body, supported) in [
+        ("old", r#"echo '{"version":"1.64.9"}'"#, false),
+        ("new", r#"echo '{"version":"1.65.0+build"}'"#, true),
+        ("none", "echo '{}'", false),
+        ("not-text", r#"echo '{"version":1.65}'"#, false),
+        ("no-doctor", "exit 2", false),
+        ("no-answer", "exit 1", false),
+    ] {
+        let exe = script(dir.path(), name, body);
+        // The second look is answered from memory where there was a report.
+        for _ in 0..2 {
+            let check = look(&exe, WAIT);
+            assert_eq!(check.tool_progress, supported, "{name}");
+            assert!(!check.of_program(&dir.path().join("missing")).tool_progress);
+        }
+    }
+}
+
 fn answers(body: &str) -> bool {
     let dir = tempfile::tempdir().unwrap();
     available(&script(dir.path(), "chela", body), WAIT)

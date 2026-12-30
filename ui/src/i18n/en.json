@@ -1511,6 +1511,8 @@
   "chat.step.skill.failed_with": "The {{subject}} skill failed",
   "chat.step.skill_loaded": "Loaded skill: {{subject}}",
   "chat.step.skill_loaded_open": "Open in Skills",
+  "chat.step.output_running": "Latest output (may be a little behind)",
+  "chat.step.output_ended": "Seen while it ran (may be incomplete)",
   "chat.step.skill_loaded_unavailable": "Couldn't read the description.",
   "chat.step.failed_timeout": "{{step}} (timed out)",
   "chat.step.failed_interrupted": "{{step}} (stopped)",

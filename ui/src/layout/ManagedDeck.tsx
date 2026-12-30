@@ -701,7 +701,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     for (const id of new Set([...stores.current.keys(), ...meta.current.keys()])) {
       if (id !== deferredRemoval.current?.task && !tasks.some((task) => task.task === id)) {
         // The chat is closed: a helper's description, prompt and answer (the model's own text, shown in the window only) go with it.
-        stores.current.get(id)?.getState().clearHelperDetails();
+        const state = stores.current.get(id)?.getState();
+        state?.clearHelperDetails();
+        state?.clearToolOutput();
         stores.current.delete(id);
         meta.current.delete(id);
       }

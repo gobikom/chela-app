@@ -2147,13 +2147,24 @@ mod tests {
     };
 
     fn pipe_fixture(buffered: VecDeque<serde_json::Value>) -> (Child, Events, Input) {
+        pipe_fixture_with_output(buffered, false)
+    }
+
+    fn pipe_fixture_with_output(
+        buffered: VecDeque<serde_json::Value>,
+        progress: bool,
+    ) -> (Child, Events, Input) {
         let mut pipe = Command::new("/bin/sh")
                 .args(["-c", r#"while IFS= read -r line; do
                     printf '%s\n' 'pipe read' >&2
                 if [ "$1" = echo ]; then
-                    printf '%s\n' '{"type":"turn_start"}' '{"type":"message","text":"pipe read"}' '{"type":"turn_end","stop_reason":"end_turn"}'
+                    printf '%s\n' '{"type":"turn_start"}'
+                    if [ "$2" = progress ]; then
+                        printf '%s\n' '{"type":"tool_call","id":"b","name":"bash","input":"{\"command\":\"echo hello\"}"}' '{"type":"tool_progress","id":"b","chunk":"journal-private-marker\n"}' '{"type":"tool_result","id":"b","output":"{\"returnCodeInterpretation\":\"exit_code:0\"}","is_error":false}'
+                    fi
+                    printf '%s\n' '{"type":"message","text":"pipe read"}' '{"type":"turn_end","stop_reason":"end_turn"}'
                 fi
-            done"#, "fixture", if buffered.is_empty() { "echo" } else { "silent" }])
+            done"#, "fixture", if buffered.is_empty() { "echo" } else { "silent" }, if progress { "progress" } else { "plain" }])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -2853,7 +2864,7 @@ mod tests {
         state.journal = Journal::with(&Host(log.clone()), "~/w");
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
         let owner = Slot::new(owner);
-        let (pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (pipe, chela, input) = pipe_fixture_with_output(VecDeque::new(), true);
         let (send, commands) = mpsc::channel(1);
         let (out, mut events) = broadcast::channel(8);
         let driver = AbortOnDrop(tokio::spawn(drive(
@@ -2883,15 +2894,23 @@ mod tests {
         .await
         .unwrap();
         // The turn end is the last event the sockets get and the journal's `turn` is written before it is broadcast.
+        let mut saw_output = false;
         loop {
             let event = timeout(Duration::from_secs(30), events.recv())
                 .await
                 .expect("no turn end")
                 .unwrap();
+            if matches!(event, UiEvent::ToolOutput { .. }) {
+                saw_output = true;
+            }
             if matches!(event, UiEvent::TurnEnded { .. }) {
                 break;
             }
         }
+        assert!(
+            saw_output,
+            "the private marker reached the socket broadcast, not the journal"
+        );
         assert_eq!(
             *log.lock().unwrap(),
             [

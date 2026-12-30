@@ -13,10 +13,10 @@
 //!   connector            the connector's name only (never the tool or its arguments)
 //!   search / other       no subject
 //! The rule: a subject comes only from a structured field (a path, a URL parsed to its host, the
-//! connector's name) or a plain word, never from free text. Nothing else from `input`, and nothing
-//! from a tool's output, ever crosses (the output is reduced to a fixed code). Rule #21: nothing
-//! here uses `tracing`, and no event carrying a detail is formatted into a log line (`UiEvent`'s
-//! `Debug` is for tests).
+//! connector's name) or a plain word, never from free text. Nothing else from `input` crosses here.
+//! Tool results are reduced to a fixed code; live shell progress is cleaned separately below.
+//! Rule #21: nothing here uses `tracing`, and no event carrying a detail is formatted into a
+//! log line (`UiEvent`'s `Debug` is for tests).
 use crate::protocol::TurnPhase;
 use serde::Serialize;
 use serde_json::Value;
@@ -117,7 +117,7 @@ pub fn phase(to: &str) -> TurnPhase {
 /// The kind of chela tool `name`. The names are chela's own (gobikom/chela `crates/chela-tools`).
 pub fn kind_of(name: &str) -> ToolKind {
     match name {
-        "bash" | "monitor_start" => ToolKind::Command,
+        "bash" | "mcp__chela__bash" | "monitor_start" => ToolKind::Command,
         "read_file" | "read_files" => ToolKind::Read,
         "edit_file" | "write_file" => ToolKind::Edit,
         "grep_search" | "glob_search" => ToolKind::Search,
@@ -293,6 +293,105 @@ pub fn command_text(name: &str, input: &str) -> Option<CommandText> {
     let mut cut: String = clean.chars().take(COMMAND_MAX).collect();
     cut.push('…');
     Some(CommandText(cut))
+}
+
+fn output_display_char(c: char) -> bool {
+    c == '\t'
+        || (!c.is_control()
+            && !crate::name_chars::invisible(c)
+            && !matches!(c,
+                '\u{600}'..='\u{605}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}'
+                | '\u{8e2}' | '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}'
+                | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}'))
+}
+
+/// An output line is only for rendering, and is never printed by `Debug`.
+#[derive(Serialize, Clone, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct OutputLine(String);
+
+impl std::fmt::Debug for OutputLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OutputLine(..)")
+    }
+}
+
+pub(crate) const OUTPUT_LINES: usize = 3;
+const OUTPUT_CHUNK_MAX: usize = 1024;
+const OUTPUT_LINE_MAX: usize = 300;
+
+/// chela has already masked the chunk. Reject an oversized chunk before cleaning it.
+pub(crate) fn output_lines(chunk: &str) -> std::vec::IntoIter<OutputLine> {
+    if chunk.len() > OUTPUT_CHUNK_MAX {
+        return Vec::new().into_iter();
+    }
+    let plain = strip_terminal_escapes(chunk);
+    // Work on at most one bounded chunk. Strip escapes before splitting: OSC and other
+    // terminal strings can contain newlines, and their payload is not display text.
+    let mut tail = plain
+        .lines()
+        .rev()
+        .filter_map(|line| {
+            // A return starts a replacement progress line. A trailing return (including
+            // CRLF) by itself does not erase the text that was just written.
+            let last = line.trim_end_matches('\r').rsplit('\r').next()?;
+            if last.trim().is_empty() {
+                return None;
+            }
+            let mut chars = last.chars();
+            let mut cut: String = chars.by_ref().take(OUTPUT_LINE_MAX).collect();
+            if chars.next().is_some() {
+                cut.push('…');
+            }
+            Some(OutputLine(cut))
+        })
+        .take(OUTPUT_LINES)
+        .collect::<Vec<_>>();
+    tail.reverse();
+    tail.into_iter()
+}
+
+/// Remove whole CSI, OSC and other ANSI control sequences, including 8-bit C1 forms.
+/// An unterminated control string eats the rest of this chunk, never exposing its payload.
+fn strip_terminal_escapes(chunk: &str) -> String {
+    let mut chars = chunk.chars().peekable();
+    let mut plain = String::new();
+    while let Some(c) = chars.next() {
+        let code = match c {
+            '\x1b' => match chars.peek() {
+                Some('[' | ']' | 'P' | 'X' | '^' | '_') => chars.next().unwrap_or_default(),
+                _ => {
+                    while chars.next_if(|c| (' '..='/').contains(c)).is_some() {}
+                    chars.next_if(|c| ('0'..='~').contains(c));
+                    continue;
+                }
+            },
+            '\u{9b}' => '[',
+            '\u{9d}' => ']',
+            '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}' => 'P',
+            _ => {
+                if matches!(c, '\r' | '\n') || output_display_char(c) {
+                    plain.push(c);
+                }
+                continue;
+            }
+        };
+        if code == '[' {
+            // Parameter bytes, then intermediates, then a single final byte.
+            while chars.next_if(|c| (' '..='?').contains(c)).is_some() {}
+            chars.next_if(|c| ('@'..='~').contains(c));
+        } else {
+            while let Some(c) = chars.next() {
+                if c == '\u{9c}'
+                    || (code == ']' && c == '\x07')
+                    || (c == '\x1b' && chars.next_if_eq(&'\\').is_some())
+                {
+                    break;
+                }
+            }
+        }
+    }
+    plain
 }
 
 /// Why a tool call failed, as a closed set (never chela's output text).
@@ -583,6 +682,33 @@ mod tests {
         assert!(
             text.starts_with("cd a && API_KEY=•••• curl --token ••••"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn output_keeps_only_clean_terminal_lines() {
+        let long = "あ".repeat(301);
+        let raw = format!(
+            "0%\r10%\r\x1b[32m100%\x1b[0m\r\n\x1b]8;;hidden\naddress\x1b\\link\x1b]8;;\x07\t\u{202e}ok\u{200b}\x00\n \t\n{long}\n"
+        );
+        // Exercise the byte bound separately from the Unicode character limit.
+        let plain = |chunk: &str| output_lines(chunk).map(|line| line.0).collect::<Vec<_>>();
+        assert_eq!(
+            plain(&raw),
+            [
+                "100%".to_owned(),
+                "link\tok".to_owned(),
+                format!("{}…", "あ".repeat(300))
+            ]
+        );
+        assert_eq!(
+            plain("before\u{9d}hidden\u{9c}\x1bPpayload\x1b\\after\x1b]truncated"),
+            ["beforeafter"]
+        );
+        assert!(plain(&"é".repeat(513)).is_empty());
+        assert_eq!(
+            plain(&format!("{}x", "é".repeat(511))),
+            [format!("{}…", "é".repeat(300))]
         );
     }
 

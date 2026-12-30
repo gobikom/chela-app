@@ -88,7 +88,42 @@ describe("TurnSteps", () => {
     expect(container.querySelector("[data-turn-status]")).toBeNull();
   });
 
-  it("a row without a command text is plain: nothing in it opens, and no tool output reaches the page", () => {
+  it("shows only the latest line collapsed, and the focusable tail under the command when opened", async () => {
+    vi.useRealTimers();
+    const user = userEvent.setup();
+    const cmd = step({ id: "c", name: "bash", command: "npm test", detail: { kind: "command", subject: "npm" }, status: "running", output: ["first", "second", "<img src=x>"] });
+    const { rerender } = render(running([cmd], null));
+    const row = screen.getByRole("button", { name: "Running npm" });
+    const latest = screen.getByText("<img src=x>");
+    expect(latest).toHaveAttribute("dir", "ltr");
+    expect(latest.parentElement).toHaveClass("truncate");
+    expect(screen.queryByText("first")).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
+    await user.click(row);
+    const box = screen.getByRole("region", { name: "Latest output (may be a little behind)" });
+    expect(box.textContent).toBe("first\nsecond\n<img src=x>");
+    expect(box).toHaveAttribute("tabindex", "0");
+    expect(box.closest("[aria-live], [role=status]")).toBeNull();
+    expect(box.querySelector("img")).toBeNull();
+    rerender(running([{ ...cmd, status: "ok" }], null));
+    expect(screen.getByRole("region", { name: "Seen while it ran (may be incomplete)" })).toBe(box);
+    await user.click(screen.getByRole("button", { name: "Ran npm" }));
+    expect(screen.queryByText("<img src=x>")).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
+  });
+
+  it("shows only a running preview if the command cannot open", () => {
+    const cmd = step({ id: "c", name: "bash", detail: { kind: "command", subject: "npm" }, status: "running", output: ["old", "latest"] });
+    const { rerender } = render(running([cmd], null));
+    expect(screen.getByText("latest")).toBeInTheDocument();
+    expect(screen.queryByText("old")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    rerender(running([{ ...cmd, status: "ok" }], null));
+    expect(screen.queryByText("latest")).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
+  });
+
+  it("a row without a command text is plain: nothing in it opens", () => {
     render(running([...STEPS, step({ id: "9", name: "bash", status: "running", endedAt: null, detail: { kind: "command", subject: "python3" } })], null));
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getAllByRole("listitem")).toHaveLength(5);
@@ -109,6 +144,7 @@ describe("TurnSteps", () => {
     expect(row).toHaveAttribute("aria-expanded", "true");
     const shown = document.getElementById(row.getAttribute("aria-controls")!)!;
     expect(shown.textContent).toBe(command);
+    expect(screen.queryByRole("region")).toBeNull();
     expect(shown.querySelector("script, img")).toBeNull();
     row.focus();
     await user.keyboard("{Enter}");
