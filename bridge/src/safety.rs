@@ -1270,11 +1270,14 @@ mod tests {
         other_type[6] = r#"{"mcpServers":{"chela":{"type":"stdio"}}}"#;
         let mut invalid_json = CLAUDE_ARGS;
         invalid_json[6] = "{";
+        let without_strict = [&CLAUDE_ARGS[..4], &CLAUDE_ARGS[5..]].concat();
         let now = Instant::now();
         for (args, nested) in [
             (&[joined.as_str()][..], false),
             (&CLAUDE_ARGS[..], true),
             (&CLAUDE_ARGS[..6], false),
+            (&CLAUDE_ARGS[4..], false),
+            (&without_strict, false),
             (&invalid_json, false),
             (&other_name, false),
             (&other_type, false),
@@ -1301,7 +1304,7 @@ mod tests {
         let mut args = vec![go.to_str().unwrap()];
         args.extend(CLAUDE_ARGS);
         let group = chela.run_with(
-            "while [ ! -e \"$1\" ]; do sleep 0.02; done; sleep 60 >/dev/null 2>&1 &",
+            "while [ -d \"${1%/*}\" ] && [ ! -e \"$1\" ]; do sleep 0.02; done; sleep 60 >/dev/null 2>&1 &",
             &args,
             false,
         );
@@ -1331,10 +1334,10 @@ mod tests {
         let gates = tempfile::tempdir().unwrap();
         let to_helper = gates.path().join("to-helper");
         let to_command = gates.path().join("to-command");
-        let second = "while [ ! -e \"$1\" ]; do sleep 0.02; done; exec /bin/sh -c 'sleep 60; true'";
+        let second = "while [ -d \"${1%/*}\" ] && [ ! -e \"$1\" ]; do sleep 0.02; done; exec /bin/sh -c 'sleep 60; true'";
         let flags = CLAUDE_ARGS.map(|arg| format!("'{arg}'")).join(" ");
         let first = format!(
-            "while [ ! -e \"$1\" ]; do sleep 0.02; done; exec /bin/sh -c \"$2\" claude \"$3\" {flags}"
+            "while [ -d \"${{1%/*}}\" ] && [ ! -e \"$1\" ]; do sleep 0.02; done; exec /bin/sh -c \"$2\" claude \"$3\" {flags}"
         );
         let pid = chela.run_with(
             &first,
