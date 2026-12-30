@@ -670,6 +670,7 @@ mod tests {
             ("(( 1 + 1 ))", None),
             ("[[ -f example ]]", None),
             ("! true", None),
+            ("!/bin/true", None),
             ("time git status", None),
             ("cd sub && time git status", None),
             ("./time git status", Some("time")),

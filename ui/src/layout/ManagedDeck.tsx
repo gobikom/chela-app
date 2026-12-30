@@ -7,7 +7,7 @@ import { connect, TERMINAL_DRAIN_MS, type Client } from "../bridge/client";
 import { canRereadChat, forgetChat, hasNativePicker, notifyLang, onNotificationClick } from "../bridge/desktop";
 import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from "../bridge/manager-client";
 import { type AllowAllFailed, type Bot, BOT_LIMIT, type ContinueFailed, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
-import { createClosedTasks, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
+import { createClosedTasks, NEVER_SENT, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { createTaskStore, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
 import type { SafetyLevel } from "../protocol";
@@ -97,7 +97,7 @@ function startupFailed(phase: TaskPhase): boolean {
 const promptTailEnded = (s: ReturnType<TaskStore["getState"]>) => s.connection !== "open" || s.stopped !== null;
 const needsPromptTail = (s: ReturnType<TaskStore["getState"]>) => !promptTailEnded(s) && s.messages.some((m) => m.awaitingWrite);
 
-function Panel({ task, number, state, folder, onHide, token, open, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, firstPromptLevel, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
+function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, firstPromptLevel, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -106,6 +106,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
   onHide: () => void;
   token: string;
   open?: Open;
+  canSendPrompt: () => boolean;
   selected: boolean;
   initial: boolean;
   /** This task was started with "Allow all" from this window: a failed start says that nothing else was tried. */
@@ -191,7 +192,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
       if (!active.current && connection !== "terminal" && stopped === null) {
         // A socket this page took down earlier: what was said in between is not coming.
         if (connection === "closed") store.getState().markMissed();
-        active.current = connect({ store, token, url, socket: open, stopReconnectOnAgentStop: true });
+        active.current = connect({ store, token, url, socket: open, stopReconnectOnAgentStop: true, canSendPrompt });
       }
       setClient(active.current);
     } else if (active.current) {
@@ -200,7 +201,7 @@ function Panel({ task, number, state, folder, onHide, token, open, selected, ini
       store.getState().setConnection("closed");
       setClient(null);
     }
-  }, [task.phase, ready, store, token, url, open]);
+  }, [task.phase, ready, store, token, url, open, canSendPrompt]);
 
   const closeLabel = isBot ? t("bots.close_save", { number }) : t("tabs.close", { number });
   return (
@@ -327,7 +328,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const { t } = useTranslation();
   // The creates this page sent: only such a task has been followed since its first word (a page loaded again has not seen the rest).
   const mine = useRef(new Set<string>());
-  const create = useCallback((options: CreateOptions) => send({ ...options, onRequest: (request) => { mine.current.add(request); options.onRequest?.(request); } }), [send]);
+  const quitting = useRef(false);
+  const canSendPrompt = useCallback(() => !quitting.current, []);
+  const create = useCallback((options: CreateOptions) => canSendPrompt() && send({ ...options, onRequest: (request) => { mine.current.add(request); options.onRequest?.(request); } }), [send, canSendPrompt]);
   const { section, show, settingsTab } = useSection();
   const safetyMode = useSafetyMode();
   const { allowAll, setAllowAll, preset, ask } = useSafetyChoice();
@@ -367,6 +370,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // "not sent" when it was never written, or as "may not have been received" when it was. A held copy never blocks Home.
   type Held = { text: string; shown?: PromptDisplay; /** The level the task was asked to start with. */ level: SafetyLevel | null; sent?: boolean; failed?: boolean; message?: string | null };
   const [held, setHeld] = useState<Record<string, Held>>({});
+  const heldNow = useRef(held);
+  heldNow.current = held;
   const patchHeld = (task: string, patch: (now: Held) => Held | null) => setHeld((all) => {
     const now = all[task];
     if (!now) return all;
@@ -483,7 +488,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // What a task looked like while open, as the close path needs it. Closed mid-turn: the reply being written is cut off, and says so like any
   // other interrupted reply.
   const drainingCloses = useRef(new Set<TaskId>());
-  const closedInputOf = useCallback((id: TaskId) => {
+  const closedInputOf = useCallback((id: TaskId, missingTail = false) => {
     const store = stores.current.get(id);
     const info = meta.current.get(id);
     if (!store || !info) return null;
@@ -493,37 +498,53 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
     const historyId = carriedBy.current(id) ?? taskInfo?.historyId;
     const waiting = queuedAsMessages(store);
+    // A Home prompt handed to a task that is still starting is held outside the regular queue.
+    const first = quitting.current ? heldNow.current[id] : undefined;
+    if (first && !first.sent) waiting.unshift({ id: "waiting-first", role: "user", text: first.shown?.text ?? first.text, ...NEVER_SENT });
     return {
       id, ...shown, ...(historyId !== undefined && { historyId }),
       messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
         ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }), ...waiting],
-      whole: request !== null && mine.current.has(request) && !missed && !messages.some((m) => m.awaitingWrite),
+      whole: request !== null && mine.current.has(request) && !missed && !missingTail && !messages.some((m) => m.awaitingWrite),
     };
   }, []);
-  // Quit pauses sending and waits briefly for the same dispositions, leaving time for writes before the native deadline.
+  // The native hook runs only after any confirmation and commits to exit, even if saving fails.
   const openTasksRef = useRef(tasks);
   openTasksRef.current = tasks;
   useEffect(() => {
     const w = window as unknown as { __chelaQuitSave?: () => void };
     w.__chelaQuitSave = () => {
+      if (quitting.current) return;
+      quitting.current = true;
       const ids = new Set([...openTasksRef.current.map((task) => task.task), ...drainingCloses.current]);
+      const waits = new Map<TaskId, TaskStore>();
       const tails: Promise<void>[] = [];
-      for (const store of stores.current.values()) {
-        queueOf(store).pause("closing");
-        if (needsPromptTail(store.getState())) tails.push(new Promise((resolve) => {
-          // Quit need not unmount the panel, so its socket's drain timer may never start.
-          const finish = () => {
-            clearTimeout(deadline);
-            unwatch();
-            resolve();
-          };
-          const unwatch = store.subscribe((state) => {
-            if (promptTailEnded(state)) finish();
-          });
-          const deadline = setTimeout(finish, TERMINAL_DRAIN_MS);
-        }));
+      for (const id of ids) {
+        const store = stores.current.get(id);
+        if (!store) continue;
+        const queue = queueOf(store);
+        queue.pause("closing");
+        const state = store.getState();
+        if (!promptTailEnded(state) && (state.running || queue.store.getState().owed || needsPromptTail(state))) {
+          waits.set(id, store);
+          tails.push(new Promise((resolve) => {
+            // Quit need not unmount the panel, so its socket's drain timer may never start.
+            const finish = () => {
+              clearTimeout(deadline);
+              unwatch();
+              resolve();
+            };
+            const unwatch = store.subscribe((state) => {
+              if (promptTailEnded(state)) finish();
+            });
+            const deadline = setTimeout(finish, TERMINAL_DRAIN_MS);
+          }));
+        }
       }
-      void Promise.all(tails).then(() => quitHistory([...ids].flatMap((id) => closedInputOf(id) ?? [])));
+      void Promise.all(tails).then(() => quitHistory([...ids].flatMap((id) => {
+        const state = waits.get(id)?.getState();
+        return closedInputOf(id, state !== undefined && !state.promptTail && state.stopped === null) ?? [];
+      })));
     };
     return () => { delete w.__chelaQuitSave; };
   }, [closedInputOf, quitHistory]);
@@ -811,7 +832,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const added = mine !== null ? tasks.find((task) => task.request === mine) : undefined;
     const followedRow = followed === null ? undefined
       : tasks.find((task) => task.request === followed.request) ?? (mine === null ? tasks.find((task) => !followed.known.includes(task.task)) : undefined);
-    if (added) {
+    if (added && canSendPrompt()) {
       // A task started from Home: hand it the message Home was holding.
       const text = sending.current!;
       const shown = sendingShown.current;
@@ -856,7 +877,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       setHomeError(sendingAll.current ? "allow.not_started" : ask === true ? "home.ask_not_started" : "home.not_started");
     }
     if (added) acceptedAt.current = null;
-  }, [tasks, inFlight, outcome, show, ask, setAllowAll]);
+  }, [tasks, inFlight, outcome, show, ask, setAllowAll, canSendPrompt]);
   const welcomeStart = {
     available: connected && tasks.length < 2,
     start: (folder: string, sandbox: SafetyChoice | undefined) => {
@@ -1183,7 +1204,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // `confirmed`: the composer's dialog was just answered with "Start with Allow all"; its folder and model are used.
   function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget, folderOverride?: string | null, folderFromChat = false, confirmed: Confirmed | null = null): boolean {
     const folder = target?.folder ?? confirmed?.folder ?? folderOverride ?? homeFolder;
-    if (text === "" || folder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return false;
+    if (!canSendPrompt() || text === "" || folder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return false;
     // A bot's task needs the Safety choice (workspace-write); without it a bot cannot start one.
     if (target && safetyMode !== "choose") return false;
     const all = confirmed !== null && !target && safetyMode === "choose";
@@ -1472,6 +1493,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           task={task}
           token={token}
           open={open}
+          canSendPrompt={canSendPrompt}
           selected={current?.task === task.task}
           initial={task.request === null}
           isBot={botByTask[task.task] !== undefined}

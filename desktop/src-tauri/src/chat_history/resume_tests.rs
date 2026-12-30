@@ -175,8 +175,16 @@ fn close_with_ids(
         f.store.write_link(&j, &entry.id).unwrap();
         f.core().open(j, None, Arc::default());
     }
-    f.store
-        .put_part(&mut f.st, entry, &PagePart { whole, prompt_ids }, |_| None)
+    f.store.put_part(
+        &mut f.st,
+        entry,
+        &PagePart {
+            whole,
+            prompt_ids,
+            unsure_prompt_ids: Default::default(),
+        },
+        |_| None,
+    )
 }
 
 /// `save`, dying right after chat `n`'s file is renamed into place: the journal and the link are still there.
@@ -1285,12 +1293,14 @@ fn r4_a_part_from_a_reloaded_page_does_not_drop_what_was_said_before_it_continue
 
 #[test]
 fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their_place() {
+    use crate::chat_history::PromptStatus;
+
     let mut f = Fixture::new(720);
     let mut core = f.carry_on(720, 721, "old-format prompt");
     say_with_id(&mut core, 721, "new q", Some(id(1)));
     say_with_id(&mut core, 721, "next", Some(id(3)));
     drop(core);
-    let entry = chat(
+    let mut entry = chat(
         720,
         3_000,
         &[
@@ -1301,7 +1311,10 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
             (Role::User, "last"),
         ],
     );
+    entry.messages[0].prompt_status = Some(PromptStatus::Unknown); // Explicitly unsure.
+    entry.messages[3].prompt_status = Some(PromptStatus::Unknown); // No disposition arrived.
     let part = PagePart {
+        unsure_prompt_ids: [id(1)].into_iter().collect(),
         whole: false,
         prompt_ids: [1, 2, 4, 3, 5].into_iter().map(|n| Some(id(n))).collect(),
     };
@@ -1324,7 +1337,7 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
             "last"
         ]
     );
-    // Only what the page alone holds is said to be of unknown fate.
+    // The match settles the missing disposition, but not the bridge's explicit uncertainty.
     let saved = f.store.get(&id(720)).unwrap();
     let unknown: Vec<usize> = (0..saved.messages.len())
         .filter(|at| {
@@ -1334,7 +1347,7 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
             )
         })
         .collect();
-    assert_eq!(unknown, [6, 7, 10]);
+    assert_eq!(unknown, [4, 6, 7, 10]);
 }
 
 #[test]
@@ -1357,6 +1370,7 @@ fn a_page_only_prompt_marked_never_written_keeps_that_status() {
     entry.messages[1].prompt_status = Some(PromptStatus::Pending);
     entry.messages[2].incomplete = true;
     let part = PagePart {
+        unsure_prompt_ids: Default::default(),
         whole: false,
         prompt_ids: vec![Some(id(1)), Some(id(2)), Some(id(3))],
     };
@@ -1397,6 +1411,7 @@ fn continued_close_preserves_unwritten_and_unsure_status_without_duplicating_the
         entry.messages[2].prompt_status = Some(PromptStatus::Pending);
         entry.messages[3].prompt_status = Some(PromptStatus::Unknown);
         let part = PagePart {
+            unsure_prompt_ids: Default::default(),
             whole,
             prompt_ids: vec![Some(id(1)), None, Some(id(2)), Some(id(3))],
         };
@@ -1427,6 +1442,7 @@ fn a_reloaded_page_and_a_journal_that_stopped_early_make_two_rows_then_join() {
         }
         drop(core);
         let part = PagePart {
+            unsure_prompt_ids: Default::default(),
             whole: false,
             prompt_ids: vec![None, None],
         };
@@ -1601,6 +1617,7 @@ fn a_stuck_writer_keeps_the_close_apart_without_waiting_for_release() {
     let save = std::thread::spawn(move || {
         let entry = chat(0x810, 3_000, &[(Role::User, "page only")]);
         let part = PagePart {
+            unsure_prompt_ids: Default::default(),
             whole: false,
             prompt_ids: vec![Some(id(1))],
         };
@@ -1627,6 +1644,7 @@ fn a_page_that_holds_the_whole_chat_is_one_uncut_row_even_when_the_journal_has_a
     let mut f = Fixture::new(0x830);
     let entry = chat(0x831, 3_000, &[(Role::User, "q"), (Role::Assistant, "a")]);
     let part = PagePart {
+        unsure_prompt_ids: Default::default(),
         whole: true,
         prompt_ids: vec![Some(id(1)), None],
     };

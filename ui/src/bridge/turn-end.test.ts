@@ -63,6 +63,19 @@ describe("one turn-end path", () => {
     expect(useStore.getState().turnSummary?.failed).toBe(1);
   });
 
+  it("counts an interrupted result as a failure when Stop did not interrupt the turn", () => {
+    const { apply, noteStop } = useStore.getState();
+    apply({ type: "turn_started" });
+    apply({ type: "tool_started", id: "late", name: "bash" });
+    noteStop();
+    apply({ type: "tool_finished", id: "late", ok: false, code: "interrupted" });
+    apply({ type: "tool_started", id: "no-result", name: "bash" });
+    apply({ type: "turn_ended", stop_reason: "done" });
+    expect(useStore.getState().steps[0]).toMatchObject({ status: "error", reason: { code: "interrupted" } });
+    expect(useStore.getState().steps[1]).toMatchObject({ status: "stopped" });
+    expect(useStore.getState().turnSummary?.failed).toBe(1);
+  });
+
   it.each(causes)("$id while running", ({ exit, clean }) => {
     const s = useStore.getState();
     s.setConnection("open");

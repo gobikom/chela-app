@@ -850,7 +850,11 @@ pub(super) struct Replayed {
 
 impl Replayed {
     /// Put each page-only prompt before its next journaled neighbor, or at the end.
-    pub(super) fn with_page(self, entry: &Entry, part: &resume::PagePart) -> Vec<StoredMessage> {
+    pub(super) fn with_page(
+        mut self,
+        entry: &Entry,
+        part: &resume::PagePart,
+    ) -> Vec<StoredMessage> {
         let mut before = BTreeMap::<usize, Vec<StoredMessage>>::new();
         let mut next = self.messages.len();
         for (message, id) in entry.messages.iter().zip(&part.prompt_ids).rev() {
@@ -858,6 +862,13 @@ impl Replayed {
                 continue;
             }
             if let Some(&at) = id.as_ref().and_then(|id| self.prompts.get(id)) {
+                if message.prompt_status == Some(super::PromptStatus::Unknown)
+                    && id
+                        .as_ref()
+                        .is_some_and(|id| part.unsure_prompt_ids.contains(id))
+                {
+                    self.messages[at].prompt_status = message.prompt_status;
+                }
                 next = at;
             } else {
                 let mut added = message.clone();

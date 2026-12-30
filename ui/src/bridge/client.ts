@@ -73,6 +73,8 @@ type Options = {
   stableMs?: number;
   /** Treat an agent stop or the private terminal close code as irreversible. */
   stopReconnectOnAgentStop?: boolean;
+  /** Shared by all task sockets in a managed page, including ones opened during Quit. */
+  canSendPrompt?: () => boolean;
 };
 
 /** Retries after the first dial before giving up (so MAX_ATTEMPTS + 1 dials): about 23 s with the default backoff. */
@@ -89,7 +91,7 @@ export const backoff = (attempt: number) => Math.min(500 * 2 ** attempt, 8000);
 
 export function connect({
   store: owner, token, url, socket, delay = backoff, stableMs = STABLE_OPEN_MS,
-  stopReconnectOnAgentStop = false,
+  stopReconnectOnAgentStop = false, canSendPrompt,
 }: Options): Client {
   const target = url ?? `ws://${window.location.host}/ws`;
   const open = socket ?? ((u, p) => new WebSocket(u, p));
@@ -231,7 +233,7 @@ export function connect({
           stopped = true;
           clearTimeout(timer);
           clearTimeout(stable);
-          store().setConnection("terminal");
+          store().setConnection("terminal", true);
         }
         return;
       }
@@ -310,9 +312,11 @@ export function connect({
       clearTimeout(drainTimer);
       settlePrompt("unknown");
       if (closed) return;
-      const had = store().connection === "open";
-      if (had && store().messages.some((m) => m.awaitingWrite)) store().markMissed();
+      const { connection, messages, promptTail, stopped: agentStop } = store();
+      const had = connection === "open";
       if (retired || stopped || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
+        // A terminal close code alone doesn't establish that the output reached the page.
+        if (had && ((!promptTail && agentStop === null) || messages.some((m) => m.awaitingWrite))) store().markMissed();
         retired = true;
         store().setConnection("terminal");
         return;
@@ -334,6 +338,7 @@ export function connect({
   dial();
 
   const sendPrompt = (raw: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId = newHistoryId()): boolean | "too_long" => {
+    if (canSendPrompt?.() === false) return false;
     const text = wellFormed(raw);
     if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
@@ -353,6 +358,7 @@ export function connect({
 
   return {
     send: (command) => {
+      if (command.type === "prompt" && canSendPrompt?.() === false) return false;
       if (retired || !ws || ws.readyState !== WebSocket.OPEN) return false;
       ws.send(JSON.stringify(command));
       return true;

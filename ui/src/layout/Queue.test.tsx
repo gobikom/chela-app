@@ -208,6 +208,8 @@ it.each(["close", "quit"])("what still waits is in the chat saved at %s, marked 
     // A reply that ends before the app is gone sends nothing more.
     world.end();
     await act(async () => {});
+    expect(putHistory).not.toHaveBeenCalled();
+    world.frame({ type: "managed_prompt_tail" });
   } else {
     await u.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
     await u.click(within(screen.getByRole("dialog", { name: en["queue.close_title"] })).getByRole("button", { name: en["queue.close_confirm"] }));

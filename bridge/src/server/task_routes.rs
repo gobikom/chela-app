@@ -507,11 +507,27 @@ mod tests {
                 if text == "live" && t.id == 1 && t.socket != 0
         ));
 
+        // Seal independently of the other retirement checks, so the socket must reach the
+        // admission lock. The fixture's receiver is the driver's end of the queue.
+        *task.controller.prompt_admission.lock().unwrap() = true;
+        socket
+            .send(ClientMessage::text(
+                r#"{"type":"managed_prompt","id":2,"text":"sealed"}"#,
+            ))
+            .await
+            .unwrap();
+        // No admission receipt may precede the Pong for the refused prompt.
+        barrier(&mut socket).await;
+        assert_eq!(
+            task.received.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        );
+
         task.publish_natural_exit();
         assert!(task.controller.child.try_terminal().is_some());
         socket
             .send(ClientMessage::text(
-                r#"{"type":"managed_prompt","id":2,"text":"racing"}"#,
+                r#"{"type":"managed_prompt","id":3,"text":"racing"}"#,
             ))
             .await
             .unwrap();
@@ -857,12 +873,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_alias_live_control_still_queues() {
+    async fn legacy_alias_ignores_the_managed_tail_and_still_queues() {
         let (mut task, port, server) = legacy_fixture().await;
         let mut socket = connect_path(port, "ws", true).await.unwrap();
         assert_eq!(frame(&mut socket).await["type"], "approval_status");
         assert_eq!(frame(&mut socket).await, info());
         assert_eq!(frame(&mut socket).await, no_changes());
+        // Both events share a FIFO broadcast: receiving the marker first proves the tail
+        // was skipped, not merely still waiting to be read.
+        task.controller
+            .events
+            .send(UiEvent::ManagedPromptTail)
+            .unwrap();
+        let marker = UiEvent::Text {
+            text: "still live".into(),
+        };
+        task.controller.events.send(marker.clone()).unwrap();
+        assert_eq!(
+            frame(&mut socket).await,
+            serde_json::to_value(marker).unwrap()
+        );
         socket
             .send(ClientMessage::text(r#"{"type":"prompt","text":"live"}"#))
             .await
@@ -1232,7 +1262,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn managed_close_flushes_its_prompt_tail_and_retires_the_socket() {
         let mut fixture = fixture();
         let controller = &fixture.controller;
@@ -1250,9 +1280,13 @@ mod tests {
         else {
             panic!("the managed prompt was not admitted");
         };
-        controller.begin_managed_close();
+        controller
+            .managed_close_by
+            .set(Instant::now() + LIMIT)
+            .unwrap();
         assert!(controller.managed_closed());
-        assert!(futures_util::poll!(&mut active).is_pending());
+        // Give the fence a poll under paused time while the driver's tail is still gated.
+        assert!(timeout(FENCE_POLL * 2, &mut active).await.is_err());
         controller
             .events
             .send(UiEvent::ManagedPromptState {

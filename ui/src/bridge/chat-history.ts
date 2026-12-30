@@ -151,7 +151,7 @@ export async function putHistory(entry: HistoryEntry, generation: number, part?:
   return word === "saved" || word === "saved_apart" || word === "stale" ? word : "not_saved";
 }
 
-export type PagePart = { whole: boolean; promptIds: (string | null)[] };
+export type PagePart = { whole: boolean; promptIds: (string | null)[]; unsurePromptIds?: string[] };
 export type PutOutcome = "saved" | "saved_apart" | "stale" | "not_saved" | { outcome: "saved"; entry: StoredSummary | null };
 
 /** `chip`: the chat's own folder for the copy box's folder chip (`~/Work/shop`), when a new task may start in it. */

@@ -757,7 +757,8 @@ describe("what the page hands the host at close", () => {
       { role: "assistant", text: "reply" },
       { role: "user", text: "accepted only", ...(neverWritten ? { promptStatus: "pending", incomplete: true } : { promptStatus: "unknown" }) },
     ]);
-    expect(parts()[0]).toEqual({ whole: fate !== "lost", promptIds: [prompts[0]!.prompt_id, null, last.prompt_id] });
+    expect(parts()[0]).toEqual({ whole: fate !== "lost", promptIds: [prompts[0]!.prompt_id, null, last.prompt_id],
+      ...(fate === "unsure" && { unsurePromptIds: [last.prompt_id] }) });
   });
   it.each(["socket already gone", "no tail on Close", "no tail on Quit"] as const)("saves a receipted prompt without a disposition: %s", async (scenario) => {
     const it_ = app();
@@ -793,6 +794,73 @@ describe("what the page hands the host at close", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each([true, false])("Quit waits for a sent prompt's running reply (tail: %s)", async (tail) => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await ask(socket, "written");
+
+    vi.useFakeTimers();
+    try {
+      act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+      await act(async () => {});
+      expect(puts()).toHaveLength(0);
+      await act(async () => {
+        socket.frame({ type: "text", text: "last reply" });
+        socket.frame({ type: "turn_ended", stop_reason: "done" });
+      });
+      expect(puts()).toHaveLength(0);
+      if (tail) await act(async () => socket.frame({ type: "managed_prompt_tail" }));
+      else await act(() => vi.advanceTimersByTimeAsync(TERMINAL_DRAIN_MS));
+      expect(puts()).toHaveLength(1);
+      expect(texts()).toEqual(["written", "last reply"]);
+      expect(parts()[0]).toEqual(identified(0, tail));
+      expect(quitReady).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not send from Home or a task that becomes ready during Quit", async () => {
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    const request = it_.creates()[0]!.request;
+    await ask(socket, "running");
+    await userEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "New task" }));
+    it_.snapshot([{ task: first, request, phase: "ready" }], { recent_folders: ["~/shop"] });
+    await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "first draft{Enter}");
+    expect(it_.creates()).toHaveLength(2);
+    const late = it_.creates()[1]!.request;
+    it_.result("accepted");
+    const running = { task: first, request, phase: "ready" };
+    it_.snapshot([running, { task: second, request: late, phase: "starting" }]);
+
+    act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+    it_.snapshot([running, { task: second, request: late, phase: "ready" }]);
+    const newSocket = it_.socket(second);
+    act(() => {
+      newSocket.onopen?.();
+      newSocket.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: "m1", provider: "anthropic", skills: null, connectors: null, history_id: OTHER });
+    });
+    await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "late draft{Enter}");
+    expect(newSocket.sent.map((line) => JSON.parse(line).type)).not.toContain("managed_prompt");
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message to chela" })).toHaveValue("late draft"));
+    await act(async () => socket.frame({ type: "managed_prompt_tail" }));
+    expect(puts().find((entry) => entry.id === OTHER)?.messages).toEqual([
+      { role: "user", text: "first draft", incomplete: true, promptStatus: "pending" },
+    ]);
+    expect(quitReady).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(within(screen.getByRole("navigation")).getByRole("button", { name: "New task" }));
+    // With one slot again, Home could start a task if the page-wide fence were missing.
+    it_.snapshot([running]);
+    const homeBox = screen.getByRole("textbox", { name: "Message to chela" });
+    await userEvent.type(homeBox, "home draft{Enter}");
+    expect(it_.creates()).toHaveLength(2);
+    expect(homeBox).toHaveValue("home draft");
   });
 
   it.each([[H, "held"], [H, "pending"], [OTHER, "held"], [OTHER, "pending"]] as const)("close after a drop preserves prompt identity (%s, %s)", async (history, fate) => {

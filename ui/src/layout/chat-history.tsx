@@ -255,7 +255,10 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     const entry = build({ ...input, historyId, source: "closed", messages: [...sent],
       truncated: sent.length < said.length || (cleared.current.has(historyId) && old?.truncated === true),
       closedAt: whole && said.length === 0 && old ? old.closedAt : input.closedAt ?? Date.now() });
-    persist(entry, { whole, promptIds: entry.messages.map((_, at) => sent[at]?.promptId ?? null) });
+    const promptIds = entry.messages.map((_, at) => sent[at]?.promptId ?? null);
+    const explicit = new Set(input.messages.flatMap((m) => m.unsureWritten && m.promptId ? [m.promptId] : []));
+    const unsurePromptIds = promptIds.filter((id): id is string => id !== null && explicit.has(id));
+    persist(entry, { whole, promptIds, ...(unsurePromptIds.length > 0 && { unsurePromptIds }) });
   }, [closedTasks, rowFor, save, persist]);
 
   /** An imported row (its id came with it) or a refreshed one (same id): written again whole. */

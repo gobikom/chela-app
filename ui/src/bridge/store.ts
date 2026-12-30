@@ -15,6 +15,8 @@ export type Message = {
   id: string; promptId?: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   /** A managed attempt without an authoritative write result (a queue receipt is not one). */
   awaitingWrite?: true;
+  /** The bridge explicitly could not tell whether this prompt ran; only used for a close merge. */
+  unsureWritten?: true;
   failure?: TurnFailureReason;
   /** The fixed class the bridge gave a generic failure (shown as "Details"); only with `failure`. */
   failureDetail?: FailureClass;
@@ -183,6 +185,8 @@ export type State = {
   /** How many tool calls the running or last turn made and how many failed, counted apart from the capped `steps` rows. */
   stepTotal: number;
   stepFailed: number;
+  /** Interrupted results after Stop, pending confirmation from the turn's end. */
+  stepInterrupted: number;
   /**
    * The running turn's reply has its authoritative `text`: a `text_delta` that arrives now is a late one from that
    * reply and is ignored, until a tool call opens the next segment of the turn (chela sends no segment id).
@@ -343,7 +347,9 @@ export type State = {
   stopped: StopReason | null;
   /** Stable code of the last refused command; cleared on reconnect and on the next sent prompt. */
   error: string | null;
-  setConnection: (connection: Connection) => void;
+  setConnection: (connection: Connection, promptTail?: true) => void;
+  /** Receipt of the bridge's final boundary, not just the end of the socket. */
+  promptTail: boolean;
   /** Something the task said may not have reached this page: a socket that had opened dropped, or events were lost. */
   missed: boolean;
   markMissed: () => void;
@@ -482,9 +488,15 @@ function settled(s: State): Partial<State> {
 
 function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()): Partial<State> {
   if (!s.running) return {};
-  // Steps still running are stopped (neutral, not failed); the summary counts failures.
-  const steps = s.steps.some((st) => st.status === "running")
-    ? s.steps.map((st) => (st.status === "running" ? { ...st, status: "stopped" as const, endedAt: now } : st))
+  // Steps with no result are neutral. Only a confirmed interrupted end attributes a result to Stop.
+  const notInterrupted = stopReason !== "interrupted";
+  const failedSteps = s.stepFailed + (notInterrupted ? s.stepInterrupted : 0);
+  const steps = s.steps.some((st) => st.status === "running") || (notInterrupted && s.stepInterrupted > 0)
+    ? s.steps.map((st): Step => {
+      if (st.status === "running") return { ...st, status: "stopped", endedAt: now };
+      if (notInterrupted && st.status === "stopped") return { ...st, status: "error", reason: { code: "interrupted" } };
+      return st;
+    })
     : s.steps;
   // A recorded failure overrides a clean stop reason (fail closed) and any later "interrupted" cause.
   const failed = s.failure !== null;
@@ -498,7 +510,8 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     turnStartedAt: null,
     steps,
     phase: null,
-    turnSummary: { seconds: Math.max(0, Math.round((now - (s.turnStartedAt ?? now)) / 1000)), steps: s.stepTotal, failed: s.stepFailed },
+    turnSummary: { seconds: Math.max(0, Math.round((now - (s.turnStartedAt ?? now)) / 1000)), steps: s.stepTotal, failed: failedSteps },
+    stepFailed: failedSteps,
     replyFinal: false,
     resumed: false,
     pendingApprovals: [],
@@ -546,7 +559,7 @@ export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[]
   const all = s.messages.map((m): Message => m.awaitingWrite || m.promptStatus === "held" ? { ...m, promptStatus: "unknown" } : m);
   for (const given of s.notSent) {
     const at = all.findIndex((m) => order(m.id) > order(given.id));
-    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
+    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const, unsureWritten: true as const } : NEVER_SENT) });
   }
   return all;
 }
@@ -595,6 +608,7 @@ export function createTaskStore(): TaskStore {
     phase: null,
     stepTotal: 0,
     stepFailed: 0,
+    stepInterrupted: 0,
     replyFinal: false,
     resumed: false,
     dropped: false,
@@ -638,6 +652,7 @@ export function createTaskStore(): TaskStore {
     reportedSafety: null,
     notSent: [],
     missed: false,
+    promptTail: false,
     promptFate: (id, fate) => set((s) => {
       const message = s.messages.find((m) => m.id === id);
       if (!message) return {};
@@ -667,9 +682,10 @@ export function createTaskStore(): TaskStore {
     // A drop mid-turn may have lost events, so the last reply is marked incomplete.
     // Approval status, changed files and Activity are per socket; neither carries over on reconnect.
     markMissed: () => set({ missed: true }),
-    setConnection: (connection) =>
+    setConnection: (connection, promptTail) =>
       set((s) => ({
         connection,
+        ...(promptTail && { promptTail }),
         endDue: false,
         activity: [],
         approvalStatus: null,
@@ -785,6 +801,7 @@ export function createTaskStore(): TaskStore {
               phase: null,
               stepTotal: 0,
               stepFailed: 0,
+              stepInterrupted: 0,
               replyFinal: false,
               resumed: resumed !== null,
               dropped: false,
@@ -857,12 +874,13 @@ export function createTaskStore(): TaskStore {
             const stopped = !event.ok && event.code === "interrupted" && s.stopSent;
             const failed = !event.ok && !stopped;
             // A result for a call whose row was evicted still counts (a failure is never lost to the row cap); a repeat does not.
-            if (!row) return failed ? { stepFailed: s.stepFailed + 1 } : {};
+            const count = stopped ? { stepInterrupted: s.stepInterrupted + 1 } : failed ? { stepFailed: s.stepFailed + 1 } : {};
+            if (!row) return count;
             if (row.status !== "running") return {};
             const status: Step["status"] = stopped ? "stopped" : failed ? "error" : event.code === "unknown" ? "unknown" : "ok";
             return {
               steps: s.steps.map((st) => st === row ? { ...st, status, endedAt: now, ...(failed && { reason: { code: event.code, ...(event.exit !== undefined && { exit: event.exit }) } }) } : st),
-              ...(failed && { stepFailed: s.stepFailed + 1 }),
+              ...count,
             };
           }
           case "earlier_steps":
