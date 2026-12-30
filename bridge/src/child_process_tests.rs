@@ -384,11 +384,31 @@ fn final_failed_kill_gets_the_full_window_and_keeps_its_failure() {
 fn failed_kill_retries_at_100_ms_even_with_a_long_poll_interval() {
     use std::cell::Cell;
 
+    struct TimedKills<'a> {
+        child: RetryChild<'a>,
+        elapsed: &'a Cell<Duration>,
+        kills: Vec<Duration>,
+    }
+    impl Owned for TimedKills<'_> {
+        fn kill(&mut self) -> io::Result<()> {
+            self.kills.push(self.elapsed.get());
+            self.child.kill()
+        }
+        fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            self.child.try_wait()
+        }
+    }
+
     let status = ExitStatus::from_raw(9);
-    let mut child = RetryChild::new(
-        &[Some(io::ErrorKind::Interrupted), None],
-        Some((2, 1, status)),
-    );
+    let elapsed = Cell::new(Duration::ZERO);
+    let mut child = TimedKills {
+        child: RetryChild::new(
+            &[Some(io::ErrorKind::Interrupted), None],
+            Some((2, 1, status)),
+        ),
+        elapsed: &elapsed,
+        kills: Vec::new(),
+    };
     let policy = Policy {
         poll: Duration::from_millis(150),
         kill_attempts: 2,
@@ -396,7 +416,6 @@ fn failed_kill_retries_at_100_ms_even_with_a_long_poll_interval() {
         ..Policy::default()
     };
     let start = Instant::now();
-    let elapsed = Cell::new(Duration::ZERO);
     assert_eq!(
         reap_with(
             &mut child,
@@ -407,9 +426,8 @@ fn failed_kill_retries_at_100_ms_even_with_a_long_poll_interval() {
         ),
         Ok(status)
     );
-    // The first check after kill #2 returns the exit without advancing the clock.
-    assert_eq!(child.polls, [2, 1]);
-    assert_eq!(elapsed.get(), Duration::from_millis(100));
+    assert_eq!(child.kills, [Duration::ZERO, Duration::from_millis(100)]);
+    assert_eq!(child.child.polls, [2, 1]);
 }
 
 #[test]

@@ -306,8 +306,10 @@ fn a_file_must_be_an_absolute_existing_regular_file() {
 #[test]
 fn usable_refuses_a_picked_folder() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("file.txt"), "x").unwrap();
-    assert!(usable(dir.path().to_str().unwrap()).is_none());
+    let file = regular(dir.path(), "file.txt");
+    let folder = file.parent().unwrap().to_str().unwrap();
+    assert!(usable(file.to_str().unwrap()).is_some());
+    assert!(usable(folder).is_none());
 }
 
 #[cfg(unix)]
