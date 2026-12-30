@@ -88,7 +88,7 @@ function chat(value: unknown): StoredChat | null {
   };
 }
 
-function summary(value: unknown): StoredSummary | null {
+export function historySummary(value: unknown): StoredSummary | null {
   const parsed = chat(isRecord(value) ? { ...value, messages: [] } : value);
   if (parsed === null || !isRecord(value)) return null;
   const { version, id, source, number, name, folder, closedAt, truncated, tooLong, origin, recovered } = parsed;
@@ -120,7 +120,7 @@ export async function listHistory(): Promise<HistoryListing | "unavailable" | nu
   const word = outcome(answer);
   if (word === "not_offered") return null;
   if (word !== "ok" || !isRecord(answer) || !Array.isArray(answer.entries)) return "unavailable";
-  const entries = answer.entries.map(summary).filter((entry): entry is StoredSummary => entry !== null);
+  const entries = answer.entries.map(historySummary).filter((entry): entry is StoredSummary => entry !== null);
   const notice = typeof answer.notice === "string" && NOTICES.includes(answer.notice) ? (answer.notice as HistoryNotice) : "none";
   const generation = typeof answer.generation === "number" && Number.isSafeInteger(answer.generation) ? answer.generation : 0;
   const restored = Array.isArray(answer.restored) ? answer.restored.filter((id): id is string => typeof id === "string" && ID.test(id) && entries.some((entry) => entry.id === id)) : [];
@@ -145,7 +145,7 @@ export async function putHistory(entry: HistoryEntry, generation: number, part?:
   const reply = await ask({ action: "put", entry, generation, ...(part && { part }) });
   const word = outcome(reply);
   if (word === "saved_part" && isRecord(reply)) {
-    const stored = summary(reply.entry);
+    const stored = historySummary(reply.entry);
     if (stored !== null || reply.entry === null) return { outcome: "saved", entry: stored };
   }
   return word === "saved" || word === "saved_apart" || word === "stale" ? word : "not_saved";

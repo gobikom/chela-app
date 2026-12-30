@@ -59,6 +59,10 @@ pub(crate) enum Request {
     ImportSources {
         scan: u32,
         ids: Vec<u32>,
+        #[serde(default)]
+        generation: Option<u64>,
+        #[serde(default)]
+        stamp: Option<i64>,
     },
 }
 

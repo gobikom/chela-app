@@ -94,6 +94,27 @@ beforeEach(async () => { await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); delete w.__TAURI_INTERNALS__; });
 
 describe("ChatImport picker", () => {
+  it("lists Terminal first, never shows its size, and filters only among sources with rows", async () => {
+    host({ rows: [row(1, { source: "terminal", bytes: undefined, title: "Terminal chat", folder: "shop" }), row(2), row(3, { source: "codex" })],
+      src: [...sources(1, 1), { source: "terminal", status: "found", count: 1 }] });
+    const user = userEvent.setup();
+    show();
+    await ready();
+    const sourceBoxes = within(document.querySelector("[data-import-sources]")!).getAllByRole("checkbox");
+    expect(sourceBoxes.map((box) => box.getAttribute("data-import-source"))).toEqual(["terminal", "claude_code", "codex"]);
+    const filter = () => screen.queryByRole("radiogroup", { name: en["settings.history.provider_label"] });
+    expect(within(filter()!).getAllByRole("radio").map((radio) => radio.closest("label")?.textContent)).toEqual(["All", "Terminal", "Claude Code", "Codex"]);
+    const terminal = document.querySelector('[data-import-row="1"]')!;
+    expect(terminal.querySelector("[data-import-size]")).toBeNull();
+    expect(document.querySelector('[data-import-row="2"] [data-import-size]')).not.toBeNull();
+    await user.click(within(filter()!).getByRole("radio", { name: "Terminal" }));
+    expect(checks()).toHaveLength(1);
+    await user.click(sourceBoxes[1]!);
+    expect(within(filter()!).queryByRole("radio", { name: "Claude Code" })).toBeNull();
+    await user.click(sourceBoxes[2]!);
+    expect(filter()).toBeNull();
+    expect(checks()).toHaveLength(1);
+  });
   it("is not offered on plain web: only the intro and the file link", () => {
     show();
     expect(screen.getByText("file only")).toBeVisible();
@@ -120,7 +141,7 @@ describe("ChatImport picker", () => {
     const codex = document.querySelector("[data-import-source=codex]") as HTMLInputElement;
     expect(codex.disabled).toBe(true);
     expect(codex.checked).toBe(false);
-    expect(screen.getByText(en["settings.history.not_found"])).toBeVisible();
+    expect(codex).toHaveAccessibleDescription(en["settings.history.not_found"]);
     expect(screen.getByText("Claude Code — 2 chats")).toBeVisible();
   });
 

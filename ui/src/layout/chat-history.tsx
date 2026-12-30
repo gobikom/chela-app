@@ -357,10 +357,17 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   const notices = useMemo<HistoryNotices>(() => ({
     setAside: hostNotice === "set_aside", notKept: hostNotice === "not_kept", unavailable: mode === "unavailable", saveFailed: failed.size > 0, restored: restored.length > 0 ? restoredAtLaunch : 0,
   }), [hostNotice, mode, failed, restored.length, restoredAtLaunch]);
+  const importGeneration = useCallback(() => modeRef.current === "kept" && !clearing.current ? generation.current : undefined, []);
+  const adoptImport = useCallback((entry: StoredSummary, started: number | undefined) => {
+    if (started === undefined || importGeneration() !== started) return false;
+    closedTasks.load([rowOf(entry)]);
+    return true;
+  }, [closedTasks, importGeneration]);
+
   const kept = mode === "kept";
   const control = useMemo<ChatHistoryControl>(() => ({ kept, clear }), [kept, clear]);
   const ready = mode !== "pending";
-  return useMemo(() => ({ kept, ready, load, notices, dismiss, remove, clear, closeTask, imported: persistImported, refreshed: persistImported, quit, control, restored, startOnHome: restoredAtLaunch > 0, hideRestored, viewedRestored, label }), [kept, ready, load, notices, dismiss, remove, clear, closeTask, persistImported, quit, control, restored, restoredAtLaunch, hideRestored, viewedRestored, label]);
+  return useMemo(() => ({ kept, ready, load, notices, dismiss, remove, clear, closeTask, importGeneration, adoptImport, imported: persistImported, refreshed: persistImported, quit, control, restored, startOnHome: restoredAtLaunch > 0, hideRestored, viewedRestored, label }), [kept, ready, load, notices, dismiss, remove, clear, closeTask, importGeneration, adoptImport, persistImported, quit, control, restored, restoredAtLaunch, hideRestored, viewedRestored, label]);
 }
 
 const lines = (notices: HistoryNotices, t: (key: string) => string): { key: string; text: string; dismiss?: boolean }[] => [

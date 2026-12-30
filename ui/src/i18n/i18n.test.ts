@@ -204,7 +204,7 @@ const HISTORY_KEYS = [
   "settings.history", "settings.history_hint", "settings.history_clear", "settings.history_clear_title", "settings.history_clear_confirm",
   "settings.history_clear_yes", "settings.history_clear_no", "settings.history_cleared", "settings.history_clear_failed",
   "settings.history.clear_heading", "settings.history.import_heading", "settings.history.import_intro", "settings.history.import_file",
-  "settings.history.find_intro", "settings.history.sources", "settings.history.source_count_one", "settings.history.source_count_other",
+  "settings.history.find_intro", "settings.history.source_terminal", "settings.history.sources", "settings.history.source_count_one", "settings.history.source_count_other",
   "settings.history.not_found", "settings.history.list_heading", "settings.history.found_one", "settings.history.found_other",
   "settings.history.select_new", "settings.history.select_none", "settings.history.already", "settings.history.selected_one",
   "settings.history.selected_other", "settings.history.import_none", "settings.history.import_button_one", "settings.history.import_button_other",
@@ -229,6 +229,8 @@ describe("chat history strings (#483)", () => {
   it.each(["th", "ja", "zh-Hans"])("has %s text in its own script for every history string", (lang) => {
     const own = { th: /[\u0E00-\u0E7F]/, ja: /[\u3040-\u30FF\u4E00-\u9FFF]/, "zh-Hans": /[\u4E00-\u9FFF]/ }[lang]!;
     for (const key of HISTORY_KEYS) {
+      // Thai text calls the app by its own name, "Terminal", everywhere (`ai.chip.terminal`, `resume.busy_body`).
+      if (lang === "th" && key === "settings.history.source_terminal") { expect(th[key]).toBe("Terminal"); continue; }
       expect(catalogues[lang]![key], `${lang} ${key}`).toMatch(own);
       expect(catalogues[lang]![key], `${lang} ${key}`).not.toBe(en[key]);
     }

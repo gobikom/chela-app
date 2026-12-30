@@ -72,7 +72,7 @@ impl Cancel {
 }
 
 /// How a run ended. Never carries stderr.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(crate) enum Ran {
     /// It exited. `code` is `None` when a signal ended it.
     Exited { code: Option<i32>, stdout: Vec<u8> },
@@ -82,9 +82,45 @@ pub(crate) enum Ran {
     NotRun,
 }
 
+impl std::fmt::Debug for Ran {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exited { code, .. } => f
+                .debug_struct("Exited")
+                .field("code", code)
+                .finish_non_exhaustive(),
+            Self::TimedOut => f.write_str("TimedOut"),
+            Self::NotRun => f.write_str("NotRun"),
+        }
+    }
+}
+
 #[cfg(not(unix))]
 pub(crate) fn run_in(_: &Path, _: &[OsString], _: Duration, _: &Cancel, _: Option<&Path>) -> Ran {
-    Ran::NotRun // `chela mcp` is Unix-only
+    Ran::NotRun
+}
+
+#[cfg(unix)]
+pub(crate) fn run_in(
+    exe: &Path,
+    args: &[OsString],
+    wait: Duration,
+    cancel: &Cancel,
+    cwd: Option<&Path>,
+) -> Ran {
+    run_capped(exe, args, wait, cancel, cwd, STDOUT_MAX)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn run_capped(
+    _: &Path,
+    _: &[OsString],
+    _: Duration,
+    _: &Cancel,
+    _: Option<&Path>,
+    _: u64,
+) -> Ran {
+    Ran::NotRun
 }
 
 /// [`run_in`] from the system temp folder (no work folder matters to `chela mcp`).
@@ -105,7 +141,11 @@ pub(crate) fn nonblocking(stdout: &std::process::ChildStdout) -> bool {
 
 /// Reads what is available now. `Ok(true)`: end of stream. `Err`: over the cap or a read error.
 #[cfg(unix)]
-fn drain(stdout: &mut std::process::ChildStdout, out: &mut Vec<u8>) -> Result<bool, ()> {
+fn drain(
+    stdout: &mut std::process::ChildStdout,
+    out: &mut Vec<u8>,
+    limit: u64,
+) -> Result<bool, ()> {
     use std::io::Read;
     let mut buf = [0u8; 8192];
     loop {
@@ -113,7 +153,7 @@ fn drain(stdout: &mut std::process::ChildStdout, out: &mut Vec<u8>) -> Result<bo
             Ok(0) => return Ok(true),
             Ok(n) => {
                 out.extend_from_slice(&buf[..n]);
-                if out.len() as u64 > STDOUT_MAX {
+                if out.len() as u64 > limit {
                     return Err(());
                 }
             }
@@ -163,12 +203,13 @@ pub(crate) fn stop(mut child: std::process::Child) {
 
 /// One run with `cwd` as its working folder (the system temp folder when `None`): `chela skills` reads project skills from there.
 #[cfg(unix)]
-pub(crate) fn run_in(
+pub(crate) fn run_capped(
     exe: &Path,
     args: &[OsString],
     wait: Duration,
     cancel: &Cancel,
     cwd: Option<&Path>,
+    limit: u64,
 ) -> Ran {
     // Counted before the shutdown check: either shutdown sees this run and waits for it, or this run sees shutdown.
     let _active = Active::enter();
@@ -209,7 +250,7 @@ pub(crate) fn run_in(
     let deadline = Instant::now() + wait;
     let mut out = Vec::new();
     loop {
-        let eof = match drain(&mut stdout, &mut out) {
+        let eof = match drain(&mut stdout, &mut out, limit) {
             Ok(eof) => eof,
             Err(()) => {
                 stop(child);
@@ -220,9 +261,9 @@ pub(crate) fn run_in(
             Peek::Exited(_) => {
                 // Whatever the leader left running in its group goes with it; the zombie keeps the group id ours until `wait`.
                 kill_group(&child);
-                let _ = drain(&mut stdout, &mut out);
+                let _ = drain(&mut stdout, &mut out, limit);
                 let code = child.wait().ok().and_then(|status| status.code());
-                return if out.len() as u64 > STDOUT_MAX {
+                return if out.len() as u64 > limit {
                     Ran::NotRun
                 } else {
                     Ran::Exited { code, stdout: out }

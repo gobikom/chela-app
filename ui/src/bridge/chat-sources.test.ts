@@ -66,6 +66,14 @@ describe("scanSources", () => {
     expect(Object.keys(got.rows[0]!).sort()).toEqual(["bytes", "folder", "id", "imported", "modified", "source", "title"]);
   });
 
+  it("accepts Terminal metadata with no size and drops private fields", async () => {
+    desktop(scan({ rows: [row(1, { source: "terminal", bytes: undefined, folder: "shop", session: "private-id", cwd: "/private/shop" }),
+      row(2, { source: "terminal", bytes: 0 }), row(3, { bytes: undefined })] }));
+    const got = await scanSources(["terminal", "claude_code"]);
+    if (got === null || typeof got === "string") throw new Error("no scan");
+    expect(got.rows).toEqual([{ id: 1, source: "terminal", title: "Fix the login page", folder: "shop", modified: 1766400000000, imported: false }]);
+  });
+
   it("says busy, and unavailable for an error, a timeout answer or a wrong shape", async () => {
     desktop({ outcome: "busy" });
     expect(await scanSources(["codex"])).toBe("busy");

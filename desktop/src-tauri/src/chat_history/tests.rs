@@ -1,6 +1,101 @@
 //! One test per boundary case of #483 (B1-B22). No sleeps: order comes from explicit `closed_at` values.
 use super::*;
 
+#[test]
+fn terminal_import_is_continuable_and_rechecks_kept_and_open_engine_files() {
+    use crate::chat_sources::{ItemOutcome, ReadChat};
+    let (tmp, store) = store();
+    let cwd = std::fs::canonicalize(tmp.path()).unwrap();
+    let cwd = cwd.to_str().unwrap();
+    let mut state = State::new();
+    let chat = |session: &str| ReadChat {
+        engine: engine::Engine::new(session, cwd).unwrap(),
+        title: Some("A Terminal chat".into()),
+        messages: vec![
+            message(Role::User, "Question"),
+            message(Role::Assistant, "Reply"),
+        ],
+        truncated: true,
+        cut: true,
+    };
+    let kept = save_terminal(&store, &mut state, chat("terminal-session"), 100)
+        .ok()
+        .unwrap();
+    let wire = serde_json::to_string(&kept).unwrap();
+    assert!(
+        !wire.contains("terminal-session") && !wire.contains(cwd) && !wire.contains("Question")
+    );
+    assert!(kept.cut && kept.truncated);
+    let saved = store.get(&kept.id).ok().unwrap();
+    assert!(saved.source == Source::Closed && saved.origin.is_none());
+    assert_eq!(saved.messages.len(), 2);
+    assert!(store.continuable(&kept.id).is_some());
+    assert_eq!(
+        save_terminal(&store, &mut state, chat("terminal-session"), 101).err(),
+        Some(ItemOutcome::AlreadyImported)
+    );
+
+    let open = id(42);
+    std::fs::File::create(store.open_path(&open)).unwrap();
+    store
+        .keep_engine(&open, &chat("open-session").engine)
+        .unwrap();
+    assert_eq!(
+        save_terminal(&store, &mut state, chat("open-session"), 102).err(),
+        Some(ItemOutcome::AlreadyImported)
+    );
+
+    store.remove(&mut state, &kept.id).unwrap();
+    assert!(save_terminal(&store, &mut state, chat("terminal-session"), 103).is_ok());
+}
+
+#[cfg(unix)]
+pub(crate) fn open_terminal_chat(store: &Store, session: &str, cwd: &str) {
+    let id = id(42);
+    std::fs::File::create(store.open_path(&id)).unwrap();
+    store
+        .keep_engine(&id, &engine::Engine::new(session, cwd).unwrap())
+        .unwrap();
+}
+
+/// Exercises the real store writes with a fixed destination for the engine failure, or
+/// an injected write error at the chat's existing staged-write seam.
+#[cfg(unix)]
+pub(crate) fn fail_terminal_write(
+    store: &Store,
+    state: &mut State,
+    chat: crate::chat_sources::ReadChat,
+    engine_fails: bool,
+) -> Result<Summary, crate::chat_sources::ItemOutcome> {
+    let id = id(43);
+    if engine_fails {
+        std::fs::create_dir_all(store.engine_path(&id)).unwrap();
+    }
+    let mut tried_chat_write = false;
+    let result = save_terminal_with(store, state, chat, 100, id, |store, state, entry| {
+        assert!(
+            !engine_fails,
+            "must not try writing the chat after an engine failure"
+        );
+        assert!(
+            store.engine(&entry.id).is_some(),
+            "engine was written before the chat"
+        );
+        store.put_with(
+            state,
+            entry,
+            |_, _| {
+                tried_chat_write = true;
+                Err(io::Error::other("injected chat write failure"))
+            },
+            std::fs::File::sync_all,
+            |_, _| panic!("failed chat write must not reach rename"),
+        )
+    });
+    assert_eq!(tried_chat_write, !engine_fails);
+    result
+}
+
 const SENTINEL: &str = "SENTINEL-ก-𝔘";
 
 fn id(n: u32) -> String {

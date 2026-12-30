@@ -744,6 +744,7 @@ fn title_cases_from_the_shared_table() {
         );
         let tmp = home();
         match source {
+            Source::Terminal => unreachable!("file fixture"),
             Source::ClaudeCode => write(&claude_path(tmp.path(), "proj", UUID_A), &lines),
             Source::Codex => {
                 let mut with_header = vec![HEADER];
@@ -1330,7 +1331,7 @@ fn a_file_over_the_cap_is_read_from_its_tail() {
     let registry = Registry::new();
     let (scan, rows) = scanned(&registry, tmp.path());
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].bytes, len);
+    assert_eq!(rows[0].bytes, Some(len));
     let items = imported_items(import_ids(&registry, scan, &[rows[0].id]));
     assert_eq!(items[0].outcome, ItemOutcome::Picked);
     assert!(items[0].tail);
@@ -1733,8 +1734,8 @@ fn control_heavy_text_is_cut_by_the_encoded_size_not_the_raw_size() {
     claude(tmp.path(), "other", UUID_B, "an ordinary chat");
     let registry = Registry::new();
     let (scan, rows) = scanned(&registry, tmp.path());
-    let heavy = rows.iter().find(|r| r.bytes == 17 << 20).unwrap().id;
-    let plain = rows.iter().find(|r| r.bytes != 17 << 20).unwrap().id;
+    let heavy = rows.iter().find(|r| r.bytes == Some(17 << 20)).unwrap().id;
+    let plain = rows.iter().find(|r| r.bytes != Some(17 << 20)).unwrap().id;
     let items = imported_items(import_ids(&registry, scan, &[heavy, plain]));
     assert_eq!(items[0].outcome, ItemOutcome::TooLarge);
     assert!(items[0].text.is_none() && items[0].import_id.is_none());
