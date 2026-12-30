@@ -3617,7 +3617,7 @@ mod tests {
         }
     }
 
-    /// Complete the handshake without activating: End still owns a prepared startup.
+    /// End must stop the child even while Pending is still waiting for the handshake.
     /// Linux: `/proc/<pid>` proves the reap.
     #[cfg(target_os = "linux")]
     #[tokio::test]
@@ -3626,7 +3626,7 @@ mod tests {
         let cfg = Config {
             chela: crate::life::native_fixture(),
             cwd: dir.path().into(),
-            model: "hold".into(),
+            model: "hold-pending".into(),
             port: 0,
             ui_dir: None,
             launch_env: None,
@@ -3636,13 +3636,35 @@ mod tests {
             .prepare(|| app::prepare(cfg))
             .expect("prepare")
             .expect("idle");
-        let ready = tokio::time::timeout(Duration::from_secs(5), pending.ready())
-            .await
-            .expect("startup handshake timed out")
-            .expect("child handshake failed");
-        let pid = fs::read_to_string(dir.path().join("owned-pids"))
-            .expect("child published its PID before the handshake");
-        let pid: u32 = pid.trim().parse().expect("one child PID");
+        // Drive the handshake so the child gets its input, but keep the future (and Pending)
+        // alive through End. A complete PID line is the fixture's signal to call End.
+        let mut handshake = Box::pin(pending.ready());
+        let pid_file = dir.path().join("owned-pids");
+        let published_pid = async {
+            loop {
+                match fs::read_to_string(&pid_file) {
+                    Ok(text) if text.ends_with('\n') => {
+                        break text.trim().parse::<u32>().expect("one child PID");
+                    }
+                    Ok(_) => (), // The write may not be complete yet.
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(err) => panic!("could not read fixture PID: {err}"),
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let pid = tokio::select! {
+            biased;
+            result = &mut handshake => {
+                match result {
+                    Ok(_) => panic!("fixture unexpectedly completed the handshake"),
+                    Err(err) => panic!("fixture startup failed: {err}"),
+                }
+            }
+            result = tokio::time::timeout(Duration::from_secs(5), published_pid) => {
+                result.expect("fixture did not publish its PID within 5 s")
+            }
+        };
         let proc = format!("/proc/{pid}");
         assert!(
             Path::new(&proc).exists(),
@@ -3659,7 +3681,7 @@ mod tests {
             matches!(l.end(), Stop::Nothing),
             "a replayed end stops nothing"
         );
-        drop(ready);
+        drop(handshake);
     }
 
     #[test]

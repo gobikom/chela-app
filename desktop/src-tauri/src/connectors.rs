@@ -8,9 +8,11 @@
 //! - chela runs with an argument vector, no shell, a bounded wait and the same executable and environment
 //!   (so the same `CHELA_HOME`) as a task ([`run`]).
 //! - A token or settings file is chosen with the native dialog. Its PATH stays in this process (a session-only
-//!   table of at most [`KEPT_MAX`] entries) and is passed to chela as one argv item. This app never opens it for
-//!   I/O, reads, stores or logs its contents: only a metadata check (absolute, regular, not a link). Linux keeps
-//!   a metadata-only handle so a removed file's inode cannot be reused while the pick is live.
+//!   table of at most [`KEPT_MAX`] entries) and is passed to chela as one argv item. The app canonicalizes
+//!   the selection (following links) and checks the resolved path. On Linux, it opens that path once on
+//!   the blocking pool before recording the pick, with `O_PATH | O_NOFOLLOW` (`O_NOFOLLOW` covers only
+//!   the last component), and keeps the validated metadata handle to pin the inode. The app never
+//!   opens the file for content access and does not read, store or log its contents.
 //!   The page gets an id and the file name, for display inside `<bdi>` only.
 //! - Scope cap (owner decision 2026-12-22, option A): the app only ADDS Program connectors. It never makes chela start a
 //!   program afterwards: check (`mcp test`), enable and disable are refused here for any entry whose list row is a Program, and
@@ -259,16 +261,20 @@ fn text_ok(text: &str, max: usize) -> bool {
     !text.is_empty() && text.len() <= max && !text.contains('\0')
 }
 
-/// An absolute UTF-8 path to an existing regular file (a link is refused: chela does not follow one).
-/// A metadata check only; the file is never opened.
+/// An absolute UTF-8 path to an existing regular file (the last component cannot be a link).
+/// This check only stats the path; it does not open a handle.
 pub(crate) fn file_ok(path: &Path) -> bool {
-    let Some(text) = path.to_str() else {
-        return false;
-    };
-    path.is_absolute()
-        && text_ok(text, 4096)
-        && !text.starts_with('-')
-        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+    file_metadata(path).is_some()
+}
+
+fn file_metadata(path: &Path) -> Option<std::fs::Metadata> {
+    let text = path.to_str()?;
+    if !path.is_absolute() || !text_ok(text, 4096) || text.starts_with('-') {
+        return None;
+    }
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
 }
 
 /// The one address rule, mirrored by `urlIssue` in ui/src/layout/ConnectorAdd.tsx and checked against the same table
@@ -518,15 +524,47 @@ fn identity_of(_: &Path) -> Option<(u64, u64)> {
 }
 
 #[cfg(target_os = "linux")]
-fn pin_file(path: &Path) -> Option<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // O_PATH overrides the access mode: no content access, no read permission needed,
-    // and no blocking on a FIFO. NOFOLLOW lets the metadata check reject a symlink.
-    std::fs::OpenOptions::new()
+fn pin_file(path: &Path, checked: (u64, u64)) -> Option<(std::fs::File, (u64, u64))> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // O_PATH needs no read permission and does not open FIFO data or invoke a device's normal open.
+    // O_NOFOLLOW covers only the last component: if it is a link, the handle describes the link itself.
+    let pin = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(path)
-        .ok()
+        .ok()?;
+    let meta = pin.metadata().ok()?;
+    let identity = (meta.dev(), meta.ino());
+    (meta.is_file() && identity == checked).then_some((pin, identity))
+}
+
+/// The resolved path after checking it, with its validated inode pin on Linux.
+struct CheckedPick {
+    path: PathBuf,
+    #[cfg(target_os = "linux")]
+    pin: std::fs::File,
+    #[cfg(target_os = "linux")]
+    identity: (u64, u64),
+}
+
+impl CheckedPick {
+    fn new(path: PathBuf) -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        let (pin, identity) = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = file_metadata(&path)?;
+            pin_file(&path, (meta.dev(), meta.ino()))?
+        };
+        #[cfg(not(target_os = "linux"))]
+        file_metadata(&path)?;
+        Some(Self {
+            path,
+            #[cfg(target_os = "linux")]
+            pin,
+            #[cfg(target_os = "linux")]
+            identity,
+        })
+    }
 }
 
 /// The session-only table of picked files.
@@ -540,24 +578,10 @@ struct Picked {
     session: u32,
     purpose: FilePurpose,
     path: PathBuf,
+    // Held for its lifetime, not for further I/O: the identity was checked before recording the pick.
     #[cfg(target_os = "linux")]
-    pin: Option<std::fs::File>,
-    #[cfg(not(target_os = "linux"))]
+    _pin: std::fs::File,
     identity: Option<(u64, u64)>,
-}
-
-impl Picked {
-    #[cfg(target_os = "linux")]
-    fn identity(&self) -> Option<(u64, u64)> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = self.pin.as_ref()?.metadata().ok()?;
-        meta.is_file().then(|| (meta.dev(), meta.ino()))
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn identity(&self) -> Option<(u64, u64)> {
-        self.identity
-    }
 }
 
 static KEPT: Mutex<Kept> = Mutex::new(Kept {
@@ -597,21 +621,22 @@ pub(crate) fn document_loaded() {
 }
 
 impl Kept {
-    fn remember(&mut self, session: u32, purpose: FilePurpose, path: PathBuf) -> u32 {
+    fn remember(&mut self, session: u32, purpose: FilePurpose, checked: CheckedPick) -> u32 {
         let id = self.next;
         self.next = self.next.wrapping_add(1).max(1);
         // One file per purpose is in use at a time: a new pick replaces the older one of its purpose.
         self.items.retain(|p| p.purpose != purpose);
-        // Hold the original inode on Linux until this pick is forgotten.
         self.items.push(Picked {
             id,
             session,
             purpose,
             #[cfg(target_os = "linux")]
-            pin: pin_file(&path),
+            _pin: checked.pin,
+            #[cfg(target_os = "linux")]
+            identity: Some(checked.identity),
             #[cfg(not(target_os = "linux"))]
-            identity: identity_of(&path),
-            path,
+            identity: identity_of(&checked.path),
+            path: checked.path,
         });
         while self.items.len() > KEPT_MAX {
             self.items.remove(0);
@@ -625,7 +650,7 @@ impl Kept {
             .items
             .iter()
             .find(|p| p.id == id && p.session == session && p.purpose == purpose)?;
-        let identity = picked.identity()?;
+        let identity = picked.identity?;
         (identity_of(&picked.path) == Some(identity)).then(|| picked.path.clone())
     }
 }
@@ -875,10 +900,9 @@ impl Drop for Running {
     }
 }
 
-/// The chosen file's resolved path, or `None` when it is not a usable regular file.
-fn usable(picked: &str) -> Option<PathBuf> {
-    let path = std::fs::canonicalize(picked).ok()?;
-    file_ok(&path).then_some(path)
+/// Resolve the selection and validate it before taking the kept-pick lock.
+fn usable(picked: &str) -> Option<CheckedPick> {
+    CheckedPick::new(std::fs::canonicalize(picked).ok()?)
 }
 
 /// The name shown for a chosen file: its last component, capped. Display only.
@@ -905,21 +929,21 @@ async fn pick(
     let Some(picked) = picked else {
         return Ok(Reply::Cancelled);
     };
-    let resolved = tauri::async_runtime::spawn_blocking(move || usable(&picked))
+    let checked = tauri::async_runtime::spawn_blocking(move || usable(&picked))
         .await
         .ok()
         .flatten();
-    let Some(path) = resolved else {
+    let Some(checked) = checked else {
         crate::stop_log::warning("chela-app: the chosen connector file is not usable\n".into());
         return Ok(Reply::Failed);
     };
-    let name = display_name(&path);
+    let name = display_name(&checked.path);
     let mut table = kept();
     // A dialog that returns after the session ended (Clear, Back, a new Add page) is dropped, not remembered.
     if session != SESSION.load(Ordering::Acquire) {
         return Ok(Reply::Cancelled);
     }
-    let id = table.remember(session, purpose, path);
+    let id = table.remember(session, purpose, checked);
     Ok(Reply::Picked { id, name })
 }
 

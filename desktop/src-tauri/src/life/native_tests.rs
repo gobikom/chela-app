@@ -67,10 +67,13 @@ async fn quit_can_stop_a_live_peer_and_observe_a_detached_close() {
     let (_, Stop::Running(closing_driver)) = life.close_task(first_id.value()).unwrap() else {
         panic!("Close did not detach the first running child");
     };
-    let (stops, closing) = life.quit_with_detached();
-    let [detached] = closing.as_slice() else {
-        panic!("Quit did not retain only the detached child");
-    };
+    let (stops, mut closing) = life.quit_with_detached();
+    assert_eq!(
+        closing.len(),
+        1,
+        "Quit did not retain only the detached child"
+    );
+    let detached = closing.remove(0);
     assert!(matches!(
         detached.observe_until(Instant::now()),
         Teardown::TimedOut
