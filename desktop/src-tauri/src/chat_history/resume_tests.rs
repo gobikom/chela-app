@@ -175,8 +175,16 @@ fn close_with_ids(
         f.store.write_link(&j, &entry.id).unwrap();
         f.core().open(j, None, Arc::default());
     }
-    f.store
-        .put_part(&mut f.st, entry, &PagePart { whole, prompt_ids }, |_| None)
+    f.store.put_part(
+        &mut f.st,
+        entry,
+        &PagePart {
+            whole,
+            prompt_ids,
+            unsure_prompt_ids: Default::default(),
+        },
+        |_| None,
+    )
 }
 
 /// `save`, dying right after chat `n`'s file is renamed into place: the journal and the link are still there.
@@ -625,10 +633,9 @@ fn the_chats_own_folder_is_looked_up_only_while_it_can_be_carried_on() {
     assert_eq!(f.store.continue_folder_path(&id(41)), None, "no such chat");
 }
 
-/// What the page gets for it is the display form under home, checked by the new-task folder policy; a folder that
-/// is gone, or not an ordinary one, gives nothing.
+/// What the page gets is a display form under home, or a fixed reason without a path for an existing outside folder.
 #[tokio::test]
-async fn the_page_gets_the_folder_in_display_form_or_nothing() {
+async fn the_page_distinguishes_an_outside_folder_from_a_missing_one() {
     let f = Fixture::new(42);
     let path = f.store.continue_folder_path(&id(42)).unwrap();
     let home = Path::new(&path).parent().unwrap().to_path_buf();
@@ -643,21 +650,35 @@ async fn the_page_gets_the_folder_in_display_form_or_nothing() {
     .await;
     let sent = serde_json::to_string(&reply).unwrap();
     assert!(sent.contains("\"chip\":\"~/work\""), "{sent}");
+    assert_eq!(serde_json::to_value(&reply).unwrap()["outside_home"], false);
     assert!(!sent.contains(home.to_str().unwrap()), "no full path");
 
+    let home_elsewhere = home.join("other-home");
+    std::fs::create_dir(&home_elsewhere).unwrap();
+    let reply = info_reply(
+        ContinueState::Yes,
+        Some("work".into()),
+        Some(path.clone()),
+        Some(home_elsewhere.clone()),
+    )
+    .await;
+    let sent = serde_json::to_value(&reply).unwrap();
+    assert_eq!(sent["outside_home"], true);
+    assert!(sent["chip"].is_null());
+    assert!(!sent.to_string().contains(path.as_str()), "no full path");
+
+    // Even though the path is outside this home, a missing folder is not an outside-home prefill refusal.
     std::fs::remove_dir_all(&path).unwrap();
     let reply = info_reply(
         ContinueState::Gone,
         Some("work".into()),
         Some(path),
-        Some(home),
+        Some(home_elsewhere),
     )
     .await;
-    assert!(
-        serde_json::to_string(&reply)
-            .unwrap()
-            .contains("\"chip\":null")
-    );
+    let sent = serde_json::to_value(&reply).unwrap();
+    assert_eq!(sent["outside_home"], false);
+    assert!(sent["chip"].is_null());
 }
 
 // Review round 1.
@@ -1272,25 +1293,29 @@ fn r4_a_part_from_a_reloaded_page_does_not_drop_what_was_said_before_it_continue
 
 #[test]
 fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their_place() {
+    use crate::chat_history::PromptStatus;
+
     let mut f = Fixture::new(720);
     let mut core = f.carry_on(720, 721, "old-format prompt");
     say_with_id(&mut core, 721, "new q", Some(id(1)));
     say_with_id(&mut core, 721, "next", Some(id(3)));
     drop(core);
-    let entry = chat(
+    let mut entry = chat(
         720,
         3_000,
         &[
-            (Role::User, "new q"),
             (Role::User, "never sent"),
             (Role::User, "old-format prompt"),
             (Role::User, "next"),
             (Role::User, "last"),
         ],
     );
+    // The page dismissed the explicitly unsure prompt, so only its ID goes in the part.
+    entry.messages[2].prompt_status = Some(PromptStatus::Unknown); // No disposition arrived.
     let part = PagePart {
+        unsure_prompt_ids: [id(1)].into_iter().collect(),
         whole: false,
-        prompt_ids: [1, 2, 4, 3, 5].into_iter().map(|n| Some(id(n))).collect(),
+        prompt_ids: [2, 4, 3, 5].into_iter().map(|n| Some(id(n))).collect(),
     };
     f.store
         .put_part(&mut f.st, &entry, &part, |_| None)
@@ -1311,7 +1336,7 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
             "last"
         ]
     );
-    // Only what the page alone holds is said to be of unknown fate.
+    // The match settles the missing disposition, but not the bridge's explicit uncertainty.
     let saved = f.store.get(&id(720)).unwrap();
     let unknown: Vec<usize> = (0..saved.messages.len())
         .filter(|at| {
@@ -1321,7 +1346,7 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
             )
         })
         .collect();
-    assert_eq!(unknown, [6, 7, 10]);
+    assert_eq!(unknown, [4, 6, 7, 10]);
 }
 
 #[test]
@@ -1344,6 +1369,7 @@ fn a_page_only_prompt_marked_never_written_keeps_that_status() {
     entry.messages[1].prompt_status = Some(PromptStatus::Pending);
     entry.messages[2].incomplete = true;
     let part = PagePart {
+        unsure_prompt_ids: Default::default(),
         whole: false,
         prompt_ids: vec![Some(id(1)), Some(id(2)), Some(id(3))],
     };
@@ -1362,6 +1388,49 @@ fn a_page_only_prompt_marked_never_written_keeps_that_status() {
 }
 
 #[test]
+fn continued_close_preserves_unwritten_and_unsure_status_without_duplicating_the_journal() {
+    use crate::chat_history::PromptStatus;
+
+    for (n, whole) in [(724, true), (726, false)] {
+        let mut f = Fixture::new(n);
+        let mut core = f.carry_on(n, n + 1, "before close");
+        say_with_id(&mut core, n + 1, "written", Some(id(1)));
+        drop(core);
+        let mut entry = chat(
+            n,
+            3_000,
+            &[
+                (Role::User, "written"),
+                (Role::Assistant, "re: written"),
+                (Role::User, "not written"),
+                (Role::User, "write uncertain"),
+            ],
+        );
+        entry.messages[2].incomplete = true;
+        entry.messages[2].prompt_status = Some(PromptStatus::Pending);
+        entry.messages[3].prompt_status = Some(PromptStatus::Unknown);
+        let part = PagePart {
+            unsure_prompt_ids: Default::default(),
+            whole,
+            prompt_ids: vec![Some(id(1)), None, Some(id(2)), Some(id(3))],
+        };
+        f.store
+            .put_part(&mut f.st, &entry, &part, |_| None)
+            .unwrap();
+        let kept = f.store.get(&id(n)).unwrap();
+        assert_eq!(
+            kept.messages.iter().filter(|m| m.text == "written").count(),
+            1
+        );
+        let tail = &kept.messages[kept.messages.len() - 2..];
+        assert_eq!(tail[0].text, "not written");
+        assert!(tail[0].incomplete && tail[0].prompt_status == Some(PromptStatus::Pending));
+        assert_eq!(tail[1].text, "write uncertain");
+        assert!(!tail[1].incomplete && tail[1].prompt_status == Some(PromptStatus::Unknown));
+    }
+}
+
+#[test]
 fn a_reloaded_page_and_a_journal_that_stopped_early_make_two_rows_then_join() {
     // A journal at its cap, and one whose writer says a record is missing.
     for (n, capped) in [(730, true), (740, false)] {
@@ -1372,6 +1441,7 @@ fn a_reloaded_page_and_a_journal_that_stopped_early_make_two_rows_then_join() {
         }
         drop(core);
         let part = PagePart {
+            unsure_prompt_ids: Default::default(),
             whole: false,
             prompt_ids: vec![None, None],
         };
@@ -1546,6 +1616,7 @@ fn a_stuck_writer_keeps_the_close_apart_without_waiting_for_release() {
     let save = std::thread::spawn(move || {
         let entry = chat(0x810, 3_000, &[(Role::User, "page only")]);
         let part = PagePart {
+            unsure_prompt_ids: Default::default(),
             whole: false,
             prompt_ids: vec![Some(id(1))],
         };
@@ -1572,6 +1643,7 @@ fn a_page_that_holds_the_whole_chat_is_one_uncut_row_even_when_the_journal_has_a
     let mut f = Fixture::new(0x830);
     let entry = chat(0x831, 3_000, &[(Role::User, "q"), (Role::Assistant, "a")]);
     let part = PagePart {
+        unsure_prompt_ids: Default::default(),
         whole: true,
         prompt_ids: vec![Some(id(1)), None],
     };

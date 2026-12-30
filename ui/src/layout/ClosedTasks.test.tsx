@@ -31,6 +31,10 @@ async function closeATask(reply = "Plan **done** <img src=x onerror=alert(1)>", 
   await user.click(closeBtn());
   act(() => management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
   act(() => management.frame({ type: "snapshot", tasks: [] }));
+  if (!finish) await act(async () => {
+    task.frame({ type: "managed_prompt_tail" });
+    task.onclose?.({ code: 4001 });
+  });
   return Object.assign(user, { management, sockets });
 }
 

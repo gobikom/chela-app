@@ -6,7 +6,7 @@ import type { PromptDisplay, TaskStore } from "./store";
 const PROTOCOL = "chela.v1.";
 // Private to the managed task socket, mirrored by bridge/src/server.rs.
 const MANAGED_TERMINAL_CLOSE = 4001;
-const TERMINAL_DRAIN_MS = 1_000;
+export const TERMINAL_DRAIN_MS = 2_000;
 const PROMPT_RECEIPT_MS = 3_000;
 /** How long a `skill_info` request may wait for its reply (the bridge's own read gives up after 2 s). */
 /** How many sent prompts are still matched to what the bridge says of them; it holds at most 32. */
@@ -52,8 +52,6 @@ export type Client = {
   sendPrompt?: (text: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId?: string) => boolean | "too_long";
   /** Dial again after the connection gave up (`failed`); a no-op while a socket or retry timer is live. */
   retry: () => void;
-  /** Retire the client but let an already-open socket deliver its final frames. */
-  drain: () => void;
   /**
    * The task is known to be stopped (a snapshot says so) though no `agent_stopped` came: cancel any queued redial and
    * never dial again, but leave an open socket alone, since a preview may still use it (#268).
@@ -73,6 +71,8 @@ type Options = {
   stableMs?: number;
   /** Treat an agent stop or the private terminal close code as irreversible. */
   stopReconnectOnAgentStop?: boolean;
+  /** Shared by all task sockets in a managed page, including ones opened during Quit. */
+  canSendPrompt?: () => boolean;
 };
 
 /** Retries after the first dial before giving up (so MAX_ATTEMPTS + 1 dials): about 23 s with the default backoff. */
@@ -89,7 +89,7 @@ export const backoff = (attempt: number) => Math.min(500 * 2 ** attempt, 8000);
 
 export function connect({
   store: owner, token, url, socket, delay = backoff, stableMs = STABLE_OPEN_MS,
-  stopReconnectOnAgentStop = false,
+  stopReconnectOnAgentStop = false, canSendPrompt,
 }: Options): Client {
   const target = url ?? `ws://${window.location.host}/ws`;
   const open = socket ?? ((u, p) => new WebSocket(u, p));
@@ -101,7 +101,6 @@ export function connect({
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stable: ReturnType<typeof setTimeout> | undefined;
-  let drainTimer: ReturnType<typeof setTimeout> | undefined;
   const store = owner.getState;
   let promptSequence = 0;
   const sentPrompts = new Map<number, string>();
@@ -124,22 +123,6 @@ export function connect({
     settlePrompt("unknown");
     unreceipted.clear(); // a receipt can only arrive on the socket that took the prompt
     current?.close();
-  };
-
-  const drain = () => {
-    if (closed || retired) return;
-    retired = true;
-    clearTimeout(timer);
-    clearTimeout(stable);
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CLOSING)) {
-      drainTimer = setTimeout(() => {
-        disconnect();
-        store().setConnection("terminal");
-      }, TERMINAL_DRAIN_MS);
-    } else {
-      disconnect();
-      store().setConnection("terminal");
-    }
   };
 
   const halt = () => {
@@ -225,9 +208,19 @@ export function connect({
         }
         return;
       }
+      if (frame?.kind === "known" && frame.event.type === "managed_prompt_tail") {
+        if (stopReconnectOnAgentStop) {
+          stopped = true;
+          clearTimeout(timer);
+          clearTimeout(stable);
+          store().setConnection("terminal", true);
+        }
+        return;
+      }
       if (frame?.kind === "known" && frame.event.type === "managed_prompt_state") {
-        const message = sentPrompts.get(frame.event.id);
-        if (message !== undefined) store().promptFate(message, frame.event.state);
+        const { id, prompt_id: promptId, state } = frame.event;
+        const message = promptId === undefined ? sentPrompts.get(id) : store().messages.find((m) => m.promptId === promptId)?.id;
+        if (message !== undefined) store().promptFate(message, state);
         return;
       }
       if (frame?.kind === "known") {
@@ -296,11 +289,13 @@ export function connect({
       if (ws !== current) return;
       ws = null;
       clearTimeout(stable);
-      clearTimeout(drainTimer);
       settlePrompt("unknown");
       if (closed) return;
-      const had = store().connection === "open";
+      const { connection, promptTail, stopped: agentStop } = store();
+      const had = connection === "open";
       if (retired || stopped || (stopReconnectOnAgentStop && event?.code === MANAGED_TERMINAL_CLOSE)) {
+        // A terminal close code alone doesn't establish that the output reached the page.
+        if (had && !promptTail && agentStop === null) store().markMissed();
         retired = true;
         store().setConnection("terminal");
         return;
@@ -322,6 +317,7 @@ export function connect({
   dial();
 
   const sendPrompt = (raw: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId = newHistoryId()): boolean | "too_long" => {
+    if (canSendPrompt?.() === false) return false;
     const text = wellFormed(raw);
     if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
@@ -341,6 +337,7 @@ export function connect({
 
   return {
     send: (command) => {
+      if (command.type === "prompt" && canSendPrompt?.() === false) return false;
       if (retired || !ws || ws.readyState !== WebSocket.OPEN) return false;
       ws.send(JSON.stringify(command));
       return true;
@@ -351,7 +348,6 @@ export function connect({
       attempt = 0;
       dial();
     },
-    drain,
     halt,
     close: () => {
       closed = true;
@@ -359,7 +355,6 @@ export function connect({
       clearTimeout(skillTimer);
       clearTimeout(timer);
       clearTimeout(stable);
-      clearTimeout(drainTimer);
       disconnect();
     },
   };

@@ -531,6 +531,30 @@ fn natural_terminal_retires_commands_without_inventing_a_stop_cause() {
 }
 
 #[test]
+fn replacement_timeout_keeps_an_armed_close_deadline() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let slot = Slot::new(owner);
+    let child = slot.current();
+    slot.close_within(FAR);
+    let deadline = *child.0.close_by();
+    assert!(deadline.is_some());
+
+    slot.stop_current_unless_closing();
+
+    assert_eq!(*child.0.close_by(), deadline);
+    assert_eq!(supervisor.selected_stop(), None);
+}
+
+#[test]
+fn replacement_timeout_stops_immediately_without_close() {
+    let (owner, supervisor) = pair(quick()).unwrap();
+    let slot = Slot::new(owner);
+    slot.stop_current_unless_closing();
+    assert_eq!(supervisor.selected_stop(), Some(StopCause::Requested));
+    assert!(slot.current().0.close_by().is_none());
+}
+
+#[test]
 fn repeated_stops_and_drop_keep_the_first_cause() {
     for (first, expected) in [
         (StopRequest::Requested, StopCause::Requested),

@@ -61,7 +61,8 @@ pub(crate) struct Controller {
     /// The host's catalog; with a model to switch from, the model can be changed during the task.
     offered: Option<crate::models::Offered>,
     closing: Arc<AtomicBool>,
-    managed_stopping: AtomicBool,
+    prompt_admission: Arc<std::sync::Mutex<bool>>,
+    managed_close_by: std::sync::OnceLock<Instant>,
     managed_active: watch::Sender<bool>,
 }
 
@@ -84,7 +85,8 @@ impl Controller {
             published: handle.published.subscribe(),
             safety: handle.safety.subscribe(),
             closing: handle.closing.clone(),
-            managed_stopping: AtomicBool::new(false),
+            prompt_admission: handle.prompt_admission.clone(),
+            managed_close_by: std::sync::OnceLock::new(),
             managed_active: watch::channel(false).0,
         })
     }
@@ -141,7 +143,7 @@ impl Controller {
 
     fn managed_closed(&self) -> bool {
         self.is_closing()
-            || self.managed_stopping.load(Ordering::Relaxed)
+            || self.managed_close_by.get().is_some()
             || self.commands.is_closed()
             || self.stopped.borrow().is_some()
             || self.child.claim_command().is_none()
@@ -159,9 +161,7 @@ impl Controller {
     /// Preview admission: a read-only `preview` survives chela's stop and ends only when the
     /// task closes (close, quit, bridge stop), so it ignores `stopped` and the owner's retirement.
     fn closed_for_preview(&self) -> bool {
-        self.is_closing()
-            || self.managed_stopping.load(Ordering::Relaxed)
-            || self.commands.is_closed()
+        self.is_closing() || self.managed_close_by.get().is_some() || self.commands.is_closed()
     }
 
     /// Test-only: the terminal frame was flushed (the tail signal), as opposed to the drain deadline passing.
@@ -170,8 +170,26 @@ impl Controller {
         !*self.managed_active.borrow()
     }
 
-    pub(crate) fn stop_managed_output(&self) {
-        self.managed_stopping.store(true, Ordering::Relaxed);
+    pub(crate) fn begin_managed_close(&self) {
+        // Leave a bounded output-only window for the driver, including a pipe write that was
+        // already claimed when close arrived. OS cleanup does not wait for the socket.
+        self.managed_close_by.get_or_init(|| {
+            Instant::now() + crate::wire::CLOSING_WRITE_LIMIT + Duration::from_millis(500)
+        });
+    }
+
+    pub(crate) async fn wait_for_managed_close(&self) {
+        let Some(&deadline) = self.managed_close_by.get() else {
+            return;
+        };
+        // Unlike the natural-exit tail, this waits for the socket itself to finish, even if
+        // it already flushed `agent_stopped` and is still serving previews.
+        let _ = tokio::time::timeout_at(deadline, async {
+            while self.busy.load(Ordering::SeqCst) {
+                tokio::time::sleep(FENCE_POLL).await;
+            }
+        })
+        .await;
     }
 
     fn drain_deadline(&self) -> Option<Instant> {
@@ -343,8 +361,12 @@ impl ControlRoute {
             // The driver ending (no receiver left) also ends the socket: nothing can answer on it.
             if let Self::Managed(listener_closed) = self
                 && (listener_closed.load(Ordering::Relaxed)
-                    || controller.managed_stopping.load(Ordering::Relaxed)
-                    || controller.commands.is_closed())
+                    || controller
+                        .managed_close_by
+                        .get()
+                        .is_some_and(|by| Instant::now() >= *by)
+                    || (controller.managed_close_by.get().is_none()
+                        && controller.commands.is_closed()))
             {
                 return;
             }
@@ -652,6 +674,7 @@ async fn serve_controller<S, E>(
     }
     loop {
         let mut final_event = false;
+        let mut prompt_tail = false;
         // The id and listed path of a preview reply that carries file text: rechecked at the write.
         let mut content_of: Option<(String, String)> = None;
         // The id of a `skill_info` reply that carries a description: rechecked at the write.
@@ -696,7 +719,18 @@ async fn serve_controller<S, E>(
                                 && slot.0.retired_for_commands() =>
                                 vec![error_json_for("agent_stopped", tie)],
                             Ok(permit) if !route.rejects(&slot.0) => {
-                                permit.send(command);
+                                // Serialize managed admission against the terminal queue drain.
+                                // No await while locked. The receipt below is flushed before the
+                                // same socket can read a fate from the broadcast.
+                                if receipt.is_some() {
+                                    let sealed = slot.0.prompt_admission.lock().unwrap_or_else(|e| e.into_inner());
+                                    if *sealed {
+                                        continue;
+                                    }
+                                    permit.send(command);
+                                } else {
+                                    permit.send(command);
+                                }
                                 // Queue admission only. The driver makes its own dispatch claim.
                                 receipt.into_iter().map(|id|
                                     serde_json::json!({"type":"managed_prompt_queued","id":id}).to_string()
@@ -740,7 +774,9 @@ async fn serve_controller<S, E>(
                 Ok(UiEvent::ManagedPromptState { socket: owner, .. }) if owner != socket_id => vec![],
                 // Replies on the task-wide broadcast answer the old socket's requests: this one asked for none.
                 Ok(UiEvent::Preview { .. } | UiEvent::SkillInfo { .. }) if attached_after_stop => vec![],
+                Ok(UiEvent::ManagedPromptTail) if !route.managed() => vec![],
                 Ok(event) => {
+                    prompt_tail = matches!(event, UiEvent::ManagedPromptTail);
                     if let UiEvent::Preview { id, path, text: Some(_), .. } = &event {
                         content_of = Some((id.clone(), path.clone()));
                     }
@@ -795,6 +831,10 @@ async fn serve_controller<S, E>(
             if socket.send(Message::text(json)).await.is_err() {
                 return;
             }
+        }
+        if prompt_tail {
+            let _ = socket.send(managed_terminal_close()).now_or_never();
+            return;
         }
         if final_event {
             // The terminal frame is flushed: the desktop's tail wait may resolve. The socket

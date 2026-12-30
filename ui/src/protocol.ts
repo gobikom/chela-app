@@ -253,8 +253,10 @@ export type UiEvent =
    * `pending` waits for the reply to end, `changing` is being made now.
    */
   | { type: "safety"; changeable: boolean; level: SafetyLevel; pending: SafetyLevel | null; changing: SafetyLevel | null; failed: SafetyFailure | null; on_command: boolean; command_left: boolean; ask_before: boolean | null; heard?: number | null }
-  /** What became of one of this socket's prompts that did not go straight to chela; `id` is its `managed_prompt` number. */
-  | { type: "managed_prompt_state"; id: number; state: PromptFate }
+  /** Disposition of a managed prompt: the socket's receipt number, and the history id of the prompt when supplied. */
+  | { type: "managed_prompt_state"; id: number; prompt_id?: string; state: PromptFate }
+  /** End of the managed task socket's prompt dispositions on explicit close. */
+  | { type: "managed_prompt_tail" }
   /**
    * `left_allow_all`: the chat had Allow all before, so a command it started then may still be running.
    * `may_run`: a background command started earlier may still be running, with the access it started with.
@@ -326,6 +328,7 @@ export const EVENT_TYPES = [
   "skill_info",
   "safety",
   "managed_prompt_state",
+  "managed_prompt_tail",
   "safety_changed",
   "error",
 ] as const satisfies readonly UiEvent["type"][];
@@ -371,7 +374,8 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   preview: { id: "string", path: "string", text: "string?", refused: "string?" },
   skill_info: { id: "string", status: "string", description: "string?" },
   safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null", on_command: "boolean", command_left: "boolean", ask_before: "boolean|null", heard: "number|null?" },
-  managed_prompt_state: { id: "count", state: "prompt-fate" },
+  managed_prompt_state: { id: "count", prompt_id: "string?", state: "prompt-fate" },
+  managed_prompt_tail: {},
   safety_changed: { left_allow_all: "boolean", may_run: "boolean", level: "safety-level" },
   error: { code: "string", id: "string?" },
 };
@@ -706,7 +710,11 @@ function classifyInner(raw: string): Classified {
     };
   }
   if (type === "safety_changed") return { kind: "known", event: { type, left_allow_all: record.left_allow_all === true, may_run: record.may_run === true, level: readSafetyLevel(record.level)! } };
-  if (type === "managed_prompt_state") return { kind: "known", event: { type, id: record.id as number, state: record.state as PromptFate } };
+  if (type === "managed_prompt_tail") return { kind: "known", event: { type } };
+  if (type === "managed_prompt_state") {
+    const promptId = typeof record.prompt_id === "string" && /^[0-9a-f]{32}$/.test(record.prompt_id) ? record.prompt_id : undefined;
+    return { kind: "known", event: { type, id: record.id as number, state: record.state as PromptFate, ...(promptId && { prompt_id: promptId }) } };
+  }
   // Project to the fixed fields, so an older bridge's `input` never rides along (#200); the detail is re-checked (#467).
   if (type === "tool_started") {
     const { id, name } = record as Extract<UiEvent, { type: "tool_started" }>;

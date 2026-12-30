@@ -178,8 +178,9 @@ fn connector(tool: &str) -> Option<String> {
 }
 
 /// The program a shell command runs, if it is a plain word (`[A-Za-z0-9._+-]{1,40}`, not starting
-/// with `-`): after env assignments, a `sudo`/`env`/`command`/`exec`/`nohup`/`time` wrapper and a
-/// `cd <dir> &&` prefix. Anything quoted, substituted or odd gives nothing.
+/// with `-`): after env assignments, a `sudo`/`env`/`command`/`exec`/`nohup` wrapper and a
+/// `cd <dir> &&` prefix. Shell keywords and groups do not name a program. Anything quoted,
+/// substituted or odd gives nothing.
 fn program(command: &str) -> Option<String> {
     let mut rest = command.trim();
     for _ in 0..PROGRAM_SKIPS {
@@ -201,8 +202,13 @@ fn program(command: &str) -> Option<String> {
         }
         if matches!(
             token,
-            "sudo" | "env" | "command" | "exec" | "nohup" | "time"
-        ) {
+            "for" | "while" | "until" | "if" | "case" | "select" | "function" | "time"
+        ) || token.starts_with(['{', '(', '!'])
+            || token.starts_with("[[")
+        {
+            return None;
+        }
+        if matches!(token, "sudo" | "env" | "command" | "exec" | "nohup") {
             rest = after;
             continue;
         }
@@ -652,7 +658,23 @@ mod tests {
             ("$(evil)", None),
             ("`x`", None),
             ("'ls'", None),
+            ("for item in one two; do echo $item; done", None),
+            ("while true; do break; done", None),
+            ("until false; do break; done", None),
+            ("if true; then echo yes; fi", None),
+            ("case $n in a) echo a;; esac", None),
+            ("select item in one two; do break; done", None),
+            ("function show() { echo yes; }", None),
+            ("{ echo yes; }", None),
             ("(cd a)", None),
+            ("(( 1 + 1 ))", None),
+            ("[[ -f example ]]", None),
+            ("! true", None),
+            ("!/bin/true", None),
+            ("time git status", None),
+            ("cd sub && time git status", None),
+            ("./time git status", Some("time")),
+            ("format --check", Some("format")),
             ("\"\"", None),
             ("ไฟล์ x", None),
             ("", None),

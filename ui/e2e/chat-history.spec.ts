@@ -171,8 +171,8 @@ for (const lang of ["th", "ja", "zh-Hans"] as const) {
   });
 }
 
-test("Quit: two open tasks are closed through the close path and saved; after a relaunch both are Earlier chats", async ({ page }) => {
-  await installFakeBridge(page);
+test("Quit: two open tasks are closed and saved; after a relaunch both are Earlier chats", async ({ page }) => {
+  const bridge = await installFakeBridge(page);
   await installHistory(page);
   await page.goto(MANAGED_ROUTE);
   for (const n of [1, 2]) {
@@ -185,7 +185,8 @@ test("Quit: two open tasks are closed through the close path and saved; after a 
   }
   // Nothing was written while the tasks were open.
   expect(await calls(page)).not.toContain("put");
-  // What the desktop does at Quit (Cmd+Q, the menu, Shut Down, closing the window): ask the page, then wait for its answer.
+  // Native Quit requests task socket tails and asks the page to save; it sends no management Close.
+  bridge.finishForQuit();
   await page.evaluate(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
   await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("quit_ready"));
   const seen = await calls(page);
@@ -198,7 +199,7 @@ test("Quit: two open tasks are closed through the close path and saved; after a 
 });
 
 test("Quit with a write that fails still answers the host, and the chat is just not kept", async ({ page }) => {
-  await installFakeBridge(page);
+  const bridge = await installFakeBridge(page);
   await installHistory(page, { fail: true });
   await page.goto(MANAGED_ROUTE);
   await page.locator('[data-task-action="new"]').first().click();
@@ -206,6 +207,7 @@ test("Quit with a write that fails still answers the host, and the chat is just 
   await field.fill("Plan my folder");
   await field.press("Enter");
   await expect(page.getByText(REPLY)).toBeVisible();
+  bridge.finishForQuit();
   await page.evaluate(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
   await page.waitForFunction(() => (window as unknown as Window).__historyCalls.includes("quit_ready"));
   await relaunch(page);

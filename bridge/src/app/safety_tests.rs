@@ -170,6 +170,11 @@ if [ "$level" = workspace-write ] && [ -e "$D/token-tail" ]; then
     say '"type":"subagent_start","call_id":"late"'
 fi
 echo $$ >> "$D/eof"
+if [ -p "$D/release-eof" ]; then
+    # This usage event is emitted only after stdin closes, with the child still alive.
+    say '"type":"provider_usage","side_call":true,"input_tokens":1'
+    IFS= read -r release < "$D/release-eof" || exit 2
+fi
 # A chela that ends by itself, but later than the bridge first waits (5 s, then 5 s more).
 [ ! -e "$D/slow" ] || sleep 6
 # A chela that does not end when its input does.
@@ -204,6 +209,14 @@ impl Task {
     }
 
     async fn begin(flags: &[&str], start: TaskStart) -> Self {
+        Self::begin_with_relaunch(flags, start, None).await
+    }
+
+    async fn begin_with_relaunch(
+        flags: &[&str],
+        start: TaskStart,
+        relaunch: Option<&LaunchEnv>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for flag in flags {
             std::fs::write(dir.path().join(flag), "").unwrap();
@@ -221,7 +234,7 @@ impl Task {
             ui_dir: None,
             launch_env: None,
         };
-        let (startup, pending) = prepare_driver(&config, &start, None).unwrap();
+        let (startup, pending) = prepare_driver(&config, &start, relaunch).unwrap();
         let ready = pending.ready().await.unwrap();
         startup.check_ready(&ready).unwrap();
         let handle = startup.into_handle(ready);
@@ -276,7 +289,7 @@ impl Task {
 
     async fn fate(&mut self, number: u32, want: PromptFate) {
         self.until(&format!("prompt {number} {want:?}"), |e| {
-            matches!(e, UiEvent::ManagedPromptState { socket: 7, id, state }
+            matches!(e, UiEvent::ManagedPromptState { socket: 7, id, state, .. }
                 if *id == number && *state == want)
         })
         .await;
@@ -700,6 +713,19 @@ async fn a_lost_chat_gives_the_waiting_message_back_before_it_stops() {
         task.fates(),
         [(1, PromptFate::Held), (1, PromptFate::NotSent)]
     );
+}
+
+#[tokio::test]
+async fn a_natural_exit_keeps_successful_writes_sent_even_without_a_turn() {
+    let mut task = Task::start(&[], false).await;
+    task.managed(1, "CRASHY").await;
+    task.turn_ends().await;
+    task.managed(2, "QUEUED earlier").await;
+    task.fate(2, PromptFate::Sent).await;
+    task.touch("crash");
+    task.until("the stop", |e| matches!(e, UiEvent::AgentStopped { .. }))
+        .await;
+    assert_eq!(task.fates(), [(1, PromptFate::Sent), (2, PromptFate::Sent)]);
 }
 
 #[tokio::test]
@@ -1389,12 +1415,46 @@ async fn a_close_during_a_reply_ends_chela_by_itself_and_sends_nothing_that_wait
     task.managed(1, "HOLD").await;
     task.until("the reply", |e| matches!(e, UiEvent::TurnStarted))
         .await;
+    // A completed write stays sent even when no matching turn has started.
+    task.managed(4, "QUEUED earlier").await;
+    task.fate(4, PromptFate::Sent).await;
     task.pick(ReadOnly).await;
     task.managed(2, "NEXT-WAITING").await;
     task.fate(2, PromptFate::Held).await;
+    // No yield between accepting the queued prompt and fencing dispatch.
+    task.handle
+        .commands
+        .try_send(UiCommand::Prompt {
+            ticket: Some(Ticket {
+                socket: 7,
+                id: 3,
+                prompt_id: Some(*b"00000000000000000000000000000003"),
+            }),
+            text: "NEXT-QUEUED".into(),
+            skill: None,
+            shown: None,
+            limit: None,
+        })
+        .unwrap();
     task.handle.request_child_stop();
-    // Whatever arrives after the close is not sent either.
-    task.managed(3, "NEXT-LATE").await;
+    task.until("the prompt tail", |e| {
+        matches!(e, UiEvent::ManagedPromptTail)
+    })
+    .await;
+    assert_eq!(
+        task.fates(),
+        [
+            (1, PromptFate::Sent),
+            (4, PromptFate::Sent),
+            (2, PromptFate::Held),
+            (2, PromptFate::NotSent),
+            (3, PromptFate::NotSent),
+        ]
+    );
+    assert!(task.seen.iter().any(|event| matches!(event,
+        UiEvent::ManagedPromptState { id: 3, prompt_id: Some(id), .. }
+        if id == "00000000000000000000000000000003"
+    )));
     assert!(ended(&task.handle).await.success(), "chela was killed");
     let received = task.lines("received");
     let at = |word: &str| received.iter().position(|l| l.contains(word));
@@ -1413,6 +1473,134 @@ async fn a_close_during_a_reply_ends_chela_by_itself_and_sends_nothing_that_wait
             }
         ),
         "{end:?}"
+    );
+}
+
+async fn prompt_tail(task: &mut Task) {
+    tokio::time::timeout(
+        AT_ONCE,
+        task.until("the prompt tail", |e| {
+            matches!(e, UiEvent::ManagedPromptTail)
+        }),
+    )
+    .await
+    .expect("prompt tail waited for chela");
+}
+
+// Wait for an event the fake emits only after EOF, and hold its exit until the test releases it.
+async fn replacement_at_eof(task: &Task, command: UiCommand) -> std::fs::File {
+    let gate = task.dir.path().join("release-eof");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let release = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(gate)
+        .unwrap();
+    task.send(command).await;
+    let mut usage = task.handle.usage.subscribe();
+    tokio::time::timeout(
+        AT_ONCE,
+        usage.wait_for(|u| matches!(u.event(), Some(UiEvent::TaskUsage { read: 1, .. }))),
+    )
+    .await
+    .expect("old chela did not observe EOF")
+    .unwrap();
+    release
+}
+
+#[tokio::test]
+async fn close_does_not_kill_the_old_chela_already_draining_after_eof() {
+    use std::io::Write;
+
+    let mut task = Task::start(&[], false).await;
+    let mut release = replacement_at_eof(
+        &task,
+        UiCommand::SetSafety {
+            sandbox: ReadOnly,
+            ask: false,
+            confirm_allow_all: false,
+            tighten: false,
+            id: None,
+        },
+    )
+    .await;
+    task.handle.request_child_stop();
+    prompt_tail(&mut task).await;
+    // On this current-thread runtime, the driver has polled its close path before we resume.
+    assert!(!task.handle.child_stop_requested());
+    release.write_all(b"go\n").unwrap();
+    assert!(ended(&task.handle).await.success());
+    assert_eq!(task.lines("starts").len(), 1);
+}
+
+#[tokio::test]
+async fn close_reports_replacement_prompt_fates_and_tail_before_the_old_chela_exits() {
+    use std::io::Write;
+
+    let mut task = Task::start(&[], false).await;
+    task.managed(1, "HOLD").await;
+    task.until("the reply", |e| matches!(e, UiEvent::TurnStarted))
+        .await;
+    // The fixture has consumed HOLD's turn_start; QUEUED emits no turn_start or rejection.
+    task.managed(2, "QUEUED").await;
+    task.fate(2, PromptFate::Sent).await;
+    task.pick(ReadOnly).await;
+    task.managed(3, "waiting behind Safety").await;
+    task.fate(3, PromptFate::Held).await;
+    // SafetyNow sends interrupt, whose turn_end finishes HOLD before the bridge closes stdin.
+    let mut release = replacement_at_eof(&task, UiCommand::SafetyNow {}).await;
+    task.managed(4, "waiting in the driver queue").await;
+    task.handle.request_child_stop();
+    prompt_tail(&mut task).await;
+    assert_eq!(
+        task.fates(),
+        [
+            (1, PromptFate::Sent),
+            (2, PromptFate::Sent),
+            (3, PromptFate::Held),
+            (2, PromptFate::Unsure),
+            (3, PromptFate::NotSent),
+            (4, PromptFate::NotSent),
+        ]
+    );
+    assert!(task.handle.child_observer().try_terminal().is_none());
+    release.write_all(b"go\n").unwrap();
+    assert!(ended(&task.handle).await.success());
+}
+
+#[tokio::test]
+async fn close_reports_the_tail_and_still_observes_a_replacement_installed_late() {
+    let (entered, entering) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let gate = std::sync::Mutex::new(Some((entered, released)));
+    let relaunch: LaunchEnv = Arc::new(move |_| {
+        if let Some((entered, released)) = gate.lock().unwrap().take() {
+            let _ = entered.send(());
+            let _ = released.recv_timeout(AT_ONCE * 2);
+        }
+        Vec::new()
+    });
+    let mut task = Task::begin_with_relaunch(&[], TaskStart::default(), Some(&relaunch)).await;
+    task.pick(ReadOnly).await;
+    tokio::time::timeout(AT_ONCE, entering)
+        .await
+        .expect("replacement did not reach the spawn gate")
+        .unwrap();
+    task.handle.request_child_stop();
+    prompt_tail(&mut task).await;
+    // The predecessor has already exited. Its terminal state must not settle the slot while
+    // the blocking spawn still owns the replacement guard.
+    assert!(task.handle.child_observer().try_terminal().is_none());
+    release.send(()).unwrap();
+    assert!(
+        !ended(&task.handle).await.success(),
+        "observed the predecessor"
     );
 }
 

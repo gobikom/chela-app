@@ -264,6 +264,8 @@ pub struct Handle {
     /// `true` once the bridge is stopping: every controller socket then closes, whatever
     /// sender references its peer task still holds.
     pub(crate) closing: Arc<AtomicBool>,
+    /// Closes managed prompt admission atomically with the driver taking its terminal queue.
+    pub(crate) prompt_admission: Arc<std::sync::Mutex<bool>>,
     task: JoinHandle<()>,
     /// What a controller tells a socket about the task; republished when its Safety changes.
     pub(crate) published: watch::Sender<Published>,
@@ -326,10 +328,16 @@ impl Handle {
             compared: None,
             dropped: None,
             skipped: None,
+            prompt_admission: Arc::default(),
             closing: Arc::new(AtomicBool::new(false)),
             task,
             owner: Slot::new(owner),
         }
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn child_stop_requested(&self) -> bool {
+        self.owner.stop_requested()
     }
 
     /// Asks chela to end, without touching its controller: no new command starts, the driver
@@ -528,6 +536,7 @@ fn spawn_task(
     let (sandbox_unavailable, _) = watch::channel(false);
     let (changes, _) = watch::channel(ChangedFiles::default());
     let (turn, _) = watch::channel(crate::turn_view::TurnView::default());
+    let prompt_admission = Arc::new(std::sync::Mutex::new(false));
     let closing = Arc::new(AtomicBool::new(false));
     let approval_channel = wire.approval_channel;
     let owner = wire.owner;
@@ -551,6 +560,7 @@ fn spawn_task(
             changes: changes.clone(),
             usage: usage.clone(),
             turn: turn.clone(),
+            prompt_admission: prompt_admission.clone(),
             closing: closing.clone(),
             root,
             allow_all: info.sandbox == Some(crate::wire::SandboxPreset::AllowAll),
@@ -586,6 +596,7 @@ fn spawn_task(
         compared,
         dropped,
         skipped,
+        prompt_admission,
         closing,
         task,
         owner,
@@ -601,6 +612,7 @@ struct Shared {
     changes: watch::Sender<ChangedFiles>,
     usage: watch::Sender<Usage>,
     turn: watch::Sender<crate::turn_view::TurnView>,
+    prompt_admission: Arc<std::sync::Mutex<bool>>,
     /// The task is closing (`Handle::abort`): the one thing that refuses a preview (#268).
     closing: Arc<AtomicBool>,
     /// The task's canonical work folder, for `Session::with_root`.
@@ -757,7 +769,7 @@ async fn replace_chela(
         .is_err();
     if observe(&old, CLOSE_WAIT).await == Teardown::TimedOut {
         if let Some(slot) = slot.upgrade() {
-            slot.stop_current();
+            slot.stop_current_unless_closing();
         }
     } else if unread {
         // Slow, but not killed: only an output that still has no end is lost.
@@ -1313,9 +1325,18 @@ async fn drive(
             id: None,
         })
     };
-    // What became of a prompt that did not go straight to chela: told to the window that sent it.
+    // What became of a managed prompt, told only to the window that sent it.
     let tell = |ticket: Option<Ticket>, state: PromptFate| match ticket {
-        Some(Ticket { socket, id, .. }) => emit(UiEvent::ManagedPromptState { socket, id, state }),
+        Some(Ticket {
+            socket,
+            id,
+            prompt_id,
+        }) => emit(UiEvent::ManagedPromptState {
+            socket,
+            id,
+            prompt_id: prompt_id.and_then(|id| String::from_utf8(id.to_vec()).ok()),
+            state,
+        }),
         None if matches!(state, PromptFate::NotSent | PromptFate::OverLimit) => {
             emit(UiEvent::Error {
                 code: "input_rejected".into(),
@@ -1324,20 +1345,43 @@ async fn drive(
         }
         None => {}
     };
-    // Held prompts, and those waiting in the channel, go back to the person: none reaches chela.
+    // Stop and queue drain are atomic with admission, including a socket that already reserved
+    // a channel slot. Read-only commands still work after an agent stop.
+    let seal_prompts = || {
+        *state
+            .prompt_admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = true;
+    };
     let give_back = |held: &mut VecDeque<UiCommand>,
                      commands: &mut mpsc::Receiver<UiCommand>,
                      backlog: &mut VecDeque<UiCommand>| {
-        while let Ok(command) = commands.try_recv() {
+        let admission = state
+            .prompt_admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for _ in 0..commands.len() {
+            let Ok(command) = commands.try_recv() else {
+                break;
+            };
             match command {
-                UiCommand::Prompt { .. } => held.push_back(command),
+                UiCommand::Prompt {
+                    ticket: Some(_), ..
+                } => held.push_back(command),
+                UiCommand::Prompt { ticket: None, .. } if !*admission => held.push_back(command),
                 other => backlog.push_back(other),
             }
         }
+        drop(admission);
         for command in held.drain(..) {
             if let UiCommand::Prompt { ticket, .. } = command {
                 tell(ticket, PromptFate::NotSent);
             }
+        }
+    };
+    let unsure = |in_flight: &mut Vec<(String, Option<Ticket>)>| {
+        for (_, ticket) in in_flight.drain(..) {
+            tell(ticket, PromptFate::Unsure);
         }
     };
     // The same, for a command that carries its own id (a `preview`): the error is tied to it.
@@ -1491,11 +1535,8 @@ async fn drive(
                     }
                     if matches!(ui, UiEvent::AgentStopped { .. }) {
                         stopped = true;
-                        // Ahead of the stop, which ends a window's socket. With no change
-                        // waiting, what is queued is refused as stopped, as it always was.
-                        if waiting_change {
-                            give_back(&mut held, &mut commands, &mut backlog);
-                        }
+                        seal_prompts();
+                        give_back(&mut held, &mut commands, &mut backlog);
                     }
                     emit(ui);
                 }
@@ -1548,6 +1589,12 @@ async fn drive(
             }
             command = next_command(&mut commands, &mut backlog, &mut held, holding) => {
                 let Some((command, was_held)) = command else { break };
+                if closing() {
+                    if matches!(command, UiCommand::Prompt { .. }) {
+                        held.push_back(command);
+                    }
+                    break;
+                }
                 // One that arrives while held ones are being let go waits its turn behind them.
                 if (holding || (!was_held && !held.is_empty()))
                     && let UiCommand::Prompt { ticket, .. } = &command
@@ -1583,10 +1630,9 @@ async fn drive(
                     other => other,
                 };
                 let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
-                    // One that was held, or would have been by a change still waiting, is
-                    // given back to the window that sent it.
+                    // No write was claimed. Give any managed prompt back to its sender.
                     if let UiCommand::Prompt { ticket, .. } = &command
-                        && (was_held || (waiting_change && ticket.is_some()))
+                        && (was_held || ticket.is_some())
                     {
                         tell(*ticket, PromptFate::NotSent);
                     }
@@ -1637,7 +1683,14 @@ async fn drive(
                         if result.is_ok() && in_flight.len() < MAX_SENT {
                             in_flight.push((id.clone(), ticket));
                         }
-                        if was_held {
+                        if result.is_err() {
+                            // No complete line was delivered: do not keep its turn baseline.
+                            sent.retain(|s| s.id != id);
+                        } else if let (Some(journal), Some((text, shown))) = (&state.journal, &journaled) {
+                            let prompt_id = ticket.as_ref().and_then(|t| t.prompt_id.as_ref()).and_then(|id| std::str::from_utf8(id).ok());
+                            journal.user(text, shown.as_ref(), prompt_id);
+                        }
+                        if was_held || ticket.is_some() {
                             tell(ticket, match &result {
                                 Ok(()) => PromptFate::Sent,
                                 // Over chela's line cap: nothing was written.
@@ -1645,13 +1698,6 @@ async fn drive(
                                 // Part of the line may be in the pipe.
                                 Err(_) => PromptFate::Unsure,
                             });
-                        }
-                        if result.is_err() {
-                            // Never delivered: no turn will start for it.
-                            sent.retain(|s| s.id != id);
-                        } else if let (Some(journal), Some((text, shown))) = (&state.journal, &journaled) {
-                            let prompt_id = ticket.as_ref().and_then(|t| t.prompt_id.as_ref()).and_then(|id| std::str::from_utf8(id).ok());
-                            journal.user(text, shown.as_ref(), prompt_id);
                         }
                         result
                     }
@@ -1765,9 +1811,8 @@ async fn drive(
             // A failed or timed-out write is terminal: `Input` is poisoned (a partial line
             // may be in the pipe), so the agent stops instead of failing every later command.
             fail("write_failed");
-            if waiting_change {
-                give_back(&mut held, &mut commands, &mut backlog);
-            }
+            seal_prompts();
+            give_back(&mut held, &mut commands, &mut backlog);
             for ui in session.stop(StopReason::WriteFailed) {
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
@@ -1829,25 +1874,36 @@ async fn drive(
         state.safety.send_replace(Some(c.safety.event(Some(to))));
         // The model in use now: a chat may have switched since it started.
         let model = session.switched_model().unwrap_or(&c.model).to_owned();
-        let replaced = replace_chela(
-            &owner,
-            &replacing,
-            &mut input,
-            &mut lines,
-            &state.usage,
-            c,
-            &model,
-            &session_id,
-            to,
-        )
-        .await;
+        let replaced = tokio::select! {
+            biased;
+            () = crate::wire::closing(Some(owner.clone())) => {
+                // A replacement's blocking spawn owns its guard and still stops any child it
+                // installs after close. Do not hold prompt fates behind its startup handshake.
+                if input.stdin.is_none() {
+                    // The old input was retired. As with a completed replacement, a prompt
+                    // written without seeing its turn start may or may not have run.
+                    unsure(&mut in_flight);
+                }
+                if let Some(slot) = owner.upgrade() {
+                    exit = slot.current();
+                }
+                break;
+            }
+            replacement = replace_chela(
+                &owner,
+                &replacing,
+                &mut input,
+                &mut lines,
+                &state.usage,
+                c,
+                &model,
+                &session_id,
+                to,
+            ) => replacement,
+        };
         // Written to the old chela with no turn started: it may or may not have run, so it is
         // neither sent again nor called sent.
-        for (_, ticket) in in_flight.drain(..) {
-            if ticket.is_some() {
-                tell(ticket, PromptFate::Unsure);
-            }
-        }
+        unsure(&mut in_flight);
         let from = c.safety.level;
         // Whatever the level becomes, what ran under this one may have changed files.
         c.lists.was_writable |= from.sandbox != SandboxPreset::ReadOnly;
@@ -1860,6 +1916,7 @@ async fn drive(
                 state.safety.send_replace(Some(event.clone()));
                 // On the broadcast too, so it is ahead of the stop for every socket.
                 emit(event);
+                seal_prompts();
                 give_back(&mut held, &mut commands, &mut backlog);
                 for ui in session.stop(StopReason::ChelaEnded) {
                     emit(ui);
@@ -1964,8 +2021,11 @@ async fn drive(
         drop(replacing);
     }
     if closing() {
+        seal_prompts();
+        give_back(&mut held, &mut commands, &mut backlog);
         // The journal ends here: what chela says while closing is not part of the chat.
         drop(_journal_closed);
+        let _ = out.send(UiEvent::ManagedPromptTail);
         end_chela(&owner, !stopped, &mut input, &mut lines, &exit).await;
         if !stopped {
             let reason = StopReason::ChelaEnded;
@@ -1996,9 +2056,9 @@ async fn moved(moves: &mut Option<tokio::sync::watch::Receiver<u64>>) {
 /// input. A background command ends with chela. SIGTERM does no better than this, so what is left
 /// for a chela that does not exit is the owner's kill (`Slot::close_within`, already armed).
 ///
-/// A chela that cannot be told (`live` is false: the chat was already told its agent stopped; or a
-/// write fails, or does not finish in [`crate::wire::CLOSING_WRITE_LIMIT`]) is not waited for: it
-/// would go on working, so it is killed at once.
+/// If Safety replacement already gave the old child EOF, keep draining under the owner's deadline.
+/// Otherwise, a chela that cannot be told (`live` is false, a write fails, or it does not finish
+/// in [`crate::wire::CLOSING_WRITE_LIMIT`]) could go on working, so it is killed at once.
 async fn end_chela(
     slot: &Weak<Slot>,
     live: bool,
@@ -2006,12 +2066,14 @@ async fn end_chela(
     lines: &mut mpsc::Receiver<(serde_json::Value, bool)>,
     exit: &Observer,
 ) {
-    // Written without a claim: these are the close itself.
-    let told = live
-        && input.send("end", None, json!({})).await.is_ok()
-        && input.send("interrupt", None, json!({})).await.is_ok();
-    if !told && let Some(slot) = slot.upgrade() {
-        slot.stop();
+    if input.stdin.is_some() {
+        // Written without a claim: these are the close itself.
+        let told = live
+            && input.send("end", None, json!({})).await.is_ok()
+            && input.send("interrupt", None, json!({})).await.is_ok();
+        if !told && let Some(slot) = slot.upgrade() {
+            slot.stop();
+        }
     }
     close_input(input, lines).await;
     exit.terminal().await;
@@ -2218,6 +2280,7 @@ mod tests {
             changes: watch::channel(ChangedFiles::default()).0,
             usage: watch::channel(Usage::default()).0,
             turn: watch::channel(crate::turn_view::TurnView::default()).0,
+            prompt_admission: Arc::default(),
             closing: Arc::default(),
             root: None,
             watch: None,
@@ -2264,6 +2327,7 @@ mod tests {
             })
             .0,
             turn: watch::channel(crate::turn_view::TurnView::default()).0,
+            prompt_admission: Arc::default(),
             closing: Arc::default(),
             root: None,
             watch: None,
@@ -2765,6 +2829,7 @@ mod tests {
             changes: changes.clone(),
             usage: watch::channel(Usage::default()).0,
             turn: watch::channel(crate::turn_view::TurnView::default()).0,
+            prompt_admission: Arc::default(),
             closing: Arc::default(),
             root: None,
             watch: Some(FolderWatch {
@@ -2930,6 +2995,159 @@ mod tests {
         drop((send, driver, pipe));
     }
 
+    fn managed_fixture_prompt(id: u32) -> UiCommand {
+        UiCommand::Prompt {
+            ticket: Some(Ticket {
+                socket: 7,
+                id,
+                prompt_id: None,
+            }),
+            text: "fixture".into(),
+            skill: None,
+            shown: None,
+            limit: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn close_seals_a_prompt_permit_that_outlives_the_drain() {
+        let (owner, _supervisor) = pair(Policy::default()).unwrap();
+        let owner = Slot::new(owner);
+        let (pipe, chela, input) = pipe_fixture(VecDeque::new());
+        let (send, commands) = mpsc::channel(1);
+        let permit = send.reserve().await.unwrap();
+        let (out, mut events) = broadcast::channel(8);
+        let dir = tempfile::tempdir().unwrap();
+        let state = preview_state(dir.path(), &[], false);
+        let admission = state.prompt_admission.clone();
+        owner.close_within(CLOSE_GRACE);
+        let driver = AbortOnDrop(tokio::spawn(drive(
+            Arc::downgrade(&owner),
+            owner.current(),
+            chela,
+            input,
+            commands,
+            out,
+            state,
+            None,
+        )));
+        assert!(matches!(
+            timeout(Duration::from_secs(3), events.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            UiEvent::ManagedPromptTail
+        ));
+        // As on the managed socket, a reserved permit still has to pass the admission lock.
+        let sealed = admission.lock().unwrap();
+        if !*sealed {
+            permit.send(managed_fixture_prompt(1));
+            panic!("a reserved prompt was admitted after the terminal drain");
+        }
+        drop(sealed);
+        drop((permit, driver, pipe));
+    }
+
+    #[tokio::test]
+    async fn natural_stop_reports_a_queued_prompt_before_agent_stopped() {
+        use tracing::instrument::WithSubscriber;
+        use tracing_subscriber::{Layer, layer::SubscriberExt};
+
+        // Admit a prompt at the existing exit-observation event, after the driver has selected
+        // process_end and before it handles AgentStopped. No select ordering or sleep is needed.
+        struct OnExit(mpsc::Sender<UiCommand>);
+        impl<S: tracing::Subscriber> Layer<S> for OnExit {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                if *event.metadata().level() == tracing::Level::INFO
+                    && event.metadata().module_path()
+                        == Some(module_path!().trim_end_matches("::tests"))
+                    && event.metadata().fields().field("status").is_some()
+                {
+                    self.0.try_send(managed_fixture_prompt(1)).unwrap();
+                }
+            }
+        }
+
+        let (owner, supervisor) = pair(Policy::default()).unwrap();
+        let owner = Slot::new(owner);
+        let mut pipe = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '%s\n' '{"type":"process_end","exit_code":0}'"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let input = Input::new(
+            pipe.stdin.take().unwrap(),
+            crate::wire::frame::Signer::new([0; 32]),
+            Duration::from_secs(2),
+        );
+        let chela = Events {
+            lines: BufReader::new(pipe.stdout.take().unwrap()),
+            buffered: VecDeque::new(),
+            ended: false,
+            probe: None,
+        };
+        let status = timeout(Duration::from_secs(3), pipe.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
+        assert!(supervisor.publish(State::Terminal(Terminal::Exited {
+            status,
+            stop: None,
+            recovered: false,
+        })));
+        let (send, commands) = mpsc::channel(1);
+        let (out, mut events) = broadcast::channel(8);
+        let dir = tempfile::tempdir().unwrap();
+        let state = preview_state(dir.path(), &[], false);
+        let driver = AbortOnDrop(tokio::spawn(
+            drive(
+                Arc::downgrade(&owner),
+                owner.current(),
+                chela,
+                input,
+                commands,
+                out,
+                state,
+                None,
+            )
+            .with_subscriber(tracing_subscriber::registry().with(OnExit(send))),
+        ));
+        let mut returned = false;
+        timeout(Duration::from_secs(3), async {
+            loop {
+                match events.recv().await.unwrap() {
+                    UiEvent::ManagedPromptState {
+                        id: 1,
+                        state: PromptFate::NotSent,
+                        ..
+                    } => returned = true,
+                    UiEvent::AgentStopped { reason } => {
+                        assert_eq!(reason, StopReason::ChelaEnded);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            returned,
+            "the queued prompt must be returned before the stop"
+        );
+        drop(driver);
+    }
+
     /// #488: a prompt that never reached chela is not the person's chat: it is journaled only once written.
     #[cfg(unix)]
     #[tokio::test]
@@ -2964,13 +3182,15 @@ mod tests {
         let (owner, _supervisor) = pair(Policy::default()).unwrap();
         let owner = Slot::new(owner);
         // chela closes its input at once but stays up, so the write fails and the output is still open.
+        let (gate, fixture) = std::os::unix::net::UnixStream::pair().unwrap();
         let mut pipe = Command::new("/bin/sh")
             .args([
                 "-c",
-                r#"exec 0<&-; printf '%s\n' '{"type":"turn_start"}'; while :; do sleep 1; done"#,
+                r#"exec 0<&-; printf 'ready\n' >&2; IFS= read -r release <&2"#,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(Stdio::from(std::os::fd::OwnedFd::from(fixture)))
             .kill_on_drop(true)
             .spawn()
             .unwrap();
@@ -2985,8 +3205,35 @@ mod tests {
             ended: false,
             probe: None,
         };
-        let (send, commands) = mpsc::channel(1);
+        gate.set_nonblocking(true).unwrap();
+        let mut ready = BufReader::new(tokio::net::UnixStream::from_std(gate).unwrap());
+        let mut line = String::new();
+        use tokio::io::AsyncBufReadExt;
+        timeout(Duration::from_secs(3), ready.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(line, "ready\n");
+
+        let (send, commands) = mpsc::channel(2);
         let (out, mut events) = broadcast::channel(8);
+        // Both commands are in the channel before the first one attempts the broken write.
+        send.try_send(UiCommand::Prompt {
+            ticket: Some(Ticket {
+                socket: 7,
+                id: 1,
+                prompt_id: None,
+            }),
+            text: "never delivered".into(),
+            skill: None,
+            shown: Some(Shown {
+                text: "never delivered".into(),
+                note: None,
+            }),
+            limit: None,
+        })
+        .unwrap();
+        send.try_send(managed_fixture_prompt(2)).unwrap();
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
             owner.current(),
@@ -2997,37 +3244,35 @@ mod tests {
             state,
             None,
         )));
-        // Its first event says the input is already closed.
-        loop {
-            let event = timeout(Duration::from_secs(30), events.recv())
-                .await
-                .expect("chela never spoke")
-                .unwrap();
-            if matches!(event, UiEvent::TurnStarted) {
-                break;
-            }
-        }
-        send.send(UiCommand::Prompt {
-            ticket: None,
-            text: "never delivered".into(),
-            skill: None,
-            shown: Some(Shown {
-                text: "never delivered".into(),
-                note: None,
-            }),
-            limit: None,
-        })
-        .await
-        .unwrap();
+        let mut uncertain = false;
+        let mut returned = false;
         loop {
             let event = timeout(Duration::from_secs(30), events.recv())
                 .await
                 .expect("the stop never came")
                 .unwrap();
-            if matches!(event, UiEvent::AgentStopped { .. }) {
-                break;
+            match event {
+                UiEvent::ManagedPromptState { id: 1, state, .. } => {
+                    assert_eq!(state, PromptFate::Unsure);
+                    assert!(!uncertain);
+                    uncertain = true;
+                }
+                UiEvent::ManagedPromptState { id: 2, state, .. } => {
+                    assert_eq!(state, PromptFate::NotSent);
+                    assert!(uncertain && !returned);
+                    returned = true;
+                }
+                UiEvent::AgentStopped { reason } => {
+                    assert_eq!(reason, StopReason::WriteFailed);
+                    break;
+                }
+                _ => {}
             }
         }
+        assert!(
+            uncertain && returned,
+            "both prompt fates must precede the stop"
+        );
         // The commands closing ends the driver, and that closes the journal.
         drop(send);
         let mut driver = driver;
@@ -3461,6 +3706,7 @@ mod tests {
                 changes: watch::channel(ChangedFiles::default()).0,
                 usage: watch::channel(Usage::default()).0,
                 turn: watch::channel(crate::turn_view::TurnView::default()).0,
+                prompt_admission: Arc::default(),
                 closing: Arc::default(),
                 root: None,
                 watch: None,
@@ -3764,6 +4010,7 @@ mod tests {
                 compared: None,
                 dropped: None,
                 skipped: None,
+                prompt_admission: Arc::default(),
                 closing: Arc::new(AtomicBool::new(false)),
                 task,
                 owner: Slot::new(owner),

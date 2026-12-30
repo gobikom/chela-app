@@ -850,7 +850,19 @@ pub(super) struct Replayed {
 
 impl Replayed {
     /// Put each page-only prompt before its next journaled neighbor, or at the end.
-    pub(super) fn with_page(self, entry: &Entry, part: &resume::PagePart) -> Vec<StoredMessage> {
+    pub(super) fn with_page(
+        mut self,
+        entry: &Entry,
+        part: &resume::PagePart,
+    ) -> Vec<StoredMessage> {
+        // A dismissed notice has no page message, but its journaled prompt is still unsure.
+        for at in part
+            .unsure_prompt_ids
+            .iter()
+            .filter_map(|id| self.prompts.get(id))
+        {
+            self.messages[*at].prompt_status = Some(super::PromptStatus::Unknown);
+        }
         let mut before = BTreeMap::<usize, Vec<StoredMessage>>::new();
         let mut next = self.messages.len();
         for (message, id) in entry.messages.iter().zip(&part.prompt_ids).rev() {

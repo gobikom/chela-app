@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vitest";
 import i18n from "../i18n";
@@ -112,7 +112,9 @@ it("sends nothing while asking is on and chela cannot ask; turning it off is the
   expect(send()).toHaveAccessibleDescription(en["safety.ask_unavailable"]);
   await u.click(send());
   expect(sent("create")).toHaveLength(0);
-  await u.click(screen.getByRole("button", { name: en["safety.ask_turn_off"] }));
+  const notice = within(screen.getByRole("alert"));
+  expect(notice.queryByRole("button", { name: /^Turn off$/ })).toBeNull();
+  await u.click(notice.getByRole("button", { name: "Turn off asking before commands" }));
   expect(screen.queryByRole("alert")).toBeNull();
   expect(message()).toHaveFocus();
   expect(sent("preferences")[0]).toMatchObject({ ask_commands: false });

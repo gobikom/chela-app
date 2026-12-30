@@ -216,37 +216,6 @@ describe("connect", () => {
     expect(useStore.getState().connection).toBe("terminal");
   });
 
-  it("bounds a stopped task's open socket without admitting new commands or retrying", () => {
-    vi.useFakeTimers();
-    const { sockets, client } = harness(true);
-    const socket = sockets[0]!;
-    socket.onopen!();
-    const close = vi.spyOn(socket, "close");
-    client.drain();
-    expect(client.send({ type: "interrupt" })).toBe(false);
-    vi.advanceTimersByTime(999);
-    expect(close).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(close).toHaveBeenCalledOnce();
-    expect(useStore.getState().connection).toBe("terminal");
-    socket.onmessage!({ data: '{"type":"text","text":"too late"}' });
-    client.retry();
-    vi.advanceTimersByTime(1_000);
-    expect(useStore.getState().messages).toEqual([]);
-    expect(sockets).toHaveLength(1);
-  });
-
-  it("cancels a pending redial when management confirms the stop", () => {
-    vi.useFakeTimers();
-    const { sockets, client } = harness(true);
-    sockets[0]!.onclose!();
-    expect(useStore.getState().connection).toBe("closed");
-    client.drain();
-    vi.advanceTimersByTime(1_000);
-    expect(sockets).toHaveLength(1);
-    expect(useStore.getState().connection).toBe("terminal");
-  });
-
   it("adds no message for frames that are not known events", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { sockets } = harness();

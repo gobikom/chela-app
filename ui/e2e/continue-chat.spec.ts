@@ -33,8 +33,19 @@ async function install(page: Page, state: "yes" | "gone" | "no", lang = "en", qu
         if (action === "continue_info") return { outcome: "continue_info", state: continueState, folder: continueState === "no" ? null : "shop", chip: continueState === "yes" ? "~/shop" : null };
         if (action === "put" && entry) {
           const rows = load();
-          const old = rows.find((row) => row.id === entry.id);
-          const messages = [...(part ? old?.messages ?? [] : []), ...entry.messages];
+          const old = rows.find((row) => row.id === id);
+          // This fixture continues exactly one existing chat, with no page reload or lost frames.
+          if (entry.id !== id || !old || part?.whole !== true || part.promptIds.length !== entry.messages.length) return { outcome: "invalid" };
+          const ids = new Set<string>();
+          for (const [at, message] of entry.messages.entries()) {
+            const promptId = part.promptIds[at];
+            if (message.role === "user") {
+              if (typeof promptId !== "string" || !/^[a-f0-9]{32}$/.test(promptId) || ids.has(promptId)) return { outcome: "invalid" };
+              ids.add(promptId);
+            } else if (promptId !== null) return { outcome: "invalid" };
+          }
+          localStorage.setItem("e2e-history-part", JSON.stringify(part));
+          const messages = [...(old.messages ?? []), ...entry.messages];
           localStorage.setItem("e2e-history", JSON.stringify([...rows.filter((row) => row.id !== entry.id), { ...entry, messages }]));
           return { outcome: "saved" };
         }
@@ -116,15 +127,25 @@ for (const scheme of ["light", "dark"] as const) {
           await expect(panel.getByText(REPLY)).toBeVisible();
           await expect(panel.getByText(text["chat.reply_done"]!, { exact: true })).toBeAttached();
           await expect(unsure).toHaveCount(0);
+          bridge.holdPrompt = true;
+          await page.keyboard.type("A question chela did not get");
+          await page.keyboard.press("Enter");
+          await expect.poll(() => bridge.sent.filter((c) => c.type === "managed_prompt").length).toBe(2);
           await page.locator('[data-task-action="close"]').click();
           await expect(page.getByRole("tab")).toHaveCount(0);
+          const sentIds = bridge.sent.filter((c) => c.type === "managed_prompt").map((c) => c.prompt_id);
+          await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("e2e-history-part") ?? "null"))).toEqual({ whole: true, promptIds: [sentIds[0], null, sentIds[1]] });
           await page.locator("[data-home-closed] [data-closed-task]").first().click();
           await expect(page.locator("[data-closed-view]").getByText(REPLY)).toBeVisible();
+          const notSent = page.getByText(text["chat.prompt_not_sent"]!, { exact: true });
+          await expect(notSent).toBeVisible();
           await expect(unsure).toHaveCount(0);
           await button.click();
           await expect(box).toBeFocused();
           await expect(panel.getByText("What is the code word?", { exact: true })).toBeVisible();
           await expect(panel.getByText(REPLY)).toBeVisible();
+          await expect(panel.getByText("A question chela did not get", { exact: true })).toBeVisible();
+          await expect(notSent).toBeVisible();
           await expect(unsure).toHaveCount(0);
         });
 

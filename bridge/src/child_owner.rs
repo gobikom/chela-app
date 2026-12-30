@@ -529,6 +529,14 @@ impl Slot {
         self.owner().0.stop();
     }
 
+    /// The replacement timed out; do not take away grace if Close already won the owner lock.
+    pub(crate) fn stop_current_unless_closing(&self) {
+        let owner = self.owner();
+        if !self.closing() {
+            owner.0.stop();
+        }
+    }
+
     /// The old child is about to be closed. `None`: the task is stopping, leave it alone.
     pub(crate) fn replace(&self) -> Option<Arc<Replacing>> {
         let owner = self.owner();

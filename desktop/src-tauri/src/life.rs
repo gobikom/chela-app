@@ -327,6 +327,16 @@ impl<S, R, O> Life<S, R, O> {
         })
     }
 
+    /// Request each running task's stop without taking ownership or waiting for teardown.
+    pub(crate) fn for_each_running(&self, request: impl Fn(&R)) {
+        let state = self.lock();
+        for (_, phase, _) in state.tasks.records() {
+            if let Some(Phase::Running { r, .. }) = phase {
+                request(r);
+            }
+        }
+    }
+
     /// Copy a read-only handle from the matching running generation.
     pub(crate) fn observe_running<T>(
         &self,
@@ -602,6 +612,7 @@ mod tests {
                 assert_eq!(life.fail_task(second), Some(Stop::Startup("second")));
             }
             assert_eq!(life.fail_task(second), None);
+            assert_eq!(life.close_task(second.value()), None);
             life.with_snapshot(
                 |id, _, phase| (id, phase),
                 |tasks, failed| {

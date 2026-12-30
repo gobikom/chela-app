@@ -114,7 +114,7 @@ function build(row: ClosedTask): HistoryEntry {
 }
 
 /** A task being closed: `whole` when the page has seen everything it said. */
-export type TaskClose = ClosedInput & { whole?: boolean };
+export type TaskClose = ClosedInput & { whole?: boolean; unsurePromptIds?: string[] };
 type Write = { entry: HistoryEntry; part?: PagePart };
 
 /** Over what one chat may hold, the oldest messages go, never the whole text. */
@@ -235,7 +235,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     persist(build(row), part);
   }, [persist]);
 
-  const closeTask = useCallback(({ whole = true, ...input }: TaskClose) => {
+  const closeTask = useCallback(({ whole = true, unsurePromptIds = [], ...input }: TaskClose) => {
     if (closedTasks.getState().some((row) => row.id === input.id)) return;
     const historyId = input.historyId ?? newHistoryId();
     const old = rowFor(historyId);
@@ -255,7 +255,8 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     const entry = build({ ...input, historyId, source: "closed", messages: [...sent],
       truncated: sent.length < said.length || (cleared.current.has(historyId) && old?.truncated === true),
       closedAt: whole && said.length === 0 && old ? old.closedAt : input.closedAt ?? Date.now() });
-    persist(entry, { whole, promptIds: entry.messages.map((_, at) => sent[at]?.promptId ?? null) });
+    const promptIds = entry.messages.map((_, at) => sent[at]?.promptId ?? null);
+    persist(entry, { whole, promptIds, ...(unsurePromptIds.length > 0 && { unsurePromptIds }) });
   }, [closedTasks, rowFor, save, persist]);
 
   /** An imported row (its id came with it) or a refreshed one (same id): written again whole. */
@@ -344,8 +345,8 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
   }, []);
 
   /**
-   * Quit: every open task goes through the normal close path (a bot's notes are not asked for), then the writes are awaited, then the host
-   * is told. The host bounds the wait; a write that fails here only means that chat is not kept.
+   * Quit: save the open chats as closed, wait for those writes, then tell the host. The host requests the children to
+   * stop separately and bounds the wait; a write that fails here only means that chat is not kept.
    */
   const quit = useCallback(async (open: readonly TaskClose[]) => {
     for (const input of open) closeTask(input);

@@ -1137,17 +1137,31 @@ fn on_task_ready(
 
 fn finish_task(handle: AppHandle, id: TaskId, stop: Stop<Startup, TaskDriver>) {
     let deadline = Instant::now() + EXIT_WAIT;
-    tauri::async_runtime::spawn_blocking(move || {
-        let bridge = handle.state::<Bridge>();
-        let Some(end) = bridge.finish_task_until(id, stop, deadline) else {
-            return;
-        };
-        bridge.managed.publish(&bridge.life);
-        report_stop(&end, None);
+    let output = match &stop {
+        Stop::Running(running) => Some(running.managed_output()),
+        _ => None,
+    };
+    tauri::async_runtime::spawn(async move {
+        if let Some(output) = output {
+            output.wait_after_close_request().await;
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            let bridge = handle.state::<Bridge>();
+            let Some(end) = bridge.finish_task_until(id, stop, deadline) else {
+                return;
+            };
+            bridge.managed.publish(&bridge.life);
+            report_stop(&end, None);
+        });
     });
 }
 
 impl Bridge {
+    /// Quit's page save needs the live task sockets, but no further writes to chela.
+    pub(crate) fn request_history_close(&self) {
+        self.life.for_each_running(TaskDriver::request_child_stop);
+    }
+
     fn finish_task_until(
         &self,
         id: TaskId,

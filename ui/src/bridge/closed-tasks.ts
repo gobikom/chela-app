@@ -63,8 +63,8 @@ export function keptMessages(messages: readonly Message[]): ClosedMessage[] {
   return messages.filter((message) => message.text.trim() !== "" || message.incomplete === true)
     .map(({ id, promptId, role, text, incomplete, promptStatus, note }): ClosedMessage => ({
       id, role, text, ...(promptId && { promptId }), ...(incomplete === true && { incomplete }),
-      // One the bridge still held for a Safety change was never written.
-      ...(promptStatus === "held" ? NEVER_SENT : promptStatus && { promptStatus }), ...(note && { note }),
+      // Only an authoritative final disposition can make a previously held prompt "not sent".
+      ...(promptStatus === "held" ? { promptStatus: "unknown" as const } : promptStatus && { promptStatus }), ...(note && { note }),
     }));
 }
 

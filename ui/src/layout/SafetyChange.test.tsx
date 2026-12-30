@@ -260,16 +260,19 @@ it("says a command started earlier may still run, once, on screen and aloud", ()
   state();
   const lines = () => [...document.querySelectorAll("[data-may-run]")];
   const said = () => document.querySelector("[data-safety-announce]")!;
-  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
   expect(lines()).toEqual([]);
   expect(said()).not.toHaveTextContent(en["safety.change.may_run"]);
-  frame({ type: "safety_changed", may_run: true, left_allow_all: false, level: EDIT });
+  frame({ type: "safety_changed", may_run: true, left_allow_all: false, level: { sandbox: "read-only", ask: false } });
   expect(lines()).toHaveLength(1);
   expect(lines()[0]).toHaveTextContent(en["safety.change.may_run"]);
-  expect(said()).toHaveTextContent(`Safety changed to Edit inside the work folder ${en["safety.change.may_run"]}`);
-  // Leaving Allow all already says it.
+  expect(said()).toHaveTextContent(`Safety changed to Read only ${en["safety.change.may_run"]}`);
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+  // When leaving Allow all, both flags can be set on that change; show just the specific warning.
   frame({ type: "safety_changed", may_run: true, left_allow_all: true, level: EDIT });
   expect(lines()).toHaveLength(1);
+  const lastChange = [...document.querySelectorAll("[data-safety-changed]")].at(-1)!;
+  expect(lastChange.querySelector("[data-left-allow-all]")).toHaveTextContent(en["safety.change.left_allow_all"]);
+  expect(lastChange.querySelector("[data-may-run]")).toBeNull();
   expect(said()).toHaveTextContent(en["safety.change.left_allow_all"]);
   expect(said()).not.toHaveTextContent(en["safety.change.may_run"]);
 });

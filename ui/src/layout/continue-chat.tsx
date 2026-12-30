@@ -60,18 +60,17 @@ export function useContinueChat(input: {
   stores: ReadonlyMap<TaskId, TaskStore>;
   /** Sends the create with the app's usual Safety, model and Ask choices. False: nothing went out. */
   create: (options: Pick<CreateOptions, "continueChat" | "onRequest">) => boolean;
-  close: (task: TaskId) => void;
   /** The create with this request id went out: its task stays behind the chat's page until it is ready. */
   onHold: (request: string | null) => void;
-  /** The chat's own folder, for the copy box's folder chip. */
-  onChip: (row: TaskId, chip: string) => void;
+  /** The chat's checked folder chip, or null when it must not be prefilled. */
+  onChip: (row: TaskId, chip: string | null, outsideHome: boolean) => void;
   /** The new task exists (its tab may be named) and, later, is ready to type in. */
   onTask: (task: TaskId, folder: string | null) => void;
   onReady: (task: TaskId, row: TaskId) => void;
   /** It failed, and the person may not be on the chat's page to see it there. */
   onStartError: (key: "home.not_started" | "resume.not_continued", row: TaskId) => void;
 }): ContinueChat {
-  const { viewed, kept, tasks, inFlight, outcome, failed, connected, busy, stores, create, close, onHold, onChip, onTask, onReady, onStartError } = input;
+  const { viewed, kept, tasks, inFlight, outcome, failed, connected, busy, stores, create, onHold, onChip, onTask, onReady, onStartError } = input;
   const history = kept && viewed?.source === "closed" ? viewed.historyId : undefined;
   const [info, setInfo] = useState<{ history: string; value: ContinueInfo } | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -80,11 +79,9 @@ export function useContinueChat(input: {
   const [results, setResults] = useState<Readonly<Record<string, Result | null>>>({});
   const setResult = useCallback((of: string, next: Result | null) => setResults((all) => ({ ...all, [of]: next })), []);
   const [carried, setCarried] = useState<Readonly<Record<TaskId, string>>>({});
-  const refused = useRef<TaskId | null>(null);
-
   const row = viewed?.id;
-  const chip = info !== null && info.history === history ? info.value.chip : null;
-  useEffect(() => { if (row !== undefined && chip !== null) onChip(row, chip); }, [row, chip, onChip]);
+  const known = info !== null && info.history === history ? info.value : null;
+  useEffect(() => { if (row !== undefined && known !== null) onChip(row, known.chip, known.outsideHome === true); }, [row, known, onChip]);
 
   useEffect(() => {
     setInfo(null);
@@ -159,10 +156,7 @@ export function useContinueChat(input: {
     const id = pending.task ?? row?.task ?? null;
     const why = failed?.find((f) => (id === null ? !pending.before.has(f.task) : f.task === id));
     if (why) {
-      const listed = tasks.some((task) => task.task === why.task);
-      // Close waits its turn like any command.
-      if (listed && (busy || !connected)) return;
-      if (listed && refused.current !== why.task) { refused.current = why.task; close(why.task); }
+      // The host already owns teardown. A listed failed task is an observation, not a closable task.
       setResult(pending.history, { history: pending.history, kind: why.reason, copy: false });
       onStartError("resume.not_continued", pending.row);
       settle(null);
@@ -194,7 +188,7 @@ export function useContinueChat(input: {
       notStarted(pending);
       settle(null);
     }
-  }, [pending, tasks, failed, busy, connected, stores, close, onTask, onReady, onStartError, notStarted, settle, setResult]);
+  }, [pending, tasks, failed, stores, onTask, onReady, onStartError, notStarted, settle, setResult]);
 
   const open = new Set<string>();
   for (const task of tasks) {
@@ -203,14 +197,14 @@ export function useContinueChat(input: {
   }
 
   const starting = pending !== null && viewed !== null && pending.row === viewed.id;
-  const known = info !== null && info.history === history ? info.value : null;
   const said = history === undefined ? null : results[history] ?? null;
   const footer = history === undefined || viewed === null ? undefined : (copy: ReactNode) => (
     <ContinueFooter
       copy={copy}
       info={known}
       starting={starting}
-      folderGone={known !== null && known.state !== "no" && known.chip === null}
+      folderNotice={known === null || known.state === "no" || known.chip !== null ? null
+        : known.outsideHome ? "resume.folder_outside_home" : "resume.folder_gone"}
       result={said}
       folder={known?.folder ?? null}
       connected={connected}
@@ -223,12 +217,12 @@ export function useContinueChat(input: {
   return { footer, open, historyOf: (task) => carried[task], startingRow: pending?.row ?? null };
 }
 
-function ContinueFooter({ copy, info, starting, folderGone, result, folder, connected, busy, full, onPress, onCopy }: {
+function ContinueFooter({ copy, info, starting, folderNotice, result, folder, connected, busy, full, onPress, onCopy }: {
   copy: ReactNode;
   info: ContinueInfo | null;
   starting: boolean;
   /** The chat's own folder cannot start a task: the copy box shows another one, and says so. */
-  folderGone: boolean;
+  folderNotice: "resume.folder_outside_home" | "resume.folder_gone" | null;
   result: Result | null;
   folder: string | null;
   connected: boolean;
@@ -299,7 +293,10 @@ function ContinueFooter({ copy, info, starting, folderGone, result, folder, conn
       {/* Until the desktop has answered, nothing: a box that is swapped away under the person's typing would lose it. */}
       {!starting && (gone || chosen || (!inUse && info?.state === "no")) && (
         <>
-          {folderGone && <p className="m-0 text-13 text-warn" data-resume-folder-gone>{t("resume.folder_gone")}</p>}
+          {folderNotice !== null && (
+            <p className="m-0 text-13 text-warn" data-resume-folder-gone={folderNotice === "resume.folder_gone" ? "" : undefined}
+              data-resume-folder-outside-home={folderNotice === "resume.folder_outside_home" ? "" : undefined}>{t(folderNotice)}</p>
+          )}
           {copy}
         </>
       )}

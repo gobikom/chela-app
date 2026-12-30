@@ -76,19 +76,19 @@ impl std::fmt::Debug for Ticket {
     }
 }
 
-/// What became of a prompt that did not go straight to chela.
+/// The bridge's delivery state for a managed prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptFate {
     /// Waiting here for a Safety change to be over.
     Held,
-    /// It waited and has now been written to chela.
+    /// The line was written to chela's input; this does not prove a turn started.
     Sent,
-    /// chela never got it.
+    /// The bridge did not write it to chela.
     NotSent,
     /// chela never got it: it runs looser than the prompt's `limit`. The page keeps it for later (#568).
     OverLimit,
-    /// Written, or partly written, to a chela that was replaced before it started a turn for it.
+    /// A write may have been partial, or a Safety replacement discarded an unstarted prompt.
     Unsure,
 }
 
@@ -733,16 +733,21 @@ pub enum UiEvent {
         /// The `id` of the last pick or cancel taken from a window: what it asked for is in this report.
         heard: Option<u64>,
     },
-    /// The level changed; a line for the transcript.
-    /// What became of a prompt of one window that did not go straight to chela (#559).
+    /// What became of a managed prompt (#559).
     ManagedPromptState {
         /// Which socket sent it; only that one is told.
         #[serde(skip)]
         socket: u64,
         /// The window's own number of the `managed_prompt`.
         id: u32,
+        /// Stable page prompt identity, when the managed envelope supplied it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
         state: PromptFate,
     },
+    /// All remaining prompt fates on this task socket precede this explicit-close marker.
+    ManagedPromptTail,
+    /// The level changed; a line for the transcript.
     SafetyChanged {
         /// The task had Allow all before: a command it started then may still be running.
         left_allow_all: bool,

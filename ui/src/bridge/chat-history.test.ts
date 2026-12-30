@@ -184,7 +184,11 @@ it("asks whether a chat can be carried on by history id only, and reads anything
   const invoke = desktop({ outcome: "continue_info", state: "yes", folder: "shop", chip: "~/shop" });
   expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop", chip: "~/shop" });
   expect(invoke).toHaveBeenCalledWith("chat_history", { request: { action: "continue_info", id: id(1) } });
-  desktop({ outcome: "continue_info", state: "gone", folder: null });
+  desktop({ outcome: "continue_info", state: "yes", folder: "shop", chip: null, outside_home: true });
+  expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop", chip: null, outsideHome: true });
+  desktop({ outcome: "continue_info", state: "yes", folder: "shop", chip: "~/shop", outside_home: true });
+  expect(await continueInfo(id(1))).toEqual({ state: "yes", folder: "shop", chip: "~/shop" });
+  desktop({ outcome: "continue_info", state: "gone", folder: null, outside_home: "true" });
   expect(await continueInfo(id(1))).toEqual({ state: "gone", folder: null, chip: null });
   for (const answer of [{ outcome: "continue_info", state: "maybe" }, { outcome: "failed" }, null, "yes"]) {
     desktop(answer);

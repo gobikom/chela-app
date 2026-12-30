@@ -194,7 +194,7 @@ it.each([
   ["pending", { promptStatus: "pending" }, { promptStatus: "pending" }, en["chat.prompt_unknown"]],
   ["unknown", { promptStatus: "unknown" }, { promptStatus: "unknown" }, en["chat.prompt_unknown"]],
   ["never sent", { promptStatus: "pending", incomplete: true }, { promptStatus: "pending", incomplete: true }, en["chat.prompt_not_sent"]],
-  ["held", { promptStatus: "held" }, { promptStatus: "pending", incomplete: true }, en["chat.prompt_not_sent"]],
+  ["held without a final disposition", { promptStatus: "held" }, { promptStatus: "unknown" }, en["chat.prompt_unknown"]],
 ] as const)("preserves %s through repeated closes and seeds, with the right note", (_name, live, saved, note) => {
   const user = { role: "user", text: "msg" } as const;
   let messages = keptMessages([{ id: "m1", ...user, ...live }]);

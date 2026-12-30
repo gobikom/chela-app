@@ -147,8 +147,12 @@ pub fn run() {
                         return;
                     }
                 }
-                if chat_history::quit::intercept(window.app_handle(), move |_| {
-                    let _ = target.destroy();
+                if chat_history::quit::intercept(window.app_handle(), move |handle| {
+                    // Once saving starts, child shutdown is irreversible. If this window cannot
+                    // be destroyed, finish quitting through the app's exit path instead.
+                    if target.destroy().is_err() {
+                        handle.exit(0);
+                    }
                 }) {
                     api.prevent_close();
                 }

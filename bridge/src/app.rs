@@ -197,7 +197,7 @@ pub struct TaskDriver {
 
 impl TaskDriver {
     pub fn request_child_stop(&self) {
-        self.controller.stop_managed_output();
+        self.controller.begin_managed_close();
         if let Some(handle) = self.driver.as_ref().and_then(|driver| driver.0.as_ref()) {
             handle.request_child_stop();
         }
@@ -245,6 +245,13 @@ impl ManagedOutput {
     /// not a client delivery acknowledgement. Other outcomes return immediately.
     pub async fn wait_after_natural_exit(&self) {
         self.0.wait_for_managed_output().await;
+    }
+
+    /// After `TaskDriver::request_child_stop`, keep that driver and the listener alive until
+    /// this wait returns. The attached socket gets a bounded opportunity to flush prompt fates
+    /// and its `managed_prompt_tail`; this is not a browser delivery acknowledgement.
+    pub async fn wait_after_close_request(&self) {
+        self.0.wait_for_managed_close().await;
     }
 }
 

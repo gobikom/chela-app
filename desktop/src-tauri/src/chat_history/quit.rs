@@ -1,5 +1,5 @@
-//! Chats are kept at Quit (#483): before the desktop stops its children, the page closes every open task through
-//! its normal close path so each is written as a closed chat, and says when the writes are done. The wait has one
+//! Chats are kept at Quit (#483): request child stops but leave the task sockets available for their final prompt fates.
+//! The page saves each open chat and says when the writes are done. The wait has one
 //! fixed upper bound; a write that fails or does not finish in time never holds Quit back (that chat is just not
 //! kept). Bot tasks are closed without their "save notes" request: Quit stops the workspace, it never asks a bot
 //! anything. The native stop itself (`run::stop`) is unchanged and runs after this.
@@ -118,6 +118,9 @@ fn intercept_with<R: tauri::Runtime>(
             let handle = handle.clone();
             std::thread::spawn(move || {
                 let page = handle.get_webview_window("chat");
+                if let Some(bridge) = handle.try_state::<crate::run::Bridge>() {
+                    bridge.request_history_close();
+                }
                 save_with(gate, page.as_ref(), &done);
                 then(&handle);
             });

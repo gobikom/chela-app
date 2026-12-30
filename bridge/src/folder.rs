@@ -186,6 +186,22 @@ pub fn clean_folder(raw: &str) -> Option<String> {
 /// (`~/.ssh`, `~/.config`), (d) it still exists as a folder and (e) `policy` accepts it. The desktop's
 /// `continue_folder` (what the folder chip prefills) and a `create` that says `folder_from_chat` both call this.
 pub fn ordinary_in(raw: &str, home: &Path, policy: &dyn Fn(&Path) -> bool) -> Option<String> {
+    ordinary_display(raw, home, policy).ok()
+}
+
+/// Why a stored chat's folder cannot be prefilled. No paths are carried in the reason.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrdinaryFolderRefusal {
+    OutsideHome,
+    Unavailable,
+}
+
+/// Like [`ordinary_in`], with a distinct result for an existing canonical folder outside home.
+pub fn ordinary_display(
+    raw: &str,
+    home: &Path,
+    policy: &dyn Fn(&Path) -> bool,
+) -> Result<String, OrdinaryFolderRefusal> {
     ordinary_target(raw, home, policy).map(|(_, display)| display)
 }
 
@@ -196,29 +212,32 @@ fn ordinary_target(
     raw: &str,
     home: &Path,
     policy: &dyn Fn(&Path) -> bool,
-) -> Option<(PathBuf, String)> {
-    let text = clean_folder(raw)?;
-    let canon_home = std::fs::canonicalize(home).ok()?;
+) -> Result<(PathBuf, String), OrdinaryFolderRefusal> {
+    use OrdinaryFolderRefusal::{OutsideHome, Unavailable};
+    let text = clean_folder(raw).ok_or(Unavailable)?;
+    let canon_home = std::fs::canonicalize(home).map_err(|_| Unavailable)?;
     let given = Path::new(&text);
     // A spelling through the home as it was given (a symlinked `$HOME`) is the same place as through its canonical form.
     let path = match given.strip_prefix(home) {
         Ok(rest) => canon_home.join(rest),
         Err(_) => given.to_path_buf(),
     };
-    let canonical = std::fs::canonicalize(&path).ok()?;
-    if canonical != path {
-        return None;
+    let canonical = std::fs::canonicalize(&path).map_err(|_| Unavailable)?;
+    if canonical != path || !std::fs::metadata(&canonical).is_ok_and(|meta| meta.is_dir()) {
+        return Err(Unavailable);
     }
-    let rest = canonical.strip_prefix(&canon_home).ok()?;
-    let below = rest.to_str().filter(|below| !below.is_empty())?;
-    if below.split('/').any(|part| part.starts_with('.')) {
-        return None;
-    }
-    if !std::fs::metadata(&canonical).ok()?.is_dir() || !policy(&canonical) {
-        return None;
+    let rest = canonical
+        .strip_prefix(&canon_home)
+        .map_err(|_| OutsideHome)?;
+    let below = rest
+        .to_str()
+        .filter(|below| !below.is_empty())
+        .ok_or(Unavailable)?;
+    if below.split('/').any(|part| part.starts_with('.')) || !policy(&canonical) {
+        return Err(Unavailable);
     }
     let display = format!("~/{below}");
-    Some((canonical, display))
+    Ok((canonical, display))
 }
 
 /// [`resolve`] for a folder that came from a chat: it must also be ordinary ([`ordinary_in`], with the policy of a
@@ -238,7 +257,8 @@ pub(crate) fn resolve_ordinary_in(
     let home = home.ok_or(FolderError::NotOrdinary)?;
     let expanded = expand(raw, Some(home)).map_err(|_| FolderError::NotOrdinary)?;
     let text = expanded.to_str().ok_or(FolderError::NotOrdinary)?;
-    let (canonical, _) = ordinary_target(text, home, policy).ok_or(FolderError::NotOrdinary)?;
+    let (canonical, _) =
+        ordinary_target(text, home, policy).map_err(|_| FolderError::NotOrdinary)?;
     finish(canonical, Some(home))
 }
 
@@ -1057,6 +1077,34 @@ mod tests {
             resolve_ordinary_in("~/link", Some(&linked), &allow),
             Err(FolderError::NotOrdinary)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_canonical_folders_outside_home_are_distinguished_from_unavailable_paths() {
+        use OrdinaryFolderRefusal::{OutsideHome, Unavailable};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let home = root.join("home");
+        let outside = root.join("home-other");
+        let missing = root.join("missing");
+        let file = root.join("file");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(&file, b"not a folder").unwrap();
+        let policy = |_: &Path| -> bool {
+            panic!("the policy must not be called for an unprefillable path")
+        };
+        assert_eq!(
+            ordinary_display(outside.to_str().unwrap(), &home, &policy),
+            Err(OutsideHome)
+        );
+        for path in [missing, file, home.clone()] {
+            assert_eq!(
+                ordinary_display(path.to_str().unwrap(), &home, &policy),
+                Err(Unavailable)
+            );
+        }
     }
 
     #[test]

@@ -35,6 +35,47 @@ const causes: { id: string; exit: Exit; clean: boolean }[] = [
 ];
 
 describe("one turn-end path", () => {
+  it.each([true, false])("a stopped turn keeps prior failures but does not count the running step (result sent: %s)", (hasResult) => {
+    const { apply, noteStop } = useStore.getState();
+    apply({ type: "turn_started" }, 0);
+    apply({ type: "tool_started", id: "failed", name: "bash" }, 1000);
+    apply({ type: "tool_finished", id: "failed", ok: false, code: "exit", exit: 2 }, 2000);
+    apply({ type: "tool_started", id: "stopped", name: "bash" }, 3000);
+    noteStop();
+    if (hasResult) apply({ type: "tool_finished", id: "stopped", ok: false, code: "interrupted" }, 4000);
+    apply({ type: "turn_ended", stop_reason: "interrupted" }, 5000);
+    const { steps, turnSummary, stoppedByYou } = useStore.getState();
+    expect(stoppedByYou).toBe(true);
+    expect(steps[0]).toMatchObject({ status: "error", reason: { code: "exit", exit: 2 } });
+    expect(steps[1]).toMatchObject({ status: "stopped", endedAt: hasResult ? 4000 : 5000 });
+    expect(steps[1]?.reason).toBeUndefined();
+    expect(turnSummary).toEqual({ seconds: 5, steps: 2, failed: 1 });
+  });
+
+  it.each([[false, "interrupted"], [true, "timeout"]] as const)("keeps failures not caused by Stop (Stop sent: %s, result: %s)", (sent, code) => {
+    const { apply, noteStop } = useStore.getState();
+    apply({ type: "turn_started" });
+    apply({ type: "tool_started", id: "failed", name: "bash" });
+    if (sent) noteStop();
+    apply({ type: "tool_finished", id: "failed", ok: false, code });
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(useStore.getState().steps[0]).toMatchObject({ status: "error", reason: { code } });
+    expect(useStore.getState().turnSummary?.failed).toBe(1);
+  });
+
+  it("counts an interrupted result as a failure when Stop did not interrupt the turn", () => {
+    const { apply, noteStop } = useStore.getState();
+    apply({ type: "turn_started" });
+    apply({ type: "tool_started", id: "late", name: "bash" });
+    noteStop();
+    apply({ type: "tool_finished", id: "late", ok: false, code: "interrupted" });
+    apply({ type: "tool_started", id: "no-result", name: "bash" });
+    apply({ type: "turn_ended", stop_reason: "done" });
+    expect(useStore.getState().steps[0]).toMatchObject({ status: "error", reason: { code: "interrupted" } });
+    expect(useStore.getState().steps[1]).toMatchObject({ status: "stopped" });
+    expect(useStore.getState().turnSummary?.failed).toBe(1);
+  });
+
   it.each(causes)("$id while running", ({ exit, clean }) => {
     const s = useStore.getState();
     s.setConnection("open");
