@@ -596,13 +596,14 @@ async fn an_unsafe_id_is_not_offered_and_nothing_is_written() {
     managed.close_listener();
 }
 
-/// Job lists ask this with no task open: the answer is the saved preference, not a task's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_saved_read_only_is_read_before_any_task_is_open() {
-    for (sandbox, wanted) in [("read-only", true), ("workspace-write", false)] {
+/// Before any task opens, Read only is restored only where Safety choice is offered.
+#[tokio::test]
+async fn saved_read_only_before_any_task_depends_on_safety_support() {
+    for (sandbox, wanted) in [("read-only", SANDBOX_CHOICE), ("workspace-write", false)] {
         let dir = tempfile::tempdir().unwrap();
-        let file = serde_json::json!({"version": 1, "sandbox": sandbox});
-        let (managed, _) = start(dir.path(), &[], Some(file), &|_| false);
-        assert!(managed.safety_read_only() == wanted, "{sandbox}");
+        let file = json!({"version": 1, "sandbox": sandbox});
+        let (managed, _) = start(dir.path(), &[], Some(file), &no_keys);
+        assert_eq!(managed.safety_read_only(), wanted, "{sandbox}");
+        managed.close_listener();
     }
 }

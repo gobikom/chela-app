@@ -1583,8 +1583,8 @@ i.dispatchEvent(new Event('input',{bubbles:true}));return true;})()",
     ),
     (
         "roundtrip fail send",
-        "(function(){var i=document.getElementById('composer-input');var f=i&&(i.closest('form')||i.parentElement);\
-var b=f&&f.querySelector('button');if(!b||b.disabled||i.value!=='native round-trip ping')return false;\
+        "(function(){var i=document.getElementById('composer-input');var f=i&&i.closest('[data-composer]');\
+var b=f&&f.querySelector('button[data-task-action=chat-send]');if(!b||b.disabled||i.value!=='native round-trip ping')return false;\
 b.click();return true;})()",
         10,
     ),
@@ -1626,8 +1626,8 @@ i.dispatchEvent(new Event('input',{bubbles:true}));return true;})()",
         (
             "send".into(),
             fixed(
-                "(function(){var i=document.getElementById('composer-input');var f=i&&(i.closest('form')||i.parentElement);\
-var b=f&&f.querySelector('button');if(!b||b.disabled||i.value!=='@PING@')return false;\
+                "(function(){var i=document.getElementById('composer-input');var f=i&&i.closest('[data-composer]');\
+var b=f&&f.querySelector('button[data-task-action=chat-send]');if(!b||b.disabled||i.value!=='@PING@')return false;\
 b.click();return true;})()",
             ),
             10,
@@ -3429,26 +3429,15 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn start_shutdown_fixture(bridge: &Bridge) -> (tempfile::TempDir, TaskId) {
-        let (dir, settings) = fixture();
-        fs::write(
-            &settings.executable,
-            r#"#!/bin/sh
-read -r _init
-read -r _probe
-printf '%s\n' '{"type":"process_start","seq":0,"version":"1.50.0"}'
-printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
-exec sleep 60
-"#,
-        )
-        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let id = tauri::async_runtime::block_on(async {
             bridge
                 .managed
                 .start(
                     Config {
-                        chela: settings.executable,
-                        cwd: settings.working_directory,
-                        model: settings.model,
+                        chela: crate::life::native_fixture(),
+                        cwd: dir.path().to_owned(),
+                        model: "hold".into(),
                         port: 0,
                         ui_dir: Some(dir.path().to_owned()),
                         launch_env: None,
@@ -3628,25 +3617,16 @@ exec sleep 60
         }
     }
 
-    /// Private fixture: a real child that records its pid and idles ignoring EOF, kept pending
-    /// (no handshake); only the stop path removes it. Linux: `/proc/<pid>` proves the reap.
+    /// Complete the handshake without activating: End still owns a prepared startup.
+    /// Linux: `/proc/<pid>` proves the reap.
     #[cfg(target_os = "linux")]
-    #[test]
-    fn an_end_while_starting_stops_and_reaps_the_prepared_child() {
-        use std::os::unix::fs::PermissionsExt;
+    #[tokio::test]
+    async fn an_end_while_starting_stops_and_reaps_the_prepared_child() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let pidfile = dir.path().join("pid");
-        let script = dir.path().join("fake-chela");
-        let body = format!(
-            "#!/bin/sh\necho $$ > '{}'\nexec sleep 30\n",
-            pidfile.display()
-        );
-        std::fs::write(&script, body).expect("write fixture");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).expect("chmod");
         let cfg = Config {
-            chela: script,
+            chela: crate::life::native_fixture(),
             cwd: dir.path().into(),
-            model: "smoke-model".into(),
+            model: "hold".into(),
             port: 0,
             ui_dir: None,
             launch_env: None,
@@ -3656,18 +3636,17 @@ exec sleep 60
             .prepare(|| app::prepare(cfg))
             .expect("prepare")
             .expect("idle");
-        let mut pid = String::new();
-        for _ in 0..100 {
-            pid = std::fs::read_to_string(&pidfile).unwrap_or_default();
-            if pid.ends_with('\n') {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let proc = format!("/proc/{}", pid.trim());
+        let ready = tokio::time::timeout(Duration::from_secs(5), pending.ready())
+            .await
+            .expect("startup handshake timed out")
+            .expect("child handshake failed");
+        let pid = fs::read_to_string(dir.path().join("owned-pids"))
+            .expect("child published its PID before the handshake");
+        let pid: u32 = pid.trim().parse().expect("one child PID");
+        let proc = format!("/proc/{pid}");
         assert!(
-            !pid.trim().is_empty() && Path::new(&proc).exists(),
-            "child never ran"
+            Path::new(&proc).exists(),
+            "prepared child must still be alive"
         );
         let Stop::Startup(s) = l.end() else { panic!() };
         let end = s.stop_blocking(EXIT_WAIT);
@@ -3680,7 +3659,7 @@ exec sleep 60
             matches!(l.end(), Stop::Nothing),
             "a replayed end stops nothing"
         );
-        drop(pending);
+        drop(ready);
     }
 
     #[test]
@@ -4015,15 +3994,27 @@ exec sleep 60
         }
     }
 
-    /// Drift tripwire: the round-trip script names the real Chat markup. The smoke arm, not
-    /// this text match, is the proof that it drives the rendered composer.
+    /// Drift tripwire: both smoke scripts target the Send marker on the real composer.
+    /// The smoke arm, not this text match, proves that they drive the rendered composer.
     #[cfg(debug_assertions)]
     #[test]
     fn the_roundtrip_script_targets_the_real_composer() {
         let chat = include_str!("../../../ui/src/chat/Chat.tsx");
         assert!(chat.contains("id=\"composer-input\"") && chat.contains("role=\"log\""));
+        assert!(chat.contains("<ComposerPrimitive.Root data-composer "));
+        let (_, send_button) = chat.split_once("<ComposerPrimitive.Send ").unwrap();
+        let (send_button, _) = send_button.split_once("</ComposerPrimitive.Send>").unwrap();
+        let (attribute, value) = ("data-task-action", "chat-send");
+        assert!(send_button.contains(&format!(r#"{attribute}="{value}""#)));
+        let selector = format!("f.querySelector('button[{attribute}={value}]')");
         let (ready, send, reply) = (ROUNDTRIP[0].1, ROUNDTRIP[1].1, ROUNDTRIP[2].1);
-        assert!(ready.contains("composer-input") && send.contains("b.click()"));
+        assert!(ready.contains("composer-input"));
+        let reload = super::reload_steps("ping", "pong");
+        for script in [send, reload[1].1.as_str()] {
+            assert!(script.contains("composer-input"));
+            assert!(script.contains("i.closest('[data-composer]')"));
+            assert!(script.contains(&selector) && script.contains("b.click()"));
+        }
         assert!(reply.contains("==='native round-trip pong 7f3a'"));
     }
 

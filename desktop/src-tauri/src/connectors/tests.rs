@@ -449,18 +449,22 @@ fn a_picked_file_belongs_to_one_session_one_purpose_and_the_same_file() {
     assert_eq!(table.get(999, 7, FilePurpose::Token), None);
     assert!(table.items.len() <= KEPT_MAX);
     // The file at the picked path was swapped for another one: its identity no longer matches.
-    fs::remove_file(&a_path).unwrap();
-    let again = table.remember(7, FilePurpose::Token, regular(dir.path(), "d"));
-    let swapped = table
-        .items
-        .iter()
-        .find(|p| p.id == again)
-        .unwrap()
-        .path
-        .clone();
+    let swapped = regular(dir.path(), "d");
+    let again = table.remember(7, FilePurpose::Token, swapped.clone());
     fs::remove_file(&swapped).unwrap();
-    fs::write(dir.path().join("other"), "y").unwrap();
-    fs::rename(dir.path().join("other"), &swapped).unwrap();
+    assert!(table.get(again, 7, FilePurpose::Token).is_none());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let pick = table.items.iter().find(|p| p.id == again).unwrap();
+        let original = pick.pin.as_ref().unwrap().metadata().unwrap();
+        assert_eq!(
+            original.nlink(),
+            0,
+            "the pick still pins the unlinked inode"
+        );
+    }
+    fs::write(&swapped, "y").unwrap();
     assert_eq!(
         table.get(again, 7, FilePurpose::Token),
         None,
@@ -871,10 +875,10 @@ mod runs {
     }
 
     #[test]
-    fn a_picked_file_goes_to_chela_as_a_path_and_is_never_opened_here() {
+    fn a_picked_file_goes_to_chela_as_a_path_without_a_content_read_here() {
         let fake = Fake::new();
         fake.answer("list", 0, r#"{"servers":[]}"#);
-        // A path whose content cannot be read: if this side opened it, the read would fail or block.
+        // The desktop must not need read permission, even if it pins an inode for metadata.
         let dir = tempfile::tempdir().unwrap();
         let token = regular(dir.path(), "token.txt");
         fs::set_permissions(&token, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();

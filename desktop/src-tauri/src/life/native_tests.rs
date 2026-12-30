@@ -1,4 +1,4 @@
-use super::{Activated, Life, Stop, TaskAdmission, drain_stops};
+use super::{Activated, Life, Stop, TaskAdmission, drain_stops, native_fixture};
 use chela_bridge::app::{ChildObservation, Config, Startup, TaskServer, TaskStart, Teardown};
 use std::{
     fs,
@@ -13,25 +13,10 @@ async fn quit_can_stop_a_live_peer_and_observe_a_detached_close() {
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
-    let fixture = scratch.path().join("fixture-chela");
-    fs::write(
-        &fixture,
-        r#"#!/bin/sh
-for directory do :; done
-cd "$directory" || exit 1
-IFS= read -r _init && IFS= read -r _probe || exit 1
-printf '%s\n' "$$" >> owned-pids
-printf '%s\n' '{"type":"process_start","seq":0,"version":"1.50.0"}'
-printf '%s\n' '{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}'
-while IFS= read -r _command; do :; done
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
     let ui = scratch.path().join("ui");
     fs::create_dir(&ui).unwrap();
     let config = Config {
-        chela: fixture,
+        chela: native_fixture(),
         cwd: scratch.path().into(),
         model: "fixture".into(),
         port: 0,
@@ -90,29 +75,33 @@ while IFS= read -r _command; do :; done
         detached.observe_until(Instant::now()),
         Teardown::TimedOut
     ));
-    closing_driver.request_child_stop();
-    let deadline = Instant::now() + Duration::from_secs(4);
-    let outcomes = drain_stops(
-        stops,
-        deadline,
-        |stop| match stop {
-            Stop::Running(driver) => driver.request_child_stop(),
-            _ => panic!("expected the second running child"),
-        },
-        || {
-            owner.close();
-            server.shutdown_blocking();
-        },
-        |stop, deadline| match stop {
-            Stop::Running(driver) => driver.stop_until(deadline),
-            _ => panic!("expected the second running child"),
-        },
-    );
-    assert!(matches!(outcomes.as_slice(), [Teardown::Exited(_)]));
-    assert!(matches!(
-        detached.observe_until(deadline),
-        Teardown::Exited(_)
-    ));
+    let (outcomes, detached_end) = tokio::task::spawn_blocking(move || {
+        // The blocking Quit wait must not take the runtime off the drivers that
+        // deliver end/interrupt and EOF to these cooperative children.
+        closing_driver.request_child_stop();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let outcomes = drain_stops(
+            stops,
+            deadline,
+            |stop| match stop {
+                Stop::Running(driver) => driver.request_child_stop(),
+                _ => panic!("expected the second running child"),
+            },
+            || {
+                owner.close();
+                server.shutdown_blocking();
+            },
+            |stop, deadline| match stop {
+                Stop::Running(driver) => driver.stop_until(deadline),
+                _ => panic!("expected the second running child"),
+            },
+        );
+        (outcomes, detached.observe_until(deadline))
+    })
+    .await
+    .unwrap();
+    assert!(matches!(outcomes.as_slice(), [Teardown::Exited(status)] if status.success()));
+    assert!(matches!(detached_end, Teardown::Exited(status) if status.success()));
     assert!(
         pids.iter()
             .all(|pid| !Path::new(&format!("/proc/{pid}")).exists())
