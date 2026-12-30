@@ -742,6 +742,7 @@ async fn replace_chela(
     replacing: &Arc<crate::child_owner::Replacing>,
     input: &mut Input,
     lines: &mut mpsc::Receiver<(serde_json::Value, bool)>,
+    usage: &watch::Sender<Usage>,
     changer: &Changer,
     model: &str,
     session: &SessionId,
@@ -751,7 +752,12 @@ async fn replace_chela(
     let Some(old) = slot.upgrade().map(|slot| slot.current()) else {
         return Replaced::Lost;
     };
-    let _ = tokio::time::timeout(CLOSE_WAIT, close_input(input, lines)).await;
+    if tokio::time::timeout(CLOSE_WAIT, close_input(input, lines))
+        .await
+        .is_err()
+    {
+        usage.send_if_modified(Usage::output_lost);
+    }
     if observe(&old, CLOSE_WAIT).await == Teardown::TimedOut
         && let Some(slot) = slot.upgrade()
     {
@@ -798,8 +804,8 @@ fn read_events(
     let reader = AbortOnDrop(tokio::spawn(async move {
         while let Some(event) = chela.next_event_with_origin().await {
             // Count at the source, including the old process's tail drained during a Safety restart.
+            usage.send_if_modified(|totals| totals.observe(&event.0));
             if event.0["type"] == "provider_usage" {
-                usage.send_if_modified(|totals| totals.observe(&event.0));
                 continue;
             }
             if tx.send(event).await.is_err() {
@@ -1263,9 +1269,6 @@ async fn drive(
         }
         if event == SANDBOX_NOTICE {
             state.sandbox_unavailable.send_replace(true); // before the broadcast: late joiners read it
-        }
-        if matches!(event, UiEvent::HelperStarted { .. }) {
-            state.usage.send_if_modified(Usage::helper_started);
         }
         // The producer, not a subscriber of the broadcast (#488): a lagging subscriber would leave holes.
         if let Some(journal) = &state.journal {
@@ -1826,6 +1829,7 @@ async fn drive(
             &replacing,
             &mut input,
             &mut lines,
+            &state.usage,
             c,
             &model,
             &session_id,

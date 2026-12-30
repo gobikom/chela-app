@@ -62,8 +62,11 @@ test("token usage fits the model menu at 960×640 with large text", async ({ pag
   const read = menu.locator("dt", { hasText: th["model.usage_read"] }).locator("xpath=../dd");
   await expect(read).toHaveText(new Intl.NumberFormat("th").format(Number.MAX_SAFE_INTEGER));
   const tail = menu.getByText(th["model.usage_helpers"]);
-  await tail.scrollIntoViewIfNeeded();
-  await expect(tail).toBeInViewport();
+  await expect(tail).not.toBeInViewport();
+  await expect(async () => { // smooth scrolling: press until the end is reached
+    await page.keyboard.press("PageDown");
+    await expect(tail).toBeInViewport({ ratio: 1, timeout: 500 });
+  }).toPass();
   expect(await menu.evaluate((el) => {
     const box = el.getBoundingClientRect();
     return box.top >= 0 && box.bottom <= innerHeight && el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight;

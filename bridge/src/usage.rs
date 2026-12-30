@@ -32,18 +32,23 @@ impl Usage {
         })
     }
 
-    /// Before the first count, remember a helper without waking the sockets.
-    pub(crate) fn helper_started(&mut self) -> bool {
-        !std::mem::replace(&mut self.helpers, true) && self.counted
+    /// Some of chela's output was never read, so a call may be missing from the totals.
+    pub(crate) fn output_lost(&mut self) -> bool {
+        !std::mem::replace(&mut self.missing, true) && self.counted
     }
 
     /// Returns whether the visible snapshot changed. Malformed counts invalidate the whole call.
     /// Chela's optional input buckets don't overlap; only add numbers it actually reported.
     pub(crate) fn observe(&mut self, event: &Value) -> bool {
-        if event["type"] != "provider_usage" {
-            return false; // turn_end repeats these calls; never add it
-        }
         let before = *self;
+        match event["type"].as_str() {
+            Some("provider_usage") => {}
+            Some("subagent_start") => {
+                self.helpers = true;
+                return self.counted && *self != before;
+            }
+            _ => return false, // turn_end repeats these calls; never add it
+        }
         let mut counts = [0; 4];
         let mut reported = false;
         for (count, key) in counts.iter_mut().zip([
@@ -65,13 +70,16 @@ impl Usage {
         if reported {
             self.counted = true;
             let [input, cache_creation, cache_read, output] = counts;
-            self.read = self
+            let read = self
                 .read
                 .saturating_add(input)
                 .saturating_add(cache_creation)
-                .saturating_add(cache_read)
-                .min(MAX_TOTAL);
-            self.written = self.written.saturating_add(output).min(MAX_TOTAL);
+                .saturating_add(cache_read);
+            let written = self.written.saturating_add(output);
+            // A capped total is too low, and says so.
+            self.missing |= read > MAX_TOTAL || written > MAX_TOTAL;
+            self.read = read.min(MAX_TOTAL);
+            self.written = written.min(MAX_TOTAL);
         }
         self.counted && *self != before
     }
@@ -106,7 +114,7 @@ mod tests {
     fn missing_waits_for_a_count_and_stays_set() {
         let mut usage = Usage::new(true);
         assert!(!usage.observe(&json!({"type":"provider_usage","usage_missing":true})));
-        assert!(!usage.helper_started());
+        assert!(!usage.observe(&json!({"type":"subagent_start"})));
         assert_eq!(usage.event(), None);
         assert!(usage.observe(&json!({"type":"provider_usage","input_tokens":0})));
         assert_eq!(
@@ -121,7 +129,7 @@ mod tests {
         );
         assert!(!usage.observe(&json!({"type":"provider_usage","usage_missing":true})));
         assert!(!usage.observe(&json!({"type":"provider_usage","input_tokens":0})));
-        assert!(!usage.helper_started());
+        assert!(!usage.observe(&json!({"type":"subagent_start"})));
         assert!(
             usage.observe(&json!({"type":"provider_usage","output_tokens":2,"usage_missing":true}))
         );
@@ -143,7 +151,31 @@ mod tests {
         let mut usage = Usage::default();
         let huge = json!({"type":"provider_usage","input_tokens":u64::MAX,"cache_read_input_tokens":u64::MAX,"output_tokens":u64::MAX});
         assert!(usage.observe(&huge));
-        assert_eq!((usage.read, usage.written), (MAX_TOTAL, MAX_TOTAL));
+        assert_eq!(
+            (usage.read, usage.written, usage.missing),
+            (MAX_TOTAL, MAX_TOTAL, true)
+        );
         assert!(!usage.observe(&huge));
+        for key in ["input_tokens", "output_tokens"] {
+            let mut usage = Usage::default();
+            assert!(usage.observe(&json!({"type":"provider_usage",key:MAX_TOTAL})));
+            assert!(!usage.missing, "the largest exact total is not capped");
+            assert!(usage.observe(&json!({"type":"provider_usage",key:1})));
+            assert!(usage.missing);
+        }
+    }
+
+    #[test]
+    fn a_later_helper_and_lost_output_each_change_the_snapshot_once() {
+        let mut usage = Usage::default();
+        assert!(!usage.output_lost());
+        let mut usage2 = Usage::default();
+        for totals in [&mut usage, &mut usage2] {
+            assert!(totals.observe(&json!({"type":"provider_usage","input_tokens":5})));
+        }
+        assert!(usage.missing && !usage.output_lost());
+        assert!(usage2.output_lost() && usage2.missing);
+        assert!(usage2.observe(&json!({"type":"subagent_start"})) && usage2.helpers);
+        assert!(!usage2.observe(&json!({"type":"subagent_start"})));
     }
 }

@@ -620,11 +620,6 @@ async fn serve_controller<S, E>(
     {
         return;
     }
-    if let Some(frame) = usage_frame(&mut usage)
-        && socket.send(Message::text(frame)).await.is_err()
-    {
-        return;
-    }
     // Without its approval channel (chela#1008): tell each socket once,
     // on attach only (Activity is not cleared on lag, so a resend there would duplicate it).
     if info.no_approval_notice
@@ -646,6 +641,11 @@ async fn serve_controller<S, E>(
             .send(Message::text(to_json(&SANDBOX_NOTICE)))
             .await
             .is_err()
+    {
+        return;
+    }
+    if let Some(frame) = usage_frame(&mut usage)
+        && socket.send(Message::text(frame)).await.is_err()
     {
         return;
     }

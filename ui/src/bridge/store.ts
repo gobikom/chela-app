@@ -665,6 +665,7 @@ export function createTaskStore(): TaskStore {
         activity: [],
         approvalStatus: null,
         changes: null,
+        usage: null, // sent again on attach; an old count must not look current
         preview: null,
         previewOut: null,
         previewNext: null,

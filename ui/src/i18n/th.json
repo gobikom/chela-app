@@ -946,7 +946,7 @@
   "model.usage_title": "การใช้งานของแชทนี้",
   "model.usage_continued": "ตั้งแต่กลับมาทำแชทนี้ต่อ",
   "model.usage_read": "AI อ่านไป",
-  "model.usage_written": "AI เขียนตอบ",
+  "model.usage_written": "AI เขียนไป",
   "model.usage_unit": "นับเป็นโทเคน (ข้อความชิ้นเล็กๆ)",
   "model.usage_missing": "บางคำตอบไม่ได้ส่งตัวเลขมา ตัวเลขจริงจึงอาจสูงกว่านี้",
   "model.usage_helpers": "ไม่รวมการใช้งานของผู้ช่วย",

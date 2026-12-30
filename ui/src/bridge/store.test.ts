@@ -11,8 +11,10 @@ it("replaces token totals per task, including after reconnect, without storing t
   const { apply, setConnection } = useStore.getState();
   expect(useStore.getState().usage).toBeNull();
   apply(event);
+  expect(useStore.getState().usage).toMatchObject({ read: 100 });
   setConnection("closed");
   setConnection("open");
+  expect(useStore.getState().usage).toBeNull();
   apply({ ...event, read: 200, missing: true });
   expect(useStore.getState().usage).toEqual({ read: 200, written: 5, missing: true, helpers: false, continued: true });
   expect(savedMessages(useStore.getState())).toEqual([]);

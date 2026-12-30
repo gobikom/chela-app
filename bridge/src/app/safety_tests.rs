@@ -167,6 +167,7 @@ done
 # A side call may finish after turn_end, in the old process's drain.
 if [ "$level" = workspace-write ] && [ -e "$D/token-tail" ]; then
     say '"type":"provider_usage","side_call":true,"input_tokens":3,"output_tokens":1'
+    say '"type":"subagent_start","call_id":"late"'
 fi
 echo $$ >> "$D/eof"
 # A chela that does not end when its input does.
@@ -418,24 +419,38 @@ fn frame(event: &UiEvent) -> Value {
 async fn token_totals_survive_a_safety_restart_without_counting_turn_end() {
     let mut task = Task::start(&["token-tail"], false).await;
     assert_eq!(task.handle.usage.borrow().event(), None);
-    let expected = |read, written| {
+    let expected = |read, written, helpers| {
         Some(UiEvent::TaskUsage {
             read,
             written,
             missing: false,
-            helpers: false,
+            helpers,
             continued: false,
         })
     };
     task.prompt("TOKEN-USAGE").await;
     task.turn_ends().await;
-    assert_eq!(task.handle.usage.borrow().event(), expected(10, 2));
+    assert_eq!(task.handle.usage.borrow().event(), expected(10, 2, false));
     task.pick(AllowAll).await;
     task.changed_to("allow-all").await;
-    assert_eq!(task.handle.usage.borrow().event(), expected(13, 3));
+    assert_eq!(task.handle.usage.borrow().event(), expected(13, 3, true));
     task.prompt("TOKEN-USAGE again").await;
     task.turn_ends().await;
-    assert_eq!(task.handle.usage.borrow().event(), expected(23, 5));
+    assert_eq!(task.handle.usage.borrow().event(), expected(23, 5, true));
+}
+
+/// Closed before its output ended: a call it never got to tell of may be missing.
+#[tokio::test]
+async fn token_totals_say_so_when_the_old_chela_had_to_be_killed() {
+    let mut task = Task::start(&["deaf"], false).await;
+    task.prompt("TOKEN-USAGE").await;
+    task.turn_ends().await;
+    let missing =
+        |task: &Task| frame(&task.handle.usage.borrow().event().unwrap())["missing"] == true;
+    assert!(!missing(&task));
+    task.pick(AllowAll).await;
+    task.changed_to("allow-all").await;
+    assert!(missing(&task));
 }
 
 #[tokio::test]
