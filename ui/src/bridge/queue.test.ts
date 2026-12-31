@@ -787,6 +787,32 @@ describe("Send now from the waiting list", () => {
     expect(s.said?.key).toBe("queue.steerUncertain");
   });
 
+  const reconnect = (steer: { steer_request?: string }) => {
+    task.getState().setConnection("closed");
+    task.getState().setConnection("open");
+    task.getState().apply({ type: "task_info", folder: "~/a", sandbox: "workspace-write", model: null, provider: "chatgpt", can_steer: true, ...steer } as never);
+  };
+
+  it("keeps the row as unsure when the bridge no longer knows its request after a reconnect", () => {
+    const { id, sent } = steering();
+    reconnect({});
+    const s = queue.store.getState();
+    expect(s.steer).toBeNull();
+    expect(s.paused).toBe("lost");
+    expect(s.items[0]).toMatchObject({ id, uncertainSteer: sent[0]!.request });
+    expect(s.said?.key).toBe("queue.steerUncertain");
+    step();
+    expect(log).toEqual([]);
+  });
+
+  it("keeps waiting for the outcome when the bridge still has its request after a reconnect", () => {
+    const { id, sent } = steering();
+    reconnect({ steer_request: sent[0]!.request });
+    const s = queue.store.getState();
+    expect(s.steer).toMatchObject({ rowId: id, request: sent[0]!.request });
+    expect(s.items[0]).not.toHaveProperty("uncertainSteer");
+  });
+
   const PENDING = { sandbox: "read-only", ask: false } as SafetyLevel;
   /** Each fact alone must stop "Send now"; without any of them it goes. */
   const guards: [string, () => void][] = [
@@ -794,7 +820,7 @@ describe("Send now from the waiting list", () => {
     ["Stop was pressed", () => task.setState({ stopSent: true })],
     ["the reply failed", () => task.setState({ failure: "unknown" })],
     ["chela has stopped", () => task.setState({ stopped: "ended" as never })],
-    ["the connection is lost", () => task.setState({ connection: "lost" as never })],
+    ["the connection is lost", () => task.setState({ connection: "closed" })],
     ["the task is not told yet", () => task.setState({ steerReady: false })],
     ["this chela cannot", () => task.setState({ taskInfo: { sandbox: "workspace-write", askCommands: true, canSteer: false } as never })],
     ["another one is open", () => task.setState({ steerRequest: "a".repeat(32) })],
