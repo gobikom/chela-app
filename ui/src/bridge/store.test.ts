@@ -1099,10 +1099,20 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(useStore.getState().lastEnd).toBe("failed");
   });
 
-  it("an error end alone also discards the preview", () => {
+  it("a reset clears the preview of an older reply too", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "old" });
+    useStore.getState().addUser("next", "queued");
+    apply({ type: "text_delta", text: "new" });
+    useStore.getState().noteStop();
+    apply({ type: "text_delta_reset" });
+    expect(useStore.getState().messages.map((m) => [m.preview, m.withdrawn])).toEqual([[undefined, undefined], [undefined, undefined], ["new", true]]);
+  });
+
+  it.each(["error", "done_failure", "context_exhausted"])("the failure end %s alone also discards the preview", (stop_reason) => {
     apply({ type: "turn_started" });
     apply({ type: "text_delta", text: "discard this" });
-    apply({ type: "turn_ended", stop_reason: "error" });
+    apply({ type: "turn_ended", stop_reason });
     expect(reply()).toMatchObject({ text: "", incomplete: true });
   });
 

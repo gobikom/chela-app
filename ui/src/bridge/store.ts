@@ -862,11 +862,9 @@ export function createTaskStore(): TaskStore {
             return { ...(s.replyFinal && { replyFinal: false }), ...(s.phase !== null && { phase: null }) };
           case "text_delta_reset": {
             const at = lastAssistantIndex(s.messages);
-            const reply = s.messages[at];
-            if (reply?.preview === undefined || reply.withdrawn) return {};
-            // Stop withdraws the attempt without hiding it; a retry, if any, starts from scratch.
-            const reset = s.stopSent ? { ...reply, withdrawn: true as const } : withoutPreview(reply);
-            return { messages: s.messages.map((m, i) => i === at ? reset : m) };
+            if (!s.messages.some((m) => m.preview !== undefined)) return {};
+            // Stop withdraws the attempt without hiding it; a retry, if any, starts from scratch. An older reply never keeps one.
+            return { messages: s.messages.map((m, i) => m.preview === undefined ? m : i === at && s.stopSent ? { ...m, withdrawn: true as const } : withoutPreview(m)) };
           }
           case "tool_started": {
             if (!s.running || s.steps.some((st) => st.id === event.id)) return {};
@@ -928,7 +926,7 @@ export function createTaskStore(): TaskStore {
           case "turn_ended":
             // chela skipped a prompt that repeats the one just sent: no turn ran, so the person is told by one fixed line (the refusal line's place), never by chela's text.
             // With no turn running: either the second end of one already ended (expected once), or a prompt chela ended without starting.
-            return { ...(s.running ? { endDue: event.stop_reason === "error" } : s.endDue ? { endDue: false } : { strayEnds: s.strayEnds + 1 }), ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now, event.stop_reason !== "error"), helpers: stopHelpers(s.helpers, now, CLEAN.has(event.stop_reason) && s.failure === null && !s.stopSent), ...(event.stop_reason === "duplicate_skipped" && { error: "duplicate_skipped" }) };
+            return { ...(s.running ? { endDue: event.stop_reason === "error" } : s.endDue ? { endDue: false } : { strayEnds: s.strayEnds + 1 }), ...endTurn(s, CLEAN.has(event.stop_reason), event.stop_reason, now, CLEAN.has(event.stop_reason) || event.stop_reason === "interrupted"), helpers: stopHelpers(s.helpers, now, CLEAN.has(event.stop_reason) && s.failure === null && !s.stopSent), ...(event.stop_reason === "duplicate_skipped" && { error: "duplicate_skipped" }) };
           case "turn_failed":
             // Not running (the turn already ended locally, e.g. after a reconnect): still show it, as Activity.
             return s.running

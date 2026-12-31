@@ -843,6 +843,8 @@ pub(super) struct Replayed {
     pub(super) messages: Vec<StoredMessage>,
     /// Identified user records, indexed by their position in `messages`.
     pub(super) prompts: BTreeMap<String, usize>,
+    /// Positions in `messages` of the replies whose turn failed: the page's unfinished text never extends them.
+    pub(super) failed: BTreeSet<usize>,
     pub(super) too_long: bool,
     /// It ends before the task did: a failed write or the cap.
     pub(super) short: bool,
@@ -884,6 +886,7 @@ impl Replayed {
                     .get(at + 2)
                     .is_none_or(|m| m.role == Role::User);
                 if one_reply
+                    && !self.failed.contains(&(at + 1))
                     && let Some(page) = entry.messages.get(page_at + 1)
                     && page.role == Role::Assistant
                     && page.incomplete
@@ -953,6 +956,7 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
         last_t: head.t,
         messages: Vec::new(),
         prompts: BTreeMap::new(),
+        failed: BTreeSet::new(),
         too_long: false,
         short: false,
     };
@@ -988,6 +992,9 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
             Kind::Turn => {
                 if line.end != Some(End::Clean) && turn_open {
                     mark_incomplete(&mut out.messages, reply_open);
+                    if line.end == Some(End::Failed) {
+                        out.failed.insert(out.messages.len() - 1);
+                    }
                 }
                 (turn_open, reply_open) = (false, false);
             }

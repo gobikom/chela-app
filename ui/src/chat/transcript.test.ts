@@ -20,6 +20,16 @@ it("uses the task's custom name as the heading", () => {
   expect(buildTranscript({ number: 3, name: "Invoices", messages: msgs, date }).startsWith("# Invoices\n")).toBe(true);
 });
 
+it("says that a cut reply may be incomplete, and only a reply", () => {
+  const date = new Date(2026, 0, 2);
+  const text = buildTranscript({ number: 1, name: null, date, messages: [
+    { id: "1", role: "user", text: "Q", incomplete: true },
+    { id: "2", role: "assistant", text: "half", incomplete: true },
+    { id: "3", role: "assistant", text: "whole" },
+  ] });
+  expect(text).toContain("## You\n\nQ\n\n## chela\n\nhalf\n\n_Reply may be incomplete._\n\n## chela\n\nwhole\n");
+});
+
 it("leaves out empty replies (a failed turn's marker carries no text)", () => {
   const text = buildTranscript({ number: 1, name: null, messages: msgs, date });
   expect(text.match(/^## chela$/gm)).toHaveLength(1);

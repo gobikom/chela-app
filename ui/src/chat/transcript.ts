@@ -33,7 +33,8 @@ export function buildTranscript(input: { number: number; name: string | null; me
   for (const message of transcriptMessages(input.messages)) {
     // An imported chat attached to a prompt is context, never saved: only a one-line note says it was there.
     const attached = message.note ? `\n\n_${message.note === "closed" ? "Earlier chat attached" : `Imported chat attached (${message.note === "codex" ? "Codex" : "Claude Code"})`}_` : "";
-    parts.push(`## ${message.role === "user" ? "You" : input.assistant ?? "chela"}\n\n${message.text.trim()}${attached}`);
+    const cut = message.role === "assistant" && message.incomplete ? "\n\n_Reply may be incomplete._" : "";
+    parts.push(`## ${message.role === "user" ? "You" : input.assistant ?? "chela"}\n\n${message.text.trim()}${attached}${cut}`);
   }
   return `${parts.join("\n\n")}\n`;
 }

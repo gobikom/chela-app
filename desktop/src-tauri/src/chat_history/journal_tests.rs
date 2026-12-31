@@ -153,6 +153,19 @@ fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
             3
         );
     }
+    // The journal says the turn failed; the page may not have heard it yet.
+    let mut failed = replayed();
+    failed.failed.insert(1);
+    page.messages[1] = assistant_message("เริ่มแล้ว".into(), true);
+    let merged = failed.with_page(
+        &page,
+        &resume::PagePart {
+            whole: false,
+            prompt_ids: vec![Some(id(1)), None],
+            unsure_prompt_ids: Default::default(),
+        },
+    );
+    assert_eq!(merged[1].text, "เริ่ม");
     // Two replies to one prompt: neither is lengthened.
     page.messages[1] = assistant_message("เริ่มแล้ว".into(), true);
     let mut twice = replayed();
@@ -190,6 +203,31 @@ fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
     let saved = kept(&store, n);
     assert_eq!(saved.messages[5].text, "กำลังตอบ");
     assert!(saved.messages[5].incomplete);
+}
+
+#[test]
+fn only_a_failed_turn_marks_its_reply_as_failed() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    let n = 588;
+    assert_eq!(open(&mut writer, n), None);
+    for line in [
+        user("q1", 1),
+        reply("part", 2),
+        turn(End::Interrupted, 3),
+        user("q2", 4),
+        reply("part", 5),
+        turn(End::Failed, 6),
+        user("q3", 7),
+        turn(End::Failed, 8),
+        user("q4", 9),
+        reply("whole", 10),
+        turn(End::Clean, 11),
+    ] {
+        assert_eq!(put(&mut writer, n, line, false), None);
+    }
+    let replayed = read(&journal_path(&store, n), &id(n)).unwrap();
+    assert_eq!(replayed.failed.into_iter().collect::<Vec<_>>(), [3, 5]);
 }
 
 #[test]

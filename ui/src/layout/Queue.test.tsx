@@ -236,7 +236,27 @@ it.each(["close", "quit"])("what still waits is in the chat saved at %s, marked 
   }
 });
 
-it.each([["close", false], ["close", true], ["quit", true]] as const)("%s saves the visible preview while running (queued: %s)", async (how, queued) => {
+it.each(["close", "quit"])("%s keeps the cut reply when the final tail arrives", async (how) => {
+  const world = app();
+  const u = userEvent.setup();
+  world.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, history_id: "a".repeat(32) });
+  await replying(world, u);
+  world.frame({ type: "text_delta", text: "half an answer\n" });
+  await waitFor(() => expect("__chelaQuitSave" in window).toBe(true));
+  if (how === "quit") act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+  else await u.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
+  world.frame({ type: "managed_prompt_tail" });
+  if (how === "close") {
+    act(() => world.management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+    act(() => world.management.frame({ type: "snapshot", tasks: [] }));
+  }
+  // The save follows the tail: waitFor gives up (1 s) before the drain deadline (2 s).
+  await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
+  const [entry] = vi.mocked(putHistory).mock.calls[0]!;
+  expect(entry.messages!.at(-1)).toEqual({ role: "assistant", text: "half an answer\n", incomplete: true });
+});
+
+it.each([["close", false], ["close", true], ["quit", false], ["quit", true]] as const)("%s saves the visible preview while running (queued: %s)", async (how, queued) => {
   const world = app();
   const u = userEvent.setup();
   world.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, history_id: "a".repeat(32) });
