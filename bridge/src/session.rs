@@ -1693,6 +1693,101 @@ mod tests {
     }
 
     #[test]
+    fn an_open_question_a_summary_or_a_model_switch_each_hold_a_steer_back() {
+        let running = || {
+            let mut s = Session::default();
+            s.on_event(&json!({"type":"turn_start"}));
+            assert!(s.can_steer_reply(1));
+            s
+        };
+        let mut asked = running();
+        asked.on_event(&json!({"type":"approval_request","id":"p","action_hash":"h","tool":"bash","action":"ls"}));
+        assert!(asked.waiting() && !asked.compacting() && !asked.switching());
+        assert!(!asked.can_steer_reply(1));
+
+        let mut summing = running();
+        summing.compact_sent("bridge-compact-1".into(), "c1".into());
+        assert!(!summing.waiting() && !summing.switching());
+        assert!(!summing.can_steer_reply(1));
+
+        let mut switching = running();
+        switching.switch_sent("s1".into(), "m".into());
+        assert!(!switching.waiting() && !switching.compacting());
+        assert!(!switching.can_steer_reply(1));
+    }
+
+    #[test]
+    fn replies_keep_counting_after_chela_is_started_again() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        s.on_event(&json!({"type":"turn_end","stop_reason":"done"}));
+        s.new_process(false);
+        s.on_event(&json!({"type":"turn_start"}));
+        assert!(!s.can_steer_reply(1), "a steer meant for the old reply");
+        assert!(s.can_steer_reply(2));
+    }
+
+    #[test]
+    fn a_fatal_error_returns_an_open_steer_after_the_turn_ends() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        s.steer_sent(
+            "bridge-steer-1".into(),
+            "r1".into(),
+            SteerText("private".into()),
+        );
+        let out = s.on_event(&json!({"type":"error","fatal":true,"code":"turn_failed"}));
+        assert_eq!(
+            serde_json::to_value(&out[out.len() - 2..]).unwrap(),
+            json!([
+                {"type":"turn_ended","stop_reason":"error"},
+                {"type":"steer_result","request":"r1","code":"returned"}
+            ])
+        );
+        assert!(s.view().steer_request.is_none());
+    }
+
+    #[test]
+    fn only_an_applied_steer_is_written_to_the_saved_chat() {
+        use std::sync::{Arc, Mutex};
+        struct Writer(Arc<Mutex<Vec<String>>>);
+        impl crate::journal::Task for Writer {
+            fn user(&self, _: &str, _: Option<crate::journal::Note>, _: Option<&str>) {}
+            fn steer(&self, id: &str, text: &str) {
+                self.0.lock().unwrap().push(format!("{id}:{text}"));
+            }
+            fn reply(&self, _: &str) {}
+            fn turn(&self, _: crate::journal::TurnEnd) {}
+            fn close(&self) {}
+        }
+        struct Host(Arc<Mutex<Vec<String>>>);
+        impl crate::journal::Sink for Host {
+            fn open(&self, _: &str) -> Option<(String, Box<dyn crate::journal::Task>)> {
+                Some(("a".repeat(32), Box::new(Writer(self.0.clone()))))
+            }
+        }
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let journal = crate::journal::Journal::with(&Host(saved.clone()), "~/w").unwrap();
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        for (n, event) in [
+            json!({"type":"input_ack","input_id":"bridge-steer-0","status":"rejected","reason":"not_delivered"}),
+            json!({"type":"steer_applied","input_ids":["bridge-steer-1"]}),
+        ]
+        .iter()
+        .enumerate()
+        {
+            s.steer_sent(
+                format!("bridge-steer-{n}"),
+                format!("r{n}"),
+                SteerText(format!("text {n}")),
+            );
+            assert_eq!(s.on_journaled_event(event, Some(&journal)).len(), 1);
+        }
+        assert_eq!(*saved.lock().unwrap(), ["r1:text 1"]);
+    }
+
+    #[test]
     fn manual_compact_ignores_automatic_counts_and_settles_without_an_ack() {
         let mut session = Session::default();
         let counts =
