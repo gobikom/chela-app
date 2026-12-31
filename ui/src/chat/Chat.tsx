@@ -23,7 +23,7 @@ import type { AttachedFile } from "../bridge/attach";
 import { composeWithFiles } from "./files-prompt";
 import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
-import { SwitchModelProvider } from "../layout/TaskModelMenu";
+import { CompactContext, SwitchModelProvider } from "../layout/TaskModelMenu";
 import { newRequest } from "../bridge/manager-client";
 import { ModelNotes, ModelSwitchStatus } from "./ModelSwitch";
 import { SafetyChangeProvider, SafetyNotes, SafetyStatus, type WithoutAsking } from "./SafetyChange";
@@ -290,6 +290,39 @@ function SendFailed({ held, canRetry, send, onSent, files }: { held: string | nu
   );
 }
 
+function CompactStatus() {
+  const { t, i18n } = useTranslation();
+  const running = useOwner((s) => s.compactRequest !== null);
+  const result = useOwner((s) => s.compactResult);
+  const open = useOwner((s) => s.connection !== "terminal");
+  let words = "";
+  let warn = false;
+  if (result) {
+    const { code, before, after } = result;
+    warn = code === "blocked" || code === "failed" || code === "unknown";
+    if (code === "done" && before !== undefined && after !== undefined) {
+      const number = new Intl.NumberFormat(i18n.resolvedLanguage);
+      // chela can finish without making the chat shorter.
+      words = after < before ? t("chat.compact_saved", { before: number.format(before), after: number.format(after) }) : t("chat.compact_same");
+    } else if (code === "busy" || code === "unavailable") words = t("model.compact_wait");
+    else words = t(`chat.compact_${code === "blocked" ? "failed" : code}`);
+  }
+  return (
+    <div role="status" data-compact-status className={open && (running || words) ? undefined : "sr-only"}>
+      {open && running && <Notice className="mx-4 mb-1" tone="info" title={t("chat.compact_running")}>{t("chat.compact_running_body")}</Notice>}
+      {open && words && <div className={`px-4 pb-1 text-sm ${warn ? "text-warn" : "text-text2"}`}>{words}</div>}
+    </div>
+  );
+}
+
+/** Exact, attachment-free /compact has its own Send path, even when ordinary Send is unavailable. */
+function CompactSend({ enabled, send, children }: { enabled: boolean; send: () => void; children: ReactNode }) {
+  const { t } = useTranslation();
+  const exact = useAuiState((s) => s.composer.text.trim() === "/compact");
+  if (!enabled || !exact) return children;
+  return <Button shape="round" onClick={send}><span className="sr-only">{t("chat.send")}</span><SendGlyph /></Button>;
+}
+
 /** Files but no words: a message still needs text, and Send says so (as Home does) rather than only greying out. */
 function WordsNeeded({ needed, children }: { needed: boolean; children: ReactNode }) {
   const { t } = useTranslation();
@@ -464,15 +497,38 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   changingNow.current = changingSafety;
   // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
   // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
-  const busy = running || waiting;
+  const compacting = useOwner((s) => s.compactRequest !== null);
+  const canCompact = useOwner((s) => s.taskInfo?.canCompact === true && s.stopped === null && s.connection !== "terminal") && interactive;
+  const busy = running || waiting || compacting;
   const convertShown = useReplyConverter(shown, convert);
   // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
   const queue = useQueue();
+  const blocksCompact = (state: ReturnType<typeof owner.getState>, q: ReturnType<typeof queue.store.getState>) =>
+    !interactive || !onlineNow.current || state.connection !== "open" || state.stopped !== null ||
+    state.running || state.compactRequest !== null || approvalWaiting(state, true) || state.asks.length > 0 ||
+    q.owed || q.items.some((item) => item.kind === "message") || state.messages.some((m) => !m.id.startsWith("m-") && (m.awaitingWrite || m.promptStatus === "pending" || m.promptStatus === "held")) ||
+    !!(state.safety?.pending || state.safety?.changing || state.reportedSafety?.pending || state.reportedSafety?.changing || q.asked || (q.wanted && !q.failed));
+  const compactBlocked = useQueueState((q) => blocksCompact(owner.getState(), q));
+  const compactDraft = useRef<{ request: string; text: string } | null>(null);
+  const compactResult = useOwner((s) => s.compactResult);
+  const startCompact = (draft?: string): boolean => {
+    const state = owner.getState();
+    if (state.taskInfo?.canCompact !== true) { state.compactNotSent("unavailable"); return false; }
+    if (blocksCompact(state, queue.store.getState())) { state.compactNotSent("busy"); return false; }
+    const request = newRequest();
+    if (client.send({ type: "compact", request }) === true) {
+      compactDraft.current = draft === undefined ? null : { request, text: draft };
+      state.noteCompact(request);
+      return true;
+    }
+    state.compactNotSent("failed");
+    return false;
+  };
   // A message that would meet a Safety change on its way waits as well (bridge/queue.ts).
   const holding = useQueueState((q) => waitsItsTurn(busy, q) || (!changingSafety && !queue.goesNow()));
   // "After this reply" is said only when there is one: the line can also wait on a change with no reply running.
   const owedReply = useQueueState((q) => q.owed);
-  const addLabel = busy || owedReply ? "queue.add" : "queue.add_waiting";
+  const addLabel = running || waiting || owedReply ? "queue.add" : "queue.add_waiting";
   const [queueFull, setQueueFull] = useState(false);
   const waiting_count = useQueueState((q) => q.items.length);
   useEffect(() => { setQueueFull(false); }, [waiting_count]);
@@ -520,6 +576,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const raw = textOf(message);
       const text = raw.trim();
       if (!text) return;
+      if (canCompact && attach.files.length === 0 && text === "/compact") {
+        if (!startCompact(raw)) setTimeout(() => restoreDraft.current?.(raw), 0);
+        return;
+      }
       if (!onlineNow.current || askBlockedNow.current) {
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(raw), 0);
@@ -551,6 +611,16 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       else owner.getState().fail("interrupt_failed");
     },
   });
+
+  // A competing window can make the chat busy between the local check and the bridge's reply.
+  useEffect(() => {
+    const draft = compactDraft.current;
+    if (!draft || !compactResult || compactResult.request !== draft.request) return;
+    compactDraft.current = null;
+    if ((compactResult.code === "busy" || compactResult.code === "unavailable") && runtime.thread.composer.getState().text === "") {
+      void runtime.thread.composer.setText(draft.text);
+    }
+  }, [compactResult, runtime]);
 
   // The first prompt of a task started from Home is the first in its queue, at the level the task was started with: it
   // goes out as every message does. The deck keeps its own copy, silently, until the bridge receipts it. Only a
@@ -696,7 +766,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     else if (command.type === "cancel_safety") queue.cancel(sendSafety);
     else if (command.type === "dismiss_safety") return queue.dismiss(sendSafety);
     else {
-      const stops = command.type === "safety_now" && owner.getState().running;
+      const state = owner.getState();
+      const stops = command.type === "safety_now" && (state.running || state.compactRequest !== null);
       const sent = sendSafety(command);
       // "Stop and change now" is a Stop: what waits is not sent by itself after it.
       if (sent && stops) queue.pause("stopped");
@@ -780,6 +851,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
       <SwitchModelProvider send={pickModel}>
+      <CompactContext.Provider value={canCompact ? { blocked: compactBlocked, start: startCompact } : null}>
       <SafetyChangeProvider send={pickSafety}>
       <ThreadPrimitive.Root className="relative flex h-full flex-col">
         <DropOverlay attach={attach} />
@@ -857,6 +929,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <SafetyStatus composer={composerId} compact={cards.length > 0} />
         {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} level={settledLevel} /></div>}
         <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />
+        <CompactStatus />
         <SendFailed held={sendFailed} canRetry={canRetry} send={sendNow} onSent={() => { setFailedPrompt(null); attach.clear(); }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
@@ -891,8 +964,15 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} /></div>
         </div>
         <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} />
-        {/* While a reply runs the library leaves Enter alone (a new line): here it adds the message to the queue instead. */}
-        <ComposerPrimitive.Root data-composer className={`m-3 shrink-0 ${COMPOSER_BOX}`} onKeyDown={(event) => {
+        <ComposerPrimitive.Root data-composer className={`m-3 shrink-0 ${COMPOSER_BOX}`} onKeyDownCapture={(event) => {
+          if (!canCompact || inputDisabled || attach.files.length !== 0 || (event.target as HTMLElement).id !== composerId ||
+            event.key !== "Enter" || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
+            runtime.thread.composer.getState().text.trim() !== "/compact") return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!event.repeat && startCompact(runtime.thread.composer.getState().text)) void runtime.thread.composer.setText("");
+        }} onKeyDown={(event) => {
+          // While busy the library leaves Enter alone: here it adds the message to the queue instead.
           if (!busy || inputDisabled || event.key !== "Enter" || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
           if ((event.target as HTMLElement).id !== composerId) return;
           event.preventDefault();
@@ -907,6 +987,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             : <ComposerInput id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><AttachContext.Provider value={attach}>{bar}</AttachContext.Provider></div>
+            <CompactSend enabled={canCompact && !inputDisabled && attach.files.length === 0} send={() => {
+              if (startCompact(runtime.thread.composer.getState().text)) void runtime.thread.composer.setText("");
+              document.getElementById(composerId)?.focus();
+            }}>
             {!online || askBlocked || (changingSafety && !holding) ? (
               <TipButton reason={!online ? t("offline.send_reason") : changingSafety ? t("safety.change.changing") : askReason} aria-describedby={online && !changingSafety ? askNoticeId : undefined} side="above-end" className={buttonClasses({ shape: "round" })}>
                 <span className="sr-only">{t("chat.send")}</span>
@@ -932,6 +1016,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                 </ComposerPrimitive.Send>
               </WordsNeeded>
             ) : null}
+            </CompactSend>
             {busy && (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
@@ -946,6 +1031,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         </ComposerPrimitive.Root>
       </ThreadPrimitive.Root>
       </SafetyChangeProvider>
+      </CompactContext.Provider>
       </SwitchModelProvider>
         )}
       </FindProvider>

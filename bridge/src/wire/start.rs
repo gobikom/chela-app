@@ -624,6 +624,7 @@ pub(crate) fn prepare_resumable(
         sandbox,
         channel,
         set_model == Some(true),
+        check.chat_commands,
         check.tool_progress,
         resume.session,
     );
@@ -994,6 +995,7 @@ fn chela_command(
     sandbox: Option<SandboxPreset>,
     channel: Channel,
     set_model: bool,
+    chat_commands: bool,
     tool_progress: bool,
     continuing: Option<&str>,
 ) -> Command {
@@ -1015,6 +1017,9 @@ fn chela_command(
     // opens that frame and no other: no channel, no policy or sandbox change (chela#51).
     if set_model && channel == Channel::Off {
         cmd.arg("--allow-set-model");
+    }
+    if chat_commands && channel == Channel::Off {
+        cmd.arg("--allow-chat-commands");
     }
     if let Some(session) = continuing {
         cmd.args(["--continue", session]);
@@ -1482,6 +1487,7 @@ mod tests {
                         channel,
                         false,
                         false,
+                        false,
                         None,
                     );
                     let args: Vec<&OsStr> = cmd.get_args().collect();
@@ -1533,6 +1539,7 @@ mod tests {
                     None,
                     Channel::Off,
                     false,
+                    false,
                     supports_tool_progress(version),
                     continuing,
                 );
@@ -1569,6 +1576,7 @@ mod tests {
                 channel,
                 set_model,
                 false,
+                false,
                 None,
             );
             cmd.get_args()
@@ -1587,6 +1595,36 @@ mod tests {
                 }
                 assert_eq!(after, before, "{sandbox:?} {channel:?}");
             }
+        }
+    }
+
+    #[test]
+    fn chat_commands_flag_changes_only_the_argv_without_an_approval_channel() {
+        let argv = |channel, chat_commands| {
+            chela_command(
+                Path::new("/x/chela"),
+                Path::new("/x/work"),
+                None,
+                "m",
+                Some(SandboxPreset::WorkspaceWrite),
+                channel,
+                false,
+                chat_commands,
+                false,
+                None,
+            )
+            .get_args()
+            .map(OsStr::to_owned)
+            .collect::<Vec<_>>()
+        };
+        for channel in [Channel::Off, Channel::Host, Channel::Ask] {
+            let before = argv(channel, false);
+            let mut after = argv(channel, true);
+            if channel == Channel::Off {
+                let position = after.iter().position(|arg| arg == "--allow-chat-commands");
+                after.remove(position.expect("the flag is passed"));
+            }
+            assert_eq!(after, before);
         }
     }
 
@@ -1652,6 +1690,7 @@ mod tests {
                 "m",
                 sandbox,
                 channel,
+                false,
                 false,
                 false,
                 None,

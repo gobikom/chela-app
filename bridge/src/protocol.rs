@@ -136,6 +136,10 @@ pub enum UiCommand {
         id: String,
         name: String,
     },
+    /// Manually compact the task's context, without sending a prompt.
+    Compact {
+        request: String,
+    },
     /// Change the task's model from the next turn (chela `set_model`). The host checks `model`
     /// against its own catalog and [`crate::models::switchable`] before anything is written.
     /// Every request is answered with one `UiEvent::ModelSwitchResult` carrying its `request`,
@@ -227,6 +231,7 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         {
             Err("bad_command")
         }
+        UiCommand::Compact { request } if !valid_preview_id(request) => Err("bad_command"),
         UiCommand::SetModel { model, request }
             if crate::models::check(model).is_err() || !valid_preview_id(request) =>
         {
@@ -269,6 +274,20 @@ pub enum ActivityCategory {
 pub struct PendingSwitch {
     pub request: String,
     pub model: String,
+}
+
+/// Manual compaction outcomes. The child supplies no text to the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactCode {
+    Done,
+    Nothing,
+    Blocked,
+    Interrupted,
+    Failed,
+    Unknown,
+    Busy,
+    Unavailable,
 }
 
 /// How a `set_model` request ended: chela's `model_switch_result` codes, the reasons it (or
@@ -626,6 +645,15 @@ pub enum UiEvent {
         model: String,
         provider: Provider,
     },
+    /// The one terminal answer to a manual `compact` command.
+    CompactResult {
+        request: String,
+        code: CompactCode,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        before: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after: Option<u64>,
+    },
     /// The one answer to a `set_model`, with that command's `request`. A switch itself is
     /// reported by `ModelSwitched`.
     ModelSwitchResult {
@@ -818,6 +846,12 @@ pub enum UiEvent {
         /// reattaches, or lost events, takes them from here.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         switch_pending: Vec<PendingSwitch>,
+        /// Present (`true`) when this task's current chela accepts manual compaction.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        can_compact: Option<bool>,
+        /// The one manual compact request still outstanding, if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compact_request: Option<String>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

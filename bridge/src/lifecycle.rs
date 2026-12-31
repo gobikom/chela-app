@@ -10,12 +10,12 @@ use crate::{
     changes::ChangedFiles,
     child_owner::{Observer, Slot, Terminal, Watched},
     protocol::{
-        ModelSwitchCode, PromptFate, SafetyLevel, SafetyOutcome, StopReason, Ticket, UiCommand,
-        UiEvent,
+        CompactCode, ModelSwitchCode, PromptFate, SafetyLevel, SafetyOutcome, StopReason, Ticket,
+        UiCommand, UiEvent,
     },
     safety::{Background, Fresh, LaunchFailed, Relaunch, Replaceable, Safety, SessionId},
-    session::{AUTO_DENY_PREFIX, MODEL_FRAME_PREFIX, ReplyError, Session},
-    start_lists::{Lists, lists_from_start},
+    session::{AUTO_DENY_PREFIX, COMPACT_FRAME_PREFIX, MODEL_FRAME_PREFIX, ReplyError, Session},
+    start_lists::{Lists, can_compact, lists_from_start},
     usage::Usage,
     wire::{Events, Input, SandboxPreset, Wire},
 };
@@ -197,6 +197,8 @@ impl TaskInfo {
             switch_unchecked: lists.switch_unchecked.then_some(true),
             // Added to the frame from the running state (`server::info_frame`).
             switch_pending: Vec::new(),
+            can_compact: lists.can_compact.then_some(true),
+            compact_request: None,
         }
     }
 }
@@ -287,6 +289,7 @@ pub(crate) struct Published {
     pub(crate) no_approval_notice: bool,
     /// The model chela was started with, when the model can be changed during the task.
     pub(crate) switch_from: Option<String>,
+    pub(crate) can_compact: bool,
 }
 
 fn published(info: &TaskInfo, approval_channel: bool, counts: Counts, lists: &Lists) -> Published {
@@ -295,6 +298,7 @@ fn published(info: &TaskInfo, approval_channel: bool, counts: Counts, lists: &Li
         no_approval_notice: !approval_channel
             && info.sandbox != Some(crate::wire::SandboxPreset::AllowAll),
         switch_from: lists.switch_from.clone(),
+        can_compact: lists.can_compact,
     }
 }
 
@@ -1209,6 +1213,16 @@ async fn supervise(
         && e.is_panic()
     {
         tracing::error!("driver task panicked: {e}");
+        let compact_request = state.turn.borrow().compact_request.clone();
+        if let Some(request) = compact_request {
+            state.turn.send_modify(|turn| turn.compact_request = None);
+            let _ = out.send(UiEvent::CompactResult {
+                request,
+                code: CompactCode::Unknown,
+                before: None,
+                after: None,
+            });
+        }
         let reason = StopReason::DriverFailed;
         state.stopped.send_replace(Some(reason));
         let _ = out.send(UiEvent::AgentStopped { reason });
@@ -1379,6 +1393,27 @@ async fn drive(
             }
         }
     };
+    let compact_refusal = |request, code| {
+        emit(UiEvent::CompactResult {
+            request,
+            code,
+            before: None,
+            after: None,
+        });
+    };
+    // With admission sealed and the receiver drained, settle compacts that were never written.
+    let refuse_queued_compacts = |backlog: &mut VecDeque<UiCommand>, pending: Option<&str>| {
+        backlog.retain(|command| {
+            if let UiCommand::Compact { request } = command {
+                if pending != Some(request.as_str()) {
+                    compact_refusal(request.clone(), CompactCode::Unavailable);
+                }
+                false
+            } else {
+                true
+            }
+        });
+    };
     let unsure = |in_flight: &mut Vec<(String, Option<Ticket>)>| {
         for (_, ticket) in in_flight.drain(..) {
             tell(ticket, PromptFate::Unsure);
@@ -1405,11 +1440,10 @@ async fn drive(
         let waiting_change = changer
             .as_ref()
             .is_some_and(|c| c.safety.pending().is_some());
-        // While a change waits, every message waits with it: it goes out after the change, at the
-        // new level. This is the same "a change is pending" that the check below acts on, so
-        // nothing that keeps the change waiting can let a message through to the old process.
-        // Once chela has stopped nothing would ever release it, so nothing is held.
-        let holding = waiting_change && !stopped;
+        // While a Safety change waits, prompts go out only after the change, at the new level.
+        // Compaction also holds prompts so that no turn can overlap its uncorrelated reply.
+        // Once chela has stopped nothing would ever release a held prompt.
+        let holding = (waiting_change || session.compacting()) && !stopped;
         let monitor_end = background
             .next_end(tokio::time::Instant::now())
             .filter(|_| waiting_change);
@@ -1524,6 +1558,9 @@ async fn drive(
                 if (starts || skipped) && !in_flight.is_empty() {
                     in_flight.remove(0);
                 }
+                let pending_compact = (event["type"] == "process_end")
+                    .then(|| session.compact_request().map(str::to_owned))
+                    .flatten();
                 let uis = session.on_event(&event);
                 // Publish before broadcasting (#467): a socket that attaches between the two reads the new state
                 // (a finished turn is not replayed as a running one) and still gets the event, having subscribed first.
@@ -1537,6 +1574,7 @@ async fn drive(
                         stopped = true;
                         seal_prompts();
                         give_back(&mut held, &mut commands, &mut backlog);
+                        refuse_queued_compacts(&mut backlog, pending_compact.as_deref());
                     }
                     emit(ui);
                 }
@@ -1592,6 +1630,8 @@ async fn drive(
                 if closing() {
                     if matches!(command, UiCommand::Prompt { .. }) {
                         held.push_back(command);
+                    } else if matches!(command, UiCommand::Compact { .. }) {
+                        backlog.push_front(command);
                     }
                     break;
                 }
@@ -1629,12 +1669,33 @@ async fn drive(
                     }
                     other => other,
                 };
+                if let UiCommand::Compact { request } = &command {
+                    if !state.published.borrow().can_compact {
+                        compact_refusal(request.clone(), CompactCode::Unavailable);
+                        continue;
+                    }
+                    // Repeating the outstanding id is not a new operation. Let its original
+                    // result settle it rather than answering twice with the same request id.
+                    if session.compact_request() == Some(request.as_str()) {
+                        continue;
+                    }
+                    if session.is_active() || session.waiting() || session.compacting()
+                        || !in_flight.is_empty() || !held.is_empty() || waiting_change
+                    {
+                        compact_refusal(request.clone(), CompactCode::Busy);
+                        continue;
+                    }
+                }
                 let Some(claim) = exit.claim_command().filter(|_| !stopped) else {
                     // No write was claimed. Give any managed prompt back to its sender.
                     if let UiCommand::Prompt { ticket, .. } = &command
                         && (was_held || ticket.is_some())
                     {
                         tell(*ticket, PromptFate::NotSent);
+                    }
+                    if let UiCommand::Compact { request } = command {
+                        compact_refusal(request, CompactCode::Unavailable);
+                        continue;
                     }
                     fail("agent_stopped");
                     continue;
@@ -1702,6 +1763,19 @@ async fn drive(
                         result
                     }
                     UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
+                    UiCommand::Compact { request } => {
+                        let frame = format!("{COMPACT_FRAME_PREFIX}{n}");
+                        session.compact_sent(frame.clone(), request);
+                        publish(&session);
+                        let written = input.send_claimed(
+                            claim, "command", Some(&frame), json!({"name":"compact", "args":""}),
+                        ).await;
+                        if written.is_ok() {
+                            // Reuse task_info for live pending state as well as attach and lag.
+                            state.published.send_modify(|_| {});
+                        }
+                        written
+                    }
                     // Checked by the controller (catalog and task rule) before it got here.
                     UiCommand::SetModel { model, request } => {
                         // The id carries the page's request back in chela's answer.
@@ -1764,7 +1838,7 @@ async fn drive(
                     UiCommand::SafetyNow {} => {
                         // Ending the turn closes an open approval card as not approved.
                         let hurried = changer.as_mut().is_some_and(|c| c.safety.hurry());
-                        if hurried && session.is_active() {
+                        if hurried && (session.is_active() || session.compacting()) {
                             input.send_claimed(claim, "interrupt", None, json!({})).await
                         } else {
                             Ok(())
@@ -1813,6 +1887,7 @@ async fn drive(
             fail("write_failed");
             seal_prompts();
             give_back(&mut held, &mut commands, &mut backlog);
+            refuse_queued_compacts(&mut backlog, session.compact_request());
             for ui in session.stop(StopReason::WriteFailed) {
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
@@ -1842,6 +1917,7 @@ async fn drive(
                 && !session.is_active()
                 && !session.waiting()
                 && !session.switching()
+                && !session.compacting()
                 && in_flight.is_empty()
                 && background.only_commands(tokio::time::Instant::now());
             if c.safety
@@ -1857,6 +1933,7 @@ async fn drive(
             continue;
         };
         let idle = !session.is_active()
+            && !session.compacting()
             && (c.safety.now()
                 || (!session.waiting()
                     && !session.switching()
@@ -1918,6 +1995,7 @@ async fn drive(
                 emit(event);
                 seal_prompts();
                 give_back(&mut held, &mut commands, &mut backlog);
+                refuse_queued_compacts(&mut backlog, session.compact_request());
                 for ui in session.stop(StopReason::ChelaEnded) {
                     emit(ui);
                 }
@@ -2000,6 +2078,7 @@ async fn drive(
             .filter(|model| !model.is_empty());
         c.lists.switch_unmet = fresh.set_model == Some(false);
         c.lists.switch_unchecked = fresh.set_model.is_none();
+        c.lists.can_compact = can_compact(&fresh.start);
         state
             .published
             .send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
@@ -2023,6 +2102,11 @@ async fn drive(
     if closing() {
         seal_prompts();
         give_back(&mut held, &mut commands, &mut backlog);
+        refuse_queued_compacts(&mut backlog, session.compact_request());
+        if let Some(event) = session.finish_compact(CompactCode::Unknown) {
+            publish(&session);
+            emit(event);
+        }
         // The journal ends here: what chela says while closing is not part of the chat.
         drop(_journal_closed);
         let _ = out.send(UiEvent::ManagedPromptTail);

@@ -181,6 +181,29 @@ pub async fn rig_task_between(
     sandbox: Option<wire::SandboxPreset>,
     between: impl FnOnce(&Path),
 ) -> Rig {
+    rig_task_with_start(body, write_timeout, ui_dir, sandbox, PROCESS_START, between).await
+}
+
+pub async fn rig_with_start(body: &str, start: &str) -> Rig {
+    rig_task_with_start(
+        body,
+        wire::WRITE_TIMEOUT,
+        None,
+        wire::DEFAULT_SANDBOX,
+        start,
+        |_| {},
+    )
+    .await
+}
+
+async fn rig_task_with_start(
+    body: &str,
+    write_timeout: Duration,
+    ui_dir: Option<PathBuf>,
+    sandbox: Option<wire::SandboxPreset>,
+    start: &str,
+    between: impl FnOnce(&Path),
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let rec = dir.path().join("stdin.rec");
     let work = dir.path().join("work");
@@ -190,7 +213,7 @@ pub async fn rig_task_between(
     // Every fork of this rig (the exec probe, the bridge's spawn of the fake) is over before the
     // guard drops: see `FORKS`.
     let forking = FORKS.read().await;
-    let child = fake_chela(dir.path(), &rec, body);
+    let child = fake_chela_with_start(dir.path(), &rec, start, body);
     // chela runs in the task's own folder, `work/` inside the rig's temp dir (`wire::start`
     // refuses a shared folder such as `/tmp` itself, #196). The bridge compares the very
     // directory it started chela in (#215).

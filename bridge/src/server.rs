@@ -8,8 +8,8 @@ use crate::{
     lifecycle::{Handle, SANDBOX_NOTICE},
     preview::Refusal,
     protocol::{
-        ActivityCategory, MAX_TEXT, ModelSwitchCode, SafetyLevel, Ticket, UiCommand, UiEvent,
-        parse_command, valid_skill_prompt,
+        ActivityCategory, CompactCode, MAX_TEXT, ModelSwitchCode, SafetyLevel, Ticket, UiCommand,
+        UiEvent, parse_command, valid_skill_prompt,
     },
 };
 use axum::{
@@ -438,7 +438,7 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
 /// The fixed `task_info` frame as the task is now: the model it has switched to (and its
 /// provider), and the `set_model` requests still unanswered.
 fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
-    if turn.model.is_none() && turn.switches.is_empty() {
+    if turn.model.is_none() && turn.switches.is_empty() && turn.compact_request.is_none() {
         return info.to_owned();
     }
     let Ok(mut frame) = serde_json::from_str::<serde_json::Value>(info) else {
@@ -450,6 +450,9 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
             if let Ok(p) = serde_json::to_value(provider) {
                 map.insert("provider".into(), p);
             }
+        }
+        if let Some(request) = &turn.compact_request {
+            map.insert("compact_request".into(), request.clone().into());
         }
         if !turn.switches.is_empty()
             && let Ok(pending) = serde_json::to_value(&turn.switches)
@@ -683,6 +686,33 @@ async fn serve_controller<S, E>(
             frame = socket.next() => match frame {
                 Some(Ok(Message::Binary(_))) if route.managed() && route.rejects(&slot.0) => vec![],
                 Some(Ok(Message::Text(raw))) => match parse_controller_command(raw.as_str(), route) {
+                    Ok((UiCommand::Compact { request }, _))
+                        if slot.0.turn.borrow().compact_request.as_deref() == Some(request.as_str()) => vec![],
+                    Ok((UiCommand::Compact { request }, _))
+                        if !slot.0.closed_for_preview()
+                            && slot.0.published.borrow().can_compact
+                            && matches!(slot.0.safety.borrow().as_ref(),
+                                Some(UiEvent::Safety { changing: Some(_), .. }
+                                    | UiEvent::Safety { pending: Some(_), .. })) => {
+                        // Safety may complete while a command waits in the queue. Refuse here
+                        // too, so a request received during the change cannot run after it.
+                        vec![to_json(&UiEvent::CompactResult {
+                            request,
+                            code: CompactCode::Busy,
+                            before: None,
+                            after: None,
+                        })]
+                    }
+                    Ok((UiCommand::Compact { request }, _))
+                        if route.rejects(&slot.0) || slot.0.retired_for_commands()
+                            || !slot.0.published.borrow().can_compact => {
+                        vec![to_json(&UiEvent::CompactResult {
+                            request,
+                            code: CompactCode::Unavailable,
+                            before: None,
+                            after: None,
+                        })]
+                    }
                     // After a stop the managed route drops everything except an admissible preview.
                     Ok((command, _)) if route.managed()
                         && route.rejects(&slot.0)
@@ -722,19 +752,30 @@ async fn serve_controller<S, E>(
                                 // Serialize managed admission against the terminal queue drain.
                                 // No await while locked. The receipt below is flushed before the
                                 // same socket can read a fate from the broadcast.
-                                if receipt.is_some() {
+                                if receipt.is_some() || matches!(command, UiCommand::Compact { .. }) {
                                     let sealed = slot.0.prompt_admission.lock().unwrap_or_else(|e| e.into_inner());
                                     if *sealed {
-                                        continue;
+                                        if let UiCommand::Compact { request } = command {
+                                            vec![to_json(&UiEvent::CompactResult {
+                                                request,
+                                                code: CompactCode::Unavailable,
+                                                before: None,
+                                                after: None,
+                                            })]
+                                        } else {
+                                            continue;
+                                        }
+                                    } else {
+                                        permit.send(command);
+                                        // The receipt is flushed before this socket can read the fate.
+                                        receipt.into_iter().map(|id|
+                                            serde_json::json!({"type":"managed_prompt_queued","id":id}).to_string()
+                                        ).collect()
                                     }
-                                    permit.send(command);
                                 } else {
                                     permit.send(command);
+                                    vec![]
                                 }
-                                // Queue admission only. The driver makes its own dispatch claim.
-                                receipt.into_iter().map(|id|
-                                    serde_json::json!({"type":"managed_prompt_queued","id":id}).to_string()
-                                ).collect()
                             },
                             _ if route.managed() => vec![],
                             Ok(_) => break,
@@ -800,14 +841,15 @@ async fn serve_controller<S, E>(
                         sandbox_sent = true;
                         replies.push(to_json(&SANDBOX_NOTICE));
                     }
-                    // A lost `model_switched` or `model_switch_result`: the model in use and
-                    // what is still pending are told again. A task that cannot switch and
-                    // never did has nothing to tell.
+                    // After a gap, report the model and pending requests, not guesses at missed results.
                     let turn = slot.0.turn.borrow();
-                    if slot.0.switch().is_some() || turn.model.is_some() {
-                        replies.push(info_frame(&published.borrow().info, &turn));
+                    let info = published.borrow();
+                    if (info.switch_from.is_some() && slot.0.offered.is_some())
+                        || turn.model.is_some()
+                        || info.can_compact
+                    {
+                        replies.push(info_frame(&info.info, &turn));
                     }
-                    drop(turn);
                     replies
                 }
                 Err(broadcast::error::RecvError::Closed) => break,

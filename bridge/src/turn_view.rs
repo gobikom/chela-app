@@ -36,6 +36,8 @@ pub struct TurnView {
     pub model: Option<(String, Provider)>,
     /// `set_model` requests not answered yet (told in `task_info`, not replayed as events).
     pub switches: Vec<crate::protocol::PendingSwitch>,
+    /// The outstanding manual compaction request, mirrored in the task info snapshot.
+    pub compact_request: Option<String>,
     /// The phase chela last reported in this running turn (#484), so a reattached page still says "Planning…".
     pub phase: Option<TurnPhase>,
 }

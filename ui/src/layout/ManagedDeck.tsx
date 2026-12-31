@@ -103,7 +103,7 @@ function waitForTail(store: TaskStore): Promise<void> | undefined {
   if (tailSeen(state)) return;
   const waiting = tailWaits.get(store);
   if (waiting) return waiting;
-  if (!state.running && !queueOf(store).store.getState().owed && !state.messages.some((m) => m.awaitingWrite)) return;
+  if (!state.running && state.compactRequest === null && !queueOf(store).store.getState().owed && !state.messages.some((m) => m.awaitingWrite)) return;
   if (state.connection !== "open") {
     state.markMissed();
     return;

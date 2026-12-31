@@ -25,6 +25,10 @@ fn parse_rejects_what_the_schema_does_not_name() {
         r#"{"type":"prompt","text":""}"#,
         r#"{"type":"prompt","text":" \n\t"}"#,
         r#"{"type":"interrupt","extra":1}"#,
+        r#"{"type":"compact"}"#,
+        r#"{"type":"compact","request":""}"#,
+        r#"{"type":"compact","request":"a/b"}"#,
+        r#"{"type":"compact","request":"r","args":"x"}"#,
         r#"{"type":"approval_reply","id":"","nonce":"n","decision":"once"}"#,
         r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
         r#"{"type":"approval_reply","id":"p","nonce":"","decision":"once"}"#,
@@ -35,6 +39,12 @@ fn parse_rejects_what_the_schema_does_not_name() {
     }
     assert!(parse_command(&edge).is_ok());
     assert!(parse_command(r#"{"type":"interrupt"}"#).is_ok());
+    assert_eq!(
+        parse_command(r#"{"type":"compact","request":"r_1-x"}"#),
+        Ok(chela_bridge::protocol::UiCommand::Compact {
+            request: "r_1-x".into()
+        })
+    );
     assert!(
         parse_command(r#"{"type":"approval_reply","id":"p","nonce":"n","decision":"once"}"#)
             .is_ok()
@@ -622,6 +632,8 @@ fn task_info_matches_its_contract_fixtures() {
         switch_from: None,
         switch_unchecked: None,
         switch_pending: Vec::new(),
+        can_compact: None,
+        compact_request: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -649,6 +661,8 @@ fn task_info_matches_its_contract_fixtures() {
         switch_from: None,
         switch_unchecked: None,
         switch_pending: Vec::new(),
+        can_compact: None,
+        compact_request: None,
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
@@ -685,6 +699,8 @@ fn task_info_matches_its_contract_fixtures() {
         switch_from: None,
         switch_unchecked: None,
         switch_pending: Vec::new(),
+        can_compact: None,
+        compact_request: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -776,6 +792,8 @@ fn task_info_matches_its_contract_fixtures() {
         switch_from: None,
         switch_unchecked: None,
         switch_pending: Vec::new(),
+        can_compact: None,
+        compact_request: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -801,6 +819,8 @@ fn task_info_matches_its_contract_fixtures() {
         switch_from: None,
         switch_unchecked: None,
         switch_pending: Vec::new(),
+        can_compact: None,
+        compact_request: None,
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,

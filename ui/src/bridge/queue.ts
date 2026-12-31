@@ -123,7 +123,7 @@ function createQueue(task: TaskStore): Queue {
     const s = task.getState();
     const { owed, applying, busy, holding } = get();
     const now = {
-      busy: s.running || owed || applying !== null || s.switching.length > 0 || approvalWaiting(s, true) || onItsWay(s),
+      busy: s.running || s.compactRequest !== null || owed || applying !== null || s.switching.length > 0 || approvalWaiting(s, true) || onItsWay(s),
       holding: onItsWay(s),
     };
     if (now.busy !== busy || now.holding !== holding) dispatch({ type: "busy", ...now });

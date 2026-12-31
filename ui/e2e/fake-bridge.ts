@@ -103,6 +103,8 @@ type Options = {
   models?: { id: string; provider: string }[];
   /** The host can save bots (#356): the snapshot carries these bot profiles, and a `bots` command replaces them. */
   savedBots?: BotProfile[];
+  /** The task's chela supports chat compaction; older engines omit `can_compact`. */
+  canCompact?: boolean;
   /** Answers each `approval_reply` with its `approval_resolved` at once, the way the bridge does after chela's ack. */
   resolveApprovals?: boolean;
   /**
@@ -130,7 +132,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, canCompact = false, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
   let base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, drop: () => {}, finishForQuit: () => { for (const finish of closeTail.values()) finish(); }, managed: [], hold: false, release: () => {},
@@ -161,6 +163,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   let manager: { send: (data: string) => void } | undefined;
   const created: string[] = [];
   const closeTail = new Map<string, () => void>();
+  let compactRequest: string | undefined;
   let language: PreferenceLanguage | null = ask?.language ?? null;
   let askCommands: boolean | undefined = ask?.saved;
   /** The task created last was started with "Allow all": its `task_info` says so, as the host's does. */
@@ -298,7 +301,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     });
     ws.onClose(() => { closeTail.delete(TASK); });
     bridge.push = (frame) => {
-      const event = frame as { type?: string; id?: number; state?: string };
+      const event = frame as { type?: string; id?: number; state?: string; request?: string };
+      if (event.type === "compact_result" && event.request === compactRequest) compactRequest = undefined;
       if (event.type === "managed_prompt_state" && event.state !== "held") {
         const at = unwritten.findIndex((prompt) => prompt.id === event.id);
         if (at !== -1) unwritten.splice(at, 1);
@@ -307,12 +311,19 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     };
     bridge.drop = () => { closeTail.delete(TASK); ws.close(); };
     const own = carried ? { ...taskInfo, folder: "~/shop" } : taskInfo;
-    const info = allowAll ? { ...own, sandbox: "allow-all", confined: false } : own;
+    const info = {
+      ...own,
+      ...(allowAll && { sandbox: "allow-all", confined: false }),
+      // The compact scenario uses the switchable model menu, not the read-only chip.
+      ...(canCompact && { switch_from: taskInfo.model, can_compact: true, ...(compactRequest !== undefined && { compact_request: compactRequest }) }),
+    };
     ws.send(JSON.stringify(ask?.unmet ? { ...info, ask_unmet: true } : asking ? { ...info, ask_commands: true } : info));
     ws.send(JSON.stringify(carried ? { type: "changed_files", files: [], more: 0, outside: 0, unshown: 0, unlisted: false } : changedFiles));
     ws.onMessage((raw) => {
       const command = JSON.parse(String(raw)) as Record<string, unknown>;
       bridge.sent.push(command);
+      // Leave compaction in flight until the test pushes its result; a reattached socket reports the request again.
+      if (canCompact && command.type === "compact" && typeof command.request === "string") compactRequest ??= command.request;
       if (resolveApprovals && command.type === "approval_reply") {
         ws.send(JSON.stringify({ type: "approval_resolved", id: command.id, decision: command.decision, error: null }));
       }

@@ -63,6 +63,12 @@ describe("a task's composer", () => {
     return user;
   }
 
+  it("treats /compact with attached files as a message even when summaries are available", async () => {
+    store.setState((s) => ({ taskInfo: s.taskInfo && { ...s.taskInfo, canCompact: true as const } }));
+    await typeAndSend("/compact");
+    expect(client.send).toHaveBeenCalledExactlyOnceWith({ type: "prompt", text: composeWithFiles("/compact", files("a.csv", "b.txt")) });
+  });
+
   it("keeps the files when the message cannot be sent", async () => {
     client.send.mockReturnValueOnce(false);
     await typeAndSend("Sum these");
