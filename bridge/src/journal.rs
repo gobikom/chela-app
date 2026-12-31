@@ -120,6 +120,8 @@ pub(crate) fn continuation(chat: &str) -> Option<Continuation> {
 /// One task's writer. Every call is best effort and must not block on the disk.
 pub trait Task: Send + Sync {
     fn user(&self, text: &str, note: Option<Note>, prompt_id: Option<&str>);
+    /// An applied steer in the current turn, keyed by the page's request id. Must not block on the disk.
+    fn steer(&self, _id: &str, _text: &str) {}
     fn reply(&self, text: &str);
     fn turn(&self, end: TurnEnd);
     /// The task's driver ended: nothing more will be written. The host closes its file, and drops it if it holds no text.
@@ -207,6 +209,11 @@ impl Journal {
         }
     }
 
+    /// Kept before this turn's reply; does not start a turn or change its failure state.
+    pub(crate) fn steer(&self, id: &str, text: &str) {
+        self.task.steer(id, text);
+    }
+
     /// An event the driver is about to broadcast: only authoritative reply text and how a turn ended are kept.
     pub(crate) fn event(&self, event: &UiEvent) {
         match event {
@@ -255,6 +262,9 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(format!("user:{text}:{note:?}"));
+        }
+        fn steer(&self, id: &str, text: &str) {
+            self.0.0.lock().unwrap().push(format!("steer:{id}:{text}"));
         }
         fn reply(&self, text: &str) {
             self.0.0.lock().unwrap().push(format!("reply:{text}"));
@@ -336,6 +346,14 @@ mod tests {
             seen(&[], Some(("ATTACHED CHAT + typed", Some(shown)))),
             ["user:typed:Some(Codex)"]
         );
+    }
+
+    #[test]
+    fn an_applied_steer_reaches_the_task_writer_with_its_request_id() {
+        let log = Arc::new(Log::default());
+        let journal = Journal::with(&Host(log.clone()), "~/w").unwrap();
+        journal.steer("r1", "addition");
+        assert_eq!(log.0.lock().unwrap().clone(), ["steer:r1:addition"]);
     }
 
     #[test]

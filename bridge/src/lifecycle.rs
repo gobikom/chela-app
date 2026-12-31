@@ -11,11 +11,14 @@ use crate::{
     child_owner::{Observer, Slot, Terminal, Watched},
     protocol::{
         CompactCode, CompactResult, ModelSwitchCode, PromptFate, SafetyLevel, SafetyOutcome,
-        StopReason, Ticket, UiCommand, UiEvent,
+        SteerCode, SteerResult, StopReason, Ticket, UiCommand, UiEvent, valid_prompt,
     },
     safety::{Background, Fresh, LaunchFailed, Relaunch, Replaceable, Safety, SessionId},
-    session::{AUTO_DENY_PREFIX, COMPACT_FRAME_PREFIX, MODEL_FRAME_PREFIX, ReplyError, Session},
-    start_lists::{Lists, can_compact, lists_from_start},
+    session::{
+        AUTO_DENY_PREFIX, COMPACT_FRAME_PREFIX, MODEL_FRAME_PREFIX, ReplyError, STEER_FRAME_PREFIX,
+        Session,
+    },
+    start_lists::{Lists, can_compact, can_steer, lists_from_start},
     usage::Usage,
     wire::{Events, Input, SandboxPreset, Wire},
 };
@@ -200,6 +203,9 @@ impl TaskInfo {
             can_compact: lists.can_compact.then_some(true),
             compact_request: None,
             compact_result: None,
+            can_steer: lists.can_steer.then_some(true),
+            steer_request: None,
+            steer_result: None,
         }
     }
 }
@@ -291,7 +297,8 @@ pub(crate) struct Published {
     /// The model chela was started with, when the model can be changed during the task.
     pub(crate) switch_from: Option<String>,
     pub(crate) can_compact: bool,
-    /// Changes when Safety queues a change or installs a replacement child.
+    pub(crate) can_steer: bool,
+    /// Fences compact and steer across pending Safety changes and replacement children.
     pub(crate) compact_generation: u64,
 }
 
@@ -302,6 +309,7 @@ fn published(info: &TaskInfo, approval_channel: bool, counts: Counts, lists: &Li
             && info.sandbox != Some(crate::wire::SandboxPreset::AllowAll),
         switch_from: lists.switch_from.clone(),
         can_compact: lists.can_compact,
+        can_steer: lists.can_steer,
         compact_generation: 0,
     }
 }
@@ -1226,6 +1234,18 @@ async fn supervise(
             });
             let _ = out.send(result.event());
         }
+        let steer_request = state.turn.borrow().steer_request.clone();
+        if let Some(request) = steer_request {
+            let result = SteerResult {
+                request,
+                code: SteerCode::Returned,
+            };
+            state.turn.send_modify(|turn| {
+                turn.steer_request = None;
+                turn.steer_result = Some(result.clone());
+            });
+            let _ = out.send(result.event());
+        }
         let reason = StopReason::DriverFailed;
         state.stopped.send_replace(Some(reason));
         let _ = out.send(UiEvent::AgentStopped { reason });
@@ -1316,6 +1336,18 @@ async fn drive(
                 });
             });
         }
+        if let UiEvent::SteerResult { request, code } = &event {
+            let result = SteerResult {
+                request: request.clone(),
+                code: *code,
+            };
+            if !state
+                .turn
+                .send_if_modified(|turn| turn.record_steer(&result))
+            {
+                return;
+            }
+        }
         if let UiEvent::AgentStopped { reason } = event {
             tracing::warn!(reason = reason.as_str(), "chela stopped"); // a fixed code (#200)
             state.stopped.send_replace(Some(reason)); // before the broadcast: late joiners read it
@@ -1340,6 +1372,11 @@ async fn drive(
         let mut view = session.view();
         state.turn.send_if_modified(|current| {
             view.compact_result.clone_from(&current.compact_result);
+            view.steer_result.clone_from(&current.steer_result);
+            view.steer_seen.clone_from(&current.steer_seen);
+            if view.steer_request.is_none() {
+                view.steer_request.clone_from(&current.steer_request);
+            }
             // Clearing a request and recording its answer are one snapshot update (in emit).
             if view.compact_request.is_none() {
                 view.compact_request.clone_from(&current.compact_request);
@@ -1429,12 +1466,27 @@ async fn drive(
             .as_ref()
             .is_some_and(|result| result.request == request)
     };
-    // With admission sealed and the receiver drained, settle compacts that were never written.
-    let refuse_queued_compacts = |backlog: &mut VecDeque<UiCommand>, pending: Option<&str>| {
+    let return_steer = |request| {
+        emit(
+            SteerResult {
+                request,
+                code: SteerCode::Returned,
+            }
+            .event(),
+        )
+    };
+    // With admission sealed and the receiver drained, settle requests that were never written.
+    let refuse_queued = |backlog: &mut VecDeque<UiCommand>, pending: Option<&str>| {
         backlog.retain(|command| {
             if let UiCommand::Compact { request, .. } = command {
                 if pending != Some(request.as_str()) && !was_settled(request) {
                     compact_refusal(request.clone(), CompactCode::Unavailable);
+                }
+                false
+            } else if let UiCommand::Steer { request, .. } = command {
+                let pending = state.turn.borrow().steer_request.as_ref() == Some(request);
+                if !pending {
+                    return_steer(request.clone());
                 }
                 false
             } else {
@@ -1589,7 +1641,7 @@ async fn drive(
                 let pending_compact = (event["type"] == "process_end")
                     .then(|| session.compact_request().map(str::to_owned))
                     .flatten();
-                let uis = session.on_event(&event);
+                let uis = session.on_journaled_event(&event, state.journal.as_deref());
                 // Publish before broadcasting (#467): a socket that attaches between the two reads the new state
                 // (a finished turn is not replayed as a running one) and still gets the event, having subscribed first.
                 publish(&session);
@@ -1602,7 +1654,7 @@ async fn drive(
                         stopped = true;
                         seal_prompts();
                         give_back(&mut held, &mut commands, &mut backlog);
-                        refuse_queued_compacts(&mut backlog, pending_compact.as_deref());
+                        refuse_queued(&mut backlog, pending_compact.as_deref());
                     }
                     emit(ui);
                 }
@@ -1658,7 +1710,7 @@ async fn drive(
                 if closing() {
                     if matches!(command, UiCommand::Prompt { .. }) {
                         held.push_back(command);
-                    } else if matches!(command, UiCommand::Compact { .. }) {
+                    } else if matches!(command, UiCommand::Compact { .. } | UiCommand::Steer { .. }) {
                         backlog.push_front(command);
                     }
                     break;
@@ -1718,6 +1770,26 @@ async fn drive(
                         continue;
                     }
                 }
+                if let UiCommand::Steer { request, text, limit, generation, reply } = &command {
+                    let blocked = {
+                        let view = state.turn.borrow();
+                        if view.steer_request.as_ref() == Some(request) || view.steer_settled(request) {
+                            continue;
+                        }
+                        view.steer_at_capacity() || view.steer_request.is_some()
+                    };
+                    let supported = {
+                        let facts = state.published.borrow();
+                        facts.can_steer && facts.compact_generation == *generation
+                    };
+                    if !supported || blocked || waiting_change || !session.can_steer_reply(*reply)
+                        || !valid_prompt(&text.0)
+                        || limit.is_some_and(|limit| changer.as_ref().is_none_or(|c| c.running().allows_more_than(limit)))
+                    {
+                        return_steer(request.clone());
+                        continue;
+                    }
+                }
                 if let UiCommand::StopCompact { request } = &command {
                     // As with any Stop, chela may finish before the bridge reads its answer.
                     if stopped || session.is_active() || !session.stop_compact(request) {
@@ -1733,6 +1805,10 @@ async fn drive(
                     }
                     if let UiCommand::Compact { request, .. } = command {
                         compact_refusal(request, CompactCode::Unavailable);
+                        continue;
+                    }
+                    if let UiCommand::Steer { request, .. } = command {
+                        return_steer(request);
                         continue;
                     }
                     if matches!(command, UiCommand::StopCompact { .. }) {
@@ -1803,7 +1879,43 @@ async fn drive(
                         }
                         result
                     }
-                    UiCommand::Interrupt {} | UiCommand::StopCompact { .. } => input.send_claimed(claim, "interrupt", None, json!({})).await,
+                    UiCommand::Interrupt {} | UiCommand::StopCompact { .. } => {
+                        session.stop_reply();
+                        input.send_claimed(claim, "interrupt", None, json!({})).await
+                    }
+                    UiCommand::Steer { request, text, .. } => {
+                        let frame = format!("{STEER_FRAME_PREFIX}{n}");
+                        let body = json!({"text": &text.0, "only_this_reply": true});
+                        let reserved = state.turn.send_if_modified(|view| {
+                            if view.steer_settled(&request) || view.steer_request.is_some() {
+                                return false;
+                            }
+                            view.steer_request = Some(request.clone());
+                            true
+                        });
+                        if !reserved {
+                            let settled = state.turn.borrow().steer_settled(&request);
+                            if !settled {
+                                return_steer(request.clone());
+                            }
+                            continue;
+                        }
+                        session.steer_sent(frame.clone(), request, text);
+                        let written = input.send_claimed(claim, "steer", Some(&frame), body).await;
+                        match written {
+                            Ok(()) => {
+                                state.published.send_modify(|_| {});
+                                Ok(())
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                                if let Some(result) = session.return_steer() {
+                                    emit(result);
+                                }
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
                     UiCommand::Compact { request, .. } => {
                         let frame = format!("{COMPACT_FRAME_PREFIX}{n}");
                         session.compact_sent(frame.clone(), request);
@@ -1901,6 +2013,7 @@ async fn drive(
                         // Ending the turn closes an open approval card as not approved.
                         let hurried = changer.as_mut().is_some_and(|c| c.safety.hurry());
                         if hurried && (session.is_active() || session.compacting()) {
+                            session.stop_reply();
                             input.send_claimed(claim, "interrupt", None, json!({})).await
                         } else {
                             Ok(())
@@ -1949,7 +2062,7 @@ async fn drive(
             fail("write_failed");
             seal_prompts();
             give_back(&mut held, &mut commands, &mut backlog);
-            refuse_queued_compacts(&mut backlog, session.compact_request());
+            refuse_queued(&mut backlog, session.compact_request());
             for ui in session.stop(StopReason::WriteFailed) {
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
@@ -2009,6 +2122,9 @@ async fn drive(
         let Some(replacing) = owner.upgrade().and_then(|slot| slot.replace()) else {
             continue; // the task is closing
         };
+        if let Some(event) = session.return_steer() {
+            emit(event);
+        }
         state.safety.send_replace(Some(c.safety.event(Some(to))));
         // The model in use now: a chat may have switched since it started.
         let model = session.switched_model().unwrap_or(&c.model).to_owned();
@@ -2056,7 +2172,7 @@ async fn drive(
                 emit(event);
                 seal_prompts();
                 give_back(&mut held, &mut commands, &mut backlog);
-                refuse_queued_compacts(&mut backlog, session.compact_request());
+                refuse_queued(&mut backlog, session.compact_request());
                 for ui in session.stop(StopReason::ChelaEnded) {
                     emit(ui);
                 }
@@ -2140,6 +2256,7 @@ async fn drive(
         c.lists.switch_unmet = fresh.set_model == Some(false);
         c.lists.switch_unchecked = fresh.set_model.is_none();
         c.lists.can_compact = can_compact(&fresh.start);
+        c.lists.can_steer = can_steer(&fresh.start);
         state.published.send_modify(|facts| {
             let generation = facts.compact_generation + 1;
             *facts = published(&c.info, c.approval_channel, c.counts, &c.lists);
@@ -2165,9 +2282,12 @@ async fn drive(
     if closing() {
         seal_prompts();
         give_back(&mut held, &mut commands, &mut backlog);
-        refuse_queued_compacts(&mut backlog, session.compact_request());
+        refuse_queued(&mut backlog, session.compact_request());
         if let Some(event) = session.finish_compact(CompactCode::Unknown) {
             publish(&session);
+            emit(event);
+        }
+        if let Some(event) = session.return_steer() {
             emit(event);
         }
         // The journal ends here: what chela says while closing is not part of the chat.

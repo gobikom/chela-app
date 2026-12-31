@@ -57,7 +57,7 @@ import { usePacedText } from "./usePacedText";
 import type { Step, TurnSummary } from "../bridge/store";
 import { AskNotice, useAskHeldReason } from "../layout/AskNotice";
 import { useSafetyChoice } from "../layout/safety";
-import { MAX_QUEUED, waitsItsTurn, type MessageItem, type Sender } from "../bridge/queue";
+import { MAX_QUEUED, steerCandidate, waitsItsTurn, type MessageItem, type Sender } from "../bridge/queue";
 import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "../bridge/prompt-limit";
 import { QueuePanel, useQueue, useQueueRunner, useQueueState } from "./QueuePanel";
 
@@ -515,12 +515,21 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const queue = useQueue();
   const blocksCompact = (state: ReturnType<typeof owner.getState>, q: ReturnType<typeof queue.store.getState>) =>
     !interactive || !onlineNow.current || askBlockedNow.current || state.connection !== "open" || !state.compactReady || state.stopped !== null ||
-    state.running || activeCompact(state) !== null || approvalWaiting(state, true) || state.asks.length > 0 ||
+    state.running || state.steerRequest !== null || q.steer !== null || activeCompact(state) !== null || approvalWaiting(state, true) || state.asks.length > 0 ||
     state.switching.length > 0 || q.applying !== null ||
     q.owed || q.items.length > 0 || state.messages.some((m) => !m.id.startsWith("m-") && (m.awaitingWrite || m.promptStatus === "pending" || m.promptStatus === "held")) ||
     !!(state.safety?.pending || state.safety?.changing || state.reportedSafety?.pending || state.reportedSafety?.changing || q.asked || (q.wanted && !q.failed));
   const queueState = useQueueState((q) => q);
-  const compactBlocked = blocksCompact(owner.getState(), queueState);
+  const state = owner.getState();
+  const compactBlocked = blocksCompact(state, queueState);
+  const hasSkill = (text: string) => {
+    const info = owner.getState().taskInfo;
+    return promptFor(text, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info)).skill !== undefined;
+  };
+  const canSteer = (id: string) => interactive && online && !!steerCandidate(state, queueState, id, hasSkill);
+  const steer = (id: string) => {
+    if (interactive && onlineNow.current) queue.steer(id, hasSkill, client.send);
+  };
   // Only the explicit Send/Enter paths below consume a typed /compact. If nothing was written,
   // leave the composer alone; a later result never puts text back or reissues the request.
   const startCompact = (): boolean => {
@@ -960,7 +969,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         {/* A waiting approval needs the room, so the refusals step aside until it is answered. */}
         <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} /></div>
         </div>
-        <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} />
+        <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} steerId={queueState.steer?.rowId} canSteer={canSteer} onSteer={steer} />
         <ComposerPrimitive.Root data-composer className={`m-3 shrink-0 ${COMPOSER_BOX}`} onKeyDownCapture={(event) => {
           if (!canCompact || inputDisabled || attach.files.length !== 0 || (event.target as HTMLElement).id !== composerId ||
             event.key !== "Enter" || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||

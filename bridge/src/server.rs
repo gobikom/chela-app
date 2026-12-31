@@ -9,7 +9,8 @@ use crate::{
     preview::Refusal,
     protocol::{
         ActivityCategory, CompactCode, CompactResult, MAX_TEXT, ModelSwitchCode, SafetyLevel,
-        Ticket, UiCommand, UiEvent, parse_command, valid_skill_prompt,
+        SteerCode, SteerResult, SteerText, Ticket, UiCommand, UiEvent, parse_command,
+        valid_skill_prompt,
     },
 };
 use axum::{
@@ -440,6 +441,8 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
         && turn.switches.is_empty()
         && turn.compact_request.is_none()
         && turn.compact_result.is_none()
+        && turn.steer_request.is_none()
+        && turn.steer_result.is_none()
     {
         return info.to_owned();
     }
@@ -460,6 +463,14 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
             && let Ok(result) = serde_json::to_value(result)
         {
             map.insert("compact_result".into(), result);
+        }
+        if let Some(request) = &turn.steer_request {
+            map.insert("steer_request".into(), request.clone().into());
+        }
+        if let Some(result) = &turn.steer_result
+            && let Ok(result) = serde_json::to_value(result)
+        {
+            map.insert("steer_result".into(), result);
         }
         if !turn.switches.is_empty()
             && let Ok(pending) = serde_json::to_value(&turn.switches)
@@ -560,6 +571,81 @@ async fn admit_compact(
         }
     }
     refuse(request, CompactCode::Unavailable)
+}
+
+async fn admit_steer(
+    controller: &Controller,
+    route: &ControlRoute,
+    request: String,
+    text: SteerText,
+    limit: Option<SafetyLevel>,
+) -> Vec<String> {
+    let refuse = |request: String| {
+        let result = SteerResult {
+            request,
+            code: SteerCode::Returned,
+        };
+        let recorded = controller.turn.send_if_modified(|view| {
+            view.steer_request.as_ref() != Some(&result.request) && view.record_steer(&result)
+        });
+        if recorded {
+            vec![to_json(&result.event())]
+        } else {
+            vec![]
+        }
+    };
+    let (supported, generation) = {
+        let facts = controller.published.borrow();
+        (facts.can_steer, facts.compact_generation)
+    };
+    let reply = {
+        let turn = controller.turn.borrow();
+        if turn.steer_request.as_ref() == Some(&request) || turn.steer_settled(&request) {
+            return vec![];
+        }
+        (turn.active && !turn.steer_at_capacity()).then_some(turn.reply)
+    };
+    let Some(reply) = reply
+        .filter(|_| supported && !route.rejects(controller) && !controller.retired_for_commands())
+    else {
+        return refuse(request);
+    };
+    if matches!(
+        controller.safety.borrow().as_ref(),
+        Some(
+            UiEvent::Safety {
+                changing: Some(_),
+                ..
+            } | UiEvent::Safety {
+                pending: Some(_),
+                ..
+            }
+        )
+    ) {
+        return refuse(request);
+    }
+    let permit = tokio::select! {
+        biased;
+        () = wait_for_admission_end(controller, route, false) => None,
+        permit = controller.commands.reserve() => permit.ok(),
+    };
+    if let Some(permit) = permit {
+        let sealed = controller
+            .prompt_admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !*sealed && !route.rejects(controller) && !controller.retired_for_commands() {
+            permit.send(UiCommand::Steer {
+                request,
+                text,
+                limit,
+                generation,
+                reply,
+            });
+            return vec![];
+        }
+    }
+    refuse(request)
 }
 
 // Managed task sockets alone accept correlation. The driver still receives an ordinary prompt.
@@ -770,6 +856,9 @@ async fn serve_controller<S, E>(
                     Ok((UiCommand::Compact { request, .. }, _)) => {
                         admit_compact(&slot.0, route, request).await
                     }
+                    Ok((UiCommand::Steer { request, text, limit, .. }, _)) => {
+                        admit_steer(&slot.0, route, request, text, limit).await
+                    }
                     // After a stop the managed route drops everything except an admissible preview.
                     Ok((command, _)) if route.managed()
                         && route.rejects(&slot.0)
@@ -894,6 +983,9 @@ async fn serve_controller<S, E>(
                         || info.can_compact
                         || turn.compact_request.is_some()
                         || turn.compact_result.is_some()
+                        || info.can_steer
+                        || turn.steer_request.is_some()
+                        || turn.steer_result.is_some()
                     {
                         replies.push(info_frame(&info.info, &turn));
                     }

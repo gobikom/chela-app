@@ -45,9 +45,11 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", CompactCode: "string", COMPACT_COUNT: "count?", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", "Vec<OutputLine>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", "Option<CompactResult>": "compact-result?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
+  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", SteerCode: "string", CompactCode: "string", COMPACT_COUNT: "count?", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", "Vec<OutputLine>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", "Option<CompactResult>": "compact-result?", "Option<SteerResult>": "steer-result?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
+    // The two boxed TaskInfo results carry the same wire shape as their unboxed types.
+    body = body.replace(/Option<Box<(CompactResult|SteerResult)>>/g, "Option<$1>");
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
     body = body.replace(/^ {4}(?:Preview|SkillInfo|Error) \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*Option<(?:String|&'static str)>,/g, "$1: OPTIONAL,"));
@@ -55,7 +57,7 @@ describe("protocol mirror", () => {
     // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
     // The same attribute on the two optional lists of `TaskInfo` (#222, #224): sent only when chela reported them; and on its `history_id` (#488): sent only when the desktop keeps a safety copy.
     body = body.replace(/^ {4}TaskInfo \{[^}]*\},/gm, (block) =>
-      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<AgentList>|Option<Vec<InstructionRow>>|Option<bool>|Option<String>|Option<CompactResult>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`))
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<AgentList>|Option<Vec<InstructionRow>>|Option<bool>|Option<String>|Option<CompactResult>|Option<SteerResult>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`))
         .replace(/#\[serde\(skip_serializing_if = "Vec::is_empty"\)\]\s*(\w+):\s*(Vec<PendingSwitch>),/g, "$1: $2,"));
     // Accept older Safety frames without the request receipt.
     body = body.replace(/^ {4}Safety \{[^}]*\},/gm, (block) => block.replace(/heard: Option<u64>,/, "heard: HEARD,"));
@@ -91,7 +93,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count?": 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "agent-list?": { items: [{ name: "a", source: "user" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error", "switch-list?": [{ request: "r1", model: "gpt-6.2" }], "compact-result?": { request: "r1", code: "done" }, "safety-level": { sandbox: "read-only", ask: false }, "safety-level|null": null, "safety-failure|null": null, "number|null?": 1, "boolean|null": null, "prompt-fate": "held" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count?": 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "agent-list?": { items: [{ name: "a", source: "user" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error", "switch-list?": [{ request: "r1", model: "gpt-6.2" }], "compact-result?": { request: "r1", code: "done" }, "steer-result?": { request: "r1", code: "applied" }, "safety-level": { sandbox: "read-only", ask: false }, "safety-level|null": null, "safety-failure|null": null, "number|null?": 1, "boolean|null": null, "prompt-fate": "held" } as const;
 
   it("projects the managed tail and reads a prompt fate with or without its stable id", () => {
     const prompt_id = "a".repeat(32);
@@ -179,6 +181,21 @@ describe("protocol mirror", () => {
     for (const value of [null, [], {}, { request: "a b", code: "done" }, { request: 1, code: "done" }]) {
       expect(read(value)).not.toHaveProperty("compact_result");
     }
+  });
+
+  it("reads only fixed reply-only outcomes and never projects the submitted text", () => {
+    const steer_result = { request: "r1", code: "applied", text: "private" };
+    expect(parseEvent(JSON.stringify({ type: "steer_result", ...steer_result })))
+      .toEqual({ type: "steer_result", request: "r1", code: "applied" });
+    expect(parseEvent(JSON.stringify({ type: "task_info", folder: "~/a", can_steer: true, steer_result })))
+      .toMatchObject({ can_steer: true, steer_result: { request: "r1", code: "applied" } });
+    // A newer outcome still answers its request: it reads as "unknown", never a malformed frame.
+    expect(parseEvent(JSON.stringify({ type: "steer_result", request: "r1", code: "new" })))
+      .toEqual({ type: "steer_result", request: "r1", code: "unknown" });
+    expect(parseEvent(JSON.stringify({ type: "task_info", folder: "~/a", steer_result: { request: "r1", code: "new" } })))
+      .toMatchObject({ steer_result: { request: "r1", code: "unknown" } });
+    expect(parseEvent(JSON.stringify({ type: "task_info", folder: "~/a", can_steer: "true", steer_request: "!" })))
+      .not.toHaveProperty("can_steer");
   });
 
   it("mirrors the Rust stop reasons and keeps only the fixed code (#200)", () => {
@@ -363,16 +380,16 @@ describe("protocol mirror", () => {
       // A skill_info of any status but `ok` carries no description, so its full frame has none.
       const fields = type === "preview" || type === "skill_info" ? Object.fromEntries(Object.entries(rustShape[type]!).filter(([k]) => k !== (type === "preview" ? "refused" : "description"))) : rustShape[type]!;
       const frame = (omit?: string) =>
-        JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
+        JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, type === "steer_result" && k === "code" ? "applied" : sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || (type === "compact_result" && f !== "request") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
+        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || (type === "compact_result" && f !== "request") || (type === "steer_result" && f !== "request") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : type === "tool_output" ? "ignored-tool-output" : projected ? "known" : "malformed");
       }
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "compact_result", "tool_started", "tool_output", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed", "safety", "safety_changed"];
+    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "compact_result", "steer_result", "tool_started", "tool_output", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed", "safety", "safety_changed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
       "managed_prompt_state", "managed_prompt_tail", // the client settles prompt fates before closing the history snapshot

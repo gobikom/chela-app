@@ -103,7 +103,8 @@ function waitForTail(store: TaskStore): Promise<void> | undefined {
   if (tailSeen(state)) return;
   const waiting = tailWaits.get(store);
   if (waiting) return waiting;
-  if (!state.running && activeCompact(state) === null && !queueOf(store).store.getState().owed && !state.messages.some((m) => m.awaitingWrite)) return;
+  const queue = queueOf(store).store.getState();
+  if (!state.running && activeCompact(state) === null && !queue.steer && !queue.owed && !state.messages.some((m) => m.awaitingWrite)) return;
   if (state.connection !== "open") {
     state.markMissed();
     return;
@@ -531,7 +532,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     return {
       id, ...shown, ...(historyId !== undefined && { historyId }),
       messages: [...savedMessages({ notSent, messages: running ? markLastAssistant(messages, failure === null, failure ?? undefined) : messages }), ...waiting],
-      whole: request !== null && mine.current.has(request) && !missed,
+      whole: request !== null && mine.current.has(request) && !missed &&
+        !queueOf(store).store.getState().items.some((item) => item.kind === "message" && item.uncertainSteer !== undefined) &&
+        !queueOf(store).store.getState().steer,
       unsurePromptIds,
     };
   }, []);

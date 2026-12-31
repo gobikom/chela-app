@@ -74,6 +74,7 @@ else
     facts="\"sandbox\":\"$said\",\"policy\":\"headless\",\"confinement_active\":true"
 fi
 if [ -e "$D/compact-$level" ]; then facts="$facts,\"commands\":[\"compact\"]"; fi
+if [ -e "$D/steers" ]; then facts="$facts,\"steer\":true,\"steer_outcomes\":true"; fi
 printf '{"type":"process_start","seq":0,"version":"1.64.0",%s}\n' "$facts"
 # `--continue` refused, as chela words it: the reason is in the file `refuse`.
 if [ "$session" != - ] && [ -e "$D/refuse" ]; then
@@ -89,6 +90,7 @@ while IFS= read -r line; do
     case "$line" in
         *STOP-READING*) touch "$D/stopped-reading"; exec sleep 60 ;;
         *SHUT-INPUT*) exec 0<&-; touch "$D/input-shut"; exec sleep 60 ;;
+        *'"type":"steer"'*) ;; # taken in, never answered
         *'"name":"compact"'*) id=$(printf '%s' "$line" | sed 's/.*"\(bridge-compact-[^"]*\)".*/\1/')
             say "\"type\":\"input_ack\",\"input_id\":\"$id\",\"status\":\"accepted\""
             compact_running=1 ;;
@@ -1145,6 +1147,56 @@ async fn compact_admitted_before_a_safety_pick_is_not_sent_to_the_replacement() 
     })
     .await;
     assert_eq!(task.sent_to("\"name\":\"compact\""), ["read-only"]);
+}
+
+#[tokio::test]
+async fn closing_returns_the_open_steer_and_a_queued_one_once_before_the_tail() {
+    let steer = |request: &str, reply: u64| {
+        let mut command: UiCommand = serde_json::from_value(serde_json::json!({
+            "type":"steer", "request":request, "text":"added"
+        }))
+        .unwrap();
+        if let UiCommand::Steer { reply: of, .. } = &mut command {
+            *of = reply;
+        }
+        command
+    };
+    let mut task = Task::start(&["steers"], false).await;
+    task.prompt("HOLD").await;
+    task.until("the reply", |e| matches!(e, UiEvent::TurnStarted))
+        .await;
+    task.send(steer("first", 1)).await;
+    let mut turn = task.handle.turn.subscribe();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        turn.wait_for(|view| view.steer_request.as_deref() == Some("first")),
+    )
+    .await
+    .expect("the first steer was not sent")
+    .unwrap();
+    // Enqueue and close with no yield on this current-thread runtime, so this request is
+    // settled without writing it to the child.
+    task.handle.commands.try_send(steer("queued", 1)).unwrap();
+    task.handle.request_child_stop();
+    task.until("the tail", |e| matches!(e, UiEvent::ManagedPromptTail))
+        .await;
+    let results = |task: &Task| -> Vec<_> {
+        let mut all: Vec<_> = task
+            .seen
+            .iter()
+            .map(frame)
+            .filter(|e| e["type"] == "steer_result")
+            .map(|e| (e["request"].to_string(), e["code"].to_string()))
+            .collect();
+        all.sort();
+        all
+    };
+    let returned = |request: &str| (format!("\"{request}\""), "\"returned\"".to_owned());
+    assert_eq!(results(&task), [returned("first"), returned("queued")]);
+    task.until("stopped", |e| matches!(e, UiEvent::AgentStopped { .. }))
+        .await;
+    assert_eq!(results(&task).len(), 2);
+    assert_eq!(task.sent_to("\"type\":\"steer\"").len(), 1);
 }
 
 #[tokio::test]

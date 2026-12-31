@@ -92,6 +92,17 @@ pub enum PromptFate {
     Unsure,
 }
 
+/// Steering text stays in the command/session, never in events or debug output.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct SteerText(pub(crate) String);
+
+impl std::fmt::Debug for SteerText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SteerText(****)")
+    }
+}
+
 /// UI -> bridge commands. Closed set; `deny_unknown_fields` rejects extras (B5).
 /// The UI never supplies a wire frame, a hash or a frame id (Invariant b).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -144,6 +155,17 @@ pub enum UiCommand {
     },
     StopCompact {
         request: String,
+    },
+    /// Add plain text to the reply that was running at socket admission.
+    Steer {
+        request: String,
+        text: SteerText,
+        #[serde(default)]
+        limit: Option<SafetyLevel>,
+        #[serde(skip)]
+        generation: u64,
+        #[serde(skip)]
+        reply: u64,
     },
     /// Change the task's model from the next turn (chela `set_model`). The host checks `model`
     /// against its own catalog and [`crate::models::switchable`] before anything is written.
@@ -241,6 +263,12 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         {
             Err("bad_command")
         }
+        UiCommand::Steer { request, limit, .. }
+            if !valid_preview_id(request)
+                || limit.is_some_and(|l| l.sandbox == SandboxPreset::DangerFullAccess) =>
+        {
+            Err("bad_command")
+        }
         UiCommand::SetModel { model, request }
             if crate::models::check(model).is_err() || !valid_preview_id(request) =>
         {
@@ -331,6 +359,29 @@ impl CompactResult {
             code,
             before,
             after,
+        }
+    }
+}
+
+/// Whether a reply-only steer entered its reply. No engine text crosses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SteerCode {
+    Applied,
+    Returned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SteerResult {
+    pub request: String,
+    pub code: SteerCode,
+}
+
+impl SteerResult {
+    pub(crate) fn event(self) -> UiEvent {
+        UiEvent::SteerResult {
+            request: self.request,
+            code: self.code,
         }
     }
 }
@@ -690,6 +741,11 @@ pub enum UiEvent {
         model: String,
         provider: Provider,
     },
+    /// The one answer to a reply-only steer, carrying no text.
+    SteerResult {
+        request: String,
+        code: SteerCode,
+    },
     /// The one terminal answer to a manual `compact` command.
     CompactResult {
         request: String,
@@ -899,7 +955,14 @@ pub enum UiEvent {
         compact_request: Option<String>,
         /// The last settled manual compact request for this chat.
         #[serde(skip_serializing_if = "Option::is_none")]
-        compact_result: Option<CompactResult>,
+        compact_result: Option<Box<CompactResult>>,
+        /// Present (`true`) only with confirmed reply-only steering and outcomes.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        can_steer: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        steer_request: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        steer_result: Option<Box<SteerResult>>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

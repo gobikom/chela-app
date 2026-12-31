@@ -3,8 +3,8 @@
 //!
 //! Same invariant as the rest of `chat_history`: chat text only ever lands in the user-only history folder (0600 in a
 //! 0700 folder that is not a link, never the work folder), never in a log, `Debug` text or error. A journal holds only
-//! what a closed chat holds: the folder, the task's number and name, each prompt as the person saw it, each finished
-//! reply segment and how each turn ended. No previews, thinking, tool or command text, approvals or changed files.
+//! what a closed chat holds: the folder, the task's number and name, each prompt as the person saw it, applied steers,
+//! each finished reply segment and how each turn ended. No previews, thinking, tool or command text, approvals or changed files.
 //!
 //! Writing: the bridge's `drive()` calls a [`TaskJournal`] at the producer; it only queues (a bounded queue, never
 //! waits on the disk) and one writer thread appends JSON Lines. A write error, a full queue or a size cap stops that
@@ -59,6 +59,7 @@ enum Kind {
     Open,
     Label,
     User,
+    Steer,
     Reply,
     Turn,
     Gap,
@@ -144,6 +145,10 @@ impl Line {
                 Kind::User => {
                     text && self.id.as_deref().is_none_or(valid_id)
                         && none(&[v, folder_set, number, name, end])
+                }
+                Kind::Steer => {
+                    text && self.id.as_deref().is_none_or(valid_id)
+                        && none(&[v, folder_set, number, name, note, end])
                 }
                 Kind::Reply => text && none(&[v, id, folder_set, number, name, note, end]),
                 Kind::Turn => end && none(&[v, id, folder_set, number, name, text, note]),
@@ -538,7 +543,7 @@ impl<D: Disk> Core<D> {
         };
         let live = self.live.get_mut(id)?;
         let text = line.text.as_ref().map_or(0, String::len);
-        let message = usize::from(line.k == Kind::User);
+        let message = usize::from(matches!(line.k, Kind::User | Kind::Steer));
         if live.text + text > TEXT_MAX
             || live.bytes + bytes.len() as u64 > BYTES_MAX
             || live.messages + message > MESSAGES_MAX
@@ -817,6 +822,18 @@ impl hook::Task for TaskJournal {
         self.push(line, true);
     }
 
+    fn steer(&self, id: &str, text: &str) {
+        // The writer already knows the physical journal id; the page's request id links the row on a partial close.
+        let mut line = Line::new(Kind::Steer, now_ms());
+        line.id = if valid_id(id) {
+            Some(id.to_owned())
+        } else {
+            None
+        };
+        line.text = Some(text.to_owned());
+        self.push(line, true);
+    }
+
     fn reply(&self, text: &str) {
         let mut line = Line::new(Kind::Reply, now_ms());
         line.text = Some(text.to_owned());
@@ -841,8 +858,10 @@ pub(super) struct Replayed {
     pub(super) name: Option<String>,
     pub(super) last_t: i64,
     pub(super) messages: Vec<StoredMessage>,
-    /// Identified user records, indexed by their position in `messages`.
+    /// Identified user records (ordinary prompts and applied steers) mapped to positions in `messages`.
     pub(super) prompts: BTreeMap<String, usize>,
+    /// Applied steer positions, and whether they follow another user row in the same turn.
+    steers: BTreeMap<usize, bool>,
     /// Positions in `messages` of the replies whose turn failed: the page's unfinished text never extends them.
     pub(super) failed: BTreeSet<usize>,
     pub(super) too_long: bool,
@@ -863,8 +882,33 @@ impl Replayed {
             .unsure_prompt_ids
             .iter()
             .filter_map(|id| self.prompts.get(id))
+            .filter(|at| !self.steers.contains_key(*at))
         {
             self.messages[*at].prompt_status = Some(super::PromptStatus::Unknown);
+        }
+        // An ordinary prompt and its applied steers can all anchor the same reply. A separate ordinary prompt
+        // (even one without an id) still makes a boundary. Compute this once, regardless of the number of steers.
+        let mut replies = vec![None; self.messages.len()];
+        for (at, message) in self.messages.iter().enumerate().rev() {
+            if message.role != Role::User {
+                continue;
+            }
+            let next = at + 1;
+            replies[at] = if self.steers.get(&next) == Some(&true) {
+                replies[next]
+            } else if self
+                .messages
+                .get(next)
+                .is_some_and(|m| m.role == Role::Assistant)
+                && self
+                    .messages
+                    .get(next + 1)
+                    .is_none_or(|m| m.role == Role::User)
+            {
+                Some(next)
+            } else {
+                None
+            };
         }
         let mut before = BTreeMap::<usize, Vec<StoredMessage>>::new();
         let mut next = self.messages.len();
@@ -880,18 +924,12 @@ impl Replayed {
             }
             if let Some(&at) = id.as_ref().and_then(|id| self.prompts.get(id)) {
                 next = at;
-                // Two replies to one prompt: which one the page cut is not known.
-                let one_reply = self
-                    .messages
-                    .get(at + 2)
-                    .is_none_or(|m| m.role == Role::User);
-                if one_reply
-                    && !self.failed.contains(&(at + 1))
+                if let Some(reply_at) = replies[at]
+                    && !self.failed.contains(&reply_at)
                     && let Some(page) = entry.messages.get(page_at + 1)
                     && page.role == Role::Assistant
                     && page.incomplete
-                    && let Some(reply) = self.messages.get_mut(at + 1)
-                    && reply.role == Role::Assistant
+                    && let Some(reply) = self.messages.get_mut(reply_at)
                     && reply.incomplete
                     && page.text.starts_with(reply.text.as_str())
                 {
@@ -955,6 +993,7 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
         last_t: head.t,
         messages: Vec::new(),
         prompts: BTreeMap::new(),
+        steers: BTreeMap::new(),
         failed: BTreeSet::new(),
         too_long: false,
         short: false,
@@ -979,6 +1018,18 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
                 out.messages
                     .push(user_message(line.text.unwrap_or_default(), line.note));
                 (turn_open, reply_open) = (true, false);
+            }
+            Kind::Steer => {
+                // Group with the running reply, even if part of it was journaled before this steer applied.
+                // Moving only the final assistant row leaves all prior user positions (and steer order) unchanged.
+                let at = out.messages.len() - usize::from(reply_open);
+                if let Some(id) = line.id {
+                    out.prompts.entry(id).or_insert(at);
+                }
+                out.steers.insert(at, turn_open);
+                out.messages
+                    .insert(at, user_message(line.text.unwrap_or_default(), None));
+                turn_open = true;
             }
             Kind::Reply => {
                 let text = line.text.unwrap_or_default();

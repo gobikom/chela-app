@@ -31,6 +31,11 @@ fn parse_rejects_what_the_schema_does_not_name() {
         r#"{"type":"compact","request":"r","args":"x"}"#,
         r#"{"type":"compact","request":"r","generation":0}"#,
         r#"{"type":"compact_at","request":"r","generation":0}"#,
+        r#"{"type":"steer","request":"","text":"hi"}"#,
+        r#"{"type":"steer","request":"a/b","text":"hi"}"#,
+        r#"{"type":"steer","request":"r","text":"hi","extra":1}"#,
+        r#"{"type":"steer","request":"r","text":"hi","only_this_reply":true}"#,
+        r#"{"type":"steer","request":"r","text":"hi","limit":{"sandbox":"danger-full-access","ask":false}}"#,
         r#"{"type":"approval_reply","id":"","nonce":"n","decision":"once"}"#,
         r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
         r#"{"type":"approval_reply","id":"p","nonce":"","decision":"once"}"#,
@@ -52,6 +57,24 @@ fn parse_rejects_what_the_schema_does_not_name() {
         parse_command(r#"{"type":"approval_reply","id":"p","nonce":"n","decision":"once"}"#)
             .is_ok()
     );
+    let steer = parse_command(
+        r#"{"type":"steer","request":"r_1-x","text":"say nothing","limit":{"sandbox":"workspace-write","ask":true}}"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        &steer,
+        chela_bridge::protocol::UiCommand::Steer { request, limit: Some(limit), .. }
+            if request == "r_1-x"
+                && limit.sandbox == chela_bridge::wire::SandboxPreset::WorkspaceWrite
+                && limit.ask
+    ));
+    assert!(!format!("{steer:?}").contains("say nothing"));
+    assert!(parse_command(
+        r#"{"type":"steer","request":"r","text":"hi","limit":{"sandbox":"allow-all","ask":false}}"#
+    )
+    .is_ok());
+    // The driver checks blank text and the size limit, so parsing accepts them and settles them as returned.
+    assert!(parse_command(r#"{"type":"steer","request":"r","text":"   "}"#).is_ok());
 }
 
 #[test]
@@ -662,6 +685,9 @@ fn task_info_matches_its_contract_fixtures() {
         can_compact: None,
         compact_request: None,
         compact_result: None,
+        can_steer: None,
+        steer_request: None,
+        steer_result: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -692,6 +718,9 @@ fn task_info_matches_its_contract_fixtures() {
         can_compact: None,
         compact_request: None,
         compact_result: None,
+        can_steer: None,
+        steer_request: None,
+        steer_result: None,
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
@@ -731,6 +760,9 @@ fn task_info_matches_its_contract_fixtures() {
         can_compact: None,
         compact_request: None,
         compact_result: None,
+        can_steer: None,
+        steer_request: None,
+        steer_result: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -825,6 +857,9 @@ fn task_info_matches_its_contract_fixtures() {
         can_compact: None,
         compact_request: None,
         compact_result: None,
+        can_steer: None,
+        steer_request: None,
+        steer_result: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -853,6 +888,9 @@ fn task_info_matches_its_contract_fixtures() {
         can_compact: None,
         compact_request: None,
         compact_result: None,
+        can_steer: None,
+        steer_request: None,
+        steer_result: None,
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
