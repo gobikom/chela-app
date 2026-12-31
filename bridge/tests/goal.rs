@@ -463,9 +463,11 @@ async fn a_replacement_child_starts_from_nothing_known_and_is_asked_again() {
 
 #[tokio::test]
 async fn a_failed_goal_show_write_is_not_a_task_write_failure() {
+    // Its stdin is closed before the bridge hears of the start, so the show cannot be written.
     let rig = rig_with_start(
         r#"
         exec 0<&-
+# then start
         while [ ! -f "$REC.go" ]; do sleep 0.02; done
         printf '%s\n' '{"type":"error","fatal":true,"code":"server_error"}'
         printf '%s\n' '{"type":"process_end"}'
@@ -546,6 +548,7 @@ async fn a_hurried_safety_change_replaces_the_child_and_settles_the_goal_change_
     let recorded = rig.recorded_count(2).await;
     assert_eq!(recorded.len(), 2, "{recorded:?}");
     assert_eq!(recorded[1]["args"], "Sort photos");
+    let deadline = Instant::now() + Duration::from_secs(5);
 
     rig.driver_command(UiCommand::SetSafety {
         sandbox: ReadOnly,

@@ -133,3 +133,19 @@ test("a masked, unsaved goal starts the field empty and says it is not saved", a
   await expect(dialog.getByRole("button", { name: "Save goal", exact: true })).toHaveAttribute("aria-disabled", "true");
   await expectAxeClean(page, "masked goal dialog");
 });
+
+// Only a real browser ignores focus() inside an `inert` page, so this is checked here.
+test("removing the goal from its line moves focus to the message box", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 640 });
+  await page.addInitScript(() => localStorage.setItem("lang", "en"));
+  await installFakeBridge(page, { canGoal: true, goal: { text: "Sort photos", saved: true } });
+  await page.goto(MANAGED_ROUTE);
+  await startTask(page);
+  const line = page.locator("[data-goal-line]");
+  await line.getByRole("button", { name: "Change the goal", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Goal of this chat", exact: true });
+  await dialog.getByRole("button", { name: "Remove goal", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(line).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: en["chat.input_label"] })).toBeFocused();
+});

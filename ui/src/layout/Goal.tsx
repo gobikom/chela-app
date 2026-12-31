@@ -28,7 +28,8 @@ export function GoalProvider({ client, children, fallbackId }: { client: Pick<Cl
   const open = useCallback<OpenGoal>((element) => setOpener({ element }), []);
   const close = useCallback(() => setOpener(null), []);
   // When the dialog closes and its opener is gone with the goal line, focus goes to the message box.
-  useLayoutEffect(() => {
+  // Not a layout effect: the page is `inert` until the dialog's own cleanup has run, and takes no focus.
+  useEffect(() => {
     const before = previous.current;
     previous.current = opener;
     if (opener !== null || before === null) return;
@@ -86,7 +87,8 @@ function GoalDialog({ client, opener, onClose }: {
   const currentText = goal?.state === "set" ? goal.text : null;
   const [masked] = useState(() => currentText?.includes("[REDACTED") ?? false);
   const [draft, setDraft] = useState(() => (masked ? "" : currentText ?? ""));
-  const [pending, setPending] = useState<string | null>(null);
+  // Opened again before the last change was answered: that answer belongs to this dialog now.
+  const [pending, setPending] = useState<string | null>(() => owner.getState().goalSent);
   const [code, setCode] = useState<DialogResult | null>(null);
   const base = useId();
   const titleId = `${base}-title`;
@@ -119,12 +121,16 @@ function GoalDialog({ client, opener, onClose }: {
       busyBlocked.current = false;
       onClose();
     } else {
-      busyBlocked.current = result.code === "busy" && blocked;
+      busyBlocked.current = false;
       setCode(result.code);
     }
   }, [pending, result, onClose, blocked]);
   useEffect(() => {
-    if (!blocked && code === "busy" && busyBlocked.current) {
+    if (code !== "busy") return;
+    // The refusal can come before the page knows of the work behind it (a message just written, another
+    // window's change): the line goes once that work was seen and is over.
+    if (blocked) busyBlocked.current = true;
+    else if (busyBlocked.current) {
       busyBlocked.current = false;
       setCode(null);
     }
@@ -133,17 +139,22 @@ function GoalDialog({ client, opener, onClose }: {
   const saveOff = trimmed === "" || over || tooBig || unchanged || blocked || waiting;
   const removeOff = blocked || waiting;
   // The dialog's own change blocks the next one, but that is not what the person has to wait for.
-  const busy = (blocked && !waiting) || code === "busy";
-  const message = busy
-    ? t("goal.busy")
-    : code === "not_sent"
-      ? t("goal.not_sent")
-      : code === "refused"
-        ? t("goal.refused")
-        : code !== null && code !== "done"
-          ? t("goal.uncertain")
-          : null;
-  const messageId = busy ? busyId : resultId;
+  const closed = state.stopped !== null || state.connection !== "open";
+  const busy = !closed && ((blocked && !waiting) || code === "busy");
+  const unsure = code !== null && code !== "busy" && code !== "not_sent" && code !== "refused";
+  const message = closed
+    ? `${unsure ? `${t("goal.not_changed")} ` : ""}${t("goal.closed")}`
+    : busy
+      ? t("goal.busy")
+      : code === "not_sent"
+        ? t("goal.not_sent")
+        : code === "refused"
+          ? t("goal.refused")
+          : unsure
+            ? t("goal.uncertain")
+            : null;
+  const calm = busy || (closed && !unsure);
+  const messageId = calm ? busyId : resultId;
 
   const submit = (text: string) => {
     if (blocked || waiting) return;
@@ -174,8 +185,8 @@ function GoalDialog({ client, opener, onClose }: {
         </p>
         <span aria-live="polite" className="sr-only">{over ? t("goal.too_long") : tooBig ? t("goal.too_big") : ""}</span>
         {message !== null && (
-          <p id={messageId} role={busy ? "status" : "alert"}
-            className={`m-0 text-13 ${busy ? "text-text2" : "text-warn"}`}>{message}</p>
+          <p id={messageId} role={calm ? "status" : "alert"}
+            className={`m-0 text-13 ${calm ? "text-text2" : "text-warn"}`}>{message}</p>
         )}
         <div className="flex flex-wrap items-center justify-end gap-2">
           {goal?.state === "set" && (

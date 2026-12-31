@@ -1098,6 +1098,7 @@
   "goal.label": "Goal:",
   "goal.edit": "Change the goal",
   "goal.busy": "You can change the goal when no reply is running and nothing is waiting.",
+  "goal.closed": "This chat is not connected to chela now, so the goal can't be changed.",
   "goal.masked": "Part of the goal was hidden because it looked like a password or key. Write the goal again without it.",
   "goal.unsaved": "This goal is not saved. It is lost when you close this task.",
   "goal.refused": "chela did not accept this goal. Change the words and try again.",

@@ -293,6 +293,54 @@ it("clears a busy result when the task is no longer blocked", async () => {
   expect(d.queryByText(en["goal.busy"], { exact: true })).toBeNull();
 });
 
+it("clears a busy result that came before the work behind it was known", async () => {
+  const { store, client, u } = setup();
+  const d = openEdit();
+  fireEvent.change(d.getByRole("textbox", { name: en["goal.field"] }), { target: { value: "A new goal" } });
+  await u.click(d.getByRole("button", { name: en["goal.save"] }));
+  const { request } = client.send.mock.calls[0]![0] as Extract<UiCommand, { type: "set_goal" }>;
+  await move(store, { type: "goal_result", request, code: "busy" });
+  expect(d.getByText(en["goal.busy"], { exact: true })).toBeVisible();
+  await move(store, { type: "turn_started" });
+  expect(d.getByText(en["goal.busy"], { exact: true })).toBeVisible();
+  await move(store, { type: "turn_ended", stop_reason: "done" });
+  expect(d.queryByText(en["goal.busy"], { exact: true })).toBeNull();
+});
+
+it("shows the answer of a change that was still open when the dialog was opened again", async () => {
+  const { store, client, u } = setup();
+  let d = openEdit();
+  fireEvent.change(d.getByRole("textbox", { name: en["goal.field"] }), { target: { value: "A new goal" } });
+  await u.click(d.getByRole("button", { name: en["goal.save"] }));
+  const { request } = client.send.mock.calls[0]![0] as Extract<UiCommand, { type: "set_goal" }>;
+  await u.click(d.getByRole("button", { name: en["goal.close"] }));
+  d = openEdit();
+  expect(d.getByRole("button", { name: en["goal.close"] })).toBeVisible();
+  expect(d.queryByText(en["goal.busy"], { exact: true })).toBeNull();
+  await move(store, { type: "goal_result", request, code: "refused" });
+  expect(d.getByRole("alert")).toHaveTextContent(en["goal.refused"]);
+  expect(d.getByRole("button", { name: en["goal.cancel"] })).toBeVisible();
+});
+
+it("says the chat is not connected, not that a reply runs, when it stops under an open dialog", async () => {
+  const { store } = setup();
+  const d = openEdit();
+  await move(store, { type: "agent_stopped", reason: "chela_ended" });
+  expect(d.getByRole("status")).toHaveTextContent(en["goal.closed"]);
+  expect(d.queryByText(en["goal.busy"], { exact: true })).toBeNull();
+  expect(d.getByRole("button", { name: en["goal.remove"] })).toHaveAttribute("aria-disabled", "true");
+});
+
+it("also says the goal may not have been changed when the chat stops during a change", async () => {
+  const { store, client, u } = setup();
+  const d = openEdit();
+  await u.click(d.getByRole("button", { name: en["goal.remove"] }));
+  const { request } = client.send.mock.calls[0]![0] as Extract<UiCommand, { type: "set_goal" }>;
+  await move(store, { type: "goal_result", request, code: "unknown" });
+  await move(store, { type: "agent_stopped", reason: "chela_ended" });
+  expect(d.getByRole("alert")).toHaveTextContent(`${en["goal.not_changed"]} ${en["goal.closed"]}`);
+});
+
 it("describes the masked note and announces over-limit text only when the limit is crossed", async () => {
   setup({ state: "set", text: "Keep [REDACTED:key] safe", saved: false });
   const d = openEdit();
