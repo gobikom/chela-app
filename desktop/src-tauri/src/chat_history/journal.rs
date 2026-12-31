@@ -878,7 +878,13 @@ impl Replayed {
             }
             if let Some(&at) = id.as_ref().and_then(|id| self.prompts.get(id)) {
                 next = at;
-                if let Some(page) = entry.messages.get(page_at + 1)
+                // Two replies to one prompt: which one the page cut is not known.
+                let one_reply = self
+                    .messages
+                    .get(at + 2)
+                    .is_none_or(|m| m.role == Role::User);
+                if one_reply
+                    && let Some(page) = entry.messages.get(page_at + 1)
                     && page.role == Role::Assistant
                     && page.incomplete
                     && let Some(reply) = self.messages.get_mut(at + 1)

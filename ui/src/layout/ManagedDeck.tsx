@@ -530,7 +530,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     if (first && !first.sent) waiting.unshift({ id: "waiting-first", role: "user", text: first.shown?.text ?? first.text, ...NEVER_SENT });
     return {
       id, ...shown, ...(historyId !== undefined && { historyId }),
-      messages: [...savedMessages({ notSent, messages: running ? markLastAssistant(messages, failure ?? undefined) : messages }), ...waiting],
+      messages: [...savedMessages({ notSent, messages: running ? markLastAssistant(messages, failure === null, failure ?? undefined) : messages }), ...waiting],
       whole: request !== null && mine.current.has(request) && !missed,
       unsurePromptIds,
     };

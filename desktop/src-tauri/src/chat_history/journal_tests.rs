@@ -153,6 +153,22 @@ fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
             3
         );
     }
+    // Two replies to one prompt: neither is lengthened.
+    page.messages[1] = assistant_message("เริ่มแล้ว".into(), true);
+    let mut twice = replayed();
+    twice
+        .messages
+        .insert(2, assistant_message("เริ่ม".into(), true));
+    let merged = twice.with_page(
+        &page,
+        &resume::PagePart {
+            whole: false,
+            prompt_ids: vec![Some(id(1)), None],
+            unsure_prompt_ids: Default::default(),
+        },
+    );
+    assert_eq!(merged[1].text, "เริ่ม");
+    assert_eq!(merged[2].text, "เริ่ม");
     page.messages = vec![
         user_message("open prompt".into(), None),
         assistant_message("กำลังตอบ".into(), true),

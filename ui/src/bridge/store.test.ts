@@ -1028,7 +1028,7 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(before).toMatchObject({ text: "First. ", preview: "never confirmed" });
     apply({ type: "turn_ended", stop_reason: "interrupted" });
     const state = useStore.getState();
-    expect(state.messages[0]).toEqual({ id: before.id, role: "assistant", text: "First. never confirmed", incomplete: true, cut: 7 });
+    expect(state.messages[0]).toEqual({ id: before.id, role: "assistant", text: "First. never confirmed", incomplete: true });
     expect(state.turnOwner).toBe(before.id);
     expect(state.stoppedByYou).toBe(true);
     apply({ type: "turn_started" });
@@ -1041,9 +1041,31 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "turn_started" });
     apply({ type: "text_delta", text: "lost message" });
     apply({ type: "turn_ended", stop_reason });
-    expect(reply()).toMatchObject({ text: "lost message", incomplete: true, cut: 0 });
+    expect(reply()).toMatchObject({ text: "lost message", incomplete: true });
     expect(reply().preview).toBeUndefined();
-    expect(useStore.getState().lastEnd).toBe("interrupted");
+    expect(useStore.getState().lastEnd).toBe(stop_reason === "done" ? "clean" : "interrupted");
+  });
+
+  it("the final tail and a stopped agent keep the preview; any other end of the connection does not", () => {
+    const cut = (end: () => void) => {
+      useStore.setState(useStore.getInitialState(), true);
+      useStore.getState().setConnection("open");
+      apply({ type: "turn_started" });
+      apply({ type: "text", text: "A. " });
+      apply({ type: "reply_continues" });
+      apply({ type: "text_delta", text: "B" });
+      end();
+      expect(reply()).toMatchObject({ incomplete: true });
+      expect(reply().preview).toBeUndefined();
+      return reply().text;
+    };
+    expect(cut(() => useStore.getState().setConnection("terminal", true))).toBe("A. B");
+    expect(cut(() => apply({ type: "agent_stopped", reason: "chela_ended" }))).toBe("A. B");
+    expect(cut(() => useStore.getState().setConnection("closed"))).toBe("A. ");
+    expect(cut(() => useStore.getState().setConnection("terminal"))).toBe("A. ");
+    expect(cut(() => apply({ type: "error", code: "events_lost" }))).toBe("A. ");
+    expect(cut(() => useStore.getState().drop("bad_frame"))).toBe("A. ");
+    expect(cut(() => { apply({ type: "turn_failed", reason: "unknown" }); useStore.getState().setConnection("terminal", true); })).toBe("A. ");
   });
 
   it.each([false, true])("a new attempt replaces a withdrawn preview (authoritative: %s)", (authoritative) => {
@@ -1074,7 +1096,6 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "turn_ended", stop_reason: "interrupted" });
     expect(reply()).toMatchObject({ text: "", incomplete: true, failure: "unknown" });
     expect(reply().preview).toBeUndefined();
-    expect(reply().cut).toBeUndefined();
     expect(useStore.getState().lastEnd).toBe("failed");
   });
 
@@ -1083,7 +1104,6 @@ describe("streamed reply and tool steps (#467)", () => {
     apply({ type: "text_delta", text: "discard this" });
     apply({ type: "turn_ended", stop_reason: "error" });
     expect(reply()).toMatchObject({ text: "", incomplete: true });
-    expect(reply().cut).toBeUndefined();
   });
 
   it("tracks a step from running to ok / error, keeping the bridge's detail and a search's match count (never any output)", () => {
@@ -1241,42 +1261,28 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(useStore.getState().messages[before - 1]).toMatchObject({ incomplete: true });
   });
 
-  it.each([false, true])("reattaches to the same cut reply without doubling it (Stop: %s)", (stop) => {
+  it("a reply cut by a lost connection is never mixed with the answer to the prompt after it", () => {
     apply({ type: "turn_started" });
-    apply({ type: "text", text: "A. " });
+    apply({ type: "text", text: "A1. " });
     apply({ type: "reply_continues" });
-    apply({ type: "text_delta", text: "B" });
-    const id = reply().id;
+    apply({ type: "text_delta", text: "A2" });
     useStore.getState().addUser("next", "queued");
     useStore.getState().setConnection("closed");
-    expect(useStore.getState().messages[0]).toMatchObject({ id, text: "A. B", cut: 3, incomplete: true });
     useStore.getState().setConnection("open");
     apply({ type: "turn_started" });
-    apply({ type: "text_delta", text: "ignored" });
-    expect(useStore.getState().messages).toHaveLength(2);
-    expect(useStore.getState().messages[0]?.preview).toBeUndefined();
-    if (stop) {
-      useStore.getState().noteStop();
-      apply({ type: "text_delta_reset" });
-      apply({ type: "turn_ended", stop_reason: "interrupted" });
-      expect(useStore.getState().messages[0]).toMatchObject({ id, text: "A. B", cut: 3, incomplete: true });
-      expect(useStore.getState().stoppedByYou).toBe(true);
-    } else {
-      apply({ type: "text", text: "B, confirmed." });
-      apply({ type: "turn_ended", stop_reason: "done" });
-      expect(useStore.getState().messages[0]).toEqual({ id, role: "assistant", text: "A. B, confirmed." });
-    }
+    apply({ type: "text", text: "B." });
+    apply({ type: "turn_ended", stop_reason: "done" });
+    const messages = useStore.getState().messages;
+    expect(messages.map((m) => m.text)).toEqual(["A1. ", "next", "B."]);
+    expect(messages.map((m) => m.incomplete)).toEqual([true, undefined, undefined]);
   });
 
-  it("a prompt sent after reconnect starts a new reply rather than replacing a cut reply", () => {
+  it("text that arrives after lost events does not double the reply", () => {
     apply({ type: "turn_started" });
-    apply({ type: "text_delta", text: "original" });
-    useStore.getState().setConnection("closed");
-    useStore.getState().setConnection("open");
-    useStore.getState().addUser("new prompt");
-    apply({ type: "turn_started" });
-    apply({ type: "text", text: "new reply" });
-    expect(useStore.getState().messages.map((m) => m.text)).toEqual(["original", "new prompt", "new reply"]);
+    apply({ type: "text_delta", text: "Half" });
+    apply({ type: "error", code: "events_lost" });
+    apply({ type: "text", text: "Half a thought" });
+    expect(reply().text).toBe("Half a thought");
   });
 
   it("an authoritative text after the reattach makes the reply whole again", () => {
