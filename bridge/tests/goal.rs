@@ -10,7 +10,8 @@ use support::{
 };
 use tokio::time::Instant;
 
-const START: &str = r#"{"type":"process_start","seq":0,"version":"1.65.0","commands":["goal"]}"#;
+const START: &str =
+    r#"{"type":"process_start","seq":0,"version":"1.65.0","commands":["compact","goal"]}"#;
 
 /// A child whose level can be changed: it reports what it was started with.
 #[cfg(target_os = "macos")]
@@ -198,6 +199,11 @@ async fn a_goal_change_is_trimmed_checked_holds_prompts_and_removes_with_clear()
     let pending = info(&mut ws).await;
     assert_eq!(pending["goal_request"], "r1");
     assert_eq!(pending["goal"]["state"], "none");
+    // A summary would answer with the same uncorrelated reply, so it is refused, before anything else waits.
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"compact","request":"c1"}"#).await,
+        json!({"type":"compact_result","request":"c1","code":"busy"})
+    );
     // Prompts are held while the change is outstanding; an interrupt still goes straight out.
     send(&mut ws, r#"{"type":"prompt","text":"held"}"#).await;
     send(&mut ws, r#"{"type":"interrupt"}"#).await;
