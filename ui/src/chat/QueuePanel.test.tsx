@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { TaskOwner } from "../bridge/owner";
@@ -82,4 +82,19 @@ it("keeps saying that an unconfirmed message may be sent twice, also once the li
   expect(within(secondRow!).getByRole("button", { name: "Remove waiting message 2" })).toBeEnabled();
   await userEvent.setup().click(screen.getByRole("button", { name: "Resume" }));
   expect(screen.getByText(line)).toBeVisible();
+});
+
+it.each([
+  ["queue.steerReturned", true],
+  ["queue.said.resumed", false],
+] as const)("shows %s on screen only when the person has to see it: %s", async (key, seen) => {
+  await i18n.changeLanguage("en");
+  const store = createTaskStore();
+  const queue = queueOf(store);
+  render(<TaskOwner store={store}><QueuePanel composer="composer" fits={() => true} /></TaskOwner>);
+  const line = document.querySelector("[data-queue-announce]")!;
+  expect(line).toHaveClass("sr-only");
+  act(() => queue.store.setState({ said: { n: 1, key } }));
+  expect(line).toHaveTextContent(i18n.t(key));
+  expect(line.classList.contains("sr-only")).toBe(!seen);
 });

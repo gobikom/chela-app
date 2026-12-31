@@ -580,6 +580,9 @@ describe("Send now from the waiting list", () => {
     // A pick of the person's own is the promise from then on, and only the first report fills one in.
     const picked = after(message("m1"), { type: "pick", level: RO }, at(WW));
     expect(picked.items[0]).toMatchObject({ limit: RO });
+    // Two picks: the message keeps the promise it already has.
+    const twice = after(message("m1"), { type: "pick", level: RO }, { type: "pick", level: WW });
+    expect(reduce(twice, at(ALL)).items[0]).toMatchObject({ limit: RO });
     const first: Event = { type: "add", id: "m2", promptId: "p-m2", text: "first", files: [], first: { level: null } };
     expect(after(first, at(RO)).items[0]).toMatchObject({ limit: null });
   });
