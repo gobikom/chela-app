@@ -429,6 +429,18 @@ impl Rig {
         read_recording(&rec)
     }
 
+    /// Release a fake-child gate named `$REC.<gate>` without sending a child stdin frame.
+    pub fn release(&self, gate: &str) {
+        let mut name = self.rec.clone().into_os_string();
+        name.push(format!(".{gate}"));
+        std::fs::write(PathBuf::from(name), "").unwrap();
+    }
+
+    /// Queue a driver command directly when the socket cannot supply it (e.g. no model catalog).
+    pub async fn driver_command(&self, command: chela_bridge::protocol::UiCommand) {
+        self._handle.commands.send(command).await.unwrap();
+    }
+
     pub fn recorded(&self) -> Vec<Value> {
         read_recording(&self.rec)
     }

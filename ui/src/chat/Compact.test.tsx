@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { TaskOwner } from "../bridge/owner";
 import { queueOf } from "../bridge/queue";
-import { createTaskStore } from "../bridge/store";
+import { createTaskStore, type Connection } from "../bridge/store";
 import en from "../i18n/en.json";
 import i18n from "../i18n";
 import { ModelCatalogProvider } from "../layout/model-choice";
@@ -36,7 +36,13 @@ function chat(extra: object = { can_compact: true }, catalog = false) {
   const dock = document.querySelector("[data-compact-status]")!;
   const start = () => enter("/compact");
   const result = (code: string, counts: object = {}, request = "another-window") => frame({ type: "compact_result", request, code, ...counts });
-  return { client, store, frame, info, u, chip, menu, box, enter, start, dock, result };
+  const connect = (connection: Connection) => act(() => store.getState().setConnection(connection));
+  const written = () => {
+    const command = client.send.mock.calls.find(([command]) => command.type === "compact")?.[0];
+    if (command?.type !== "compact") throw new Error("Expected a compact request");
+    return command.request;
+  };
+  return { client, store, frame, info, u, chip, menu, box, enter, start, dock, result, connect, written };
 }
 
 it("keeps an unsupported locked chip disabled", async () => {
@@ -80,8 +86,15 @@ const blocked = {
   approval: (c: ReturnType<typeof chat>) => c.frame({ type: "approval_status", waiting: true }),
   safety: (c: ReturnType<typeof chat>) => c.frame({ type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: { sandbox: "read-only", ask: false }, changing: null, failed: null, on_command: false, command_left: false, ask_before: null }),
   safetyChanging: (c: ReturnType<typeof chat>) => c.frame({ type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: null, changing: { sandbox: "read-only", ask: false }, failed: null, on_command: false, command_left: false, ask_before: null }),
+  modelSwitch: (c: ReturnType<typeof chat>) => act(() => c.store.getState().noteSwitch("model-1", OTHER.id)),
   summary: (c: ReturnType<typeof chat>) => c.info({ can_compact: true, compact_request: "another-window" }),
 };
+
+it("allows summaries when only a background command is running", async () => {
+  const c = chat();
+  c.frame({ type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: null, changing: null, failed: null, on_command: true, command_left: true, ask_before: null });
+  expect((await c.menu()).getByRole("button", { name: en["model.compact_button"] })).toBeEnabled();
+});
 
 it.each(Object.entries(blocked))("explains why menu action is disabled during %s", async (_name, block) => {
   const c = chat();
@@ -100,7 +113,7 @@ it.each(Object.entries(blocked))("keeps the typed /compact draft during %s", asy
   block(c);
   await c.start();
   expect(c.box).toHaveValue("/compact");
-  expect(c.dock).toHaveTextContent(en["model.compact_wait"]);
+  expect(c.dock).toHaveTextContent(en[_name === "summary" ? "chat.compact_running" : "model.compact_wait"]);
   expect(c.client.send).not.toHaveBeenCalled();
 });
 
@@ -132,9 +145,17 @@ it("Stop interrupts the summary and leaves the waiting message paused", async ()
   await c.enter("next message");
   await c.u.click(screen.getByRole("button", { name: en["chat.interrupt"] }));
   c.result("interrupted");
-  expect(c.client.send).toHaveBeenCalledExactlyOnceWith({ type: "interrupt" });
+  expect(c.client.send).toHaveBeenCalledExactlyOnceWith({ type: "stop_compact", request: "another-window" });
   expect(queueOf(c.store).store.getState().paused).toBe("stopped");
   expect(screen.queryByText(en["chat.stopped_by_you"])).not.toBeInTheDocument();
+});
+
+it("a summary Stop is not an interrupt even if a reply has started before the result arrives", async () => {
+  const c = chat({ can_compact: true, compact_request: "another-window" });
+  c.frame({ type: "turn_started" });
+  await c.u.click(screen.getByRole("button", { name: en["chat.interrupt"] }));
+  expect(c.client.send).toHaveBeenCalledExactlyOnceWith({ type: "stop_compact", request: "another-window" });
+  expect(c.store.getState().stopSent).toBe(false);
 });
 
 it("a second window shows summary work without entering a turn", () => {
@@ -154,7 +175,7 @@ it.each([
   ["failed", en["chat.compact_failed"], "text-warn"],
   ["unknown", en["chat.compact_unknown"], "text-warn"],
   ["busy", en["model.compact_wait"], "text-text2"],
-  ["unavailable", en["model.compact_wait"], "text-text2"],
+  ["unavailable", en["chat.compact_unavailable"], "text-text2"],
 ])("shows the fixed %s result even for a request this page did not send", (code, text, tone) => {
   const c = chat();
   c.result(code);
@@ -167,19 +188,132 @@ it.each([[5000, 1600], [5000, 5000], [5000, 8000]])("shows token counts only whe
   expect(c.dock).toHaveTextContent(after < before ? "Done. The AI now reads about 1,600 tokens of this chat instead of 5,000." : en["chat.compact_same"]);
 });
 
-it("restores a typed /compact when another window makes it busy first", async () => {
+it.each(["busy", "unavailable", "failed", "unknown"])("does not put a sent /compact back after %s", async (code) => {
   const c = chat();
   await c.start();
   const command = c.client.send.mock.calls[0]?.[0];
   expect(command?.type).toBe("compact");
   if (command?.type !== "compact") return;
-  c.result("busy", {}, command.request);
+  c.result(code, {}, command.request);
+  expect(c.box).toHaveValue("");
+});
+
+it("keeps /compact if the socket write fails", async () => {
+  const c = chat();
+  c.client.send.mockReturnValueOnce(false);
+  await c.start();
   expect(c.box).toHaveValue("/compact");
+  expect(c.dock).toHaveTextContent(en["chat.compact_failed"]);
+});
+
+it("does not release waiting messages on a live idle snapshot before the result", async () => {
+  const c = chat();
+  await c.start();
+  const request = c.written();
+  c.info({ can_compact: true, compact_request: request });
+  await c.enter("next");
+  c.info({ can_compact: true });
+  expect(c.client.send).toHaveBeenCalledTimes(1);
+  expect(c.dock).toHaveTextContent(en["chat.compact_running"]);
+  c.result("done", {}, request);
+  await waitFor(() => expect(c.client.send).toHaveBeenLastCalledWith({ type: "prompt", text: "next" }));
+});
+
+it("does not write /compact until the reconnect snapshot arrives", async () => {
+  const c = chat();
+  c.connect("closed");
+  c.connect("open");
+  await c.start();
+  expect(c.client.send).not.toHaveBeenCalled();
+  expect(c.box).toHaveValue("/compact");
+  c.info({ can_compact: true });
+  await c.start();
+  expect(c.client.send).toHaveBeenCalledExactlyOnceWith({ type: "compact", request: expect.any(String) });
+  expect(c.dock).toHaveTextContent(en["chat.compact_running"]);
+});
+
+it("shows the finished result from the reconnect snapshot instead of guessing unknown", async () => {
+  const c = chat();
+  await c.start();
+  c.connect("closed");
+  c.connect("open");
+  c.info({ can_compact: true, compact_result: { request: c.written(), code: "done" } });
+  expect(c.dock).toHaveTextContent(en["chat.compact_done"]);
+  expect(c.box).toHaveValue("");
+});
+
+it("shows a completed summary to a fresh attachment without waiting for a live event", () => {
+  const c = chat({ can_compact: true, compact_result: { request: "another-window", code: "nothing" } });
+  expect(c.dock).toHaveTextContent(en["chat.compact_nothing"]);
+});
+
+it.each([true, false])("does not announce a result again after sending a message (snapshot first: %s)", async (snapshotFirst) => {
+  const c = chat();
+  await c.start();
+  const request = c.written();
+  const snapshot = () => c.info({ can_compact: true, compact_result: { request, code: "done" } });
+  if (snapshotFirst) snapshot();
+  else c.result("done", {}, request);
+  await c.enter("next");
+  if (snapshotFirst) c.result("done", {}, request);
+  else snapshot();
+  expect(c.dock).toHaveTextContent(/^$/);
+});
+
+it("does not reissue an unconfirmed request on reattach", async () => {
+  const c = chat();
+  await c.start();
+  c.connect("closed");
+  c.connect("open");
+  c.info({ can_compact: true });
+  expect(c.box).toHaveValue("");
+  expect(c.dock).toHaveTextContent(en["chat.compact_unknown"]);
+  expect(c.client.send).toHaveBeenCalledTimes(1);
+});
+
+it("does not replace a newer draft when a refusal arrives", async () => {
+  const c = chat();
+  await c.start();
+  fireEvent.change(c.box, { target: { value: "new words" } });
+  c.result("busy", {}, c.written());
+  expect(c.box).toHaveValue("new words");
+});
+
+it("settles a local write when the socket ends with a terminal tail and no stopped event", async () => {
+  const c = chat();
+  await c.start();
+  act(() => c.store.getState().setConnection("terminal", true));
+  expect(c.store.getState()).toMatchObject({ compactSent: null, compactRequest: null, compactResult: null });
+});
+
+it.each(["local", "bridge"])("keeps only the running notice after a %s refusal", async (source) => {
+  const c = chat({ can_compact: true, compact_request: "another-window" });
+  const notice = within(c.dock as HTMLElement).getByText(en["chat.compact_running"]);
+  if (source === "local") {
+    await c.start();
+    expect(c.box).toHaveValue("/compact");
+  } else c.result("busy", {}, "different-request");
+  expect(within(c.dock as HTMLElement).getByText(en["chat.compact_running"])).toBe(notice);
+  expect(c.dock).not.toHaveTextContent(en["model.compact_wait"]);
+});
+
+it("allows a summary while a background command is running without a pending Safety change", async () => {
+  const c = chat();
+  c.frame({ type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: null, changing: null, failed: null, on_command: true, command_left: false, ask_before: null });
+  await c.start();
+  expect(c.client.send).toHaveBeenCalledExactlyOnceWith({ type: "compact", request: expect.any(String) });
+});
+
+it("keeps the background-command warning when Safety also waits on a summary", () => {
+  const c = chat({ can_compact: true, compact_request: "another-window" });
+  c.frame({ type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: { sandbox: "read-only", ask: false }, changing: null, failed: null, on_command: true, command_left: true, ask_before: null });
+  expect(screen.getByText(en["chat.compact_safety_wait"])).toBeInTheDocument();
+  expect(screen.getByText(en["safety.change.left_running"])).toBeInTheDocument();
 });
 
 it("clears the result when the next message is sent", async () => {
   const c = chat();
   c.result("nothing");
   await c.enter("next");
-  expect(c.dock).toBeEmptyDOMElement();
+  expect(c.dock).toHaveTextContent(/^$/);
 });

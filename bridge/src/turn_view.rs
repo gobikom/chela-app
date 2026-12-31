@@ -38,6 +38,8 @@ pub struct TurnView {
     pub switches: Vec<crate::protocol::PendingSwitch>,
     /// The outstanding manual compaction request, mirrored in the task info snapshot.
     pub compact_request: Option<String>,
+    /// The last settled manual compaction, also mirrored in the task info snapshot.
+    pub compact_result: Option<crate::protocol::CompactResult>,
     /// The phase chela last reported in this running turn (#484), so a reattached page still says "Planning…".
     pub phase: Option<TurnPhase>,
 }

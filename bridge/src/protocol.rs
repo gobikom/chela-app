@@ -139,6 +139,11 @@ pub enum UiCommand {
     /// Manually compact the task's context, without sending a prompt.
     Compact {
         request: String,
+        #[serde(skip)]
+        generation: u64,
+    },
+    StopCompact {
+        request: String,
     },
     /// Change the task's model from the next turn (chela `set_model`). The host checks `model`
     /// against its own catalog and [`crate::models::switchable`] before anything is written.
@@ -231,7 +236,11 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         {
             Err("bad_command")
         }
-        UiCommand::Compact { request } if !valid_preview_id(request) => Err("bad_command"),
+        UiCommand::Compact { request, .. } | UiCommand::StopCompact { request }
+            if !valid_preview_id(request) =>
+        {
+            Err("bad_command")
+        }
         UiCommand::SetModel { model, request }
             if crate::models::check(model).is_err() || !valid_preview_id(request) =>
         {
@@ -288,6 +297,42 @@ pub enum CompactCode {
     Unknown,
     Busy,
     Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompactResult {
+    pub request: String,
+    pub code: CompactCode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+}
+
+impl CompactResult {
+    pub(crate) fn new(request: String, code: CompactCode) -> Self {
+        Self {
+            request,
+            code,
+            before: None,
+            after: None,
+        }
+    }
+
+    pub(crate) fn event(self) -> UiEvent {
+        let Self {
+            request,
+            code,
+            before,
+            after,
+        } = self;
+        UiEvent::CompactResult {
+            request,
+            code,
+            before,
+            after,
+        }
+    }
 }
 
 /// How a `set_model` request ended: chela's `model_switch_result` codes, the reasons it (or
@@ -751,7 +796,7 @@ pub enum UiEvent {
         /// Being made now: Send is off.
         changing: Option<SafetyLevel>,
         failed: Option<SafetyFailure>,
-        /// The pending change waits for a background command, not for a reply.
+        /// The pending change waits for a background command, possibly alongside a summary.
         on_command: bool,
         /// That command may go on after the change: closing chela may not stop it.
         command_left: bool,
@@ -852,6 +897,9 @@ pub enum UiEvent {
         /// The one manual compact request still outstanding, if any.
         #[serde(skip_serializing_if = "Option::is_none")]
         compact_request: Option<String>,
+        /// The last settled manual compact request for this chat.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compact_result: Option<CompactResult>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

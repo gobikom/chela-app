@@ -10,8 +10,8 @@ use crate::{
     changes::ChangedFiles,
     child_owner::{Observer, Slot, Terminal, Watched},
     protocol::{
-        CompactCode, ModelSwitchCode, PromptFate, SafetyLevel, SafetyOutcome, StopReason, Ticket,
-        UiCommand, UiEvent,
+        CompactCode, CompactResult, ModelSwitchCode, PromptFate, SafetyLevel, SafetyOutcome,
+        StopReason, Ticket, UiCommand, UiEvent,
     },
     safety::{Background, Fresh, LaunchFailed, Relaunch, Replaceable, Safety, SessionId},
     session::{AUTO_DENY_PREFIX, COMPACT_FRAME_PREFIX, MODEL_FRAME_PREFIX, ReplyError, Session},
@@ -199,6 +199,7 @@ impl TaskInfo {
             switch_pending: Vec::new(),
             can_compact: lists.can_compact.then_some(true),
             compact_request: None,
+            compact_result: None,
         }
     }
 }
@@ -290,6 +291,8 @@ pub(crate) struct Published {
     /// The model chela was started with, when the model can be changed during the task.
     pub(crate) switch_from: Option<String>,
     pub(crate) can_compact: bool,
+    /// Changes when Safety queues a change or installs a replacement child.
+    pub(crate) compact_generation: u64,
 }
 
 fn published(info: &TaskInfo, approval_channel: bool, counts: Counts, lists: &Lists) -> Published {
@@ -299,6 +302,7 @@ fn published(info: &TaskInfo, approval_channel: bool, counts: Counts, lists: &Li
             && info.sandbox != Some(crate::wire::SandboxPreset::AllowAll),
         switch_from: lists.switch_from.clone(),
         can_compact: lists.can_compact,
+        compact_generation: 0,
     }
 }
 
@@ -1215,13 +1219,12 @@ async fn supervise(
         tracing::error!("driver task panicked: {e}");
         let compact_request = state.turn.borrow().compact_request.clone();
         if let Some(request) = compact_request {
-            state.turn.send_modify(|turn| turn.compact_request = None);
-            let _ = out.send(UiEvent::CompactResult {
-                request,
-                code: CompactCode::Unknown,
-                before: None,
-                after: None,
+            let result = CompactResult::new(request, CompactCode::Unknown);
+            state.turn.send_modify(|turn| {
+                turn.compact_request = None;
+                turn.compact_result = Some(result.clone());
             });
+            let _ = out.send(result.event());
         }
         let reason = StopReason::DriverFailed;
         state.stopped.send_replace(Some(reason));
@@ -1294,6 +1297,25 @@ async fn drive(
     let mut background = Background::default();
     background.start(probe);
     let emit = |event: UiEvent| {
+        if let UiEvent::CompactResult {
+            request,
+            code,
+            before,
+            after,
+        } = &event
+        {
+            state.turn.send_modify(|turn| {
+                if turn.compact_request.as_ref() == Some(request) {
+                    turn.compact_request = None;
+                }
+                turn.compact_result = Some(CompactResult {
+                    request: request.clone(),
+                    code: *code,
+                    before: *before,
+                    after: *after,
+                });
+            });
+        }
         if let UiEvent::AgentStopped { reason } = event {
             tracing::warn!(reason = reason.as_str(), "chela stopped"); // a fixed code (#200)
             state.stopped.send_replace(Some(reason)); // before the broadcast: late joiners read it
@@ -1315,8 +1337,13 @@ async fn drive(
             *current = waiting;
             changed
         });
-        let view = session.view();
+        let mut view = session.view();
         state.turn.send_if_modified(|current| {
+            view.compact_result.clone_from(&current.compact_result);
+            // Clearing a request and recording its answer are one snapshot update (in emit).
+            if view.compact_request.is_none() {
+                view.compact_request.clone_from(&current.compact_request);
+            }
             if *current == view {
                 return false;
             }
@@ -1393,19 +1420,20 @@ async fn drive(
             }
         }
     };
-    let compact_refusal = |request, code| {
-        emit(UiEvent::CompactResult {
-            request,
-            code,
-            before: None,
-            after: None,
-        });
+    let compact_refusal = |request, code| emit(CompactResult::new(request, code).event());
+    let was_settled = |request: &str| {
+        state
+            .turn
+            .borrow()
+            .compact_result
+            .as_ref()
+            .is_some_and(|result| result.request == request)
     };
     // With admission sealed and the receiver drained, settle compacts that were never written.
     let refuse_queued_compacts = |backlog: &mut VecDeque<UiCommand>, pending: Option<&str>| {
         backlog.retain(|command| {
-            if let UiCommand::Compact { request } = command {
-                if pending != Some(request.as_str()) {
+            if let UiCommand::Compact { request, .. } = command {
+                if pending != Some(request.as_str()) && !was_settled(request) {
                     compact_refusal(request.clone(), CompactCode::Unavailable);
                 }
                 false
@@ -1669,20 +1697,30 @@ async fn drive(
                     }
                     other => other,
                 };
-                if let UiCommand::Compact { request } = &command {
-                    if !state.published.borrow().can_compact {
+                if let UiCommand::Compact { request, generation } = &command {
+                    if session.compact_request() == Some(request.as_str()) || was_settled(request) {
+                        continue;
+                    }
+                    let (can_compact, current) = {
+                        let facts = state.published.borrow();
+                        (facts.can_compact, facts.compact_generation)
+                    };
+                    // Background commands can outlive a turn and do not block a summary.
+                    if *generation != current || session.is_active() || session.waiting()
+                        || session.compacting() || session.switching() || !in_flight.is_empty()
+                        || !held.is_empty() || waiting_change
+                    {
+                        compact_refusal(request.clone(), CompactCode::Busy);
+                        continue;
+                    }
+                    if !can_compact {
                         compact_refusal(request.clone(), CompactCode::Unavailable);
                         continue;
                     }
-                    // Repeating the outstanding id is not a new operation. Let its original
-                    // result settle it rather than answering twice with the same request id.
-                    if session.compact_request() == Some(request.as_str()) {
-                        continue;
-                    }
-                    if session.is_active() || session.waiting() || session.compacting()
-                        || !in_flight.is_empty() || !held.is_empty() || waiting_change
-                    {
-                        compact_refusal(request.clone(), CompactCode::Busy);
+                }
+                if let UiCommand::StopCompact { request } = &command {
+                    // As with any Stop, chela may finish before the bridge reads its answer.
+                    if stopped || session.is_active() || !session.stop_compact(request) {
                         continue;
                     }
                 }
@@ -1693,8 +1731,11 @@ async fn drive(
                     {
                         tell(*ticket, PromptFate::NotSent);
                     }
-                    if let UiCommand::Compact { request } = command {
+                    if let UiCommand::Compact { request, .. } = command {
                         compact_refusal(request, CompactCode::Unavailable);
+                        continue;
+                    }
+                    if matches!(command, UiCommand::StopCompact { .. }) {
                         continue;
                     }
                     fail("agent_stopped");
@@ -1762,19 +1803,30 @@ async fn drive(
                         }
                         result
                     }
-                    UiCommand::Interrupt {} => input.send_claimed(claim, "interrupt", None, json!({})).await,
-                    UiCommand::Compact { request } => {
+                    UiCommand::Interrupt {} | UiCommand::StopCompact { .. } => input.send_claimed(claim, "interrupt", None, json!({})).await,
+                    UiCommand::Compact { request, .. } => {
                         let frame = format!("{COMPACT_FRAME_PREFIX}{n}");
                         session.compact_sent(frame.clone(), request);
+                        // The driver cannot read events until the write returns. An attach
+                        // during the write can still see the request.
                         publish(&session);
                         let written = input.send_claimed(
                             claim, "command", Some(&frame), json!({"name":"compact", "args":""}),
                         ).await;
-                        if written.is_ok() {
-                            // Reuse task_info for live pending state as well as attach and lag.
-                            state.published.send_modify(|_| {});
+                        match written {
+                            Ok(()) => {
+                                // Reuse task_info for live pending state as well as attach and lag.
+                                state.published.send_modify(|_| {});
+                                Ok(())
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                                if let Some(result) = session.finish_compact(CompactCode::Failed) {
+                                    emit(result);
+                                }
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
                         }
-                        written
                     }
                     // Checked by the controller (catalog and task rule) before it got here.
                     UiCommand::SetModel { model, request } => {
@@ -1801,7 +1853,11 @@ async fn drive(
                                         c.unmet = false;
                                         c.info.ask = crate::folder::AskCommands::Off;
                                         c.safety.remember_asking(false);
-                                        state.published.send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
+                                        state.published.send_modify(|facts| {
+                                            let generation = facts.compact_generation;
+                                            *facts = published(&c.info, c.approval_channel, c.counts, &c.lists);
+                                            facts.compact_generation = generation;
+                                        });
                                     }
                                     // A held prompt keeps its limit, made stricter by a stricter pick.
                                     // Nothing here raises one: the page does, by sending it again.
@@ -1813,6 +1869,12 @@ async fn drive(
                                     }
                                     c.safety.heard = id.or(c.safety.heard);
                                     state.safety.send_replace(Some(c.safety.event(None)));
+                                    if c.safety.pending().is_some() {
+                                        state.published.send_if_modified(|facts| {
+                                            facts.compact_generation += 1;
+                                            false // an admission fence, not a new task_info
+                                        });
+                                    }
                                 }
                                 Err(code) => fail(code),
                             },
@@ -1909,7 +1971,7 @@ async fn drive(
         {
             background.look();
         }
-        // What the screen says a waiting change waits for.
+        // The background command remains a separate reason to wait even during a summary.
         if let Some(c) = changer.as_mut() {
             let on_command = !stopped
                 && c.safety.pending().is_some()
@@ -1917,7 +1979,6 @@ async fn drive(
                 && !session.is_active()
                 && !session.waiting()
                 && !session.switching()
-                && !session.compacting()
                 && in_flight.is_empty()
                 && background.only_commands(tokio::time::Instant::now());
             if c.safety
@@ -2079,9 +2140,11 @@ async fn drive(
         c.lists.switch_unmet = fresh.set_model == Some(false);
         c.lists.switch_unchecked = fresh.set_model.is_none();
         c.lists.can_compact = can_compact(&fresh.start);
-        state
-            .published
-            .send_replace(published(&c.info, c.approval_channel, c.counts, &c.lists));
+        state.published.send_modify(|facts| {
+            let generation = facts.compact_generation + 1;
+            *facts = published(&c.info, c.approval_channel, c.counts, &c.lists);
+            facts.compact_generation = generation;
+        });
         if let Some(why) = failed {
             c.safety.fail(to, why, true);
             c.safety.remember_asking(c.unmet);

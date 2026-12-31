@@ -1016,6 +1016,7 @@ async fn doctor_chat_commands_fact_reaches_the_actual_start_argv() {
 async fn safety_now_interrupts_compaction_before_restarting_and_refreshes_capability() {
     let mut task = Task::start(&["compact-workspace-write"], false).await;
     task.send(UiCommand::Compact {
+        generation: 0,
         request: "first".into(),
     })
     .await;
@@ -1023,6 +1024,7 @@ async fn safety_now_interrupts_compaction_before_restarting_and_refreshes_capabi
     task.managed(1, "after").await;
     task.fate(1, PromptFate::Held).await;
     task.send(UiCommand::Compact {
+        generation: 0,
         request: "second".into(),
     })
     .await;
@@ -1039,9 +1041,117 @@ async fn safety_now_interrupts_compaction_before_restarting_and_refreshes_capabi
 }
 
 #[tokio::test]
+async fn safety_reports_a_background_command_even_while_a_summary_blocks_it() {
+    use crate::protocol::CompactCode;
+
+    let mut task = Task::start(&["compact-workspace-write"], false).await;
+    // Start a real background process group before requesting a summary.
+    task.prompt("ORPHAN").await;
+    task.turn_ends().await;
+    task.send(UiCommand::Compact {
+        generation: 0,
+        request: "summary".into(),
+    })
+    .await;
+    task.pick(ReadOnly).await;
+    task.state("change waits for the command", |s| {
+        s["pending"]["sandbox"] == "read-only" && s["on_command"] == true
+    })
+    .await;
+    // Let the leader exit, but keep its group alive: closing chela may now leave it running.
+    task.touch("end-leader");
+    let waiting = task
+        .state("change waits with a command that may outlive it", |s| {
+            s["pending"]["sandbox"] == "read-only" && s["command_left"] == true
+        })
+        .await;
+    assert_eq!(waiting["on_command"], true);
+    assert_eq!(
+        task.handle.turn.borrow().compact_request.as_deref(),
+        Some("summary")
+    );
+    assert_eq!(task.lines("starts").len(), 1);
+
+    // Stopping just the summary must not remove the command blocker.
+    task.send(UiCommand::StopCompact {
+        request: "summary".into(),
+    })
+    .await;
+    task.until("summary interrupted", |e| {
+        matches!(e, UiEvent::CompactResult { request, code: CompactCode::Interrupted, .. } if request == "summary")
+    })
+    .await;
+    let waiting = task
+        .state("the command still blocks the change", |s| {
+            s["pending"]["sandbox"] == "read-only" && s["on_command"] == true
+        })
+        .await;
+    assert_eq!(waiting["command_left"], true);
+    assert!(task.handle.turn.borrow().compact_request.is_none());
+    task.send(UiCommand::SafetyNow {}).await;
+    assert_eq!(task.changed_to("read-only").await["may_run"], true);
+    task.touch("end-command");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn compact_admitted_before_a_safety_pick_is_not_sent_to_the_replacement() {
+    use crate::protocol::CompactCode;
+
+    let mut task = Task::start(&["compact-workspace-write", "compact-read-only"], false).await;
+    let generation = task.handle.published.borrow().compact_generation;
+    // Model the socket admitting both commands before the driver sees either. No yield
+    // between sampling the current generation and enqueuing the two commands.
+    task.handle
+        .commands
+        .try_send(UiCommand::SetSafety {
+            sandbox: ReadOnly,
+            ask: false,
+            confirm_allow_all: false,
+            tighten: false,
+            id: None,
+        })
+        .unwrap();
+    task.handle
+        .commands
+        .try_send(UiCommand::Compact {
+            request: "old".into(),
+            generation,
+        })
+        .unwrap();
+    task.until("stale compact refusal", |e| {
+        matches!(e, UiEvent::CompactResult { request, code: CompactCode::Busy, .. } if request == "old")
+    })
+    .await;
+    task.state("replacement ready", |s| {
+        s["level"]["sandbox"] == "read-only" && s["changing"].is_null()
+    })
+    .await;
+
+    let fresh = task.handle.published.borrow().clone();
+    assert!(fresh.can_compact);
+    assert_ne!(fresh.compact_generation, generation);
+    // A request admitted at the new generation does reach the new child.
+    task.send(UiCommand::Compact {
+        request: "fresh".into(),
+        generation: fresh.compact_generation,
+    })
+    .await;
+    task.send(UiCommand::StopCompact {
+        request: "fresh".into(),
+    })
+    .await;
+    task.until("fresh compact interrupted", |e| {
+        matches!(e, UiEvent::CompactResult { request, code: CompactCode::Interrupted, .. } if request == "fresh")
+    })
+    .await;
+    assert_eq!(task.sent_to("\"name\":\"compact\""), ["read-only"]);
+}
+
+#[tokio::test]
 async fn closing_ends_an_unanswered_compact_once_before_the_tail() {
     let mut task = Task::start(&["compact-workspace-write"], false).await;
     task.send(UiCommand::Compact {
+        generation: 0,
         request: "first".into(),
     })
     .await;
@@ -1052,15 +1162,27 @@ async fn closing_ends_an_unanswered_compact_once_before_the_tail() {
     task.handle
         .commands
         .try_send(UiCommand::Compact {
+            generation: 0,
             request: "queued".into(),
         })
         .unwrap();
     task.handle.request_child_stop();
     task.fate(1, PromptFate::NotSent).await;
-    task.until("unsent request", |e| matches!(e, UiEvent::CompactResult {request, code: crate::protocol::CompactCode::Unavailable, ..} if request == "queued")).await;
-    task.until("unknown result", |e| matches!(e, UiEvent::CompactResult {request, code: crate::protocol::CompactCode::Unknown, ..} if request == "first")).await;
     task.until("the tail", |e| matches!(e, UiEvent::ManagedPromptTail))
         .await;
+    let results: Vec<_> = task
+        .seen
+        .iter()
+        .filter(|e| matches!(e, UiEvent::CompactResult { .. }))
+        .map(frame)
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert!(results.contains(&serde_json::json!({
+        "type":"compact_result", "request":"queued", "code":"unavailable"
+    })));
+    assert!(results.contains(&serde_json::json!({
+        "type":"compact_result", "request":"first", "code":"unknown"
+    })));
     task.until("stopped", |e| matches!(e, UiEvent::AgentStopped { .. }))
         .await;
     assert_eq!(

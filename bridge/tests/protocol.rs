@@ -29,6 +29,8 @@ fn parse_rejects_what_the_schema_does_not_name() {
         r#"{"type":"compact","request":""}"#,
         r#"{"type":"compact","request":"a/b"}"#,
         r#"{"type":"compact","request":"r","args":"x"}"#,
+        r#"{"type":"compact","request":"r","generation":0}"#,
+        r#"{"type":"compact_at","request":"r","generation":0}"#,
         r#"{"type":"approval_reply","id":"","nonce":"n","decision":"once"}"#,
         r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
         r#"{"type":"approval_reply","id":"p","nonce":"","decision":"once"}"#,
@@ -42,12 +44,37 @@ fn parse_rejects_what_the_schema_does_not_name() {
     assert_eq!(
         parse_command(r#"{"type":"compact","request":"r_1-x"}"#),
         Ok(chela_bridge::protocol::UiCommand::Compact {
-            request: "r_1-x".into()
+            request: "r_1-x".into(),
+            generation: 0,
         })
     );
     assert!(
         parse_command(r#"{"type":"approval_reply","id":"p","nonce":"n","decision":"once"}"#)
             .is_ok()
+    );
+}
+
+#[test]
+fn stop_compact_requires_a_bounded_request_token_and_no_extra_fields() {
+    use chela_bridge::protocol::{MAX_PREVIEW_ID, UiCommand, parse_command};
+
+    let over = json!({"type":"stop_compact","request":"a".repeat(MAX_PREVIEW_ID + 1)}).to_string();
+    for bad in [
+        r#"{"type":"stop_compact"}"#,
+        r#"{"type":"stop_compact","request":""}"#,
+        r#"{"type":"stop_compact","request":"a/b"}"#,
+        r#"{"type":"stop_compact","request":"a\nb"}"#,
+        r#"{"type":"stop_compact","request":1}"#,
+        r#"{"type":"stop_compact","request":"r","args":"x"}"#,
+        over.as_str(),
+    ] {
+        assert_eq!(parse_command(bad), Err("bad_command"), "{bad}");
+    }
+    let request = format!("r_1-{}", "x".repeat(MAX_PREVIEW_ID - 4));
+    let valid = json!({"type":"stop_compact","request":request}).to_string();
+    assert_eq!(
+        parse_command(&valid),
+        Ok(UiCommand::StopCompact { request })
     );
 }
 
@@ -634,6 +661,7 @@ fn task_info_matches_its_contract_fixtures() {
         switch_pending: Vec::new(),
         can_compact: None,
         compact_request: None,
+        compact_result: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -663,6 +691,7 @@ fn task_info_matches_its_contract_fixtures() {
         switch_pending: Vec::new(),
         can_compact: None,
         compact_request: None,
+        compact_result: None,
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
@@ -701,6 +730,7 @@ fn task_info_matches_its_contract_fixtures() {
         switch_pending: Vec::new(),
         can_compact: None,
         compact_request: None,
+        compact_result: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -794,6 +824,7 @@ fn task_info_matches_its_contract_fixtures() {
         switch_pending: Vec::new(),
         can_compact: None,
         compact_request: None,
+        compact_result: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -821,6 +852,7 @@ fn task_info_matches_its_contract_fixtures() {
         switch_pending: Vec::new(),
         can_compact: None,
         compact_request: None,
+        compact_result: None,
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,

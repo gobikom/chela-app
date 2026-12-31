@@ -62,12 +62,11 @@ fn card_nonce() -> Option<String> {
 
 pub(crate) const COMPACT_FRAME_PREFIX: &str = "bridge-compact-";
 
-/// The one manual command in flight. Only its accepting ack opens the window for
-/// uncorrelated `compact` and `command_reply` events to belong to this request.
+/// The one manual command in flight. Its reply has no frame id.
 struct Compact {
     frame: String,
     request: String,
-    accepted: bool,
+    stop_sent: bool,
     before: Option<u64>,
     after: Option<u64>,
 }
@@ -300,6 +299,7 @@ impl Session {
             model: self.model.clone(),
             switches: self.switches.clone(),
             compact_request: self.compact_request().map(str::to_owned),
+            compact_result: None,
             phase: self.phase,
         }
     }
@@ -364,10 +364,16 @@ impl Session {
         self.compact = Some(Compact {
             frame,
             request,
-            accepted: false,
+            stop_sent: false,
             before: None,
             after: None,
         });
+    }
+
+    pub(crate) fn stop_compact(&mut self, request: &str) -> bool {
+        self.compact.as_mut().is_some_and(|compact| {
+            compact.request == request && !std::mem::replace(&mut compact.stop_sent, true)
+        })
     }
 
     pub(crate) fn finish_compact(&mut self, code: CompactCode) -> Option<UiEvent> {
@@ -849,35 +855,29 @@ impl Session {
                 out.extend(self.switch_answered(&s(v, "id"), code));
             }
             "input_ack" if s(v, "input_id").starts_with(COMPACT_FRAME_PREFIX) => {
-                if let Some(compact) = self.compact.as_mut()
-                    && v["input_id"].as_str() == Some(compact.frame.as_str())
-                    && !compact.accepted
+                if v["status"] == "rejected"
+                    && self.compact.as_ref().is_some_and(|compact| {
+                        v["input_id"].as_str() == Some(compact.frame.as_str())
+                    })
                 {
-                    if v["status"] == "accepted" {
-                        compact.accepted = true;
-                    } else if v["status"] == "rejected" {
-                        let code = if v["reason"] == "queue_full" {
-                            CompactCode::Busy
-                        } else {
-                            CompactCode::Failed
-                        };
-                        out.extend(self.finish_compact(code));
-                    }
+                    let code = if v["reason"] == "queue_full" {
+                        CompactCode::Busy
+                    } else {
+                        CompactCode::Failed
+                    };
+                    out.extend(self.finish_compact(code));
                 }
             }
             "compact" => {
                 if !self.active
-                    && let Some(compact) = self.compact.as_mut().filter(|c| c.accepted)
+                    && let Some(compact) = self.compact.as_mut()
                 {
                     compact.before = v["before_tokens"].as_u64();
                     compact.after = v["after_tokens"].as_u64();
                 }
             }
             "command_reply" => {
-                if !self.active
-                    && v["command"] == "compact"
-                    && self.compact.as_ref().is_some_and(|c| c.accepted)
-                {
+                if v["command"] == "compact" && self.compacting() {
                     let code = match v["code"].as_str() {
                         Some("ok") => CompactCode::Done,
                         Some("nothing_to_compact") => CompactCode::Nothing,
@@ -1485,41 +1485,38 @@ mod tests {
     }
 
     #[test]
-    fn manual_compact_waits_for_its_ack_and_ignores_automatic_counts_and_replies() {
+    fn manual_compact_ignores_automatic_counts_and_settles_without_an_ack() {
         let mut session = Session::default();
         let counts =
-            json!({"type":"compact","before_tokens":90,"after_tokens":10,"summary":"PRIVATE"});
+            json!({"type":"compact","before_tokens":10,"after_tokens":90,"summary":"PRIVATE"});
         let reply =
             json!({"type":"command_reply","command":"compact","code":"ok","lines":["PRIVATE"]});
         assert!(session.on_event(&reply).is_empty());
         session.compact_sent("bridge-compact-1".into(), "r1".into());
         assert_eq!(session.view().compact_request.as_deref(), Some("r1"));
-        for event in [
-            json!({"type":"input_ack","input_id":"bridge-compact-2","status":"accepted"}),
-            reply.clone(),
-            counts.clone(),
-            json!({"type":"input_ack","input_id":"bridge-compact-1","status":"accepted"}),
-        ] {
-            assert!(session.on_event(&event).is_empty());
-        }
         session.on_event(&json!({"type":"turn_start"}));
         assert!(session.on_event(&counts).is_empty());
-        assert!(session.on_event(&reply).is_empty());
         session.on_event(&json!({"type":"turn_end"}));
         assert!(
             session
                 .on_event(&json!({"type":"compact_notice","message":"PRIVATE"}))
                 .is_empty()
         );
-        let result = session.on_event(&reply);
         assert_eq!(
-            serde_json::to_value(&result).unwrap(),
-            json!([
-                {"type":"compact_result","request":"r1","code":"done"}
-            ])
+            serde_json::to_value(session.on_event(&reply)).unwrap(),
+            json!([{"type":"compact_result","request":"r1","code":"done"}])
         );
-        assert!(session.view().compact_request.is_none());
+        assert!(!session.compacting());
         assert!(session.on_event(&reply).is_empty());
+
+        session.compact_sent("bridge-compact-2".into(), "r2".into());
+        assert!(session.on_event(&counts).is_empty());
+        assert_eq!(
+            serde_json::to_value(session.on_event(&reply)).unwrap(),
+            json!([{"type":"compact_result","request":"r2","code":"done","before":10,"after":90}])
+        );
+        let late = json!({"type":"input_ack","input_id":"bridge-compact-2","status":"rejected"});
+        assert!(session.on_event(&late).is_empty());
     }
 
     #[test]

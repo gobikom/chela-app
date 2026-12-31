@@ -19,6 +19,7 @@ export type UiCommand =
   /** Change the task's model from the next turn. The host checks `model` against its own list; the one reply is `model_switch_result` with the same `request`. */
   | { type: "set_model"; model: string; request: string }
   | { type: "compact"; request: string }
+  | { type: "stop_compact"; request: string }
   /** Change this task's Safety level (#559). `confirm_allow_all` must be true for Allow all, every time. */
   | { type: "set_safety"; sandbox: SandboxPreset; ask: boolean; confirm_allow_all: boolean; /** Never loosen: take no looser than where chela is heading. */ tighten?: boolean; /** The page's number for it: the `safety` state says the last one read. */ id?: number }
   | { type: "cancel_safety"; id?: number }
@@ -35,6 +36,7 @@ export type ModelSwitchCode = (typeof MODEL_SWITCH_CODES)[number];
 
 export const COMPACT_CODES = ["done", "nothing", "blocked", "interrupted", "failed", "busy", "unavailable", "unknown"] as const;
 export type CompactCode = (typeof COMPACT_CODES)[number];
+export type CompactResult = { code: CompactCode; request: string; before?: number; after?: number };
 
 export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable", "helper_started", "helper_finished", "action_blocked"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
@@ -159,7 +161,7 @@ export type UiEvent =
   | { type: "turn_phase"; phase: TurnPhase }
   | { type: "model_switched"; model: string; provider: Provider }
   | { type: "model_switch_result"; code: ModelSwitchCode; request: string }
-  | { type: "compact_result"; code: CompactCode; request: string; before?: number; after?: number }
+  | ({ type: "compact_result" } & CompactResult)
   | { type: "thinking"; text: string }
   /** `command`: the full text of a shell command (#476), for the person to open on demand; untrusted text, drawn as a text node, never logged. */
   | { type: "tool_started"; id: string; name: string; detail?: ToolDetail; command?: string }
@@ -224,6 +226,7 @@ export type UiEvent =
     switch_pending?: PendingSwitch[];
     can_compact?: true;
     compact_request?: string;
+    compact_result?: CompactResult;
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
   | {
@@ -341,9 +344,9 @@ export const EVENT_TYPES = [
   "error",
 ] as const satisfies readonly UiEvent["type"][];
 
-export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model", "compact", "set_safety", "cancel_safety", "safety_now", "dismiss_safety"] as const satisfies readonly UiCommand["type"][];
+export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model", "compact", "stop_compact", "set_safety", "cancel_safety", "safety_now", "dismiss_safety"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count?" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "number|null?" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "boolean|null" | "safety-failure|null" | "prompt-fate";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count?" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "compact-result?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "number|null?" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "boolean|null" | "safety-failure|null" | "prompt-fate";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -372,7 +375,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?", ask_commands: "boolean?", ask_unmet: "boolean?", was_writable: "boolean?", switch_from: "string?", switch_unmet: "boolean?", switch_unchecked: "boolean?", switch_pending: "switch-list?", can_compact: "boolean?", compact_request: "string?",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?", ask_commands: "boolean?", ask_unmet: "boolean?", was_writable: "boolean?", switch_from: "string?", switch_unmet: "boolean?", switch_unchecked: "boolean?", switch_pending: "switch-list?", can_compact: "boolean?", compact_request: "string?", compact_result: "compact-result?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", background: "boolean?", description: "helper-text?", prompt: "helper-text?" },
   helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
@@ -505,6 +508,19 @@ function readCommand(value: unknown): string | undefined {
 const compactRequestOk = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,32}$/.test(value);
 const compactCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+function readCompactResult(value: unknown): CompactResult | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { request, code: rawCode, before, after } = value as Record<string, unknown>;
+  if (!compactRequestOk(request)) return undefined;
+  const code = COMPACT_CODES.find((allowed) => allowed === rawCode) ?? "unknown";
+  return { request, code, ...(code === "done" && compactCount(before) && compactCount(after) && { before, after }) };
+}
+
+function optionalCompactResult(value: unknown) {
+  const compact_result = readCompactResult(value);
+  return compact_result ? { compact_result } : {};
+}
+
 /** `task_info.switch_pending`: only entries with a request and a model that passes the id rule. */
 const readPending = (value: unknown[]): PendingSwitch[] => value.flatMap((item) => {
   const { request, model } = (item ?? {}) as Partial<Record<string, unknown>>;
@@ -550,6 +566,7 @@ const fieldOk = (value: unknown, field: Field) => {
   if (field === "string[]") return Array.isArray(value) && value.every((item) => typeof item === "string");
   // A non-negative integer JavaScript can represent exactly.
   if (field === "count?") return value === undefined || compactCount(value);
+  if (field === "compact-result?") return value === undefined || readCompactResult(value) !== undefined;
   if (field === "count") return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
   return typeof value === field;
 };
@@ -638,10 +655,8 @@ function classifyInner(raw: string): Classified {
     return { kind: "known", event: { type, code, request: typeof record.request === "string" ? record.request : "" } };
   }
   if (type === "compact_result") {
-    if (!compactRequestOk(record.request)) return { kind: "malformed", cause: "compact_result.request" };
-    const code = COMPACT_CODES.find((allowed) => allowed === record.code) ?? "unknown";
-    const { before, after } = record;
-    return { kind: "known", event: { type, request: record.request, code, ...(code === "done" && compactCount(before) && compactCount(after) && { before, after }) } };
+    const result = readCompactResult(record);
+    return result ? { kind: "known", event: { type, ...result } } : { kind: "malformed", cause: "compact_result.request" };
   }
   // The agent must still read as stopped: a missing, odd or newer reason reads as "unknown", and only the fixed
   // code is kept (#200).
@@ -673,7 +688,8 @@ function classifyInner(raw: string): Classified {
         ...(modelIdOk(record.switch_from) && { switch_from: record.switch_from }), ...(record.switch_unmet === true && { switch_unmet: true as const }), ...(record.switch_unchecked === true && { switch_unchecked: true as const }),
         ...(Array.isArray(record.switch_pending) && { switch_pending: readPending(record.switch_pending) }),
         ...(record.can_compact === true && { can_compact: true as const }),
-        ...(record.can_compact === true && compactRequestOk(record.compact_request) && { compact_request: record.compact_request }),
+        ...(compactRequestOk(record.compact_request) && { compact_request: record.compact_request }),
+        ...optionalCompactResult(record.compact_result),
         ...(typeof record.history_id === "string" && /^[0-9a-f]{32}$/.test(record.history_id) && { history_id: record.history_id }),
       },
     };

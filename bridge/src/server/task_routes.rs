@@ -263,6 +263,7 @@ mod tests {
                     no_approval_notice: !approval_channel,
                     switch_from: None,
                     can_compact: false,
+                    compact_generation: 0,
                 })
                 .1,
                 safety: watch::channel(None).1,

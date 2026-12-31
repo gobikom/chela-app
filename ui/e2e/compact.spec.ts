@@ -49,11 +49,20 @@ for (const [width, height, colorScheme] of [[1280, 800, "light"], [960, 640, "da
 
     bridge.push({ type: "compact_result", request, code: "done" });
     await expect(pending).toBeHidden();
-    await expect(page.getByText("Done. The AI now keeps a shorter form of the older messages.", { exact: true })).toBeInViewport();
+    await expect(page.getByText("Done. The older messages were summed up.", { exact: true })).toBeInViewport();
     await expect(composer).toBeEditable();
     await expect(log.getByText(prompt, { exact: true })).toBeVisible();
     await expect(log.getByText(REPLY, { exact: true })).toBeVisible();
     expect(bridge.sent.filter((frame) => frame.type === "managed_prompt").map((frame) => frame.text)).toEqual([prompt]);
     await expectAxeClean(page, "done without token counts");
+
+    await composer.fill("/compact");
+    await composer.press("Enter");
+    await expect.poll(requests).toHaveLength(2);
+    const next = requests()[1]!.request;
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(page.getByText("Stopped. The chat is as it was.", { exact: true })).toBeVisible();
+    expect(bridge.sent.filter((frame) => frame.type === "stop_compact")).toEqual([{ type: "stop_compact", request: next }]);
+    expect(bridge.sent.some((frame) => frame.type === "interrupt")).toBe(false);
   });
 }

@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
 import { useSafetyActions, type SafetyActions } from "../chat/SafetyChange";
-import type { SafetyState } from "../bridge/store";
+import { activeCompact, type SafetyState } from "../bridge/store";
 import type { SafetyLevel, SandboxPreset } from "../protocol";
 import { Badge } from "../ui/Badge";
 import { CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
@@ -70,8 +70,8 @@ export function TaskSafetyMenu({ folder, safety }: { folder: string; safety: Saf
     const head = firstMessage(q)?.limit;
     return !inLine || !q.wanted || !head ? null : same(q.wanted, head) ? "before" : needsChange(q, head) ? "split" : "after";
   });
-  const afterSummary = useOwner((s) => s.compactRequest !== null);
-  const waitsTag = afterSummary && !queued ? "chat.compact_safety_tag" : onCommand ? "safety.change.pending_tag_command" : !queued ? "safety.change.pending_tag" : order === "before" ? "queue.before_waiting" : order === "split" ? "queue.split_tag" : order === "after" ? "queue.after_waiting" : "safety.change.pending_tag";
+  const afterSummary = useOwner((s) => activeCompact(s) !== null);
+  const waitsTag = onCommand ? "safety.change.pending_tag_command" : afterSummary && !queued ? "chat.compact_safety_tag" : !queued ? "safety.change.pending_tag" : order === "before" ? "queue.before_waiting" : order === "split" ? "queue.split_tag" : order === "after" ? "queue.after_waiting" : "safety.change.pending_tag";
   const askWish = useQueueState((q) => q.askWish);
   const cancel = () => actions.send({ type: "cancel_safety" });
   // Opened from the Safety chip: the focus starts on the level in use. The panel's own first focus runs before this.
