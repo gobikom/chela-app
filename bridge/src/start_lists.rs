@@ -43,6 +43,8 @@ pub(crate) struct Lists {
     pub(crate) history_id: Option<String>,
     /// The current chela confirms manual compaction support.
     pub(crate) can_compact: bool,
+    /// The current chela lists `goal` in `process_start.commands` (support is proven by its first answer).
+    pub(crate) can_goal: bool,
     /// The current chela confirms reply-only steering and its outcomes.
     pub(crate) can_steer: bool,
     /// The task has been at a level that could write (set by the lifecycle at a change).
@@ -219,6 +221,14 @@ pub(crate) fn can_compact(start: &Value) -> bool {
     })
 }
 
+pub(crate) fn can_goal(start: &Value) -> bool {
+    start["commands"].as_array().is_some_and(|commands| {
+        commands
+            .iter()
+            .any(|command| command.as_str() == Some("goal"))
+    })
+}
+
 pub(crate) fn can_steer(start: &Value) -> bool {
     start["steer"].as_bool() == Some(true) && start["steer_outcomes"].as_bool() == Some(true)
 }
@@ -236,6 +246,7 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
             .as_str()
             .is_some_and(crate::wire::supports_skills_on_claude_code),
         can_compact: can_compact(start),
+        can_goal: can_goal(start),
         can_steer: can_steer(start),
         history_id: None,
         switch_from: None,

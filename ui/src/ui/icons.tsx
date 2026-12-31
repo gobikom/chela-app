@@ -35,6 +35,7 @@ const PATHS = {
   slash: "M16 4L8 20",
   plug: "M9 3v5 M15 3v5 M6 8h12v3a6 6 0 0 1-12 0z M12 17v4",
   sidebar: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z M9 5v14",
+  goal: "M6 21V4 M6 4h12l-2.5 4L18 12H6",
 } as const;
 
 export type IconName = keyof typeof PATHS;

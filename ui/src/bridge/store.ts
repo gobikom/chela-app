@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
-import { type SteerResult, type CompactCode, type CompactResult, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { type SteerResult, type CompactCode, type CompactResult, type GoalInfo, type GoalResult, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles, splitFiles } from "../chat/files-prompt";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 
@@ -318,6 +318,22 @@ export type State = {
   compactSeen: string[];
   compactResult: CompactResult | null;
   compactRefusal: CompactCode | null;
+  /** The chat's goal as last reported; null until proved supported (or not supported). */
+  goal: GoalInfo | null;
+  /** The outstanding `set_goal` request, from the bridge snapshot. */
+  goalRequest: string | null;
+  /** The `set_goal` this page wrote and whose result it waits for. */
+  goalSent: string | null;
+  goalReady: boolean;
+  goalResult: GoalResult | null;
+  /** A change from this page finished other than `done` while its dialog was closed. */
+  goalNotChanged: boolean;
+  /** Whether a goal dialog is open; both providers share this task's fact. */
+  goalDialogOpen: boolean;
+  /** A `set_goal` for `request` was written. */
+  noteGoal: (request: string) => void;
+  /** The goal dialog opened or closed. Opening clears the line's notice. */
+  noteGoalDialog: (open: boolean) => void;
   steerReady: boolean;
   steerRequest: string | null;
   steerResult: SteerResult | null;
@@ -623,6 +639,36 @@ function compactOutcome(s: State, result: CompactResult, replay = false): Partia
 }
 
 const clearedCompact = { compactSent: null, compactRequest: null, compactResult: null, compactRefusal: null };
+export const activeGoal = (s: Pick<State, "goalRequest" | "goalSent">) => s.goalRequest ?? s.goalSent;
+
+function goalOutcome(s: State, result: GoalResult): Partial<State> {
+  const own = s.goalSent === result.request;
+  const active = s.goalRequest === result.request;
+  return {
+    ...(own && { goalSent: null }),
+    ...(active && { goalRequest: null }),
+    goalResult: result,
+    ...(result.code === "done"
+      ? { goalNotChanged: false }
+      : own && !s.goalDialogOpen
+        ? { goalNotChanged: true }
+        : {}),
+  };
+}
+
+function recoverGoal(s: State, pending?: string): Partial<State> {
+  const local = s.goalSent !== pending ? s.goalSent : null;
+  const known = s.goalRequest !== pending ? s.goalRequest : null;
+  const request = local ?? known;
+  return {
+    ...(local && { goalSent: null }),
+    ...(known && { goalRequest: null }),
+    ...(request && s.goalResult?.request !== request && {
+      goalResult: { request, code: "unknown" as const },
+      ...(local && !s.goalDialogOpen && { goalNotChanged: true }),
+    }),
+  };
+}
 
 function recoverCompact(s: State, pending?: string): Partial<CompactStatusState> {
   const local = s.compactSent !== pending ? s.compactSent : null;
@@ -713,6 +759,15 @@ export function createTaskStore(): TaskStore {
     compactSeen: [],
     compactResult: null,
     compactRefusal: null,
+    goal: null,
+    goalRequest: null,
+    goalSent: null,
+    goalReady: false,
+    goalResult: null,
+    goalNotChanged: false,
+    goalDialogOpen: false,
+    noteGoal: (goalSent) => set({ goalSent, goalResult: null }),
+    noteGoalDialog: (open) => set({ goalDialogOpen: open, ...(open ? { goalNotChanged: false } : {}) }),
     steerReady: false,
     steerRequest: null,
     steerResult: null,
@@ -785,8 +840,10 @@ export function createTaskStore(): TaskStore {
         skillOut: null,
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
         compactReady: false,
+        goalReady: false,
         steerReady: false,
         ...(connection === "terminal" && clearedCompact),
+        ...(connection === "terminal" && { goal: null, goalRequest: null, goalSent: null, goalResult: null, goalNotChanged: false, goalDialogOpen: false }),
         ...(connection === "open" ? { error: null } : afterDrop(s, promptTail)),
       })),
     seed: (earlier) => set((s) => {
@@ -1004,6 +1061,13 @@ export function createTaskStore(): TaskStore {
             const { request, code, before, after } = event;
             return compactOutcome(s, { request, code, ...(before !== undefined && { before }), ...(after !== undefined && { after }) });
           }
+          case "goal":
+            if (s.stopped !== null || s.connection === "terminal") return {};
+            return { goal: event.state === "set" ? { state: "set", text: event.text, saved: event.saved } : { state: "none" } };
+          case "goal_result": {
+            if (s.stopped !== null || s.connection === "terminal") return {};
+            return goalOutcome(s, { request: event.request, code: event.code });
+          }
           case "model_switch_result": {
             const to = s.asked[event.request];
             if (to === undefined) return {};
@@ -1023,6 +1087,7 @@ export function createTaskStore(): TaskStore {
               : { activity: [...s.activity, { id: ++activityId, category: "upstream_warning" as const }].slice(-ACTIVITY_LIMIT) };
           case "agent_stopped": {
             const ended = endTurn(s, false, undefined, now, true);
+            const active = activeGoal(s);
             return {
               ...ended,
               messages: unsureIfHeld(ended.messages ?? s.messages),
@@ -1031,6 +1096,12 @@ export function createTaskStore(): TaskStore {
               ...clearedCompact,
               switching: [],
               asked: {},
+              ...(active && s.goalResult?.request !== active && {
+                goalResult: { request: active, code: "unknown" as const },
+                ...(s.goalSent === active && !s.goalDialogOpen && { goalNotChanged: true }),
+              }),
+              goalSent: null,
+              goalRequest: null,
             };
           }
           case "error":
@@ -1050,7 +1121,7 @@ export function createTaskStore(): TaskStore {
               // Replies may have been lost with the events: nothing is still coming for the request in flight. A late
               // reply of that request is ignored (its id is no longer the one in flight).
               // The answer of a summary or of a message sent now may be among them: the task_info that follows says what still runs.
-              ...(event.code === "events_lost" && { missed: true, compactReady: false, steerReady: false }),
+              ...(event.code === "events_lost" && { missed: true, compactReady: false, steerReady: false, goalReady: false }),
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
@@ -1134,12 +1205,20 @@ export function createTaskStore(): TaskStore {
             // Live snapshots may omit the request before its result arrives; omission is not an answer.
             const terminal = s.stopped !== null || s.connection === "terminal";
             const outcome = !terminal && event.compact_result ? compactOutcome(s, event.compact_result, true) : {};
-            const settled = { ...s, ...outcome };
+            const goal = event.goal ?? null;
+            const goalOutcomeUpdate = !terminal && event.goal_result ? goalOutcome(s, event.goal_result) : {};
+            const settled = { ...s, ...outcome, ...goalOutcomeUpdate };
             const request = terminal ? undefined : event.compact_request;
             const pending = request && !settled.compactSeen.includes(request) ? request : undefined;
             const recovery = s.compactReady || terminal ? {} : recoverCompact(settled, pending);
+            const goalPending = terminal ? undefined : event.goal_request;
+            const goalRecovery = s.goalReady || terminal ? {} : recoverGoal(settled, goalPending);
             return { ...missed, reportedLevel, ...agreed(info, reportedLevel, s.reportedSafety), switching, asked, compactReady: true,
               ...outcome, ...recovery,
+              goal,
+              goalReady: true,
+              ...goalOutcomeUpdate, ...goalRecovery,
+              ...(terminal ? { goalRequest: null, goalSent: null } : { goalRequest: goalPending ?? null }),
               steerReady: true, steerRequest: event.steer_request ?? null, steerResult: event.steer_result ?? null,
               ...(pending && {
                 compactRequest: pending,

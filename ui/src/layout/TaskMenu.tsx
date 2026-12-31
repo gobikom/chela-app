@@ -14,8 +14,12 @@ import { IconButton } from "../ui/IconButton";
 const control = "rounded-md hover:bg-ctl-h hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
 /** `onSaveChat` is given only where the task's chat is at hand (its own panel); the item shows only when that chat has messages. */
-export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, closeNowReason = null }: {
+export function TaskMenu({ id, title, state, onHide, onSaveChat, onGoal, goalSet = false, onCloseNow, closeNowReason = null }: {
   id: TaskId; title: string; state: TabState; onHide: () => void; onSaveChat?: () => void;
+  /** Opens the goal dialog; given only for a live chat whose goal is known. */
+  onGoal?: (opener: HTMLElement | null) => void;
+  /** Whether the chat already has a goal (the item says "Change" instead of "Set"). */
+  goalSet?: boolean;
   /** Given for a bot's task (#356): closes at once without asking the bot to save notes. */
   onCloseNow?: () => void;
   /** Why closing is not possible right now; the item is then disabled. */
@@ -81,6 +85,11 @@ export function TaskMenu({ id, title, state, onHide, onSaveChat, onCloseNow, clo
           }}>
           {item(t("tasks.menu.rename"), () => setPanel("rename"))}
           {item(label?.pinned ? t("tasks.menu.unpin") : t("tasks.menu.pin"), () => { update(id, { pinned: !label?.pinned }); close(); })}
+          {onGoal && item(t(goalSet ? "tasks.menu.goal_change" : "tasks.menu.goal_set"), () => {
+            const opener = button.current;
+            close();
+            onGoal(opener);
+          })}
           {onSaveChat && hasChat && item(t("tasks.menu.save_chat"), () => { close(); onSaveChat(); })}
           {onCloseNow && (
             <button type="button" role="menuitem" tabIndex={-1} aria-disabled={closeNowReason !== null} title={closeNowReason ?? undefined}

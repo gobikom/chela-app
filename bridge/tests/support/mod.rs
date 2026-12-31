@@ -173,15 +173,19 @@ pub fn fake_chela_with_session(dir: &Path, rec: &Path, start: &str, body: &str) 
     fake_chela_script(dir, rec, start, body, true)
 }
 
+/// Ends the part of a `body` that runs after the handshake is read but before `process_start` is printed.
+pub const THEN_START: &str = "# then start\n";
+
 fn fake_chela_script(dir: &Path, rec: &Path, start: &str, body: &str, session: bool) -> PathBuf {
     assert!(!start.contains('\'') && !start.contains('\n'));
+    let (early, body) = body.split_once(THEN_START).unwrap_or(("", body));
     let session = if session {
         "if [ -n \"$CHELA_SESSION_ID_FILE\" ]; then printf 'session-1' > \"$CHELA_SESSION_ID_FILE\"; fi\n"
     } else {
         ""
     };
     let script = format!(
-        "#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\nREC='{}'\n{}read -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
+        "#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\nREC='{}'\n{}read -r init\nread -r probe\n{early}\nSTART='{}'\ncase \" $* \" in *' read-only '*) START=$(printf '%s' \"$START\" | sed 's/\"sandbox\":\"workspace-write\"/\"sandbox\":\"read-only\"/') ;; esac\nprintf '%s\\n' \"$START\" '{}'\n{body}\n",
         rec.display(),
         session,
         start,

@@ -92,6 +92,104 @@ pub enum PromptFate {
     Unsure,
 }
 
+/// Longest accepted goal text, in characters (`chars().count()`); the engine's own limit.
+pub const MAX_GOAL_CHARS: usize = 2_000;
+/// Longest text chela reads from one command frame, in bytes. A goal in Thai or Japanese reaches it first.
+pub const MAX_GOAL_BYTES: usize = 4_096;
+
+/// A chat goal's text, as the engine reported it (made safe to show) or the page sent it.
+/// Its `Debug` hides the text, like [`SteerText`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GoalText(pub(crate) String);
+
+impl std::fmt::Debug for GoalText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GoalText(****)")
+    }
+}
+
+/// The shown state of a chat's goal: set with text, or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalState {
+    Set,
+    None,
+}
+
+/// The goal state as the page shows it (the `goal` event object and `task_info.goal`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GoalInfo {
+    pub state: GoalState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<GoalText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<bool>,
+}
+
+/// How a `set_goal` ended: the bridge's fixed code, never engine text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalResultCode {
+    Done,
+    Refused,
+    Failed,
+    Busy,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GoalResult {
+    pub request: String,
+    pub code: GoalResultCode,
+}
+
+impl GoalResult {
+    pub(crate) fn event(self) -> UiEvent {
+        UiEvent::GoalResult {
+            request: self.request,
+            code: self.code,
+        }
+    }
+}
+
+/// The engine arguments of a `goal` command from the page's `set_goal` text:
+/// `""` clears; otherwise the text is made one line and trimmed, and 1..=2000 characters
+/// (at most 4096 bytes) that are not the word `clear` set the goal. Anything else is refused without a write.
+/// chela turns down a whole command frame with a line break or another control character in it.
+pub(crate) fn goal_args(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return Some("clear".into());
+    }
+    let line = one_line(text);
+    let trimmed = line.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_GOAL_CHARS
+        || trimmed.len() > MAX_GOAL_BYTES
+        || trimmed.eq_ignore_ascii_case("clear")
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// `text` with every run of line breaks and other control characters (tabs stay) as one space.
+fn one_line(text: &str) -> String {
+    let mut line = String::with_capacity(text.len());
+    let mut in_run = false;
+    for c in text.chars() {
+        let cut = c != '\t' && (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
+        if !cut {
+            line.push(c);
+        } else if !in_run {
+            line.push(' ');
+        }
+        in_run = cut;
+    }
+    line
+}
+
 /// Steering text stays in the command/session, never in events or debug output.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
@@ -155,6 +253,13 @@ pub enum UiCommand {
     },
     StopCompact {
         request: String,
+    },
+    /// Set or remove the chat's goal. `text: ""` removes it; the driver trims and checks it.
+    SetGoal {
+        request: String,
+        text: GoalText,
+        #[serde(skip)]
+        generation: u64,
     },
     /// Add plain text to the reply that was running at socket admission.
     Steer {
@@ -263,6 +368,7 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         {
             Err("bad_command")
         }
+        UiCommand::SetGoal { request, .. } if !valid_preview_id(request) => Err("bad_command"),
         UiCommand::Steer { request, limit, .. }
             if !valid_preview_id(request)
                 || limit.is_some_and(|l| l.sandbox == SandboxPreset::DangerFullAccess) =>
@@ -755,6 +861,19 @@ pub enum UiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         after: Option<u64>,
     },
+    /// The chat's goal state (the same object as `task_info.goal`) when it changes.
+    Goal {
+        state: GoalState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<GoalText>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        saved: Option<bool>,
+    },
+    /// The one answer to a `set_goal`, with that command's `request`.
+    GoalResult {
+        request: String,
+        code: GoalResultCode,
+    },
     /// The one answer to a `set_model`, with that command's `request`. A switch itself is
     /// reported by `ModelSwitched`.
     ModelSwitchResult {
@@ -963,6 +1082,15 @@ pub enum UiEvent {
         steer_request: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         steer_result: Option<Box<SteerResult>>,
+        /// The chat's goal, once a `goal_state` proved the child supports it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        goal: Option<Box<GoalInfo>>,
+        /// The one outstanding `set_goal` change, if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        goal_request: Option<Box<str>>,
+        /// The last settled `set_goal` change for this chat.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        goal_result: Option<Box<GoalResult>>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most
@@ -1065,6 +1193,30 @@ pub enum UiEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_goal_is_sent_as_one_line() {
+        assert_eq!(
+            goal_args("Sort photos\r\n\n by\tyear\u{85}and\u{2028}\u{2029}place\u{b}\u{c}\u{0}!\n")
+                .as_deref(),
+            Some("Sort photos  by\tyear and place !")
+        );
+        // Judged after the line is made: only breaks is blank, and the word `clear` stays refused.
+        assert_eq!(goal_args("\n\u{2028}\r\n"), None);
+        assert_eq!(goal_args("\nClear\n"), None);
+        assert_eq!(goal_args("").as_deref(), Some("clear"));
+    }
+
+    #[test]
+    fn a_goal_has_a_limit_in_characters_and_in_bytes() {
+        assert!(goal_args(&"a".repeat(MAX_GOAL_CHARS)).is_some());
+        assert!(goal_args(&"a".repeat(MAX_GOAL_CHARS + 1)).is_none());
+        // Three bytes each: 1,365 of them are 4,095 bytes.
+        let thai = "\u{e01}".repeat(1_365);
+        assert!(goal_args(&format!("{thai}a")).is_some());
+        assert!(goal_args(&format!("{thai}ab")).is_none());
+        assert!(goal_args(&format!("\n{thai}a\n")).is_some());
+    }
 
     #[test]
     fn a_preview_id_is_one_to_32_of_letters_digits_underscore_and_dash() {

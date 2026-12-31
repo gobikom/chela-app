@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useStore as useZustand } from "zustand";
 import { useTranslation } from "react-i18next";
@@ -9,7 +9,7 @@ import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from
 import { type AllowAllFailed, type Bot, BOT_LIMIT, type ContinueFailed, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, NEVER_SENT, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
-import { activeCompact, createTaskStore, markLastAssistant, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
+import { activeCompact, activeGoal, createTaskStore, markLastAssistant, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
 import type { SafetyLevel } from "../protocol";
 import { messagesHeld, messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
 import { newBotId } from "../bots/bot-id";
@@ -30,6 +30,7 @@ import { BotForm, type BotDraft, type BotPresetDraft } from "./BotForm";
 import { BotPresetPicker } from "./BotPresetPicker";
 import { Bots, type BotRow } from "./Bots";
 import { FolderBar } from "./FolderBar";
+import { GoalProvider, useGoalEditor } from "./Goal";
 import { type Confirmed, SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
 import { NO_ATTACHMENTS, TaskAttachButton, type Attachments } from "./AttachFiles";
@@ -98,13 +99,19 @@ const tailSeen = (s: ReturnType<TaskStore["getState"]>) => s.promptTail || s.sto
 // Once either path starts draining, the other uses the same boundary and deadline.
 const tailWaits = new WeakMap<TaskStore, Promise<void>>();
 
+/** The task menu with the goal item only for a live chat whose goal the engine proved supported. */
+function PanelTaskMenu({ canGoal, ...props }: ComponentProps<typeof TaskMenu> & { canGoal: boolean }) {
+  const openGoal = useGoalEditor();
+  return <TaskMenu {...props} onGoal={canGoal && openGoal ? openGoal : undefined} />;
+}
+
 function waitForTail(store: TaskStore): Promise<void> | undefined {
   const state = store.getState();
   if (tailSeen(state)) return;
   const waiting = tailWaits.get(store);
   if (waiting) return waiting;
   const queue = queueOf(store).store.getState();
-  if (!state.running && activeCompact(state) === null && !queue.steer && !queue.owed && !state.messages.some((m) => m.awaitingWrite)) return;
+  if (!state.running && activeCompact(state) === null && activeGoal(state) === null && !queue.steer && !queue.owed && !state.messages.some((m) => m.awaitingWrite)) return;
   if (state.connection !== "open") {
     state.markMissed();
     return;
@@ -192,6 +199,10 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
   const active = useRef<Client | null>(null);
   const url = taskSocket(task.task);
   const ready = task.phase === "ready";
+  const goal = useZustand(store, (s) => s.goal);
+  const goalLive = useZustand(store, (s) => s.stopped === null && s.connection !== "terminal" && s.connection !== "failed");
+  const goalMenu = ready && client !== null && goal !== null && goalLive;
+  const composerId = initial ? "composer-input" : `composer-${task.task}`;
   useEffect(() => {
     if (!selected) return;
     onVisible(() => store);
@@ -242,6 +253,7 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
       className={selected ? "flex min-h-0 flex-1 flex-col" : undefined}
     >
       <TaskOwner store={store}>
+        <GoalProvider client={ready ? (client ?? offline) : offline} fallbackId={composerId}>
         <TaskReporter id={task.task} visible={selected && section === "tasks"} phase={task.phase}
           interactive={ready && client !== null} client={ready || task.phase === "stopped" ? client : null} onReport={onReport} />
         <AttentionNotifier id={task.task} number={number} interactive={ready && client !== null} />
@@ -249,7 +261,8 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
         <div className="flex min-h-[44px] shrink-0 items-center gap-2.5 border-b border-line px-5 py-1.5">
           <FolderBar />
           <div className="ms-auto flex shrink-0 items-center gap-1.5">
-          {selected && section === "tasks" && <TaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || null, true, botName)} state={state} onHide={onHide}
+          {selected && section === "tasks" && <PanelTaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || null, true, botName)} state={state} onHide={onHide}
+            canGoal={goalMenu} goalSet={goal?.state === "set"}
             onCloseNow={isBot ? () => closing(notes.closeNow) : undefined} closeNowReason={closeReason}
             onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
           <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
@@ -273,7 +286,7 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
           <section className="min-h-0">
             <Chat
               client={ready ? (client ?? offline) : offline}
-              composerId={initial ? "composer-input" : `composer-${task.task}`}
+              composerId={composerId}
               interactive={ready && client !== null}
               visible={selected && section === "tasks"}
               taskScoped
@@ -297,6 +310,7 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
           </section>
           <Workspace />
         </div>
+        </GoalProvider>
       </TaskOwner>
     </div>
   );

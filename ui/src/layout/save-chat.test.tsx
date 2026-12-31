@@ -46,3 +46,22 @@ it("announces only the fixed result text in a polite status", () => {
   act(() => rerender(<SaveChatNotice notice={{ kind: "failed", n: 2 }} />));
   expect(screen.getByRole("status")).toHaveTextContent("Couldn't save the chat.");
 });
+
+it.each([[false, "Set a goal…"], [true, "Change the goal…"]] as const)(
+  "offers %s goal in the menu and passes the menu button as opener",
+  (goalSet, name) => {
+    const store = createTaskStore();
+    const onGoal = vi.fn();
+    render(<TaskOwner store={store}><TaskMenu id={id} title="Task 1" state="done" onHide={() => {}} onGoal={onGoal} goalSet={goalSet} /></TaskOwner>);
+    const more = screen.getByRole("button", { name: "More actions for Task 1" });
+    fireEvent.click(more);
+    fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name }));
+    expect(onGoal).toHaveBeenCalledWith(more);
+    expect(screen.queryByRole("menu")).toBeNull();
+  },
+);
+
+it("has no goal item without onGoal", () => {
+  const menu = open(true);
+  expect(menu.queryByRole("menuitem", { name: /goal/i })).toBeNull();
+});
