@@ -4,8 +4,8 @@ use crate::{
     codes,
     helper_text::{AgentCall, AgentName},
     protocol::{
-        ActivityCategory, HelperKind, HelperStatus, HelperTool, ModelSwitchCode, StopReason,
-        UiEvent,
+        ActivityCategory, CompactCode, HelperKind, HelperStatus, HelperTool, ModelSwitchCode,
+        StopReason, UiEvent,
     },
     tool_detail::{ToolDetail, ToolKind},
 };
@@ -60,8 +60,20 @@ fn card_nonce() -> Option<String> {
     Some(random.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+pub(crate) const COMPACT_FRAME_PREFIX: &str = "bridge-compact-";
+
+/// The one manual command in flight. Its reply has no frame id.
+struct Compact {
+    frame: String,
+    request: String,
+    stop_sent: bool,
+    before: Option<u64>,
+    after: Option<u64>,
+}
+
 #[derive(Default)]
 pub struct Session {
+    compact: Option<Compact>,
     pending: BTreeMap<String, Pending>, // approval id -> recorded action_hash + card nonce
     answered: BTreeMap<String, (String, String)>, // frame id -> (approval id, UI decision)
     /// Answered frames whose turn already ended: a late ack still resolves them, but they no
@@ -286,6 +298,8 @@ impl Session {
             earlier: self.earlier,
             model: self.model.clone(),
             switches: self.switches.clone(),
+            compact_request: self.compact_request().map(str::to_owned),
+            compact_result: None,
             phase: self.phase,
         }
     }
@@ -334,6 +348,51 @@ impl Session {
 
     pub(crate) fn switching(&self) -> bool {
         !self.switches.is_empty()
+    }
+
+    pub(crate) fn compact_request(&self) -> Option<&str> {
+        self.compact
+            .as_ref()
+            .map(|compact| compact.request.as_str())
+    }
+
+    pub(crate) fn compacting(&self) -> bool {
+        self.compact.is_some()
+    }
+
+    pub(crate) fn compact_sent(&mut self, frame: String, request: String) {
+        self.compact = Some(Compact {
+            frame,
+            request,
+            stop_sent: false,
+            before: None,
+            after: None,
+        });
+    }
+
+    pub(crate) fn stop_compact(&mut self, request: &str) -> bool {
+        self.compact.as_mut().is_some_and(|compact| {
+            compact.request == request && !std::mem::replace(&mut compact.stop_sent, true)
+        })
+    }
+
+    pub(crate) fn finish_compact(&mut self, code: CompactCode) -> Option<UiEvent> {
+        let compact = self.compact.take()?;
+        // Both counts travel together, only for success and within the page's exact integer range.
+        const MAX_PAGE_INTEGER: u64 = (1 << 53) - 1;
+        let (before, after) = compact
+            .before
+            .zip(compact.after)
+            .filter(|&(before, after)| {
+                code == CompactCode::Done && before <= MAX_PAGE_INTEGER && after <= MAX_PAGE_INTEGER
+            })
+            .map_or((None, None), |(before, after)| (Some(before), Some(after)));
+        Some(UiEvent::CompactResult {
+            request: compact.request,
+            code,
+            before,
+            after,
+        })
     }
 
     /// The task was started with Allow all.
@@ -586,6 +645,7 @@ impl Session {
         self.phase = None;
         self.commands_blocked = false;
         self.gone = true;
+        out.extend(self.finish_compact(CompactCode::Unknown));
         out.push(UiEvent::AgentStopped { reason });
         out
     }
@@ -794,6 +854,42 @@ impl Session {
                 let code = ModelSwitchCode::from_result(v["code"].as_str());
                 out.extend(self.switch_answered(&s(v, "id"), code));
             }
+            "input_ack" if s(v, "input_id").starts_with(COMPACT_FRAME_PREFIX) => {
+                if v["status"] == "rejected"
+                    && self.compact.as_ref().is_some_and(|compact| {
+                        v["input_id"].as_str() == Some(compact.frame.as_str())
+                    })
+                {
+                    let code = if v["reason"] == "queue_full" {
+                        CompactCode::Busy
+                    } else {
+                        CompactCode::Failed
+                    };
+                    out.extend(self.finish_compact(code));
+                }
+            }
+            "compact" => {
+                if !self.active
+                    && let Some(compact) = self.compact.as_mut()
+                {
+                    compact.before = v["before_tokens"].as_u64();
+                    compact.after = v["after_tokens"].as_u64();
+                }
+            }
+            "command_reply" => {
+                if v["command"] == "compact" && self.compacting() {
+                    let code = match v["code"].as_str() {
+                        Some("ok") => CompactCode::Done,
+                        Some("nothing_to_compact") => CompactCode::Nothing,
+                        Some("blocked") => CompactCode::Blocked,
+                        Some("interrupted") => CompactCode::Interrupted,
+                        Some("failed") => CompactCode::Failed,
+                        _ => CompactCode::Unknown,
+                    };
+                    out.extend(self.finish_compact(code));
+                }
+            }
+            "compact_notice" => {}
             "input_ack" if s(v, "input_id").starts_with(MODEL_FRAME_PREFIX) => {
                 // Accepted: the result follows at the turn boundary.
                 if v["status"] != "accepted" {
@@ -1386,6 +1482,113 @@ mod tests {
             "code":"already_active"});
         feed(&mut s, &[done]);
         assert_eq!(pending(&s), ["aa"]);
+    }
+
+    #[test]
+    fn manual_compact_ignores_automatic_counts_and_settles_without_an_ack() {
+        let mut session = Session::default();
+        let counts =
+            json!({"type":"compact","before_tokens":10,"after_tokens":90,"summary":"PRIVATE"});
+        let reply =
+            json!({"type":"command_reply","command":"compact","code":"ok","lines":["PRIVATE"]});
+        assert!(session.on_event(&reply).is_empty());
+        session.compact_sent("bridge-compact-1".into(), "r1".into());
+        assert_eq!(session.view().compact_request.as_deref(), Some("r1"));
+        session.on_event(&json!({"type":"turn_start"}));
+        assert!(session.on_event(&counts).is_empty());
+        session.on_event(&json!({"type":"turn_end"}));
+        assert!(
+            session
+                .on_event(&json!({"type":"compact_notice","message":"PRIVATE"}))
+                .is_empty()
+        );
+        assert_eq!(
+            serde_json::to_value(session.on_event(&reply)).unwrap(),
+            json!([{"type":"compact_result","request":"r1","code":"done"}])
+        );
+        assert!(!session.compacting());
+        assert!(session.on_event(&reply).is_empty());
+
+        session.compact_sent("bridge-compact-2".into(), "r2".into());
+        assert!(session.on_event(&counts).is_empty());
+        assert_eq!(
+            serde_json::to_value(session.on_event(&reply)).unwrap(),
+            json!([{"type":"compact_result","request":"r2","code":"done","before":10,"after":90}])
+        );
+        let late = json!({"type":"input_ack","input_id":"bridge-compact-2","status":"rejected"});
+        assert!(session.on_event(&late).is_empty());
+    }
+
+    #[test]
+    fn malformed_compact_counts_are_omitted() {
+        let mut session = Session::default();
+        session.compact_sent("bridge-compact-1".into(), "r".into());
+        session.on_event(
+            &json!({"type":"input_ack","input_id":"bridge-compact-1","status":"accepted"}),
+        );
+        session.on_event(&json!({"type":"compact","before_tokens":-1,"after_tokens":1.5}));
+        let reply = json!({"type":"command_reply","command":"compact","code":"ok"});
+        assert_eq!(
+            serde_json::to_value(session.on_event(&reply)).unwrap(),
+            json!([
+                {"type":"compact_result","request":"r","code":"done"}
+            ])
+        );
+    }
+
+    #[test]
+    fn compact_outcomes_are_closed_and_stop_consumes_the_request_once() {
+        for (incoming, expected) in [
+            ("ok", "done"),
+            ("nothing_to_compact", "nothing"),
+            ("blocked", "blocked"),
+            ("interrupted", "interrupted"),
+            ("failed", "failed"),
+            ("PRIVATE", "unknown"),
+        ] {
+            let mut session = Session::default();
+            session.compact_sent("bridge-compact-1".into(), "r".into());
+            session.on_event(
+                &json!({"type":"input_ack","input_id":"bridge-compact-1","status":"accepted"}),
+            );
+            session.on_event(&json!({"type":"compact","before_tokens":12,"after_tokens":0}));
+            let reply = json!({"type":"command_reply","command":"compact","code":incoming,"lines":["PRIVATE"]});
+            let mut want = json!({"type":"compact_result","request":"r","code":expected});
+            if incoming == "ok" {
+                want["before"] = json!(12);
+                want["after"] = json!(0);
+            }
+            assert_eq!(
+                serde_json::to_value(session.on_event(&reply)).unwrap(),
+                json!([want])
+            );
+            assert!(session.on_event(&reply).is_empty());
+        }
+        for (reason, expected) in [("queue_full", "busy"), ("PRIVATE", "failed")] {
+            let mut session = Session::default();
+            session.compact_sent("bridge-compact-1".into(), "r".into());
+            let ack = json!({"type":"input_ack","input_id":"bridge-compact-1","status":"rejected","reason":reason});
+            assert_eq!(
+                serde_json::to_value(session.on_event(&ack)).unwrap(),
+                json!([
+                    {"type":"compact_result","request":"r","code":expected}
+                ])
+            );
+            assert!(session.on_event(&ack).is_empty());
+        }
+        let mut session = Session::default();
+        session.compact_sent("bridge-compact-1".into(), "r".into());
+        assert!(matches!(
+            session.stop(StopReason::ChelaEnded).as_slice(),
+            [
+                UiEvent::CompactResult {
+                    code: CompactCode::Unknown,
+                    ..
+                },
+                UiEvent::AgentStopped { .. }
+            ]
+        ));
+        assert!(session.stop(StopReason::ChelaEnded).is_empty());
     }
 
     #[test]

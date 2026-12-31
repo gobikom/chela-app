@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
-import { type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { type CompactCode, type CompactResult, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles, splitFiles } from "../chat/files-prompt";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 
@@ -309,7 +309,15 @@ export type State = {
     /** The id this open chat is saved under when its task closes (#488): the desktop also keeps a safety copy of it under the same id. */
     historyId?: string;
     /** The task's model can be changed; this is the one it was started with. */
-    switchFrom?: string; /** This task's chela is too old to change models. */ switchUnmet?: true; /** Whether it can was not found out. */ switchUnchecked?: true } | null;
+    switchFrom?: string; /** This task's chela is too old to change models. */ switchUnmet?: true; /** Whether it can was not found out. */ switchUnchecked?: true; canCompact?: true } | null;
+  /** The bridge-confirmed request and the local write are tracked independently. */
+  compactRequest: string | null;
+  compactSent: string | null;
+  /** Until the first task_info, capability may still describe the previous connection. */
+  compactReady: boolean;
+  compactSeen: string[];
+  compactResult: CompactResult | null;
+  compactRefusal: CompactCode | null;
   /** The `set_model` requests not answered yet, oldest first: the last one is what the next turn gets. The host's `task_info` restores them. */
   switching: PendingSwitch[];
   /** The model each request this page knows of asked for: a result is matched by its request, never by position. */
@@ -346,6 +354,10 @@ export type State = {
   hideSafetyFailure: () => void;
   /** A `set_model` for `to` was written to the socket. */
   noteSwitch: (request: string, to: string) => void;
+  noteCompact: (request: string) => void;
+  compactNotSent: (code: CompactCode) => void;
+  /** The person moved on: the line about the last summary goes. */
+  clearCompactLine: () => void;
   /** It could not be written. */
   switchNotSent: (to: string) => void;
   /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
@@ -574,6 +586,37 @@ export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[]
 /** One task's store. Everything a task owns lives here, including its message and Activity counters. */
 export type TaskStore = StoreApi<State>;
 
+type CompactStatusState = Pick<State, "compactRequest" | "compactSent" | "compactSeen" | "compactResult" | "compactRefusal">;
+
+export const activeCompact = (s: Pick<State, "compactRequest" | "compactSent">) => s.compactRequest ?? s.compactSent;
+
+function compactOutcome(s: State, result: CompactResult, replay = false): Partial<CompactStatusState> {
+  const { request } = result;
+  if (s.compactSeen.includes(request)) return {};
+  const own = s.compactSent === request;
+  const active = s.compactRequest === request;
+  return {
+    compactSeen: [...s.compactSeen, request],
+    ...(own && { compactSent: null }),
+    ...(active && { compactRequest: null }),
+    // A snapshot also carries the previous answer while a different request is running.
+    ...((!replay || own || active || activeCompact(s) === null) && { compactResult: result, compactRefusal: null }),
+  };
+}
+
+const clearedCompact = { compactSent: null, compactRequest: null, compactResult: null, compactRefusal: null };
+
+function recoverCompact(s: State, pending?: string): Partial<CompactStatusState> {
+  const local = s.compactSent !== pending ? s.compactSent : null;
+  const known = s.compactRequest !== pending ? s.compactRequest : null;
+  const request = local ?? known;
+  return {
+    ...(local && { compactSent: null }),
+    ...(known && { compactRequest: null }),
+    ...(request && { compactResult: { request, code: "unknown" }, compactRefusal: null }),
+  };
+}
+
 /** The model and its provider change together, so the tile never shows the old service beside the new model. */
 function switchedTo(s: State, model: string, provider: Provider): Partial<State> {
   const info = s.taskInfo;
@@ -646,6 +689,15 @@ export function createTaskStore(): TaskStore {
     skillSeq: 0,
     taskInfo: null,
     switching: [],
+    compactRequest: null,
+    compactSent: null,
+    compactReady: false,
+    compactSeen: [],
+    compactResult: null,
+    compactRefusal: null,
+    noteCompact: (compactSent) => set({ compactSent, compactResult: null, compactRefusal: null }),
+    compactNotSent: (compactRefusal) => set((s) => activeCompact(s) === null ? { compactRefusal, compactResult: null } : s),
+    clearCompactLine: () => set({ compactResult: null, compactRefusal: null }),
     asked: {},
     switchFailure: null,
     switched: null,
@@ -711,6 +763,8 @@ export function createTaskStore(): TaskStore {
         // A request is per socket: one in flight is lost with it, and the open details read as unavailable, not as loading forever.
         skillOut: null,
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
+        compactReady: false,
+        ...(connection === "terminal" && clearedCompact),
         ...(connection === "open" ? { error: null } : afterDrop(s, promptTail)),
       })),
     seed: (earlier) => set((s) => {
@@ -915,6 +969,11 @@ export function createTaskStore(): TaskStore {
           }
           case "model_switched":
             return switchedTo(s, event.model, event.provider);
+          case "compact_result": {
+            if (s.stopped !== null || s.connection === "terminal") return {};
+            const { request, code, before, after } = event;
+            return compactOutcome(s, { request, code, ...(before !== undefined && { before }), ...(after !== undefined && { after }) });
+          }
           case "model_switch_result": {
             const to = s.asked[event.request];
             if (to === undefined) return {};
@@ -939,6 +998,7 @@ export function createTaskStore(): TaskStore {
               messages: unsureIfHeld(ended.messages ?? s.messages),
               helpers: stopHelpers(s.helpers, now),
               stopped: event.reason,
+              ...clearedCompact,
               switching: [],
               asked: {},
             };
@@ -959,7 +1019,8 @@ export function createTaskStore(): TaskStore {
               error: event.code,
               // Replies may have been lost with the events: nothing is still coming for the request in flight. A late
               // reply of that request is ignored (its id is no longer the one in flight).
-              ...(event.code === "events_lost" && { missed: true }),
+              // The answer of a summary may be among them: the task_info that follows says what still runs.
+              ...(event.code === "events_lost" && { missed: true, compactReady: false }),
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
@@ -1031,7 +1092,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           case "task_info": {
-            const info = { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.was_writable && { wasWritable: true as const }), ...(event.history_id && { historyId: event.history_id }), ...(event.switch_from && { switchFrom: event.switch_from }), ...(event.switch_unmet && { switchUnmet: true as const }), ...(event.switch_unchecked && { switchUnchecked: true as const }) };
+            const info = { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.was_writable && { wasWritable: true as const }), ...(event.history_id && { historyId: event.history_id }), ...(event.switch_from && { switchFrom: event.switch_from }), ...(event.switch_unmet && { switchUnmet: true as const }), ...(event.switch_unchecked && { switchUnchecked: true as const }), ...(event.can_compact && { canCompact: true as const }) };
             // The host's list replaces this page's: after a reconnect or lost events it is what is still pending.
             const switching = event.switch_pending ?? [];
             const asked = { ...s.asked, ...Object.fromEntries(switching.map((pending) => [pending.request, pending.model])) };
@@ -1040,7 +1101,20 @@ export function createTaskStore(): TaskStore {
             const shown = s.taskInfo?.model;
             const missed = shown && info.model && info.model !== shown ? { ...switchedTo(s, info.model, info.provider), switched: null } : {};
             const reportedLevel = { sandbox: info.sandbox, ...(info.askCommands && { askCommands: true as const }), ...(info.askUnmet && { askUnmet: true as const }) };
-            return { ...missed, reportedLevel, ...agreed(info, reportedLevel, s.reportedSafety), switching, asked };
+            // Live snapshots may omit the request before its result arrives; omission is not an answer.
+            const terminal = s.stopped !== null || s.connection === "terminal";
+            const outcome = !terminal && event.compact_result ? compactOutcome(s, event.compact_result, true) : {};
+            const settled = { ...s, ...outcome };
+            const request = terminal ? undefined : event.compact_request;
+            const pending = request && !settled.compactSeen.includes(request) ? request : undefined;
+            const recovery = s.compactReady || terminal ? {} : recoverCompact(settled, pending);
+            return { ...missed, reportedLevel, ...agreed(info, reportedLevel, s.reportedSafety), switching, asked, compactReady: true,
+              ...outcome, ...recovery,
+              ...(pending && {
+                compactRequest: pending,
+                ...(pending !== activeCompact(settled) && { compactResult: null, compactRefusal: null }),
+              }),
+            };
           }
           case "approval_asked":
             // Only a running turn can wait on an approval; the id is kept to match its resolution. An id the UI

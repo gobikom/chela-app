@@ -65,6 +65,7 @@ fn known() -> MutexGuard<'static, Vec<(Key, bool)>> {
 #[derive(Clone, Copy)]
 struct Facts {
     set_model: bool,
+    chat_commands: bool,
     tool_progress: bool,
 }
 
@@ -111,6 +112,8 @@ pub struct ChelaCheck {
     /// `--allow-set-model` and the `set_model` frame. `None`: the check did not work (no run, no
     /// end in time, a crash, or output that is not a report). A chela with no `doctor` is a "no".
     pub(crate) set_model: Option<bool>,
+    /// Whether `doctor` explicitly supports `--allow-chat-commands`.
+    pub(crate) chat_commands: bool,
     /// Whether it accepts `--include-tool-progress`. Without an answer it is not given the flag.
     pub(crate) tool_progress: bool,
     /// The file that was asked, as it was before it was asked.
@@ -183,6 +186,7 @@ pub(crate) fn look(program: &Path, wait: Duration) -> ChelaCheck {
     ChelaCheck {
         available,
         set_model: facts.map(|f| f.set_model),
+        chat_commands: facts.is_some_and(|f| f.chat_commands),
         tool_progress: facts.is_some_and(|f| f.tool_progress),
         of,
     }
@@ -199,6 +203,7 @@ fn read_facts(stdout: &[u8]) -> Option<Facts> {
     if stdout.iter().all(u8::is_ascii_whitespace) {
         return Some(Facts {
             set_model: false,
+            chat_commands: false,
             tool_progress: false,
         });
     }
@@ -207,6 +212,7 @@ fn read_facts(stdout: &[u8]) -> Option<Facts> {
         .filter(serde_json::Value::is_object)
         .map(|v| Facts {
             set_model: v["allow_set_model"] == serde_json::Value::Bool(true),
+            chat_commands: v["allow_chat_commands"] == serde_json::Value::Bool(true),
             tool_progress: v["version"]
                 .as_str()
                 .is_some_and(super::start::supports_tool_progress),

@@ -17,7 +17,7 @@ import type { AttachedFile } from "./attach";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 import * as line from "./queue-reducer";
 import type { Event, Level, MessageItem, PauseReason } from "./queue-reducer";
-import type { PromptDisplay, State, TaskStore } from "./store";
+import { activeCompact, type PromptDisplay, type State, type TaskStore } from "./store";
 
 export type { Level, MessageItem, ModelItem, PauseReason, QueueItem } from "./queue-reducer";
 
@@ -123,7 +123,7 @@ function createQueue(task: TaskStore): Queue {
     const s = task.getState();
     const { owed, applying, busy, holding } = get();
     const now = {
-      busy: s.running || owed || applying !== null || s.switching.length > 0 || approvalWaiting(s, true) || onItsWay(s),
+      busy: s.running || activeCompact(s) !== null || owed || applying !== null || s.switching.length > 0 || approvalWaiting(s, true) || onItsWay(s),
       holding: onItsWay(s),
     };
     if (now.busy !== busy || now.holding !== holding) dispatch({ type: "busy", ...now });

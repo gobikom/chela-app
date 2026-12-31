@@ -181,6 +181,29 @@ pub async fn rig_task_between(
     sandbox: Option<wire::SandboxPreset>,
     between: impl FnOnce(&Path),
 ) -> Rig {
+    rig_task_with_start(body, write_timeout, ui_dir, sandbox, PROCESS_START, between).await
+}
+
+pub async fn rig_with_start(body: &str, start: &str) -> Rig {
+    rig_task_with_start(
+        body,
+        wire::WRITE_TIMEOUT,
+        None,
+        wire::DEFAULT_SANDBOX,
+        start,
+        |_| {},
+    )
+    .await
+}
+
+async fn rig_task_with_start(
+    body: &str,
+    write_timeout: Duration,
+    ui_dir: Option<PathBuf>,
+    sandbox: Option<wire::SandboxPreset>,
+    start: &str,
+    between: impl FnOnce(&Path),
+) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let rec = dir.path().join("stdin.rec");
     let work = dir.path().join("work");
@@ -190,7 +213,7 @@ pub async fn rig_task_between(
     // Every fork of this rig (the exec probe, the bridge's spawn of the fake) is over before the
     // guard drops: see `FORKS`.
     let forking = FORKS.read().await;
-    let child = fake_chela(dir.path(), &rec, body);
+    let child = fake_chela_with_start(dir.path(), &rec, start, body);
     // chela runs in the task's own folder, `work/` inside the rig's temp dir (`wire::start`
     // refuses a shared folder such as `/tmp` itself, #196). The bridge compares the very
     // directory it started chela in (#215).
@@ -404,6 +427,18 @@ impl Rig {
             "the fixture exit was not confirmed"
         );
         read_recording(&rec)
+    }
+
+    /// Release a fake-child gate named `$REC.<gate>` without sending a child stdin frame.
+    pub fn release(&self, gate: &str) {
+        let mut name = self.rec.clone().into_os_string();
+        name.push(format!(".{gate}"));
+        std::fs::write(PathBuf::from(name), "").unwrap();
+    }
+
+    /// Queue a driver command directly when the socket cannot supply it (e.g. no model catalog).
+    pub async fn driver_command(&self, command: chela_bridge::protocol::UiCommand) {
+        self._handle.commands.send(command).await.unwrap();
     }
 
     pub fn recorded(&self) -> Vec<Value> {

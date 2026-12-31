@@ -41,6 +41,8 @@ pub(crate) struct Lists {
     pub(crate) switch_unchecked: bool,
     /// The id the host's open-chat journal keeps this task under (#488); set by `spawn`, never read from chela.
     pub(crate) history_id: Option<String>,
+    /// The current chela confirms manual compaction support.
+    pub(crate) can_compact: bool,
     /// The task has been at a level that could write (set by the lifecycle at a change).
     pub(crate) was_writable: bool,
 }
@@ -207,6 +209,14 @@ fn instructions(start: &Value) -> Option<Vec<InstructionRow>> {
     (!rows.is_empty()).then_some(rows)
 }
 
+pub(crate) fn can_compact(start: &Value) -> bool {
+    start["commands"].as_array().is_some_and(|commands| {
+        commands
+            .iter()
+            .any(|command| command.as_str() == Some("compact"))
+    })
+}
+
 /// The [`Lists`] in chela's `process_start`; both `None` for a chela that sends neither.
 pub(crate) fn lists_from_start(start: &Value) -> Lists {
     Lists {
@@ -219,6 +229,7 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
         skills_on_claude_code: start["version"]
             .as_str()
             .is_some_and(crate::wire::supports_skills_on_claude_code),
+        can_compact: can_compact(start),
         history_id: None,
         switch_from: None,
         switch_unmet: false,
@@ -231,6 +242,18 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compaction_is_advertised_only_by_a_literal_command_name_in_the_start_array() {
+        for start in [
+            json!({"version":"1.99.0","can_compact":true}),
+            json!({"commands":"compact"}),
+            json!({"commands":[{"name":"compact"},"Compact","/compact"]}),
+        ] {
+            assert!(!lists_from_start(&start).can_compact);
+        }
+        assert!(lists_from_start(&json!({"commands":["help", "compact"]})).can_compact);
+    }
 
     #[test]
     fn skill_prompts_follow_the_start_version_and_only_a_yes_no_is_kept() {

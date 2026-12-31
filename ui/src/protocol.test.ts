@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { QUIET } from "./bridge/client";
 import { approvalReply, createTaskStore } from "./bridge/store";
-import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, ERROR_CODES, EVENT_TYPES, FAILURE_CLASSES, FAILURE_CODES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, TURN_PHASES, MODEL_SWITCH_CODES, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
+import { ACTIVITY_CATEGORIES, APPROVAL_AUTO_DENY_CODES, APPROVAL_CANCELLED, BRIDGE_ERROR_CODES, CHELA_ERROR_CODES, COMMAND_TYPES, COMPACT_CODES, ERROR_CODES, EVENT_TYPES, FAILURE_CLASSES, FAILURE_CODES, MAX_SKILL_NAMES, MAX_TASK_COUNT, PREVIEW_REFUSALS, PROVIDERS, SANDBOX_PRESETS, SHAPE, STOP_REASONS, TURN_FAILURE_REASONS, TURN_PHASES, MODEL_SWITCH_CODES, classifyEvent, cleanDescription, parseEvent, skillNameOk } from "./protocol";
 
 const useStore = createTaskStore();
 
@@ -45,7 +45,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", "Vec<OutputLine>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
+  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", CompactCode: "string", COMPACT_COUNT: "count?", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", "Vec<OutputLine>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", "Option<CompactResult>": "compact-result?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
@@ -55,9 +55,9 @@ describe("protocol mirror", () => {
     // the field regex cannot see: fail visibly so SHAPE and fieldOk get reviewed with it.
     // The same attribute on the two optional lists of `TaskInfo` (#222, #224): sent only when chela reported them; and on its `history_id` (#488): sent only when the desktop keeps a safety copy.
     body = body.replace(/^ {4}TaskInfo \{[^}]*\},/gm, (block) =>
-      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<AgentList>|Option<Vec<InstructionRow>>|Option<bool>|Option<String>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`))
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<AgentList>|Option<Vec<InstructionRow>>|Option<bool>|Option<String>|Option<CompactResult>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`))
         .replace(/#\[serde\(skip_serializing_if = "Vec::is_empty"\)\]\s*(\w+):\s*(Vec<PendingSwitch>),/g, "$1: $2,"));
-    // `safety.heard` is always sent; the page also takes it from a bridge older than itself that does not (#568).
+    // Accept older Safety frames without the request receipt.
     body = body.replace(/^ {4}Safety \{[^}]*\},/gm, (block) => block.replace(/heard: Option<u64>,/, "heard: HEARD,"));
     // The optional `command` of `tool_started` and `exit` of `tool_finished` (#476): sent only for a shell command / an exit failure.
     body = body.replace(/^ {4}(?:ToolStarted|ToolFinished) \{[^}]*\},/gm, (block) =>
@@ -73,6 +73,9 @@ describe("protocol mirror", () => {
     // Managed prompt dispositions omit the stable id when the sender didn't supply one.
     body = body.replace(/^ {4}ManagedPromptState \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*prompt_id: Option<String>,/, "prompt_id: OPTIONAL,"));
+    // Successful compaction may carry the two counts; otherwise they are absent.
+    body = body.replace(/^ {4}CompactResult \{[^}]*\},/gm, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(before|after): Option<u64>,/g, "$1: COMPACT_COUNT,"));
     // A field that never goes on the wire.
     body = body.replace(/\n\s*#\[serde\(skip\)\]\s*\n\s*\w+: \w+,/g, "");
     if (/#\[/.test(body)) throw new Error("serde attribute inside UiEvent changes the wire contract: update SHAPE");
@@ -88,7 +91,7 @@ describe("protocol mirror", () => {
     }
     return out;
   };
-  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "agent-list?": { items: [{ name: "a", source: "user" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error", "switch-list?": [{ request: "r1", model: "gpt-6.2" }], "safety-level": { sandbox: "read-only", ask: false }, "safety-level|null": null, "safety-failure|null": null, "number|null?": 1, "boolean|null": null, "prompt-fate": "held" } as const;
+  const sample = { string: "x", boolean: true, "string|null": null, "activity-category": "upstream_warning", "turn-failure-reason": "unknown", "turn-phase": "plan", "stop-reason": "chela_ended", "sandbox-preset|null": "workspace-write", "provider-id": "chatgpt", "string[]": ["x"], count: 0, "count?": 0, "count|null": 0, "string?": "x", "helper-tool": "search", "helper-text?": "x", "helper-kind": "fork", "helper-status": "ok", "number|null": 1.5, "skill-list?": { items: [{ name: "a", source: "other" }], hidden: 0 }, "agent-list?": { items: [{ name: "a", source: "user" }], hidden: 0 }, "instructions?": [{ kind: "folder", loaded: true, file_count: 1 }], "boolean?": true, "tool-detail": { kind: "read", subject: "a" }, "command?": "ls", "exit?": 2, "failure-class?": "api_error", "switch-list?": [{ request: "r1", model: "gpt-6.2" }], "compact-result?": { request: "r1", code: "done" }, "safety-level": { sandbox: "read-only", ask: false }, "safety-level|null": null, "safety-failure|null": null, "number|null?": 1, "boolean|null": null, "prompt-fate": "held" } as const;
 
   it("projects the managed tail and reads a prompt fate with or without its stable id", () => {
     const prompt_id = "a".repeat(32);
@@ -152,6 +155,29 @@ describe("protocol mirror", () => {
     expect([...MODEL_SWITCH_CODES].sort()).toEqual(variants("ModelSwitchCode").sort());
     for (const code of [undefined, null, 4, "__proto__", "SYNTHETIC_TOKEN"]) {
       expect(classifyEvent(JSON.stringify({ type: "model_switch_result", code, text: "SYNTHETIC_TOKEN" }))).toEqual({ kind: "known", event: { type: "model_switch_result", code: "unknown", request: "" } });
+    }
+  });
+
+  it("mirrors compact codes and projects no reply text or invalid token counts", () => {
+    expect([...COMPACT_CODES].sort()).toEqual(variants("CompactCode").sort());
+    const read = (code: string, after: unknown) => parseEvent(JSON.stringify({ type: "compact_result", request: "r1", code, before: 100, after, lines: ["not forwarded"] }));
+    expect(read("done", 0)).toEqual({ type: "compact_result", request: "r1", code: "done", before: 100, after: 0 });
+    for (const bad of [-1, 1.5, "50", Number.MAX_SAFE_INTEGER + 1]) expect(read("done", bad)).toEqual({ type: "compact_result", request: "r1", code: "done" });
+    expect(read("new-code", 50)).toEqual({ type: "compact_result", request: "r1", code: "unknown" });
+  });
+
+  it("projects a task_info compact result even if the replacement child has no capability", () => {
+    const read = (compact_result: unknown) => parseEvent(JSON.stringify({ type: "task_info", folder: "~/a", compact_result }));
+    expect(read({ type: "compact_result", request: "r1", code: "done", before: 5, after: 0, lines: ["not forwarded"] }))
+      .toMatchObject({ compact_result: { request: "r1", code: "done", before: 5, after: 0 } });
+    expect(read({ type: "compact_result", request: "r1", code: "new-code", before: 5, after: 0 })).toEqual({
+      type: "task_info", folder: "~/a", sandbox: null, model: null, provider: "other", ...NO_COUNTS,
+      compact_result: { request: "r1", code: "unknown" },
+    });
+    const invalidCounts = read({ request: "r1", code: "done", before: 5, after: -1 });
+    expect(invalidCounts?.type === "task_info" && invalidCounts.compact_result).toEqual({ request: "r1", code: "done" });
+    for (const value of [null, [], {}, { request: "a b", code: "done" }, { request: 1, code: "done" }]) {
+      expect(read(value)).not.toHaveProperty("compact_result");
     }
   });
 
@@ -340,13 +366,13 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
+        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || (type === "compact_result" && f !== "request") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : type === "tool_output" ? "ignored-tool-output" : projected ? "known" : "malformed");
       }
     }
   });
   it("every event type is stored, deliberately quiet, or a deferred approval event", () => {
-    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "tool_started", "tool_output", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed", "safety", "safety_changed"];
+    const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "compact_result", "tool_started", "tool_output", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed", "safety", "safety_changed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
       "managed_prompt_state", "managed_prompt_tail", // the client settles prompt fates before closing the history snapshot

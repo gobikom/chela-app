@@ -18,6 +18,7 @@ import { PopoverPanel } from "./PopoverPanel";
  * company is sent only after the person agrees; `opener` is the control focus returns to.
  */
 export const SwitchModelContext = createContext<((model: string, opener: HTMLElement | null) => void) | null>(null);
+export const CompactContext = createContext<{ /** Why it cannot be done now. */ blocked: string | null; start: () => boolean } | null>(null);
 
 const NOTE = "m-0 px-2.5 py-1 text-xs text-muted";
 const TITLE = "px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted";
@@ -97,10 +98,11 @@ export function SwitchModelProvider({ send, children }: { send: (model: string) 
  * the reason. A choice made while a reply runs is applied after it (chela has no
  * cancel: choosing the model in use again undoes it). The chip changes only when chela says the model changed.
  */
-export function TaskModelMenu({ model, provider, start }: { model: string; provider: Provider; start: string }) {
+export function TaskModelMenu({ model, provider, start, lockedReason }: { model: string | null; provider: Provider; start: string | null; lockedReason?: string }) {
   const { t } = useTranslation();
   const { models } = useModelChoice();
   const send = useContext(SwitchModelContext);
+  const compact = useContext(CompactContext);
   const running = useOwner((s) => s.running);
   const sent = useOwner((s) => s.switching.at(-1)?.model ?? null);
   // A model waiting in the message queue counts like one already sent to chela.
@@ -114,15 +116,16 @@ export function TaskModelMenu({ model, provider, start }: { model: string; provi
   const company = (p: Provider) => (namedProvider(p) ? t(`ai.provider.${p}`) : "");
   // The model in use and the one the task started with stay listed even when the catalog no longer has them.
   const rows: Row[] = [...models];
-  for (const own of [start, model]) if (!rows.some((row) => row.id === own)) rows.push({ id: own, provider: providerFor(own) });
-  const blocked = rows.some((row) => row.id !== model && !switchable(start, row.id));
+  for (const own of [start, model]) if (own !== null && !rows.some((row) => row.id === own)) rows.push({ id: own, provider: providerFor(own) });
+  const blocked = start !== null && rows.some((row) => row.id !== model && !switchable(start, row.id));
+  const label = model === null ? t("model.chip_label") : modelLabel(model);
   const next = queued ?? model;
   const close = () => {
     setOpen(false);
     chip.current?.focus();
   };
   const choose = (row: Row) => {
-    if (row.id !== model && !switchable(start, row.id)) return;
+    if (lockedReason || start === null || (row.id !== model && !switchable(start, row.id))) return;
     close();
     // `next` is the model in use or what is queued: choosing the model in use with something queued sends the undo.
     if (row.id !== next) send?.(row.id, chip.current);
@@ -140,40 +143,57 @@ export function TaskModelMenu({ model, provider, start }: { model: string; provi
   };
   return (
     <>
-      <button ref={chip} type="button" data-chip="task-model" aria-haspopup="dialog" aria-expanded={open} title={model}
-        aria-label={`${t("model.chip_label")}: ${modelLabel(model)}${namedProvider(provider) ? `, ${company(provider)}` : ""}`}
+      <button ref={chip} type="button" data-chip="task-model" aria-haspopup="dialog" aria-expanded={open} title={model ?? undefined}
+        aria-label={model === null ? label : `${t("model.chip_label")}: ${label}${namedProvider(provider) ? `, ${company(provider)}` : ""}`}
         onClick={() => setOpen((now) => !now)}
         className={`group inline-flex min-h-8 max-w-[min(100%,max(220px,calc(220px*var(--text-scale))))] items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-12.5 font-semibold text-text2 hover:bg-ctl-h hover:text-fg ${CHIP_DISABLED} ${FOCUS_INSET}`}>
         {provider !== "other" && <ProviderTile letter={PROVIDER_LETTER[provider]} />}
-        <span className="min-w-0 truncate">{modelLabel(model)}</span>
+        <span className="min-w-0 truncate">{label}</span>
         <span aria-hidden="true" className="text-icon-10 text-dim">▾</span>
       </button>
       {open && (
         <PopoverPanel anchor={chip.current} label={t("model.switch_title")} onClose={() => setOpen(false)} width={320}>
-          <span id={`${id}-t`} className={TITLE}>{t("model.switch_title")}</span>
+          {rows.length > 0 && <><span id={`${id}-t`} className={TITLE}>{t("model.switch_title")}</span>
           <div role="radiogroup" aria-labelledby={`${id}-t`} className="flex flex-col gap-px" onKeyDown={move}>
             {rows.map((row) => {
-              const off = row.id !== model && !switchable(start, row.id);
+              const off = !!lockedReason || start === null || (row.id !== model && !switchable(start, row.id));
               return (
-                <RadioRow key={row.id} title={row.id} checked={row.id === model} blocked={off} tabIndex={row.id === model ? 0 : -1}
+                <RadioRow key={row.id} title={row.id} checked={row.id === model} blocked={off} tabIndex={row.id === (model ?? rows[0]?.id) ? 0 : -1}
                   aria-describedby={off ? `${id}-new` : undefined} onClick={() => choose(row)}
                   icon={row.provider !== "other" && <ProviderTile letter={PROVIDER_LETTER[row.provider]} />}
                   name={modelLabel(row.id)} note={company(row.provider)}
-                  tag={off ? <Badge tone="inert">{t("model.new_only")}</Badge>
+                  tag={off && !lockedReason ? <Badge tone="inert">{t("model.new_only")}</Badge>
                     : row.id === queued && row.id !== model ? <Badge>{t(inLine ? "queue.after_waiting" : "model.after_reply")}</Badge>
                       : row.id === model ? <span className="sr-only">{t("model.in_use")}</span> : null} />
               );
             })}
-          </div>
-          {inLine ? <p className={NOTE}>{t("queue.change_note")}</p> : running ? (
+          </div></>}
+          {lockedReason ? <p id={`${id}-new`} className={NOTE}>{lockedReason}</p> : (
             <>
-              <p className={NOTE}>{t("model.after_reply")}</p>
-              <p className={NOTE}>{t("model.stop_now")}</p>
+              {inLine ? <p className={NOTE}>{t("queue.change_note")}</p> : running ? (
+                <>
+                  <p className={NOTE}>{t("model.after_reply")}</p>
+                  <p className={NOTE}>{t("model.stop_now")}</p>
+                </>
+              ) : <p className={NOTE}>{t("model.next_message")}</p>}
+              {blocked && <p id={`${id}-new`} className={NOTE}>{t("model.new_only_hint")}</p>}
             </>
-          ) : <p className={NOTE}>{t("model.next_message")}</p>}
-          {blocked && <p id={`${id}-new`} className={NOTE}>{t("model.new_only_hint")}</p>}
-          {helpers && <p className={NOTE}>{t("model.helpers_stay", { model: modelLabel(start) })}</p>}
+          )}
+          {helpers && start !== null && <p className={NOTE}>{t("model.helpers_stay", { model: modelLabel(start) })}</p>}
           <TaskUsage />
+          {compact && (
+            <section className="mt-1 border-t border-row-line">
+              <h2 className="m-0 px-2.5 pt-1.5 text-13 font-semibold text-fg">{t("model.compact_title")}</h2>
+              <p className={NOTE}>{t("model.compact_body")}</p>
+              <p className={NOTE}>{t("model.compact_cost")}</p>
+              <Button variant="secondary" size="sm" className="mx-2.5 my-1"
+                aria-disabled={compact.blocked !== null || undefined} aria-describedby={compact.blocked ? `${id}-compact` : undefined}
+                onClick={compact.blocked ? undefined : () => { close(); compact.start(); }}>
+                {t("model.compact_button")}
+              </Button>
+              {compact.blocked && <p id={`${id}-compact`} className={NOTE}>{compact.blocked}</p>}
+            </section>
+          )}
         </PopoverPanel>
       )}
     </>

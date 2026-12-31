@@ -8,8 +8,8 @@ use crate::{
     lifecycle::{Handle, SANDBOX_NOTICE},
     preview::Refusal,
     protocol::{
-        ActivityCategory, MAX_TEXT, ModelSwitchCode, SafetyLevel, Ticket, UiCommand, UiEvent,
-        parse_command, valid_skill_prompt,
+        ActivityCategory, CompactCode, CompactResult, MAX_TEXT, ModelSwitchCode, SafetyLevel,
+        Ticket, UiCommand, UiEvent, parse_command, valid_skill_prompt,
     },
 };
 use axum::{
@@ -434,11 +434,13 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
     })
 }
 
-/// The changed-files snapshot as the latest value, read at send time (like [`approval_frame`]).
-/// The fixed `task_info` frame as the task is now: the model it has switched to (and its
-/// provider), and the `set_model` requests still unanswered.
+/// The current model, unanswered model switches, and running and last settled summaries.
 fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
-    if turn.model.is_none() && turn.switches.is_empty() {
+    if turn.model.is_none()
+        && turn.switches.is_empty()
+        && turn.compact_request.is_none()
+        && turn.compact_result.is_none()
+    {
         return info.to_owned();
     }
     let Ok(mut frame) = serde_json::from_str::<serde_json::Value>(info) else {
@@ -451,6 +453,14 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
                 map.insert("provider".into(), p);
             }
         }
+        if let Some(request) = &turn.compact_request {
+            map.insert("compact_request".into(), request.clone().into());
+        }
+        if let Some(result) = &turn.compact_result
+            && let Ok(result) = serde_json::to_value(result)
+        {
+            map.insert("compact_result".into(), result);
+        }
         if !turn.switches.is_empty()
             && let Ok(pending) = serde_json::to_value(&turn.switches)
         {
@@ -460,6 +470,7 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
     frame.to_string()
 }
 
+/// The changed-files snapshot as the latest value, read at send time (like [`approval_frame`]).
 fn changes_frame(changes: &mut watch::Receiver<ChangedFiles>) -> String {
     to_json(&changes.borrow_and_update().event())
 }
@@ -476,6 +487,79 @@ async fn wait_for_admission_end(controller: &Controller, route: &ControlRoute, p
     }) {
         tokio::time::sleep(FENCE_POLL).await;
     }
+}
+
+async fn admit_compact(
+    controller: &Controller,
+    route: &ControlRoute,
+    request: String,
+) -> Vec<String> {
+    let duplicate = |view: &crate::turn_view::TurnView, request: &str| {
+        view.compact_request.as_deref() == Some(request)
+            || view
+                .compact_result
+                .as_ref()
+                .is_some_and(|result| result.request == request)
+    };
+    if duplicate(&controller.turn.borrow(), &request) {
+        return vec![];
+    }
+    let refuse = |request: String, code| {
+        let result = CompactResult::new(request, code);
+        let recorded = controller.turn.send_if_modified(|view| {
+            if duplicate(view, &result.request) {
+                return false;
+            }
+            view.compact_result = Some(result.clone());
+            true
+        });
+        if recorded {
+            vec![to_json(&result.event())]
+        } else {
+            vec![]
+        }
+    };
+    let (supported, generation) = {
+        let facts = controller.published.borrow();
+        (facts.can_compact, facts.compact_generation)
+    };
+    if route.rejects(controller) || controller.retired_for_commands() || !supported {
+        return refuse(request, CompactCode::Unavailable);
+    }
+    if matches!(
+        controller.safety.borrow().as_ref(),
+        Some(
+            UiEvent::Safety {
+                changing: Some(_),
+                ..
+            } | UiEvent::Safety {
+                pending: Some(_),
+                ..
+            }
+        )
+    ) {
+        return refuse(request, CompactCode::Busy);
+    }
+    let permit = tokio::select! {
+        biased;
+        () = wait_for_admission_end(controller, route, false) => None,
+        permit = controller.commands.reserve() => permit.ok(),
+    };
+    // Serialize against the driver's terminal drain, even if capacity was reserved first.
+    if let Some(permit) = permit {
+        let sealed = controller
+            .prompt_admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !*sealed && !route.rejects(controller) && !controller.retired_for_commands() {
+            permit.send(UiCommand::Compact {
+                request,
+                generation,
+            });
+            return vec![];
+        }
+    }
+    refuse(request, CompactCode::Unavailable)
 }
 
 // Managed task sockets alone accept correlation. The driver still receives an ordinary prompt.
@@ -605,14 +689,14 @@ async fn serve_controller<S, E>(
     {
         return;
     }
-    // Read the running turn after subscribing: an event queued for this socket may repeat a replayed
-    // step (the UI keeps one row per call id), but none is missed.
-    let turn = slot.0.turn.borrow().clone();
     // The task's folder never changes; its Safety level does only with a new chela (#559), and
     // then this is sent again. The model is the one that is current (a switch is mirrored here),
     // with its provider (#467).
     let mut published = slot.0.published.clone();
     let info = published.borrow_and_update().clone();
+    // Mark the publication seen before cloning the turn, so a compact starting during attach
+    // is either in the snapshot or wakes the socket again.
+    let turn = slot.0.turn.borrow().clone();
     if socket
         .send(Message::text(info_frame(&info.info, &turn)))
         .await
@@ -683,6 +767,9 @@ async fn serve_controller<S, E>(
             frame = socket.next() => match frame {
                 Some(Ok(Message::Binary(_))) if route.managed() && route.rejects(&slot.0) => vec![],
                 Some(Ok(Message::Text(raw))) => match parse_controller_command(raw.as_str(), route) {
+                    Ok((UiCommand::Compact { request, .. }, _)) => {
+                        admit_compact(&slot.0, route, request).await
+                    }
                     // After a stop the managed route drops everything except an admissible preview.
                     Ok((command, _)) if route.managed()
                         && route.rejects(&slot.0)
@@ -731,7 +818,6 @@ async fn serve_controller<S, E>(
                                 } else {
                                     permit.send(command);
                                 }
-                                // Queue admission only. The driver makes its own dispatch claim.
                                 receipt.into_iter().map(|id|
                                     serde_json::json!({"type":"managed_prompt_queued","id":id}).to_string()
                                 ).collect()
@@ -800,14 +886,17 @@ async fn serve_controller<S, E>(
                         sandbox_sent = true;
                         replies.push(to_json(&SANDBOX_NOTICE));
                     }
-                    // A lost `model_switched` or `model_switch_result`: the model in use and
-                    // what is still pending are told again. A task that cannot switch and
-                    // never did has nothing to tell.
+                    // After a gap, report the model and pending requests, not guesses at missed results.
                     let turn = slot.0.turn.borrow();
-                    if slot.0.switch().is_some() || turn.model.is_some() {
-                        replies.push(info_frame(&published.borrow().info, &turn));
+                    let info = published.borrow();
+                    if (info.switch_from.is_some() && slot.0.offered.is_some())
+                        || turn.model.is_some()
+                        || info.can_compact
+                        || turn.compact_request.is_some()
+                        || turn.compact_result.is_some()
+                    {
+                        replies.push(info_frame(&info.info, &turn));
                     }
-                    drop(turn);
                     replies
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
@@ -903,6 +992,57 @@ pub(crate) mod task_routes;
 mod info_frame_tests {
     use super::info_frame;
     use crate::{models::Provider, protocol::PendingSwitch, turn_view::TurnView};
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn compact_admission_refuses_with_its_id_after_reserving_or_losing_queue_capacity() {
+        use super::{CompactCode, CompactResult, ControlRoute, Controller, admit_compact, to_json};
+        use crate::{child_owner, lifecycle::Handle, protocol::UiCommand};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use tokio::sync::mpsc;
+
+        let (owner, child) = child_owner::pair(child_owner::Policy::default()).unwrap();
+        assert!(child.publish(child_owner::State::Running { stop: None }));
+        let task = tokio::spawn(std::future::pending());
+        let abort = task.abort_handle();
+        let mut handle = Handle::with_test_owner(owner, task);
+        handle
+            .published
+            .send_modify(|facts| facts.can_compact = true);
+        let (commands, mut queue) = mpsc::channel(1);
+        handle.commands = commands;
+        let controller = Controller::new(&handle, None);
+        let expected = |id: &str| {
+            vec![to_json(
+                &CompactResult::new(id.into(), CompactCode::Unavailable).event(),
+            )]
+        };
+
+        for (id, managed) in [("sealed", false), ("retired", true), ("driver-gone", false)] {
+            let retired = Arc::new(AtomicBool::new(false));
+            let route = if managed {
+                ControlRoute::Managed(retired.clone())
+            } else {
+                ControlRoute::Legacy
+            };
+            handle.commands.try_send(UiCommand::Interrupt {}).unwrap();
+            let mut reply = std::pin::pin!(admit_compact(&controller, &route, id.into()));
+            assert!(futures_util::poll!(&mut reply).is_pending());
+            match id {
+                "sealed" => *controller.prompt_admission.lock().unwrap() = true,
+                "retired" => retired.store(true, Ordering::Relaxed),
+                _ => queue.close(),
+            }
+            assert_eq!(queue.try_recv().unwrap(), UiCommand::Interrupt {});
+            assert_eq!(reply.await, expected(id));
+            *controller.prompt_admission.lock().unwrap() = false;
+            assert!(queue.try_recv().is_err());
+        }
+        abort.abort();
+    }
 
     /// A socket that attaches after a change (a reload) is told the model in use, still the one
     /// the task started with, and what is still unanswered.

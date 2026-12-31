@@ -28,6 +28,13 @@ if [ "$1" = doctor ]; then
         echo '{"allow_set_model":true,"approval_channel":{"available":true}}'
         exit 0
     fi
+    if [ -e "$D/chat-commands" ]; then
+        echo '{"allow_chat_commands":true}'
+        exit 0
+    elif [ -e "$D/chat-commands-string" ]; then
+        echo '{"allow_chat_commands":"true"}'
+        exit 0
+    fi
     [ -e "$D/can-switch" ] || exit 2
     echo '{"allow_set_model":true}'
     exit 0
@@ -41,6 +48,7 @@ while [ $# -gt 0 ]; do
         --policy) level=$2; shift ;;
         --model) model=$2; shift ;;
         --approval-commands) echo "$level" >> "$D/asking" ;;
+        --allow-chat-commands) echo "$level" >> "$D/chat-command-argv" ;;
         --continue) session=$2; shift ;;
     esac
     shift
@@ -65,6 +73,7 @@ if [ "$level" = allow-all ]; then
 else
     facts="\"sandbox\":\"$said\",\"policy\":\"headless\",\"confinement_active\":true"
 fi
+if [ -e "$D/compact-$level" ]; then facts="$facts,\"commands\":[\"compact\"]"; fi
 printf '{"type":"process_start","seq":0,"version":"1.64.0",%s}\n' "$facts"
 # `--continue` refused, as chela words it: the reason is in the file `refuse`.
 if [ "$session" != - ] && [ -e "$D/refuse" ]; then
@@ -80,7 +89,20 @@ while IFS= read -r line; do
     case "$line" in
         *STOP-READING*) touch "$D/stopped-reading"; exec sleep 60 ;;
         *SHUT-INPUT*) exec 0<&-; touch "$D/input-shut"; exec sleep 60 ;;
-        *'"interrupt"'*) say '"type":"turn_end","stop_reason":"interrupted"' ;;
+        *'"name":"compact"'*) id=$(printf '%s' "$line" | sed 's/.*"\(bridge-compact-[^"]*\)".*/\1/')
+            say "\"type\":\"input_ack\",\"input_id\":\"$id\",\"status\":\"accepted\""
+            compact_running=1 ;;
+        *'"type":"end"'*)
+            if [ -z "$compact_running" ]; then
+                say '"type":"turn_start"'; say '"type":"turn_end","stop_reason":"done"'
+            fi ;;
+        *'"interrupt"'*)
+            if [ -n "$compact_running" ]; then
+                say '"type":"command_reply","command":"compact","code":"interrupted"'
+                compact_running=
+            else
+                say '"type":"turn_end","stop_reason":"interrupted"'
+            fi ;;
         *'"set_model"'*) id=$(printf '%s' "$line" | sed 's/.*"\(bridge-model-[^"]*\)".*/\1/')
             to=$(printf '%s' "$line" | sed 's/.*"model":"\([^"]*\)".*/\1/')
             if [ -e "$D/refuse-switch-$level" ]; then
@@ -963,6 +985,217 @@ async fn a_command_never_seen_holds_no_change_and_is_said_to_maybe_run_from_then
         let changed = task.changed_to(to.as_arg()).await;
         assert_eq!(changed["may_run"], true);
     }
+}
+
+/// The actual start gets the flag only following a literal doctor `true` and without a channel.
+#[tokio::test]
+async fn doctor_chat_commands_fact_reaches_the_actual_start_argv() {
+    for (flag, allowed) in [
+        ("chat-commands", true),
+        ("chat-commands-string", false),
+        ("can-switch", false),
+    ] {
+        let start = TaskStart {
+            sandbox: Some(AllowAll),
+            ..TaskStart::default()
+        };
+        let task = Task::begin(&[flag], start).await;
+        assert_eq!(
+            task.lines("chat-command-argv").len(),
+            if allowed { 1 } else { 0 }
+        );
+        let info: Value = serde_json::from_str(&task.handle.published.borrow().info).unwrap();
+        assert!(
+            info.get("can_compact").is_none(),
+            "doctor alone never advertises compaction"
+        );
+    }
+}
+
+#[tokio::test]
+async fn safety_now_interrupts_compaction_before_restarting_and_refreshes_capability() {
+    let mut task = Task::start(&["compact-workspace-write"], false).await;
+    task.send(UiCommand::Compact {
+        generation: 0,
+        request: "first".into(),
+    })
+    .await;
+    task.pick(ReadOnly).await;
+    task.managed(1, "after").await;
+    task.fate(1, PromptFate::Held).await;
+    task.send(UiCommand::Compact {
+        generation: 0,
+        request: "second".into(),
+    })
+    .await;
+    task.until("busy", |e| matches!(e, UiEvent::CompactResult {request, code: crate::protocol::CompactCode::Busy, ..} if request == "second")).await;
+    assert_eq!(task.lines("starts").len(), 1);
+    task.send(UiCommand::SafetyNow {}).await;
+    task.until("interrupted", |e| matches!(e, UiEvent::CompactResult {request, code: crate::protocol::CompactCode::Interrupted, ..} if request == "first")).await;
+    task.changed_to("read-only").await;
+    task.fate(1, PromptFate::Sent).await;
+    let info: Value = serde_json::from_str(&task.handle.published.borrow().info).unwrap();
+    assert!(info.get("can_compact").is_none());
+    assert!(task.handle.turn.borrow().compact_request.is_none());
+    assert_eq!(task.sent_to("\"type\":\"interrupt\"").len(), 1);
+}
+
+#[tokio::test]
+async fn safety_reports_a_background_command_even_while_a_summary_blocks_it() {
+    use crate::protocol::CompactCode;
+
+    let mut task = Task::start(&["compact-workspace-write"], false).await;
+    // Start a real background process group before requesting a summary.
+    task.prompt("ORPHAN").await;
+    task.turn_ends().await;
+    task.send(UiCommand::Compact {
+        generation: 0,
+        request: "summary".into(),
+    })
+    .await;
+    task.pick(ReadOnly).await;
+    task.state("change waits for the command", |s| {
+        s["pending"]["sandbox"] == "read-only" && s["on_command"] == true
+    })
+    .await;
+    // Let the leader exit, but keep its group alive: closing chela may now leave it running.
+    task.touch("end-leader");
+    let waiting = task
+        .state("change waits with a command that may outlive it", |s| {
+            s["pending"]["sandbox"] == "read-only" && s["command_left"] == true
+        })
+        .await;
+    assert_eq!(waiting["on_command"], true);
+    assert_eq!(
+        task.handle.turn.borrow().compact_request.as_deref(),
+        Some("summary")
+    );
+    assert_eq!(task.lines("starts").len(), 1);
+
+    // Stopping just the summary must not remove the command blocker.
+    task.send(UiCommand::StopCompact {
+        request: "summary".into(),
+    })
+    .await;
+    task.until("summary interrupted", |e| {
+        matches!(e, UiEvent::CompactResult { request, code: CompactCode::Interrupted, .. } if request == "summary")
+    })
+    .await;
+    let waiting = task
+        .state("the command still blocks the change", |s| {
+            s["pending"]["sandbox"] == "read-only" && s["on_command"] == true
+        })
+        .await;
+    assert_eq!(waiting["command_left"], true);
+    assert!(task.handle.turn.borrow().compact_request.is_none());
+    task.send(UiCommand::SafetyNow {}).await;
+    assert_eq!(task.changed_to("read-only").await["may_run"], true);
+    task.touch("end-command");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn compact_admitted_before_a_safety_pick_is_not_sent_to_the_replacement() {
+    use crate::protocol::CompactCode;
+
+    let mut task = Task::start(&["compact-workspace-write", "compact-read-only"], false).await;
+    let generation = task.handle.published.borrow().compact_generation;
+    // Model the socket admitting both commands before the driver sees either. No yield
+    // between sampling the current generation and enqueuing the two commands.
+    task.handle
+        .commands
+        .try_send(UiCommand::SetSafety {
+            sandbox: ReadOnly,
+            ask: false,
+            confirm_allow_all: false,
+            tighten: false,
+            id: None,
+        })
+        .unwrap();
+    task.handle
+        .commands
+        .try_send(UiCommand::Compact {
+            request: "old".into(),
+            generation,
+        })
+        .unwrap();
+    task.until("stale compact refusal", |e| {
+        matches!(e, UiEvent::CompactResult { request, code: CompactCode::Busy, .. } if request == "old")
+    })
+    .await;
+    task.state("replacement ready", |s| {
+        s["level"]["sandbox"] == "read-only" && s["changing"].is_null()
+    })
+    .await;
+
+    let fresh = task.handle.published.borrow().clone();
+    assert!(fresh.can_compact);
+    assert_ne!(fresh.compact_generation, generation);
+    // A request admitted at the new generation does reach the new child.
+    task.send(UiCommand::Compact {
+        request: "fresh".into(),
+        generation: fresh.compact_generation,
+    })
+    .await;
+    task.send(UiCommand::StopCompact {
+        request: "fresh".into(),
+    })
+    .await;
+    task.until("fresh compact interrupted", |e| {
+        matches!(e, UiEvent::CompactResult { request, code: CompactCode::Interrupted, .. } if request == "fresh")
+    })
+    .await;
+    assert_eq!(task.sent_to("\"name\":\"compact\""), ["read-only"]);
+}
+
+#[tokio::test]
+async fn closing_ends_an_unanswered_compact_once_before_the_tail() {
+    let mut task = Task::start(&["compact-workspace-write"], false).await;
+    task.send(UiCommand::Compact {
+        generation: 0,
+        request: "first".into(),
+    })
+    .await;
+    task.managed(1, "held").await;
+    task.fate(1, PromptFate::Held).await;
+    // Enqueue and close with no yield on this current-thread runtime, so this request
+    // must be settled without writing it to the child.
+    task.handle
+        .commands
+        .try_send(UiCommand::Compact {
+            generation: 0,
+            request: "queued".into(),
+        })
+        .unwrap();
+    task.handle.request_child_stop();
+    task.fate(1, PromptFate::NotSent).await;
+    task.until("the tail", |e| matches!(e, UiEvent::ManagedPromptTail))
+        .await;
+    let results: Vec<_> = task
+        .seen
+        .iter()
+        .filter(|e| matches!(e, UiEvent::CompactResult { .. }))
+        .map(frame)
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert!(results.contains(&serde_json::json!({
+        "type":"compact_result", "request":"queued", "code":"unavailable"
+    })));
+    assert!(results.contains(&serde_json::json!({
+        "type":"compact_result", "request":"first", "code":"unknown"
+    })));
+    task.until("stopped", |e| matches!(e, UiEvent::AgentStopped { .. }))
+        .await;
+    assert_eq!(
+        task.seen
+            .iter()
+            .filter(|e| matches!(e, UiEvent::CompactResult { .. }))
+            .count(),
+        2
+    );
+    assert_eq!(task.sent_to("\"name\":\"compact\"").len(), 1);
+    assert!(task.handle.turn.borrow().compact_request.is_none());
+    assert_eq!(task.sent_to("\"type\":\"end\"").len(), 1);
+    assert_eq!(task.sent_to("\"type\":\"interrupt\"").len(), 1);
 }
 
 /// A chat on `m1` switched to `m2`, then its level changed.

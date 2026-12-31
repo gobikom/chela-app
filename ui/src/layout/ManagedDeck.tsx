@@ -9,7 +9,7 @@ import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from
 import { type AllowAllFailed, type Bot, BOT_LIMIT, type ContinueFailed, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, NEVER_SENT, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
-import { createTaskStore, markLastAssistant, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
+import { activeCompact, createTaskStore, markLastAssistant, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
 import type { SafetyLevel } from "../protocol";
 import { messagesHeld, messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
 import { newBotId } from "../bots/bot-id";
@@ -103,7 +103,7 @@ function waitForTail(store: TaskStore): Promise<void> | undefined {
   if (tailSeen(state)) return;
   const waiting = tailWaits.get(store);
   if (waiting) return waiting;
-  if (!state.running && !queueOf(store).store.getState().owed && !state.messages.some((m) => m.awaitingWrite)) return;
+  if (!state.running && activeCompact(state) === null && !queueOf(store).store.getState().owed && !state.messages.some((m) => m.awaitingWrite)) return;
   if (state.connection !== "open") {
     state.markMissed();
     return;

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { modelLabel, useModelChoice } from "./model-choice";
 import { PopoverPanel } from "./PopoverPanel";
-import { SwitchModelContext, TaskModelMenu } from "./TaskModelMenu";
+import { CompactContext, SwitchModelContext, TaskModelMenu } from "./TaskModelMenu";
 import { CHIP_DISABLED, FOCUS_INSET } from "../ui/Button";
 import { Icon } from "../ui/icons";
 import { PROVIDER_LETTER, ProviderTile } from "../ui/ProviderTile";
@@ -111,11 +111,14 @@ export function TaskModelLabel() {
   const live = useOwner((s) => s.connection === "open" && s.stopped === null);
   const choice = useModelChoice();
   const send = useContext(SwitchModelContext);
-  if (!info || info.model === null) return null;
-  // A menu only where there is something to change to: chela can, this host has a list, and the task is there to hear it.
+  const compact = useContext(CompactContext);
+  if (!info) return null;
+  // A menu where there is a model to choose, or this chat can be summed up.
   const others = choice.models.some((m) => m.id !== info.model) || info.switchFrom !== info.model;
-  if (live && send && choice.managed && info.switchFrom && others) return <TaskModelMenu model={info.model} provider={info.provider} start={info.switchFrom} />;
+  const start = info.model !== null && live && send && choice.managed && others ? info.switchFrom : undefined;
   const reason = info.switchUnmet ? "model.needs_update" : info.switchUnchecked ? "model.unchecked" : running ? "model.locked_running" : "model.fixed";
+  if (start || (info.canCompact && compact)) return <TaskModelMenu model={info.model} provider={info.provider} start={start ?? info.model} lockedReason={start ? undefined : t(reason)} />;
+  if (info.model === null) return null;
   const service = info.provider === "other" ? null : t(`ai.provider.${info.provider}`);
   return (
     <TipButton data-chip="task-model" title={info.model} reason={t(reason)} side="above-start"

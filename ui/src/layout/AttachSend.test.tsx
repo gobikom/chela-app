@@ -63,6 +63,30 @@ describe("a task's composer", () => {
     return user;
   }
 
+  it("sends /compact with files as a message from the Enter key too", async () => {
+    store.setState((s) => ({ taskInfo: s.taskInfo && { ...s.taskInfo, canCompact: true as const } }));
+    const user = userEvent.setup();
+    chat();
+    await user.click(add());
+    await waitFor(() => expect(chips()).toEqual(["a.csv", "b.txt"]));
+    await user.type(message(), "/compact");
+    await user.keyboard("{Escape}{Enter}");
+    expect(client.send).toHaveBeenCalledExactlyOnceWith({ type: "prompt", text: composeWithFiles("/compact", files("a.csv", "b.txt")) });
+  });
+  it.each([false, true])("uses the attachment-free compact command only without files (attached: %s)", async (attached) => {
+    store.setState((s) => ({ taskInfo: s.taskInfo && { ...s.taskInfo, canCompact: true as const } }));
+    if (attached) await typeAndSend("/compact");
+    else {
+      const user = userEvent.setup();
+      chat();
+      await user.type(message(), "/compact");
+      await user.click(send());
+    }
+    expect(client.send).toHaveBeenCalledExactlyOnceWith(attached
+      ? { type: "prompt", text: composeWithFiles("/compact", files("a.csv", "b.txt")) }
+      : { type: "compact", request: expect.any(String) });
+  });
+
   it("keeps the files when the message cannot be sent", async () => {
     client.send.mockReturnValueOnce(false);
     await typeAndSend("Sum these");
