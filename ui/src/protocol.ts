@@ -38,7 +38,7 @@ export type ModelSwitchCode = (typeof MODEL_SWITCH_CODES)[number];
 export const COMPACT_CODES = ["done", "nothing", "blocked", "interrupted", "failed", "busy", "unavailable", "unknown"] as const;
 export type CompactCode = (typeof COMPACT_CODES)[number];
 export type CompactResult = { code: CompactCode; request: string; before?: number; after?: number };
-export type SteerResult = { code: "applied" | "returned"; request: string };
+export type SteerResult = { code: "applied" | "returned" | "unknown"; request: string };
 
 export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable", "helper_started", "helper_finished", "action_blocked"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
@@ -526,8 +526,10 @@ function readCompactResult(value: unknown): CompactResult | undefined {
 
 function readSteerResult(value: unknown): SteerResult | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const { request, code } = value as Record<string, unknown>;
-  if (requestOk(request) && (code === "applied" || code === "returned")) return { request, code };
+  const { request, code: rawCode } = value as Record<string, unknown>;
+  if (!requestOk(request)) return undefined;
+  const code = rawCode === "applied" || rawCode === "returned" ? rawCode : "unknown";
+  return { request, code };
 }
 
 function optionalCompactResult(value: unknown) {

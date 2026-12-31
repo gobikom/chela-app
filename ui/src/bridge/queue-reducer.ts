@@ -153,7 +153,7 @@ export function steerable(s: State, id: string): MessageItem | undefined {
   if (!s.open || s.steer || s.paused || s.stale || s.failed || s.wanted || s.resend || s.asked || s.cancelling || s.report?.pending || s.report?.changing || s.editing === id) return;
   for (const item of s.items) {
     if (!isMessage(item) || needsChange(s, item.limit)) return;
-    if (item.id === id) return !item.first && item.files.length === 0 && item.text.trim() && !item.uncertainSteer ? item : undefined;
+    if (item.id === id) return !item.first && item.files.length === 0 && item.text.trim() && !item.uncertainSteer && item.limit?.sandbox !== "danger-full-access" ? item : undefined;
   }
 }
 
@@ -331,6 +331,11 @@ function apply(s: State, e: Event): State {
       if (e.outcome === "applied") return { ...s, steer: null, items: s.items.filter((item) => item.id !== id) };
       if (e.outcome === "uncertain") return { ...s, steer: null, paused: s.paused ?? "lost",
         items: s.items.map((item) => item.id === id && isMessage(item) ? { ...item, uncertainSteer: e.request } : item) };
+      if (e.outcome === "returned") {
+        const at = s.items.findIndex((item) => item.id === id);
+        const items = at > 0 ? [s.items[at]!, ...s.items.slice(0, at), ...s.items.slice(at + 1)] : s.items;
+        return { ...s, steer: null, items };
+      }
       return { ...s, steer: null };
     }
     case "remove": return s.steer?.rowId === e.id ? s : { ...s, items: s.items.filter((item) => item.id !== e.id) };

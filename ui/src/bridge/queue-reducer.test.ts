@@ -507,6 +507,12 @@ describe("Send now from the waiting list", () => {
     expect(steerable(two(), "m1")?.id).toBe("m1");
   });
 
+  it("withholds Send now for a message whose limit is danger-full-access", () => {
+    const full: Level = { sandbox: "danger-full-access", ask: false };
+    expect(steerable(after(at(full), message("m1")), "m1")).toBeUndefined();
+    expect(steerable(two(), "m2")).toBeDefined();
+  });
+
   it("withholds Send now for files, editing that row, a pause, a model row or a Safety change before it", () => {
     const files: Event = { type: "add", id: "m3", promptId: "p-m3", text: "file", files: [{ name: "a.txt", nameOnly: false } as never] };
     expect(steerable(after(at(WW), files), "m3")).toBeUndefined();
@@ -547,7 +553,7 @@ describe("Send now from the waiting list", () => {
 
     const returned = reduce(pending, { type: "settle_steer", request: "r1", outcome: "returned" });
     expect(returned.steer).toBeNull();
-    expect(returned.items.map((item) => item.id)).toEqual(["m1", "m2"]);
+    expect(returned.items.map((item) => item.id)).toEqual(["m2", "m1"]);
     expect(nextStep(returned)?.do).toBe("send");
 
     const uncertain = reduce(pending, { type: "settle_steer", request: "r1", outcome: "uncertain" });
@@ -560,5 +566,14 @@ describe("Send now from the waiting list", () => {
   it("ignores a steer on a row that is not eligible", () => {
     const paused = reduce(two(), { type: "pause", reason: "stopped" });
     expect(reduce(paused, { type: "steer", rowId: "m2", request: "r1", replyId: "r" }).steer).toBeNull();
+  });
+
+  it("moves a returned row to the front, keeps the others in order, and leaves an uncertain row in place", () => {
+    const three = after(at(WW), message("m1"), message("m2"), message("m3"));
+    const pending = reduce(three, { type: "steer", rowId: "m2", request: "r1", replyId: "r" });
+    const returned = reduce(pending, { type: "settle_steer", request: "r1", outcome: "returned" });
+    expect(returned.items.map((item) => item.id)).toEqual(["m2", "m1", "m3"]);
+    const uncertain = reduce(pending, { type: "settle_steer", request: "r1", outcome: "uncertain" });
+    expect(uncertain.items.map((item) => item.id)).toEqual(["m1", "m2", "m3"]);
   });
 });

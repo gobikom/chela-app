@@ -721,12 +721,13 @@ it("the line saying the level changed stands before a message sent on the state 
 
 describe("Send now from the waiting list", () => {
   type SentSteer = { type: "steer"; request: string; text: string; limit?: SafetyLevel };
-  const steering = () => {
+  const steering = (above?: string) => {
     safety(EDIT);
     task.setState({ steerReady: true, taskInfo: { sandbox: "workspace-write", askCommands: true, canSteer: true } as never });
+    if (above !== undefined) queue.add(above, []);
     queue.add("only now", []);
     const sent: SentSteer[] = [];
-    const id = queue.store.getState().items[0]!.id;
+    const id = queue.store.getState().items.at(-1)!.id;
     queue.steer(id, () => false, (command) => { sent.push(command); return true; });
     return { id, sent };
   };
@@ -763,10 +764,10 @@ describe("Send now from the waiting list", () => {
     expect(messages.at(-1)).toBe(messages[1]);
   });
 
-  it("returns a row after a clean reply and says it is sent next, not while the reply runs", () => {
-    const { sent } = steering();
+  it("returns a row after a clean reply and sends it before the row that stood above it, saying it is sent next", () => {
+    const { sent } = steering("above");
     task.getState().apply({ type: "steer_result", request: sent[0]!.request, code: "returned" });
-    expect(queue.store.getState().items).toHaveLength(1);
+    expect(items()).toEqual(["only now", "above"]);
     expect(queue.store.getState().steer).toBeNull();
     step();
     expect(log).toEqual([]); // the reply still runs
@@ -774,5 +775,15 @@ describe("Send now from the waiting list", () => {
     step();
     expect(log).toEqual(["only now"]);
     expect(queue.store.getState().said?.key).toBe("queue.steerReturned");
+  });
+
+  it("settles an unknown steer result as uncertain and pauses the list", () => {
+    const { id, sent } = steering();
+    task.getState().apply({ type: "steer_result", request: sent[0]!.request, code: "unknown" });
+    const s = queue.store.getState();
+    expect(s.steer).toBeNull();
+    expect(s.paused).toBe("lost");
+    expect(s.items[0]).toMatchObject({ id, uncertainSteer: sent[0]!.request });
+    expect(s.said?.key).toBe("queue.steerUncertain");
   });
 });

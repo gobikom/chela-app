@@ -204,10 +204,12 @@ function createQueue(task: TaskStore): Queue {
     const steer = get().steer;
     if (steer && s.steerResult?.request === steer.request) {
       const { code } = s.steerResult;
+      const outcome = code === "applied" || code === "returned" ? code : "uncertain";
       const item = get().items.find((item): item is MessageItem => line.isMessage(item) && item.id === steer.rowId);
-      dispatch({ type: "settle_steer", request: steer.request, outcome: code });
-      if (code === "applied" && item) s.addSteered(steer.replyId, steer.request, wellFormed(item.text));
-      else if (code === "returned" && get().paused === null) returnedSteer = steer;
+      dispatch({ type: "settle_steer", request: steer.request, outcome });
+      if (outcome === "applied" && item) s.addSteered(steer.replyId, steer.request, wellFormed(item.text));
+      else if (outcome === "returned" && get().paused === null) returnedSteer = steer;
+      else if (outcome === "uncertain") say("queue.steerUncertain");
     } else if (steer && s.steerReady && !was.steerReady && s.steerRequest !== steer.request) {
       // Missing from the only retained result is not proof it never entered. Keep the row, but do not resend it automatically.
       dispatch({ type: "settle_steer", request: steer.request, outcome: "uncertain" });

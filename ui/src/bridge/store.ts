@@ -578,11 +578,25 @@ export function approvalReply(s: Pick<State, "approvalNonces">, id: string, deci
  * Ids are numbered in the order messages are made, which is what gives the place.
  */
 export function savedMessages(s: Pick<State, "messages" | "notSent">): Message[] {
-  const order = (id: string) => Number(id.slice(1));
+  // A seeded message has a negative number; a steered row has no number at all and is skipped.
+  const order = (id: string) => {
+    const number = id.slice(1);
+    return /^-?\d+$/.test(number) ? Number(number) : null;
+  };
   const all = s.messages.map((m): Message => m.awaitingWrite || m.promptStatus === "held" ? { ...m, promptStatus: "unknown" } : m);
   for (const given of s.notSent) {
-    const at = all.findIndex((m) => order(m.id) > order(given.id));
-    all.splice(at === -1 ? all.length : at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
+    const mark = order(given.id);
+    let at = all.length;
+    if (mark !== null) {
+      at = 0;
+      for (let i = 0; i < all.length; i++) {
+        const number = order(all[i]!.id);
+        if (number === null) continue;
+        if (number > mark) break;
+        at = i + 1;
+      }
+    }
+    all.splice(at, 0, { id: given.id, ...(given.promptId && { promptId: given.promptId }), role: "user", text: composeWithFiles(given.text, given.files ?? []), ...(given.written ? { promptStatus: "unknown" as const } : NEVER_SENT) });
   }
   return all;
 }

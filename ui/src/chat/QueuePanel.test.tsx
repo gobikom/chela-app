@@ -55,7 +55,7 @@ it("keeps the pending row in place without row actions and moves focus when the 
   rerender(view(first.id));
   expect(screen.getAllByRole("listitem")).toEqual([firstRow, secondRow]);
   expect(firstRow).toHaveTextContent("first waiting message");
-  expect(within(firstRow!).getByText("Sent into the running reply. chela reads it at its next step.")).toBeVisible();
+  expect(within(firstRow!).getByText("Sending into the running reply. chela reads it at its next step.")).toBeVisible();
   expect(within(firstRow!).queryByRole("button")).toBeNull();
   expect(within(secondRow!).getByRole("button", { name: "Edit waiting message 2" })).toBeEnabled();
   expect(screen.getByRole("textbox", { name: "Composer" })).toHaveFocus();

@@ -48,6 +48,8 @@ describe("protocol mirror", () => {
   const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", SteerCode: "string", CompactCode: "string", COMPACT_COUNT: "count?", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", "Vec<OutputLine>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", "Option<CompactResult>": "compact-result?", "Option<SteerResult>": "steer-result?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
+    // The two boxed TaskInfo results carry the same wire shape as their unboxed types.
+    body = body.replace(/Option<Box<(CompactResult|SteerResult)>>/g, "Option<$1>");
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
     body = body.replace(/^ {4}(?:Preview|SkillInfo|Error) \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*Option<(?:String|&'static str)>,/g, "$1: OPTIONAL,"));
@@ -187,7 +189,11 @@ describe("protocol mirror", () => {
       .toEqual({ type: "steer_result", request: "r1", code: "applied" });
     expect(parseEvent(JSON.stringify({ type: "task_info", folder: "~/a", can_steer: true, steer_result })))
       .toMatchObject({ can_steer: true, steer_result: { request: "r1", code: "applied" } });
-    expect(parseEvent(JSON.stringify({ type: "steer_result", request: "r1", code: "new" }))).toBeNull();
+    // A newer outcome still answers its request: it reads as "unknown", never a malformed frame.
+    expect(parseEvent(JSON.stringify({ type: "steer_result", request: "r1", code: "new" })))
+      .toEqual({ type: "steer_result", request: "r1", code: "unknown" });
+    expect(parseEvent(JSON.stringify({ type: "task_info", folder: "~/a", steer_result: { request: "r1", code: "new" } })))
+      .toMatchObject({ steer_result: { request: "r1", code: "unknown" } });
     expect(parseEvent(JSON.stringify({ type: "task_info", folder: "~/a", can_steer: "true", steer_request: "!" })))
       .not.toHaveProperty("can_steer");
   });
@@ -377,7 +383,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, type === "steer_result" && k === "code" ? "applied" : sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || (type === "compact_result" && f !== "request") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
+        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || (type === "compact_result" && f !== "request") || (type === "steer_result" && f !== "request") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : type === "tool_output" ? "ignored-tool-output" : projected ? "known" : "malformed");
       }
     }

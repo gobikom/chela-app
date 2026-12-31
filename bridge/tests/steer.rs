@@ -7,10 +7,14 @@ use std::time::Duration;
 use support::{
     PROCESS_START, Rig, Ws, ask, attach_when_free, frame_until, next, rig_with_start, send,
 };
+#[cfg(target_os = "macos")]
+use support::{next_any, rig_with_safety_start};
 use tokio::time::Instant;
 
 const START: &str =
     r#"{"type":"process_start","seq":0,"version":"1.65.0","steer":true,"steer_outcomes":true}"#;
+#[cfg(target_os = "macos")]
+const SAFETY_START: &str = r#"{"type":"process_start","seq":0,"version":"1.65.0","steer":true,"steer_outcomes":true,"sandbox":"workspace-write","policy":"headless","confinement_active":true}"#;
 
 const HELPERS: &str = r#"
     gate() {
@@ -331,4 +335,64 @@ async fn a_process_end_settles_an_outstanding_steer_as_returned_before_stopping(
         next(&mut ws).await,
         json!({"type":"agent_stopped","reason":"chela_ended"})
     );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_limit_stricter_than_the_running_safety_level_is_returned_and_an_equal_limit_is_written()
+{
+    let rig = rig_with_safety_start(
+        &format!(
+            "{HELPERS}\n{}",
+            r#"
+        record
+        printf '%s\n' '{"type":"turn_start"}'
+        record
+        printf '{"type":"input_ack","input_id":"%s","status":"accepted"}\n' "$id"
+        gate end
+        printf '%s\n' '{"type":"turn_end","stop_reason":"done"}'
+        cat >> "$REC"
+        "#
+        ),
+        SAFETY_START,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    let safety = next_any(&mut ws).await;
+    assert_eq!(safety["type"], "safety");
+    assert_eq!(safety["changeable"], true);
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"prompt","text":"start"}"#).await["type"],
+        "turn_started"
+    );
+    let stricter = json!({
+        "type": "steer",
+        "request": "stricter",
+        "text": "only now",
+        "limit": {"sandbox": "read-only", "ask": false}
+    });
+    assert_eq!(
+        ask(&mut ws, &stricter.to_string()).await,
+        result("stricter", "returned")
+    );
+    let equal = json!({
+        "type": "steer",
+        "request": "equal",
+        "text": "equal now",
+        "limit": {"sandbox": "workspace-write", "ask": false}
+    });
+    send(&mut ws, &equal.to_string()).await;
+    let recorded = rig.recorded_count(2).await;
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[0]["type"], "prompt");
+    assert_eq!(recorded[1]["type"], "steer");
+    assert_eq!(recorded[1]["text"], "equal now");
+    assert_eq!(recorded[1]["only_this_reply"], true);
+    rig.release("end");
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type":"turn_ended","stop_reason":"done"})
+    );
+    assert_eq!(next(&mut ws).await, result("equal", "returned"));
 }

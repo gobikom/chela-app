@@ -1358,6 +1358,19 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(useStore.getState().messages).toHaveLength(2);
   });
 
+  it("keeps a refused prompt made before a steered row and a later message in its place", () => {
+    const s = useStore.getState();
+    const one = s.addUser("one");
+    const refused = s.addUser("refused");
+    s.apply({ type: "turn_started" });
+    const reply = useStore.getState().messages.at(-1)!.id;
+    s.addSteered(reply, "req", "steered");
+    const later = s.addUser("later");
+    s.promptFate(refused, "not_sent");
+    const saved = savedMessages(useStore.getState());
+    expect(saved.map((m) => m.id)).toEqual([one, refused, "steered-req", reply, later]);
+  });
+
   it("model_switched updates the model and its provider together", () => {
     apply({ type: "task_info", folder: "~", sandbox: null, model: "a", provider: "chatgpt", skills: null, connectors: null, confined: false });
     apply({ type: "model_switched", model: "claude-x", provider: "anthropic" });

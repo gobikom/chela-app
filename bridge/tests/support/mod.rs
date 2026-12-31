@@ -1,7 +1,7 @@
 //! Test rig: a fake chela (sh script) that records every stdin line after the
 //! handshake into a file, behind the real driver and server on a random port.
 #![allow(dead_code)]
-use chela_bridge::{auth, lifecycle, protocol::UiEvent, server, wire};
+use chela_bridge::{app, auth, lifecycle, protocol::UiEvent, server, wire};
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use std::{
@@ -66,7 +66,28 @@ pub struct Rig {
     pub token: String,
     rec: PathBuf,
     _dir: tempfile::TempDir,
-    _handle: lifecycle::Handle,
+    owner: Owner,
+}
+
+enum Owner {
+    Direct(lifecycle::Handle),
+    App(Box<app::Running>),
+}
+
+impl Owner {
+    fn handle(&self) -> &lifecycle::Handle {
+        match self {
+            Self::Direct(handle) => handle,
+            Self::App(running) => running.handle().expect("a running bridge has a driver"),
+        }
+    }
+
+    async fn stop(self) -> lifecycle::Teardown {
+        match self {
+            Self::Direct(handle) => handle.shutdown().await,
+            Self::App(running) => running.stop().await,
+        }
+    }
 }
 
 /// `body` is shell run after chela's handshake; `$REC` is the recording file.
@@ -143,10 +164,26 @@ pub fn fake_chela(dir: &Path, rec: &Path, body: &str) -> PathBuf {
 
 /// [`fake_chela`] that prints `start` (one JSON line, no `'`) as its `process_start`.
 pub fn fake_chela_with_start(dir: &Path, rec: &Path, start: &str, body: &str) -> PathBuf {
+    fake_chela_script(dir, rec, start, body, false)
+}
+
+/// [`fake_chela_with_start`] that writes `session-1` to chela's session id file, so the
+/// bridge learns the conversation's id and its Safety can be changed.
+pub fn fake_chela_with_session(dir: &Path, rec: &Path, start: &str, body: &str) -> PathBuf {
+    fake_chela_script(dir, rec, start, body, true)
+}
+
+fn fake_chela_script(dir: &Path, rec: &Path, start: &str, body: &str, session: bool) -> PathBuf {
     assert!(!start.contains('\'') && !start.contains('\n'));
+    let session = if session {
+        "if [ -n \"$CHELA_SESSION_ID_FILE\" ]; then printf 'session-1' > \"$CHELA_SESSION_ID_FILE\"; fi\n"
+    } else {
+        ""
+    };
     let script = format!(
-        "#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\nREC='{}'\nread -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
+        "#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\nREC='{}'\n{}read -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
         rec.display(),
+        session,
         start,
         r#"{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}"#,
     );
@@ -194,6 +231,39 @@ pub async fn rig_with_start(body: &str, start: &str) -> Rig {
         |_| {},
     )
     .await
+}
+
+/// Like [`rig_with_start`], but through the app's staged start so the task has a Safety
+/// level and a session id (where Safety can change): `changer` is present.
+pub async fn rig_with_safety_start(body: &str, start: &str) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let rec = dir.path().join("stdin.rec");
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let work = work.canonicalize().unwrap();
+    let forking = FORKS.read().await;
+    let child = fake_chela_with_session(dir.path(), &rec, start, body);
+    let config = app::Config {
+        chela: child,
+        cwd: work,
+        model: "m1".into(),
+        port: 0,
+        ui_dir: None,
+        launch_env: None,
+    };
+    let (startup, pending) = app::prepare(config).unwrap();
+    let ready = pending.ready().await.unwrap();
+    drop(forking);
+    let running = startup.activate(ready).unwrap();
+    let port = running.port();
+    let token = running.url().split_once("#t=").unwrap().1.to_owned();
+    Rig {
+        port,
+        token,
+        rec,
+        _dir: dir,
+        owner: Owner::App(Box::new(running)),
+    }
 }
 
 async fn rig_task_with_start(
@@ -251,7 +321,7 @@ async fn rig_task_with_start(
         token,
         rec,
         _dir: dir,
-        _handle: handle,
+        owner: Owner::Direct(handle),
     }
 }
 
@@ -291,19 +361,19 @@ pub async fn get_full(port: u16, path: &str, host: &str) -> (u16, Vec<(String, S
 impl Rig {
     /// The real driver's event broadcast, for deterministic lag tests (test-only access).
     pub fn events(&self) -> &tokio::sync::broadcast::Sender<UiEvent> {
-        &self._handle.events
+        &self.owner.handle().events
     }
 
     /// The real driver's approval watch, for tests that move it without a notification.
     pub fn approval(&self) -> &tokio::sync::watch::Sender<bool> {
-        &self._handle.approval
+        &self.owner.handle().approval
     }
 
     /// Resolves once the `n`th baseline walk of this task has finished (complete or not): from
     /// then on a fixture's writes cannot land inside that baseline. At once where the folder is
     /// not compared; panics if the walk never resolves.
     pub async fn baseline_resolved(&self, n: u64) {
-        let Some(resolved) = self._handle.baselines.as_ref() else {
+        let Some(resolved) = self.owner.handle().baselines.as_ref() else {
             return;
         };
         let mut seen = resolved.subscribe();
@@ -320,7 +390,7 @@ impl Rig {
     /// by then). At once where the folder is not compared; panics after 10 s.
     pub async fn compared(&self, n: u64) {
         wait_count(
-            self._handle.compared.as_ref(),
+            self.owner.handle().compared.as_ref(),
             n,
             "the comparison never landed",
         )
@@ -332,8 +402,8 @@ impl Rig {
     /// the folder is not compared; panics after 10 s.
     pub async fn decided(&self, n: u64) {
         let (Some(compared), Some(skipped)) = (
-            self._handle.compared.as_ref(),
-            self._handle.skipped.as_ref(),
+            self.owner.handle().compared.as_ref(),
+            self.owner.handle().skipped.as_ref(),
         ) else {
             return;
         };
@@ -353,14 +423,14 @@ impl Rig {
 
     /// How many comparisons landed so far; `None` where the folder is not compared.
     pub fn compared_so_far(&self) -> Option<u64> {
-        self._handle.compared.as_ref().map(|c| *c.borrow())
+        self.owner.handle().compared.as_ref().map(|c| *c.borrow())
     }
 
     /// Resolves once `n` prompts have been dropped by a rejecting ack. At once where the
     /// folder is not compared; panics after 10 s.
     pub async fn dropped(&self, n: u64) {
         wait_count(
-            self._handle.dropped.as_ref(),
+            self.owner.handle().dropped.as_ref(),
             n,
             "the ack was never taken in",
         )
@@ -369,7 +439,7 @@ impl Rig {
 
     /// The real driver's changed-files watch (item 5), for lag tests.
     pub fn changes(&self) -> &tokio::sync::watch::Sender<chela_bridge::changes::ChangedFiles> {
-        &self._handle.changes
+        &self.owner.handle().changes
     }
 
     /// Connect with the correct Host, Origin and subprotocol except where `over`
@@ -420,10 +490,10 @@ impl Rig {
     /// Stop and reap the fixture before checking its final recording.
     pub async fn finish(self) -> Vec<Value> {
         let Self {
-            rec, _dir, _handle, ..
+            rec, _dir, owner, ..
         } = self;
         assert!(
-            matches!(_handle.shutdown().await, lifecycle::Teardown::Exited(_)),
+            matches!(owner.stop().await, lifecycle::Teardown::Exited(_)),
             "the fixture exit was not confirmed"
         );
         read_recording(&rec)
@@ -438,7 +508,7 @@ impl Rig {
 
     /// Queue a driver command directly when the socket cannot supply it (e.g. no model catalog).
     pub async fn driver_command(&self, command: chela_bridge::protocol::UiCommand) {
-        self._handle.commands.send(command).await.unwrap();
+        self.owner.handle().commands.send(command).await.unwrap();
     }
 
     pub fn recorded(&self) -> Vec<Value> {

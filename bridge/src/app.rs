@@ -462,6 +462,12 @@ impl Running {
         self.port
     }
 
+    /// Test access to the running driver's handle.
+    #[doc(hidden)]
+    pub fn handle(&self) -> Option<&lifecycle::Handle> {
+        self.driver.0.as_ref()
+    }
+
     /// Requests child stop without waiting or taking this bridge's listener.
     /// A caller draining several owners can request every stop before the first wait.
     pub fn request_stop(&self) {
