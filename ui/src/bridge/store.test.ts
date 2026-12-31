@@ -1454,3 +1454,71 @@ describe("a skipped repeat and the turn summary's owner", () => {
     expect(useStore.getState().helpers.map((h) => h.status)).toEqual(["stopped"]);
   });
 });
+
+describe("goal state and changes", () => {
+  const info = (extra: object = {}) => parseEvent(JSON.stringify({ type: "task_info", folder: "~/w", sandbox: "workspace-write", model: "m1", provider: "openai", ...extra }))!;
+
+  it("takes the goal from the goal event and from task_info, absent meaning not supported", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    useStore.getState().apply(info({}));
+    expect(useStore.getState().goal).toBeNull();
+    useStore.getState().apply({ type: "goal", state: "set", text: "Sort photos", saved: false });
+    expect(useStore.getState().goal).toEqual({ state: "set", text: "Sort photos", saved: false });
+    useStore.getState().apply({ type: "goal", state: "none" });
+    expect(useStore.getState().goal).toEqual({ state: "none" });
+    useStore.getState().apply(info({ goal: { state: "set", text: "Ship it", saved: true }, goal_request: "r1", goal_result: { request: "r0", code: "refused" } }));
+    expect(useStore.getState().goal).toEqual({ state: "set", text: "Ship it", saved: true });
+    expect(useStore.getState().goalRequest).toBe("r1");
+    expect(useStore.getState().goalResult).toEqual({ request: "r0", code: "refused" });
+    // A replacement child or an older child without a goal clears what was known.
+    useStore.getState().apply(info({}));
+    expect(useStore.getState().goal).toBeNull();
+  });
+
+  it("settles one change by request and clears the local and snapshot requests", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    useStore.getState().noteGoal("r1");
+    expect(useStore.getState().goalSent).toBe("r1");
+    useStore.getState().apply({ type: "goal_result", request: "r1", code: "done" });
+    expect(useStore.getState().goalSent).toBeNull();
+    expect(useStore.getState().goalResult).toEqual({ request: "r1", code: "done" });
+    useStore.getState().apply(info({ goal_request: "r2" }));
+    expect(useStore.getState().goalRequest).toBe("r2");
+    useStore.getState().apply({ type: "goal_result", request: "r2", code: "busy" });
+    expect(useStore.getState().goalRequest).toBeNull();
+    expect(useStore.getState().goalResult).toEqual({ request: "r2", code: "busy" });
+  });
+
+  it("learns an unknown end after a reconnect or events lost, not after a good snapshot result", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    useStore.getState().noteGoal("r1");
+    useStore.getState().setConnection("closed");
+    useStore.getState().setConnection("open");
+    useStore.getState().apply(info({}));
+    expect(useStore.getState().goalResult).toEqual({ request: "r1", code: "unknown" });
+    expect(useStore.getState().goalSent).toBeNull();
+
+    useStore.getState().noteGoal("r2");
+    useStore.getState().setConnection("closed");
+    useStore.getState().setConnection("open");
+    useStore.getState().apply(info({ goal_result: { request: "r2", code: "done" } }));
+    expect(useStore.getState().goalResult).toEqual({ request: "r2", code: "done" });
+    expect(useStore.getState().goalSent).toBeNull();
+  });
+
+  it("settles an outstanding change as unknown when the agent stops, and clears on terminal", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    useStore.getState().noteGoal("r1");
+    useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" });
+    expect(useStore.getState().goalSent).toBeNull();
+    expect(useStore.getState().goalResult).toEqual({ request: "r1", code: "unknown" });
+    useStore.getState().apply(info({ goal_request: "r2" }));
+    useStore.getState().setConnection("terminal");
+    expect(useStore.getState().goalRequest).toBeNull();
+    expect(useStore.getState().goalResult).toBeNull();
+  });
+});

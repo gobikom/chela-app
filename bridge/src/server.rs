@@ -8,9 +8,9 @@ use crate::{
     lifecycle::{Handle, SANDBOX_NOTICE},
     preview::Refusal,
     protocol::{
-        ActivityCategory, CompactCode, CompactResult, MAX_TEXT, ModelSwitchCode, SafetyLevel,
-        SteerCode, SteerResult, SteerText, Ticket, UiCommand, UiEvent, parse_command,
-        valid_skill_prompt,
+        ActivityCategory, CompactCode, CompactResult, GoalResult, GoalResultCode, MAX_TEXT,
+        ModelSwitchCode, SafetyLevel, SteerCode, SteerResult, SteerText, Ticket, UiCommand,
+        UiEvent, goal_args, parse_command, valid_skill_prompt,
     },
 };
 use axum::{
@@ -435,7 +435,7 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
     })
 }
 
-/// The current model, unanswered model switches, and running and last settled summaries.
+/// The current model, unanswered model switches, and running and last settled summaries and goal changes.
 fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
     if turn.model.is_none()
         && turn.switches.is_empty()
@@ -443,6 +443,9 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
         && turn.compact_result.is_none()
         && turn.steer_request.is_none()
         && turn.steer_result.is_none()
+        && turn.goal.is_none()
+        && turn.goal_request.is_none()
+        && turn.goal_result.is_none()
     {
         return info.to_owned();
     }
@@ -471,6 +474,19 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
             && let Ok(result) = serde_json::to_value(result)
         {
             map.insert("steer_result".into(), result);
+        }
+        if let Some(goal) = &turn.goal
+            && let Ok(goal) = serde_json::to_value(goal)
+        {
+            map.insert("goal".into(), goal);
+        }
+        if let Some(request) = &turn.goal_request {
+            map.insert("goal_request".into(), request.clone().into());
+        }
+        if let Some(result) = &turn.goal_result
+            && let Ok(result) = serde_json::to_value(result)
+        {
+            map.insert("goal_result".into(), result);
         }
         if !turn.switches.is_empty()
             && let Ok(pending) = serde_json::to_value(&turn.switches)
@@ -571,6 +587,84 @@ async fn admit_compact(
         }
     }
     refuse(request, CompactCode::Unavailable)
+}
+
+async fn admit_goal(
+    controller: &Controller,
+    route: &ControlRoute,
+    request: String,
+    text: crate::protocol::GoalText,
+) -> Vec<String> {
+    let duplicate = |view: &crate::turn_view::TurnView, request: &str| {
+        view.goal_request.as_deref() == Some(request)
+            || view
+                .goal_result
+                .as_ref()
+                .is_some_and(|result| result.request == request)
+    };
+    if duplicate(&controller.turn.borrow(), &request) {
+        return vec![];
+    }
+    let refuse = |request: String, code| {
+        let result = GoalResult { request, code };
+        let recorded = controller.turn.send_if_modified(|view| {
+            if duplicate(view, &result.request) {
+                return false;
+            }
+            view.goal_result = Some(result.clone());
+            true
+        });
+        if recorded {
+            vec![to_json(&result.event())]
+        } else {
+            vec![]
+        }
+    };
+    if goal_args(&text.0).is_none() {
+        return refuse(request, GoalResultCode::Refused);
+    }
+    let (supported, generation) = {
+        let facts = controller.published.borrow();
+        (facts.can_goal, facts.compact_generation)
+    };
+    if route.rejects(controller) || controller.retired_for_commands() || !supported {
+        return refuse(request, GoalResultCode::Unavailable);
+    }
+    if matches!(
+        controller.safety.borrow().as_ref(),
+        Some(
+            UiEvent::Safety {
+                changing: Some(_),
+                ..
+            } | UiEvent::Safety {
+                pending: Some(_),
+                ..
+            }
+        )
+    ) {
+        return refuse(request, GoalResultCode::Busy);
+    }
+    let permit = tokio::select! {
+        biased;
+        () = wait_for_admission_end(controller, route, false) => None,
+        permit = controller.commands.reserve() => permit.ok(),
+    };
+    // Serialize against the driver's terminal drain, even if capacity was reserved first.
+    if let Some(permit) = permit {
+        let sealed = controller
+            .prompt_admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !*sealed && !route.rejects(controller) && !controller.retired_for_commands() {
+            permit.send(UiCommand::SetGoal {
+                request,
+                text,
+                generation,
+            });
+            return vec![];
+        }
+    }
+    refuse(request, GoalResultCode::Unavailable)
 }
 
 async fn admit_steer(
@@ -856,6 +950,9 @@ async fn serve_controller<S, E>(
                     Ok((UiCommand::Compact { request, .. }, _)) => {
                         admit_compact(&slot.0, route, request).await
                     }
+                    Ok((UiCommand::SetGoal { request, text, .. }, _)) => {
+                        admit_goal(&slot.0, route, request, text).await
+                    }
                     Ok((UiCommand::Steer { request, text, limit, .. }, _)) => {
                         admit_steer(&slot.0, route, request, text, limit).await
                     }
@@ -981,11 +1078,15 @@ async fn serve_controller<S, E>(
                     if (info.switch_from.is_some() && slot.0.offered.is_some())
                         || turn.model.is_some()
                         || info.can_compact
+                        || info.can_goal
                         || turn.compact_request.is_some()
                         || turn.compact_result.is_some()
                         || info.can_steer
                         || turn.steer_request.is_some()
                         || turn.steer_result.is_some()
+                        || turn.goal.is_some()
+                        || turn.goal_request.is_some()
+                        || turn.goal_result.is_some()
                     {
                         replies.push(info_frame(&info.info, &turn));
                     }

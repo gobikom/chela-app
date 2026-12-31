@@ -10,15 +10,16 @@ use crate::{
     changes::ChangedFiles,
     child_owner::{Observer, Slot, Terminal, Watched},
     protocol::{
-        CompactCode, CompactResult, ModelSwitchCode, PromptFate, SafetyLevel, SafetyOutcome,
-        SteerCode, SteerResult, StopReason, Ticket, UiCommand, UiEvent, valid_prompt,
+        CompactCode, CompactResult, GoalResult, GoalResultCode, ModelSwitchCode, PromptFate,
+        SafetyLevel, SafetyOutcome, SteerCode, SteerResult, StopReason, Ticket, UiCommand, UiEvent,
+        valid_prompt,
     },
     safety::{Background, Fresh, LaunchFailed, Relaunch, Replaceable, Safety, SessionId},
     session::{
-        AUTO_DENY_PREFIX, COMPACT_FRAME_PREFIX, MODEL_FRAME_PREFIX, ReplyError, STEER_FRAME_PREFIX,
-        Session,
+        AUTO_DENY_PREFIX, COMPACT_FRAME_PREFIX, GOAL_FRAME_PREFIX, MODEL_FRAME_PREFIX, ReplyError,
+        STEER_FRAME_PREFIX, Session,
     },
-    start_lists::{Lists, can_compact, can_steer, lists_from_start},
+    start_lists::{Lists, can_compact, can_goal, can_steer, lists_from_start},
     usage::Usage,
     wire::{Events, Input, SandboxPreset, Wire},
 };
@@ -206,6 +207,9 @@ impl TaskInfo {
             can_steer: lists.can_steer.then_some(true),
             steer_request: None,
             steer_result: None,
+            goal: None,
+            goal_request: None,
+            goal_result: None,
         }
     }
 }
@@ -297,8 +301,10 @@ pub(crate) struct Published {
     /// The model chela was started with, when the model can be changed during the task.
     pub(crate) switch_from: Option<String>,
     pub(crate) can_compact: bool,
+    /// This chela lists `goal` in `process_start.commands`.
+    pub(crate) can_goal: bool,
     pub(crate) can_steer: bool,
-    /// Fences compact and steer across pending Safety changes and replacement children.
+    /// Fences compact, steer and goal across pending Safety changes and replacement children.
     pub(crate) compact_generation: u64,
 }
 
@@ -309,6 +315,7 @@ fn published(info: &TaskInfo, approval_channel: bool, counts: Counts, lists: &Li
             && info.sandbox != Some(crate::wire::SandboxPreset::AllowAll),
         switch_from: lists.switch_from.clone(),
         can_compact: lists.can_compact,
+        can_goal: lists.can_goal,
         can_steer: lists.can_steer,
         compact_generation: 0,
     }
@@ -1246,6 +1253,18 @@ async fn supervise(
             });
             let _ = out.send(result.event());
         }
+        let goal_request = state.turn.borrow().goal_request.clone();
+        if let Some(request) = goal_request {
+            let result = GoalResult {
+                request,
+                code: GoalResultCode::Unknown,
+            };
+            state.turn.send_modify(|turn| {
+                turn.goal_request = None;
+                turn.goal_result = Some(result.clone());
+            });
+            let _ = out.send(result.event());
+        }
         let reason = StopReason::DriverFailed;
         state.stopped.send_replace(Some(reason));
         let _ = out.send(UiEvent::AgentStopped { reason });
@@ -1336,6 +1355,18 @@ async fn drive(
                 });
             });
         }
+        if let UiEvent::GoalResult { request, code } = &event {
+            let result = GoalResult {
+                request: request.clone(),
+                code: *code,
+            };
+            state.turn.send_modify(|turn| {
+                if turn.goal_request.as_ref() == Some(request) {
+                    turn.goal_request = None;
+                }
+                turn.goal_result = Some(result);
+            });
+        }
         if let UiEvent::SteerResult { request, code } = &event {
             let result = SteerResult {
                 request: request.clone(),
@@ -1374,12 +1405,16 @@ async fn drive(
             view.compact_result.clone_from(&current.compact_result);
             view.steer_result.clone_from(&current.steer_result);
             view.steer_seen.clone_from(&current.steer_seen);
+            view.goal_result.clone_from(&current.goal_result);
             if view.steer_request.is_none() {
                 view.steer_request.clone_from(&current.steer_request);
             }
             // Clearing a request and recording its answer are one snapshot update (in emit).
             if view.compact_request.is_none() {
                 view.compact_request.clone_from(&current.compact_request);
+            }
+            if view.goal_request.is_none() {
+                view.goal_request.clone_from(&current.goal_request);
             }
             if *current == view {
                 return false;
@@ -1466,6 +1501,17 @@ async fn drive(
             .as_ref()
             .is_some_and(|result| result.request == request)
     };
+    let goal_refusal = |request: String, code: GoalResultCode| {
+        emit(UiEvent::GoalResult { request, code });
+    };
+    let was_goal_settled = |request: &str| {
+        state
+            .turn
+            .borrow()
+            .goal_result
+            .as_ref()
+            .is_some_and(|result| result.request == request)
+    };
     let return_steer = |request| {
         emit(
             SteerResult {
@@ -1481,6 +1527,12 @@ async fn drive(
             if let UiCommand::Compact { request, .. } = command {
                 if pending != Some(request.as_str()) && !was_settled(request) {
                     compact_refusal(request.clone(), CompactCode::Unavailable);
+                }
+                false
+            } else if let UiCommand::SetGoal { request, .. } = command {
+                let pending = state.turn.borrow().goal_request.as_ref() == Some(request);
+                if !pending && !was_goal_settled(request) {
+                    goal_refusal(request.clone(), GoalResultCode::Unavailable);
                 }
                 false
             } else if let UiCommand::Steer { request, .. } = command {
@@ -1512,18 +1564,62 @@ async fn drive(
     let skill_reading = Arc::new(AtomicBool::new(false));
     let mut moves = owner.upgrade().map(|slot| slot.moves());
     let closing = || owner.upgrade().is_some_and(|slot| slot.closing());
+    let mut goal_advertised = state.published.borrow().can_goal;
+    let mut goal_show_due = goal_advertised;
     loop {
         // Before anything more is read or written: nothing held or queued may start now.
         if closing() {
             break;
         }
+        // A show command is not work: it holds nothing, counts as busy for nothing, and at most one waits.
+        if goal_show_due
+            && goal_advertised
+            && !stopped
+            && session.goal_supported() != Some(false)
+            && !session.goal_show_waiting()
+            && !session.goal_frames_full()
+            && let Some(claim) = exit.claim_command()
+        {
+            n += 1;
+            let frame = format!("{GOAL_FRAME_PREFIX}{n}");
+            if session.goal_show_sent(frame.clone()) {
+                let body = json!({"name":"goal","args":""});
+                match input
+                    .send_claimed(claim, "command", Some(&frame), body)
+                    .await
+                {
+                    Ok(()) => {
+                        goal_show_due = false;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                        goal_show_due = false;
+                    }
+                    Err(e) => {
+                        tracing::warn!("write to chela failed: {e}");
+                        fail("write_failed");
+                        seal_prompts();
+                        give_back(&mut held, &mut commands, &mut backlog);
+                        refuse_queued(&mut backlog, session.compact_request());
+                        for ui in session.stop(StopReason::WriteFailed) {
+                            emit(ui);
+                        }
+                        stopped = true;
+                        publish(&session);
+                        stop(StopRequest::DriverEnded);
+                    }
+                }
+            } else {
+                goal_show_due = false;
+            }
+        }
         let waiting_change = changer
             .as_ref()
             .is_some_and(|c| c.safety.pending().is_some());
         // While a Safety change waits, prompts go out only after the change, at the new level.
-        // Compaction also holds prompts so that no turn can overlap its uncorrelated reply.
+        // Compaction and a goal change also hold prompts so that no turn can overlap their uncorrelated reply.
         // Once chela has stopped nothing would ever release a held prompt.
-        let holding = (waiting_change || session.compacting()) && !stopped;
+        let holding =
+            (waiting_change || session.compacting() || session.goal_changing()) && !stopped;
         let monitor_end = background
             .next_end(tokio::time::Instant::now())
             .filter(|_| waiting_change);
@@ -1662,6 +1758,10 @@ async fn drive(
                     turn += 1;
                     open = Some(Open { before: claim_before(&mut sent), tainted: false });
                 }
+                // A finished reply may have set the goal itself: ask again.
+                if ends_turn(&event) && !stopped {
+                    goal_show_due = goal_advertised;
+                }
                 if ends_turn(&event)
                     && let Some(was) = open.take()
                     && let Some(watch) = &state.watch
@@ -1710,7 +1810,12 @@ async fn drive(
                 if closing() {
                     if matches!(command, UiCommand::Prompt { .. }) {
                         held.push_back(command);
-                    } else if matches!(command, UiCommand::Compact { .. } | UiCommand::Steer { .. }) {
+                    } else if matches!(
+                        command,
+                        UiCommand::Compact { .. }
+                            | UiCommand::SetGoal { .. }
+                            | UiCommand::Steer { .. }
+                    ) {
                         backlog.push_front(command);
                     }
                     break;
@@ -1759,7 +1864,8 @@ async fn drive(
                     };
                     // Background commands can outlive a turn and do not block a summary.
                     if *generation != current || session.is_active() || session.waiting()
-                        || session.compacting() || session.switching() || !in_flight.is_empty()
+                        || session.compacting() || session.goal_changing()
+                        || session.switching() || !in_flight.is_empty()
                         || !held.is_empty() || waiting_change
                     {
                         compact_refusal(request.clone(), CompactCode::Busy);
@@ -1790,6 +1896,55 @@ async fn drive(
                         continue;
                     }
                 }
+                if let UiCommand::SetGoal { request, text, generation } = &command {
+                    let duplicate = {
+                        let view = state.turn.borrow();
+                        view.goal_request.as_ref() == Some(request)
+                            || view
+                                .goal_result
+                                .as_ref()
+                                .is_some_and(|result| result.request == *request)
+                    };
+                    if duplicate {
+                        continue;
+                    }
+                    if crate::protocol::goal_args(&text.0).is_none() {
+                        goal_refusal(request.clone(), GoalResultCode::Refused);
+                        continue;
+                    }
+                    let (can_goal, current) = {
+                        let facts = state.published.borrow();
+                        (facts.can_goal, facts.compact_generation)
+                    };
+                    let supported = can_goal && session.goal_supported() == Some(true);
+                    let safety_changing = state.safety.borrow().as_ref().is_some_and(|event| {
+                        matches!(
+                            event,
+                            UiEvent::Safety {
+                                changing: Some(_),
+                                ..
+                            }
+                        )
+                    });
+                    if !supported {
+                        goal_refusal(request.clone(), GoalResultCode::Unavailable);
+                        continue;
+                    }
+                    if *generation != current
+                        || session.is_active()
+                        || session.waiting()
+                        || session.compacting()
+                        || session.goal_changing()
+                        || session.switching()
+                        || !in_flight.is_empty()
+                        || !held.is_empty()
+                        || waiting_change
+                        || safety_changing
+                    {
+                        goal_refusal(request.clone(), GoalResultCode::Busy);
+                        continue;
+                    }
+                }
                 if let UiCommand::StopCompact { request } = &command {
                     // As with any Stop, chela may finish before the bridge reads its answer.
                     if stopped || session.is_active() || !session.stop_compact(request) {
@@ -1809,6 +1964,10 @@ async fn drive(
                     }
                     if let UiCommand::Steer { request, .. } = command {
                         return_steer(request);
+                        continue;
+                    }
+                    if let UiCommand::SetGoal { request, .. } = command {
+                        goal_refusal(request, GoalResultCode::Unavailable);
                         continue;
                     }
                     if matches!(command, UiCommand::StopCompact { .. }) {
@@ -1933,6 +2092,37 @@ async fn drive(
                             }
                             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
                                 if let Some(result) = session.finish_compact(CompactCode::Failed) {
+                                    emit(result);
+                                }
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    UiCommand::SetGoal { request, text, .. } => {
+                        let Some(args) = crate::protocol::goal_args(&text.0) else {
+                            goal_refusal(request, GoalResultCode::Refused);
+                            continue;
+                        };
+                        let frame = format!("{GOAL_FRAME_PREFIX}{n}");
+                        if !session.goal_change_sent(frame.clone(), request.clone()) {
+                            goal_refusal(request, GoalResultCode::Unavailable);
+                            continue;
+                        }
+                        // The driver cannot read events until the write returns. An attach
+                        // during the write can still see the request.
+                        publish(&session);
+                        let written = input.send_claimed(
+                            claim, "command", Some(&frame), json!({"name":"goal", "args": args}),
+                        ).await;
+                        match written {
+                            Ok(()) => {
+                                // Reuse task_info for live pending state as well as attach and lag.
+                                state.published.send_modify(|_| {});
+                                Ok(())
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                                if let Some(result) = session.finish_goal_change(GoalResultCode::Failed) {
                                     emit(result);
                                 }
                                 Ok(())
@@ -2108,6 +2298,7 @@ async fn drive(
         };
         let idle = !session.is_active()
             && !session.compacting()
+            && !session.goal_changing()
             && (c.safety.now()
                 || (!session.waiting()
                     && !session.switching()
@@ -2123,6 +2314,9 @@ async fn drive(
             continue; // the task is closing
         };
         if let Some(event) = session.return_steer() {
+            emit(event);
+        }
+        if let Some(event) = session.finish_goal_change(GoalResultCode::Unknown) {
             emit(event);
         }
         state.safety.send_replace(Some(c.safety.event(Some(to))));
@@ -2219,6 +2413,7 @@ async fn drive(
         state.allow_all = allow_all;
         sent.clear();
         open = None;
+        publish(&session);
         background.start(probe);
         // The folder is compared, and previewed, under the rules of the level now in force. A
         // preview already possible stays: what was changed before can still be read.
@@ -2256,12 +2451,16 @@ async fn drive(
         c.lists.switch_unmet = fresh.set_model == Some(false);
         c.lists.switch_unchecked = fresh.set_model.is_none();
         c.lists.can_compact = can_compact(&fresh.start);
+        c.lists.can_goal = can_goal(&fresh.start);
         c.lists.can_steer = can_steer(&fresh.start);
         state.published.send_modify(|facts| {
             let generation = facts.compact_generation + 1;
             *facts = published(&c.info, c.approval_channel, c.counts, &c.lists);
             facts.compact_generation = generation;
         });
+        // The replacement child starts knowing nothing: ask it only if it lists `goal`.
+        goal_advertised = c.lists.can_goal;
+        goal_show_due = goal_advertised;
         if let Some(why) = failed {
             c.safety.fail(to, why, true);
             c.safety.remember_asking(c.unmet);
@@ -2288,6 +2487,10 @@ async fn drive(
             emit(event);
         }
         if let Some(event) = session.return_steer() {
+            emit(event);
+        }
+        if let Some(event) = session.finish_goal_change(GoalResultCode::Unknown) {
+            publish(&session);
             emit(event);
         }
         // The journal ends here: what chela says while closing is not part of the chat.

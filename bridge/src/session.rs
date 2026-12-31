@@ -4,14 +4,15 @@ use crate::{
     codes,
     helper_text::{AgentCall, AgentName},
     protocol::{
-        ActivityCategory, CompactCode, HelperKind, HelperStatus, HelperTool, ModelSwitchCode,
-        SteerCode, SteerResult, SteerText, StopReason, UiEvent,
+        ActivityCategory, CompactCode, GoalInfo, GoalResultCode, GoalState, GoalText, HelperKind,
+        HelperStatus, HelperTool, ModelSwitchCode, SteerCode, SteerResult, SteerText, StopReason,
+        UiEvent,
     },
     tool_detail::{ToolDetail, ToolKind},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::PathBuf,
 };
 
@@ -62,6 +63,24 @@ fn card_nonce() -> Option<String> {
 
 pub(crate) const COMPACT_FRAME_PREFIX: &str = "bridge-compact-";
 pub(crate) const STEER_FRAME_PREFIX: &str = "bridge-steer-";
+pub(crate) const GOAL_FRAME_PREFIX: &str = "bridge-goal-";
+
+/// The most unanswered goal command frames kept.
+const MAX_GOAL_FRAMES: usize = 8;
+
+/// What a goal command frame was for; its reply has no frame id.
+#[derive(Clone, PartialEq, Eq)]
+enum GoalFrameKind {
+    Show,
+    Change { request: String },
+}
+
+struct GoalFrame {
+    id: String,
+    kind: GoalFrameKind,
+    /// A `goal_state` with this frame's id was seen; without one a `command_reply` means not supported.
+    saw_state: bool,
+}
 
 struct Steer {
     frame: String,
@@ -82,6 +101,12 @@ struct Compact {
 pub struct Session {
     compact: Option<Compact>,
     steer: Option<Steer>,
+    /// The goal as the engine last reported it; `None` until proven or when not supported.
+    goal: Option<GoalInfo>,
+    /// `None`: not answered yet; `Some(true)`: a `goal_state` proved support; `Some(false)`: not supported.
+    goal_supported: Option<bool>,
+    /// Goal command frames without their `command_reply` (or a rejected ack), oldest first.
+    goal_frames: VecDeque<GoalFrame>,
     reply: u64,
     reply_stopped: bool,
     pending: BTreeMap<String, Pending>, // approval id -> recorded action_hash + card nonce
@@ -310,6 +335,9 @@ impl Session {
             switches: self.switches.clone(),
             compact_request: self.compact_request().map(str::to_owned),
             compact_result: None,
+            goal: self.goal.clone(),
+            goal_request: self.goal_change_request().map(str::to_owned),
+            goal_result: None,
             reply: self.reply,
             steer_request: self.steer.as_ref().map(|steer| steer.request.clone()),
             steer_result: None,
@@ -435,6 +463,177 @@ impl Session {
         self.compact.as_mut().is_some_and(|compact| {
             compact.request == request && !std::mem::replace(&mut compact.stop_sent, true)
         })
+    }
+
+    /// The goal as the engine last told it, once supported.
+    pub(crate) fn goal_state(&self) -> Option<&GoalInfo> {
+        self.goal.as_ref()
+    }
+
+    /// `None` until the first answer, `Some(true)` once a `goal_state` proved support,
+    /// `Some(false)` after a `command_reply` for `goal` without one.
+    pub(crate) fn goal_supported(&self) -> Option<bool> {
+        self.goal_supported
+    }
+
+    pub(crate) fn goal_show_waiting(&self) -> bool {
+        self.goal_frames
+            .iter()
+            .any(|frame| frame.kind == GoalFrameKind::Show)
+    }
+
+    pub(crate) fn goal_changing(&self) -> bool {
+        self.goal_frames
+            .iter()
+            .any(|frame| matches!(&frame.kind, GoalFrameKind::Change { .. }))
+    }
+
+    pub(crate) fn goal_change_request(&self) -> Option<&str> {
+        self.goal_frames.iter().find_map(|frame| match &frame.kind {
+            GoalFrameKind::Change { request } => Some(request.as_str()),
+            GoalFrameKind::Show => None,
+        })
+    }
+
+    pub(crate) fn goal_frames_full(&self) -> bool {
+        self.goal_frames.len() >= MAX_GOAL_FRAMES
+    }
+
+    /// Record that a goal show command was written with `frame`.
+    pub(crate) fn goal_show_sent(&mut self, frame: String) -> bool {
+        if self.goal_frames.len() >= MAX_GOAL_FRAMES {
+            return false;
+        }
+        self.goal_frames.push_back(GoalFrame {
+            id: frame,
+            kind: GoalFrameKind::Show,
+            saw_state: false,
+        });
+        true
+    }
+
+    /// Record that a goal change command was written with `frame` for `request`.
+    pub(crate) fn goal_change_sent(&mut self, frame: String, request: String) -> bool {
+        if self.goal_frames.len() >= MAX_GOAL_FRAMES {
+            return false;
+        }
+        self.goal_frames.push_back(GoalFrame {
+            id: frame,
+            kind: GoalFrameKind::Change { request },
+            saw_state: false,
+        });
+        true
+    }
+
+    /// Settle the outstanding goal change (not a show) as `code`.
+    pub(crate) fn finish_goal_change(&mut self, code: GoalResultCode) -> Option<UiEvent> {
+        let at = self
+            .goal_frames
+            .iter()
+            .position(|frame| matches!(&frame.kind, GoalFrameKind::Change { .. }))?;
+        let frame = self.goal_frames.remove(at)?;
+        let GoalFrameKind::Change { request } = frame.kind else {
+            return None;
+        };
+        Some(UiEvent::GoalResult { request, code })
+    }
+
+    fn set_goal(&mut self, next: GoalInfo, out: &mut Vec<UiEvent>) {
+        if self.goal.as_ref() == Some(&next) {
+            return;
+        }
+        let event = UiEvent::Goal {
+            state: next.state,
+            text: next.text.clone(),
+            saved: next.saved,
+        };
+        self.goal = Some(next);
+        out.push(event);
+    }
+
+    fn on_goal_state(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
+        let id = v["input_id"].as_str().unwrap_or_default();
+        let found = match self.goal_frames.iter_mut().find(|frame| frame.id == id) {
+            Some(frame) => {
+                frame.saw_state = true;
+                true
+            }
+            None => false,
+        };
+        if !found {
+            return;
+        }
+        self.goal_supported = Some(true);
+        match v["state"].as_str() {
+            Some("none") => self.set_goal(
+                GoalInfo {
+                    state: GoalState::None,
+                    text: None,
+                    saved: None,
+                },
+                out,
+            ),
+            Some("set") => {
+                if let Some(text) = v["text"].as_str() {
+                    self.set_goal(
+                        GoalInfo {
+                            state: GoalState::Set,
+                            text: Some(GoalText(text.to_owned())),
+                            saved: Some(v["saved"].as_bool().unwrap_or(false)),
+                        },
+                        out,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_goal_reply(&mut self, code: Option<&str>, out: &mut Vec<UiEvent>) {
+        let Some(frame) = self.goal_frames.pop_front() else {
+            return;
+        };
+        if !frame.saw_state && self.goal_supported != Some(true) {
+            // An older chela lists `goal` too but never sends `goal_state`: offer nothing more.
+            self.goal_supported = Some(false);
+            self.goal = None;
+            if let GoalFrameKind::Change { request } = frame.kind {
+                out.push(UiEvent::GoalResult {
+                    request,
+                    code: GoalResultCode::Unknown,
+                });
+            }
+            return;
+        }
+        if frame.saw_state {
+            self.goal_supported = Some(true);
+        }
+        if let GoalFrameKind::Change { request } = frame.kind {
+            let code = match code {
+                Some("ok") => GoalResultCode::Done,
+                Some("refused") => GoalResultCode::Refused,
+                Some("failed") => GoalResultCode::Failed,
+                _ => GoalResultCode::Unknown,
+            };
+            out.push(UiEvent::GoalResult { request, code });
+        }
+    }
+
+    fn on_goal_rejected(&mut self, id: &str, reason: Option<&str>, out: &mut Vec<UiEvent>) {
+        let Some(at) = self.goal_frames.iter().position(|frame| frame.id == id) else {
+            return;
+        };
+        let Some(frame) = self.goal_frames.remove(at) else {
+            return;
+        };
+        if let GoalFrameKind::Change { request } = frame.kind {
+            let code = if reason == Some("queue_full") {
+                GoalResultCode::Busy
+            } else {
+                GoalResultCode::Failed
+            };
+            out.push(UiEvent::GoalResult { request, code });
+        }
     }
 
     pub(crate) fn finish_compact(&mut self, code: CompactCode) -> Option<UiEvent> {
@@ -708,6 +907,8 @@ impl Session {
         self.gone = true;
         out.extend(self.finish_compact(CompactCode::Unknown));
         out.extend(self.return_steer());
+        out.extend(self.finish_goal_change(GoalResultCode::Unknown));
+        self.goal_frames.clear();
         out.push(UiEvent::AgentStopped { reason });
         out
     }
@@ -936,6 +1137,16 @@ impl Session {
                     out.extend(self.finish_steer(SteerCode::Applied, journal));
                 }
             }
+            "goal_state" => self.on_goal_state(v, &mut out),
+            "input_ack"
+                if v["input_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(GOAL_FRAME_PREFIX)) =>
+            {
+                if v["status"] != "accepted" {
+                    self.on_goal_rejected(&s(v, "input_id"), v["reason"].as_str(), &mut out);
+                }
+            }
             "input_ack"
                 if v["input_id"]
                     .as_str()
@@ -983,6 +1194,8 @@ impl Session {
                         _ => CompactCode::Unknown,
                     };
                     out.extend(self.finish_compact(code));
+                } else if v["command"] == "goal" {
+                    self.on_goal_reply(v["code"].as_str(), &mut out);
                 }
             }
             "compact_notice" => {}
@@ -3398,5 +3611,151 @@ mod tests {
             codes::error_code(Some("skill_unreadable")),
             "skill_unreadable"
         );
+    }
+
+    #[test]
+    fn goal_states_are_matched_by_id_and_prove_support() {
+        let mut s = Session::default();
+        assert_eq!(s.goal_supported(), None);
+        assert!(s.goal_show_sent("bridge-goal-1".into()));
+        assert!(s.goal_show_waiting());
+        // A goal_state with no frame of ours is ignored.
+        assert!(
+            s.on_event(&json!({"type":"goal_state","input_id":"other","state":"set","text":"Wrong","saved":true}))
+                .is_empty()
+        );
+        assert_eq!(s.goal_supported(), None);
+        let out = s.on_event(&json!({"type":"goal_state","input_id":"bridge-goal-1","state":"set","text":"Sort photos","saved":false}));
+        assert_eq!(
+            out,
+            [UiEvent::Goal {
+                state: GoalState::Set,
+                text: Some(GoalText("Sort photos".into())),
+                saved: Some(false),
+            }]
+        );
+        assert_eq!(s.goal_supported(), Some(true));
+        assert_eq!(s.goal_state().unwrap().state, GoalState::Set);
+        // The goal text never reaches Debug output.
+        assert!(!format!("{out:?}").contains("Sort photos"));
+        assert!(
+            !format!("{:?}", s.goal_state().unwrap()).contains("Sort photos"),
+            "goal Debug hid the text"
+        );
+        assert!(
+            !format!(
+                "{:?}",
+                crate::protocol::UiCommand::SetGoal {
+                    request: "r1".into(),
+                    text: GoalText("hidden goal".into()),
+                    generation: 0,
+                }
+            )
+            .contains("hidden goal")
+        );
+        // No change, no second event.
+        assert!(
+            s.on_event(&json!({"type":"goal_state","input_id":"bridge-goal-1","state":"set","text":"Sort photos","saved":false}))
+            .is_empty()
+        );
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"goal","code":"ok"}))
+                .is_empty()
+        );
+        assert!(!s.goal_show_waiting());
+        assert!(s.goal_show_sent("bridge-goal-2".into()));
+        assert_eq!(
+            s.on_event(&json!({"type":"goal_state","input_id":"bridge-goal-2","state":"none","text":"ignored","saved":true})),
+            [UiEvent::Goal {
+                state: GoalState::None,
+                text: None,
+                saved: None,
+            }]
+        );
+        assert_eq!(s.goal_state().unwrap().state, GoalState::None);
+        assert!(s.goal_state().unwrap().text.is_none());
+    }
+
+    #[test]
+    fn goal_frames_settle_in_order_and_an_older_chela_is_not_asked_again() {
+        let mut s = Session::default();
+        assert!(s.goal_show_sent("bridge-goal-1".into()));
+        assert!(s.goal_change_sent("bridge-goal-2".into(), "change".into()));
+        assert_eq!(s.goal_change_request(), Some("change"));
+        assert!(s.goal_changing());
+        assert_eq!(
+            s.on_event(&json!({"type":"goal_state","input_id":"bridge-goal-2","state":"set","text":"New goal","saved":true})),
+            [UiEvent::Goal {
+                state: GoalState::Set,
+                text: Some(GoalText("New goal".into())),
+                saved: Some(true),
+            }]
+        );
+        // The first reply settles the oldest frame: the show.
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"goal","code":"ok"}))
+                .is_empty()
+        );
+        assert_eq!(s.goal_change_request(), Some("change"));
+        // The next settles the change by its command_reply code.
+        assert_eq!(
+            s.on_event(&json!({"type":"command_reply","command":"goal","code":"refused"})),
+            [UiEvent::GoalResult {
+                request: "change".into(),
+                code: GoalResultCode::Refused,
+            }]
+        );
+        assert!(!s.goal_changing());
+        // A rejected ack settles its own frame (the change first here), not the oldest show.
+        assert!(s.goal_show_sent("show".into()));
+        assert!(s.goal_change_sent("change-2".into(), "r2".into()));
+        assert_eq!(
+            s.on_event(&json!({"type":"input_ack","input_id":"change-2","status":"rejected","reason":"queue_full"})),
+            [UiEvent::GoalResult {
+                request: "r2".into(),
+                code: GoalResultCode::Busy,
+            }]
+        );
+        assert!(s.goal_show_waiting());
+        assert!(!s.goal_changing());
+        // An accepted ack settles nothing.
+        assert!(
+            s.on_event(&json!({"type":"input_ack","input_id":"show","status":"accepted"}))
+                .is_empty()
+        );
+        assert!(s.goal_show_waiting());
+
+        // An older chela lists goal but sends command_reply without goal_state: not supported, offer nothing.
+        let mut old = Session::default();
+        assert!(old.goal_show_sent("bridge-goal-1".into()));
+        assert!(
+            old.on_event(&json!({"type":"command_reply","command":"goal","code":"ok"}))
+                .is_empty()
+        );
+        assert_eq!(old.goal_supported(), Some(false));
+        assert!(old.goal_state().is_none());
+        assert!(!old.goal_show_waiting());
+    }
+
+    #[test]
+    fn stopping_settles_a_goal_change_as_unknown_and_clears_its_frames() {
+        let mut s = Session::default();
+        assert!(s.goal_change_sent("bridge-goal-1".into(), "r1".into()));
+        assert!(s.goal_show_sent("bridge-goal-2".into()));
+        let out = s.stop(StopReason::ChelaEnded);
+        let at = out
+            .iter()
+            .position(|event| {
+                *event
+                    == UiEvent::GoalResult {
+                        request: "r1".into(),
+                        code: GoalResultCode::Unknown,
+                    }
+            })
+            .expect("goal result unknown before agent_stopped");
+        assert!(matches!(out.last(), Some(UiEvent::AgentStopped { .. })));
+        assert!(at < out.len() - 1);
+        assert!(!s.goal_changing());
+        assert!(!s.goal_show_waiting());
     }
 }

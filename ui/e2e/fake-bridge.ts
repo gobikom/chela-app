@@ -108,6 +108,10 @@ type Options = {
   savedBots?: BotProfile[];
   /** The task's chela supports chat compaction; older engines omit `can_compact`. */
   canCompact?: boolean;
+  /** The task's chela proved goal support (task_info carries `goal: { state: "none" }`). */
+  canGoal?: boolean;
+  /** The initial goal when canGoal is on: set with this text, or null for none. */
+  goal?: { text: string; saved?: boolean } | null;
   /** The first task's engine reports Send now outcomes. Older engines omit `can_steer`. */
   canSteer?: boolean;
   /** Answers each `approval_reply` with its `approval_resolved` at once, the way the bridge does after chela's ack. */
@@ -137,7 +141,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, canCompact = false, canSteer = false, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, canCompact = false, canGoal = false, goal: initialGoal = null, canSteer = false, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
   let base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, drop: () => {}, finishForQuit: () => { for (const finish of closeTail.values()) finish(); }, managed: [], hold: false, release: () => {},
@@ -171,6 +175,12 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const closeTail = new Map<string, () => void>();
   let compactRequest: string | undefined;
   let compactResult: { request: string; code?: string; before?: number; after?: number } | undefined;
+  type FakeGoal = { state: "set"; text: string; saved: boolean } | { state: "none" };
+  let goal: FakeGoal | undefined = canGoal
+    ? initialGoal ? { state: "set", text: initialGoal.text, saved: initialGoal.saved ?? true } : { state: "none" }
+    : undefined;
+  let goalRequest: string | undefined;
+  let goalResult: { request: string; code: string } | undefined;
   let steerRequest: string | undefined;
   let steerResult: { request: string; code: SteerCode } | undefined;
   let language: PreferenceLanguage | null = ask?.language ?? null;
@@ -315,6 +325,9 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         ...own,
         ...(allowAll && { sandbox: "allow-all", confined: false }),
         ...(canCompact && { switch_from: taskInfo.model, can_compact: true, compact_request: compactRequest, compact_result: compactResult }),
+        ...(canGoal && { goal }),
+        ...(canGoal && goalRequest && { goal_request: goalRequest }),
+        ...(canGoal && goalResult && { goal_result: goalResult }),
         ...(canSteer && { can_steer: true, steer_request: steerRequest, steer_result: steerResult }),
       };
       ws.send(JSON.stringify(ask?.unmet ? { ...info, ask_unmet: true } : asking ? { ...info, ask_commands: true } : info));
@@ -359,6 +372,27 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       if (canSteer && command.type === "steer" && typeof command.request === "string" && !steerRequest) {
         steerRequest = command.request;
         sendInfo();
+      }
+      if (canGoal && command.type === "set_goal" && typeof command.request === "string" && typeof command.text === "string") {
+        const request = command.request;
+        const text = command.text;
+        const trimmed = text.trim();
+        goalRequest = request;
+        sendInfo();
+        let code: "done" | "refused" = "done";
+        if (text === "") {
+          goal = { state: "none" };
+          ws.send(JSON.stringify({ type: "goal", state: "none" }));
+        } else if (trimmed === "" || [...trimmed].length > 2_000 || trimmed.toLowerCase() === "clear") {
+          code = "refused";
+        } else {
+          goal = { state: "set", text: trimmed, saved: true };
+          ws.send(JSON.stringify({ type: "goal", state: "set", text: trimmed, saved: true }));
+        }
+        goalRequest = undefined;
+        goalResult = { request, code };
+        ws.send(JSON.stringify({ type: "goal_result", request, code }));
+        return;
       }
       if (resolveApprovals && command.type === "approval_reply") {
         ws.send(JSON.stringify({ type: "approval_resolved", id: command.id, decision: command.decision, error: null }));

@@ -30,7 +30,7 @@ import { SafetyChangeProvider, SafetyNotes, SafetyStatus, type WithoutAsking } f
 import { switchable } from "../layout/model-switch";
 import { modelLabel, useModelChoice } from "../layout/model-choice";
 import { useOnline } from "../layout/online";
-import { activeCompact, answerable, type Message, type PromptDisplay } from "../bridge/store";
+import { activeCompact, activeGoal, answerable, type Message, type PromptDisplay } from "../bridge/store";
 import { AgentStopped } from "../status/AgentStopped";
 import { Button, buttonClasses } from "../ui/Button";
 import { Notice } from "../ui/Notice";
@@ -59,6 +59,7 @@ import { AskNotice, useAskHeldReason } from "../layout/AskNotice";
 import { useSafetyChoice } from "../layout/safety";
 import { MAX_QUEUED, steerCandidate, waitsItsTurn, type MessageItem, type Sender } from "../bridge/queue";
 import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "../bridge/prompt-limit";
+import { GoalLine, GoalProvider } from "../layout/Goal";
 import { QueuePanel, useQueue, useQueueRunner, useQueueState } from "./QueuePanel";
 
 const CopyResultContext = createContext<() => (result: CopyResult) => void>(() => () => {});
@@ -507,15 +508,17 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // chela waits on an OK this app cannot answer (a reconnect lost the request): the bridge still forwards an interrupt
   // to chela, so Stop is offered, as the status line says, even though no turn is running on this socket.
   const compactRequest = useOwner(activeCompact);
+  const goalRequest = useOwner(activeGoal);
   const compacting = compactRequest !== null;
+  const goalChanging = goalRequest !== null;
   const canCompact = useOwner((s) => s.taskInfo?.canCompact === true && s.stopped === null && s.connection !== "terminal") && interactive;
-  const busy = running || waiting || compacting;
+  const busy = running || waiting || compacting || goalChanging;
   const convertShown = useReplyConverter(shown, convert);
   // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
   const queue = useQueue();
   const blocksCompact = (state: ReturnType<typeof owner.getState>, q: ReturnType<typeof queue.store.getState>) =>
     !interactive || !onlineNow.current || askBlockedNow.current || state.connection !== "open" || !state.compactReady || state.stopped !== null ||
-    state.running || state.steerRequest !== null || q.steer !== null || activeCompact(state) !== null || approvalWaiting(state, true) || state.asks.length > 0 ||
+    state.running || state.steerRequest !== null || q.steer !== null || activeCompact(state) !== null || activeGoal(state) !== null || approvalWaiting(state, true) || state.asks.length > 0 ||
     state.switching.length > 0 || q.applying !== null ||
     q.owed || q.items.length > 0 || state.messages.some((m) => !m.id.startsWith("m-") && (m.awaitingWrite || m.promptStatus === "pending" || m.promptStatus === "held")) ||
     !!(state.safety?.pending || state.safety?.changing || state.reportedSafety?.pending || state.reportedSafety?.changing || q.asked || (q.wanted && !q.failed));
@@ -848,6 +851,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   };
 
   return (
+    <GoalProvider client={client}>
     <AssistantRuntimeProvider runtime={runtime}>
      <TurnContext.Provider value={turn}>
       <HelpersContext.Provider value={helpersView}>
@@ -936,6 +940,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         {askBlocked && <div className="px-4 pb-2"><AskNotice id={askNoticeId} composer={composerId} changeable={canChangeSafety} level={settledLevel} /></div>}
         <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />
         <CompactStatus interactive={interactive} />
+        <GoalLine interactive={interactive} />
         <SendFailed held={sendFailed} canRetry={canRetry} send={sendNow} onSent={() => { setFailedPrompt(null); attach.clear(); }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
@@ -1054,5 +1059,6 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       </HelpersContext.Provider>
      </TurnContext.Provider>
     </AssistantRuntimeProvider>
+    </GoalProvider>
   );
 }

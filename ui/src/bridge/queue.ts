@@ -19,7 +19,7 @@ import type { AttachedFile } from "./attach";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 import * as line from "./queue-reducer";
 import type { Event, Level, MessageItem, PauseReason } from "./queue-reducer";
-import { activeCompact, type PromptDisplay, type State, type TaskStore } from "./store";
+import { activeCompact, activeGoal, type PromptDisplay, type State, type TaskStore } from "./store";
 
 export type { Level, MessageItem, ModelItem, PauseReason, QueueItem } from "./queue-reducer";
 
@@ -102,7 +102,7 @@ const livePrompt = (m: State["messages"][number]) => m.role === "user" && !m.id.
 
 export function steerCandidate(s: State, q: QueueState, id: string, hasSkill: (text: string) => boolean): MessageItem | undefined {
   if (!s.running || s.stopSent || s.failure || s.stopped !== null || s.connection !== "open" || !s.steerReady || !s.taskInfo?.canSteer || s.steerRequest ||
-      activeCompact(s) !== null || s.switching.length || q.applying || approvalWaiting(s, true) || s.asks.length || s.taskInfo?.askUnmet ||
+      activeCompact(s) !== null || activeGoal(s) !== null || s.switching.length || q.applying || approvalWaiting(s, true) || s.asks.length || s.taskInfo?.askUnmet ||
       s.safety?.pending || s.safety?.changing || s.reportedSafety?.pending || s.reportedSafety?.changing) return;
   const item = line.steerable(q, id);
   return item && !hasSkill(item.text) ? item : undefined;
@@ -136,7 +136,7 @@ function createQueue(task: TaskStore): Queue {
     const s = task.getState();
     const { owed, applying, busy, holding } = get();
     const now = {
-      busy: s.running || activeCompact(s) !== null || s.steerRequest !== null || get().steer !== null || owed || applying !== null || s.switching.length > 0 || approvalWaiting(s, true) || onItsWay(s),
+      busy: s.running || activeCompact(s) !== null || activeGoal(s) !== null || s.steerRequest !== null || get().steer !== null || owed || applying !== null || s.switching.length > 0 || approvalWaiting(s, true) || onItsWay(s),
       holding: onItsWay(s),
     };
     if (now.busy !== busy || now.holding !== holding) dispatch({ type: "busy", ...now });

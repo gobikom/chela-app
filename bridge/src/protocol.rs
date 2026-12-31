@@ -92,6 +92,83 @@ pub enum PromptFate {
     Unsure,
 }
 
+/// Longest accepted goal text, in characters (`chars().count()`); the engine's own limit.
+pub const MAX_GOAL_CHARS: usize = 2_000;
+
+/// A chat goal's text, as the engine reported it (made safe to show) or the page sent it.
+/// Its `Debug` hides the text, like [`SteerText`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GoalText(pub(crate) String);
+
+impl std::fmt::Debug for GoalText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GoalText(****)")
+    }
+}
+
+/// The shown state of a chat's goal: set with text, or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalState {
+    Set,
+    None,
+}
+
+/// The goal state as the page shows it (the `goal` event object and `task_info.goal`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GoalInfo {
+    pub state: GoalState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<GoalText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<bool>,
+}
+
+/// How a `set_goal` ended: the bridge's fixed code, never engine text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalResultCode {
+    Done,
+    Refused,
+    Failed,
+    Busy,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GoalResult {
+    pub request: String,
+    pub code: GoalResultCode,
+}
+
+impl GoalResult {
+    pub(crate) fn event(self) -> UiEvent {
+        UiEvent::GoalResult {
+            request: self.request,
+            code: self.code,
+        }
+    }
+}
+
+/// The engine arguments of a `goal` command from the page's `set_goal` text:
+/// `""` clears, a trimmed 1..=2000-character text that is not the word `clear` sets,
+/// and anything else is refused without a write.
+pub(crate) fn goal_args(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return Some("clear".into());
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_GOAL_CHARS
+        || trimmed.eq_ignore_ascii_case("clear")
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
 /// Steering text stays in the command/session, never in events or debug output.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
@@ -155,6 +232,13 @@ pub enum UiCommand {
     },
     StopCompact {
         request: String,
+    },
+    /// Set or remove the chat's goal. `text: ""` removes it; the driver trims and checks it.
+    SetGoal {
+        request: String,
+        text: GoalText,
+        #[serde(skip)]
+        generation: u64,
     },
     /// Add plain text to the reply that was running at socket admission.
     Steer {
@@ -263,6 +347,7 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
         {
             Err("bad_command")
         }
+        UiCommand::SetGoal { request, .. } if !valid_preview_id(request) => Err("bad_command"),
         UiCommand::Steer { request, limit, .. }
             if !valid_preview_id(request)
                 || limit.is_some_and(|l| l.sandbox == SandboxPreset::DangerFullAccess) =>
@@ -755,6 +840,19 @@ pub enum UiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         after: Option<u64>,
     },
+    /// The chat's goal state (the same object as `task_info.goal`) when it changes.
+    Goal {
+        state: GoalState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<GoalText>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        saved: Option<bool>,
+    },
+    /// The one answer to a `set_goal`, with that command's `request`.
+    GoalResult {
+        request: String,
+        code: GoalResultCode,
+    },
     /// The one answer to a `set_model`, with that command's `request`. A switch itself is
     /// reported by `ModelSwitched`.
     ModelSwitchResult {
@@ -963,6 +1061,15 @@ pub enum UiEvent {
         steer_request: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         steer_result: Option<Box<SteerResult>>,
+        /// The chat's goal, once a `goal_state` proved the child supports it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        goal: Option<GoalInfo>,
+        /// The one outstanding `set_goal` change, if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        goal_request: Option<String>,
+        /// The last settled `set_goal` change for this chat.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        goal_result: Option<Box<GoalResult>>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

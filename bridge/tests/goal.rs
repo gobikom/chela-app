@@ -1,0 +1,449 @@
+//! Page socket to signed child stdin and back for chat goals.
+#![cfg(unix)]
+mod support;
+
+use chela_bridge::protocol::{UiCommand, UiEvent};
+use serde_json::{Value, json};
+use std::time::Duration;
+use support::{Rig, Ws, ask, attach_when_free, frame_until, next, rig_with_start, send};
+use tokio::time::Instant;
+
+const START: &str = r#"{"type":"process_start","seq":0,"version":"1.65.0","commands":["goal"]}"#;
+
+const HELPERS: &str = r#"
+    gate() {
+        while [ ! -f "$REC.$1" ]; do sleep 0.02; done
+    }
+    record() {
+        IFS= read -r line || exit 0
+        printf '%s\n' "$line" >> "$REC"
+        id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+    }
+"#;
+
+async fn capable(body: &str) -> Rig {
+    rig_with_start(&format!("{HELPERS}\n{body}"), START).await
+}
+
+async fn info(socket: &mut Ws) -> Value {
+    frame_until(socket, Instant::now() + Duration::from_secs(5), |frame| {
+        frame["type"] == "task_info"
+    })
+    .await
+    .expect("task_info was not sent")
+}
+
+fn result(request: &str, code: &str) -> Value {
+    json!({"type":"goal_result","request":request,"code":code})
+}
+
+fn goal(text: &str) -> Value {
+    json!({"type":"goal","state":"set","text":text,"saved":true})
+}
+
+fn no_goal() -> Value {
+    json!({"type":"goal","state":"none"})
+}
+
+#[tokio::test]
+async fn asks_at_start_and_after_a_reply_with_a_signed_show_command() {
+    let rig = capable(
+        r#"
+        while :; do
+          record
+          case "$line" in
+            *'"name":"goal"'*)
+              gate answer
+              printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+              printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}' ;;
+            *'"type":"prompt"'*)
+              printf '%s\n' '{"type":"turn_start"}' '{"type":"text","text":"ok"}' '{"type":"turn_end","stop_reason":"done"}' ;;
+          esac
+        done
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    let first = info(&mut ws).await;
+    assert!(
+        first.get("goal").is_none(),
+        "nothing known before the first answer"
+    );
+    assert_eq!(rig.recorded_count(1).await.len(), 1);
+    rig.release("answer");
+    assert_eq!(next(&mut ws).await, no_goal());
+
+    let recorded = rig.recorded().clone();
+    let mut signed = recorded[0].clone();
+    let map = signed.as_object_mut().unwrap();
+    assert_eq!(map.remove("epoch"), Some(json!(0)));
+    assert_eq!(map.remove("n"), Some(json!(2))); // after the readiness probe
+    assert!(
+        map.remove("mac")
+            .unwrap()
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    assert!(
+        map.remove("id")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .starts_with("bridge-goal-")
+    );
+    assert_eq!(signed, json!({"type":"command","name":"goal","args":""}));
+
+    send(&mut ws, r#"{"type":"prompt","text":"go"}"#).await;
+    let recorded = rig.recorded_count(3).await;
+    assert_eq!(recorded[1]["type"], "prompt");
+    assert_eq!(recorded[2]["name"], "goal");
+    assert_eq!(recorded[2]["args"], "");
+    assert_eq!(recorded[2]["type"], "command");
+}
+
+#[tokio::test]
+async fn a_goal_change_is_trimmed_checked_holds_prompts_and_removes_with_clear() {
+    let rig = capable(
+        r#"
+        goal_set=0
+        while :; do
+          record
+          case "$line" in
+            *'"name":"goal"'*)
+              args=$(printf '%s' "$line" | sed 's/.*"args":"\([^"]*\)".*/\1/')
+              case "$args" in
+                "")
+                  gate start
+                  if [ "$goal_set" = 1 ]; then
+                    printf '{"type":"goal_state","input_id":"%s","state":"set","text":"Sort photos","saved":true}\n' "$id"
+                  else
+                    printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+                  fi
+                  printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}' ;;
+                clear)
+                  goal_set=0
+                  printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+                  printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}' ;;
+                *)
+                  ( gate finish
+                    printf '{"type":"goal_state","input_id":"%s","state":"set","text":"Sort photos","saved":true}\n' "$id"
+                    printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}' ) &
+                  goal_set=1 ;;
+              esac ;;
+            *'"type":"prompt"'*)
+              printf '%s\n' '{"type":"turn_start"}' '{"type":"turn_end","stop_reason":"done"}' ;;
+          esac
+        done
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    let before = info(&mut ws).await;
+    assert!(before.get("goal").is_none());
+    assert_eq!(rig.recorded_count(1).await.len(), 1);
+    rig.release("start");
+    assert_eq!(next(&mut ws).await, no_goal());
+
+    send(
+        &mut ws,
+        r#"{"type":"set_goal","request":"r1","text":"  Sort photos  "}"#,
+    )
+    .await;
+    let recorded = rig.recorded_count(2).await;
+    assert_eq!(recorded[1]["name"], "goal");
+    assert_eq!(recorded[1]["args"], "Sort photos");
+    assert_eq!(recorded[1]["type"], "command");
+    // A live snapshot reports the outstanding change (and the goal last shown).
+    let pending = info(&mut ws).await;
+    assert_eq!(pending["goal_request"], "r1");
+    assert_eq!(pending["goal"]["state"], "none");
+    // Prompts are held while the change is outstanding; an interrupt still goes straight out.
+    send(&mut ws, r#"{"type":"prompt","text":"held"}"#).await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    let recorded = rig.recorded_count(3).await;
+    assert_eq!(recorded[2]["type"], "interrupt", "{recorded:?}");
+    assert!(recorded.iter().all(|line| line["type"] != "prompt"));
+    // A second change is busy while the first waits.
+    assert_eq!(
+        ask(
+            &mut ws,
+            r#"{"type":"set_goal","request":"r2","text":"Other"}"#
+        )
+        .await,
+        result("r2", "busy")
+    );
+
+    let mut events = rig.events().subscribe();
+    rig.release("finish");
+    assert_eq!(
+        frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+            frame["type"] == "goal"
+        })
+        .await
+        .expect("goal event"),
+        goal("Sort photos")
+    );
+    assert_eq!(next(&mut ws).await, result("r1", "done"));
+    let recorded = rig.recorded_count(4).await;
+    assert_eq!(recorded[3]["type"], "prompt");
+    assert_eq!(recorded[3]["text"], "held");
+    assert_eq!(next(&mut ws).await, json!({"type":"turn_started"}));
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type":"turn_ended","stop_reason":"done"})
+    );
+    let mut got_end = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Ok(event) = events.recv().await {
+            if matches!(event, UiEvent::TurnEnded { .. }) {
+                got_end = true;
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the held prompt's turn ended");
+    assert!(got_end);
+    // The end of a reply asks again; the set goal comes back unchanged, so the UI gets no new event.
+    let recorded = rig.recorded_count(5).await;
+    assert_eq!(recorded[4]["name"], "goal");
+    assert_eq!(recorded[4]["args"], "");
+    assert_eq!(recorded.len(), 5);
+
+    // Invalid texts are refused without another command reaching the child.
+    for (request, text) in [
+        ("blank", "   ".to_owned()),
+        ("long", "a".repeat(2_001)),
+        ("clear-word", "CLEAR".to_owned()),
+    ] {
+        let frame = json!({"type":"set_goal","request":request,"text":text}).to_string();
+        assert_eq!(ask(&mut ws, &frame).await, result(request, "refused"));
+    }
+    assert_eq!(rig.recorded().len(), 5);
+
+    // Remove sends "clear" and settles with the empty state.
+    send(
+        &mut ws,
+        r#"{"type":"set_goal","request":"remove","text":""}"#,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        frame_until(&mut ws, deadline, |frame| frame["type"] == "goal")
+            .await
+            .expect("goal event"),
+        no_goal()
+    );
+    assert_eq!(
+        frame_until(&mut ws, deadline, |frame| frame["type"] == "goal_result")
+            .await
+            .expect("goal_result"),
+        result("remove", "done")
+    );
+    let recorded = rig.recorded_count(6).await;
+    assert_eq!(recorded[5]["args"], "clear");
+}
+
+#[tokio::test]
+async fn a_change_is_busy_while_a_reply_runs_and_an_older_chela_offers_nothing() {
+    let busy = capable(
+        r#"
+        while :; do
+          record
+          case "$line" in
+            *'"name":"goal"'*)
+              gate start
+              printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+              printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}' ;;
+            *'"type":"prompt"'*)
+              printf '%s\n' '{"type":"turn_start"}'
+              gate end
+              printf '%s\n' '{"type":"turn_end","stop_reason":"done"}' ;;
+          esac
+        done
+        "#,
+    )
+    .await;
+    let mut ws = busy.connect().await;
+    info(&mut ws).await;
+    assert_eq!(busy.recorded_count(1).await.len(), 1);
+    busy.release("start");
+    assert_eq!(next(&mut ws).await, no_goal());
+    send(&mut ws, r#"{"type":"prompt","text":"work"}"#).await;
+    assert_eq!(next(&mut ws).await, json!({"type":"turn_started"}));
+    assert_eq!(
+        ask(
+            &mut ws,
+            r#"{"type":"set_goal","request":"busy","text":"Sort photos"}"#
+        )
+        .await,
+        result("busy", "busy")
+    );
+    assert_eq!(busy.recorded().len(), 2);
+    busy.release("end");
+
+    // An older chela lists goal, but answers without goal_state: no goal state, no second ask, unavailable.
+    let old = rig_with_start(
+        &format!(
+            "{HELPERS}\n{}",
+            r#"
+        while :; do
+          record
+          case "$line" in
+            *'"name":"goal"'*)
+              printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}' ;;
+            *'"type":"prompt"'*)
+              printf '%s\n' '{"type":"turn_start"}' '{"type":"turn_end","stop_reason":"done"}' ;;
+          esac
+        done
+        "#
+        ),
+        START,
+    )
+    .await;
+    let mut ws = old.connect().await;
+    let first = info(&mut ws).await;
+    assert!(first.get("goal").is_none());
+    assert_eq!(old.recorded_count(1).await.len(), 1);
+    send(&mut ws, r#"{"type":"prompt","text":"work"}"#).await;
+    assert_eq!(next(&mut ws).await, json!({"type":"turn_started"}));
+    assert_eq!(
+        next(&mut ws).await,
+        json!({"type":"turn_ended","stop_reason":"done"})
+    );
+    assert_eq!(
+        ask(
+            &mut ws,
+            r#"{"type":"set_goal","request":"old","text":"Sort photos"}"#
+        )
+        .await,
+        result("old", "unavailable")
+    );
+    // Only the start show and that prompt reached the older child.
+    let recorded = old.recorded().clone();
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[0]["name"], "goal");
+    assert_eq!(recorded[1]["type"], "prompt");
+    drop(ws);
+    let mut ws = attach_when_free(&old).await;
+    assert!(info(&mut ws).await.get("goal").is_none());
+}
+
+#[tokio::test]
+async fn a_process_end_settles_an_outstanding_change_as_unknown_before_stopping() {
+    let rig = capable(
+        r#"
+        while :; do
+          record
+          case "$line" in
+            *'"name":"goal"'*)
+              args=$(printf '%s' "$line" | sed 's/.*"args":"\([^"]*\)".*/\1/')
+              if [ -z "$args" ]; then
+                gate start
+                printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+                printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}'
+              else
+                printf '%s\n' '{"type":"process_end"}'
+                exit 0
+              fi ;;
+          esac
+        done
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    assert_eq!(rig.recorded_count(1).await.len(), 1);
+    rig.release("start");
+    assert_eq!(next(&mut ws).await, no_goal());
+    send(
+        &mut ws,
+        r#"{"type":"set_goal","request":"lost","text":"Sort photos"}"#,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        frame_until(&mut ws, deadline, |frame| frame["type"] == "goal_result")
+            .await
+            .expect("goal_result"),
+        result("lost", "unknown")
+    );
+    assert_eq!(
+        frame_until(&mut ws, deadline, |frame| frame["type"] == "agent_stopped")
+            .await
+            .expect("agent_stopped"),
+        json!({"type":"agent_stopped","reason":"chela_ended"})
+    );
+    assert!(rig.recorded().len() >= 2);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_replacement_child_starts_from_nothing_known_and_is_asked_again() {
+    use chela_bridge::wire::SandboxPreset::ReadOnly;
+    use support::rig_with_safety_start;
+
+    let rig = rig_with_safety_start(
+        &format!(
+            "{HELPERS}\n{}",
+            r#"
+        second=
+        for a in "$@"; do [ "$a" = read-only ] && second=1; done
+        while :; do
+            record
+            case "$line" in
+              *'"name":"goal"'*)
+                if [ -n "$second" ]; then
+                    gate second
+                    printf '{"type":"goal_state","input_id":"%s","state":"set","text":"Second goal","saved":true}\n' "$id"
+                else
+                    gate first
+                    printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+                fi
+                printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}' ;;
+            esac
+        done
+        "#
+        ),
+        START,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    assert_eq!(rig.recorded_count(1).await.len(), 1);
+    rig.release("first");
+    assert_eq!(next(&mut ws).await, no_goal());
+
+    rig.driver_command(UiCommand::SetSafety {
+        sandbox: ReadOnly,
+        ask: false,
+        confirm_allow_all: false,
+        tighten: false,
+        id: Some(1),
+    })
+    .await;
+    // The second child's show is recorded, and its answer waits on the gate.
+    let recorded = rig.recorded_count(2).await;
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[1]["name"], "goal");
+    assert_eq!(recorded[1]["args"], "");
+    // Nothing is known about the replacement child until it answers.
+    let snapshot = frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+        frame["type"] == "task_info" && frame.get("goal").is_none()
+    })
+    .await
+    .expect("replacement task_info without a goal");
+    assert!(snapshot.get("goal").is_none());
+    assert!(snapshot.get("goal_request").is_none());
+
+    rig.release("second");
+    let event = frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+        frame["type"] == "goal"
+    })
+    .await
+    .expect("goal event from the replacement");
+    assert_eq!(event["state"], "set");
+    assert_eq!(event["text"], "Second goal");
+    assert_eq!(event["saved"], true);
+    assert_eq!(rig.recorded().len(), 2);
+}

@@ -6,7 +6,7 @@
 //! Replaying it adds no new data fields (rule #21 as for the live events).
 use crate::{
     models::Provider,
-    protocol::{TurnPhase, UiEvent},
+    protocol::{GoalInfo, GoalResult, TurnPhase, UiEvent},
     tool_detail::{CommandText, OutputLine, ToolDetail},
 };
 
@@ -40,6 +40,12 @@ pub struct TurnView {
     pub compact_request: Option<String>,
     /// The last settled manual compaction, also mirrored in the task info snapshot.
     pub compact_result: Option<crate::protocol::CompactResult>,
+    /// The chat's goal, once proven supported.
+    pub goal: Option<GoalInfo>,
+    /// The outstanding goal change, mirrored in the task info snapshot.
+    pub goal_request: Option<String>,
+    /// The last settled goal change, mirrored in the task info snapshot.
+    pub goal_result: Option<GoalResult>,
     /// Local reply number, used to fence a steer across turn boundaries; never sent to the page.
     pub(crate) reply: u64,
     /// Pending and last settled steering, without text.
