@@ -1000,27 +1000,119 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(parseEvent('{"type":"activity","category":"action_blocked"}')).toEqual({ type: "activity", category: "action_blocked" });
   });
 
-  it("T-U4: a reset clears the preview and keeps committed text", () => {
+  it("T-U4: reset without Stop discards the old attempt; retry deltas start from scratch", () => {
     apply({ type: "turn_started" });
     apply({ type: "text", text: "kept" });
+    apply({ type: "reply_continues" });
     apply({ type: "text_delta", text: "gone" });
+    expect(reply().preview).toBe("gone");
     apply({ type: "text_delta_reset" });
     expect(reply()).toMatchObject({ text: "kept" });
     expect(reply().preview).toBeUndefined();
     const before = useStore.getState().messages;
     apply({ type: "text_delta_reset" });
     expect(useStore.getState().messages).toBe(before);
+    apply({ type: "text_delta", text: " retry" });
+    expect(reply().preview).toBe(" retry");
   });
 
-  it("T-U5: a turn that ends with a preview standing drops it and reads as incomplete", () => {
+  it("T-U5: Stop keeps the withdrawn preview visible until interrupted, then keeps it as incomplete text", () => {
     apply({ type: "turn_started" });
+    apply({ type: "text", text: "First. " });
+    apply({ type: "reply_continues" });
     apply({ type: "text_delta", text: "never confirmed" });
+    useStore.getState().addUser("next", "queued");
+    useStore.getState().noteStop();
+    apply({ type: "text_delta_reset" });
+    const before = useStore.getState().messages[0]!;
+    expect(before).toMatchObject({ text: "First. ", preview: "never confirmed" });
     apply({ type: "turn_ended", stop_reason: "interrupted" });
-    expect(reply()).toMatchObject({ text: "", incomplete: true });
-    expect(reply().preview).toBeUndefined();
+    const state = useStore.getState();
+    expect(state.messages[0]).toEqual({ id: before.id, role: "assistant", text: "First. never confirmed", incomplete: true });
+    expect(state.turnOwner).toBe(before.id);
+    expect(state.stoppedByYou).toBe(true);
+    apply({ type: "turn_started" });
+    apply({ type: "text", text: "New reply." });
+    expect(reply().text).toBe("New reply.");
+    expect(useStore.getState().messages[0]).toBe(state.messages[0]);
+  });
+
+  it.each(["interrupted", "done"])("keeps a standing preview without a reset at %s", (stop_reason) => {
     apply({ type: "turn_started" });
     apply({ type: "text_delta", text: "lost message" });
-    apply({ type: "turn_ended", stop_reason: "done" });
+    apply({ type: "turn_ended", stop_reason });
+    expect(reply()).toMatchObject({ text: "lost message", incomplete: true });
+    expect(reply().preview).toBeUndefined();
+    expect(useStore.getState().lastEnd).toBe(stop_reason === "done" ? "clean" : "interrupted");
+  });
+
+  it("the final tail and a stopped agent keep the preview; any other end of the connection does not", () => {
+    const cut = (end: () => void) => {
+      useStore.setState(useStore.getInitialState(), true);
+      useStore.getState().setConnection("open");
+      apply({ type: "turn_started" });
+      apply({ type: "text", text: "A. " });
+      apply({ type: "reply_continues" });
+      apply({ type: "text_delta", text: "B" });
+      end();
+      expect(reply()).toMatchObject({ incomplete: true });
+      expect(reply().preview).toBeUndefined();
+      return reply().text;
+    };
+    expect(cut(() => useStore.getState().setConnection("terminal", true))).toBe("A. B");
+    expect(cut(() => apply({ type: "agent_stopped", reason: "chela_ended" }))).toBe("A. B");
+    expect(cut(() => useStore.getState().setConnection("closed"))).toBe("A. ");
+    expect(cut(() => useStore.getState().setConnection("terminal"))).toBe("A. ");
+    expect(cut(() => apply({ type: "error", code: "events_lost" }))).toBe("A. ");
+    expect(cut(() => useStore.getState().drop("bad_frame"))).toBe("A. ");
+    expect(cut(() => { apply({ type: "turn_failed", reason: "unknown" }); useStore.getState().setConnection("terminal", true); })).toBe("A. ");
+  });
+
+  it.each([false, true])("a new attempt replaces a withdrawn preview (authoritative: %s)", (authoritative) => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "old attempt" });
+    useStore.getState().noteStop();
+    apply({ type: "text_delta_reset" });
+    if (authoritative) {
+      apply({ type: "text", text: "new attempt" });
+    } else {
+      apply({ type: "text_delta", text: "new" });
+      apply({ type: "text_delta", text: " attempt" });
+      expect(reply().preview).toBe("new attempt");
+    }
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(reply()).toMatchObject({ text: "new attempt", incomplete: true });
+    expect(reply().withdrawn).toBeUndefined();
+  });
+
+  it.each([false, true])("a failed turn does not keep its preview (reset: %s)", (reset) => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "discard this" });
+    if (reset) {
+      useStore.getState().noteStop();
+      apply({ type: "text_delta_reset" });
+    }
+    apply({ type: "turn_failed", reason: "unknown" });
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(reply()).toMatchObject({ text: "", incomplete: true, failure: "unknown" });
+    expect(reply().preview).toBeUndefined();
+    expect(useStore.getState().lastEnd).toBe("failed");
+  });
+
+  it("a reset clears the preview of an older reply too", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "old" });
+    useStore.getState().addUser("next", "queued");
+    apply({ type: "text_delta", text: "new" });
+    useStore.getState().noteStop();
+    apply({ type: "text_delta_reset" });
+    expect(useStore.getState().messages.map((m) => [m.preview, m.withdrawn])).toEqual([[undefined, undefined], [undefined, undefined], ["new", true]]);
+  });
+
+  it.each(["error", "done_failure", "context_exhausted"])("the failure end %s alone also discards the preview", (stop_reason) => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "discard this" });
+    apply({ type: "turn_ended", stop_reason });
     expect(reply()).toMatchObject({ text: "", incomplete: true });
   });
 
@@ -1177,6 +1269,30 @@ describe("streamed reply and tool steps (#467)", () => {
     // A clean ending with no message since the reattach does not make the reply look whole.
     apply({ type: "turn_ended", stop_reason: "done" }, 6000);
     expect(useStore.getState().messages[before - 1]).toMatchObject({ incomplete: true });
+  });
+
+  it("a reply cut by a lost connection is never mixed with the answer to the prompt after it", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text", text: "A1. " });
+    apply({ type: "reply_continues" });
+    apply({ type: "text_delta", text: "A2" });
+    useStore.getState().addUser("next", "queued");
+    useStore.getState().setConnection("closed");
+    useStore.getState().setConnection("open");
+    apply({ type: "turn_started" });
+    apply({ type: "text", text: "B." });
+    apply({ type: "turn_ended", stop_reason: "done" });
+    const messages = useStore.getState().messages;
+    expect(messages.map((m) => m.text)).toEqual(["A1. ", "next", "B."]);
+    expect(messages.map((m) => m.incomplete)).toEqual([true, undefined, undefined]);
+  });
+
+  it("text that arrives after lost events does not double the reply", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "Half" });
+    apply({ type: "error", code: "events_lost" });
+    apply({ type: "text", text: "Half a thought" });
+    expect(reply().text).toBe("Half a thought");
   });
 
   it("an authoritative text after the reattach makes the reply whole again", () => {

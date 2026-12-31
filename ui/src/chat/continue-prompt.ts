@@ -50,7 +50,7 @@ function tail(text: string, budget: number): string {
   return text.slice(from);
 }
 
-export type ContinueMessage = { role: "user" | "assistant"; text: string };
+export type ContinueMessage = { role: "user" | "assistant"; text: string; incomplete?: boolean };
 
 /**
  * Builds the prompt: preamble, the transcript between delimiters (the newest messages that fit, oldest first; one line
@@ -71,8 +71,9 @@ export function buildContinue(input: { source: ContinueSource; messages: readonl
   const head = `${preamble(input.source)}\n\n${CONTINUE_START}\n`;
   const foot = `${CONTINUE_END}\n\n${wellFormed(input.text)}`;
   const room = Math.max(0, CONTINUE_PROMPT_BYTES - size(head) - size(foot) - size(CONTINUE_OMITTED) - JOIN - 2);
-  const labelOf = (m: ContinueMessage) => `${m.role === "user" ? "User" : name}: `;
-  const clean = input.messages.map((m) => ({ role: m.role, text: defang(wellFormed(m.text).trim()) }));
+  // A cut reply says so in its label, so the model does not take it for a finished answer (#587).
+  const labelOf = (m: ContinueMessage) => `${m.role === "user" ? "User" : m.incomplete ? `${name} (cut off before it finished)` : name}: `;
+  const clean = input.messages.map((m): ContinueMessage => ({ role: m.role, text: defang(wellFormed(m.text).trim()), ...(m.role === "assistant" && m.incomplete && { incomplete: true }) }));
   const sent: ContinueMessage[] = [];
   let total = 0;
   for (let i = clean.length - 1; i >= 0; i -= 1) {
@@ -83,7 +84,7 @@ export function buildContinue(input: { source: ContinueSource; messages: readonl
       // The newest turn alone is too big: keep its end, still under its speaker's label.
       if (sent.length === 0) {
         const cut = tail(m.text, room - JOIN - size(label) - size("… "));
-        if (cut !== "") sent.unshift({ role: m.role, text: `… ${cut}` });
+        if (cut !== "") sent.unshift({ ...m, text: `… ${cut}` });
       }
       break;
     }

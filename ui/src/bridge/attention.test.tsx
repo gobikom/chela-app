@@ -135,7 +135,7 @@ describe("useTaskAttentionDetail", () => {
       expect(hook.result.current.unseen).toBe("problem");
       expect(hook.result.current.unseenReplies).toHaveLength(1);
     });
-    it("a discarded streamed preview is not a reply", () => {
+    it("a kept streamed preview is incomplete and not an unseen reply", () => {
       const { hook, apply } = detail();
       apply({ type: "turn_started" }, { type: "text_delta", text: "partial" }, { type: "turn_ended", stop_reason: "done" });
       expect(hook.result.current.unseenReplies).toHaveLength(0);

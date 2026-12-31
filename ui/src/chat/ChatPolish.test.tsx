@@ -77,12 +77,24 @@ describe("streamed reply", () => {
     expect(document.querySelector(".chela-caret")).toBeNull();
   });
 
-  it("an interrupted turn drops the preview and says the reply is interrupted", () => {
+  it("an interrupted turn keeps the preview through reset and marks the reply incomplete", async () => {
     render(<Chat client={client} />, { wrapper });
     start();
     apply({ type: "text_delta", text: "half a thought\n" });
+    fireEvent.click(screen.getByRole("button", { name: en["chat.interrupt"] }));
+    expect(client.send).toHaveBeenCalledWith({ type: "interrupt" });
+    apply({ type: "text_delta_reset" });
+    expect(screen.getByText(/half a thought/)).toBeInTheDocument();
     apply({ type: "turn_ended", stop_reason: "interrupted" });
-    expect(screen.queryByText(/half a thought/)).toBeNull();
+    expect(await screen.findByText("half a thought")).toBeInTheDocument();
+    expect(screen.getByText(en["chat.incomplete"])).toBeInTheDocument();
+    expect(screen.queryByText(en["chat.incomplete_empty"])).toBeNull();
+  });
+
+  it("an interrupted turn with no delta still says no reply", () => {
+    render(<Chat client={client} />, { wrapper });
+    start();
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
     expect(screen.getByText(en["chat.incomplete_empty"])).toBeInTheDocument();
   });
 

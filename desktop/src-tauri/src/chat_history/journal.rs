@@ -843,6 +843,8 @@ pub(super) struct Replayed {
     pub(super) messages: Vec<StoredMessage>,
     /// Identified user records, indexed by their position in `messages`.
     pub(super) prompts: BTreeMap<String, usize>,
+    /// Positions in `messages` of the replies whose turn failed: the page's unfinished text never extends them.
+    pub(super) failed: BTreeSet<usize>,
     pub(super) too_long: bool,
     /// It ends before the task did: a failed write or the cap.
     pub(super) short: bool,
@@ -850,6 +852,7 @@ pub(super) struct Replayed {
 
 impl Replayed {
     /// Put each page-only prompt before its next journaled neighbor, or at the end.
+    /// A matching incomplete page reply can extend the journal's incomplete reply.
     pub(super) fn with_page(
         mut self,
         entry: &Entry,
@@ -865,12 +868,35 @@ impl Replayed {
         }
         let mut before = BTreeMap::<usize, Vec<StoredMessage>>::new();
         let mut next = self.messages.len();
-        for (message, id) in entry.messages.iter().zip(&part.prompt_ids).rev() {
+        for (page_at, (message, id)) in entry
+            .messages
+            .iter()
+            .zip(&part.prompt_ids)
+            .enumerate()
+            .rev()
+        {
             if message.role != Role::User {
                 continue;
             }
             if let Some(&at) = id.as_ref().and_then(|id| self.prompts.get(id)) {
                 next = at;
+                // Two replies to one prompt: which one the page cut is not known.
+                let one_reply = self
+                    .messages
+                    .get(at + 2)
+                    .is_none_or(|m| m.role == Role::User);
+                if one_reply
+                    && !self.failed.contains(&(at + 1))
+                    && let Some(page) = entry.messages.get(page_at + 1)
+                    && page.role == Role::Assistant
+                    && page.incomplete
+                    && let Some(reply) = self.messages.get_mut(at + 1)
+                    && reply.role == Role::Assistant
+                    && reply.incomplete
+                    && page.text.starts_with(reply.text.as_str())
+                {
+                    reply.text.clone_from(&page.text);
+                }
             } else {
                 let mut added = message.clone();
                 if !(added.incomplete && added.prompt_status == Some(super::PromptStatus::Pending))
@@ -929,6 +955,7 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
         last_t: head.t,
         messages: Vec::new(),
         prompts: BTreeMap::new(),
+        failed: BTreeSet::new(),
         too_long: false,
         short: false,
     };
@@ -964,6 +991,9 @@ fn replay(bytes: &[u8], expected_id: &str) -> Option<Replayed> {
             Kind::Turn => {
                 if line.end != Some(End::Clean) && turn_open {
                     mark_incomplete(&mut out.messages, reply_open);
+                    if line.end == Some(End::Failed) {
+                        out.failed.insert(out.messages.len() - 1);
+                    }
                 }
                 (turn_open, reply_open) = (false, false);
             }

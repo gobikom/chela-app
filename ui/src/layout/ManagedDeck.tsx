@@ -9,7 +9,7 @@ import type { BotsOutcome, CreateOptions, LinkStatus, Outcome, SaveResult } from
 import { type AllowAllFailed, type Bot, BOT_LIMIT, type ContinueFailed, type ManagedTask, type Revision, spoofable, type TaskId, type TaskPhase, taskSocket } from "../bridge/management";
 import { createClosedTasks, NEVER_SENT, useClosedTasks, type ClosedTask } from "../bridge/closed-tasks";
 import { OwnerContext, TaskOwner } from "../bridge/owner";
-import { createTaskStore, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
+import { createTaskStore, markLastAssistant, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
 import type { SafetyLevel } from "../protocol";
 import { messagesHeld, messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
 import { newBotId } from "../bots/bot-id";
@@ -520,9 +520,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const store = stores.current.get(id);
     const info = meta.current.get(id);
     if (!store || !info) return null;
-    const { messages, running, taskInfo, notSent, missed, unsurePromptIds } = store.getState();
+    const { messages, running, failure, taskInfo, notSent, missed, unsurePromptIds } = store.getState();
     const { request, ...shown } = info;
-    const last = messages.length - 1;
     // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
     const historyId = carriedBy.current(id) ?? taskInfo?.historyId;
     const waiting = queuedAsMessages(store);
@@ -531,8 +530,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     if (first && !first.sent) waiting.unshift({ id: "waiting-first", role: "user", text: first.shown?.text ?? first.text, ...NEVER_SENT });
     return {
       id, ...shown, ...(historyId !== undefined && { historyId }),
-      messages: [...savedMessages({ notSent, messages: running && messages[last]?.role === "assistant"
-        ? messages.map((m, i) => (i === last ? { ...m, incomplete: true } : m)) : messages }), ...waiting],
+      messages: [...savedMessages({ notSent, messages: running ? markLastAssistant(messages, failure === null, failure ?? undefined) : messages }), ...waiting],
       whole: request !== null && mine.current.has(request) && !missed,
       unsurePromptIds,
     };

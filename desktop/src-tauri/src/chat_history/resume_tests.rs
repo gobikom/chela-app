@@ -244,6 +244,63 @@ fn a_close_writes_one_chat_and_drops_the_journal() {
 }
 
 #[test]
+fn two_continued_closes_keep_each_cut_reply_once() {
+    let mut f = Fixture::new(587);
+    for (j, question, cut) in [
+        (588, "first q", "first partial"),
+        (589, "next q", "next partial"),
+    ] {
+        let mut core = f.core();
+        assert!(
+            core.apply(Cmd::Resume {
+                id: id(j),
+                chat: id(587),
+                folder: Some("~/proj".into()),
+                dead: Arc::default(),
+            })
+            .is_none()
+        );
+        // Only the prompt made it into the journal; the reply was still streaming at close.
+        let mut user = Line::new(Kind::User, 2_000);
+        user.id = Some(id(j));
+        user.text = Some(question.into());
+        assert!(
+            core.apply(Cmd::Line {
+                id: id(j),
+                line: user,
+                sync: false,
+            })
+            .is_none()
+        );
+        let mut page = chat(
+            587,
+            i64::from(j) + 3_000,
+            &[(Role::User, question), (Role::Assistant, cut)],
+        );
+        page.messages[1].incomplete = true;
+        assert!(matches!(
+            close_with_ids(&mut f, &page, true, false, vec![Some(id(j)), None]),
+            Ok(Written::Chat)
+        ));
+        assert!(core.apply(Cmd::Forget { id: id(587) }).is_none());
+    }
+    assert_eq!(
+        f.texts(587),
+        [
+            "old q",
+            "old a",
+            "first q",
+            "first partial",
+            "next q",
+            "next partial"
+        ]
+    );
+    let saved = f.store.get(&id(587)).unwrap();
+    assert!(saved.messages[3].incomplete && saved.messages[5].incomplete);
+    assert_eq!((f.files("open-"), f.files("link-")), (0, 0));
+}
+
+#[test]
 fn a_failed_save_keeps_everything_and_the_next_launch_joins_it() {
     let mut f = Fixture::new(3);
     drop(f.carry_on(3, 11, "new q"));
