@@ -72,6 +72,11 @@ for (const [width, height, colorScheme] of [[1280, 800, "light"], [960, 640, "da
     await expect(dialog.getByText("A goal can be up to 2,000 characters long.", { exact: true })).toBeAttached();
     await expect(save).toHaveAttribute("aria-disabled", "true");
 
+    // Under 2,000 letters, but more bytes than chela reads: said next to the counter.
+    await field.fill("\u0e01".repeat(1_366));
+    await expect(dialog.getByText("1,366 / 2,000 · This goal is too long for chela. Make it shorter.", { exact: true })).toBeVisible();
+    await expect(save).toHaveAttribute("aria-disabled", "true");
+
     // While a reply runs, Save and Remove are off with the waiting line, but typing stays.
     bridge.push({ type: "turn_started" });
     await expect(dialog.getByText("You can change the goal when no reply is running and nothing is waiting.", { exact: true })).toBeVisible();

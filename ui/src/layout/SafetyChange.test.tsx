@@ -130,6 +130,11 @@ it("treats a goal change like a summary with its own words, while a reply or sum
   state({ pending: ALL });
   const row = () => document.querySelector("[data-safety-status]")!;
   expect(row()).toHaveTextContent(en["goal.safety_wait"]);
+  // With a command still running too, both reasons are named.
+  state({ pending: ALL, on_command: true });
+  expect(row()).toHaveTextContent(en["goal.safety_wait"]);
+  expect(row().querySelector("span.block")).toHaveTextContent(en["goal.safety_wait"]);
+  state({ pending: ALL });
   await u.click(chip());
   expect(radio("Allow all")).toHaveAccessibleName(new RegExp(en["goal.safety_tag"]));
   frame({ type: "turn_started" });

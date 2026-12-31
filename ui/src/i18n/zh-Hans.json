@@ -1105,6 +1105,7 @@
   "goal.not_changed": "目标可能尚未更改。",
   "goal.not_sent": "未能连接到 chela，因此目标没有更改。请重试。",
   "goal.too_long": "目标最多 2,000 个字符。",
+  "goal.too_big": "此目标超出了 chela 能接受的长度，请缩短一些。",
   "chat.save.saved": "聊天已保存。",
   "chat.save.failed": "无法保存聊天。",
   "tasks.rename.title": "重命名「{{title}}」",

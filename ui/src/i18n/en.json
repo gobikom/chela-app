@@ -1105,6 +1105,7 @@
   "goal.not_changed": "The goal may not have been changed.",
   "goal.not_sent": "The goal was not changed, because chela could not be reached. Try again.",
   "goal.too_long": "A goal can be up to 2,000 characters long.",
+  "goal.too_big": "This goal is too long for chela. Make it shorter.",
   "chat.save.saved": "Chat saved.",
   "chat.save.failed": "Couldn't save the chat.",
   "tasks.rename.title": "Rename {{title}}",

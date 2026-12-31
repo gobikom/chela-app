@@ -1105,6 +1105,7 @@
   "goal.not_changed": "目標が変更されていない可能性があります。",
   "goal.not_sent": "chela に接続できなかったため、目標は変更されていません。もう一度お試しください。",
   "goal.too_long": "目標は 2,000 文字までです。",
+  "goal.too_big": "この目標は chela が受け取れる長さを超えています。短くしてください。",
   "chat.save.saved": "チャットを保存しました。",
   "chat.save.failed": "チャットを保存できませんでした。",
   "tasks.rename.title": "{{title}} の名前を変更",

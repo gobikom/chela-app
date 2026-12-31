@@ -6,7 +6,7 @@ import { useOwner, useOwnerStore } from "../bridge/owner";
 import { activeCompact, activeGoal, type State } from "../bridge/store";
 import { approvalWaiting } from "../bridge/attention";
 import { queueOf, type QueueState } from "../bridge/queue";
-import { wellFormed } from "../bridge/prompt-limit";
+import { goalBytes, goalText, MAX_GOAL_BYTES, MAX_GOAL_CHARS } from "../bridge/prompt-limit";
 import type { GoalResultCode } from "../protocol";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -70,7 +70,6 @@ export function goalBlocked(state: State, q: Pick<QueueState, "items" | "owed" |
     || state.messages.some((m) => !m.id.startsWith("m-") && (m.awaitingWrite || m.promptStatus === "pending" || m.promptStatus === "held"));
 }
 
-const MAX = 2_000;
 type DialogResult = GoalResultCode | "not_sent";
 
 function GoalDialog({ client, opener, onClose }: {
@@ -106,9 +105,11 @@ function GoalDialog({ client, opener, onClose }: {
 
   const result = state.goalResult;
   const busyBlocked = useRef(false);
-  const trimmed = draft.trim();
+  const trimmed = useMemo(() => goalText(draft), [draft]);
   const count = useMemo(() => [...trimmed].length, [trimmed]);
-  const over = count > MAX;
+  const over = count > MAX_GOAL_CHARS;
+  // Letters of more than one byte reach chela's other limit first, below the number the counter shows.
+  const tooBig = useMemo(() => !over && goalBytes(trimmed) > MAX_GOAL_BYTES, [over, trimmed]);
   const unchanged = currentText !== null && trimmed === currentText.trim();
   const blocked = useMemo(() => goalBlocked(state, q), [state, q]);
   useEffect(() => {
@@ -129,7 +130,7 @@ function GoalDialog({ client, opener, onClose }: {
     }
   }, [blocked, code]);
   const waiting = pending !== null;
-  const saveOff = trimmed === "" || over || unchanged || blocked || waiting;
+  const saveOff = trimmed === "" || over || tooBig || unchanged || blocked || waiting;
   const removeOff = blocked || waiting;
   // The dialog's own change blocks the next one, but that is not what the person has to wait for.
   const busy = (blocked && !waiting) || code === "busy";
@@ -148,7 +149,7 @@ function GoalDialog({ client, opener, onClose }: {
     if (blocked || waiting) return;
     const request = newRequest();
     owner.getState().noteGoal(request);
-    const sent = client.send({ type: "set_goal", request, text: wellFormed(text) });
+    const sent = client.send({ type: "set_goal", request, text });
     if (sent !== true) {
       owner.setState({ goalSent: null });
       setCode("not_sent");
@@ -166,12 +167,12 @@ function GoalDialog({ client, opener, onClose }: {
         {masked && <p id={maskedId} className="m-0 text-13 text-warn">{t("goal.masked")}</p>}
         <label htmlFor={fieldId} className="text-13 font-semibold">{t("goal.field")}</label>
         <FieldArea id={fieldId} data-autofocus rows={4} value={draft} placeholder={t("goal.hint")}
-          aria-invalid={over || undefined} aria-describedby={masked ? `${countId} ${maskedId}` : countId}
+          aria-invalid={over || tooBig || undefined} aria-describedby={masked ? `${countId} ${maskedId}` : countId}
           onChange={(event) => { setDraft(event.target.value); if (code === "busy") setCode(null); }} />
-        <p id={countId} className={`m-0 text-xs ${over ? "text-warn" : "text-muted"}`}>
-          {`${count.toLocaleString("en")} / 2,000`}
+        <p id={countId} className={`m-0 text-xs ${over || tooBig ? "text-warn" : "text-muted"}`}>
+          {`${count.toLocaleString("en")} / 2,000${tooBig ? ` · ${t("goal.too_big")}` : ""}`}
         </p>
-        <span aria-live="polite" className="sr-only">{over ? t("goal.too_long") : ""}</span>
+        <span aria-live="polite" className="sr-only">{over ? t("goal.too_long") : tooBig ? t("goal.too_big") : ""}</span>
         {message !== null && (
           <p id={messageId} role={busy ? "status" : "alert"}
             className={`m-0 text-13 ${busy ? "text-text2" : "text-warn"}`}>{message}</p>

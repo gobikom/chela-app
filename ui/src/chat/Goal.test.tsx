@@ -174,6 +174,35 @@ it("sends a lone surrogate as well-formed text", async () => {
   expect(client.send).toHaveBeenCalledExactlyOnceWith({ type: "set_goal", request: expect.any(String), text: "A\ufffdB" });
 });
 
+it("sends a goal of several lines as one line, and counts and compares it that way", async () => {
+  const { client, u } = setup({ state: "set", text: "Sort photos by year", saved: true });
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  const save = d.getByRole("button", { name: en["goal.save"] });
+  fireEvent.change(field, { target: { value: "Sort photos\n\nby year\n" } });
+  expect(d.getByText("19 / 2,000", { exact: true })).toBeVisible();
+  expect(save).toHaveAttribute("aria-disabled", "true");
+  fireEvent.change(field, { target: { value: "Sort\tphotos\nby\u2028place\u0085\u0000now" } });
+  await u.click(save);
+  expect(client.send).toHaveBeenCalledExactlyOnceWith({ type: "set_goal", request: expect.any(String), text: "Sort\tphotos by place now" });
+});
+
+it("says when a goal under 2,000 letters is still too long for chela", () => {
+  setup();
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  const save = d.getByRole("button", { name: en["goal.save"] });
+  const thai = "\u0e01".repeat(1_365);
+  fireEvent.change(field, { target: { value: `${thai}a` } });
+  expect(d.getByText("1,366 / 2,000", { exact: true })).toBeVisible();
+  expect(save).not.toHaveAttribute("aria-disabled", "true");
+  fireEvent.change(field, { target: { value: `${thai}ab` } });
+  expect(d.getByText(`1,367 / 2,000 · ${en["goal.too_big"]}`, { exact: true })).toBeVisible();
+  expect(d.getByText(en["goal.too_big"], { exact: true })).toHaveClass("sr-only");
+  expect(field).toHaveAttribute("aria-invalid", "true");
+  expect(save).toHaveAttribute("aria-disabled", "true");
+});
+
 it("counts and limits the trimmed text and compares trimmed with trimmed", () => {
   setup({ state: "set", text: " Sort photos ", saved: true });
   const d = openEdit();
@@ -185,6 +214,8 @@ it("counts and limits the trimmed text and compares trimmed with trimmed", () =>
   fireEvent.change(field, { target: { value: `  ${"a".repeat(1_999)}  ` } });
   expect(d.getByText("1,999 / 2,000", { exact: true })).toBeVisible();
   expect(save).not.toHaveAttribute("aria-disabled", "true");
+  fireEvent.change(field, { target: { value: "\u{1f600}!" } });
+  expect(d.getByText("2 / 2,000", { exact: true })).toBeVisible();
   fireEvent.change(field, { target: { value: `${"a".repeat(2_000)} ` } });
   expect(d.getByText("2,000 / 2,000", { exact: true })).toBeVisible();
   expect(save).not.toHaveAttribute("aria-disabled", "true");
@@ -331,4 +362,15 @@ it("pauses the waiting list on Stop and change now while a goal change is pendin
   expect(queueOf(store).store.getState().paused).toBe("stopped");
   await act(async () => store.getState().apply({ type: "goal_result", request: "r1", code: "done" } as never));
   expect(client.send.mock.calls.some(([command]) => (command as UiCommand).type === "prompt")).toBe(false);
+});
+
+it("does not start a summary while a goal change is pending", async () => {
+  const { store, client, u } = setup();
+  await act(async () => {
+    store.getState().apply({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: "m1", provider: "openai", can_compact: true, goal: { state: "none" } } as never);
+    store.getState().noteGoal("r1");
+  });
+  await u.type(screen.getByRole("textbox", { name: en["chat.input_label"] }), "/compact{Enter}");
+  expect(client.send).not.toHaveBeenCalled();
+  expect(store.getState().compactRefusal).toBe("busy");
 });

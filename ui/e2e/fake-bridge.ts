@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
+import { goalBytes, goalText, MAX_GOAL_BYTES, MAX_GOAL_CHARS } from "../src/bridge/prompt-limit";
 import { PREFERENCE_LANGUAGES, type PreferenceLanguage } from "../src/bridge/management";
 
 /** Frames come from contract/fixtures (read only), so the e2e replays what the bridge tests use. */
@@ -379,9 +380,9 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       if (canGoal && command.type === "set_goal" && typeof command.request === "string" && typeof command.text === "string") {
         const request = command.request;
         const text = command.text;
-        const trimmed = text.trim();
+        const trimmed = goalText(text);
         // A bad text is refused before anything is reported as a request.
-        if (text !== "" && (trimmed === "" || [...trimmed].length > 2_000 || trimmed.toLowerCase() === "clear")) {
+        if (text !== "" && (trimmed === "" || [...trimmed].length > MAX_GOAL_CHARS || goalBytes(trimmed) > MAX_GOAL_BYTES || trimmed.toLowerCase() === "clear")) {
           goalResult = { request, code: "refused" };
           ws.send(JSON.stringify({ type: "goal_result", request, code: "refused" }));
           return;

@@ -1515,11 +1515,34 @@ describe("goal state and changes", () => {
     useStore.getState().noteGoal("r1");
     useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" });
     expect(useStore.getState().goalSent).toBeNull();
+    expect(useStore.getState().goalNotChanged).toBe(true);
     expect(useStore.getState().goalResult).toEqual({ request: "r1", code: "unknown" });
     useStore.getState().apply(info({ goal_request: "r2" }));
     useStore.getState().setConnection("terminal");
     expect(useStore.getState().goalRequest).toBeNull();
     expect(useStore.getState().goalResult).toBeNull();
+  });
+
+  it("does not take a live snapshot without the request as its answer, but does after events were lost", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    useStore.getState().apply(info({}));
+    useStore.getState().noteGoal("r1");
+    useStore.getState().apply(info({}));
+    expect(useStore.getState().goalSent).toBe("r1");
+    expect(useStore.getState().goalResult).toBeNull();
+    useStore.getState().apply({ type: "error", code: "events_lost" });
+    useStore.getState().apply(info({}));
+    expect(useStore.getState().goalSent).toBeNull();
+    expect(useStore.getState().goalResult).toEqual({ request: "r1", code: "unknown" });
+  });
+
+  it("does not call another window's failed change this window's", () => {
+    useStore.getState().setConnection("open");
+    useStore.getState().noteGoal("r1");
+    useStore.getState().apply({ type: "goal_result", request: "another", code: "failed" });
+    expect(useStore.getState().goalNotChanged).toBe(false);
+    expect(useStore.getState().goalSent).toBe("r1");
   });
 
   it("keeps an after-close failure until the dialog opens or a later change is done", () => {
