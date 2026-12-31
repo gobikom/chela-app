@@ -7,6 +7,7 @@ import type { UiCommand } from "../protocol";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { queueOf } from "../bridge/queue";
+import { goalBlocked } from "../layout/Goal";
 import { Chat } from "./Chat";
 
 beforeEach(async () => {
@@ -373,4 +374,57 @@ it("does not start a summary while a goal change is pending", async () => {
   await u.type(screen.getByRole("textbox", { name: en["chat.input_label"] }), "/compact{Enter}");
   expect(client.send).not.toHaveBeenCalled();
   expect(store.getState().compactRefusal).toBe("busy");
+});
+
+it("keeps the dialog open when another window's change is done", async () => {
+  const { store, client, u } = setup();
+  const d = openEdit();
+  fireEvent.change(d.getByRole("textbox", { name: en["goal.field"] }), { target: { value: "Another goal" } });
+  await u.click(d.getByRole("button", { name: en["goal.save"] }));
+  const sent = client.send.mock.calls[0]![0] as { request: string };
+  await move(store, { type: "goal_result", request: "another-window", code: "done" });
+  expect(screen.getByRole("dialog")).toBeVisible();
+  await move(store, { type: "goal_result", request: sent.request, code: "done" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("allows a change on an idle chat, and each kind of work alone blocks it", () => {
+  const { store } = setup();
+  const state = store.getState();
+  const queue = queueOf(store).store.getState();
+  expect(goalBlocked(state, queue)).toBe(false);
+  const level = { sandbox: "read-only", ask: false };
+  const safety = (extra: object) => ({ changeable: true, level, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: null, ...extra });
+  const message = (extra: object) => ({ messages: [{ id: "p-1", role: "user", text: "Hi", ...extra }] });
+  const works: Record<string, object> = {
+    "a closed connection": { connection: "closed" },
+    "a stopped chat": { stopped: "chela_ended" },
+    "a reply": { running: true },
+    "a summary": { compactSent: "c1" },
+    "a goal change here": { goalSent: "g1" },
+    "a goal change elsewhere": { goalRequest: "g1" },
+    "a model switch": { switching: [{ request: "s1", model: "m2" }] },
+    "a waiting approval": { approvalStatus: true },
+    "an unanswered question": { asks: [{ id: "a1" }] },
+    "a waiting Safety change": { safety: safety({ pending: level }) },
+    "a running Safety change": { safety: safety({ changing: level }) },
+    "a waiting Safety change the host reported": { reportedSafety: safety({ pending: level }) },
+    "a running Safety change the host reported": { reportedSafety: safety({ changing: level }) },
+    "a message not written yet": message({ awaitingWrite: true }),
+    "a message on its way": message({ promptStatus: "pending" }),
+    "a held message": message({ promptStatus: "held" }),
+  };
+  for (const [name, change] of Object.entries(works))
+    expect(goalBlocked({ ...state, ...change } as never, queue), name).toBe(true);
+  const waits: Record<string, object> = {
+    "a message sent into the reply": { steer: { id: "q1" } },
+    "a queued message being applied": { applying: "q1" },
+    "an owed reply": { owed: true },
+    "a waiting message": { items: [{ id: "q1", text: "later" }] },
+    "an asked level": { asked: level },
+    "a wanted level": { wanted: level, failed: false },
+  };
+  for (const [name, change] of Object.entries(waits))
+    expect(goalBlocked(state, { ...queue, ...change } as never), name).toBe(true);
+  expect(goalBlocked(state, { ...queue, wanted: level, failed: true } as never)).toBe(false);
 });
