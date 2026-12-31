@@ -850,6 +850,7 @@ pub(super) struct Replayed {
 
 impl Replayed {
     /// Put each page-only prompt before its next journaled neighbor, or at the end.
+    /// A matching incomplete page reply can extend the journal's incomplete reply.
     pub(super) fn with_page(
         mut self,
         entry: &Entry,
@@ -865,12 +866,29 @@ impl Replayed {
         }
         let mut before = BTreeMap::<usize, Vec<StoredMessage>>::new();
         let mut next = self.messages.len();
-        for (message, id) in entry.messages.iter().zip(&part.prompt_ids).rev() {
+        for (page_at, (message, id)) in entry
+            .messages
+            .iter()
+            .zip(&part.prompt_ids)
+            .enumerate()
+            .rev()
+        {
             if message.role != Role::User {
                 continue;
             }
             if let Some(&at) = id.as_ref().and_then(|id| self.prompts.get(id)) {
                 next = at;
+                if let Some(page) = entry.messages.get(page_at + 1)
+                    && page.role == Role::Assistant
+                    && page.incomplete
+                    && let Some(reply) = self.messages.get_mut(at + 1)
+                    && reply.role == Role::Assistant
+                    && reply.incomplete
+                    && page.text.len() > reply.text.len()
+                    && page.text.starts_with(reply.text.as_str())
+                {
+                    reply.text.clone_from(&page.text);
+                }
             } else {
                 let mut added = message.clone();
                 if !(added.incomplete && added.prompt_status == Some(super::PromptStatus::Pending))

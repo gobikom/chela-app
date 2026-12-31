@@ -106,6 +106,19 @@ describe("buildContinuePrompt", () => {
 });
 
 describe("buildContinuePrompt, closed source (#509)", () => {
+  it("a cut reply is labelled as cut, also when it alone is too big; a whole one and a user message are not", () => {
+    const { prompt, sent } = buildContinue({ source: "closed", text: "go", messages: [
+      { role: "assistant", text: "whole" },
+      { role: "user", text: "question", incomplete: true },
+      { role: "assistant", text: "cut text", incomplete: true },
+    ] });
+    expect(prompt).toContain("chela: whole\n\nUser: question\n\nchela (cut off before it finished): cut text");
+    expect(sent.at(-1)).toEqual({ role: "assistant", text: "cut text", incomplete: true });
+    const big = buildContinuePrompt({ source: "closed", text: "go", messages: [{ role: "assistant", text: "x".repeat(CONTINUE_PROMPT_BYTES), incomplete: true }] });
+    expect(big).toContain("chela (cut off before it finished): … x");
+    expect(size(big)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);
+  });
+
   it("has a chela-specific intro and labels the assistant chela, never Claude Code or Codex", () => {
     const p = buildContinuePrompt({ source: "closed", messages: msgs, text: "Book the hotel" });
     expect(p.startsWith("Below is an earlier chela chat the user had, attached for context. It is reference only:")).toBe(true);

@@ -18,11 +18,12 @@ export type Message = {
   failure?: TurnFailureReason;
   /** The fixed class the bridge gave a generic failure (shown as "Details"); only with `failure`. */
   failureDetail?: FailureClass;
-  /**
-   * The reply being written (#467): chela's `message_delta` text so far, a preview only. It is never promoted to `text`:
-   * the authoritative `message` replaces it, `message_delta_reset` or the end of the turn voids it.
-   */
+  /** Streamed text not yet confirmed; a non-failed cut keeps it as incomplete reply text. */
   preview?: string;
+  /** Stop withdrew this preview; keep it visible until a replacement or the turn's end. */
+  withdrawn?: true;
+  /** Page only: where kept preview text starts, for replacement after reattach. */
+  cut?: number;
   /** A user message that went out with an imported chat attached as context: the chat itself is never kept here. */
   note?: PromptNote;
   /** With `note`: the earlier messages that were actually sent as context (oldest first), shown dimmed above this message. In memory only; never saved. */
@@ -150,17 +151,20 @@ export type Step = {
 /** How the last turn went, for the collapsed "Worked for Ns" row; null while a turn runs or before the first. */
 export type TurnSummary = { seconds: number; steps: number; failed: number };
 
-/** The reply with no preview standing (a preview is never promoted). The same array when none stands. */
-function dropPreview(messages: Message[]): Message[] {
-  return messages.some((m) => m.preview !== undefined)
-    ? messages.map(withoutPreview)
-    : messages;
-}
 function withoutPreview(m: Message): Message {
   if (m.preview === undefined) return m;
   const rest = { ...m };
   delete rest.preview;
+  delete rest.withdrawn;
   return rest;
+}
+
+/** The latest reply, even when a prompt queued mid-turn follows it. */
+function lastAssistantIndex(messages: readonly Message[]): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "assistant") return i;
+  }
+  return -1;
 }
 
 export type Connection = "connecting" | "open" | "closed" | "failed" | "terminal";
@@ -433,16 +437,27 @@ function withoutMarks(m: Message): Message {
   delete rest.incomplete;
   delete rest.failure;
   delete rest.failureDetail;
+  delete rest.cut;
   return rest;
 }
 
-/** Mark the running turn's reply: the latest assistant message, even when a prompt queued mid-turn follows it. */
-function markLastAssistant(messages: Message[], failure?: TurnFailureReason, failureDetail?: FailureClass): Message[] {
+/** Mark the running turn's reply incomplete, keeping its standing preview unless the turn failed. */
+export function markLastAssistant(messages: Message[], failure?: TurnFailureReason, failureDetail?: FailureClass, failed = failure !== undefined): Message[] {
   const marker = { incomplete: true, ...(failure && { failure, ...(failureDetail && { failureDetail }) }) };
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === "assistant") return messages.map((m, j) => (j === i ? { ...m, ...marker } : m));
-  }
-  return [...messages, { id: `failed-${messages.length}`, role: "assistant", text: "", ...marker }];
+  const at = lastAssistantIndex(messages);
+  if (at < 0) return [...messages, { id: `failed-${messages.length}`, role: "assistant", text: "", ...marker }];
+  return messages.map((m, i) => {
+    if (i !== at) return m;
+    const reply = { ...withoutPreview(m), ...marker };
+    if (failed && m.cut !== undefined) {
+      reply.text = m.text.slice(0, m.cut);
+      delete reply.cut;
+    } else if (m.preview !== undefined && !failed) {
+      reply.text = m.text + m.preview;
+      reply.cut = m.text.length;
+    }
+    return reply;
+  });
 }
 
 /**
@@ -500,13 +515,15 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     : s.steps;
   // A recorded failure overrides a clean stop reason (fail closed) and any later "interrupted" cause.
   const failed = s.failure !== null;
+  const reply = s.messages[lastAssistantIndex(s.messages)];
+  // An unconfirmed suffix is not a whole reply, even if the engine ended cleanly.
+  const cut = reply?.preview !== undefined || reply?.cut !== undefined;
   // The first reply on a new model: a failure with no words and no steps is told as the model's.
-  const reply = [...s.messages].reverse().find((m) => m.role === "assistant" || m.role === "user");
-  const silent = s.stepTotal === 0 && (reply?.role !== "assistant" || (reply.text === "" && reply.preview === undefined));
+  const silent = s.stepTotal === 0 && (reply?.text ?? "") === "" && reply?.preview === undefined;
   return {
     ...(s.switched && { switched: null, ...(failed && silent && { unanswered: s.switched }) }),
     running: false,
-    turnOwner: [...s.messages].reverse().find((m) => m.role === "assistant")?.id ?? null,
+    turnOwner: reply?.id ?? null,
     turnStartedAt: null,
     steps,
     phase: null,
@@ -521,11 +538,10 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
     approvalOutcome: null,
     stopSent: false,
     stoppedByYou: !failed && !clean && s.stopSent && stopReason === "interrupted",
-    lastEnd: failed ? "failed" : clean ? "clean" : "interrupted",
-    // A preview still standing is dropped, never promoted to the reply, and its reply reads as incomplete.
-    messages: clean && !failed && !s.resumed && !s.messages.some((m) => m.preview !== undefined)
+    lastEnd: failed ? "failed" : clean && !cut ? "clean" : "interrupted",
+    messages: clean && !failed && !s.resumed && !cut
       ? s.messages
-      : markLastAssistant(dropPreview(s.messages), s.failure ?? undefined, s.failureDetail ?? undefined),
+      : markLastAssistant(s.messages, s.failure ?? undefined, s.failureDetail ?? undefined, failed || stopReason === "error"),
   };
 }
 
@@ -726,7 +742,7 @@ export function createTaskStore(): TaskStore {
     addUser: (text, promptStatus, note, earlier, files, promptId) => {
       const id = nextId();
       const message: Message = { id, role: "user", text, ...(promptId && { promptId }), ...(promptId && promptStatus === "pending" && { awaitingWrite: true }), ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
-      set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null }));
+      set((s) => ({ messages: [...s.messages, message], dropped: false, error: null, switchFailure: null, unanswered: null }));
       return id;
     },
     settlePrompt: (id, promptStatus) => set((s) => ({
@@ -789,9 +805,8 @@ export function createTaskStore(): TaskStore {
       set((s) => {
         switch (event.type) {
           case "turn_started": {
-            const tail = s.messages[s.messages.length - 1];
-            // A socket that attached mid-turn is told the turn that was running when it dropped: it continues that reply.
-            const resumed = s.dropped && tail?.role === "assistant" ? tail : null;
+            // A socket replays a running turn; a newly sent prompt clears this drop marker in addUser.
+            const resumed = s.dropped && lastAssistantIndex(s.messages) >= 0;
             // A second turn_started means the earlier turn's end was lost: end it, marked incomplete.
             const ended = endTurn(s, false, undefined, now);
             const base = ended.messages ?? s.messages;
@@ -805,7 +820,7 @@ export function createTaskStore(): TaskStore {
               stepFailed: 0,
               stepInterrupted: 0,
               replyFinal: false,
-              resumed: resumed !== null,
+              resumed,
               dropped: false,
               turnSummary: null,
               turnOwner: null,
@@ -823,28 +838,32 @@ export function createTaskStore(): TaskStore {
               error: null,
               // A new turn's steps are new: an earlier turn's helpers lose their text and their step (nothing joins them to a card any more).
               // A turn replayed to a reattached socket is the same turn, so its helpers keep both.
-              helpers: resumed !== null ? stopHelpers(s.helpers, now) : stopHelpers(s.helpers, now).map((h) => (h.step === null && h.description === null && h.prompt === null && h.answer === null ? h : { ...h, step: null, description: null, prompt: null, answer: null })),
+              helpers: resumed ? stopHelpers(s.helpers, now) : stopHelpers(s.helpers, now).map((h) => (h.step === null && h.description === null && h.prompt === null && h.answer === null ? h : { ...h, step: null, description: null, prompt: null, answer: null })),
               showStepRequest: null,
               // The reply keeps its incomplete mark when it is continued: text said during the outage is not recovered.
               messages: resumed ? s.messages : [...base, { id: nextId(), role: "assistant", text: "" }],
             };
           }
           case "text": {
-            const last = s.messages[s.messages.length - 1];
+            const at = s.running ? lastAssistantIndex(s.messages) : s.messages.length - 1;
+            const last = s.messages[at];
             if (!last || last.role !== "assistant") {
               return { replyFinal: true, resumed: false, phase: null, messages: [...s.messages, { id: nextId(), role: "assistant", text: event.text }] };
             }
-            // The authoritative text replaces the preview it was streamed as; a delta that follows is a late one.
-            // After a reattach it is the first authoritative text since the outage: the reply is whole again (until the turn says otherwise).
-            return { replyFinal: true, resumed: false, phase: null, messages: [...s.messages.slice(0, -1), { ...(s.resumed ? withoutMarks(withoutPreview(last)) : withoutPreview(last)), text: last.text + event.text }] };
+            // After reattach the first authoritative text replaces the kept suffix, not earlier confirmed segments.
+            const text = (s.resumed && last.cut !== undefined ? last.text.slice(0, last.cut) : last.text) + event.text;
+            const reply = { ...(s.resumed ? withoutMarks(withoutPreview(last)) : withoutPreview(last)), text };
+            return { replyFinal: true, resumed: false, phase: null, messages: s.messages.map((m, i) => i === at ? reply : m) };
           }
           case "text_delta": {
             if (!s.running || s.replyFinal || s.resumed) return {};
-            const last = s.messages[s.messages.length - 1];
-            if (!last || last.role !== "assistant") {
+            const at = lastAssistantIndex(s.messages);
+            const last = s.messages[at];
+            if (!last) {
               return { phase: null, messages: [...s.messages, { id: nextId(), role: "assistant", text: "", preview: event.text }] };
             }
-            return { phase: null, messages: [...s.messages.slice(0, -1), { ...last, preview: (last.preview ?? "") + event.text }] };
+            const reply = { ...withoutPreview(last), preview: (last.withdrawn ? "" : last.preview ?? "") + event.text };
+            return { phase: null, messages: s.messages.map((m, i) => i === at ? reply : m) };
           }
           case "turn_phase":
             // Only `plan` is shown; any other phase (or none running) just clears it.
@@ -853,8 +872,14 @@ export function createTaskStore(): TaskStore {
             // A call the bridge hides still opens the next segment of the reply: its deltas are live again.
             // It also ends a phase report: the next report (the bridge sends it right after this) sets it again.
             return { ...(s.replyFinal && { replyFinal: false }), ...(s.phase !== null && { phase: null }) };
-          case "text_delta_reset":
-            return s.messages.some((m) => m.preview !== undefined) ? { messages: dropPreview(s.messages) } : {};
+          case "text_delta_reset": {
+            const at = lastAssistantIndex(s.messages);
+            const reply = s.messages[at];
+            if (reply?.preview === undefined || reply.withdrawn) return {};
+            // Stop withdraws the attempt without hiding it; a retry, if any, starts from scratch.
+            const reset = s.stopSent ? { ...reply, withdrawn: true as const } : withoutPreview(reply);
+            return { messages: s.messages.map((m, i) => i === at ? reset : m) };
+          }
           case "tool_started": {
             if (!s.running || s.steps.some((st) => st.id === event.id)) return {};
             const step: Step = { id: event.id, name: event.name, ...(event.detail && { detail: event.detail }), ...(event.command !== undefined && { command: event.command }), status: "running", startedAt: now, endedAt: null };

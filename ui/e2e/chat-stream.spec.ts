@@ -96,17 +96,18 @@ test("Copy row is reachable by keyboard and shown on focus", async ({ page }) =>
   await shot(page, "05-copy-focused");
 });
 
-test("Stop sends an interrupt; its one interrupted ending drops the preview and says the reply is incomplete", async ({ page }) => {
+test("Stop sends an interrupt and keeps the withdrawn preview as incomplete text", async ({ page }) => {
   const { bridge } = await startTask(page);
   await expect(page.locator("[data-turn-status]")).toHaveText(/^Looking into it…/);
   bridge.push({ type: "text_delta", text: "Half a thought that never" });
   await expect(page.getByText("Half a thought that never")).toBeVisible();
   await page.getByRole("button", { name: "Stop" }).click();
   await expect.poll(() => bridge.sent.filter((c) => c.type === "interrupt").length).toBe(1);
-  // The host answers the interrupt with exactly one interrupted ending (the held turn is not also released).
+  bridge.push({ type: "text_delta_reset" });
   bridge.push({ type: "turn_ended", stop_reason: "interrupted" });
-  await expect(page.getByText("Half a thought that never")).toHaveCount(0);
-  await expect(page.getByText("No reply — interrupted before any text.")).toBeVisible();
+  await expect(page.getByText("Reply may be incomplete.")).toBeVisible();
+  await expect(page.getByText("Half a thought that never")).toBeVisible();
+  await expect(page.getByText("No reply — interrupted before any text.")).toHaveCount(0);
   expect(bridge.sent.filter((c) => c.type === "interrupt")).toHaveLength(1);
 });
 

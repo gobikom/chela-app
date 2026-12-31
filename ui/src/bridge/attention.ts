@@ -48,7 +48,7 @@ export function useTaskAttention(visible: boolean, interactive: boolean): Attent
 
 /**
  * The last whole assistant reply: its message id and first 140 characters. Empty text, and a reply marked incomplete (a
- * preview that was discarded, a failed or interrupted turn), are not replies; the walk goes on to the one before.
+ * cut, failed or interrupted turn), are not replies; the walk goes on to the one before.
  */
 export function settledReplyOf(messages: readonly { id: string; role: string; text: string; incomplete?: boolean }[]): { id: string; text: string } | null {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -63,7 +63,7 @@ export function settledReplyOf(messages: readonly { id: string; role: string; te
 /**
  * `useTaskAttention` plus what is unseen, kept apart: the marker that drives `attention` (a problem outranks a reply),
  * and the ids of the settled assistant replies not seen yet. A background failure or an approval never erases an unseen
- * reply, and a turn that ends with no whole reply (a discarded preview) adds none.
+ * reply, and a turn that ends with no whole reply adds none.
  */
 export function useTaskAttentionDetail(visible: boolean, interactive: boolean): { attention: Attention | null; unseen: Unseen | null; unseenReplies: readonly string[] } {
   const waiting = useOwner((s) => approvalWaiting(s, interactive));

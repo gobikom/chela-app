@@ -66,7 +66,7 @@ const CopyResultContext = createContext<() => (result: CopyResult) => void>(() =
 /** The running or last turn, for the last reply (#467): its tool steps, the status line to show (#481) and whether chela waits on the person. */
 type Turn = { owner: string | null; steps: Step[]; summary: TurnSummary | null; running: boolean; since: number | null; status: TurnStatusView | null; waiting: boolean; clean: boolean };
 const TurnContext = createContext<Turn | null>(null);
-/** The reply being written: the message it belongs to and what chela has sent of it so far (a preview, never the reply itself). */
+/** The reply being written: the message it belongs to and its unconfirmed text so far. */
 const PreviewContext = createContext<{ id: string; text: string } | null>(null);
 
 /** Reduced motion is read when the reply is drawn, so a change in System Settings applies to the next one. */
@@ -207,7 +207,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const savedNotice = seeded ? savedPromptNotice(prompt) : null;
   const notWritten = seeded ? savedNotice === "never-sent" : neverSent(prompt);
   const unsure = seeded ? savedNotice === "unknown" : promptStatus === "unknown";
-  // The turn's steps sit above the text of the last reply; the copy row waits until that reply is whole.
+  // The turn's steps sit above the text of the last reply; the copy row waits until the reply stops streaming.
   // After the turn ended, the summary stays with the reply it belongs to, even when a later message (a refused prompt) follows it.
   const id = useAuiState((s) => s.message.id);
   const lastReply = !user && turn !== null && (turn.running || turn.owner === null ? isLast : id === turn.owner);

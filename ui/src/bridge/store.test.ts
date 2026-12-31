@@ -1000,28 +1000,90 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(parseEvent('{"type":"activity","category":"action_blocked"}')).toEqual({ type: "activity", category: "action_blocked" });
   });
 
-  it("T-U4: a reset clears the preview and keeps committed text", () => {
+  it("T-U4: reset without Stop discards the old attempt; retry deltas start from scratch", () => {
     apply({ type: "turn_started" });
     apply({ type: "text", text: "kept" });
+    apply({ type: "reply_continues" });
     apply({ type: "text_delta", text: "gone" });
+    expect(reply().preview).toBe("gone");
     apply({ type: "text_delta_reset" });
     expect(reply()).toMatchObject({ text: "kept" });
     expect(reply().preview).toBeUndefined();
     const before = useStore.getState().messages;
     apply({ type: "text_delta_reset" });
     expect(useStore.getState().messages).toBe(before);
+    apply({ type: "text_delta", text: " retry" });
+    expect(reply().preview).toBe(" retry");
   });
 
-  it("T-U5: a turn that ends with a preview standing drops it and reads as incomplete", () => {
+  it("T-U5: Stop keeps the withdrawn preview visible until interrupted, then keeps it as incomplete text", () => {
     apply({ type: "turn_started" });
+    apply({ type: "text", text: "First. " });
+    apply({ type: "reply_continues" });
     apply({ type: "text_delta", text: "never confirmed" });
+    useStore.getState().addUser("next", "queued");
+    useStore.getState().noteStop();
+    apply({ type: "text_delta_reset" });
+    const before = useStore.getState().messages[0]!;
+    expect(before).toMatchObject({ text: "First. ", preview: "never confirmed" });
     apply({ type: "turn_ended", stop_reason: "interrupted" });
-    expect(reply()).toMatchObject({ text: "", incomplete: true });
-    expect(reply().preview).toBeUndefined();
+    const state = useStore.getState();
+    expect(state.messages[0]).toEqual({ id: before.id, role: "assistant", text: "First. never confirmed", incomplete: true, cut: 7 });
+    expect(state.turnOwner).toBe(before.id);
+    expect(state.stoppedByYou).toBe(true);
+    apply({ type: "turn_started" });
+    apply({ type: "text", text: "New reply." });
+    expect(reply().text).toBe("New reply.");
+    expect(useStore.getState().messages[0]).toBe(state.messages[0]);
+  });
+
+  it.each(["interrupted", "done"])("keeps a standing preview without a reset at %s", (stop_reason) => {
     apply({ type: "turn_started" });
     apply({ type: "text_delta", text: "lost message" });
-    apply({ type: "turn_ended", stop_reason: "done" });
+    apply({ type: "turn_ended", stop_reason });
+    expect(reply()).toMatchObject({ text: "lost message", incomplete: true, cut: 0 });
+    expect(reply().preview).toBeUndefined();
+    expect(useStore.getState().lastEnd).toBe("interrupted");
+  });
+
+  it.each([false, true])("a new attempt replaces a withdrawn preview (authoritative: %s)", (authoritative) => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "old attempt" });
+    useStore.getState().noteStop();
+    apply({ type: "text_delta_reset" });
+    if (authoritative) {
+      apply({ type: "text", text: "new attempt" });
+    } else {
+      apply({ type: "text_delta", text: "new" });
+      apply({ type: "text_delta", text: " attempt" });
+      expect(reply().preview).toBe("new attempt");
+    }
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(reply()).toMatchObject({ text: "new attempt", incomplete: true });
+    expect(reply().withdrawn).toBeUndefined();
+  });
+
+  it.each([false, true])("a failed turn does not keep its preview (reset: %s)", (reset) => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "discard this" });
+    if (reset) {
+      useStore.getState().noteStop();
+      apply({ type: "text_delta_reset" });
+    }
+    apply({ type: "turn_failed", reason: "unknown" });
+    apply({ type: "turn_ended", stop_reason: "interrupted" });
+    expect(reply()).toMatchObject({ text: "", incomplete: true, failure: "unknown" });
+    expect(reply().preview).toBeUndefined();
+    expect(reply().cut).toBeUndefined();
+    expect(useStore.getState().lastEnd).toBe("failed");
+  });
+
+  it("an error end alone also discards the preview", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "discard this" });
+    apply({ type: "turn_ended", stop_reason: "error" });
     expect(reply()).toMatchObject({ text: "", incomplete: true });
+    expect(reply().cut).toBeUndefined();
   });
 
   it("tracks a step from running to ok / error, keeping the bridge's detail and a search's match count (never any output)", () => {
@@ -1177,6 +1239,44 @@ describe("streamed reply and tool steps (#467)", () => {
     // A clean ending with no message since the reattach does not make the reply look whole.
     apply({ type: "turn_ended", stop_reason: "done" }, 6000);
     expect(useStore.getState().messages[before - 1]).toMatchObject({ incomplete: true });
+  });
+
+  it.each([false, true])("reattaches to the same cut reply without doubling it (Stop: %s)", (stop) => {
+    apply({ type: "turn_started" });
+    apply({ type: "text", text: "A. " });
+    apply({ type: "reply_continues" });
+    apply({ type: "text_delta", text: "B" });
+    const id = reply().id;
+    useStore.getState().addUser("next", "queued");
+    useStore.getState().setConnection("closed");
+    expect(useStore.getState().messages[0]).toMatchObject({ id, text: "A. B", cut: 3, incomplete: true });
+    useStore.getState().setConnection("open");
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "ignored" });
+    expect(useStore.getState().messages).toHaveLength(2);
+    expect(useStore.getState().messages[0]?.preview).toBeUndefined();
+    if (stop) {
+      useStore.getState().noteStop();
+      apply({ type: "text_delta_reset" });
+      apply({ type: "turn_ended", stop_reason: "interrupted" });
+      expect(useStore.getState().messages[0]).toMatchObject({ id, text: "A. B", cut: 3, incomplete: true });
+      expect(useStore.getState().stoppedByYou).toBe(true);
+    } else {
+      apply({ type: "text", text: "B, confirmed." });
+      apply({ type: "turn_ended", stop_reason: "done" });
+      expect(useStore.getState().messages[0]).toEqual({ id, role: "assistant", text: "A. B, confirmed." });
+    }
+  });
+
+  it("a prompt sent after reconnect starts a new reply rather than replacing a cut reply", () => {
+    apply({ type: "turn_started" });
+    apply({ type: "text_delta", text: "original" });
+    useStore.getState().setConnection("closed");
+    useStore.getState().setConnection("open");
+    useStore.getState().addUser("new prompt");
+    apply({ type: "turn_started" });
+    apply({ type: "text", text: "new reply" });
+    expect(useStore.getState().messages.map((m) => m.text)).toEqual(["original", "new prompt", "new reply"]);
   });
 
   it("an authoritative text after the reattach makes the reply whole again", () => {

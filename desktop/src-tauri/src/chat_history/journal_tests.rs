@@ -94,6 +94,89 @@ fn kept(store: &Store, n: u32) -> Entry {
 }
 
 #[test]
+fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    let n = 587;
+    assert_eq!(open(&mut writer, n), None);
+    let mut prompt = user("same words", 1_001);
+    prompt.id = Some(id(1));
+    assert_eq!(put(&mut writer, n, prompt, false), None);
+    assert_eq!(put(&mut writer, n, reply("เริ่ม", 1_002), false), None);
+    assert_eq!(
+        put(&mut writer, n, turn(End::Interrupted, 1_003), false),
+        None
+    );
+    let mut whole = user("same words", 1_004);
+    whole.id = Some(id(2));
+    assert_eq!(put(&mut writer, n, whole, false), None);
+    assert_eq!(put(&mut writer, n, reply("เสร็จ", 1_005), false), None);
+    assert_eq!(put(&mut writer, n, turn(End::Clean, 1_006), false), None);
+    let mut open_prompt = user("open prompt", 1_007);
+    open_prompt.id = Some(id(3));
+    assert_eq!(put(&mut writer, n, open_prompt, false), None);
+    let replayed = || read(&journal_path(&store, n), &id(n)).unwrap();
+    let before = replayed();
+    assert_eq!(before.messages[5].text, "");
+    assert!(before.messages[5].incomplete);
+
+    let mut page = chat(n, 2_000);
+    page.messages = vec![
+        user_message("same words".into(), None),
+        assistant_message(String::new(), true),
+    ];
+    let merge = |page: &Entry, prompt_id| {
+        replayed().with_page(
+            page,
+            &resume::PagePart {
+                whole: false,
+                prompt_ids: vec![prompt_id, None],
+                unsure_prompt_ids: Default::default(),
+            },
+        )
+    };
+    for (prompt_id, text, incomplete, at, expected) in [
+        (Some(id(1)), "เริ่มแล้ว", true, 1, "เริ่มแล้ว"),
+        (Some(id(1)), "ต่างออกไป", true, 1, "เริ่ม"),
+        (Some(id(1)), "เริ่ม", true, 1, "เริ่ม"),
+        (Some(id(1)), "เริ่มแล้ว", false, 1, "เริ่ม"),
+        (Some(id(2)), "เสร็จแล้ว", true, 3, "เสร็จ"),
+        (Some(id(99)), "เริ่มแล้ว", true, 1, "เริ่ม"),
+        (None, "เริ่มแล้ว", true, 1, "เริ่ม"),
+    ] {
+        page.messages[1] = assistant_message(text.into(), incomplete);
+        let merged = merge(&page, prompt_id);
+        assert_eq!(merged[at].text, expected);
+        assert_eq!(merged[at].incomplete, at == 1);
+        assert_eq!(
+            merged.iter().filter(|m| m.role == Role::Assistant).count(),
+            3
+        );
+    }
+    page.messages = vec![
+        user_message("open prompt".into(), None),
+        assistant_message("กำลังตอบ".into(), true),
+    ];
+    assert!(
+        store
+            .put_part(
+                &mut State::new(),
+                &page,
+                &resume::PagePart {
+                    whole: false,
+                    prompt_ids: vec![Some(id(3)), None],
+                    unsure_prompt_ids: Default::default(),
+                },
+                |_| None,
+            )
+            .is_ok()
+    );
+    let saved = kept(&store, n);
+    assert_eq!(saved.messages[5].text, "กำลังตอบ");
+    assert!(saved.messages[5].incomplete);
+}
+
+#[test]
 fn a_chat_still_open_when_the_process_died_comes_back_as_a_kept_chat() {
     let (_tmp, store) = tmp();
     let mut writer = core(&store);

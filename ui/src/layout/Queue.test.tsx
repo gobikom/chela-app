@@ -2,7 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearHistory, dismissHistoryNotice, dismissRestored, labelHistory, listHistory, putHistory, quitReady, removeHistory } from "../bridge/chat-history";
+import { clearHistory, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, putHistory, quitReady, removeHistory } from "../bridge/chat-history";
+import { TERMINAL_DRAIN_MS } from "../bridge/client";
 import i18n from "../i18n";
 import { MAX_PROMPT_WIRE_BYTES } from "../bridge/prompt-limit";
 import en from "../i18n/en.json";
@@ -232,6 +233,55 @@ it.each(["close", "quit"])("what still waits is in the chat saved at %s, marked 
       expect(message).not.toHaveTextContent(en["chat.prompt_unknown"]);
       expect(message).not.toHaveTextContent(en["chat.incomplete"]);
     }
+  }
+});
+
+it.each([["close", false], ["close", true], ["quit", true]] as const)("%s saves the visible preview while running (queued: %s)", async (how, queued) => {
+  const world = app();
+  const u = userEvent.setup();
+  world.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, history_id: "a".repeat(32) });
+  await replying(world, u);
+  world.frame({ type: "text_delta", text: "คำตอบบางส่วน\n" });
+  const visible = (await world.panel().findByText("คำตอบบางส่วน")).textContent!;
+  if (queued) await u.type(world.box(), "waiting{Enter}");
+
+  // Only the drain timer: the reply is revealed frame by frame, and faked frames would stay pending into the next case.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    if (how === "quit") {
+      act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
+    } else {
+      fireEvent.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
+      if (queued) fireEvent.click(within(screen.getByRole("dialog", { name: en["queue.close_title"] })).getByRole("button", { name: en["queue.close_confirm"] }));
+      act(() => world.management.frame({ type: "result", operation: "close", id: first, disposition: "accepted" }));
+      act(() => world.management.frame({ type: "snapshot", tasks: [] }));
+    }
+    expect(putHistory).not.toHaveBeenCalled();
+    // No tail or turn end: drive the drain deadline, without dropping the task socket first.
+    await act(() => vi.advanceTimersByTimeAsync(TERMINAL_DRAIN_MS));
+    expect(putHistory).toHaveBeenCalledTimes(1);
+    const [entry, , part] = vi.mocked(putHistory).mock.calls[0]!;
+    expect(part).toMatchObject({ whole: false, promptIds: [world.prompts()[0]!.prompt_id, null, ...(queued ? [expect.any(String)] : [])] });
+    expect(entry.messages).toEqual([
+      expect.objectContaining({ role: "user", text: "first" }),
+      { role: "assistant", text: visible, incomplete: true },
+      ...(queued ? [{ role: "user", text: "waiting", promptStatus: "pending", incomplete: true }] : []),
+    ]);
+    expect(world.prompts()).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+  if (how === "close") {
+    // The closed view reads the chat back from the host.
+    vi.mocked(getHistory).mockResolvedValue({ ...vi.mocked(putHistory).mock.calls[0]![0], truncated: false } as unknown as Awaited<ReturnType<typeof getHistory>>);
+    await u.click(document.querySelector<HTMLElement>("[data-closed-task]")!);
+    const reply = within(await waitFor(() => {
+      const card = document.querySelector<HTMLElement>('[data-closed-message="assistant"]');
+      expect(card).not.toBeNull();
+      return card!;
+    }));
+    expect(reply.getByText("คำตอบบางส่วน")).toBeVisible();
+    expect(reply.getByText(en["chat.incomplete"])).toBeVisible();
   }
 });
 
