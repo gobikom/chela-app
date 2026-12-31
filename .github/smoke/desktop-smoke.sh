@@ -58,6 +58,8 @@
 #                P1 samples the GTK preference after paint, not WebKit pixels. N1/N2 skip the hold
 #                and reassert: wrong final GTK preference and wrong paint, with no echo.
 #                Included in the full run; set CHELA_APP_SMOKE_ONLY=theme-portal to run it alone.
+# Two parts, so CI can run them side by side (#583): CHELA_APP_SMOKE_PART=1 is theme-portal and the full-pipe
+# regression, =2 is every scenario after them. Unset or empty runs everything; any other value fails.
 # Rule: every assertion of ABSENCE runs only after a positive readiness signal from the code path under
 # test, in the same run, and before the app is killed.
 # Also: healthz, a no-token upgrade is 401, no token-shaped string in logs or webview data.
@@ -67,6 +69,9 @@ T=$(mktemp -d "${RUNNER_TEMP:-/tmp}/chela-smoke.XXXXXXXX") || exit 1
 BIN=target/debug/chela-app
 SENV=() # extra `env` arguments for start() (e.g. -u VAR, NAME=value); empty = the exported environment
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
+PART=${CHELA_APP_SMOKE_PART:-}
+case "$PART" in "" | 1 | 2) ;; *) fail "CHELA_APP_SMOKE_PART is '$PART', want 1, 2 or empty" ;; esac
+case "$PART:${CHELA_APP_SMOKE_ONLY:-}" in 2:?*) fail "part 2 does not hold the theme-portal arm" ;; esac
 # Only a successful search with no match (grep exit 1) proves stderr is panic-free.
 check_panic() {
   local rc=0
@@ -190,6 +195,7 @@ waitfor() {
   return 1
 }
 
+if [ "$PART" != 2 ]; then
 # Run the theme arm first so a later scenario cannot mask its result.
 [ -f "$HERE/desktop-theme-portal.sh" ] && [ -r "$HERE/desktop-theme-portal.sh" ] ||
   fail "theme-portal: could not source theme arm"
@@ -204,6 +210,11 @@ notice_scope=managed
 [ "${CHELA_APP_LOCAL_MULTI_SMOKE:-}" != 1 ] || notice_scope=managed-multi
 python3 "$HERE/full-stderr.py" "$BIN" "$T" "$notice_scope" ||
   fail "full-stderr: native Close/Quit regression"
+fi # part 1
+if [ "$PART" = 1 ]; then
+  echo "smoke all ok (part 1 of 2)"
+  exit 0
+fi
 
 graceful close close
 graceful quit quit
@@ -471,4 +482,4 @@ echo "smoke reload ok ($got)"
 if [ "${CHELA_APP_LOCAL_MULTI_SMOKE:-}" = 1 ]; then
   source "$HERE/desktop-multiple-tasks.sh"
 fi
-echo "smoke all ok"
+echo "smoke all ok${PART:+ (part $PART of 2)}"
