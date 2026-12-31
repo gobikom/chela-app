@@ -691,3 +691,170 @@ async fn a_hurried_safety_change_replaces_the_child_and_settles_the_goal_change_
     assert_eq!(recorded[2]["name"], "goal");
     assert_eq!(recorded[2]["args"], "");
 }
+
+/// Without "change now" a new level waits for the goal change, which is answered first.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_safety_change_waits_for_an_open_goal_change() {
+    use chela_bridge::wire::SandboxPreset::ReadOnly;
+    use support::rig_with_safety_start;
+
+    let rig = rig_with_safety_start(
+        &format!(
+            "{HELPERS}\n{}",
+            r#"
+        second=
+        for a in "$@"; do [ "$a" = read-only ] && second=1; done
+        while :; do
+          record
+          case "$line" in
+            *'"args":""'*)
+              [ "$second" = 1 ] || gate start
+              printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id" ;;
+            *'"name":"goal"'*)
+              gate answer
+              printf '{"type":"goal_state","input_id":"%s","state":"set","text":"Sort photos","saved":true}\n' "$id" ;;
+          esac
+          printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}'
+        done
+        "#
+        ),
+        SAFETY_START,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    assert_eq!(rig.recorded_count(1).await.len(), 1);
+    rig.release("start");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    assert_eq!(
+        frame_until(&mut ws, deadline, |frame| frame["type"] == "goal")
+            .await
+            .expect("goal event"),
+        no_goal()
+    );
+    send(
+        &mut ws,
+        r#"{"type":"set_goal","request":"r1","text":"Sort photos"}"#,
+    )
+    .await;
+    let recorded = rig.recorded_count(2).await;
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[1]["args"], "Sort photos");
+
+    rig.driver_command(UiCommand::SetSafety {
+        sandbox: ReadOnly,
+        ask: false,
+        confirm_allow_all: false,
+        tighten: false,
+        id: Some(1),
+    })
+    .await;
+    // Its answer proves the driver has already dealt with the safety change before it.
+    rig.driver_command(UiCommand::SetGoal {
+        request: "r2".into(),
+        text: serde_json::from_value(json!("Sort music")).unwrap(),
+        generation: 0,
+    })
+    .await;
+
+    let mut results = Vec::new();
+    loop {
+        let frame = next_until(&mut ws, deadline)
+            .await
+            .expect("the safety change");
+        if frame["type"] == "safety_changed" {
+            break;
+        }
+        if frame["type"] == "goal_result" {
+            if frame["request"] == "r2" {
+                rig.release("answer");
+            }
+            results.push(frame);
+        }
+    }
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0]["request"], "r2");
+    assert_eq!(results[1], result("r1", "done"));
+}
+
+#[tokio::test]
+async fn closing_the_task_settles_an_open_goal_change_as_unknown() {
+    let rig = capable(
+        r#"
+        while :; do
+          record
+          case "$line" in
+            *'"args":""'*)
+              gate start
+              printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+              printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}' ;;
+          esac
+        done
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    rig.release("start");
+    assert_eq!(next(&mut ws).await, no_goal());
+    send(
+        &mut ws,
+        r#"{"type":"set_goal","request":"open","text":"Sort photos"}"#,
+    )
+    .await;
+    assert_eq!(rig.recorded_count(2).await.len(), 2);
+
+    let mut events = rig.events().subscribe();
+    rig.finish().await;
+    let mut results = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        let event = serde_json::to_value(event).unwrap();
+        if event["type"] == "goal_result" {
+            results.push(event);
+        }
+    }
+    assert_eq!(results, [result("open", "unknown")]);
+}
+
+#[tokio::test]
+async fn a_page_that_attaches_later_is_told_how_the_last_change_ended() {
+    let rig = capable(
+        r#"
+        while :; do
+          record
+          case "$line" in
+            *'"args":""'*)
+              gate start
+              printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id" ;;
+            *)
+              printf '{"type":"goal_state","input_id":"%s","state":"set","text":"Sort photos","saved":true}\n' "$id" ;;
+          esac
+          printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}'
+        done
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    assert!(info(&mut ws).await.get("goal_result").is_none());
+    rig.release("start");
+    assert_eq!(next(&mut ws).await, no_goal());
+    send(
+        &mut ws,
+        r#"{"type":"set_goal","request":"r1","text":"Sort photos"}"#,
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        frame_until(&mut ws, deadline, |frame| frame["type"] == "goal_result")
+            .await
+            .expect("goal_result"),
+        result("r1", "done")
+    );
+    drop(ws);
+    let mut ws = attach_when_free(&rig).await;
+    assert_eq!(
+        info(&mut ws).await["goal_result"],
+        json!({"request":"r1","code":"done"})
+    );
+}
