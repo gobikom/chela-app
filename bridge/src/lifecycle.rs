@@ -10,16 +10,17 @@ use crate::{
     changes::ChangedFiles,
     child_owner::{Observer, Slot, Terminal, Watched},
     protocol::{
-        CompactCode, CompactResult, GoalResult, GoalResultCode, ModelSwitchCode, PromptFate,
-        SafetyLevel, SafetyOutcome, SteerCode, SteerResult, StopReason, Ticket, UiCommand, UiEvent,
-        valid_prompt,
+        BackgroundStopCode, CompactCode, CompactResult, GoalResult, GoalResultCode,
+        ModelSwitchCode, PromptFate, SafetyLevel, SafetyOutcome, SteerCode, SteerResult,
+        StopReason, Ticket, UiCommand, UiEvent, valid_prompt,
     },
     safety::{Background, Fresh, LaunchFailed, Relaunch, Replaceable, Safety, SessionId},
     session::{
-        AUTO_DENY_PREFIX, COMPACT_FRAME_PREFIX, GOAL_FRAME_PREFIX, MODEL_FRAME_PREFIX, ReplyError,
+        AUTO_DENY_PREFIX, BG_FRAME_PREFIX, BG_STOP_FRAME_PREFIX, BackgroundStopPlan,
+        COMPACT_FRAME_PREFIX, GOAL_FRAME_PREFIX, MODEL_FRAME_PREFIX, ReplyError,
         STEER_FRAME_PREFIX, Session,
     },
-    start_lists::{Lists, can_compact, can_goal, can_steer, lists_from_start},
+    start_lists::{Lists, can_bg, can_bg_stop, can_compact, can_goal, can_steer, lists_from_start},
     usage::Usage,
     wire::{Events, Input, SandboxPreset, Wire},
 };
@@ -210,6 +211,7 @@ impl TaskInfo {
             goal: None,
             goal_request: None,
             goal_result: None,
+            background: None,
         }
     }
 }
@@ -303,6 +305,10 @@ pub(crate) struct Published {
     pub(crate) can_compact: bool,
     /// This chela lists `goal` in `process_start.commands`.
     pub(crate) can_goal: bool,
+    /// This chela lists `bg` in `process_start.commands`.
+    pub(crate) can_bg: bool,
+    /// This chela lists `bg_stop` in `process_start.commands`.
+    pub(crate) can_bg_stop: bool,
     pub(crate) can_steer: bool,
     /// Fences compact, steer and goal across pending Safety changes and replacement children.
     pub(crate) compact_generation: u64,
@@ -316,6 +322,8 @@ fn published(info: &TaskInfo, approval_channel: bool, counts: Counts, lists: &Li
         switch_from: lists.switch_from.clone(),
         can_compact: lists.can_compact,
         can_goal: lists.can_goal,
+        can_bg: lists.can_bg,
+        can_bg_stop: lists.can_bg_stop,
         can_steer: lists.can_steer,
         compact_generation: 0,
     }
@@ -468,7 +476,30 @@ pub fn spawn_with_preview_limits(
     slots: &'static std::sync::atomic::AtomicUsize,
     wait: Duration,
 ) -> Handle {
-    spawn_task(wire, info, root, slots, wait, None, None, None)
+    spawn_task(
+        wire,
+        info,
+        root,
+        slots,
+        wait,
+        None,
+        None,
+        None,
+        BackgroundPoll::default(),
+    )
+}
+
+/// [`spawn_with_preview_limits`] with the background poll intervals chosen by a test.
+#[doc(hidden)]
+pub fn spawn_with_preview_limits_and_poll(
+    wire: Wire,
+    info: TaskInfo,
+    root: Option<PathBuf>,
+    slots: &'static std::sync::atomic::AtomicUsize,
+    wait: Duration,
+    bg_poll: BackgroundPoll,
+) -> Handle {
+    spawn_task(wire, info, root, slots, wait, None, None, None, bg_poll)
 }
 
 /// [`spawn`] for a task whose chela said the id of its conversation (never a bot's).
@@ -488,6 +519,7 @@ pub(crate) fn spawn_known(
         None,
         session,
         continuing,
+        BackgroundPoll::default(),
     )
 }
 
@@ -509,6 +541,7 @@ pub(crate) fn spawn_replaceable(
         Some(replaceable),
         session,
         continuing,
+        BackgroundPoll::default(),
     )
 }
 
@@ -522,6 +555,7 @@ fn spawn_task(
     replaceable: Option<Replaceable>,
     session: Option<SessionId>,
     continuing: Option<crate::journal::Continuation>,
+    bg_poll: BackgroundPoll,
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
     let preview = preview_pin(&wire.folder, info.sandbox, slots, wait);
@@ -601,6 +635,7 @@ fn spawn_task(
             journal,
             published: published_tx.clone(),
             safety: safety.clone(),
+            bg_poll,
         },
         changer,
     ));
@@ -663,6 +698,8 @@ struct Shared {
     journal: Option<Arc<crate::journal::Journal>>,
     published: watch::Sender<Published>,
     safety: watch::Sender<Option<UiEvent>>,
+    /// How often the driver asks for the background list (injectable for tests).
+    bg_poll: BackgroundPoll,
 }
 
 /// What the driver keeps to change a task's Safety level (#559).
@@ -768,6 +805,23 @@ enum Replaced {
 const TURN_LOOK: Duration = Duration::from_millis(100);
 /// The same between replies, while a change waits for a command.
 const COMMAND_LOOK: Duration = Duration::from_secs(1);
+
+/// How often the driver asks chela for its background list (`bg`): every 5 s while a reply
+/// runs or the last list was not empty, every second while a stop is under way.
+#[derive(Clone, Copy, Debug)]
+pub struct BackgroundPoll {
+    pub poll: Duration,
+    pub stop: Duration,
+}
+
+impl Default for BackgroundPoll {
+    fn default() -> Self {
+        Self {
+            poll: Duration::from_secs(5),
+            stop: Duration::from_secs(1),
+        }
+    }
+}
 
 /// Closes the running chela and starts it again at `to`, or else at `from`. The old one is seen
 /// to exit before another is started, so a chat never has two.
@@ -1316,6 +1370,8 @@ async fn drive(
     let mut session = session;
     session.set_agent_names(state.agents.clone());
     session.set_allow_all(state.allow_all);
+    session.set_bg_stop_supported(state.published.borrow().can_bg_stop);
+    let bg_poll = state.bg_poll;
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
     // The open turn (if any) with what it is compared against; the number of the latest turn;
     // and the prompts written whose turn has not started, each with its own baseline bound to
@@ -1535,6 +1591,13 @@ async fn drive(
                     goal_refusal(request.clone(), GoalResultCode::Unavailable);
                 }
                 false
+            } else if let UiCommand::StopBackground { request, target } = command {
+                emit(UiEvent::BackgroundStop {
+                    request: request.clone(),
+                    target: target.clone(),
+                    code: BackgroundStopCode::Unavailable,
+                });
+                false
             } else if let UiCommand::Steer { request, .. } = command {
                 let pending = state.turn.borrow().steer_request.as_ref() == Some(request);
                 if !pending {
@@ -1566,6 +1629,9 @@ async fn drive(
     let closing = || owner.upgrade().is_some_and(|slot| slot.closing());
     let mut goal_advertised = state.published.borrow().can_goal;
     let mut goal_show_due = goal_advertised;
+    let mut bg_advertised = state.published.borrow().can_bg;
+    let mut bg_due = bg_advertised;
+    let mut next_bg = None::<tokio::time::Instant>;
     loop {
         // Before anything more is read or written: nothing held or queued may start now.
         if closing() {
@@ -1599,6 +1665,32 @@ async fn drive(
                 }
             }
         }
+        // The background list is shown the same way: one optional show at a time, never work.
+        if bg_due
+            && bg_advertised
+            && !stopped
+            && session.bg_supported() != Some(false)
+            && !session.bg_show_waiting()
+            && let Some(claim) = exit.claim_command()
+        {
+            n += 1;
+            let frame = format!("{BG_FRAME_PREFIX}{n}");
+            session.bg_show_sent(frame.clone());
+            let body = json!({"name":"bg","args":""});
+            match input
+                .send_claimed(claim, "command", Some(&frame), body)
+                .await
+            {
+                Ok(()) => {
+                    bg_due = false;
+                }
+                Err(_) => {
+                    session.bg_show_failed(&frame);
+                    bg_due = false;
+                    tracing::warn!("background list command was not written");
+                }
+            }
+        }
         let waiting_change = changer
             .as_ref()
             .is_some_and(|c| c.safety.pending().is_some());
@@ -1624,12 +1716,35 @@ async fn drive(
             let at = tokio::time::Instant::now() + every;
             next_look.map_or(at, |next| next.min(at))
         });
+        let bg_every = if bg_advertised
+            && !stopped
+            && session.bg_supported() != Some(false)
+            && !session.bg_show_waiting()
+            && (session.is_active() || session.bg_stopping() || session.background_not_empty())
+        {
+            Some(if session.bg_stopping() {
+                bg_poll.stop
+            } else {
+                bg_poll.poll
+            })
+        } else {
+            None
+        };
+        next_bg = bg_every.map(|every| {
+            let at = tokio::time::Instant::now() + every;
+            next_bg.map_or(at, |next| next.min(at))
+        });
         tokio::select! {
             () = moved(&mut moves) => {}
             () = tokio::time::sleep_until(next_look.unwrap_or_else(tokio::time::Instant::now)),
                 if next_look.is_some() => {
                 next_look = None;
                 background.look();
+            }
+            () = tokio::time::sleep_until(next_bg.unwrap_or_else(tokio::time::Instant::now)),
+                if next_bg.is_some() => {
+                next_bg = None;
+                bg_due = true;
             }
             () = tokio::time::sleep_until(monitor_end.unwrap_or_else(tokio::time::Instant::now)),
                 if monitor_end.is_some() => {}
@@ -1733,6 +1848,9 @@ async fn drive(
                         denial_notice = Some(ui);
                         continue;
                     }
+                    if matches!(ui, UiEvent::BackgroundStop { .. }) {
+                        bg_due = true;
+                    }
                     if matches!(ui, UiEvent::AgentStopped { .. }) {
                         stopped = true;
                         seal_prompts();
@@ -1748,6 +1866,10 @@ async fn drive(
                 // A finished reply may have set the goal itself: ask again.
                 if ends_turn(&event) && !stopped {
                     goal_show_due = goal_advertised;
+                }
+                // The background list changes while a reply runs too: ask when a reply starts or ends.
+                if (starts || ends_turn(&event)) && !stopped {
+                    bg_due = bg_advertised;
                 }
                 if ends_turn(&event)
                     && let Some(was) = open.take()
@@ -1797,6 +1919,12 @@ async fn drive(
                 if closing() {
                     if matches!(command, UiCommand::Prompt { .. }) {
                         held.push_back(command);
+                    } else if let UiCommand::StopBackground { request, target } = &command {
+                        emit(UiEvent::BackgroundStop {
+                            request: request.clone(),
+                            target: target.clone(),
+                            code: BackgroundStopCode::Unavailable,
+                        });
                     } else if matches!(
                         command,
                         UiCommand::Compact { .. }
@@ -1841,6 +1969,21 @@ async fn drive(
                     }
                     other => other,
                 };
+                if let UiCommand::StopBackground { request, target } = &command {
+                    match session.plan_background_stop(request, target) {
+                        BackgroundStopPlan::Ignore => continue,
+                        BackgroundStopPlan::Answer(code) => {
+                            emit(UiEvent::BackgroundStop {
+                                request: request.clone(),
+                                target: target.clone(),
+                                code,
+                            });
+                            bg_due = true;
+                            continue;
+                        }
+                        BackgroundStopPlan::Send => {}
+                    }
+                }
                 if let UiCommand::Compact { request, generation } = &command {
                     if session.compact_request() == Some(request.as_str()) || was_settled(request) {
                         continue;
@@ -1947,6 +2090,15 @@ async fn drive(
                     }
                     if let UiCommand::Compact { request, .. } = command {
                         compact_refusal(request, CompactCode::Unavailable);
+                        continue;
+                    }
+                    if let UiCommand::StopBackground { request, target } = command {
+                        emit(UiEvent::BackgroundStop {
+                            request,
+                            target,
+                            code: BackgroundStopCode::Unavailable,
+                        });
+                        bg_due = true;
                         continue;
                     }
                     if let UiCommand::Steer { request, .. } = command {
@@ -2108,6 +2260,27 @@ async fn drive(
                             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
                                 if let Some(result) = session.finish_goal_change(GoalResultCode::Failed) {
                                     emit(result);
+                                }
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    UiCommand::StopBackground { request, target } => {
+                        let frame = format!("{BG_STOP_FRAME_PREFIX}{n}");
+                        let body = json!({"name":"bg_stop", "args": &target.0});
+                        session.bg_stop_sent(frame.clone(), request, target);
+                        let written = input
+                            .send_claimed(claim, "command", Some(&frame), body)
+                            .await;
+                        match written {
+                            Ok(()) => Ok(()),
+                            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                                if let Some(event) =
+                                    session.finish_bg_stop(&frame, BackgroundStopCode::Unknown)
+                                {
+                                    emit(event);
+                                    bg_due = true;
                                 }
                                 Ok(())
                             }
@@ -2303,6 +2476,9 @@ async fn drive(
         if let Some(event) = session.finish_goal_change(GoalResultCode::Unknown) {
             emit(event);
         }
+        for event in session.finish_background(BackgroundStopCode::Unknown) {
+            emit(event);
+        }
         state.safety.send_replace(Some(c.safety.event(Some(to))));
         // The model in use now: a chat may have switched since it started.
         let model = session.switched_model().unwrap_or(&c.model).to_owned();
@@ -2436,15 +2612,21 @@ async fn drive(
         c.lists.switch_unchecked = fresh.set_model.is_none();
         c.lists.can_compact = can_compact(&fresh.start);
         c.lists.can_goal = can_goal(&fresh.start);
+        c.lists.can_bg = can_bg(&fresh.start);
+        c.lists.can_bg_stop = can_bg_stop(&fresh.start);
         c.lists.can_steer = can_steer(&fresh.start);
         state.published.send_modify(|facts| {
             let generation = facts.compact_generation + 1;
             *facts = published(&c.info, c.approval_channel, c.counts, &c.lists);
             facts.compact_generation = generation;
         });
-        // The replacement child starts knowing nothing: ask it only if it lists `goal`.
+        // The replacement child starts knowing nothing: ask it only if it lists `goal` / `bg`.
         goal_advertised = c.lists.can_goal;
         goal_show_due = goal_advertised;
+        bg_advertised = c.lists.can_bg;
+        bg_due = bg_advertised;
+        next_bg = None;
+        session.set_bg_stop_supported(c.lists.can_bg_stop);
         if let Some(why) = failed {
             c.safety.fail(to, why, true);
             c.safety.remember_asking(c.unmet);
@@ -2475,6 +2657,9 @@ async fn drive(
         }
         if let Some(event) = session.finish_goal_change(GoalResultCode::Unknown) {
             publish(&session);
+            emit(event);
+        }
+        for event in session.finish_background(BackgroundStopCode::Unknown) {
             emit(event);
         }
         // The journal ends here: what chela says while closing is not part of the chat.
@@ -2746,6 +2931,7 @@ mod tests {
             skill_prompts: false,
             published: watch::channel(Published::default()).0,
             safety: watch::channel(None).0,
+            bg_poll: BackgroundPoll::default(),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -2804,6 +2990,7 @@ mod tests {
             skill_prompts: false,
             published: watch::channel(Published::default()).0,
             safety: watch::channel(None).0,
+            bg_poll: BackgroundPoll::default(),
         }
     }
 
@@ -3301,6 +3488,7 @@ mod tests {
             skill_prompts: false,
             published: watch::channel(Published::default()).0,
             safety: watch::channel(None).0,
+            bg_poll: BackgroundPoll::default(),
         };
         let driver = AbortOnDrop(tokio::spawn(drive(
             Arc::downgrade(&owner),
@@ -4185,6 +4373,7 @@ mod tests {
                 skill_prompts: false,
                 published: watch::channel(Published::default()).0,
                 safety: watch::channel(None).0,
+                bg_poll: BackgroundPoll::default(),
             };
             let mut driver = AbortOnDrop(tokio::spawn(drive(
                 Arc::downgrade(&owner),

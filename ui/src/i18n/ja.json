@@ -2035,5 +2035,20 @@
   "queue.elsewhere": "別のウィンドウで安全性が変更されました。ここで指定した変更は待機していません。",
   "queue.before_waiting": "待機中のメッセージの前",
   "queue.split_tag": "厳しい部分を先に適用",
-  "queue.safety_note": "待機中のメッセージがある場合、厳しいレベルはその前に、緩いレベルはその後に適用されます。"
+  "queue.safety_note": "待機中のメッセージがある場合、厳しいレベルはその前に、緩いレベルはその後に適用されます。",
+  "workspace.background.title": "バックグラウンドで実行中",
+  "workspace.background.note": "返信が終わっても続きます。タスクを閉じると停止します。",
+  "workspace.background.none": "バックグラウンドで実行中のものはありません。",
+  "workspace.background.stop": "停止",
+  "workspace.background.stopping": "停止中…",
+  "workspace.background.unnamed": "名前のないコマンド",
+  "workspace.background.stop_of": "停止: {{name}}",
+  "workspace.background.failed": "chela はこの項目を停止できませんでした。もう一度お試しください。",
+  "workspace.background.stopped": "停止しました: {{name}}",
+  "workspace.background.unavailable": "今はバックグラウンドで何が実行中か確認できません。",
+  "workspace.background.more": "+ ほか {{count}} 件",
+  "workspace.helpers.working_background": "バックグラウンドで作業中",
+  "workspace.helpers.working_count": "{{count}} 件作業中",
+  "workspace.helpers.queued_one": "あと 1 件が開始予定です",
+  "workspace.helpers.queued_other": "あと {{count}} 件が開始予定です"
 }

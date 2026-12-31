@@ -2035,5 +2035,20 @@
   "queue.elsewhere": "Another window changed Safety. Your change here no longer waits.",
   "queue.before_waiting": "Before waiting messages",
   "queue.split_tag": "Stricter part first",
-  "queue.safety_note": "With messages waiting: a stricter level applies before them, a looser one after them."
+  "queue.safety_note": "With messages waiting: a stricter level applies before them, a looser one after them.",
+  "workspace.background.title": "Running in the background",
+  "workspace.background.note": "Continues after a reply. Stops when you close the task.",
+  "workspace.background.none": "Nothing is running in the background.",
+  "workspace.background.stop": "Stop",
+  "workspace.background.stopping": "Stopping…",
+  "workspace.background.unnamed": "Unnamed command",
+  "workspace.background.stop_of": "Stop: {{name}}",
+  "workspace.background.failed": "chela could not stop it. Try again.",
+  "workspace.background.stopped": "Stopped: {{name}}",
+  "workspace.background.unavailable": "It is not possible to see right now what is running in the background.",
+  "workspace.background.more": "+ {{count}} more",
+  "workspace.helpers.working_background": "working in the background",
+  "workspace.helpers.working_count": "{{count}} working",
+  "workspace.helpers.queued_one": "1 more is about to start",
+  "workspace.helpers.queued_other": "{{count}} more are about to start"
 }

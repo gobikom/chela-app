@@ -93,6 +93,10 @@ export type FakeBridge = {
 };
 type SteerCode = "applied" | "returned";
 type BotProfile = { id: string; name: string; emoji: string; folder: string; model: string | null };
+type FakeBackgroundItem = { kind: "agent" | "monitor"; id: string; label: string; started_ms?: number; target?: string; stopping?: boolean };
+export type FakeBackground = { state?: "ok" | "unavailable"; items?: FakeBackgroundItem[]; queued?: number; omitted?: number };
+export type FakeBackgroundStop = "stopping" | "already_finished" | "not_found" | "unavailable" | "unknown";
+type BgState = { state: "ok" | "unavailable"; items: { kind: "agent" | "monitor"; id: string; label: string; started_ms: number; target?: string; stopping?: true }[]; queued: number; omitted: number };
 type Options = {
   reply?: string;
   /** Desktop first launch: the snapshot carries `preferences.first_run: true` and the launch task is already open. */
@@ -113,6 +117,10 @@ type Options = {
   canGoal?: boolean;
   /** The initial goal when canGoal is on: set with this text, or null for none. */
   goal?: { text: string; saved?: boolean } | null;
+  /** The task proved background support (`task_info.background` and live `background` events); absent means not supported. */
+  background?: FakeBackground;
+  /** What a `stop_background` answers (default `stopping`, which marks the item and sends a new list). */
+  backgroundStop?: FakeBackgroundStop;
   /** The first task's engine reports Send now outcomes. Older engines omit `can_steer`. */
   canSteer?: boolean;
   /** Answers each `approval_reply` with its `approval_resolved` at once, the way the bridge does after chela's ack. */
@@ -142,7 +150,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, canCompact = false, canGoal = false, goal: initialGoal = null, canSteer = false, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, canCompact = false, canGoal = false, goal: initialGoal = null, background: initialBackground, backgroundStop = "stopping", canSteer = false, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
   let base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, drop: () => {}, finishForQuit: () => { for (const finish of closeTail.values()) finish(); }, managed: [], hold: false, release: () => {},
@@ -182,6 +190,17 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     : undefined;
   let goalRequest: string | undefined;
   let goalResult: { request: string; code: string } | undefined;
+  let background: BgState | undefined = initialBackground === undefined ? undefined : {
+    state: initialBackground.state ?? "ok",
+    items: (initialBackground.items ?? []).map((item, i) => ({
+      kind: item.kind, id: item.id, label: item.label,
+      started_ms: item.started_ms ?? Date.now() - 10_000 - i * 1_000,
+      ...(item.target !== undefined && { target: item.target }),
+      ...(item.stopping === true && { stopping: true as const }),
+    })),
+    queued: initialBackground.queued ?? 0,
+    omitted: initialBackground.omitted ?? 0,
+  };
   let replyRunning = false;
   let steerRequest: string | undefined;
   let steerResult: { request: string; code: SteerCode } | undefined;
@@ -330,6 +349,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         ...(canGoal && { goal }),
         ...(canGoal && goalRequest && { goal_request: goalRequest }),
         ...(canGoal && goalResult && { goal_result: goalResult }),
+        ...(background && { background }),
         ...(canSteer && { can_steer: true, steer_request: steerRequest, steer_result: steerResult }),
       };
       ws.send(JSON.stringify(ask?.unmet ? { ...info, ask_unmet: true } : asking ? { ...info, ask_commands: true } : info));
@@ -348,6 +368,10 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       if (event.type === "managed_prompt_state" && event.state !== "held") {
         const at = unwritten.findIndex((prompt) => prompt.id === event.id);
         if (at !== -1) unwritten.splice(at, 1);
+      }
+      if (event.type === "background") {
+        const { state, items, queued, omitted } = frame as unknown as BgState;
+        background = { state, items, queued, omitted };
       }
       ws.send(JSON.stringify(frame));
     };
@@ -406,6 +430,25 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         goalRequest = undefined;
         goalResult = { request, code };
         ws.send(JSON.stringify({ type: "goal_result", request, code }));
+        return;
+      }
+      if (background && command.type === "stop_background" && typeof command.request === "string" && typeof command.target === "string") {
+        const request = String(command.request);
+        const target = String(command.target);
+        const code = backgroundStop;
+        if (code === "stopping") {
+          background = { ...background, items: background.items.map((item) => (item.target === target ? { ...item, stopping: true as const } : item)) };
+          sendInfo();
+          ws.send(JSON.stringify({ type: "background", ...background }));
+          ws.send(JSON.stringify({ type: "background_stop", request, target, code }));
+        } else if (code === "already_finished") {
+          background = { ...background, items: background.items.filter((item) => item.target !== target) };
+          ws.send(JSON.stringify({ type: "background_stop", request, target, code }));
+          sendInfo();
+          ws.send(JSON.stringify({ type: "background", ...background }));
+        } else {
+          ws.send(JSON.stringify({ type: "background_stop", request, target, code }));
+        }
         return;
       }
       if (resolveApprovals && command.type === "approval_reply") {

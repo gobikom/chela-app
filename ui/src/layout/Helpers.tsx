@@ -26,8 +26,8 @@ function useNow(active: boolean): number {
 }
 
 /** A decorative mark; the status is always said in words beside it. */
-function Mark({ status }: { status: Helper["status"] }) {
-  if (status === "running") {
+function Mark({ status, working = false }: { status: Helper["status"]; working?: boolean }) {
+  if (status === "running" || working) {
     return <span aria-hidden="true" className="inline-block h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-muted border-t-transparent motion-reduce:animate-none" />;
   }
   const glyph = status === "ok" ? "✓" : status === "error" || status === "timeout" ? "✕" : status === "background" ? "→" : "•";
@@ -44,13 +44,18 @@ function ordered(helpers: Helper[]): Helper[] {
 export function Helpers() {
   const { t } = useTranslation();
   const helpers = useOwner((s) => s.helpers);
+  const background = useOwner((s) => s.background);
   const taskModel = useOwner((s) => s.taskInfo?.model ?? null);
   const steps = useOwner((s) => s.steps);
   const showStep = useOwner((s) => s.showStep);
   const { models } = useModelChoice();
   const running = helpers.filter((h) => h.status === "running").length;
   const now = useNow(running > 0);
-  if (helpers.length === 0) return null;
+  const agents = new Set(background?.state === "ok" ? background.items.filter((item) => item.kind === "agent").map((item) => item.id) : []);
+  const working = helpers.filter((h) => h.status === "background" && h.step !== null && agents.has(h.step)).length;
+  const active = running + working;
+  const queued = background?.queued ?? 0;
+  if (helpers.length === 0 && queued === 0) return null;
   const rows = ordered(helpers);
   const shown = rows.slice(0, HELPER_ROWS);
   // A model this app lists (offered, or this task's own) reads by its name; any other id reads as it was sent; "—" only with no id.
@@ -59,18 +64,20 @@ export function Helpers() {
     <Card as="section" aria-labelledby="helpers-title">
       <h2 id="helpers-title" className="text-sm font-semibold">{t("workspace.helpers.title")}</h2>
       <p className="mt-2 text-sm text-muted">
-        {running > 0 ? t("workspace.helpers.running_count", { count: running }) : t("workspace.helpers.all_finished")}
+        {active > 0 ? t(working > 0 ? "workspace.helpers.working_count" : "workspace.helpers.running_count", { count: active }) : t("workspace.helpers.all_finished")}
       </p>
       <ul role="list" className="mt-2 space-y-2 text-sm text-muted">
-        {shown.map((h) => (
+        {shown.map((h) => {
+          const bgWorking = h.status === "background" && h.step !== null && agents.has(h.step);
+          return (
           <li key={h.number} data-helper={h.status} className="flex items-center gap-2">
-            <Mark status={h.status} />
+            <Mark status={h.status} working={bgWorking} />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               <span className="font-medium text-fg"><HelperName helper={h} /></span>
               {" · "}
               <HelperModel id={h.model} text={label(h.model)} />
               {" · "}
-              {t(`workspace.helpers.status.${STATUS_KEY[h.status]}`)}
+              {bgWorking ? t("workspace.helpers.working_background") : t(`workspace.helpers.status.${STATUS_KEY[h.status]}`)}
               {/* chela's own counts, plain text (never a live region): "7 tools · last: search" */}
               {h.status === "running" && progressText(h, t) !== null && <span data-helper-progress className="block text-xs">{progressText(h, t)}</span>}
               {/* The card of the helper's step, while that step is still in the chat. */}
@@ -80,9 +87,11 @@ export function Helpers() {
             </span>
             <span className="shrink-0 tabular-nums">{clock(helperElapsed(h, now))}</span>
           </li>
-        ))}
+          );
+        })}
       </ul>
       {rows.length > shown.length && <p className="mt-2 text-sm text-muted">{t("workspace.helpers.more", { count: rows.length - shown.length })}</p>}
+      {queued > 0 && <p className="mt-2 text-sm text-muted">{t("workspace.helpers.queued", { count: queued })}</p>}
     </Card>
   );
 }

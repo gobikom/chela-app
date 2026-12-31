@@ -1,6 +1,8 @@
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
 import { Helpers } from "./Helpers";
+import { Background } from "./Background";
+import type { Client } from "../bridge/client";
 import { Card } from "../ui/Card";
 
 /**
@@ -54,8 +56,8 @@ function ChangedFiles({ showPaths }: { showPaths: boolean }) {
   );
 }
 
-/** Right pane for the selected task: Changed files, Helpers (when there are any), then Activity. */
-export function Workspace({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = {}) {
+/** Right pane for the selected task: Changed files, Helpers (when there are any), Background, then Activity. */
+export function Workspace({ showPaths = SHOW_PATHS, client }: { showPaths?: boolean; client?: Pick<Client, "send"> | null } = {}) {
   const { t } = useTranslation();
   // chela has no approval channel whenever a Mac task does not ask, which is the normal state and no news there. It is news
   // only for a task that was to ask and cannot (`askUnmet`); with no `task_info` to tell, the line stays.
@@ -70,6 +72,7 @@ export function Workspace({ showPaths = SHOW_PATHS }: { showPaths?: boolean } = 
     >
       <ChangedFiles showPaths={showPaths} />
       <Helpers />
+      <Background client={client} />
       <Card as="section" aria-labelledby="activity-title">
         <h2 id="activity-title" className="text-sm font-semibold">{t("workspace.activity")}</h2>
         {activity.length === 0 && <p className="mt-2 text-sm text-muted">{t("workspace.empty")}</p>}

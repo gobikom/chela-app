@@ -308,7 +308,7 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
               onFirstPromptDone={onFirstPromptDone}
             />
           </section>
-          <Workspace />
+          <Workspace client={ready ? client : null} />
         </div>
         </GoalProvider>
       </TaskOwner>

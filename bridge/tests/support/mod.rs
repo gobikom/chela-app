@@ -222,10 +222,34 @@ pub async fn rig_task_between(
     sandbox: Option<wire::SandboxPreset>,
     between: impl FnOnce(&Path),
 ) -> Rig {
-    rig_task_with_start(body, write_timeout, ui_dir, sandbox, PROCESS_START, between).await
+    rig_task_with_start(
+        body,
+        write_timeout,
+        ui_dir,
+        sandbox,
+        PROCESS_START,
+        between,
+        lifecycle::BackgroundPoll {
+            poll: Duration::from_secs(3600),
+            stop: Duration::from_secs(3600),
+        },
+    )
+    .await
 }
 
 pub async fn rig_with_start(body: &str, start: &str) -> Rig {
+    rig_with_start_poll(
+        body,
+        start,
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+    )
+    .await
+}
+
+/// [`rig_with_start`] with the background poll intervals a test chooses (short ones for the
+/// periodic-ask tests, long ones so no timer noise reaches the others).
+pub async fn rig_with_start_poll(body: &str, start: &str, poll: Duration, stop: Duration) -> Rig {
     rig_task_with_start(
         body,
         wire::WRITE_TIMEOUT,
@@ -233,6 +257,7 @@ pub async fn rig_with_start(body: &str, start: &str) -> Rig {
         wire::DEFAULT_SANDBOX,
         start,
         |_| {},
+        lifecycle::BackgroundPoll { poll, stop },
     )
     .await
 }
@@ -277,6 +302,7 @@ async fn rig_task_with_start(
     sandbox: Option<wire::SandboxPreset>,
     start: &str,
     between: impl FnOnce(&Path),
+    bg_poll: lifecycle::BackgroundPoll,
 ) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let rec = dir.path().join("stdin.rec");
@@ -305,7 +331,7 @@ async fn rig_task_with_start(
     };
     // Its own counter of preview reads: tests running side by side never share the two slots.
     let slots = Box::leak(Box::new(std::sync::atomic::AtomicUsize::new(0)));
-    let handle = lifecycle::spawn_with_preview_limits(
+    let handle = lifecycle::spawn_with_preview_limits_and_poll(
         wire,
         info,
         Some(work),
@@ -313,6 +339,7 @@ async fn rig_task_with_start(
         // Long: a slow runner must not turn a read into `unavailable`; the wait's expiry is
         // tested in `preview::tests` with its own short one.
         Duration::from_secs(30),
+        bg_poll,
     );
     let listener = server::bind("127.0.0.1", 0).unwrap();
     let port = listener.local_addr().unwrap().port();

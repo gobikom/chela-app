@@ -2035,5 +2035,20 @@
   "queue.elsewhere": "มีหน้าต่างอื่นเปลี่ยนความปลอดภัย การเปลี่ยนของคุณที่นี่ไม่ได้รออยู่แล้ว",
   "queue.before_waiting": "ก่อนข้อความที่รอ",
   "queue.split_tag": "ส่วนที่เข้มกว่ามีผลก่อน",
-  "queue.safety_note": "เมื่อมีข้อความรออยู่: ระดับที่เข้มงวดกว่ามีผลก่อนข้อความเหล่านั้น ระดับที่ผ่อนกว่ามีผลหลังจากนั้น"
+  "queue.safety_note": "เมื่อมีข้อความรออยู่: ระดับที่เข้มงวดกว่ามีผลก่อนข้อความเหล่านั้น ระดับที่ผ่อนกว่ามีผลหลังจากนั้น",
+  "workspace.background.title": "ทำอยู่เบื้องหลัง",
+  "workspace.background.note": "ทำต่อหลังตอบจบ หยุดเมื่อปิดงาน",
+  "workspace.background.none": "ไม่มีอะไรทำอยู่เบื้องหลัง",
+  "workspace.background.stop": "หยุด",
+  "workspace.background.stopping": "กำลังหยุด…",
+  "workspace.background.unnamed": "คำสั่งที่ไม่มีชื่อ",
+  "workspace.background.stop_of": "หยุด: {{name}}",
+  "workspace.background.failed": "chela หยุดรายการนี้ไม่ได้ ลองอีกครั้ง",
+  "workspace.background.stopped": "หยุดแล้ว: {{name}}",
+  "workspace.background.unavailable": "ตอนนี้ดูไม่ได้ว่ามีอะไรทำอยู่เบื้องหลัง",
+  "workspace.background.more": "+ อีก {{count}}",
+  "workspace.helpers.working_background": "กำลังทำอยู่เบื้องหลัง",
+  "workspace.helpers.working_count": "กำลังทำงาน {{count}} ตัว",
+  "workspace.helpers.queued_one": "กำลังจะเริ่มอีก 1 ตัว",
+  "workspace.helpers.queued_other": "กำลังจะเริ่มอีก {{count}} ตัว"
 }

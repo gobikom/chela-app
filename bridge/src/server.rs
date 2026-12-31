@@ -446,6 +446,7 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
         && turn.goal.is_none()
         && turn.goal_request.is_none()
         && turn.goal_result.is_none()
+        && turn.background.is_none()
     {
         return info.to_owned();
     }
@@ -487,6 +488,11 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
             && let Ok(result) = serde_json::to_value(result)
         {
             map.insert("goal_result".into(), result);
+        }
+        if let Some(background) = &turn.background
+            && let Ok(background) = serde_json::to_value(background)
+        {
+            map.insert("background".into(), background);
         }
         if !turn.switches.is_empty()
             && let Ok(pending) = serde_json::to_value(&turn.switches)
@@ -1079,6 +1085,7 @@ async fn serve_controller<S, E>(
                         || turn.model.is_some()
                         || info.can_compact
                         || info.can_goal
+                        || info.can_bg
                         || turn.compact_request.is_some()
                         || turn.compact_result.is_some()
                         || info.can_steer
@@ -1087,6 +1094,7 @@ async fn serve_controller<S, E>(
                         || turn.goal.is_some()
                         || turn.goal_request.is_some()
                         || turn.goal_result.is_some()
+                        || turn.background.is_some()
                     {
                         replies.push(info_frame(&info.info, &turn));
                     }

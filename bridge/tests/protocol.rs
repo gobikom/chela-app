@@ -40,6 +40,11 @@ fn parse_rejects_what_the_schema_does_not_name() {
         r#"{"type":"set_goal","request":"","text":"Sort photos"}"#,
         r#"{"type":"set_goal","request":"a/b","text":"Sort photos"}"#,
         r#"{"type":"set_goal","request":"r","text":"Sort photos","generation":0}"#,
+        r#"{"type":"stop_background","request":"r"}"#,
+        r#"{"type":"stop_background","request":"r","target":""}"#,
+        r#"{"type":"stop_background","request":"","target":"monitor:session:1:1"}"#,
+        r#"{"type":"stop_background","request":"a/b","target":"monitor:session:1:1"}"#,
+        r#"{"type":"stop_background","request":"r","target":"monitor:session:1:1","extra":1}"#,
         r#"{"type":"approval_reply","id":"","nonce":"n","decision":"once"}"#,
         r#"{"type":"approval_reply","id":"p","decision":"once"}"#,
         r#"{"type":"approval_reply","id":"p","nonce":"","decision":"once"}"#,
@@ -50,6 +55,14 @@ fn parse_rejects_what_the_schema_does_not_name() {
     }
     assert!(parse_command(&edge).is_ok());
     assert!(parse_command(r#"{"type":"set_goal","request":"r_1-x","text":""}"#).is_ok());
+    let stop = parse_command(
+        r#"{"type":"stop_background","request":"r_1-x","target":"monitor:session:1:100"}"#,
+    )
+    .unwrap();
+    assert!(
+        matches!(&stop, chela_bridge::protocol::UiCommand::StopBackground { request, .. } if request == "r_1-x")
+    );
+    assert!(!format!("{stop:?}").contains("monitor:session:1:100"));
     assert!(parse_command(r#"{"type":"interrupt"}"#).is_ok());
     assert_eq!(
         parse_command(r#"{"type":"compact","request":"r_1-x"}"#),
@@ -696,6 +709,7 @@ fn task_info_matches_its_contract_fixtures() {
         goal: None,
         goal_request: None,
         goal_result: None,
+        background: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -732,6 +746,7 @@ fn task_info_matches_its_contract_fixtures() {
         goal: None,
         goal_request: None,
         goal_result: None,
+        background: None,
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
@@ -777,6 +792,7 @@ fn task_info_matches_its_contract_fixtures() {
         goal: None,
         goal_request: None,
         goal_result: None,
+        background: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -877,6 +893,7 @@ fn task_info_matches_its_contract_fixtures() {
         goal: None,
         goal_request: None,
         goal_result: None,
+        background: None,
         switch_unmet: None,
         folder: "~/Downloads".into(),
         sandbox: Some(chela_bridge::wire::SandboxPreset::WorkspaceWrite),
@@ -911,6 +928,7 @@ fn task_info_matches_its_contract_fixtures() {
         goal: None,
         goal_request: None,
         goal_result: None,
+        background: None,
         switch_unmet: None,
         folder: "/w".into(),
         sandbox: None,
