@@ -2,6 +2,7 @@
 #![cfg(unix)]
 mod support;
 
+use chela_bridge::protocol::UiCommand;
 use serde_json::{Value, json};
 use std::time::Duration;
 use support::{
@@ -132,6 +133,8 @@ async fn a_steer_is_signed_only_while_a_reply_runs_and_settles_once_on_applied()
         json!({"type":"steer","text":"only now","only_this_reply":true})
     );
 
+    // The same request again is not answered and not written: the next result is another request's.
+    send(&mut ws, &steer("r1", "only now")).await;
     // A second steer while one is outstanding is returned without a write.
     assert_eq!(
         ask(&mut ws, &steer("r2", "second")).await,
@@ -141,6 +144,19 @@ async fn a_steer_is_signed_only_while_a_reply_runs_and_settles_once_on_applied()
 
     rig.release("applied");
     assert_eq!(next(&mut ws).await, result("r1", "applied"));
+    // A repeat of a settled request stays silent too, and the next one is let in as usual.
+    send(&mut ws, &steer("r1", "only now")).await;
+    assert_eq!(
+        ask(&mut ws, &steer("blank", " ")).await,
+        result("blank", "returned")
+    );
+    // Also when it is no longer the latest one that was settled.
+    send(&mut ws, &steer("r1", "only now")).await;
+    assert_eq!(
+        ask(&mut ws, &steer("blank2", " ")).await,
+        result("blank2", "returned")
+    );
+    assert_eq!(rig.recorded().len(), 2);
     rig.release("end");
     // The late rejection after the applied receipt is not a second result.
     assert_eq!(
@@ -154,7 +170,7 @@ async fn a_steer_is_signed_only_while_a_reply_runs_and_settles_once_on_applied()
     assert!(snapshot.get("steer_request").is_none());
     assert_eq!(
         snapshot["steer_result"],
-        json!({"request":"r1","code":"applied"})
+        json!({"request":"blank2","code":"returned"})
     );
 }
 
@@ -395,4 +411,119 @@ async fn a_limit_stricter_than_the_running_safety_level_is_returned_and_an_equal
         json!({"type":"turn_ended","stop_reason":"done"})
     );
     assert_eq!(next(&mut ws).await, result("equal", "returned"));
+}
+
+/// A steer as the server hands it to the driver, let in for one chela process and one reply.
+fn admitted(name: &str, at: u64, of: u64) -> UiCommand {
+    let mut command: UiCommand = serde_json::from_str(&steer(name, "only now")).unwrap();
+    let UiCommand::Steer {
+        generation, reply, ..
+    } = &mut command
+    else {
+        unreachable!()
+    };
+    (*generation, *reply) = (at, of);
+    command
+}
+
+/// Nothing is steered while a Safety change waits. "Change now" stops the reply too: taking the
+/// change back does not open that reply again.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_reply_stopped_because_change_now_was_picked_takes_no_steer() {
+    let rig = rig_with_safety_start(
+        &format!(
+            "{HELPERS}\n{}",
+            r#"
+        record
+        printf '%s\n' '{"type":"turn_start"}'
+        record
+        printf '{"type":"steer_applied","input_ids":["%s"]}\n' "$id"
+        record
+        gate end
+        printf '%s\n' '{"type":"turn_end","stop_reason":"interrupted"}'
+        cat >> "$REC"
+        "#
+        ),
+        SAFETY_START,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    let soon = || Instant::now() + Duration::from_secs(5);
+    // Safety reports arrive between the other frames here, so each step waits for its own frame.
+    let kind = |name: &'static str| move |frame: &Value| frame["type"] == name;
+    send(&mut ws, r#"{"type":"prompt","text":"start"}"#).await;
+    let started = frame_until(&mut ws, soon(), kind("turn_started")).await;
+    assert!(started.is_some(), "the reply did not start");
+    // Before the change is picked, the driver lets this very kind of command through.
+    rig.driver_command(admitted("before", 0, 1)).await;
+    assert_eq!(
+        frame_until(&mut ws, soon(), kind("steer_result")).await,
+        Some(result("before", "applied"))
+    );
+    let waits = |waiting: bool| {
+        move |frame: &Value| frame["type"] == "safety" && frame["pending"].is_null() != waiting
+    };
+    send(&mut ws, r#"{"type":"set_safety","sandbox":"read-only"}"#).await;
+    let picked = frame_until(&mut ws, soon(), waits(true)).await;
+    assert!(picked.is_some(), "the change does not wait");
+    send(&mut ws, &steer("r0", "while it waits")).await;
+    assert_eq!(
+        frame_until(&mut ws, soon(), kind("steer_result")).await,
+        Some(result("r0", "returned"))
+    );
+    // Let in just before the change was picked: the driver looks again before it writes.
+    rig.driver_command(admitted("let-in", 0, 1)).await;
+    assert_eq!(
+        frame_until(&mut ws, soon(), kind("steer_result")).await,
+        Some(result("let-in", "returned"))
+    );
+    assert_eq!(rig.recorded().len(), 2);
+    send(&mut ws, r#"{"type":"safety_now"}"#).await;
+    assert_eq!(rig.recorded_count(3).await[2]["type"], "interrupt");
+    send(&mut ws, r#"{"type":"cancel_safety"}"#).await;
+    let cancelled = frame_until(&mut ws, soon(), waits(false)).await;
+    assert!(cancelled.is_some(), "the change still waits");
+
+    send(&mut ws, &steer("r1", "only now")).await;
+    assert_eq!(
+        frame_until(&mut ws, soon(), kind("steer_result")).await,
+        Some(result("r1", "returned"))
+    );
+    assert_eq!(rig.recorded().len(), 3);
+    rig.release("end");
+    assert_eq!(
+        frame_until(&mut ws, soon(), kind("turn_ended")).await,
+        Some(json!({"type":"turn_ended","stop_reason":"interrupted"}))
+    );
+}
+
+/// A steer let in before the task changed can reach the driver after it: the driver checks again.
+#[tokio::test]
+async fn the_driver_returns_a_steer_let_in_for_another_state_of_the_task() {
+    let rig = capable(
+        r#"
+        record
+        printf '%s\n' '{"type":"turn_start"}'
+        record
+        printf '{"type":"steer_applied","input_ids":["%s"]}\n' "$id"
+        cat >> "$REC"
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    assert_eq!(
+        ask(&mut ws, r#"{"type":"prompt","text":"start"}"#).await["type"],
+        "turn_started"
+    );
+    rig.driver_command(admitted("old-task", 1, 1)).await;
+    assert_eq!(next(&mut ws).await, result("old-task", "returned"));
+    rig.driver_command(admitted("old-reply", 0, 0)).await;
+    assert_eq!(next(&mut ws).await, result("old-reply", "returned"));
+    assert_eq!(rig.recorded().len(), 1);
+    rig.driver_command(admitted("current", 0, 1)).await;
+    assert_eq!(next(&mut ws).await, result("current", "applied"));
+    assert_eq!(rig.recorded()[1]["type"], "steer");
 }

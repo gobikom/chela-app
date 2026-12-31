@@ -315,6 +315,49 @@ fn a_whole_close_keeps_the_page_and_a_partial_close_matches_applied_steers_by_id
     }
 }
 
+/// The journal says the steer was applied, so a page that did not hear it cannot make the row uncertain again.
+#[test]
+fn an_applied_steer_is_never_marked_uncertain_by_the_page() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    assert_eq!(open(&mut writer, 596), None);
+    for line in [
+        identified(user("question", 1), 1),
+        steer("addition", 2, 2),
+        reply("answer", 3),
+    ] {
+        assert_eq!(put(&mut writer, 596, line, false), None);
+    }
+    let merged = read(&journal_path(&store, 596), &id(596))
+        .unwrap()
+        .with_page(
+            &chat(596, 2_000),
+            &resume::PagePart {
+                whole: false,
+                prompt_ids: Vec::new(),
+                unsure_prompt_ids: [id(1), id(2)].into_iter().collect(),
+            },
+        );
+    // The ordinary prompt shows that the page's word is still taken for other rows.
+    assert!(merged[0].prompt_status == Some(super::super::PromptStatus::Unknown));
+    assert_eq!(merged[1].text, "addition");
+    assert!(merged[1].prompt_status.is_none());
+}
+
+/// A steer is a message of the chat, so it counts toward the most a chat may hold.
+#[test]
+fn steers_count_toward_the_message_cap() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    assert_eq!(open(&mut writer, 597), None);
+    for n in 0..MESSAGES_MAX as i64 {
+        assert_eq!(put(&mut writer, 597, steer("s", 2, n), false), None);
+    }
+    assert!(!writer.stopped.contains(&id(597)));
+    assert_eq!(put(&mut writer, 597, steer("too many", 2, 0), false), None);
+    assert!(writer.stopped.contains(&id(597)));
+}
+
 #[test]
 fn a_shared_reply_can_be_extended_from_the_original_prompt_but_not_after_failure() {
     let (_tmp, store) = tmp();
@@ -354,6 +397,38 @@ fn a_shared_reply_can_be_extended_from_the_original_prompt_but_not_after_failure
         assert_eq!(merged[2].text, expected);
         assert_eq!(merged[2].incomplete, end != Some(End::Clean));
     }
+}
+
+/// A steer that opens its own turn has its own reply: the page's text for the prompt before it stays out of that reply.
+#[test]
+fn a_reply_after_a_steer_in_a_new_turn_is_not_the_earlier_prompts() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    assert_eq!(open(&mut writer, 598), None);
+    for line in [
+        identified(user("question", 1), 1),
+        turn(End::Clean, 2),
+        steer("addition", 2, 3),
+        reply("con", 4),
+    ] {
+        assert_eq!(put(&mut writer, 598, line, false), None);
+    }
+    let mut page = chat(598, 2_000);
+    page.messages = vec![
+        user_message("question".into(), None),
+        assistant_message("continued".into(), true),
+    ];
+    let merged = read(&journal_path(&store, 598), &id(598))
+        .unwrap()
+        .with_page(
+            &page,
+            &resume::PagePart {
+                whole: false,
+                prompt_ids: vec![Some(id(1)), None],
+                unsure_prompt_ids: Default::default(),
+            },
+        );
+    assert_eq!(merged.last().unwrap().text, "con");
 }
 
 #[test]
