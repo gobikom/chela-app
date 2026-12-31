@@ -337,9 +337,9 @@ export function connect({
 
   return {
     send: (command) => {
-      if (command.type === "prompt" && canSendPrompt?.() === false) return false;
+      if ((command.type === "prompt" || command.type === "steer") && canSendPrompt?.() === false) return false;
       if (retired || !ws || ws.readyState !== WebSocket.OPEN) return false;
-      ws.send(JSON.stringify(command));
+      try { ws.send(JSON.stringify(command)); } catch { return false; }
       return true;
     },
     ...(stopReconnectOnAgentStop && { sendPrompt }),

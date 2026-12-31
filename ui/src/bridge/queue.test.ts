@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { SafetyLevel } from "../protocol";
 import { MAX_QUEUED, queuedAsMessages, queueOf, waitsItsTurn, type Queue, type Sender } from "./queue";
 import { neverSent } from "./closed-tasks";
-import { isMessage } from "./queue-reducer";
+import { isMessage, nextStep } from "./queue-reducer";
 import { createTaskStore, type TaskStore } from "./store";
 
 const EDIT: SafetyLevel = { sandbox: "workspace-write", ask: false };
@@ -717,4 +717,62 @@ it("the line saying the level changed stands before a message sent on the state 
   const prompts = messages.filter((m) => m.role === "user");
   const at = (id: string | null) => messages.findIndex((m) => m.id === id);
   expect(at(safetyNotes.at(-1)!.after)).toBeLessThan(at(prompts.at(-1)!.id));
+});
+
+describe("Send now from the waiting list", () => {
+  type SentSteer = { type: "steer"; request: string; text: string; limit?: SafetyLevel };
+  const steering = () => {
+    safety(EDIT);
+    task.setState({ steerReady: true, taskInfo: { sandbox: "workspace-write", askCommands: true, canSteer: true } as never });
+    queue.add("only now", []);
+    const sent: SentSteer[] = [];
+    const id = queue.store.getState().items[0]!.id;
+    queue.steer(id, () => false, (command) => { sent.push(command); return true; });
+    return { id, sent };
+  };
+
+  it("reserves the row, sends one request with its limit, and counts it as waiting while open", () => {
+    const { id, sent } = steering();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.request).toMatch(/^[a-f0-9]{32}$/);
+    expect(sent[0]!.text).toBe("only now");
+    expect(sent[0]!.limit).toEqual(EDIT);
+    const s = queue.store.getState();
+    expect(s.steer).toMatchObject({ rowId: id, request: sent[0]!.request });
+    expect(s.said?.key).toBe("queue.steerPending");
+    expect(nextStep(s)).toBeNull();
+    expect(queuedAsMessages(task)).toEqual([
+      { id: `waiting-${id}`, role: "user", text: "only now", promptId: sent[0]!.request, promptStatus: "unknown" },
+    ]);
+    // A second click before the outcome is ignored.
+    queue.steer(id, () => false, () => true);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("takes an applied row out of the list and places it before the running reply", () => {
+    const { sent } = steering();
+    const reply = task.getState().messages.at(-1)!;
+    expect(reply.role).toBe("assistant");
+    task.getState().apply({ type: "steer_result", request: sent[0]!.request, code: "applied" });
+    expect(queue.store.getState().items).toEqual([]);
+    expect(queue.store.getState().steer).toBeNull();
+    const messages = task.getState().messages;
+    expect(messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(messages[0]).toMatchObject({ text: "only now", promptId: sent[0]!.request });
+    expect(messages[1]!.id).toBe(reply.id);
+    expect(messages.at(-1)).toBe(messages[1]);
+  });
+
+  it("returns a row after a clean reply and says it is sent next, not while the reply runs", () => {
+    const { sent } = steering();
+    task.getState().apply({ type: "steer_result", request: sent[0]!.request, code: "returned" });
+    expect(queue.store.getState().items).toHaveLength(1);
+    expect(queue.store.getState().steer).toBeNull();
+    step();
+    expect(log).toEqual([]); // the reply still runs
+    end("done");
+    step();
+    expect(log).toEqual(["only now"]);
+    expect(queue.store.getState().said?.key).toBe("queue.steerReturned");
+  });
 });

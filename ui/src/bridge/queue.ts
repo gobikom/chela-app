@@ -5,14 +5,16 @@
  * What may happen next is decided in `queue-reducer`. This file feeds it what the task says (the bridge's reports, the
  * socket, the turn) and does what it answers: every message, also one that waits for nothing, leaves through it.
  *
- * Invariants: only the head is ever sent; it leaves the line before it is written (so it is sent at most once); nothing
- * is sent while a reply is owed or running or chela waits for an approval; anything but a clean end of a reply pauses the
- * line.
+ * Invariants: only the head is ever sent as a prompt; it leaves the line before it is written (so it is sent at most once).
+ * An explicit reply-only send waits in place for its outcome and fences ordinary sending. A prompt is never sent while a
+ * reply is owed or running or chela waits for approval; anything but a clean end of a reply pauses the line.
  */
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { composeWithFiles } from "../chat/files-prompt";
 import { approvalWaiting } from "./attention";
 import { newHistoryId } from "./chat-history";
+import { wellFormed } from "./prompt-limit";
+import type { UiCommand } from "../protocol";
 import type { AttachedFile } from "./attach";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 import * as line from "./queue-reducer";
@@ -73,6 +75,7 @@ export type Queue = {
   withoutAsking: (level: Level, tell: Sender["safety"]) => void;
   /** The "change failed" notice is closed; true when chela was told. */
   dismiss: (tell: Sender["safety"]) => boolean;
+  steer: (id: string, hasSkill: (text: string) => boolean, tell: (command: Extract<UiCommand, { type: "steer" }>) => boolean) => void;
   edit: (id: string | null) => void;
   save: (id: string, text: string) => void;
   remove: (id: string) => void;
@@ -95,7 +98,15 @@ export const messagesHeld = (s: Pick<State, "messages">): number => s.messages.f
 export const waitsItsTurn = (busy: boolean, queue: Pick<QueueState, "owed" | "items" | "paused">): boolean =>
   busy || queue.owed || (queue.items.length > 0 && queue.paused === null);
 // Seeded messages are only shown above the live task; they are not this task's prompts.
-const livePrompt = (m: State["messages"][number]) => m.role === "user" && !m.id.startsWith("m-");
+const livePrompt = (m: State["messages"][number]) => m.role === "user" && !m.id.startsWith("m-") && !m.id.startsWith("steered-");
+
+export function steerCandidate(s: State, q: QueueState, id: string, hasSkill: (text: string) => boolean): MessageItem | undefined {
+  if (!s.running || s.stopSent || s.failure || s.stopped !== null || s.connection !== "open" || !s.steerReady || !s.taskInfo?.canSteer || s.steerRequest ||
+      activeCompact(s) !== null || s.switching.length || q.applying || approvalWaiting(s, true) || s.asks.length || s.taskInfo?.askUnmet ||
+      s.safety?.pending || s.safety?.changing || s.reportedSafety?.pending || s.reportedSafety?.changing) return;
+  const item = line.steerable(q, id);
+  return item && !hasSkill(item.text) ? item : undefined;
+}
 const onItsWay = (s: State) => s.messages.some((m) => livePrompt(m) && (m.promptStatus === "pending" || m.promptStatus === "held"));
 
 let ids = 0;
@@ -106,6 +117,7 @@ function createQueue(task: TaskStore): Queue {
   // Another window's commands must not be taken for this one's.
   let command = Math.floor(Math.random() * 1e9);
   let spoken = 0;
+  let returnedSteer: { rowId: string; replyId: string } | null = null;
   const say = (key: string, count?: number) => store.setState({ said: { n: ++spoken, key, ...(count !== undefined && { count }) } });
   const dispatch = (event: Event) => {
     const before = get();
@@ -116,6 +128,7 @@ function createQueue(task: TaskStore): Queue {
     const q = get();
     // A lost socket before the first message was written only delays it.
     if (reason === "lost" && messagesWaiting(q.items) === 0) return;
+    returnedSteer = null;
     dispatch({ type: "pause", reason });
     if (get().paused !== q.paused && messagesWaiting(q.items) > 0) say(`queue.paused.${reason}`);
   };
@@ -123,7 +136,7 @@ function createQueue(task: TaskStore): Queue {
     const s = task.getState();
     const { owed, applying, busy, holding } = get();
     const now = {
-      busy: s.running || activeCompact(s) !== null || owed || applying !== null || s.switching.length > 0 || approvalWaiting(s, true) || onItsWay(s),
+      busy: s.running || activeCompact(s) !== null || s.steerRequest !== null || get().steer !== null || owed || applying !== null || s.switching.length > 0 || approvalWaiting(s, true) || onItsWay(s),
       holding: onItsWay(s),
     };
     if (now.busy !== busy || now.holding !== holding) dispatch({ type: "busy", ...now });
@@ -188,6 +201,19 @@ function createQueue(task: TaskStore): Queue {
     else if (ended && (was.stopSent || s.lastEnd !== "clean")) pause(was.stopSent || s.stoppedByYou ? "stopped" : "failed");
     else if (lost || unseen || s.notSent.some((p) => !p.over && !was.notSent.includes(p)) || (s.error === "events_lost" && was.error !== "events_lost")) pause("failed");
     else if ((s.safety?.failed && !was.safety?.failed) || (s.switchFailure && !was.switchFailure)) pause("change");
+    const steer = get().steer;
+    if (steer && s.steerResult?.request === steer.request) {
+      const { code } = s.steerResult;
+      const item = get().items.find((item): item is MessageItem => line.isMessage(item) && item.id === steer.rowId);
+      dispatch({ type: "settle_steer", request: steer.request, outcome: code });
+      if (code === "applied" && item) s.addSteered(steer.replyId, steer.request, wellFormed(item.text));
+      else if (code === "returned" && get().paused === null) returnedSteer = steer;
+    } else if (steer && s.steerReady && !was.steerReady && s.steerRequest !== steer.request) {
+      // Missing from the only retained result is not proof it never entered. Keep the row, but do not resend it automatically.
+      dispatch({ type: "settle_steer", request: steer.request, outcome: "uncertain" });
+      say("queue.steerUncertain");
+    }
+    if (get().paused !== null || (started && returnedSteer?.replyId !== s.messages.at(-1)?.id)) returnedSteer = null;
     look();
   });
 
@@ -235,7 +261,9 @@ function createQueue(task: TaskStore): Queue {
       } else if (next?.do === "send" && !sender.blocked) {
         const messages = messagesWaiting(get().items);
         store.setState({ owed: true });
-        if (write(next.item, sender)) { if (messages > 0 && !next.item.first) say("queue.said.sending"); }
+        const sentAfterReply = returnedSteer?.rowId === next.item.id && returnedSteer.replyId === s.turnOwner && s.lastEnd === "clean";
+        returnedSteer = null;
+        if (write(next.item, sender)) { if (messages > 0 && !next.item.first) say(sentAfterReply ? "queue.steerReturned" : "queue.said.sending"); }
         // Why it was not written, unless something larger (chela ended, the connection went) already says.
         else if (get().paused === null || get().paused === "failed") { store.setState({ paused: null }); pause("unsent"); }
       }
@@ -335,11 +363,23 @@ function createQueue(task: TaskStore): Queue {
       if (had) settleInUse(tell, unasked);
       else pick(unasked, tell);
     },
+    steer: (id, hasSkill, tell) => {
+      const s = task.getState();
+      const item = steerCandidate(s, get(), id, hasSkill);
+      const reply = s.messages.at(-1);
+      if (!item || reply?.role !== "assistant") return;
+      const request = newHistoryId();
+      returnedSteer = null;
+      dispatch({ type: "steer", rowId: id, request, replyId: reply.id });
+      if (tell({ type: "steer", request, text: wellFormed(item.text), ...(item.limit && { limit: item.limit }) })) {
+        if (get().steer?.request === request) say("queue.steerPending");
+      } else dispatch({ type: "settle_steer", request, outcome: "returned" });
+    },
     edit: (id) => dispatch({ type: "edit", id }),
     save: (id, text) => { dispatch({ type: "save", id, text }); say("queue.said.saved"); },
     remove: (id) => {
       const item = get().items.find((other) => other.id === id);
-      if (!item) return;
+      if (!item || get().steer?.rowId === id) return;
       dispatch({ type: "remove", id });
       say(item.kind === "message" ? "queue.said.removed" : "queue.said.change_removed");
     },
@@ -386,12 +426,16 @@ export function queueOf(task: TaskStore): Queue {
 }
 
 /**
- * The messages still waiting, as a saved chat keeps them when the task closes or the app quits: after the conversation,
- * each marked as never written (`neverSent` in closed-tasks).
+ * The messages still waiting, as a saved chat keeps them when the task closes or the app quits: after the conversation.
+ * A write whose outcome is unknown identifies itself for journal reconciliation; ordinary waiting messages were never sent.
  */
 export function queuedAsMessages(task: TaskStore): ClosedMessage[] {
   // Home keeps the original until its receipt. A returned first prompt may be back in line after Home let go of it.
-  return (queues.get(task)?.store.getState().items ?? []).filter((item): item is MessageItem => line.isMessage(item) && (!item.first || item.bounced === true))
-    .map((item) => ({ id: `waiting-${item.id}`, promptId: item.promptId, role: "user" as const,
-      text: item.first?.display?.text ?? composeWithFiles(item.text, item.files), ...NEVER_SENT }));
+  const queue = queues.get(task)?.store.getState();
+  return (queue?.items ?? []).filter((item): item is MessageItem => line.isMessage(item) && (!item.first || item.bounced === true))
+    .map((item) => {
+      const request = (queue?.steer?.rowId === item.id ? queue.steer.request : null) ?? item.uncertainSteer;
+      return { id: `waiting-${item.id}`, promptId: request ?? item.promptId, role: "user" as const,
+        text: item.first?.display?.text ?? composeWithFiles(item.text, item.files), ...(request ? { promptStatus: "unknown" as const } : NEVER_SENT) };
+    });
 }

@@ -44,7 +44,16 @@ export function useQueueRunner(send: Sender, ready: boolean, online: boolean, bl
 }
 
 /** Above the message box: what waits to be sent, in order, with what can be done about it. */
-export function QueuePanel({ composer, fits, compact = false }: { composer: string; /** False says why and keeps the edit open. */ fits: (item: MessageItem, text: string) => boolean; compact?: boolean }) {
+export function QueuePanel({ composer, fits, compact = false, steerId, canSteer, onSteer }: {
+  composer: string;
+  /** False says why and keeps the edit open. */
+  fits: (item: MessageItem, text: string) => boolean;
+  compact?: boolean;
+  /** The waiting row reserved until its Send now result is known. */
+  steerId?: string;
+  canSteer?: (id: string) => boolean;
+  onSteer?: (id: string) => void;
+}) {
   const { t } = useTranslation();
   const queue = useQueue();
   const state = useQueueState((q) => q);
@@ -65,8 +74,17 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
   const panel = useRef<HTMLDivElement>(null);
   // Where the focus goes once the row or button that had it is gone or back.
   const focusNext = useRef<{ row: string; action: "edit" | "remove" } | "composer" | null>(null);
+  const focusedSteer = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const next = focusNext.current;
+    const sendNow = focusedSteer.current;
+    if (sendNow && sendNow.isConnected && document.activeElement !== sendNow) focusedSteer.current = null;
+    if (sendNow && !sendNow.isConnected) {
+      focusedSteer.current = null;
+      const active = document.activeElement;
+      // Do not steal focus if the person already moved to another control.
+      if (next === null && (active === null || active === document.body || active === sendNow || !active.isConnected)) document.getElementById(composer)?.focus();
+    }
     if (next === null) return;
     focusNext.current = null;
     const button = next === "composer" ? null : panel.current?.querySelector<HTMLElement>(`[data-row="${next.row}"] [data-action="${next.action}"]`);
@@ -136,10 +154,12 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
     return change("safety", words, line.ahead, { failed: line.note === "failed", before: line.ahead && !line.note && !asked && state.paused !== "stopped", more, cancels: next ? `${words}, ${next}` : words, disabled: asked }, "safety");
   };
 
+  const saidNow = said && said.n > before ? said : null;
+  const visibleNotice = saidNow?.key === "queue.steerReturned" || saidNow?.key === "queue.steerUncertain";
   return (
     <>
-      <p role="status" className="sr-only" data-queue-announce>
-        {said && said.n > before && <span key={said.n}>{t(said.key, { count: said.count })}</span>}
+      <p role="status" className={visibleNotice ? "m-0 px-4 pb-1 text-sm text-text2" : "sr-only"} data-queue-announce>
+        {saidNow && <span key={saidNow.n}>{t(saidNow.key, { count: saidNow.count })}</span>}
       </p>
       {rows.length > 0 && (
         <div ref={panel} className="shrink-0 px-3">
@@ -163,23 +183,36 @@ export function QueuePanel({ composer, fits, compact = false }: { composer: stri
               {items.map((item) => {
                 if (item.kind === "message") {
                   const at = ++number;
+                  const pending = steerId === item.id;
                   return (
                     <li key={item.id} data-row={item.id} className="flex items-start gap-2 px-3 py-1">
                       <span aria-hidden="true" className="w-4 shrink-0 py-1.5 text-xs text-muted">{at}</span>
-                      {editing === item.id
+                      {!pending && editing === item.id
                         ? <Editor item={item} number={at} onSave={(text) => finish(item.id, text)} onCancel={() => finish(item.id)} />
                         : (
                           <>
                             <div className="min-w-0 flex-1 py-1.5">
                               <p className="m-0 line-clamp-2 whitespace-pre-wrap text-13 [overflow-wrap:anywhere]">{item.text}</p>
                               {item.files.length > 0 && <SentFiles files={item.files} />}
+                              {pending && <p className="m-0 mt-1 text-xs text-muted">{t("queue.steerPending")}</p>}
                             </div>
-                            <IconButton data-action="edit" aria-label={t("queue.edit", { number: at })} title={t("queue.edit", { number: at })} onClick={() => queue.edit(item.id)}>
-                              <Icon name="edit" size={14} />
-                            </IconButton>
-                            <IconButton data-action="remove" aria-label={t("queue.remove", { number: at })} title={t("queue.remove", { number: at })} onClick={() => remove(item.id)}>
-                              <Icon name="x" size={14} />
-                            </IconButton>
+                            {!pending && (
+                              <>
+                                {onSteer && canSteer?.(item.id) && (
+                                  <Button variant="secondary" size="sm" data-action="steer" aria-label={t("queue.steerLabel", { number: at })}
+                                    onFocus={(event) => { focusedSteer.current = event.currentTarget; }}
+                                    onClick={(event) => { focusedSteer.current = event.currentTarget; onSteer(item.id); }}>
+                                    {t("queue.steer")}
+                                  </Button>
+                                )}
+                                <IconButton data-action="edit" aria-label={t("queue.edit", { number: at })} title={t("queue.edit", { number: at })} onClick={() => queue.edit(item.id)}>
+                                  <Icon name="edit" size={14} />
+                                </IconButton>
+                                <IconButton data-action="remove" aria-label={t("queue.remove", { number: at })} title={t("queue.remove", { number: at })} onClick={() => remove(item.id)}>
+                                  <Icon name="x" size={14} />
+                                </IconButton>
+                              </>
+                            )}
                           </>
                         )}
                     </li>

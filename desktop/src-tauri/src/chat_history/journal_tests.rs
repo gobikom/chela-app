@@ -28,6 +28,17 @@ fn user(text: &str, t: i64) -> Line {
     l
 }
 
+fn identified(mut line: Line, n: u32) -> Line {
+    line.id = Some(id(n));
+    line
+}
+
+fn steer(text: &str, request: u32, t: i64) -> Line {
+    let mut l = identified(line(Kind::Steer, t), request);
+    l.text = Some(text.into());
+    l
+}
+
 fn reply(text: &str, t: i64) -> Line {
     let mut l = line(Kind::Reply, t);
     l.text = Some(text.into());
@@ -203,6 +214,146 @@ fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
     let saved = kept(&store, n);
     assert_eq!(saved.messages[5].text, "กำลังตอบ");
     assert!(saved.messages[5].incomplete);
+}
+
+#[test]
+fn applied_steers_replay_before_one_reply_in_application_order() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    let n = 589;
+    assert_eq!(open(&mut writer, n), None);
+    for line in [
+        identified(user("question", 1), 1),
+        steer("first addition", 8, 2),
+        reply("one ", 3),
+        steer("second addition", 2, 4),
+        reply("answer", 5),
+        turn(End::Clean, 6),
+        identified(user("next", 7), 3),
+        reply("cut", 8),
+    ] {
+        assert_eq!(put(&mut writer, n, line, false), None);
+    }
+    drop(writer);
+    let replayed = read(&journal_path(&store, n), &id(n)).unwrap();
+    assert_eq!(
+        replayed.prompts,
+        BTreeMap::from([(id(1), 0), (id(8), 1), (id(2), 2), (id(3), 4)])
+    );
+    recover(&store);
+    let saved = kept(&store, n);
+    assert_eq!(
+        serde_json::to_value(&saved.messages).unwrap(),
+        serde_json::json!([
+            {"role":"user", "text":"question"},
+            {"role":"user", "text":"first addition"},
+            {"role":"user", "text":"second addition"},
+            {"role":"assistant", "text":"one answer"},
+            {"role":"user", "text":"next"},
+            {"role":"assistant", "text":"cut", "incomplete":true}
+        ])
+    );
+}
+
+#[test]
+fn a_whole_close_keeps_the_page_and_a_partial_close_matches_applied_steers_by_id() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    for whole in [true, false] {
+        let n = if whole { 590 } else { 591 };
+        assert_eq!(open(&mut writer, n), None);
+        for line in [
+            identified(user("question", 1), 1),
+            reply("begin", 2),
+            steer("same words", 2, 3),
+            steer("same words", 3, 4),
+            turn(End::Interrupted, 5),
+        ] {
+            assert_eq!(put(&mut writer, n, line, false), None);
+        }
+        let mut page = chat(n, 2_000);
+        // A partial page saw the final steer but missed the first one and the original prompt.
+        let mut ids = if whole {
+            page.messages = vec![
+                user_message("question".into(), None),
+                user_message("same words".into(), None),
+                user_message("same words".into(), None),
+            ];
+            vec![Some(id(1)), Some(id(2)), Some(id(3))]
+        } else {
+            page.messages = vec![user_message("same words".into(), None)];
+            vec![Some(id(3))]
+        };
+        // The whole page is used as given; the partial page must keep the journal's prefix.
+        let page_reply = if whole { "page answer" } else { "begin again" };
+        page.messages
+            .push(assistant_message(page_reply.into(), true));
+        let mut waiting = user_message("same words".into(), None);
+        waiting.incomplete = true;
+        waiting.prompt_status = Some(super::super::PromptStatus::Pending);
+        page.messages.push(waiting);
+        ids.extend([None, Some(id(4))]);
+        let part = resume::PagePart {
+            whole,
+            prompt_ids: ids,
+            unsure_prompt_ids: Default::default(),
+        };
+        store
+            .put_part(&mut State::new(), &page, &part, |_| Some(true))
+            .unwrap();
+        let saved = kept(&store, n);
+        assert_eq!(
+            serde_json::to_value(&saved.messages).unwrap(),
+            serde_json::json!([
+                {"role":"user", "text":"question"},
+                {"role":"user", "text":"same words"},
+                {"role":"user", "text":"same words"},
+                {"role":"assistant", "text":page_reply, "incomplete":true},
+                {"role":"user", "text":"same words", "incomplete":true, "promptStatus":"pending"}
+            ])
+        );
+    }
+}
+
+#[test]
+fn a_shared_reply_can_be_extended_from_the_original_prompt_but_not_after_failure() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    for (n, end, expected) in [
+        (592, None, "continued"),
+        (593, Some(End::Interrupted), "continued"),
+        (594, Some(End::Failed), "con"),
+        (595, Some(End::Clean), "con"),
+    ] {
+        assert_eq!(open(&mut writer, n), None);
+        for line in [
+            identified(user("question", 1), 1),
+            reply("con", 2),
+            steer("addition", 2, 3),
+        ] {
+            assert_eq!(put(&mut writer, n, line, false), None);
+        }
+        if let Some(end) = end {
+            assert_eq!(put(&mut writer, n, turn(end, 4), false), None);
+        }
+        let mut page = chat(n, 2_000);
+        page.messages = vec![
+            user_message("question".into(), None),
+            assistant_message("continued".into(), true),
+        ];
+        let merged = read(&journal_path(&store, n), &id(n)).unwrap().with_page(
+            &page,
+            &resume::PagePart {
+                whole: false,
+                prompt_ids: vec![Some(id(1)), None],
+                unsure_prompt_ids: Default::default(),
+            },
+        );
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[1].text, "addition");
+        assert_eq!(merged[2].text, expected);
+        assert_eq!(merged[2].incomplete, end != Some(End::Clean));
+    }
 }
 
 #[test]
@@ -869,7 +1020,9 @@ impl Disk for Spy {
         RealDisk.create(path)
     }
     fn append(&mut self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
-        let kind = if bytes.starts_with(br#"{"k":"user""#)
+        let kind = if bytes.windows(11).any(|w| w == br#""k":"steer""#) {
+            "append steer"
+        } else if bytes.starts_with(br#"{"k":"user""#)
             || bytes.windows(10).any(|w| w == br#""k":"user""#)
         {
             "append user"
@@ -894,7 +1047,7 @@ impl Disk for Spy {
 }
 
 #[test]
-fn the_name_the_prompt_and_a_turns_end_are_synced_and_a_reply_is_not() {
+fn the_name_prompt_applied_steer_and_turn_end_are_synced_but_a_reply_is_not() {
     use chela_bridge::journal::{Task, TurnEnd};
     let (_tmp, store) = tmp();
     let spy = Spy::default();
@@ -916,6 +1069,7 @@ fn the_name_the_prompt_and_a_turns_end_are_synced_and_a_reply_is_not() {
     );
     task.user("q", None, None);
     task.reply("a");
+    task.steer(&id(2), "addition");
     task.turn(TurnEnd::Clean);
     while let Ok(cmd) = rx.try_recv() {
         writer.apply(cmd);
@@ -931,6 +1085,8 @@ fn the_name_the_prompt_and_a_turns_end_are_synced_and_a_reply_is_not() {
             "append user",
             "sync",
             "append reply",
+            "append steer",
+            "sync",
             "append turn",
             "sync",
         ]
@@ -1051,7 +1207,7 @@ fn the_hook_queues_and_a_full_queue_stops_the_task_at_the_hole() {
     task.turn(TurnEnd::Clean); // 4
     task.reply("fits"); // 5
     assert!(!dead.load(Ordering::Relaxed));
-    task.reply("no room"); // the queue is full: nothing waits
+    task.steer(&id(2), "no room"); // the queue is full: nothing waits
     assert!(dead.load(Ordering::Relaxed));
     // The writer checks the flag before each record: once it is set, nothing more is written after the hole (what was
     // already queued before it may be dropped too, never the other way round), and the file says where saving stopped.

@@ -43,6 +43,8 @@ pub(crate) struct Lists {
     pub(crate) history_id: Option<String>,
     /// The current chela confirms manual compaction support.
     pub(crate) can_compact: bool,
+    /// The current chela confirms reply-only steering and its outcomes.
+    pub(crate) can_steer: bool,
     /// The task has been at a level that could write (set by the lifecycle at a change).
     pub(crate) was_writable: bool,
 }
@@ -217,6 +219,10 @@ pub(crate) fn can_compact(start: &Value) -> bool {
     })
 }
 
+pub(crate) fn can_steer(start: &Value) -> bool {
+    start["steer"].as_bool() == Some(true) && start["steer_outcomes"].as_bool() == Some(true)
+}
+
 /// The [`Lists`] in chela's `process_start`; both `None` for a chela that sends neither.
 pub(crate) fn lists_from_start(start: &Value) -> Lists {
     Lists {
@@ -230,6 +236,7 @@ pub(crate) fn lists_from_start(start: &Value) -> Lists {
             .as_str()
             .is_some_and(crate::wire::supports_skills_on_claude_code),
         can_compact: can_compact(start),
+        can_steer: can_steer(start),
         history_id: None,
         switch_from: None,
         switch_unmet: false,
@@ -253,6 +260,20 @@ mod tests {
             assert!(!lists_from_start(&start).can_compact);
         }
         assert!(lists_from_start(&json!({"commands":["help", "compact"]})).can_compact);
+    }
+
+    #[test]
+    fn steering_needs_both_literal_start_facts() {
+        for start in [
+            json!({"steer":true}),
+            json!({"steer_outcomes":true}),
+            json!({"steer":"true","steer_outcomes":true}),
+            json!({"steer":true,"steer_outcomes":"true"}),
+            json!({"steer":true,"steer_outcomes":false}),
+        ] {
+            assert!(!lists_from_start(&start).can_steer, "{start}");
+        }
+        assert!(lists_from_start(&json!({"steer":true,"steer_outcomes":true})).can_steer);
     }
 
     #[test]

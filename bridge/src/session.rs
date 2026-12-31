@@ -5,7 +5,7 @@ use crate::{
     helper_text::{AgentCall, AgentName},
     protocol::{
         ActivityCategory, CompactCode, HelperKind, HelperStatus, HelperTool, ModelSwitchCode,
-        StopReason, UiEvent,
+        SteerCode, SteerResult, SteerText, StopReason, UiEvent,
     },
     tool_detail::{ToolDetail, ToolKind},
 };
@@ -61,6 +61,13 @@ fn card_nonce() -> Option<String> {
 }
 
 pub(crate) const COMPACT_FRAME_PREFIX: &str = "bridge-compact-";
+pub(crate) const STEER_FRAME_PREFIX: &str = "bridge-steer-";
+
+struct Steer {
+    frame: String,
+    request: String,
+    text: SteerText,
+}
 
 /// The one manual command in flight. Its reply has no frame id.
 struct Compact {
@@ -74,6 +81,9 @@ struct Compact {
 #[derive(Default)]
 pub struct Session {
     compact: Option<Compact>,
+    steer: Option<Steer>,
+    reply: u64,
+    reply_stopped: bool,
     pending: BTreeMap<String, Pending>, // approval id -> recorded action_hash + card nonce
     answered: BTreeMap<String, (String, String)>, // frame id -> (approval id, UI decision)
     /// Answered frames whose turn already ended: a late ack still resolves them, but they no
@@ -300,6 +310,10 @@ impl Session {
             switches: self.switches.clone(),
             compact_request: self.compact_request().map(str::to_owned),
             compact_result: None,
+            reply: self.reply,
+            steer_request: self.steer.as_ref().map(|steer| steer.request.clone()),
+            steer_result: None,
+            steer_seen: Default::default(),
             phase: self.phase,
         }
     }
@@ -325,6 +339,7 @@ impl Session {
         self.agent_names = old.agent_names;
         self.next_helper = old.next_helper;
         self.next_skill_step = old.next_skill_step;
+        self.reply = old.reply;
         self.auto_denied = old.auto_denied;
         self.allow_all = allow_all;
     }
@@ -348,6 +363,52 @@ impl Session {
 
     pub(crate) fn switching(&self) -> bool {
         !self.switches.is_empty()
+    }
+
+    pub(crate) fn can_steer_reply(&self, reply: u64) -> bool {
+        self.is_active()
+            && self.reply == reply
+            && !self.reply_stopped
+            && self.steer.is_none()
+            && !self.waiting()
+            && !self.compacting()
+            && !self.switching()
+    }
+
+    pub(crate) fn stop_reply(&mut self) {
+        self.reply_stopped = self.is_active();
+    }
+
+    pub(crate) fn steer_sent(&mut self, frame: String, request: String, text: SteerText) {
+        self.steer = Some(Steer {
+            frame,
+            request,
+            text,
+        });
+    }
+
+    pub(crate) fn return_steer(&mut self) -> Option<UiEvent> {
+        self.finish_steer(SteerCode::Returned, None)
+    }
+
+    fn finish_steer(
+        &mut self,
+        code: SteerCode,
+        journal: Option<&crate::journal::Journal>,
+    ) -> Option<UiEvent> {
+        let steer = self.steer.take()?;
+        if code == SteerCode::Applied
+            && let Some(journal) = journal
+        {
+            journal.steer(&steer.request, &steer.text.0);
+        }
+        Some(
+            SteerResult {
+                request: steer.request,
+                code,
+            }
+            .event(),
+        )
     }
 
     pub(crate) fn compact_request(&self) -> Option<&str> {
@@ -646,11 +707,20 @@ impl Session {
         self.commands_blocked = false;
         self.gone = true;
         out.extend(self.finish_compact(CompactCode::Unknown));
+        out.extend(self.return_steer());
         out.push(UiEvent::AgentStopped { reason });
         out
     }
 
     pub fn on_event(&mut self, v: &Value) -> Vec<UiEvent> {
+        self.on_journaled_event(v, None)
+    }
+
+    pub(crate) fn on_journaled_event(
+        &mut self,
+        v: &Value,
+        journal: Option<&crate::journal::Journal>,
+    ) -> Vec<UiEvent> {
         let mut out = Vec::new();
         let kind = v["type"].as_str().unwrap_or_default();
         if self.gone && kind != "process_end" {
@@ -659,6 +729,8 @@ impl Session {
         match kind {
             "task_start" | "turn_start" if !self.active => {
                 self.active = true;
+                self.reply += 1;
+                self.reply_stopped = false;
                 self.phase = None;
                 self.steps.clear();
                 self.quiet_ids.clear();
@@ -854,6 +926,30 @@ impl Session {
                 let code = ModelSwitchCode::from_result(v["code"].as_str());
                 out.extend(self.switch_answered(&s(v, "id"), code));
             }
+            "steer_applied" => {
+                if self.steer.as_ref().is_some_and(|steer| {
+                    v["input_ids"].as_array().is_some_and(|ids| {
+                        ids.iter()
+                            .any(|id| id.as_str() == Some(steer.frame.as_str()))
+                    })
+                }) {
+                    out.extend(self.finish_steer(SteerCode::Applied, journal));
+                }
+            }
+            "input_ack"
+                if v["input_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(STEER_FRAME_PREFIX)) =>
+            {
+                if v["status"] == "rejected"
+                    && self
+                        .steer
+                        .as_ref()
+                        .is_some_and(|steer| v["input_id"].as_str() == Some(steer.frame.as_str()))
+                {
+                    out.extend(self.return_steer());
+                }
+            }
             "input_ack" if s(v, "input_id").starts_with(COMPACT_FRAME_PREFIX) => {
                 if v["status"] == "rejected"
                     && self.compact.as_ref().is_some_and(|compact| {
@@ -935,6 +1031,7 @@ impl Session {
                 out.push(UiEvent::TurnEnded {
                     stop_reason: stop_reason(v["stop_reason"].as_str()),
                 });
+                out.extend(self.return_steer());
             }
             "input_rejected" => out.push(UiEvent::Error {
                 code: "input_rejected".into(),
@@ -1032,6 +1129,7 @@ impl Session {
                         stop_reason: "error".into(),
                     });
                 }
+                out.extend(self.return_steer());
             }
             "process_end" if !self.gone => {
                 out.extend(self.stop(StopReason::of_process_end(v["reason"].as_str())));
@@ -1482,6 +1580,116 @@ mod tests {
             "code":"already_active"});
         feed(&mut s, &[done]);
         assert_eq!(pending(&s), ["aa"]);
+    }
+
+    #[test]
+    fn a_reply_only_steer_settles_once_by_frame_id_and_never_on_an_accepted_ack() {
+        let mut s = Session::default();
+        assert_eq!(
+            s.on_event(&json!({"type":"turn_start"})),
+            [UiEvent::TurnStarted]
+        );
+        assert!(s.can_steer_reply(1));
+        assert!(!s.can_steer_reply(0));
+        s.steer_sent(
+            "bridge-steer-1".into(),
+            "r1".into(),
+            SteerText("PRIVATE".into()),
+        );
+        assert_eq!(s.view().steer_request.as_deref(), Some("r1"));
+        assert!(!s.can_steer_reply(1), "one steer is outstanding");
+
+        // An accepted ack is not an outcome.
+        assert!(
+            s.on_event(
+                &json!({"type":"input_ack","input_id":"bridge-steer-1","status":"accepted"})
+            )
+            .is_empty()
+        );
+        assert_eq!(s.view().steer_request.as_deref(), Some("r1"));
+        // Another frame id does not settle it either.
+        assert!(
+            s.on_event(&json!({"type":"steer_applied","input_ids":["bridge-steer-2"]}))
+                .is_empty()
+        );
+        assert_eq!(s.view().steer_request.as_deref(), Some("r1"));
+
+        let applied = s.on_event(
+            &json!({"type":"steer_applied","input_ids":["bridge-steer-1","bridge-steer-9"]}),
+        );
+        assert_eq!(
+            serde_json::to_value(&applied).unwrap(),
+            json!([{"type":"steer_result","request":"r1","code":"applied"}])
+        );
+        assert!(!serde_json::to_string(&applied).unwrap().contains("PRIVATE"));
+        assert!(s.view().steer_request.is_none());
+        assert!(s.can_steer_reply(1));
+
+        // Neither a repeat nor a late rejection answers the same request twice.
+        assert!(
+            s.on_event(&json!({"type":"steer_applied","input_ids":["bridge-steer-1"]}))
+                .is_empty()
+        );
+        assert!(s
+            .on_event(&json!({"type":"input_ack","input_id":"bridge-steer-1","status":"rejected","reason":"not_delivered"}))
+            .is_empty());
+
+        s.steer_sent(
+            "bridge-steer-2".into(),
+            "r2".into(),
+            SteerText("again".into()),
+        );
+        let returned = s.on_event(
+            &json!({"type":"input_ack","input_id":"bridge-steer-2","status":"rejected","reason":"steer_unavailable"}),
+        );
+        assert_eq!(
+            serde_json::to_value(&returned).unwrap(),
+            json!([{"type":"steer_result","request":"r2","code":"returned"}])
+        );
+        assert!(s
+            .on_event(&json!({"type":"input_ack","input_id":"bridge-steer-2","status":"rejected","reason":"steer_unavailable"}))
+            .is_empty());
+    }
+
+    #[test]
+    fn a_turn_end_stop_or_stop_before_it_returns_or_blocks_a_steer() {
+        let mut s = Session::default();
+        s.on_event(&json!({"type":"turn_start"}));
+        s.steer_sent(
+            "bridge-steer-1".into(),
+            "r1".into(),
+            SteerText("private".into()),
+        );
+        let ended = s.on_event(&json!({"type":"turn_end","stop_reason":"done"}));
+        assert_eq!(
+            serde_json::to_value(&ended).unwrap(),
+            json!([
+                {"type":"turn_ended","stop_reason":"done"},
+                {"type":"steer_result","request":"r1","code":"returned"}
+            ])
+        );
+        assert!(s.view().steer_request.is_none());
+
+        s.on_event(&json!({"type":"turn_start"}));
+        s.stop_reply();
+        assert!(!s.can_steer_reply(2), "a Stop was sent for this reply");
+        s.on_event(&json!({"type":"turn_end","stop_reason":"interrupted"}));
+        s.on_event(&json!({"type":"turn_start"}));
+        assert!(s.can_steer_reply(3), "a new reply can be steered");
+        s.steer_sent(
+            "bridge-steer-3".into(),
+            "r3".into(),
+            SteerText("private".into()),
+        );
+        let stopped = s.stop(StopReason::ChelaEnded);
+        assert_eq!(
+            serde_json::to_value(&stopped[..2]).unwrap(),
+            json!([
+                {"type":"steer_result","request":"r3","code":"returned"},
+                {"type":"agent_stopped","reason":"chela_ended"}
+            ])
+        );
+        assert!(s.stop(StopReason::ChelaEnded).is_empty());
     }
 
     #[test]

@@ -40,11 +40,45 @@ pub struct TurnView {
     pub compact_request: Option<String>,
     /// The last settled manual compaction, also mirrored in the task info snapshot.
     pub compact_result: Option<crate::protocol::CompactResult>,
+    /// Local reply number, used to fence a steer across turn boundaries; never sent to the page.
+    pub(crate) reply: u64,
+    /// Pending and last settled steering, without text.
+    pub steer_request: Option<String>,
+    pub steer_result: Option<crate::protocol::SteerResult>,
+    /// Settled ids stay burned across turns and Safety changes, even after a newer result is shown.
+    pub(crate) steer_seen: std::sync::Arc<std::collections::HashSet<String>>,
     /// The phase chela last reported in this running turn (#484), so a reattached page still says "Planning…".
     pub phase: Option<TurnPhase>,
 }
 
 impl TurnView {
+    /// Returns false for an already settled id. Once the memory bound is hit no new steer can be written.
+    pub(crate) fn record_steer(&mut self, result: &crate::protocol::SteerResult) -> bool {
+        if self.steer_settled(&result.request) {
+            return false;
+        }
+        if !self.steer_at_capacity() {
+            std::sync::Arc::make_mut(&mut self.steer_seen).insert(result.request.clone());
+        }
+        if self.steer_request.as_ref() == Some(&result.request) {
+            self.steer_request = None;
+        }
+        self.steer_result = Some(result.clone());
+        true
+    }
+
+    pub(crate) fn steer_settled(&self, request: &str) -> bool {
+        self.steer_seen.contains(request)
+            || self
+                .steer_result
+                .as_ref()
+                .is_some_and(|last| last.request == request)
+    }
+
+    pub(crate) fn steer_at_capacity(&self) -> bool {
+        self.steer_seen.len() >= 10_000
+    }
+
     /// The events that bring a fresh socket to this turn: `turn_started` and the steps so far.
     /// Nothing when no turn is running (the UI keeps its own finished turns).
     pub fn replay(&self) -> Vec<UiEvent> {

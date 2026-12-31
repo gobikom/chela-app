@@ -15,7 +15,7 @@ import type { AttachedFile } from "./attach";
 export type Level = SafetyLevel;
 /** `first`: the message Home started the task with, with what its bubble shows. */
 /** `bounced`: the bridge gave it back once already, so it does not go again by itself. */
-export type MessageItem = { kind: "message"; id: string; readonly promptId: string; text: string; files: readonly AttachedFile[]; limit: Level | null; base: Level | null; first?: { display?: PromptDisplay }; bounced?: true };
+export type MessageItem = { kind: "message"; id: string; readonly promptId: string; text: string; files: readonly AttachedFile[]; limit: Level | null; base: Level | null; first?: { display?: PromptDisplay }; bounced?: true; uncertainSteer?: string };
 export type ModelItem = { kind: "model"; id: string; model: string; failed?: true };
 export type QueueItem = MessageItem | ModelItem;
 export type PauseReason = "stopped" | "failed" | "unsent" | "ended" | "lost" | "closing" | "change";
@@ -68,6 +68,8 @@ export type State = {
   holding: boolean;
   paused: PauseReason | null;
   editing: string | null;
+  /** A delivery that could not be confirmed after a gap uses its request id to match the journal on close. */
+  steer: { rowId: string; request: string; replyId: string } | null;
 };
 
 export type Event =
@@ -85,14 +87,16 @@ export type Event =
   | { type: "asked"; level: Level | null; id: number }
   | { type: "sent"; id: string; ref: string | null }
   | { type: "unsent" }
-  | { type: "returned"; refs: readonly string[] };
+  | { type: "returned"; refs: readonly string[] }
+  | ({ type: "steer" } & NonNullable<State["steer"]>)
+  | { type: "settle_steer"; request: string; outcome: "applied" | "returned" | "uncertain" };
 
 export type Step = { do: "ask"; level: Level; confirm: boolean; tighten?: true; id?: number } | { do: "cancel"; id?: number } | { do: "send"; item: MessageItem } | { do: "model"; item: ModelItem };
 
 export const initial: State = {
   items: [], written: [], wanted: null, failed: false, lost: false, asked: null, since: null, latest: null, mine: null, elsewhere: false,
   resend: null, cancelling: false, told: null, superseded: false, undo: null, report: null,
-  stale: false, open: true, dropped: false, busy: false, returned: false, holding: false, paused: null, editing: null,
+  stale: false, open: true, dropped: false, busy: false, returned: false, holding: false, paused: null, editing: null, steer: null,
 };
 
 const RANK: Record<SandboxPreset, number> = { "read-only": 0, "workspace-write": 1, "danger-full-access": 2, "allow-all": 3 };
@@ -144,6 +148,15 @@ export function needsChange(s: State, to: Level | null): boolean {
 /** What is asked to reach `to`: the pick itself, else never looser in any way than where chela is heading. */
 const asking = (s: State, to: Level): Level => (same(to, s.wanted) ? to : strictest(heading(s)!, to));
 
+/** No message may cross an earlier model row or a Safety change needed by it or any preceding row. */
+export function steerable(s: State, id: string): MessageItem | undefined {
+  if (!s.open || s.steer || s.paused || s.stale || s.failed || s.wanted || s.resend || s.asked || s.cancelling || s.report?.pending || s.report?.changing || s.editing === id) return;
+  for (const item of s.items) {
+    if (!isMessage(item) || needsChange(s, item.limit)) return;
+    if (item.id === id) return !item.first && item.files.length === 0 && item.text.trim() && !item.uncertainSteer ? item : undefined;
+  }
+}
+
 export function nextStep(s: State): Step | null {
   if (!s.open) return null;
   const again = (level: Level | null) => (s.resend && same(s.resend.level, level) ? { id: s.resend.id } : {});
@@ -171,7 +184,7 @@ export function nextStep(s: State): Step | null {
   // in line, the change waits for the turn as well. After another window's change the person chooses first.
   if (change) return !s.elsewhere && !s.asked && !changing && (!pending || same(pending, s.told)) && !(head && s.busy) && !(s.holding && !satisfies(to!, heading(s)!)) ? change : null;
   if (s.paused !== null) return null;
-  if (!head || head.id === s.editing || s.busy || s.asked || changing || pending) return null;
+  if (!head || head.id === s.editing || s.steer || s.busy || s.asked || changing || pending) return null;
   return head.kind === "model" ? { do: "model", item: head } : { do: "send", item: head };
 }
 
@@ -311,15 +324,24 @@ function apply(s: State, e: Event): State {
     // After a lost socket nothing is sent until chela says again where it stands.
     case "link": return { ...s, open: e.open, ...(e.dropped && { dropped: true, undo: null, stale: s.report !== null }) };
     case "busy": return { ...s, busy: e.busy, holding: e.holding };
-    case "remove": return { ...s, items: s.items.filter((item) => item.id !== e.id) };
+    case "steer": return steerable(s, e.rowId) ? { ...s, steer: { rowId: e.rowId, request: e.request, replyId: e.replyId } } : s;
+    case "settle_steer": {
+      if (s.steer?.request !== e.request) return s;
+      const id = s.steer.rowId;
+      if (e.outcome === "applied") return { ...s, steer: null, items: s.items.filter((item) => item.id !== id) };
+      if (e.outcome === "uncertain") return { ...s, steer: null, paused: s.paused ?? "lost",
+        items: s.items.map((item) => item.id === id && isMessage(item) ? { ...item, uncertainSteer: e.request } : item) };
+      return { ...s, steer: null };
+    }
+    case "remove": return s.steer?.rowId === e.id ? s : { ...s, items: s.items.filter((item) => item.id !== e.id) };
     // A looser pick was for the messages and goes with them; a stricter one stays.
     case "clear": {
       const now = inForce(s);
-      const none = { ...s, items: [] };
+      const none = { ...s, items: s.items.filter((item) => item.id === s.steer?.rowId) };
       return s.wanted && now && !satisfies(s.wanted, now) ? cancel(none) : { ...none, elsewhere: false };
     }
-    case "edit": return { ...s, editing: e.id };
-    case "save": return { ...s, editing: null, items: s.items.map((item) => (item.id === e.id && isMessage(item) ? { ...item, text: e.text } : item)) };
+    case "edit": return e.id !== null && s.steer?.rowId === e.id ? s : { ...s, editing: e.id };
+    case "save": return s.steer?.rowId === e.id ? s : { ...s, editing: null, items: s.items.map((item) => (item.id === e.id && isMessage(item) ? { ...item, text: e.text } : item)) };
     // The first reason stands, except that a chela that has ended is what matters from then on.
     case "pause": return s.paused !== null && e.reason !== "ended" ? s : { ...s, paused: e.reason };
     case "asked": {
@@ -327,6 +349,7 @@ function apply(s: State, e: Event): State {
       return { ...s, asked, since: s.since ?? e.id, latest: s.latest && s.latest.id > e.id ? s.latest : asked, told: e.level, resend: null, cancelling: false, superseded: e.level === null && s.superseded };
     }
     case "sent": {
+      if (s.steer) return s;
       const item = s.items.find((other): other is MessageItem => other.id === e.id && isMessage(other));
       if (item) return { ...s, items: s.items.filter((other) => other !== item), written: [...s.written, { item, ref: e.ref }].slice(-KEPT), busy: true };
       // Written: now its name in the conversation is known.

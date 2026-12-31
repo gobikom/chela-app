@@ -3,8 +3,8 @@
  * against a small model of the bridge. The oracle below never reads the line's `limit`, `base` or `wanted`: it works out
  * what each message may run at from what the person did and what the page had been told.
  */
-import { expect, it } from "vitest";
-import { initial, nextStep, safetyLine, reduce, type Event, type Level, type State } from "./queue-reducer";
+import { describe, expect, it } from "vitest";
+import { initial, nextStep, safetyLine, reduce, steerable, type Event, type Level, type State } from "./queue-reducer";
 
 const RO: Level = { sandbox: "read-only", ask: false };
 const WW: Level = { sandbox: "workspace-write", ask: false };
@@ -496,4 +496,69 @@ it("a message given back comes back once, however often chela says so", () => {
   const back: Event = { type: "returned", refs: ["r1"] };
   const s = after(at(WW), typed, { type: "sent", id: "m1", ref: "r1" }, back, back, { type: "unsent" });
   expect(s.items.map((item) => item.id)).toEqual(["m1"]);
+});
+
+describe("Send now from the waiting list", () => {
+  const message = (id: string, text = id): Event => ({ type: "add", id, promptId: `p-${id}`, text, files: [] });
+  const two = (): State => after(at(WW), message("m1"), message("m2"));
+
+  it("lets a plain waiting message go when nothing stands before it", () => {
+    expect(steerable(two(), "m2")?.id).toBe("m2");
+    expect(steerable(two(), "m1")?.id).toBe("m1");
+  });
+
+  it("withholds Send now for files, editing that row, a pause, a model row or a Safety change before it", () => {
+    const files: Event = { type: "add", id: "m3", promptId: "p-m3", text: "file", files: [{ name: "a.txt", nameOnly: false } as never] };
+    expect(steerable(after(at(WW), files), "m3")).toBeUndefined();
+
+    const editing = reduce(two(), { type: "edit", id: "m2" });
+    expect(steerable(editing, "m2")).toBeUndefined();
+    expect(steerable(editing, "m1")?.id).toBe("m1");
+
+    expect(steerable(reduce(two(), { type: "pause", reason: "stopped" }), "m2")).toBeUndefined();
+    expect(steerable(reduce(two(), { type: "pick", level: RO }), "m2")).toBeUndefined();
+
+    const withModel = reduce(two(), { type: "items", items: [{ kind: "model", id: "q9", model: "gpt" }, ...two().items] });
+    expect(steerable(withModel, "m2")).toBeUndefined();
+
+    const looser = after(at(RO), message("m1"), message("m2"), at(WW));
+    expect(steerable(looser, "m2")).toBeUndefined();
+    expect(steerable(two(), "m2")).toBeDefined();
+  });
+
+  it("keeps the pending row in place, blocks it, and settles applied, returned or uncertain once", () => {
+    const steer: Event = { type: "steer", rowId: "m2", request: "r1", replyId: "r" };
+    const pending = reduce(two(), steer);
+    expect(pending.steer).toEqual({ rowId: "m2", request: "r1", replyId: "r" });
+    expect(nextStep(pending)).toBeNull();
+    expect(steerable(pending, "m1")).toBeUndefined();
+    expect(reduce(pending, steer).steer?.request).toBe("r1");
+
+    // While the outcome is open the row cannot be edited, saved, removed or cleared away.
+    expect(reduce(pending, { type: "edit", id: "m2" }).editing).toBeNull();
+    expect(reduce(pending, { type: "save", id: "m2", text: "changed" }).items[1]).toMatchObject({ text: "m2" });
+    expect(reduce(pending, { type: "remove", id: "m2" }).items.map((item) => item.id)).toEqual(["m1", "m2"]);
+    expect(reduce(pending, { type: "clear" }).items.map((item) => item.id)).toEqual(["m2"]);
+    expect(reduce(pending, { type: "settle_steer", request: "other", outcome: "applied" }).steer?.request).toBe("r1");
+
+    const applied = reduce(pending, { type: "settle_steer", request: "r1", outcome: "applied" });
+    expect(applied.steer).toBeNull();
+    expect(applied.items.map((item) => item.id)).toEqual(["m1"]);
+
+    const returned = reduce(pending, { type: "settle_steer", request: "r1", outcome: "returned" });
+    expect(returned.steer).toBeNull();
+    expect(returned.items.map((item) => item.id)).toEqual(["m1", "m2"]);
+    expect(nextStep(returned)?.do).toBe("send");
+
+    const uncertain = reduce(pending, { type: "settle_steer", request: "r1", outcome: "uncertain" });
+    expect(uncertain.steer).toBeNull();
+    expect(uncertain.paused).toBe("lost");
+    expect(uncertain.items[1]).toMatchObject({ id: "m2", uncertainSteer: "r1" });
+    expect(steerable(uncertain, "m2")).toBeUndefined();
+  });
+
+  it("ignores a steer on a row that is not eligible", () => {
+    const paused = reduce(two(), { type: "pause", reason: "stopped" });
+    expect(reduce(paused, { type: "steer", rowId: "m2", request: "r1", replyId: "r" }).steer).toBeNull();
+  });
 });

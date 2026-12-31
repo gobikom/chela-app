@@ -66,6 +66,8 @@ export type FakeBridge = {
   /** While true, a `managed_prompt` is only receipted: the test says what became of it (#559). */
   holdPrompt: boolean;
   releaseTurn: () => void;
+  /** Settles the current Send now without starting a turn. Optionally publish its snapshot before the result frame. */
+  settleSteer: (code: SteerCode, snapshotFirst?: boolean) => void;
   /** While true, the next `preferences` write is applied by the host but its result (and snapshot) are held until `releasePreferences()`. */
   /** The next `create` is answered with a task that could not start; "limited" also says "Allow all" was refused. */
   failStart: false | "plain" | "limited";
@@ -88,6 +90,7 @@ export type FakeBridge = {
     bots: (next: BotProfile[], push?: boolean) => void;
   };
 };
+type SteerCode = "applied" | "returned";
 type BotProfile = { id: string; name: string; emoji: string; folder: string; model: string | null };
 type Options = {
   reply?: string;
@@ -105,6 +108,8 @@ type Options = {
   savedBots?: BotProfile[];
   /** The task's chela supports chat compaction; older engines omit `can_compact`. */
   canCompact?: boolean;
+  /** The first task's engine reports Send now outcomes. Older engines omit `can_steer`. */
+  canSteer?: boolean;
   /** Answers each `approval_reply` with its `approval_resolved` at once, the way the bridge does after chela's ack. */
   resolveApprovals?: boolean;
   /**
@@ -132,7 +137,7 @@ const CATALOG = [
  * - `/manage`: starts with no task; a `create` is accepted and answered with a snapshot that has one ready task.
  * - task socket: task_info + changed_files on connect; a `managed_prompt` is queued and answered with a short reply.
  */
-export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, canCompact = false, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
+export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = false, savedPreferences = false, catalog = false, theme, models, savedBots, canCompact = false, canSteer = false, resolveApprovals = false, ask }: Options = {}): Promise<FakeBridge> {
   let base = models ? { ...snapshot, models, default_model: models[0]?.id ?? null } : catalog ? { ...snapshot, models: CATALOG, default_model: CATALOG[0]!.id } : snapshot;
   const bridge: FakeBridge = {
     sent: [], push: () => {}, drop: () => {}, finishForQuit: () => { for (const finish of closeTail.values()) finish(); }, managed: [], hold: false, release: () => {},
@@ -141,6 +146,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     holdPreviews: false, releasePreviews: () => {},
     skills: new Map(),
     refuse: null, holdAnswer: false, releaseAnswer: () => {}, duplicate: false, holdTurn: false, quietTurn: false, holdPrompt: false, releaseTurn: () => {},
+    settleSteer: () => { throw new Error("No task socket for Send now"); },
     failStart: false, continueFails: false, holdPreferences: false, releasePreferences: () => {}, preferenceResults: [], manage: () => {},
     setModels: (next) => {
       base = { ...base, models: next, default_model: next[0]?.id ?? null };
@@ -165,6 +171,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
   const closeTail = new Map<string, () => void>();
   let compactRequest: string | undefined;
   let compactResult: { request: string; code?: string; before?: number; after?: number } | undefined;
+  let steerRequest: string | undefined;
+  let steerResult: { request: string; code: SteerCode } | undefined;
   let language: PreferenceLanguage | null = ask?.language ?? null;
   let askCommands: boolean | undefined = ask?.saved;
   /** The task created last was started with "Allow all": its `task_info` says so, as the host's does. */
@@ -307,6 +315,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         ...own,
         ...(allowAll && { sandbox: "allow-all", confined: false }),
         ...(canCompact && { switch_from: taskInfo.model, can_compact: true, compact_request: compactRequest, compact_result: compactResult }),
+        ...(canSteer && { can_steer: true, steer_request: steerRequest, steer_result: steerResult }),
       };
       ws.send(JSON.stringify(ask?.unmet ? { ...info, ask_unmet: true } : asking ? { ...info, ask_commands: true } : info));
     };
@@ -325,6 +334,13 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       }
       ws.send(JSON.stringify(frame));
     };
+    bridge.settleSteer = (code, snapshotFirst = false) => {
+      if (!steerRequest) throw new Error("No Send now request to settle");
+      steerResult = { request: steerRequest, code };
+      steerRequest = undefined;
+      if (snapshotFirst) sendInfo();
+      ws.send(JSON.stringify({ type: "steer_result", ...steerResult }));
+    };
     bridge.drop = () => { closeTail.delete(TASK); ws.close(); };
     sendInfo();
     ws.send(JSON.stringify(carried ? { type: "changed_files", files: [], more: 0, outside: 0, unshown: 0, unlisted: false } : changedFiles));
@@ -338,6 +354,11 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
       }
       if (command.type === "stop_compact" && compactRequest && command.request === compactRequest) {
         bridge.push({ type: "compact_result", request: compactRequest, code: "interrupted" });
+      }
+      // Keep the request pending until the test settles it; a reattachment also sees it in task_info.
+      if (canSteer && command.type === "steer" && typeof command.request === "string" && !steerRequest) {
+        steerRequest = command.request;
+        sendInfo();
       }
       if (resolveApprovals && command.type === "approval_reply") {
         ws.send(JSON.stringify({ type: "approval_resolved", id: command.id, decision: command.decision, error: null }));

@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
-import { type CompactCode, type CompactResult, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { type SteerResult, type CompactCode, type CompactResult, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles, splitFiles } from "../chat/files-prompt";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 
@@ -309,7 +309,7 @@ export type State = {
     /** The id this open chat is saved under when its task closes (#488): the desktop also keeps a safety copy of it under the same id. */
     historyId?: string;
     /** The task's model can be changed; this is the one it was started with. */
-    switchFrom?: string; /** This task's chela is too old to change models. */ switchUnmet?: true; /** Whether it can was not found out. */ switchUnchecked?: true; canCompact?: true } | null;
+    switchFrom?: string; /** This task's chela is too old to change models. */ switchUnmet?: true; /** Whether it can was not found out. */ switchUnchecked?: true; canCompact?: true; canSteer?: true } | null;
   /** The bridge-confirmed request and the local write are tracked independently. */
   compactRequest: string | null;
   compactSent: string | null;
@@ -318,6 +318,9 @@ export type State = {
   compactSeen: string[];
   compactResult: CompactResult | null;
   compactRefusal: CompactCode | null;
+  steerReady: boolean;
+  steerRequest: string | null;
+  steerResult: SteerResult | null;
   /** The `set_model` requests not answered yet, oldest first: the last one is what the next turn gets. The host's `task_info` restores them. */
   switching: PendingSwitch[];
   /** The model each request this page knows of asked for: a result is matched by its request, never by position. */
@@ -373,6 +376,7 @@ export type State = {
   /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
   seed: (earlier: readonly Omit<ClosedMessage, "id">[]) => void;
   addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles, promptId?: string) => string;
+  addSteered: (reply: string, request: string, text: string) => void;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
   fail: (code: string) => void;
@@ -695,6 +699,9 @@ export function createTaskStore(): TaskStore {
     compactSeen: [],
     compactResult: null,
     compactRefusal: null,
+    steerReady: false,
+    steerRequest: null,
+    steerResult: null,
     noteCompact: (compactSent) => set({ compactSent, compactResult: null, compactRefusal: null }),
     compactNotSent: (compactRefusal) => set((s) => activeCompact(s) === null ? { compactRefusal, compactResult: null } : s),
     clearCompactLine: () => set({ compactResult: null, compactRefusal: null }),
@@ -764,6 +771,7 @@ export function createTaskStore(): TaskStore {
         skillOut: null,
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
         compactReady: false,
+        steerReady: false,
         ...(connection === "terminal" && clearedCompact),
         ...(connection === "open" ? { error: null } : afterDrop(s, promptTail)),
       })),
@@ -790,6 +798,12 @@ export function createTaskStore(): TaskStore {
       set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null }));
       return id;
     },
+    addSteered: (reply, request, text) => set((s) => {
+      const at = s.messages.findIndex((m) => m.id === reply && m.role === "assistant");
+      if (at < 0) return { missed: true };
+      const message: Message = { id: `steered-${request}`, promptId: request, role: "user", text };
+      return { messages: [...s.messages.slice(0, at), message, ...s.messages.slice(at)] };
+    }),
     settlePrompt: (id, promptStatus) => set((s) => ({
       // "unknown" -> "queued": a late receipt for the same prompt id still counts.
       messages: s.messages.map((message) => message.id === id && (message.promptStatus === "pending" || (promptStatus === "queued" && message.promptStatus === "unknown"))
@@ -969,6 +983,8 @@ export function createTaskStore(): TaskStore {
           }
           case "model_switched":
             return switchedTo(s, event.model, event.provider);
+          case "steer_result":
+            return { steerResult: { request: event.request, code: event.code }, ...(s.steerRequest === event.request && { steerRequest: null }) };
           case "compact_result": {
             if (s.stopped !== null || s.connection === "terminal") return {};
             const { request, code, before, after } = event;
@@ -1019,8 +1035,8 @@ export function createTaskStore(): TaskStore {
               error: event.code,
               // Replies may have been lost with the events: nothing is still coming for the request in flight. A late
               // reply of that request is ignored (its id is no longer the one in flight).
-              // The answer of a summary may be among them: the task_info that follows says what still runs.
-              ...(event.code === "events_lost" && { missed: true, compactReady: false }),
+              // The answer of a summary or of a message sent now may be among them: the task_info that follows says what still runs.
+              ...(event.code === "events_lost" && { missed: true, compactReady: false, steerReady: false }),
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
@@ -1092,7 +1108,7 @@ export function createTaskStore(): TaskStore {
             };
           }
           case "task_info": {
-            const info = { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.was_writable && { wasWritable: true as const }), ...(event.history_id && { historyId: event.history_id }), ...(event.switch_from && { switchFrom: event.switch_from }), ...(event.switch_unmet && { switchUnmet: true as const }), ...(event.switch_unchecked && { switchUnchecked: true as const }), ...(event.can_compact && { canCompact: true as const }) };
+            const info = { folder: event.folder, sandbox: event.sandbox, model: event.model, provider: event.provider, skills: event.skills, connectors: event.connectors, confined: event.confined, ...(event.skill_list && { skillList: event.skill_list }), ...(event.agent_list && { agentList: event.agent_list }), ...(event.instructions && { instructions: event.instructions }), ...(event.skill_details && { skillDetails: true as const }), ...(event.skill_prompts && { skillPrompts: true as const }), ...(event.skills_on_claude_code && { skillsOnClaudeCode: true as const }), ...(event.ask_commands && { askCommands: true as const }), ...(event.ask_unmet && { askUnmet: true as const }), ...(event.was_writable && { wasWritable: true as const }), ...(event.history_id && { historyId: event.history_id }), ...(event.switch_from && { switchFrom: event.switch_from }), ...(event.switch_unmet && { switchUnmet: true as const }), ...(event.switch_unchecked && { switchUnchecked: true as const }), ...(event.can_compact && { canCompact: true as const }), ...(event.can_steer && { canSteer: true as const }) };
             // The host's list replaces this page's: after a reconnect or lost events it is what is still pending.
             const switching = event.switch_pending ?? [];
             const asked = { ...s.asked, ...Object.fromEntries(switching.map((pending) => [pending.request, pending.model])) };
@@ -1110,6 +1126,7 @@ export function createTaskStore(): TaskStore {
             const recovery = s.compactReady || terminal ? {} : recoverCompact(settled, pending);
             return { ...missed, reportedLevel, ...agreed(info, reportedLevel, s.reportedSafety), switching, asked, compactReady: true,
               ...outcome, ...recovery,
+              steerReady: true, steerRequest: event.steer_request ?? null, steerResult: event.steer_result ?? null,
               ...(pending && {
                 compactRequest: pending,
                 ...(pending !== activeCompact(settled) && { compactResult: null, compactRefusal: null }),

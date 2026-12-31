@@ -66,6 +66,7 @@ const ACK_REASONS: &[&str] = &[
     "replay",
     "stale_attach",
     "stale_hello",
+    "steer_unavailable",
     "unknown_request",
     "unsupported_in_this_phase",
 ];
@@ -108,6 +109,7 @@ const EVENT_TYPES: &[&str] = &[
     "session_note",
     "skill_loaded",
     "spawn_decision",
+    "steer_applied",
     "subagent_end",
     "subagent_progress",
     "subagent_start",
