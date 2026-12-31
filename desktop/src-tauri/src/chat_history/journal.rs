@@ -893,7 +893,6 @@ impl Replayed {
                     && let Some(reply) = self.messages.get_mut(at + 1)
                     && reply.role == Role::Assistant
                     && reply.incomplete
-                    && page.text.len() > reply.text.len()
                     && page.text.starts_with(reply.text.as_str())
                 {
                     reply.text.clone_from(&page.text);

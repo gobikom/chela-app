@@ -236,12 +236,13 @@ it.each(["close", "quit"])("what still waits is in the chat saved at %s, marked 
   }
 });
 
-it.each(["close", "quit"])("%s keeps the cut reply when the final tail arrives", async (how) => {
+it.each([["close", false], ["quit", false], ["quit", true]] as const)("%s keeps the cut reply when the final tail arrives, unless the turn failed (%s)", async (how, failed) => {
   const world = app();
   const u = userEvent.setup();
   world.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, history_id: "a".repeat(32) });
   await replying(world, u);
   world.frame({ type: "text_delta", text: "half an answer\n" });
+  if (failed) world.frame({ type: "turn_failed", reason: "unknown" });
   await waitFor(() => expect("__chelaQuitSave" in window).toBe(true));
   if (how === "quit") act(() => (window as unknown as { __chelaQuitSave: () => void }).__chelaQuitSave());
   else await u.click(document.querySelector<HTMLButtonElement>(`#panel-${first} [data-task-action="close"]`)!);
@@ -253,10 +254,10 @@ it.each(["close", "quit"])("%s keeps the cut reply when the final tail arrives",
   // The save follows the tail: waitFor gives up (1 s) before the drain deadline (2 s).
   await waitFor(() => expect(putHistory).toHaveBeenCalledTimes(1));
   const [entry] = vi.mocked(putHistory).mock.calls[0]!;
-  expect(entry.messages!.at(-1)).toEqual({ role: "assistant", text: "half an answer\n", incomplete: true });
+  expect(entry.messages!.at(-1)).toEqual({ role: "assistant", text: failed ? "" : "half an answer\n", incomplete: true });
 });
 
-it.each([["close", false], ["close", true], ["quit", false], ["quit", true]] as const)("%s saves the visible preview while running (queued: %s)", async (how, queued) => {
+it.each([["close", false, false], ["close", true, false], ["quit", false, false], ["quit", true, false], ["quit", false, true]] as const)("%s saves the visible preview while running (queued: %s), but not of a failed turn (%s)", async (how, queued, failed) => {
   const world = app();
   const u = userEvent.setup();
   world.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, history_id: "a".repeat(32) });
@@ -264,6 +265,7 @@ it.each([["close", false], ["close", true], ["quit", false], ["quit", true]] as 
   world.frame({ type: "text_delta", text: "คำตอบบางส่วน\n" });
   const visible = (await world.panel().findByText("คำตอบบางส่วน")).textContent!;
   if (queued) await u.type(world.box(), "waiting{Enter}");
+  if (failed) world.frame({ type: "turn_failed", reason: "unknown" });
 
   // Only the drain timer: the reply is revealed frame by frame, and faked frames would stay pending into the next case.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -284,7 +286,7 @@ it.each([["close", false], ["close", true], ["quit", false], ["quit", true]] as 
     expect(part).toMatchObject({ whole: false, promptIds: [world.prompts()[0]!.prompt_id, null, ...(queued ? [expect.any(String)] : [])] });
     expect(entry.messages).toEqual([
       expect.objectContaining({ role: "user", text: "first" }),
-      { role: "assistant", text: visible, incomplete: true },
+      { role: "assistant", text: failed ? "" : visible, incomplete: true },
       ...(queued ? [{ role: "user", text: "waiting", promptStatus: "pending", incomplete: true }] : []),
     ]);
     expect(world.prompts()).toHaveLength(1);

@@ -113,7 +113,7 @@ describe("buildContinuePrompt, closed source (#509)", () => {
       { role: "assistant", text: "cut text", incomplete: true },
     ] });
     expect(prompt).toContain("chela: whole\n\nUser: question\n\nchela (cut off before it finished): cut text");
-    expect(sent.at(-1)).toEqual({ role: "assistant", text: "cut text", incomplete: true });
+    expect(sent.slice(1)).toEqual([{ role: "user", text: "question" }, { role: "assistant", text: "cut text", incomplete: true }]);
     const big = buildContinuePrompt({ source: "closed", text: "go", messages: [{ role: "assistant", text: "x".repeat(CONTINUE_PROMPT_BYTES), incomplete: true }] });
     expect(big).toContain("chela (cut off before it finished): … x");
     expect(size(big)).toBeLessThanOrEqual(CONTINUE_PROMPT_BYTES);

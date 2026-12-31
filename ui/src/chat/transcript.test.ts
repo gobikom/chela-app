@@ -27,7 +27,14 @@ it("says that a cut reply may be incomplete, and only a reply", () => {
     { id: "2", role: "assistant", text: "half", incomplete: true },
     { id: "3", role: "assistant", text: "whole" },
   ] });
-  expect(text).toContain("## You\n\nQ\n\n## chela\n\nhalf\n\n_Reply may be incomplete._\n\n## chela\n\nwhole\n");
+  expect(text).toContain("## You\n\nQ\n\n## chela\n\n_Reply may be incomplete._\n\nhalf\n\n## chela\n\nwhole\n");
+});
+
+it("closes a code block that a cut reply left open, and only that", () => {
+  const saved = (text: string, incomplete: boolean) => buildTranscript({ number: 1, name: null, date, messages: [{ id: "1", role: "assistant", text, incomplete }, { id: "2", role: "user", text: "next" }] });
+  expect(saved("Run:\n```ts\nlet a", true)).toContain("let a\n```\n\n## You\n\nnext\n");
+  expect(saved("```ts\nlet a\n```\nand", true)).toContain("let a\n```\nand\n\n## You");
+  expect(saved("```ts\nlet a", false)).toContain("let a\n\n## You");
 });
 
 it("leaves out empty replies (a failed turn's marker carries no text)", () => {
