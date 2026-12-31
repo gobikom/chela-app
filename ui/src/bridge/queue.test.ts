@@ -805,6 +805,18 @@ describe("Send now from the waiting list", () => {
     expect(log).toEqual([]);
   });
 
+  it("keeps the row as unsure when its result was among events the bridge dropped", () => {
+    const { id, sent } = steering();
+    task.getState().apply({ type: "error", code: "events_lost" });
+    expect(task.getState().steerReady).toBe(false);
+    expect(queue.store.getState().steer).toMatchObject({ rowId: id });
+    task.getState().apply({ type: "task_info", folder: "~/a", sandbox: "workspace-write", model: null, provider: "chatgpt", can_steer: true } as never);
+    const s = queue.store.getState();
+    expect(s.steer).toBeNull();
+    expect(s.items[0]).toMatchObject({ id, uncertainSteer: sent[0]!.request });
+    expect(s.paused).toBe("failed");
+  });
+
   it("keeps waiting for the outcome when the bridge still has its request after a reconnect", () => {
     const { id, sent } = steering();
     reconnect({ steer_request: sent[0]!.request });

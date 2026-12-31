@@ -88,6 +88,7 @@ const blocked = {
   safetyChanging: (c: ReturnType<typeof chat>) => c.frame({ type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false }, pending: null, changing: { sandbox: "read-only", ask: false }, failed: null, on_command: false, command_left: false, ask_before: null }),
   modelSwitch: (c: ReturnType<typeof chat>) => act(() => c.store.getState().noteSwitch("model-1", OTHER.id)),
   summary: (c: ReturnType<typeof chat>) => c.info({ can_compact: true, compact_request: "another-window" }),
+  sentIn: (c: ReturnType<typeof chat>) => c.info({ can_compact: true, can_steer: true, steer_request: "a".repeat(32) }),
 };
 
 it("allows summaries when only a background command is running", async () => {
