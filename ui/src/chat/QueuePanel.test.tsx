@@ -65,3 +65,21 @@ it("keeps the pending row in place without row actions and moves focus when the 
   expect(edit).toHaveFocus();
   expect(within(firstRow!).getByRole("button", { name: "Send now: waiting message 1" })).toBeEnabled();
 });
+
+it("keeps saying that an unconfirmed message may be sent twice, also once the list goes on", async () => {
+  await i18n.changeLanguage("en");
+  const store = createTaskStore();
+  const queue = queueOf(store);
+  queue.add("first waiting message", []);
+  queue.add("second waiting message", []);
+  const [first, second] = queue.store.getState().items;
+  queue.store.setState({ paused: "lost", items: [first!, { ...second!, uncertainSteer: "r1" } as never] });
+  render(<TaskOwner store={store}><QueuePanel composer="composer" fits={() => true} /></TaskOwner>);
+  const line = "chela may have read this already. Remove it if you don't want it sent again.";
+  const [firstRow, secondRow] = screen.getAllByRole("listitem");
+  expect(within(secondRow!).getByText(line)).toBeVisible();
+  expect(within(firstRow!).queryByText(line)).toBeNull();
+  expect(within(secondRow!).getByRole("button", { name: "Remove waiting message 2" })).toBeEnabled();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Resume" }));
+  expect(screen.getByText(line)).toBeVisible();
+});

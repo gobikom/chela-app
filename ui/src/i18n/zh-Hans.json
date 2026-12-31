@@ -1964,6 +1964,7 @@
   "queue.steerPending": "正在发送到正在生成的回复中。chela 会在下一步读取它。",
   "queue.steerReturned": "无法加入正在生成的回复，因此这条消息会作为下一条消息发送。",
   "queue.steerUncertain": "无法确认消息是否已送达正在生成的回复。它仍留在已暂停的队列中。",
+  "queue.steerMaybe": "chela 可能已经读过这条消息。如果不想再次发送，请将其移除。",
   "queue.edit_label": "等待中的消息 {{number}}",
   "queue.save": "保存",
   "queue.cancel": "取消",

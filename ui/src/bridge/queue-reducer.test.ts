@@ -561,6 +561,27 @@ describe("Send now from the waiting list", () => {
     expect(uncertain.paused).toBe("lost");
     expect(uncertain.items[1]).toMatchObject({ id: "m2", uncertainSteer: "r1" });
     expect(steerable(uncertain, "m2")).toBeUndefined();
+    // Going on sends it in its turn, but never into a running reply a second time.
+    const resumed = reduce(uncertain, { type: "resume" });
+    expect(steerable(resumed, "m1")?.id).toBe("m1");
+    expect(steerable(resumed, "m2")).toBeUndefined();
+  });
+
+  it("never offers the task's first message", () => {
+    const first: Event = { type: "add", id: "m1", promptId: "p-m1", text: "first", files: [], first: { level: WW } };
+    expect(steerable(after(at(WW), first), "m1")).toBeUndefined();
+  });
+
+  it("promises a message written before the first Safety report the level that report names", () => {
+    const early = after(message("m1"), at(RO));
+    expect(early.items[0]).toMatchObject({ limit: RO, base: RO });
+    // Another window loosens: the message may not go in under that.
+    expect(steerable(reduce(early, at(WW)), "m1")).toBeUndefined();
+    // A pick of the person's own is the promise from then on, and only the first report fills one in.
+    const picked = after(message("m1"), { type: "pick", level: RO }, at(WW));
+    expect(picked.items[0]).toMatchObject({ limit: RO });
+    const first: Event = { type: "add", id: "m2", promptId: "p-m2", text: "first", files: [], first: { level: null } };
+    expect(after(first, at(RO)).items[0]).toMatchObject({ limit: null });
   });
 
   it("ignores a steer on a row that is not eligible", () => {

@@ -265,10 +265,12 @@ function report(s: State, r: Report): State {
   const before = s.report;
   const news = r.failed !== null && r.failed.outcome !== "lost" && !(before?.failed && same(before.failed.level, r.failed.level) && before.failed.outcome === r.failed.outcome);
   let next = hear(s, r);
+  // Written before chela first said where it stands: promised that level, as a message written now would be.
+  const now = inForce(next)!;
+  if (!before) next = { ...next, ...each(next, (item) => (item.limit || item.first ? item : { ...item, limit: stamp(next), base: now })) };
   const to = target(next);
   if (news) {
     const level = r.failed!.level;
-    const now = inForce(next)!;
     // Ours, or anyone's stricter one with messages waiting: they were typed to be read under it.
     const theirs = !!firstMessage(s) && !satisfies(now, level);
     if (!s.superseded && (theirs || [s.wanted, s.mine, s.asked?.level, firstMessage(s)?.limit].some((ours) => same(level, ours)))) {

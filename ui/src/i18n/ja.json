@@ -1964,6 +1964,7 @@
   "queue.steerPending": "作成中の返信へ送信中です。chela が次のステップで読みます。",
   "queue.steerReturned": "作成中の返信に送れなかったため、このメッセージは次のメッセージとして送信されます。",
   "queue.steerUncertain": "作成中の返信にメッセージが届いたか確認できませんでした。メッセージは一時停止中のキューに残っています。",
+  "queue.steerMaybe": "chela はこのメッセージをすでに読んだ可能性があります。もう一度送りたくない場合は削除してください。",
   "queue.edit_label": "送信待ちメッセージ {{number}}",
   "queue.save": "保存",
   "queue.cancel": "キャンセル",

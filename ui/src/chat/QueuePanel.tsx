@@ -155,7 +155,7 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
   };
 
   const saidNow = said && said.n > before ? said : null;
-  const visibleNotice = saidNow?.key === "queue.steerReturned" || saidNow?.key === "queue.steerUncertain";
+  const visibleNotice = saidNow?.key === "queue.steerReturned";
   return (
     <>
       <p role="status" className={visibleNotice ? "m-0 px-4 pb-1 text-sm text-text2" : "sr-only"} data-queue-announce>
@@ -195,6 +195,7 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
                               <p className="m-0 line-clamp-2 whitespace-pre-wrap text-13 [overflow-wrap:anywhere]">{item.text}</p>
                               {item.files.length > 0 && <SentFiles files={item.files} />}
                               {pending && <p className="m-0 mt-1 text-xs text-muted">{t("queue.steerPending")}</p>}
+                              {item.uncertainSteer && <p className="m-0 mt-1 text-xs text-warn">{t("queue.steerMaybe")}</p>}
                             </div>
                             {!pending && (
                               <>

@@ -1371,6 +1371,25 @@ describe("streamed reply and tool steps (#467)", () => {
     expect(saved.map((m) => m.id)).toEqual([one, refused, "steered-req", reply, later]);
   });
 
+  it("keeps a refused prompt behind the messages a continued chat starts with", () => {
+    useStore.setState({ messages: [{ id: "m-2", role: "user", text: "old" }, { id: "m-1", role: "assistant", text: "old reply" }] });
+    const refused = useStore.getState().addUser("refused");
+    useStore.getState().promptFate(refused, "not_sent");
+    expect(savedMessages(useStore.getState()).map((m) => m.id)).toEqual(["m-2", "m-1", refused]);
+  });
+
+  it("keeps a refused prompt made after a steered row and its reply behind them", () => {
+    const s = useStore.getState();
+    const one = s.addUser("one");
+    s.apply({ type: "turn_started" });
+    const reply = useStore.getState().messages.at(-1)!.id;
+    s.addSteered(reply, "req", "steered");
+    const refused = s.addUser("refused");
+    const later = s.addUser("later");
+    s.promptFate(refused, "not_sent");
+    expect(savedMessages(useStore.getState()).map((m) => m.id)).toEqual([one, "steered-req", reply, refused, later]);
+  });
+
   it("model_switched updates the model and its provider together", () => {
     apply({ type: "task_info", folder: "~", sandbox: null, model: "a", provider: "chatgpt", skills: null, connectors: null, confined: false });
     apply({ type: "model_switched", model: "claude-x", provider: "anthropic" });
