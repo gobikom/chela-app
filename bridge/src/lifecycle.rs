@@ -1577,39 +1577,26 @@ async fn drive(
             && !stopped
             && session.goal_supported() != Some(false)
             && !session.goal_show_waiting()
-            && !session.goal_frames_full()
             && let Some(claim) = exit.claim_command()
         {
             n += 1;
             let frame = format!("{GOAL_FRAME_PREFIX}{n}");
-            if session.goal_show_sent(frame.clone()) {
-                let body = json!({"name":"goal","args":""});
-                match input
-                    .send_claimed(claim, "command", Some(&frame), body)
-                    .await
-                {
-                    Ok(()) => {
-                        goal_show_due = false;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
-                        goal_show_due = false;
-                    }
-                    Err(e) => {
-                        tracing::warn!("write to chela failed: {e}");
-                        fail("write_failed");
-                        seal_prompts();
-                        give_back(&mut held, &mut commands, &mut backlog);
-                        refuse_queued(&mut backlog, session.compact_request());
-                        for ui in session.stop(StopReason::WriteFailed) {
-                            emit(ui);
-                        }
-                        stopped = true;
-                        publish(&session);
-                        stop(StopRequest::DriverEnded);
-                    }
+            session.goal_show_sent(frame.clone());
+            let body = json!({"name":"goal","args":""});
+            match input
+                .send_claimed(claim, "command", Some(&frame), body)
+                .await
+            {
+                Ok(()) => {
+                    goal_show_due = false;
                 }
-            } else {
-                goal_show_due = false;
+                Err(_) => {
+                    // The show is optional and not work: a failed write (including InvalidInput) must not
+                    // stop the task; let any pending `process_end` or fatal `error` be read as usual.
+                    session.goal_show_failed(&frame);
+                    goal_show_due = false;
+                    tracing::warn!("goal show command was not written");
+                }
             }
         }
         let waiting_change = changer
@@ -2105,10 +2092,7 @@ async fn drive(
                             continue;
                         };
                         let frame = format!("{GOAL_FRAME_PREFIX}{n}");
-                        if !session.goal_change_sent(frame.clone(), request.clone()) {
-                            goal_refusal(request, GoalResultCode::Unavailable);
-                            continue;
-                        }
+                        session.goal_change_sent(frame.clone(), request.clone());
                         // The driver cannot read events until the write returns. An attach
                         // during the write can still see the request.
                         publish(&session);
@@ -2298,9 +2282,9 @@ async fn drive(
         };
         let idle = !session.is_active()
             && !session.compacting()
-            && !session.goal_changing()
             && (c.safety.now()
-                || (!session.waiting()
+                || (!session.goal_changing()
+                    && !session.waiting()
                     && !session.switching()
                     && in_flight.is_empty()
                     && !background.busy(tokio::time::Instant::now())));

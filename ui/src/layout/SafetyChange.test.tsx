@@ -122,6 +122,25 @@ it("shows a waiting change with its two ways out; the level in use cancels it", 
   expect(sent()).toHaveLength(3);
 });
 
+it("treats a goal change like a summary with its own words, while a reply or summary wins", async () => {
+  const { state, frame } = managed();
+  state();
+  const u = user();
+  frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, goal: { state: "set", text: "Sort photos", saved: true }, goal_request: "r1" });
+  state({ pending: ALL });
+  const row = () => document.querySelector("[data-safety-status]")!;
+  expect(row()).toHaveTextContent(en["goal.safety_wait"]);
+  await u.click(chip());
+  expect(radio("Allow all")).toHaveAccessibleName(new RegExp(en["goal.safety_tag"]));
+  frame({ type: "turn_started" });
+  expect(row()).toHaveTextContent("Changes to Allow all after this reply");
+  expect(radio("Allow all")).toHaveAccessibleName(new RegExp(en["safety.change.pending_tag"]));
+  frame({ type: "turn_ended", stop_reason: "done" });
+  frame({ type: "task_info", folder: "~/Downloads", sandbox: "workspace-write", confined: true, model: CLAUDE.id, provider: "claude_code", skills: null, connectors: null, can_compact: true, compact_request: "c1", goal: { state: "set", text: "Sort photos", saved: true }, goal_request: "r1" });
+  expect(row()).toHaveTextContent(en["chat.compact_safety_wait"]);
+  expect(radio("Allow all")).toHaveAccessibleName(new RegExp(en["chat.compact_safety_tag"]));
+});
+
 it("holds Send while the change is being made, then notes it in the chat", async () => {
   const { state, frame, task } = managed();
   state({ changing: ALL });

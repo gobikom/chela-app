@@ -49,7 +49,7 @@ describe("protocol mirror", () => {
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The boxed TaskInfo results carry the same wire shape as their unboxed types.
-    body = body.replace(/Option<Box<(CompactResult|SteerResult|GoalResult)>>/g, "Option<$1>");
+    body = body.replace(/Option<Box<(CompactResult|SteerResult|GoalInfo|GoalResult)>>/g, "Option<$1>").replace(/Option<Box<str>>/g, "Option<String>");
     // The one attribute the wire allows, on the optional fields of `Preview` only: exactly one of text / refused is sent.
     body = body.replace(/^ {4}(?:Preview|SkillInfo|Error) \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*Option<(?:String|&'static str)>,/g, "$1: OPTIONAL,"));

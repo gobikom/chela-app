@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore as useZustand } from "zustand";
 import type { Client } from "../bridge/client";
@@ -6,6 +6,7 @@ import { useOwner, useOwnerStore } from "../bridge/owner";
 import { activeCompact, activeGoal, type State } from "../bridge/store";
 import { approvalWaiting } from "../bridge/attention";
 import { queueOf, type QueueState } from "../bridge/queue";
+import { wellFormed } from "../bridge/prompt-limit";
 import type { GoalResultCode } from "../protocol";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -21,14 +22,26 @@ const GoalEditorContext = createContext<OpenGoal | null>(null);
 export const useGoalEditor = () => useContext(GoalEditorContext);
 
 /** Provides the goal dialog for a task. Mounted by the task panel (the menu) and by Chat (the line). */
-export function GoalProvider({ client, children }: { client: Pick<Client, "send">; children: ReactNode }) {
+export function GoalProvider({ client, children, fallbackId }: { client: Pick<Client, "send">; children: ReactNode; fallbackId?: string }) {
   const [opener, setOpener] = useState<{ element: HTMLElement | null } | null>(null);
+  const previous = useRef<{ element: HTMLElement | null } | null>(null);
   const open = useCallback<OpenGoal>((element) => setOpener({ element }), []);
+  const close = useCallback(() => setOpener(null), []);
+  // When the dialog closes and its opener is gone with the goal line, focus goes to the message box.
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = opener;
+    if (opener !== null || before === null) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body && active.isConnected) return;
+    if (before.element?.isConnected) return;
+    if (fallbackId !== undefined) document.getElementById(fallbackId)?.focus();
+  }, [opener, fallbackId]);
   return (
     <GoalEditorContext.Provider value={open}>
       {children}
       {opener !== null && (
-        <GoalDialog client={client} opener={opener.element} onClose={() => setOpener(null)} />
+        <GoalDialog client={client} opener={opener.element} onClose={close} />
       )}
     </GoalEditorContext.Provider>
   );
@@ -58,6 +71,7 @@ export function goalBlocked(state: State, q: Pick<QueueState, "items" | "owed" |
 }
 
 const MAX = 2_000;
+type DialogResult = GoalResultCode | "not_sent";
 
 function GoalDialog({ client, opener, onClose }: {
   client: Pick<Client, "send">;
@@ -74,7 +88,7 @@ function GoalDialog({ client, opener, onClose }: {
   const [masked] = useState(() => currentText?.includes("[REDACTED") ?? false);
   const [draft, setDraft] = useState(() => (masked ? "" : currentText ?? ""));
   const [pending, setPending] = useState<string | null>(null);
-  const [code, setCode] = useState<GoalResultCode | null>(null);
+  const [code, setCode] = useState<DialogResult | null>(null);
   const base = useId();
   const titleId = `${base}-title`;
   const bodyId = `${base}-body`;
@@ -84,19 +98,36 @@ function GoalDialog({ client, opener, onClose }: {
   const maskedId = `${base}-masked`;
   const resultId = `${base}-result`;
 
+  // Told on unmount too: a dialog that goes away with its screen must not count as open.
+  useLayoutEffect(() => {
+    owner.getState().noteGoalDialog(true);
+    return () => owner.getState().noteGoalDialog(false);
+  }, [owner]);
+
   const result = state.goalResult;
+  const busyBlocked = useRef(false);
+  const trimmed = draft.trim();
+  const count = useMemo(() => [...trimmed].length, [trimmed]);
+  const over = count > MAX;
+  const unchanged = currentText !== null && trimmed === currentText.trim();
+  const blocked = useMemo(() => goalBlocked(state, q), [state, q]);
   useEffect(() => {
     if (pending === null || result === null || result.request !== pending) return;
     setPending(null);
-    if (result.code === "done") onClose();
-    else setCode(result.code);
-  }, [pending, result, onClose]);
-
-  const trimmed = draft.trim();
-  const count = useMemo(() => [...draft].length, [draft]);
-  const over = count > MAX;
-  const unchanged = currentText !== null && trimmed === currentText;
-  const blocked = useMemo(() => goalBlocked(state, q), [state, q]);
+    if (result.code === "done") {
+      busyBlocked.current = false;
+      onClose();
+    } else {
+      busyBlocked.current = result.code === "busy" && blocked;
+      setCode(result.code);
+    }
+  }, [pending, result, onClose, blocked]);
+  useEffect(() => {
+    if (!blocked && code === "busy" && busyBlocked.current) {
+      busyBlocked.current = false;
+      setCode(null);
+    }
+  }, [blocked, code]);
   const waiting = pending !== null;
   const saveOff = trimmed === "" || over || unchanged || blocked || waiting;
   const removeOff = blocked || waiting;
@@ -104,21 +135,23 @@ function GoalDialog({ client, opener, onClose }: {
   const busy = (blocked && !waiting) || code === "busy";
   const message = busy
     ? t("goal.busy")
-    : code === "refused"
-      ? t("goal.refused")
-      : code !== null && code !== "done"
-        ? t("goal.uncertain")
-        : null;
+    : code === "not_sent"
+      ? t("goal.not_sent")
+      : code === "refused"
+        ? t("goal.refused")
+        : code !== null && code !== "done"
+          ? t("goal.uncertain")
+          : null;
   const messageId = busy ? busyId : resultId;
 
   const submit = (text: string) => {
     if (blocked || waiting) return;
     const request = newRequest();
     owner.getState().noteGoal(request);
-    const sent = client.send({ type: "set_goal", request, text });
+    const sent = client.send({ type: "set_goal", request, text: wellFormed(text) });
     if (sent !== true) {
       owner.setState({ goalSent: null });
-      setCode("failed");
+      setCode("not_sent");
       return;
     }
     setCode(null);
@@ -133,14 +166,14 @@ function GoalDialog({ client, opener, onClose }: {
         {masked && <p id={maskedId} className="m-0 text-13 text-warn">{t("goal.masked")}</p>}
         <label htmlFor={fieldId} className="text-13 font-semibold">{t("goal.field")}</label>
         <FieldArea id={fieldId} data-autofocus rows={4} value={draft} placeholder={t("goal.hint")}
-          aria-invalid={over || undefined} aria-describedby={countId}
-          onChange={(event) => setDraft(event.target.value)} />
+          aria-invalid={over || undefined} aria-describedby={masked ? `${countId} ${maskedId}` : countId}
+          onChange={(event) => { setDraft(event.target.value); if (code === "busy") setCode(null); }} />
         <p id={countId} className={`m-0 text-xs ${over ? "text-warn" : "text-muted"}`}>
           {`${count.toLocaleString("en")} / 2,000`}
-          {over && <span className="sr-only"> {t("goal.too_long")}</span>}
         </p>
+        <span aria-live="polite" className="sr-only">{over ? t("goal.too_long") : ""}</span>
         {message !== null && (
-          <p id={messageId} role={busy ? undefined : "alert"}
+          <p id={messageId} role={busy ? "status" : "alert"}
             className={`m-0 text-13 ${busy ? "text-text2" : "text-warn"}`}>{message}</p>
         )}
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -150,7 +183,7 @@ function GoalDialog({ client, opener, onClose }: {
               aria-describedby={message !== null && blocked ? messageId : undefined}
               onClick={() => { if (!removeOff) submit(""); }}>{t("goal.remove")}</Button>
           )}
-          <Button variant="secondary" size="sm" onClick={onClose}>{t("goal.cancel")}</Button>
+          <Button variant="secondary" size="sm" onClick={onClose}>{t(waiting ? "goal.close" : "goal.cancel")}</Button>
           <Button size="sm" aria-disabled={saveOff || undefined}
             aria-describedby={message !== null && blocked ? messageId : undefined}
             onClick={() => { if (!saveOff) submit(trimmed); }}>{t("goal.save")}</Button>
@@ -166,20 +199,35 @@ export function GoalLine({ interactive }: { interactive: boolean }) {
   const goal = useOwner((s) => s.goal);
   const stopped = useOwner((s) => s.stopped !== null);
   const connection = useOwner((s) => s.connection);
+  const notChanged = useOwner((s) => s.goalNotChanged);
   const openGoal = useGoalEditor();
-  if (!interactive || stopped || connection === "terminal" || !goal || goal.state !== "set") return null;
+  if (!interactive) return null;
+  const shown = goal?.state === "set" && !stopped ? goal : null;
+  if (shown === null && !notChanged) return null;
+  const canEdit = !stopped && connection !== "failed" && connection !== "terminal" && openGoal !== null;
+  const edit = canEdit ? (
+    <IconButton aria-label={t("goal.edit")} title={t("goal.edit")} className="shrink-0"
+      onClick={(event) => openGoal?.(event.currentTarget)}>
+      <Icon name="edit" size={14} />
+    </IconButton>
+  ) : null;
   return (
     <div data-goal-line className="px-4 pb-1.5 text-13">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <span className="shrink-0 text-muted"><Icon name="goal" size={14} /></span>
-        <span className="shrink-0 text-muted">{t("goal.label")}</span>
-        <span className="min-w-0 truncate text-text2" title={goal.text}>{goal.text}</span>
-        <IconButton aria-label={t("goal.edit")} title={t("goal.edit")} className="ms-auto shrink-0"
-          onClick={(event) => openGoal?.(event.currentTarget)}>
-          <Icon name="edit" size={14} />
-        </IconButton>
-      </div>
-      {goal.saved === false && <p className="m-0 text-xs text-warn">{t("goal.unsaved")}</p>}
+      {shown !== null && (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 text-muted"><Icon name="goal" size={14} /></span>
+          <span className="shrink-0 text-muted">{t("goal.label")}</span>
+          <span className="min-w-0 truncate text-text2" title={shown.text}>{shown.text}</span>
+          {edit && <span className="ms-auto">{edit}</span>}
+        </div>
+      )}
+      {notChanged && (
+        <div className="flex min-w-0 items-center gap-1.5">
+          <p role="alert" className="m-0 min-w-0 text-xs text-warn">{t("goal.not_changed")}</p>
+          {shown === null && edit && <span className="ms-auto">{edit}</span>}
+        </div>
+      )}
+      {shown !== null && shown.saved === false && <p className="m-0 text-xs text-warn">{t("goal.unsaved")}</p>}
     </div>
   );
 }

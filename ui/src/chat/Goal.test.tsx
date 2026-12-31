@@ -6,6 +6,7 @@ import { createTaskStore, type TaskStore } from "../bridge/store";
 import type { UiCommand } from "../protocol";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
+import { queueOf } from "../bridge/queue";
 import { Chat } from "./Chat";
 
 beforeEach(async () => {
@@ -17,8 +18,8 @@ function setup(goal: object | null = { state: "set", text: "Sort photos", saved:
   const client = { send: vi.fn<(command: UiCommand) => boolean>(() => true), retry: vi.fn() };
   store.getState().setConnection("open");
   if (goal !== null) store.getState().apply({ type: "goal", ...goal } as never);
-  render(<TaskOwner store={store}><Chat client={client} interactive={interactive} /></TaskOwner>);
-  return { store, client, u: userEvent.setup() };
+  const view = render(<TaskOwner store={store}><Chat client={client} interactive={interactive} /></TaskOwner>);
+  return { store, client, view, u: userEvent.setup() };
 }
 
 const dialog = () => within(screen.getByRole("dialog", { name: en["goal.title"] }));
@@ -53,10 +54,26 @@ it("does not show the line when the chat is not interactive", () => {
   expect(screen.queryByText(en["goal.label"])).toBeNull();
 });
 
-it("does not show the line in a stopped chat", async () => {
+it("hides the goal in a stopped chat", async () => {
   const { store } = setup();
+  expect(screen.getByText(en["goal.label"])).toBeVisible();
   await move(store, { type: "agent_stopped", reason: "chela_ended" });
   expect(screen.queryByText(en["goal.label"])).toBeNull();
+  expect(screen.queryByRole("button", { name: en["goal.edit"] })).toBeNull();
+});
+
+it("does not count a dialog as open after its screen went away", () => {
+  const { store, view } = setup();
+  openEdit();
+  expect(store.getState().goalDialogOpen).toBe(true);
+  view.unmount();
+  expect(store.getState().goalDialogOpen).toBe(false);
+});
+
+it.each(["failed", "terminal"] as const)("does not offer the line's edit button when the connection is %s", async (connection) => {
+  const { store } = setup();
+  await act(async () => store.getState().setConnection(connection));
+  expect(screen.queryByRole("button", { name: en["goal.edit"] })).toBeNull();
 });
 
 it("starts empty with the masked line when the shown goal hides a secret, and offers Remove", () => {
@@ -146,4 +163,172 @@ it("blocks Save and Remove with the waiting line while a reply runs, and keeps w
   await move(store, { type: "turn_ended", stop_reason: "done" });
   expect(d.getByRole("button", { name: en["goal.save"] })).not.toHaveAttribute("aria-disabled", "true");
   expect(d.queryByText(en["goal.busy"], { exact: true })).toBeNull();
+});
+
+it("sends a lone surrogate as well-formed text", async () => {
+  const { client, u } = setup();
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  fireEvent.change(field, { target: { value: "A\ud800B" } });
+  await u.click(d.getByRole("button", { name: en["goal.save"] }));
+  expect(client.send).toHaveBeenCalledExactlyOnceWith({ type: "set_goal", request: expect.any(String), text: "A\ufffdB" });
+});
+
+it("counts and limits the trimmed text and compares trimmed with trimmed", () => {
+  setup({ state: "set", text: " Sort photos ", saved: true });
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  const save = d.getByRole("button", { name: en["goal.save"] });
+  expect(d.getByText("11 / 2,000", { exact: true })).toBeVisible();
+  fireEvent.change(field, { target: { value: "Sort photos" } });
+  expect(save).toHaveAttribute("aria-disabled", "true");
+  fireEvent.change(field, { target: { value: `  ${"a".repeat(1_999)}  ` } });
+  expect(d.getByText("1,999 / 2,000", { exact: true })).toBeVisible();
+  expect(save).not.toHaveAttribute("aria-disabled", "true");
+  fireEvent.change(field, { target: { value: `${"a".repeat(2_000)} ` } });
+  expect(d.getByText("2,000 / 2,000", { exact: true })).toBeVisible();
+  expect(save).not.toHaveAttribute("aria-disabled", "true");
+});
+
+it("says the goal was not sent when the client could not write", async () => {
+  const { store, client, u } = setup();
+  client.send.mockReturnValueOnce(false);
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  fireEvent.change(field, { target: { value: "Another goal" } });
+  await u.click(d.getByRole("button", { name: en["goal.save"] }));
+  expect(d.getByText(en["goal.not_sent"], { exact: true })).toBeVisible();
+  expect(d.queryByText(en["goal.uncertain"], { exact: true })).toBeNull();
+  expect(field).toHaveValue("Another goal");
+  expect(store.getState().goalSent).toBeNull();
+});
+
+it("closes while a change is on its way and shows a later failure in the goal line", async () => {
+  const { store, client, u } = setup();
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  fireEvent.change(field, { target: { value: "A new goal" } });
+  await u.click(d.getByRole("button", { name: en["goal.save"] }));
+  const { request } = client.send.mock.calls[0]![0] as Extract<UiCommand, { type: "set_goal" }>;
+  expect(d.queryByRole("button", { name: en["goal.cancel"] })).toBeNull();
+  await u.click(d.getByRole("button", { name: en["goal.close"] }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await move(store, { type: "goal_result", request, code: "refused" });
+  expect(screen.getByRole("alert")).toHaveTextContent(en["goal.not_changed"]);
+  expect(screen.getByRole("button", { name: en["goal.edit"] })).toBeVisible();
+  openEdit();
+  expect(screen.queryByText(en["goal.not_changed"])).toBeNull();
+  await u.keyboard("{Escape}");
+});
+
+it("shows an after-close failure even when no goal is set", async () => {
+  const { store, client, u } = setup();
+  const d = openEdit();
+  await u.click(d.getByRole("button", { name: en["goal.remove"] }));
+  const { request } = client.send.mock.calls[0]![0] as Extract<UiCommand, { type: "set_goal" }>;
+  await u.click(d.getByRole("button", { name: en["goal.close"] }));
+  await move(store, { type: "goal", state: "none" });
+  await move(store, { type: "goal_result", request, code: "unknown" });
+  expect(screen.queryByText(en["goal.label"])).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent(en["goal.not_changed"]);
+  expect(screen.getByRole("button", { name: en["goal.edit"] })).toBeVisible();
+});
+
+it("clears a busy result when the text is edited", async () => {
+  const { store, client, u } = setup();
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  fireEvent.change(field, { target: { value: "A new goal" } });
+  await u.click(d.getByRole("button", { name: en["goal.save"] }));
+  const { request } = client.send.mock.calls[0]![0] as Extract<UiCommand, { type: "set_goal" }>;
+  await move(store, { type: "goal_result", request, code: "busy" });
+  expect(d.getByText(en["goal.busy"], { exact: true })).toBeVisible();
+  fireEvent.change(field, { target: { value: "A newer goal" } });
+  expect(d.queryByText(en["goal.busy"], { exact: true })).toBeNull();
+});
+
+it("clears a busy result when the task is no longer blocked", async () => {
+  const { store, client, u } = setup();
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  fireEvent.change(field, { target: { value: "A new goal" } });
+  await u.click(d.getByRole("button", { name: en["goal.save"] }));
+  const { request } = client.send.mock.calls[0]![0] as Extract<UiCommand, { type: "set_goal" }>;
+  await move(store, { type: "turn_started" });
+  await move(store, { type: "goal_result", request, code: "busy" });
+  expect(d.getByText(en["goal.busy"], { exact: true })).toBeVisible();
+  await move(store, { type: "turn_ended", stop_reason: "done" });
+  expect(d.queryByText(en["goal.busy"], { exact: true })).toBeNull();
+});
+
+it("describes the masked note and announces over-limit text only when the limit is crossed", async () => {
+  setup({ state: "set", text: "Keep [REDACTED:key] safe", saved: false });
+  const d = openEdit();
+  const field = d.getByRole("textbox", { name: en["goal.field"] });
+  const described = field.getAttribute("aria-describedby")!.split(" ");
+  expect(described).toHaveLength(2);
+  expect(document.getElementById(described[0]!)).toHaveTextContent("0 / 2,000");
+  expect(document.getElementById(described[1]!)).toHaveTextContent(en["goal.masked"]);
+  const live = screen.getByRole("dialog").querySelector('[aria-live="polite"]');
+  expect(live).toHaveTextContent("");
+  fireEvent.change(field, { target: { value: "a".repeat(2_001) } });
+  expect(live).toHaveTextContent(en["goal.too_long"]);
+  fireEvent.change(field, { target: { value: "a".repeat(2_000) } });
+  expect(live).toHaveTextContent("");
+});
+
+it("marks the busy line as a status", async () => {
+  const { store } = setup();
+  const d = openEdit();
+  await move(store, { type: "turn_started" });
+  expect(d.getByRole("status")).toHaveTextContent(en["goal.busy"]);
+});
+
+it("moves focus to the message box when the dialog closes and its opener is gone", async () => {
+  const { store, client, u } = setup();
+  const d = openEdit();
+  await u.click(d.getByRole("button", { name: en["goal.remove"] }));
+  const { request } = client.send.mock.calls[0]![0] as Extract<UiCommand, { type: "set_goal" }>;
+  await move(store, { type: "goal", state: "none" });
+  await move(store, { type: "goal_result", request, code: "done" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(screen.getByRole("textbox", { name: en["chat.input_label"] })).toHaveFocus();
+});
+
+it("shows no Stop for a goal change alone, and a message sent meanwhile still waits its turn", async () => {
+  const { store, client, u } = setup();
+  await act(async () => store.getState().noteGoal("r1"));
+  expect(screen.queryByRole("button", { name: en["chat.interrupt"] })).toBeNull();
+  const box = screen.getByRole("textbox", { name: en["chat.input_label"] });
+  await u.type(box, "later{Enter}");
+  expect(client.send).not.toHaveBeenCalled();
+  await act(async () => store.getState().apply({ type: "goal_result", request: "r1", code: "done" } as never));
+  await waitFor(() => expect(client.send).toHaveBeenCalledWith({ type: "prompt", text: "later" }));
+});
+
+it("shows Stop for a reply while a goal change is pending", async () => {
+  const { store } = setup();
+  await act(async () => store.getState().noteGoal("r1"));
+  await move(store, { type: "turn_started" });
+  expect(screen.getByRole("button", { name: en["chat.interrupt"] })).toBeInTheDocument();
+});
+
+it("pauses the waiting list on Stop and change now while a goal change is pending", async () => {
+  const { store, client, u } = setup();
+  await act(async () => {
+    store.getState().noteGoal("r1");
+    store.getState().apply({
+      type: "safety", changeable: true, level: { sandbox: "workspace-write", ask: false },
+      pending: { sandbox: "read-only", ask: false }, changing: null, failed: null,
+      on_command: false, command_left: false, ask_before: null,
+    } as never);
+  });
+  const box = screen.getByRole("textbox", { name: en["chat.input_label"] });
+  await u.type(box, "later{Enter}");
+  expect(client.send).not.toHaveBeenCalled();
+  await u.click(screen.getByRole("button", { name: en["safety.change.now"] }));
+  expect(client.send).toHaveBeenCalledWith({ type: "safety_now" });
+  expect(queueOf(store).store.getState().paused).toBe("stopped");
+  await act(async () => store.getState().apply({ type: "goal_result", request: "r1", code: "done" } as never));
+  expect(client.send.mock.calls.some(([command]) => (command as UiCommand).type === "prompt")).toBe(false);
 });

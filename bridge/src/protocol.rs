@@ -1063,10 +1063,10 @@ pub enum UiEvent {
         steer_result: Option<Box<SteerResult>>,
         /// The chat's goal, once a `goal_state` proved the child supports it.
         #[serde(skip_serializing_if = "Option::is_none")]
-        goal: Option<GoalInfo>,
+        goal: Option<Box<GoalInfo>>,
         /// The one outstanding `set_goal` change, if any.
         #[serde(skip_serializing_if = "Option::is_none")]
-        goal_request: Option<String>,
+        goal_request: Option<Box<str>>,
         /// The last settled `set_goal` change for this chat.
         #[serde(skip_serializing_if = "Option::is_none")]
         goal_result: Option<Box<GoalResult>>,

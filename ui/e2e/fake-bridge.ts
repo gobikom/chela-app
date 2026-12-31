@@ -181,6 +181,7 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     : undefined;
   let goalRequest: string | undefined;
   let goalResult: { request: string; code: string } | undefined;
+  let replyRunning = false;
   let steerRequest: string | undefined;
   let steerResult: { request: string; code: SteerCode } | undefined;
   let language: PreferenceLanguage | null = ask?.language ?? null;
@@ -334,6 +335,8 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
     };
     bridge.push = (frame) => {
       const event = frame as { type?: string; id?: number; state?: string; request?: string; code?: string; before?: number; after?: number };
+      if (event.type === "turn_started") replyRunning = true;
+      if (event.type === "turn_ended") replyRunning = false;
       if (event.type === "compact_result" && event.request && event.request === compactRequest) {
         const { request, code, before, after } = event;
         compactRequest = undefined;
@@ -377,14 +380,24 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
         const request = command.request;
         const text = command.text;
         const trimmed = text.trim();
+        // A bad text is refused before anything is reported as a request.
+        if (text !== "" && (trimmed === "" || [...trimmed].length > 2_000 || trimmed.toLowerCase() === "clear")) {
+          goalResult = { request, code: "refused" };
+          ws.send(JSON.stringify({ type: "goal_result", request, code: "refused" }));
+          return;
+        }
+        // The driver refuses a change while a reply runs, without reporting a request either.
+        if (replyRunning) {
+          goalResult = { request, code: "busy" };
+          ws.send(JSON.stringify({ type: "goal_result", request, code: "busy" }));
+          return;
+        }
         goalRequest = request;
         sendInfo();
-        let code: "done" | "refused" = "done";
+        const code = "done";
         if (text === "") {
           goal = { state: "none" };
           ws.send(JSON.stringify({ type: "goal", state: "none" }));
-        } else if (trimmed === "" || [...trimmed].length > 2_000 || trimmed.toLowerCase() === "clear") {
-          code = "refused";
         } else {
           goal = { state: "set", text: trimmed, saved: true };
           ws.send(JSON.stringify({ type: "goal", state: "set", text: trimmed, saved: true }));
@@ -412,8 +425,9 @@ export async function installFakeBridge(page: Page, { reply = REPLY, firstRun = 
           return;
         }
         ws.send(JSON.stringify({ type: "turn_started" }));
+        replyRunning = true;
         if (!bridge.quietTurn) ws.send(JSON.stringify({ type: "text", text: reply }));
-        const end = () => ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" }));
+        const end = () => { replyRunning = false; ws.send(JSON.stringify({ type: "turn_ended", stop_reason: "done" })); };
         if (bridge.holdTurn) bridge.releaseTurn = () => { bridge.holdTurn = false; end(); };
         else end();
       }

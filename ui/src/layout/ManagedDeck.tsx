@@ -200,8 +200,9 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
   const url = taskSocket(task.task);
   const ready = task.phase === "ready";
   const goal = useZustand(store, (s) => s.goal);
-  const goalLive = useZustand(store, (s) => s.stopped === null && s.connection !== "terminal");
+  const goalLive = useZustand(store, (s) => s.stopped === null && s.connection !== "terminal" && s.connection !== "failed");
   const goalMenu = ready && client !== null && goal !== null && goalLive;
+  const composerId = initial ? "composer-input" : `composer-${task.task}`;
   useEffect(() => {
     if (!selected) return;
     onVisible(() => store);
@@ -252,7 +253,7 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
       className={selected ? "flex min-h-0 flex-1 flex-col" : undefined}
     >
       <TaskOwner store={store}>
-        <GoalProvider client={ready ? (client ?? offline) : offline}>
+        <GoalProvider client={ready ? (client ?? offline) : offline} fallbackId={composerId}>
         <TaskReporter id={task.task} visible={selected && section === "tasks"} phase={task.phase}
           interactive={ready && client !== null} client={ready || task.phase === "stopped" ? client : null} onReport={onReport} />
         <AttentionNotifier id={task.task} number={number} interactive={ready && client !== null} />
@@ -285,7 +286,7 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
           <section className="min-h-0">
             <Chat
               client={ready ? (client ?? offline) : offline}
-              composerId={initial ? "composer-input" : `composer-${task.task}`}
+              composerId={composerId}
               interactive={ready && client !== null}
               visible={selected && section === "tasks"}
               taskScoped

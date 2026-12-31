@@ -1521,4 +1521,25 @@ describe("goal state and changes", () => {
     expect(useStore.getState().goalRequest).toBeNull();
     expect(useStore.getState().goalResult).toBeNull();
   });
+
+  it("keeps an after-close failure until the dialog opens or a later change is done", () => {
+    const s = useStore.getState();
+    s.setConnection("open");
+    useStore.getState().noteGoalDialog(true);
+    useStore.getState().noteGoal("r1");
+    useStore.getState().apply({ type: "goal_result", request: "r1", code: "refused" });
+    expect(useStore.getState().goalNotChanged).toBe(false);
+    useStore.getState().noteGoalDialog(false);
+    useStore.getState().noteGoal("r2");
+    useStore.getState().apply({ type: "goal_result", request: "r2", code: "unknown" });
+    expect(useStore.getState().goalNotChanged).toBe(true);
+    useStore.getState().noteGoalDialog(true);
+    expect(useStore.getState().goalNotChanged).toBe(false);
+    useStore.getState().noteGoalDialog(false);
+    useStore.getState().noteGoal("r3");
+    useStore.getState().apply({ type: "goal_result", request: "r3", code: "failed" });
+    expect(useStore.getState().goalNotChanged).toBe(true);
+    useStore.getState().apply({ type: "goal_result", request: "later", code: "done" });
+    expect(useStore.getState().goalNotChanged).toBe(false);
+  });
 });

@@ -513,6 +513,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const goalChanging = goalRequest !== null;
   const canCompact = useOwner((s) => s.taskInfo?.canCompact === true && s.stopped === null && s.connection !== "terminal") && interactive;
   const busy = running || waiting || compacting || goalChanging;
+  const showStop = running || waiting || compacting;
   const convertShown = useReplyConverter(shown, convert);
   // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
   const queue = useQueue();
@@ -776,7 +777,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     else if (command.type === "dismiss_safety") return queue.dismiss(sendSafety);
     else {
       const state = owner.getState();
-      const stops = command.type === "safety_now" && (state.running || activeCompact(state) !== null);
+      const stops = command.type === "safety_now" && (state.running || activeCompact(state) !== null || activeGoal(state) !== null);
       const sent = sendSafety(command);
       // "Stop and change now" is a Stop: what waits is not sent by itself after it.
       if (sent && stops) queue.pause("stopped");
@@ -851,7 +852,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   };
 
   return (
-    <GoalProvider client={client}>
+    <GoalProvider client={client} fallbackId={composerId}>
     <AssistantRuntimeProvider runtime={runtime}>
      <TurnContext.Provider value={turn}>
       <HelpersContext.Provider value={helpersView}>
@@ -1036,7 +1037,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                 <span className="sr-only">{t("chat.interrupt")}</span>
                 <StopGlyph />
               </Button>
-            ) : busy && (
+            ) : showStop && (
               <ThreadPrimitive.If running>
                 <ComposerPrimitive.Cancel asChild disabled={inputDisabled}>
                   <Button variant="secondary" shape="round">

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useOwner } from "../bridge/owner";
-import { activeCompact } from "../bridge/store";
+import { activeCompact, activeGoal } from "../bridge/store";
 import { AllowAllDialog } from "../layout/AllowAll";
 import type { SafetyLevel, SandboxPreset, UiCommand } from "../protocol";
 import { Button } from "../ui/Button";
@@ -117,9 +117,11 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
   const failed = safety && safety.changing === null && safety.pending === null ? safety.failed : null;
   // Only the asking differs: the words are about that, not about a level that stays.
   const askOnly = (to: SafetyLevel) => level !== undefined && to.sandbox === level.sandbox;
-  // Safety can wait on the command and the summary at the same time.
+  // Safety can wait on the command, a reply, a summary or a goal change at the same time.
   const onCommand = safety?.on_command === true;
   const summarizing = useOwner((s) => activeCompact(s) !== null);
+  const runningReply = useOwner((s) => s.running);
+  const goalWaiting = useOwner((s) => activeGoal(s) !== null) && !runningReply && !summarizing;
   // chela cannot ask, so a level that asks was refused: the other way on is to stop wishing for it, in this chat.
   const cannotAsk = failed?.outcome === "cannot_ask";
   // It did not say whether it can: nothing is offered but another try.
@@ -140,10 +142,11 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
         {safety?.changing && open && <p className="m-0 px-4 pb-1 text-sm text-muted">{t("safety.change.changing")}</p>}
         {pending && level && (
           <div className="px-3">
-            <Notice tone="warn" title={summarizing && !onCommand ? t("chat.compact_safety_wait") : askOnly(pending)
+            <Notice tone="warn" title={summarizing && !onCommand ? t("chat.compact_safety_wait") : goalWaiting && !onCommand ? t("goal.safety_wait") : askOnly(pending)
               ? t(waitingAsk(pending))
               : t(onCommand ? "safety.change.waiting_command" : "safety.change.waiting", { level: name(pending.sandbox) })}>
               {summarizing && onCommand && <span className="block">{t("chat.compact_safety_wait")}</span>}
+              {goalWaiting && onCommand && <span className="block">{t("goal.safety_wait")}</span>}
               {safety?.command_left && <span data-command-left className="block">{t("safety.change.left_running")}</span>}
               {!compact && (
                 <span id={`${id}-still`}>{askOnly(pending)
@@ -152,7 +155,7 @@ export function SafetyStatus({ composer, compact = false }: { composer: string; 
               )}
               <span className="mt-1 flex flex-wrap gap-2">
                 <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "cancel_safety" }); }}>{t("safety.change.cancel")}</Button>
-                <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "safety_now" }); }}>{t(summarizing || !onCommand ? "safety.change.now" : safety?.command_left ? "safety.change.now_left" : "safety.change.now_command")}</Button>
+                <Button variant="secondary" size="sm" onClick={() => { toBox(); actions?.send({ type: "safety_now" }); }}>{t(summarizing || goalWaiting || !onCommand ? "safety.change.now" : safety?.command_left ? "safety.change.now_left" : "safety.change.now_command")}</Button>
               </span>
             </Notice>
           </div>

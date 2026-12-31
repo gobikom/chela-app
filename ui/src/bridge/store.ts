@@ -326,8 +326,14 @@ export type State = {
   goalSent: string | null;
   goalReady: boolean;
   goalResult: GoalResult | null;
+  /** A change from this page finished other than `done` while its dialog was closed. */
+  goalNotChanged: boolean;
+  /** Whether a goal dialog is open; both providers share this task's fact. */
+  goalDialogOpen: boolean;
   /** A `set_goal` for `request` was written. */
   noteGoal: (request: string) => void;
+  /** The goal dialog opened or closed. Opening clears the line's notice. */
+  noteGoalDialog: (open: boolean) => void;
   steerReady: boolean;
   steerRequest: string | null;
   steerResult: SteerResult | null;
@@ -642,6 +648,11 @@ function goalOutcome(s: State, result: GoalResult): Partial<State> {
     ...(own && { goalSent: null }),
     ...(active && { goalRequest: null }),
     goalResult: result,
+    ...(result.code === "done"
+      ? { goalNotChanged: false }
+      : own && !s.goalDialogOpen
+        ? { goalNotChanged: true }
+        : {}),
   };
 }
 
@@ -652,7 +663,10 @@ function recoverGoal(s: State, pending?: string): Partial<State> {
   return {
     ...(local && { goalSent: null }),
     ...(known && { goalRequest: null }),
-    ...(request && s.goalResult?.request !== request && { goalResult: { request, code: "unknown" as const } }),
+    ...(request && s.goalResult?.request !== request && {
+      goalResult: { request, code: "unknown" as const },
+      ...(local && !s.goalDialogOpen && { goalNotChanged: true }),
+    }),
   };
 }
 
@@ -750,7 +764,10 @@ export function createTaskStore(): TaskStore {
     goalSent: null,
     goalReady: false,
     goalResult: null,
+    goalNotChanged: false,
+    goalDialogOpen: false,
     noteGoal: (goalSent) => set({ goalSent, goalResult: null }),
+    noteGoalDialog: (open) => set({ goalDialogOpen: open, ...(open ? { goalNotChanged: false } : {}) }),
     steerReady: false,
     steerRequest: null,
     steerResult: null,
@@ -826,7 +843,7 @@ export function createTaskStore(): TaskStore {
         goalReady: false,
         steerReady: false,
         ...(connection === "terminal" && clearedCompact),
-        ...(connection === "terminal" && { goal: null, goalRequest: null, goalSent: null, goalResult: null }),
+        ...(connection === "terminal" && { goal: null, goalRequest: null, goalSent: null, goalResult: null, goalNotChanged: false, goalDialogOpen: false }),
         ...(connection === "open" ? { error: null } : afterDrop(s, promptTail)),
       })),
     seed: (earlier) => set((s) => {
@@ -1079,7 +1096,10 @@ export function createTaskStore(): TaskStore {
               ...clearedCompact,
               switching: [],
               asked: {},
-              ...(active && s.goalResult?.request !== active && { goalResult: { request: active, code: "unknown" as const } }),
+              ...(active && s.goalResult?.request !== active && {
+                goalResult: { request: active, code: "unknown" as const },
+                ...(s.goalSent === active && !s.goalDialogOpen && { goalNotChanged: true }),
+              }),
               goalSent: null,
               goalRequest: null,
             };

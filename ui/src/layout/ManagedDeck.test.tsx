@@ -1406,3 +1406,34 @@ it.each([false, true])("says a failed start once, in one notice, with no greetin
   const failed = panel.closest<HTMLElement>('[role="tabpanel"]')!;
   expect(within(failed).queryByRole("heading", { name: "What can I help with today?", hidden: true })).toBeNull();
 });
+
+it("offers the goal menu and the line's edit button only while the chat is live", async () => {
+  const sockets = new Map<string, FixtureSocket>();
+  const open = (url: string) => {
+    const socket = new FixtureSocket();
+    sockets.set(url, socket);
+    return socket as unknown as WebSocket;
+  };
+  render(<ManagedApp token="fixture" open={open} />);
+  const management = sockets.get("ws://127.0.0.1:44125/manage")!;
+  act(() => management.frame({ type: "snapshot", tasks: [initial] }));
+  const a = sockets.get(`ws://127.0.0.1:44125/task/${first}/ws`)!;
+  act(() => a.onopen?.());
+  act(() => a.frame({ type: "task_info", folder: "~/project", sandbox: "workspace-write", model: "m1", provider: "openai", goal: { state: "set", text: "Sort photos", saved: true } }));
+  const store = (made as TaskStore[]).filter((s) => s.getState().goal?.state === "set").at(-1)!;
+  const u = userEvent.setup();
+  const more = () => screen.getByRole("button", { name: /^More actions for / });
+  await u.click(more());
+  expect(screen.getByRole("menuitem", { name: "Change the goal…" })).toBeVisible();
+  await u.keyboard("{Escape}");
+  act(() => store.getState().setConnection("failed"));
+  expect(screen.queryByRole("button", { name: "Change the goal" })).toBeNull();
+  await u.click(more());
+  expect(screen.queryByRole("menuitem", { name: /goal/i })).toBeNull();
+  await u.keyboard("{Escape}");
+  act(() => store.getState().setConnection("open"));
+  act(() => store.getState().apply({ type: "agent_stopped", reason: "chela_ended" }));
+  expect(screen.queryByRole("button", { name: "Change the goal" })).toBeNull();
+  await u.click(more());
+  expect(screen.queryByRole("menuitem", { name: /goal/i })).toBeNull();
+});

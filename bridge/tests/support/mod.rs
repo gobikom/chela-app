@@ -181,7 +181,7 @@ fn fake_chela_script(dir: &Path, rec: &Path, start: &str, body: &str, session: b
         ""
     };
     let script = format!(
-        "#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\nREC='{}'\n{}read -r init\nread -r probe\nprintf '%s\\n' '{}' '{}'\n{body}\n",
+        "#!/bin/sh\n[ \"$1\" = doctor ] && exit 2\nREC='{}'\n{}read -r init\nread -r probe\nSTART='{}'\ncase \" $* \" in *' read-only '*) START=$(printf '%s' \"$START\" | sed 's/\"sandbox\":\"workspace-write\"/\"sandbox\":\"read-only\"/') ;; esac\nprintf '%s\\n' \"$START\" '{}'\n{body}\n",
         rec.display(),
         session,
         start,

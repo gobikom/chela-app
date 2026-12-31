@@ -65,9 +65,6 @@ pub(crate) const COMPACT_FRAME_PREFIX: &str = "bridge-compact-";
 pub(crate) const STEER_FRAME_PREFIX: &str = "bridge-steer-";
 pub(crate) const GOAL_FRAME_PREFIX: &str = "bridge-goal-";
 
-/// The most unanswered goal command frames kept.
-const MAX_GOAL_FRAMES: usize = 8;
-
 /// What a goal command frame was for; its reply has no frame id.
 #[derive(Clone, PartialEq, Eq)]
 enum GoalFrameKind {
@@ -466,6 +463,7 @@ impl Session {
     }
 
     /// The goal as the engine last told it, once supported.
+    #[cfg(test)]
     pub(crate) fn goal_state(&self) -> Option<&GoalInfo> {
         self.goal.as_ref()
     }
@@ -495,34 +493,29 @@ impl Session {
         })
     }
 
-    pub(crate) fn goal_frames_full(&self) -> bool {
-        self.goal_frames.len() >= MAX_GOAL_FRAMES
-    }
-
     /// Record that a goal show command was written with `frame`.
-    pub(crate) fn goal_show_sent(&mut self, frame: String) -> bool {
-        if self.goal_frames.len() >= MAX_GOAL_FRAMES {
-            return false;
-        }
+    pub(crate) fn goal_show_sent(&mut self, frame: String) {
         self.goal_frames.push_back(GoalFrame {
             id: frame,
             kind: GoalFrameKind::Show,
             saw_state: false,
         });
-        true
     }
 
     /// Record that a goal change command was written with `frame` for `request`.
-    pub(crate) fn goal_change_sent(&mut self, frame: String, request: String) -> bool {
-        if self.goal_frames.len() >= MAX_GOAL_FRAMES {
-            return false;
-        }
+    pub(crate) fn goal_change_sent(&mut self, frame: String, request: String) {
         self.goal_frames.push_back(GoalFrame {
             id: frame,
             kind: GoalFrameKind::Change { request },
             saw_state: false,
         });
-        true
+    }
+
+    /// A goal show command that was not written: forget its frame so the next answer is not held.
+    pub(crate) fn goal_show_failed(&mut self, id: &str) {
+        if let Some(at) = self.goal_frames.iter().position(|frame| frame.id == id) {
+            self.goal_frames.remove(at);
+        }
     }
 
     /// Settle the outstanding goal change (not a show) as `code`.
@@ -3617,7 +3610,7 @@ mod tests {
     fn goal_states_are_matched_by_id_and_prove_support() {
         let mut s = Session::default();
         assert_eq!(s.goal_supported(), None);
-        assert!(s.goal_show_sent("bridge-goal-1".into()));
+        s.goal_show_sent("bridge-goal-1".into());
         assert!(s.goal_show_waiting());
         // A goal_state with no frame of ours is ignored.
         assert!(
@@ -3663,7 +3656,7 @@ mod tests {
                 .is_empty()
         );
         assert!(!s.goal_show_waiting());
-        assert!(s.goal_show_sent("bridge-goal-2".into()));
+        s.goal_show_sent("bridge-goal-2".into());
         assert_eq!(
             s.on_event(&json!({"type":"goal_state","input_id":"bridge-goal-2","state":"none","text":"ignored","saved":true})),
             [UiEvent::Goal {
@@ -3679,8 +3672,8 @@ mod tests {
     #[test]
     fn goal_frames_settle_in_order_and_an_older_chela_is_not_asked_again() {
         let mut s = Session::default();
-        assert!(s.goal_show_sent("bridge-goal-1".into()));
-        assert!(s.goal_change_sent("bridge-goal-2".into(), "change".into()));
+        s.goal_show_sent("bridge-goal-1".into());
+        s.goal_change_sent("bridge-goal-2".into(), "change".into());
         assert_eq!(s.goal_change_request(), Some("change"));
         assert!(s.goal_changing());
         assert_eq!(
@@ -3707,10 +3700,10 @@ mod tests {
         );
         assert!(!s.goal_changing());
         // A rejected ack settles its own frame (the change first here), not the oldest show.
-        assert!(s.goal_show_sent("show".into()));
-        assert!(s.goal_change_sent("change-2".into(), "r2".into()));
+        s.goal_show_sent("bridge-goal-show".into());
+        s.goal_change_sent("bridge-goal-change-2".into(), "r2".into());
         assert_eq!(
-            s.on_event(&json!({"type":"input_ack","input_id":"change-2","status":"rejected","reason":"queue_full"})),
+            s.on_event(&json!({"type":"input_ack","input_id":"bridge-goal-change-2","status":"rejected","reason":"queue_full"})),
             [UiEvent::GoalResult {
                 request: "r2".into(),
                 code: GoalResultCode::Busy,
@@ -3720,14 +3713,16 @@ mod tests {
         assert!(!s.goal_changing());
         // An accepted ack settles nothing.
         assert!(
-            s.on_event(&json!({"type":"input_ack","input_id":"show","status":"accepted"}))
-                .is_empty()
+            s.on_event(
+                &json!({"type":"input_ack","input_id":"bridge-goal-show","status":"accepted"})
+            )
+            .is_empty()
         );
         assert!(s.goal_show_waiting());
 
         // An older chela lists goal but sends command_reply without goal_state: not supported, offer nothing.
         let mut old = Session::default();
-        assert!(old.goal_show_sent("bridge-goal-1".into()));
+        old.goal_show_sent("bridge-goal-1".into());
         assert!(
             old.on_event(&json!({"type":"command_reply","command":"goal","code":"ok"}))
                 .is_empty()
@@ -3740,8 +3735,8 @@ mod tests {
     #[test]
     fn stopping_settles_a_goal_change_as_unknown_and_clears_its_frames() {
         let mut s = Session::default();
-        assert!(s.goal_change_sent("bridge-goal-1".into(), "r1".into()));
-        assert!(s.goal_show_sent("bridge-goal-2".into()));
+        s.goal_change_sent("bridge-goal-1".into(), "r1".into());
+        s.goal_show_sent("bridge-goal-2".into());
         let out = s.stop(StopReason::ChelaEnded);
         let at = out
             .iter()
@@ -3757,5 +3752,15 @@ mod tests {
         assert!(at < out.len() - 1);
         assert!(!s.goal_changing());
         assert!(!s.goal_show_waiting());
+    }
+
+    #[test]
+    fn a_show_frame_that_was_not_written_is_forgotten() {
+        let mut s = Session::default();
+        s.goal_show_sent("bridge-goal-1".into());
+        s.goal_show_failed("bridge-goal-1");
+        assert!(!s.goal_show_waiting());
+        s.goal_show_sent("bridge-goal-2".into());
+        assert!(s.goal_show_waiting());
     }
 }

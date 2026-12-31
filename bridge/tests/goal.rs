@@ -5,10 +5,16 @@ mod support;
 use chela_bridge::protocol::{UiCommand, UiEvent};
 use serde_json::{Value, json};
 use std::time::Duration;
-use support::{Rig, Ws, ask, attach_when_free, frame_until, next, rig_with_start, send};
+use support::{
+    Rig, Ws, ask, attach_when_free, frame_until, next, next_until, rig_with_start, send,
+};
 use tokio::time::Instant;
 
 const START: &str = r#"{"type":"process_start","seq":0,"version":"1.65.0","commands":["goal"]}"#;
+
+/// A child whose level can be changed: it reports what it was started with.
+#[cfg(target_os = "macos")]
+const SAFETY_START: &str = r#"{"type":"process_start","seq":0,"version":"1.65.0","commands":["goal"],"sandbox":"workspace-write","policy":"headless","confinement_active":true}"#;
 
 const HELPERS: &str = r#"
     gate() {
@@ -405,14 +411,21 @@ async fn a_replacement_child_starts_from_nothing_known_and_is_asked_again() {
         done
         "#
         ),
-        START,
+        SAFETY_START,
     )
     .await;
     let mut ws = rig.connect().await;
     info(&mut ws).await;
     assert_eq!(rig.recorded_count(1).await.len(), 1);
     rig.release("first");
-    assert_eq!(next(&mut ws).await, no_goal());
+    assert_eq!(
+        frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+            frame["type"] == "goal"
+        })
+        .await
+        .expect("goal event"),
+        no_goal()
+    );
 
     rig.driver_command(UiCommand::SetSafety {
         sandbox: ReadOnly,
@@ -446,4 +459,120 @@ async fn a_replacement_child_starts_from_nothing_known_and_is_asked_again() {
     assert_eq!(event["text"], "Second goal");
     assert_eq!(event["saved"], true);
     assert_eq!(rig.recorded().len(), 2);
+}
+
+#[tokio::test]
+async fn a_failed_goal_show_write_is_not_a_task_write_failure() {
+    let rig = rig_with_start(
+        r#"
+        exec 0<&-
+        while [ ! -f "$REC.go" ]; do sleep 0.02; done
+        printf '%s\n' '{"type":"error","fatal":true,"code":"server_error"}'
+        printf '%s\n' '{"type":"process_end"}'
+        exit 0
+        "#,
+        START,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    rig.release("go");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    loop {
+        let frame = next_until(&mut ws, deadline)
+            .await
+            .expect("the fatal error and the stop");
+        seen.push(frame.clone());
+        if frame["type"] == "agent_stopped" {
+            break;
+        }
+    }
+    let errors: Vec<&Value> = seen.iter().filter(|f| f["type"] == "error").collect();
+    assert_eq!(errors, [&json!({"type":"error","code":"server_error"})]);
+    assert_eq!(seen.last().unwrap()["reason"], "chela_ended");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_hurried_safety_change_replaces_the_child_and_settles_the_goal_change_once() {
+    use chela_bridge::wire::SandboxPreset::ReadOnly;
+    use support::rig_with_safety_start;
+
+    let rig = rig_with_safety_start(
+        &format!(
+            "{HELPERS}\n{}",
+            r#"
+        second=
+        for a in "$@"; do [ "$a" = read-only ] && second=1; done
+        while :; do
+          record
+          case "$line" in
+            *'"name":"goal"'*)
+              args=$(printf '%s' "$line" | sed 's/.*"args":"\([^"]*\)".*/\1/')
+              if [ -n "$second" ]; then
+                printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+                printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}'
+              elif [ -n "$args" ]; then
+                : # never answers a goal change
+              else
+                gate first
+                printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+                printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}'
+              fi ;;
+          esac
+        done
+        "#
+        ),
+        SAFETY_START,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    assert_eq!(rig.recorded_count(1).await.len(), 1);
+    rig.release("first");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        frame_until(&mut ws, deadline, |frame| frame["type"] == "goal")
+            .await
+            .expect("goal event"),
+        no_goal()
+    );
+
+    send(
+        &mut ws,
+        r#"{"type":"set_goal","request":"r1","text":"Sort photos"}"#,
+    )
+    .await;
+    let recorded = rig.recorded_count(2).await;
+    assert_eq!(recorded.len(), 2, "{recorded:?}");
+    assert_eq!(recorded[1]["args"], "Sort photos");
+
+    rig.driver_command(UiCommand::SetSafety {
+        sandbox: ReadOnly,
+        ask: false,
+        confirm_allow_all: false,
+        tighten: false,
+        id: Some(1),
+    })
+    .await;
+    rig.driver_command(UiCommand::SafetyNow {}).await;
+
+    let mut results = Vec::new();
+    loop {
+        let frame = next_until(&mut ws, deadline)
+            .await
+            .expect("the safety change");
+        if frame["type"] == "safety_changed" {
+            break;
+        }
+        if frame["type"] == "goal_result" {
+            results.push(frame);
+        }
+    }
+    assert_eq!(results, [result("r1", "unknown")]);
+    // The replacement child was started and asked for its own goal.
+    let recorded = rig.recorded_count(3).await;
+    assert_eq!(recorded.len(), 3, "{recorded:?}");
+    assert_eq!(recorded[2]["name"], "goal");
+    assert_eq!(recorded[2]["args"], "");
 }
