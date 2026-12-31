@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SafetyLevel } from "../protocol";
-import { MAX_QUEUED, queuedAsMessages, queueOf, waitsItsTurn, type Queue, type Sender } from "./queue";
+import { MAX_QUEUED, queuedAsMessages, queueOf, steerCandidate, waitsItsTurn, type Queue, type Sender } from "./queue";
 import { neverSent } from "./closed-tasks";
 import { isMessage, nextStep } from "./queue-reducer";
 import { createTaskStore, type TaskStore } from "./store";
@@ -785,5 +785,64 @@ describe("Send now from the waiting list", () => {
     expect(s.paused).toBe("lost");
     expect(s.items[0]).toMatchObject({ id, uncertainSteer: sent[0]!.request });
     expect(s.said?.key).toBe("queue.steerUncertain");
+  });
+
+  const PENDING = { sandbox: "read-only", ask: false } as SafetyLevel;
+  /** Each fact alone must stop "Send now"; without any of them it goes. */
+  const guards: [string, () => void][] = [
+    ["no reply is running", () => task.setState({ running: false })],
+    ["Stop was pressed", () => task.setState({ stopSent: true })],
+    ["the reply failed", () => task.setState({ failure: "unknown" })],
+    ["chela has stopped", () => task.setState({ stopped: "ended" as never })],
+    ["the connection is lost", () => task.setState({ connection: "lost" as never })],
+    ["the task is not told yet", () => task.setState({ steerReady: false })],
+    ["this chela cannot", () => task.setState({ taskInfo: { sandbox: "workspace-write", askCommands: true, canSteer: false } as never })],
+    ["another one is open", () => task.setState({ steerRequest: "a".repeat(32) })],
+    ["a Compact is open", () => task.setState({ compactRequest: "b".repeat(32) })],
+    ["a model change is open", () => task.getState().noteSwitch("r1", "sonnet")],
+    ["an approval waits", () => task.setState({ approvalStatus: true })],
+    ["chela asks for approval", () => task.setState({ asks: [{ id: "a1" } as never] })],
+    ["the asking cannot be kept", () => task.setState({ taskInfo: { sandbox: "workspace-write", askCommands: true, canSteer: true, askUnmet: true } as never })],
+    ["a Safety change waits", () => safety(EDIT, { pending: PENDING })],
+    ["a Safety change is being made", () => task.setState((s) => ({ safety: { ...s.safety!, changing: PENDING } as never }))],
+    ["the bridge says a Safety change waits", () => task.setState((s) => ({ reportedSafety: { ...s.safety!, pending: PENDING } as never }))],
+    ["the bridge says a Safety change is being made", () => task.setState((s) => ({ reportedSafety: { ...s.safety!, changing: PENDING } as never }))],
+  ];
+  const ready = () => {
+    safety(EDIT);
+    task.setState({ steerReady: true, taskInfo: { sandbox: "workspace-write", askCommands: true, canSteer: true } as never });
+    queue.add("only now", []);
+    return queue.store.getState().items.at(-1)!.id;
+  };
+
+  it("offers a plain waiting message, but not one that starts a skill, nor while a queued change is applied", () => {
+    const id = ready();
+    expect(steerCandidate(task.getState(), queue.store.getState(), id, () => false)?.text).toBe("only now");
+    expect(steerCandidate(task.getState(), queue.store.getState(), id, (text) => text === "only now")).toBeUndefined();
+    expect(steerCandidate(task.getState(), { ...queue.store.getState(), applying: "q0" as never }, id, () => false)).toBeUndefined();
+  });
+
+  it.each(guards)("does not offer or send it when %s", (_name, set) => {
+    const id = ready();
+    // The line as it stood before: it pauses for some of these by itself, which must not be the only guard.
+    const before = queue.store.getState();
+    set();
+    expect(steerCandidate(task.getState(), before, id, () => false)).toBeUndefined();
+    const sent: unknown[] = [];
+    queue.steer(id, () => false, (command) => { sent.push(command); return true; });
+    expect(sent).toEqual([]);
+    expect(queue.store.getState().steer).toBeNull();
+  });
+
+  it("holds the line while the bridge still has a request this page did not make", () => {
+    end();
+    step();
+    task.setState({ steerRequest: "c".repeat(32) });
+    add("next");
+    step();
+    expect(log).toEqual([]);
+    task.setState({ steerRequest: null });
+    step();
+    expect(log).toEqual(["next"]);
   });
 });
