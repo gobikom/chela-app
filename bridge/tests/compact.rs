@@ -403,3 +403,65 @@ async fn an_unanswered_model_switch_refuses_compact() {
     let recorded = rig.recorded_count(2).await;
     assert_eq!(recorded[1]["name"], "compact");
 }
+
+/// Both copies can be queued before the driver reads either.
+#[tokio::test]
+async fn a_request_queued_twice_is_written_and_answered_once() {
+    let rig = capable(
+        r#"
+        accept_compact
+        gate finish
+        printf '%s\n' '{"type":"command_reply","command":"compact","code":"ok"}'
+        cat >> "$REC"
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    let twin = || UiCommand::Compact {
+        request: "twin".into(),
+        generation: 0,
+    };
+    rig.driver_command(twin()).await;
+    rig.driver_command(twin()).await;
+    assert_eq!(info(&mut ws).await["compact_request"], "twin");
+    busy(&mut ws, "pending-barrier").await;
+    rig.release("finish");
+    assert_eq!(next(&mut ws).await, result("twin", "done"));
+
+    rig.driver_command(twin()).await;
+    send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
+    let recorded = rig.recorded_count(2).await;
+    assert_eq!(recorded[1]["type"], "prompt");
+    busy(&mut ws, "owed-barrier").await;
+}
+
+#[tokio::test]
+async fn a_summary_stop_does_not_interrupt_a_turn_that_began_before_its_answer() {
+    let rig = capable(
+        r#"
+        accept_compact
+        gate turn
+        printf '%s\n' '{"type":"turn_start"}'
+        gate finish
+        printf '%s\n' '{"type":"command_reply","command":"compact","code":"ok"}'
+        cat >> "$REC"
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    send(&mut ws, r#"{"type":"compact","request":"current"}"#).await;
+    assert_eq!(info(&mut ws).await["compact_request"], "current");
+    rig.release("turn");
+    assert_eq!(next(&mut ws).await, json!({"type":"turn_started"}));
+    send(&mut ws, r#"{"type":"stop_compact","request":"current"}"#).await;
+    // Answered in order, so the stop has been dealt with by now.
+    busy(&mut ws, "stop-barrier").await;
+    rig.release("finish");
+    assert_eq!(next(&mut ws).await, result("current", "done"));
+    send(&mut ws, r#"{"type":"prompt","text":"during-turn"}"#).await;
+    let recorded = rig.recorded_count(2).await;
+    assert_eq!(recorded[1]["type"], "prompt");
+    assert_eq!(recorded[1]["text"], "during-turn");
+}

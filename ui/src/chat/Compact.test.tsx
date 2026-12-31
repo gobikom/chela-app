@@ -365,3 +365,24 @@ it("clears the result when the next message is sent", async () => {
   await c.enter("next");
   expect(c.dock).toHaveTextContent(/^$/);
 });
+
+it("clears the result when the next message joins the queue", async () => {
+  const c = chat();
+  c.frame({ type: "turn_started" });
+  c.result("nothing");
+  expect(c.dock).toHaveTextContent(en["chat.compact_nothing"]);
+  await c.enter("next");
+  expect(c.client.send).not.toHaveBeenCalled();
+  expect(screen.getByText("next")).toBeInTheDocument();
+  expect(c.dock).toHaveTextContent(/^$/);
+});
+
+it("does not start a summary from a held Enter key", async () => {
+  const c = chat();
+  fireEvent.change(c.box, { target: { value: "/compact" } });
+  fireEvent.keyDown(c.box, { key: "Enter", repeat: true });
+  expect(c.client.send).not.toHaveBeenCalled();
+  expect(c.box).toHaveValue("/compact");
+  fireEvent.keyDown(c.box, { key: "Enter" });
+  expect(c.client.send).toHaveBeenCalledExactlyOnceWith({ type: "compact", request: expect.any(String) });
+});
