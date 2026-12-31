@@ -2,7 +2,7 @@
 //! recorder and the log is captured. Tests wait on the session's events (`next` blocks on a condvar), never on a sleep.
 use super::*;
 use std::fs;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 const CODE: &str = "CANARY-C0DE";
 const VERIFY: &str = "https://auth.openai.com/verify-secret-path";
@@ -37,7 +37,7 @@ struct Rig {
     dir: tempfile::TempDir,
     registry: Registry,
     host: Host,
-    log: Arc<Mutex<Vec<String>>>,
+    log: Arc<(Mutex<Vec<String>>, Condvar)>,
     opened: Arc<Mutex<Vec<String>>>,
     /// What the recording opener answers.
     can_open: Arc<AtomicBool>,
@@ -47,7 +47,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let log: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log: Arc<(Mutex<Vec<String>>, Condvar)> = Arc::default();
         let opened: Arc<Mutex<Vec<String>>> = Arc::default();
         let can_open = Arc::new(AtomicBool::new(true));
         let quitting = Arc::new(AtomicBool::new(false));
@@ -61,7 +61,10 @@ impl Rig {
             },
             log: {
                 let log = log.clone();
-                Arc::new(move |line: String| log.lock().unwrap().push(line))
+                Arc::new(move |line: String| {
+                    log.0.lock().unwrap().push(line);
+                    log.1.notify_all();
+                })
             },
             idle_limit_ms: Arc::new(AtomicU64::new(u64::MAX / 2)),
             poll_wait: Duration::from_secs(60),
@@ -133,8 +136,19 @@ impl Rig {
             .collect()
     }
 
+    /// The whole log of one sign-in. The page gets the last event before the run writes its `end` line, so this waits
+    /// for that line; the limit only keeps a run that never writes it from hanging the tests.
     fn logged(&self) -> String {
-        self.log.lock().unwrap().concat()
+        let (lines, changed) = &*self.log;
+        let (lines, wait) = changed
+            .wait_timeout_while(lines.lock().unwrap(), Duration::from_secs(60), |lines| {
+                !lines
+                    .iter()
+                    .any(|line| line.starts_with("chela-app: ai_login end "))
+            })
+            .unwrap();
+        assert!(!wait.timed_out(), "no end line: {}", lines.concat());
+        lines.concat()
     }
 }
 

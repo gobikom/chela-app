@@ -96,8 +96,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
+        # The native smoke is most of the time, so its two halves run side by side (#583).
+        # Part 1 also does the checks and unit tests that need no split.
+        part: [1, 2]
     runs-on: ${{ matrix.os }}
-    # Webview setup plus the full native smoke can exceed thirty minutes.
     timeout-minutes: 35
     defaults:
       run:
@@ -107,6 +109,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri -> target
+          # Part 1 compiles everything part 2 does and more; one writer keeps the shared cache complete.
+          save-if: ${{ matrix.part == 1 }}
       - name: Linux webview packages
         if: runner.os == 'Linux'
         working-directory: .
@@ -115,7 +119,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf xvfb
       # Invariant (iii): the launch URL and token are never logged by the desktop sources.
       - name: No url or token in output or logs
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.part == 1
         working-directory: .
         run: |
           rc=0
@@ -126,9 +130,11 @@ jobs:
             *) echo "grep failed (exit $rc): the check did not run" >&2; exit 1 ;;
           esac
       - run: cargo fmt --check
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.part == 1
       - run: cargo clippy --locked --all-targets -- -D warnings
+        if: matrix.part == 1
       - run: cargo test --locked
+        if: matrix.part == 1
       # The real UI for the native round-trip smoke arm only (same pins and cache as ui.yml).
       - uses: pnpm/action-setup@v4
         if: runner.os == 'Linux'
@@ -150,6 +156,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           SMOKE_UI_DIST: ${{ github.workspace }}/ui/dist
+          CHELA_APP_SMOKE_PART: ${{ matrix.part }}
         run: |
           cargo build --locked
           bash ../../.github/smoke/desktop-smoke.sh
@@ -157,7 +164,7 @@ jobs:
         if: failure() && runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: smoke-stderr
+          name: smoke-stderr-part-${{ matrix.part }}
           path: |
             ${{ runner.temp }}/stderr*.log
             ${{ runner.temp }}/xvfb.log
