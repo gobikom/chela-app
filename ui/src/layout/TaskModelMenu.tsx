@@ -18,7 +18,7 @@ import { PopoverPanel } from "./PopoverPanel";
  * company is sent only after the person agrees; `opener` is the control focus returns to.
  */
 export const SwitchModelContext = createContext<((model: string, opener: HTMLElement | null) => void) | null>(null);
-export const CompactContext = createContext<{ blocked: boolean; start: () => boolean } | null>(null);
+export const CompactContext = createContext<{ /** Why it cannot be done now. */ blocked: string | null; start: () => boolean } | null>(null);
 
 const NOTE = "m-0 px-2.5 py-1 text-xs text-muted";
 const TITLE = "px-2.5 pt-1.5 text-11.5 font-bold uppercase tracking-[.04em] text-muted";
@@ -187,11 +187,11 @@ export function TaskModelMenu({ model, provider, start, lockedReason }: { model:
               <p className={NOTE}>{t("model.compact_body")}</p>
               <p className={NOTE}>{t("model.compact_cost")}</p>
               <Button variant="secondary" size="sm" className="mx-2.5 my-1"
-                aria-disabled={compact.blocked || undefined} aria-describedby={compact.blocked ? `${id}-compact` : undefined}
+                aria-disabled={compact.blocked !== null || undefined} aria-describedby={compact.blocked ? `${id}-compact` : undefined}
                 onClick={compact.blocked ? undefined : () => { close(); compact.start(); }}>
                 {t("model.compact_button")}
               </Button>
-              {compact.blocked && <p id={`${id}-compact`} className={NOTE}>{t("model.compact_wait")}</p>}
+              {compact.blocked && <p id={`${id}-compact`} className={NOTE}>{compact.blocked}</p>}
             </section>
           )}
         </PopoverPanel>

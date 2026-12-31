@@ -356,6 +356,8 @@ export type State = {
   noteSwitch: (request: string, to: string) => void;
   noteCompact: (request: string) => void;
   compactNotSent: (code: CompactCode) => void;
+  /** The person moved on: the line about the last summary goes. */
+  clearCompactLine: () => void;
   /** It could not be written. */
   switchNotSent: (to: string) => void;
   /** The fixed stop code once the agent has stopped (#200); null while it is alive. Never shown as text. */
@@ -695,6 +697,7 @@ export function createTaskStore(): TaskStore {
     compactRefusal: null,
     noteCompact: (compactSent) => set({ compactSent, compactResult: null, compactRefusal: null }),
     compactNotSent: (compactRefusal) => set((s) => activeCompact(s) === null ? { compactRefusal, compactResult: null } : s),
+    clearCompactLine: () => set({ compactResult: null, compactRefusal: null }),
     asked: {},
     switchFailure: null,
     switched: null,
@@ -784,7 +787,7 @@ export function createTaskStore(): TaskStore {
     addUser: (text, promptStatus, note, earlier, files, promptId) => {
       const id = nextId();
       const message: Message = { id, role: "user", text, ...(promptId && { promptId }), ...(promptId && promptStatus === "pending" && { awaitingWrite: true }), ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
-      set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null, compactResult: null, compactRefusal: null }));
+      set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null }));
       return id;
     },
     settlePrompt: (id, promptStatus) => set((s) => ({
@@ -1016,7 +1019,8 @@ export function createTaskStore(): TaskStore {
               error: event.code,
               // Replies may have been lost with the events: nothing is still coming for the request in flight. A late
               // reply of that request is ignored (its id is no longer the one in flight).
-              ...(event.code === "events_lost" && { missed: true }),
+              // The answer of a summary may be among them: the task_info that follows says what still runs.
+              ...(event.code === "events_lost" && { missed: true, compactReady: false }),
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),

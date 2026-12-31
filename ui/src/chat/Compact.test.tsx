@@ -138,6 +138,10 @@ it("releases a waiting message once a summary fails", async () => {
   expect(screen.getByText("next message")).toBeInTheDocument();
   c.result("failed");
   await waitFor(() => expect(c.client.send).toHaveBeenCalledExactlyOnceWith({ type: "prompt", text: "next message" }));
+  // The waiting message went by itself: the person has not read the line yet.
+  expect(c.dock).toHaveTextContent(en["chat.compact_failed"]);
+  await c.enter("and then");
+  expect(c.dock).toHaveTextContent(/^$/);
 });
 
 it("Stop interrupts the summary and leaves the waiting message paused", async () => {
@@ -217,6 +221,50 @@ it("does not release waiting messages on a live idle snapshot before the result"
   expect(c.dock).toHaveTextContent(en["chat.compact_running"]);
   c.result("done", {}, request);
   await waitFor(() => expect(c.client.send).toHaveBeenLastCalledWith({ type: "prompt", text: "next" }));
+});
+
+it("ends a summary whose answer was lost with other events, and leaves the waiting message to the person", async () => {
+  const c = chat();
+  await c.start();
+  await c.enter("next");
+  c.frame({ type: "error", code: "events_lost" });
+  expect(c.client.send).toHaveBeenCalledTimes(1);
+  // Another summary's answer is the last one the bridge kept.
+  c.info({ can_compact: true, compact_result: { request: "another-window", code: "done" } });
+  expect(c.dock).toHaveTextContent(en["chat.compact_unknown"]);
+  expect(screen.queryByRole("button", { name: en["chat.interrupt"] })).not.toBeInTheDocument();
+  // Lost events pause the list, as they do in a reply.
+  expect(queueOf(c.store).store.getState().paused).toBe("failed");
+  await c.u.click(screen.getByRole("button", { name: en["queue.resume"] }));
+  await waitFor(() => expect(c.client.send).toHaveBeenLastCalledWith({ type: "prompt", text: "next" }));
+});
+
+it("keeps a summary that still runs after lost events", async () => {
+  const c = chat();
+  await c.start();
+  c.frame({ type: "error", code: "events_lost" });
+  c.info({ can_compact: true, compact_request: c.written() });
+  expect(c.dock).toHaveTextContent(en["chat.compact_running"]);
+});
+
+it("holds a summary where messages are held because chela cannot ask", async () => {
+  const c = chat({ can_compact: true, ask_unmet: true });
+  await c.start();
+  expect(c.client.send).not.toHaveBeenCalled();
+  expect(c.box).toHaveValue("/compact");
+  expect(c.dock).toHaveTextContent(en["chat.compact_unavailable"]);
+  const button = (await c.menu()).getByRole("button", { name: en["model.compact_button"] });
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  expect(button).toHaveAccessibleDescription(en["safety.ask_unavailable"]);
+});
+
+it("stops saying that a summary runs once the page has given up reconnecting", async () => {
+  const c = chat();
+  await c.start();
+  c.connect("closed");
+  expect(c.dock).toHaveTextContent(en["chat.compact_running"]);
+  c.connect("failed");
+  expect(c.dock).toHaveTextContent(/^$/);
 });
 
 it("does not write /compact until the reconnect snapshot arrives", async () => {

@@ -295,7 +295,8 @@ function CompactStatus({ interactive }: { interactive: boolean }) {
   const running = useOwner((s) => activeCompact(s) !== null);
   const result = useOwner((s) => s.compactResult);
   const refusal = useOwner((s) => s.compactRefusal);
-  const open = useOwner((s) => s.connection !== "terminal" && s.stopped === null) && interactive;
+  // Once the page has given up reconnecting, nothing here can be told or stopped any more: the connection's own notice stands alone.
+  const open = useOwner((s) => s.connection !== "terminal" && s.connection !== "failed" && s.stopped === null) && interactive;
   const code = refusal ?? result?.code;
   let words = "";
   const warn = code === "blocked" || code === "failed" || code === "unknown";
@@ -494,7 +495,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const online = useOnline();
   const onlineNow = useRef(online);
   onlineNow.current = online;
+  // This task was to ask before commands and its chela cannot: nothing is sent to it while asking is still on.
+  const { ask } = useSafetyChoice();
+  const askBlocked = useOwner((s) => s.taskInfo?.askUnmet === true) && ask !== false;
   const askBlockedNow = useRef(false);
+  askBlockedNow.current = askBlocked;
   // A Safety change is being made (#559): chela is starting again, so nothing is sent for that moment.
   const changingSafety = useOwner((s) => s.safety?.changing != null);
   const changingNow = useRef(false);
@@ -509,7 +514,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // Messages written while chela replies wait in the task's queue (bridge/queue.ts), never in chela.
   const queue = useQueue();
   const blocksCompact = (state: ReturnType<typeof owner.getState>, q: ReturnType<typeof queue.store.getState>) =>
-    !interactive || !onlineNow.current || state.connection !== "open" || !state.compactReady || state.stopped !== null ||
+    !interactive || !onlineNow.current || askBlockedNow.current || state.connection !== "open" || !state.compactReady || state.stopped !== null ||
     state.running || activeCompact(state) !== null || approvalWaiting(state, true) || state.asks.length > 0 ||
     state.switching.length > 0 || q.applying !== null ||
     q.owed || q.items.length > 0 || state.messages.some((m) => !m.id.startsWith("m-") && (m.awaitingWrite || m.promptStatus === "pending" || m.promptStatus === "held")) ||
@@ -520,7 +525,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // leave the composer alone; a later result never puts text back or reissues the request.
   const startCompact = (): boolean => {
     const state = owner.getState();
-    if (state.taskInfo?.canCompact !== true) { state.compactNotSent("unavailable"); return false; }
+    // A summary can run the person's own hooks: it is held where a message is.
+    if (state.taskInfo?.canCompact !== true || askBlockedNow.current) { state.compactNotSent("unavailable"); return false; }
     if (blocksCompact(state, queue.store.getState())) { state.compactNotSent("busy"); return false; }
     const request = newRequest();
     if (client.send({ type: "compact", request }) === true) {
@@ -554,6 +560,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (!fitsPrompt(text, attach.files)) return false;
     if (queue.add(text, attach.files) === "full") { setQueueFull(true); return false; }
     setFailedPrompt(null);
+    owner.getState().clearCompactLine();
     attach.clear();
     return true;
   };
@@ -571,6 +578,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (!fitsPrompt(typed, files)) return "too_long";
     const result = queue.submit(typed, files, sender);
     if (result === "full") setQueueFull(true);
+    // Only what the person sends now ends the summary's line: one that waited goes out by itself, before the line is read.
+    if (result === "sent" || result === "waits") owner.getState().clearCompactLine();
     return result === "sent" || result === "waits";
   };
   const runtime = useExternalStoreRuntime<Message>({
@@ -666,10 +675,6 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const reconnecting = interactive && stopped === null && everOpen.current && (connection === "closed" || connection === "connecting");
   const sendFailed = interactive && stopped === null ? failedPrompt : null;
   // Retry goes through the composer's own guards.
-  // This task was to ask before commands and its chela cannot: nothing is sent to it while asking is still on.
-  const { ask } = useSafetyChoice();
-  const askBlocked = useOwner((s) => s.taskInfo?.askUnmet === true) && ask !== false;
-  askBlockedNow.current = askBlocked;
   const canChangeSafety = useOwner((s) => s.safety?.changeable === true);
   // The level in use, where nothing waits: turning asking off is then told to the chat as well.
   const settledLevel = useOwner((s) => (s.safety?.changeable && !s.safety.pending && !s.safety.changing ? s.safety.level : undefined));
@@ -843,7 +848,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       <FindProvider rootRef={conversation} composerId={composerId} visible={visible && section === "tasks"} messageIds={shown.map((m) => m.id)}>
         {(findBar, searching, findAnnouncement) => (
       <SwitchModelProvider send={pickModel}>
-      <CompactContext.Provider value={canCompact ? { blocked: compactBlocked, start: startCompact } : null}>
+      <CompactContext.Provider value={canCompact ? { blocked: compactBlocked ? (askBlocked ? askReason : t("model.compact_wait")) : null, start: startCompact } : null}>
       <SafetyChangeProvider send={pickSafety}>
       <ThreadPrimitive.Root className="relative flex h-full flex-col">
         <DropOverlay attach={attach} />
