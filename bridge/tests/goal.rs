@@ -108,6 +108,41 @@ async fn asks_at_start_and_after_a_reply_with_a_signed_show_command() {
 }
 
 #[tokio::test]
+async fn only_one_show_command_waits_for_its_answer() {
+    let rig = capable(
+        r#"
+        while :; do
+          record
+          case "$line" in
+            *'"type":"prompt"'*)
+              printf '%s\n' '{"type":"turn_start"}' '{"type":"turn_end","stop_reason":"done"}' ;;
+          esac
+        done
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    assert_eq!(rig.recorded_count(1).await[0]["name"], "goal");
+    // Two replies end while the first show is unanswered. Each prompt is read after the reply before it, so
+    // a second show would stand before the last prompt.
+    for text in ["one", "two", "three"] {
+        send(&mut ws, &json!({"type":"prompt","text":text}).to_string()).await;
+        frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+            frame["type"] == "turn_ended"
+        })
+        .await
+        .expect("the reply did not end");
+    }
+    let names: Vec<Value> = rig
+        .recorded_count(4)
+        .await
+        .iter()
+        .map(|frame| frame["type"].clone())
+        .collect();
+    assert_eq!(names, ["command", "prompt", "prompt", "prompt"]);
+}
+
+#[tokio::test]
 async fn a_goal_change_is_trimmed_checked_holds_prompts_and_removes_with_clear() {
     let rig = capable(
         r#"

@@ -3828,6 +3828,29 @@ mod tests {
     }
 
     #[test]
+    fn each_goal_reply_code_is_told_as_it_is() {
+        for (reply, expected) in [
+            (json!("ok"), GoalResultCode::Done),
+            (json!("refused"), GoalResultCode::Refused),
+            (json!("failed"), GoalResultCode::Failed),
+            (json!("a_later_code"), GoalResultCode::Unknown),
+            (Value::Null, GoalResultCode::Unknown),
+        ] {
+            let mut s = Session::default();
+            s.goal_change_sent("bridge-goal-1".into(), "r1".into());
+            s.on_event(&json!({"type":"goal_state","input_id":"bridge-goal-1","state":"none"}));
+            assert_eq!(
+                s.on_event(&json!({"type":"command_reply","command":"goal","code":reply})),
+                [UiEvent::GoalResult {
+                    request: "r1".into(),
+                    code: expected,
+                }],
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
     fn stopping_settles_a_goal_change_as_unknown_and_clears_its_frames() {
         let mut s = Session::default();
         s.goal_change_sent("bridge-goal-1".into(), "r1".into());

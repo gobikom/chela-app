@@ -331,6 +331,14 @@ it("says the chat is not connected, not that a reply runs, when it stops under a
   expect(d.getByRole("button", { name: en["goal.remove"] })).toHaveAttribute("aria-disabled", "true");
 });
 
+it("says the same when only the connection is lost", async () => {
+  const { store } = setup();
+  const d = openEdit();
+  await act(async () => store.setState({ connection: "closed" }));
+  expect(d.getByRole("status")).toHaveTextContent(en["goal.closed"]);
+  expect(d.queryByText(en["goal.busy"], { exact: true })).toBeNull();
+});
+
 it("also says the goal may not have been changed when the chat stops during a change", async () => {
   const { store, client, u } = setup();
   const d = openEdit();
