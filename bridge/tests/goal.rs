@@ -204,13 +204,7 @@ async fn a_goal_change_is_trimmed_checked_holds_prompts_and_removes_with_clear()
         ask(&mut ws, r#"{"type":"compact","request":"c1"}"#).await,
         json!({"type":"compact_result","request":"c1","code":"busy"})
     );
-    // Prompts are held while the change is outstanding; an interrupt still goes straight out.
-    send(&mut ws, r#"{"type":"prompt","text":"held"}"#).await;
-    send(&mut ws, r#"{"type":"interrupt"}"#).await;
-    let recorded = rig.recorded_count(3).await;
-    assert_eq!(recorded[2]["type"], "interrupt", "{recorded:?}");
-    assert!(recorded.iter().all(|line| line["type"] != "prompt"));
-    // A second change is busy while the first waits.
+    // A second change is busy while the first waits, also when nothing else does.
     assert_eq!(
         ask(
             &mut ws,
@@ -219,6 +213,12 @@ async fn a_goal_change_is_trimmed_checked_holds_prompts_and_removes_with_clear()
         .await,
         result("r2", "busy")
     );
+    // Prompts are held while the change is outstanding; an interrupt still goes straight out.
+    send(&mut ws, r#"{"type":"prompt","text":"held"}"#).await;
+    send(&mut ws, r#"{"type":"interrupt"}"#).await;
+    let recorded = rig.recorded_count(3).await;
+    assert_eq!(recorded[2]["type"], "interrupt", "{recorded:?}");
+    assert!(recorded.iter().all(|line| line["type"] != "prompt"));
 
     let mut events = rig.events().subscribe();
     rig.release("finish");
@@ -374,6 +374,77 @@ async fn a_change_is_busy_while_a_reply_runs_and_an_older_chela_offers_nothing()
     drop(ws);
     let mut ws = attach_when_free(&old).await;
     assert!(info(&mut ws).await.get("goal").is_none());
+}
+
+/// The page's gate hides these from the driver, so they are given to it directly.
+#[tokio::test]
+async fn the_driver_itself_refuses_a_stale_change_and_answers_a_repeated_one_once() {
+    let rig = capable(
+        r#"
+        record
+        printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+        printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}'
+        record
+        gate finish
+        printf '{"type":"goal_state","input_id":"%s","state":"set","text":"Sort photos","saved":true}\n' "$id"
+        printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}'
+        cat >> "$REC"
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    assert_eq!(next(&mut ws).await, no_goal());
+    let change = |request: &str, generation| UiCommand::SetGoal {
+        request: request.into(),
+        text: serde_json::from_value(json!("Sort photos")).unwrap(),
+        generation,
+    };
+    rig.driver_command(change("stale", 1)).await;
+    assert_eq!(next(&mut ws).await, result("stale", "busy"));
+
+    rig.driver_command(change("twin", 0)).await;
+    rig.driver_command(change("twin", 0)).await;
+    assert_eq!(info(&mut ws).await["goal_request"], "twin");
+    // The second copy got no answer of its own: the next one is for the change after it.
+    rig.driver_command(change("barrier", 0)).await;
+    assert_eq!(next(&mut ws).await, result("barrier", "busy"));
+    rig.release("finish");
+    assert_eq!(next(&mut ws).await, goal("Sort photos"));
+    assert_eq!(next(&mut ws).await, result("twin", "done"));
+
+    rig.driver_command(change("twin", 0)).await;
+    send(&mut ws, r#"{"type":"prompt","text":"control"}"#).await;
+    let recorded = rig.recorded_count(3).await;
+    assert_eq!(recorded[1]["args"], "Sort photos");
+    assert_eq!(recorded[2]["type"], "prompt");
+}
+
+#[tokio::test]
+async fn a_change_is_busy_from_the_moment_a_prompt_is_written() {
+    let rig = capable(
+        r#"
+        record
+        printf '{"type":"goal_state","input_id":"%s","state":"none"}\n' "$id"
+        printf '%s\n' '{"type":"command_reply","command":"goal","code":"ok"}'
+        cat >> "$REC"
+        "#,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    assert_eq!(next(&mut ws).await, no_goal());
+    // chela has the prompt but has not said that a reply began.
+    send(&mut ws, r#"{"type":"prompt","text":"go"}"#).await;
+    assert_eq!(rig.recorded_count(2).await[1]["type"], "prompt");
+    assert_eq!(
+        ask(
+            &mut ws,
+            r#"{"type":"set_goal","request":"early","text":"Sort photos"}"#
+        )
+        .await,
+        result("early", "busy")
+    );
 }
 
 #[tokio::test]

@@ -3503,7 +3503,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn natural_stop_reports_a_queued_prompt_before_agent_stopped() {
+    async fn natural_stop_answers_what_is_queued_before_agent_stopped() {
         use tracing::instrument::WithSubscriber;
         use tracing_subscriber::{Layer, layer::SubscriberExt};
 
@@ -3522,6 +3522,13 @@ mod tests {
                     && event.metadata().fields().field("status").is_some()
                 {
                     self.0.try_send(managed_fixture_prompt(1)).unwrap();
+                    self.0
+                        .try_send(UiCommand::SetGoal {
+                            request: "g1".into(),
+                            text: crate::protocol::GoalText("Sort photos".into()),
+                            generation: 0,
+                        })
+                        .unwrap();
                 }
             }
         }
@@ -3559,7 +3566,7 @@ mod tests {
             stop: None,
             recovered: false,
         })));
-        let (send, commands) = mpsc::channel(1);
+        let (send, commands) = mpsc::channel(2);
         let (out, mut events) = broadcast::channel(8);
         let dir = tempfile::tempdir().unwrap();
         let state = preview_state(dir.path(), &[], false);
@@ -3577,6 +3584,7 @@ mod tests {
             .with_subscriber(tracing_subscriber::registry().with(OnExit(send))),
         ));
         let mut returned = false;
+        let mut refused = false;
         timeout(Duration::from_secs(3), async {
             loop {
                 match events.recv().await.unwrap() {
@@ -3585,6 +3593,10 @@ mod tests {
                         state: PromptFate::NotSent,
                         ..
                     } => returned = true,
+                    UiEvent::GoalResult { request, code } => {
+                        assert_eq!((&*request, code), ("g1", GoalResultCode::Unavailable));
+                        refused = true;
+                    }
                     UiEvent::AgentStopped { reason } => {
                         assert_eq!(reason, StopReason::ChelaEnded);
                         break;
@@ -3599,6 +3611,7 @@ mod tests {
             returned,
             "the queued prompt must be returned before the stop"
         );
+        assert!(refused, "the queued goal change must be answered too");
         drop(driver);
     }
 
