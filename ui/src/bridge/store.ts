@@ -493,14 +493,26 @@ const COMMAND_FREE: ReadonlySet<ToolDetail["kind"]> = new Set(["read", "edit", "
  */
 function trackLevel(s: State, sandbox: SandboxPreset | null): Pick<State, "allowAllWatched" | "allowAllCommand" | "allowAllLeft"> {
   if (sandbox !== "allow-all") {
-    const allowAllLeft = s.allowAllWatched === null ? s.allowAllLeft : { watched: s.allowAllWatched, command: s.allowAllCommand };
+    if (s.allowAllWatched === null) return { allowAllWatched: null, allowAllCommand: false, allowAllLeft: s.allowAllLeft };
+    // Left twice before a line for it came: what was true of either time counts.
+    const allowAllLeft = { watched: s.allowAllWatched && s.allowAllLeft?.watched !== false, command: s.allowAllCommand || s.allowAllLeft?.command === true };
     return { allowAllWatched: null, allowAllCommand: false, allowAllLeft };
   }
-  if (s.allowAllWatched !== null) return { allowAllWatched: s.allowAllWatched, allowAllCommand: s.allowAllCommand, allowAllLeft: null };
+  // Allow all again, while the line for leaving it may still be on its way: that line needs what was known then.
+  const { allowAllLeft } = s;
+  if (s.allowAllWatched !== null) return { allowAllWatched: s.allowAllWatched, allowAllCommand: s.allowAllCommand, allowAllLeft };
   // Only the level of this connection counts: what was true before a drop says nothing about what ran during it.
   const before = s.safety?.level.sandbox ?? null;
-  if (before !== null && before !== "allow-all") return { allowAllWatched: true, allowAllCommand: false, allowAllLeft: null };
-  return { allowAllWatched: false, allowAllCommand: false, allowAllLeft: null };
+  if (before !== null && before !== "allow-all") return { allowAllWatched: true, allowAllCommand: false, allowAllLeft };
+  return { allowAllWatched: false, allowAllCommand: false, allowAllLeft };
+}
+
+/**
+ * Something that may be a command was seen. It counts for the Allow all level of now, and for one just left whose line
+ * has not come yet: the news of a command may arrive after the new level.
+ */
+function sawCommand(s: Pick<State, "allowAllWatched" | "allowAllLeft">): Partial<State> {
+  return { ...(s.allowAllWatched !== null && { allowAllCommand: true }), ...(s.allowAllLeft && { allowAllLeft: { ...s.allowAllLeft, command: true } }) };
 }
 
 /** The reply without the marks a lost connection gave it (the turn it continues is running again). */
@@ -688,7 +700,7 @@ const hasWork = (info: BackgroundInfo | null) => info !== null && info.items.len
 const applyBackground = (s: State, next: BackgroundInfo | null): Partial<State> => ({
   background: next,
   // Work in the background while Allow all is on: a warning too many is better than one too few.
-  ...(s.allowAllWatched !== null && hasWork(next) && { allowAllCommand: true }),
+  ...(hasWork(next) && sawCommand(s)),
   ...(hasMonitor(next) && !s.backgroundSeen ? { backgroundSeen: true as const } : {}),
 });
 
@@ -1082,7 +1094,7 @@ export function createTaskStore(): TaskStore {
             // A tool call opens the next segment of the reply: its deltas are live again.
             return {
               steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false, phase: null,
-              ...(command && s.allowAllWatched !== null && { allowAllCommand: true }),
+              ...(command && sawCommand(s)),
             };
           }
           case "tool_output": {
@@ -1126,7 +1138,7 @@ export function createTaskStore(): TaskStore {
             const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
             // Leaving Allow all warns only when a command really ran under it (or this page cannot know whether one did).
-            const known = s.allowAllWatched === null ? s.allowAllLeft : { watched: s.allowAllWatched, command: s.allowAllCommand };
+            const known = s.allowAllLeft ?? (s.allowAllWatched === null ? null : { watched: s.allowAllWatched, command: s.allowAllCommand });
             const leftAllowAll = event.left_allow_all && (known === null || !known.watched || known.command);
             return {
               ...trackLevel(s, event.level.sandbox),
@@ -1244,7 +1256,7 @@ export function createTaskStore(): TaskStore {
             return s.helpers.some((h) => h.number === event.helper && h.status === "running") ? {
               helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, tools: event.tools, last: event.last } : h)),
               // A helper started before Allow all goes on under it, and only its last tool is told: any of them may have been a command.
-              ...(s.allowAllWatched !== null && { allowAllCommand: true }),
+              ...sawCommand(s),
             } : {};
           case "helper_answer":
             // The answer of a helper this task knows; the first one stands.
@@ -1320,7 +1332,6 @@ export function createTaskStore(): TaskStore {
             const backgroundSeen = terminal ? false : s.backgroundSeen || hasMonitor(background);
             const agreedState = agreed(info, reportedLevel, s.reportedSafety);
             const level = trackLevel(s, agreedState.taskInfo?.sandbox ?? info.sandbox);
-            const watched = level.allowAllWatched !== undefined ? level.allowAllWatched : s.allowAllWatched;
             return { ...missed, reportedLevel, ...agreedState, ...level, switching, asked, compactReady: true,
               ...outcome, ...recovery,
               goal,
@@ -1329,7 +1340,7 @@ export function createTaskStore(): TaskStore {
               ...(terminal ? { goalRequest: null, goalSent: null } : { goalRequest: goalPending ?? null }),
               background,
               // As in applyBackground: the event of a command that started while the page was away is lost.
-              ...(watched !== null && hasWork(background) && { allowAllCommand: true }),
+              ...(hasWork(background) && sawCommand(level)),
               backgroundSeen,
               ...(terminal && { backgroundStop: null }),
               steerReady: true, steerRequest: event.steer_request ?? null, steerResult: event.steer_result ?? null,

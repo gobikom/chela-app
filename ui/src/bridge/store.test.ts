@@ -1808,6 +1808,39 @@ describe("Allow all warning and the model after a failed retry", () => {
     expect(roundOfAllowAll(onEdit(), (s) => { safetyFirst(s); lost(s); }, false)).toBe(true);
   });
 
+  const bash = { type: "tool_started", id: "late", name: "bash", detail: { kind: "command", subject: "echo" } };
+  const work = { state: "ok", items: [{ kind: "agent", id: "c", label: "Explore", started_ms: 1 }], queued: 0, omitted: 0 };
+  it.each([
+    ["a command", bash],
+    ["a helper's work", { type: "helper_progress", helper: 1, tools: 2, last: "read", elapsed_secs: null }],
+    ["work in the background", { type: "background", ...work }],
+    ["a task_info with work in the background", { ...info("workspace-write"), background: work }],
+  ] as const)("%s told after the new level still brings the warning", (_what, late) => {
+    expect(roundOfAllowAll(onEdit(), (s) => {
+      s.getState().apply({ type: "turn_started" });
+      s.getState().apply({ type: "helper_started", helper: 1, kind: "explore", model: null } as never);
+      safetyFirst(s);
+      s.getState().apply(late as never);
+    }, false)).toBe(true);
+  });
+
+  it("work in the background told by the task_info that ends Allow all brings the warning", () => {
+    expect(roundOfAllowAll(onEdit(), (s) => { say(s, EDIT); s.getState().apply({ ...info("workspace-write"), background: work } as never); }, false)).toBe(true);
+  });
+
+  it("Allow all chosen again before the line for leaving it: the command of the first time still counts", () => {
+    const again = (s: ReturnType<typeof createTaskStore>) => { safetyFirst(s); s.getState().apply(info("allow-all")); say(s, ALL); };
+    expect(roundOfAllowAll(onEdit(), again, true)).toBe(true);
+    expect(roundOfAllowAll(onEdit(), again, false)).toBe(false);
+    // Left a second time as well, and still no line.
+    expect(roundOfAllowAll(onEdit(), (s) => { again(s); safetyFirst(s); }, true)).toBe(true);
+    expect(roundOfAllowAll(onEdit(), (s) => { again(s); safetyFirst(s); }, false)).toBe(false);
+  });
+
+  it("Allow all left twice before a line came, the first time not watched from its start: warns", () => {
+    expect(roundOfAllowAll(onEdit(), (s) => { s.getState().drop("unreadable"); safetyFirst(s); s.getState().apply(info("allow-all")); say(s, ALL); safetyFirst(s); }, false)).toBe(true);
+  });
+
   it("the line for a change uses up what was known of Allow all", () => {
     const s = onEdit();
     roundOfAllowAll(s, safetyFirst, false);
