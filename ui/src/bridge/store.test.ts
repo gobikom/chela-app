@@ -1841,6 +1841,32 @@ describe("Allow all warning and the model after a failed retry", () => {
     expect(roundOfAllowAll(onEdit(), (s) => { s.getState().drop("unreadable"); safetyFirst(s); s.getState().apply(info("allow-all")); say(s, ALL); safetyFirst(s); }, false)).toBe(true);
   });
 
+  const helperStarts = (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "helper_started", helper: 1, kind: "explore", model: null } as never);
+  const helperEnds = (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "helper_ended", helper: 1, status: "completed", duration_secs: 1 } as never);
+  it("a helper that starts under Allow all counts, also with nothing told of its work", () => {
+    expect(roundOfAllowAll(onEdit(), (s) => { s.getState().apply({ type: "turn_started" }); helperStarts(s); safetyFirst(s); }, false)).toBe(true);
+  });
+
+  it("a helper from before Allow all that ends under it counts", () => {
+    const s = onEdit();
+    s.getState().apply({ type: "turn_started" });
+    helperStarts(s);
+    say(s, ALL);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+    helperEnds(s);
+    safetyFirst(s);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(s.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(true);
+  });
+
+  it("the line for leaving Allow all before both states: each later round still counts for itself", () => {
+    const s = onEdit();
+    for (const command of [false, true, false]) {
+      expect(roundOfAllowAll(s, () => {}, command)).toBe(command);
+      infoFirst(s);
+    }
+  });
+
   it("the line for a change uses up what was known of Allow all", () => {
     const s = onEdit();
     roundOfAllowAll(s, safetyFirst, false);

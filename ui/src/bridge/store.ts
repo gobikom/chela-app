@@ -1250,6 +1250,8 @@ export function createTaskStore(): TaskStore {
                 step: event.step ?? null, agent: event.agent ?? null, background: event.background === true, tools: null, last: null,
                 description: event.description ?? null, prompt: event.prompt ?? null, answer: null,
               }].slice(-HELPER_LIMIT),
+              // A short helper may end without any progress told, and one that forks has no tool step of its own.
+              ...sawCommand(s),
             };
           case "helper_progress":
             // Only a running helper has progress; a late report for one that ended is ignored.
@@ -1268,6 +1270,7 @@ export function createTaskStore(): TaskStore {
             // A helper `stopped` by a drop of the socket or lost events, while this turn still runs, is settled by its real end.
             return s.helpers.some((h) => h.number === event.helper && (h.status === "running" || h.status === "background" || (h.status === "stopped" && s.running && (s.resumed || (s.turnStartedAt !== null && h.startedAt >= s.turnStartedAt))))) ? {
               helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, status: event.status, endedAt: now, durationSecs: event.duration_secs } : h)),
+              ...sawCommand(s),
             } : {};
           case "approval_status":
             return { approvalStatus: event.waiting };
