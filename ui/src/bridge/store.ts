@@ -1166,6 +1166,8 @@ export function createTaskStore(): TaskStore {
               // reply of that request is ignored (its id is no longer the one in flight).
               // The answer of a summary or of a message sent now may be among them: the task_info that follows says what still runs.
               ...(event.code === "events_lost" && { missed: true, compactReady: false, steerReady: false, goalReady: false }),
+              // The answer to a stop may be lost too: let the button go, the list that follows is the truth.
+              ...(event.code === "events_lost" && s.backgroundStop?.code === null && { backgroundStop: null }),
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),

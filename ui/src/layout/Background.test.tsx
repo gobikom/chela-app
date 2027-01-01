@@ -311,6 +311,16 @@ describe("Background card", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it("does not hold the Stop of another row while one waits", () => {
+    render(<Background client={client} />, { wrapper });
+    list([monitor(), monitor({ id: "m2", label: "Other", target: "t2" })]);
+    fireEvent.click(card().getByRole("button", { name: "Stop: Watch files" }));
+    const other = card().getByRole("button", { name: "Stop: Other" });
+    expect(other).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(other);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it("does not move focus to the heading when Stop was blurred to the page body before its row left", () => {
     render(<Background client={client} />, { wrapper });
     list([monitor({ id: "m1", target: "t1" })]);

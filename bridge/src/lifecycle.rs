@@ -2098,14 +2098,13 @@ async fn drive(
                         continue;
                     }
                     if let UiCommand::StopBackground { request, target } = command {
-                        if session.first_bg_request(&request) {
-                            emit(UiEvent::BackgroundStop {
-                                request,
-                                target,
-                                code: BackgroundStopCode::Unavailable,
-                            });
-                            bg_due = true;
-                        }
+                        // Planned above as a first request that is to be written, so it has no answer yet.
+                        emit(UiEvent::BackgroundStop {
+                            request,
+                            target,
+                            code: BackgroundStopCode::Unavailable,
+                        });
+                        bg_due = true;
                         continue;
                     }
                     if let UiCommand::Steer { request, .. } = command {

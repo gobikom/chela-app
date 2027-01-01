@@ -106,10 +106,7 @@ export function Background({ client }: { client?: Pick<Client, "send"> | null })
                           onFocus={() => { focused.current = target; }}
                           onBlur={() => { if (focused.current === target) focused.current = null; }}
                           onClick={() => {
-                            if (inert) return;
-                            const current = store.getState().backgroundStop;
-                            if (current !== null && current.target === target && current.code === null) return;
-                            askStop(target, item.label);
+                            if (!inert) askStop(target, item.label);
                           }}
                         >
                           {t("workspace.background.stop")}

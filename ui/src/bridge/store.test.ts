@@ -1643,6 +1643,18 @@ describe("background state and stops", () => {
     expect(useStore.getState().backgroundStop).toBeNull();
   });
 
+  it("lost events let go of a stop that still waits, and keep one that was answered", () => {
+    const lost = () => useStore.getState().apply({ type: "error", code: "events_lost" });
+    useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 0 });
+    useStore.getState().noteBackgroundStop("r1", monitor.target, monitor.label);
+    lost();
+    expect(useStore.getState().backgroundStop).toBeNull();
+    useStore.getState().noteBackgroundStop("r2", monitor.target, monitor.label);
+    useStore.getState().apply({ type: "background_stop", request: "r2", target: monitor.target, code: "stopping" });
+    lost();
+    expect(useStore.getState().backgroundStop?.code).toBe("stopping");
+  });
+
   it("a dropped connection clears the rows and stop but keeps the seen card; terminal clears it", () => {
     for (const connection of ["closed", "connecting", "failed", "open"] as const) {
       useStore.getState().setConnection("open");
