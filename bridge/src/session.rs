@@ -4881,6 +4881,11 @@ mod tests {
             s.plan_background_stop("r2", &target),
             BackgroundStopPlan::Wait
         ));
+        // A stop for something else does not join it: it would get this one's answer.
+        assert!(matches!(
+            s.plan_background_stop("r3", &BackgroundTarget("monitor:session:m2:100".into())),
+            BackgroundStopPlan::Answer(BackgroundStopCode::NotFound)
+        ));
         // A repeated id is ignored, even after it joined the waiting frame.
         assert!(matches!(
             s.plan_background_stop("r1", &target),
