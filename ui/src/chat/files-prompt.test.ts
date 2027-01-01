@@ -46,6 +46,14 @@ describe("splitFiles", () => {
   ])("reads back %s", (_name, typed, names) => {
     expect(splitFiles(composeWithFiles(typed, files(...names)))).toEqual({ typed, names });
   });
+  it("keeps duplicate staged display names but never saves their references", () => {
+    const first = { ...file("image.png"), id: "a".repeat(32) };
+    const second = { ...first, id: "b".repeat(32) };
+    const saved = composeWithFiles("", [first, second]);
+    expect(splitFiles(saved)).toEqual({ typed: "", names: ["image.png", "image.png"] });
+    expect(saved).not.toContain(first.id);
+    expect(saved).not.toContain(second.id);
+  });
   it.each([
     ["a plain message", "hello"],
     ["the header alone", FILES_HEADER],

@@ -506,6 +506,7 @@ pub(crate) struct Handshake {
     signer: Signer,
     write_timeout: Duration,
     pub(crate) channel: Channel,
+    prompt_files: bool,
     /// Whether the model can be changed during this task, as this chela's `doctor` said: with
     /// `Some(true)` either the approval channel is on or `--allow-set-model` was passed. `None`:
     /// it did not answer.
@@ -648,6 +649,7 @@ pub(crate) fn prepare_resumable(
         write_timeout,
         channel,
         set_model,
+        prompt_files: check.prompt_files,
         allow_all: sandbox == Some(SandboxPreset::AllowAll),
         continuing: resume.session.map(str::to_owned),
     };
@@ -1177,12 +1179,18 @@ impl Handshake {
             self.write_timeout,
             &mut cause,
         );
-        tokio::time::timeout(STARTUP, ready)
+        let (mut events, start, input) = tokio::time::timeout(STARTUP, ready)
             .await
             .unwrap_or_else(|_| {
                 let cause = cause.unwrap_or("no cause reported");
                 Err(error(&format!("chela readiness timed out: {cause}")).into())
-            })
+            })?;
+        events.prompt_files = self.prompt_files;
+        events.pictures = self
+            .prompt_files
+            .then(|| start["pictures"].as_bool())
+            .flatten();
+        Ok((events, start, input))
     }
 }
 
@@ -1341,6 +1349,8 @@ async fn ready(
         lines,
         buffered,
         ended: false,
+        prompt_files: false,
+        pictures: None,
         probe: start["version"]
             .as_str()
             .is_some_and(detaches_commands)
@@ -2275,6 +2285,50 @@ pwd -P > ran
                 Some(p) => assert_eq!(args[flag.unwrap() + 1], p.as_arg()),
                 None => assert_eq!(flag, None),
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn native_pictures_require_both_doctor_and_process_start() {
+        for (doctor, model, expected) in [
+            (r#"{"prompt_files":true}"#, "true", Some(true)),
+            (r#"{"prompt_files":true}"#, "false", Some(false)),
+            (r#"{"prompt_files":true}"#, r#""true""#, None),
+            ("{}", "true", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let exe = dir.path().join("fake-chela");
+            write_script(
+                &exe,
+                &format!(
+                    r#"#!/bin/sh
+if [ "$1" = doctor ]; then printf '%s\n' '{doctor}'; exit 0; fi
+read -r auth
+read -r probe
+printf '%s\n' '{{"type":"process_start","seq":0,"version":"1.50.0","pictures":{model}}}'
+printf '%s\n' '{{"type":"input_ack","input_id":"probe-0","status":"rejected","reason":"no_turn_running"}}'
+exec cat >/dev/null
+"#
+                ),
+            );
+            let folder = crate::folder::pin(&std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+            let (owner, handshake) = prepare(
+                &exe,
+                &folder,
+                "m1",
+                None,
+                false,
+                &[],
+                Duration::from_secs(2),
+                None,
+            )
+            .unwrap();
+            let (events, _, input) = handshake.run().await.unwrap();
+            assert_eq!(events.pictures, expected, "{doctor} / {model}");
+            drop((events, input));
+            owner.stop();
+            drop(lifecycle::observe(&owner.observer(), Duration::from_secs(5)).await);
         }
     }
 

@@ -2,6 +2,7 @@ import { classifyEvent, type Classified, type SafetyLevel, type UiCommand } from
 import { MAX_PROMPT_WIRE_BYTES, promptWireBytes, wellFormed } from "./prompt-limit";
 import { newHistoryId } from "./chat-history";
 import type { PromptDisplay, TaskStore } from "./store";
+import { MAX_FILES } from "../chat/files-prompt";
 
 const PROTOCOL = "chela.v1.";
 // Private to the managed task socket, mirrored by bridge/src/server.rs.
@@ -28,8 +29,8 @@ export function takeToken(win: Window = window): string | null {
  * when the bridge itself would refuse it (more than one prompt's budget); the typed words of a prompt that was sent whole never are.
  */
 function shownOf(display: PromptDisplay | undefined, sent: string): { shown?: { text: string; note?: "claude-code" | "codex" } } {
-  // A message with added files shows what was sent, so there is no second copy to hand over.
-  if (display === undefined || (display.files !== undefined && wellFormed(display.text) === sent)) return {};
+  // Identical display text needs no second copy (legacy folder-relative files). Staged file names are only in `shown`.
+  if (display === undefined || (display.files !== undefined && !display.files.list.some((file) => file.id !== undefined) && wellFormed(display.text) === sent)) return {};
   const text = wellFormed(display.text);
   if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return {};
   const { note } = display;
@@ -217,6 +218,18 @@ export function connect({
         }
         return;
       }
+      if (frame?.kind === "known" && frame.event.type === "prompt_file_refused") {
+        const { prompt_id: promptId, rule, index } = frame.event;
+        if (!stopReconnectOnAgentStop || promptId === undefined) return;
+        const message = store().messages.find((m) => !m.id.startsWith("m-") && m.promptId === promptId);
+        if (!message?.files?.list.some((file) => file.id !== undefined)) return;
+        if (pending?.message === message.id) {
+          clearTimeout(pending.timeout);
+          pending = undefined;
+        }
+        store().promptFate(message.id, "not_sent", { rule, index });
+        return;
+      }
       if (frame?.kind === "known" && frame.event.type === "managed_prompt_state") {
         const { id, prompt_id: promptId, state } = frame.event;
         const message = promptId === undefined ? sentPrompts.get(id) : store().messages.find((m) => m.promptId === promptId)?.id;
@@ -318,12 +331,15 @@ export function connect({
 
   const sendPrompt = (raw: string, display?: PromptDisplay, skill?: string, limit?: SafetyLevel | null, promptId = newHistoryId()): boolean | "too_long" => {
     if (canSendPrompt?.() === false) return false;
+    const fileIds = display?.files?.list.flatMap((file) => file.id === undefined ? [] : [file.id]) ?? [];
+    if (fileIds.length > MAX_FILES || display?.files?.list.some((file) => file.gone) || new Set(fileIds).size !== fileIds.length || fileIds.some((id) => !/^[0-9a-f]{32}$/.test(id))) return false;
     const text = wellFormed(raw);
+    if (fileIds.length > 0 && (!display || promptWireBytes(wellFormed(display.text)) > MAX_MANAGED_PROMPT_BYTES)) return "too_long";
     if (promptWireBytes(text) > MAX_MANAGED_PROMPT_BYTES) return "too_long";
     if (retired || stopped || !ws || ws.readyState !== WebSocket.OPEN || pending || promptSequence === 0xffff_ffff) return false;
     const id = ++promptSequence;
     try {
-      ws.send(JSON.stringify({ type: "managed_prompt", id, prompt_id: promptId, text, ...(skill !== undefined && { skill }), ...shownOf(display, text), ...(limit && { limit: { sandbox: limit.sandbox, ask: limit.ask } }) }));
+      ws.send(JSON.stringify({ type: "managed_prompt", id, prompt_id: promptId, text, ...(skill !== undefined && { skill }), ...(fileIds.length > 0 && { file_ids: fileIds }), ...shownOf(display, text), ...(limit && { limit: { sandbox: limit.sandbox, ask: limit.ask } }) }));
     } catch {
       return false;
     }

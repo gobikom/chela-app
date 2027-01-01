@@ -689,6 +689,8 @@ fn launch(
     checked: ChelaCheck,
 ) {
     let store = || preferences_store(&handle);
+    let supports_pictures =
+        chela_bridge::app::current_check(&chela, checked.clone()).supports_prompt_files();
     let pending = match prepare_launch(
         life(&handle),
         managed(&handle),
@@ -722,6 +724,17 @@ fn launch(
     managed(&handle).publish(life(&handle));
     schedule_ask_check(handle.clone());
     schedule_management(handle.clone());
+    if supports_pictures {
+        let handle = handle.clone();
+        let chela = chela.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let names = managed(&handle).picture_model_names();
+            let pictures =
+                chela_bridge::wire::model_pictures(&chela, &names, Duration::from_secs(3));
+            managed(&handle).set_picture_models(pictures);
+            managed(&handle).publish(life(&handle));
+        });
+    }
     // The worker's JoinHandle is awaited, never dropped: a panic still reaches `on_ready`. The
     // supervisor below is unobserved; an app exit ends `Life`, which stops what it still holds.
     let worker =
@@ -1000,10 +1013,37 @@ fn apply_management(
                 stop_log::warning("chela-app: task model not offered\n".into());
                 return Disposition::Denied;
             }
+            let attachments = &managed(handle).attachment_scopes;
+            let draft = start.attachment_draft.as_deref().zip(start.folder.as_ref());
+            if start.attachment_draft.is_some()
+                && !draft
+                    .is_some_and(|(scope, folder)| attachments.matches_draft(scope, folder.path()))
+            {
+                return Disposition::Denied;
+            }
             let recheck = || schedule_ask_check(handle.clone());
             let start = with_check(start, checked);
             match managed(handle).create_task(life(handle), request.value(), &start, recheck) {
                 Ok((id, pending)) => {
+                    // Retire the draft before publishing the new id. A late picker result from
+                    // Home cannot add bytes after the move. If the draft disappeared, stop this
+                    // unactivated child rather than silently dropping pictures.
+                    if let Some((scope, folder)) = draft
+                        && attachments
+                            .promote(
+                                scope,
+                                folder.path(),
+                                id.value(),
+                                managed(handle).prompt_files().as_deref(),
+                            )
+                            .is_err()
+                    {
+                        if let Some((_, stop)) = life(handle).close_task(id.value()) {
+                            request_task_stop(&stop);
+                            finish_task(handle.clone(), id, stop);
+                        }
+                        return Disposition::Denied;
+                    }
                     observe_task_terminal(handle, id);
                     managed(handle).publish(life(handle));
                     await_task(handle.clone(), id, pending, start.folder.clone());
@@ -1045,6 +1085,7 @@ fn apply_management(
             };
             let app = handle.clone();
             let complete = move || {
+                retire_attachments(&app, id, matches!(&stop, Stop::Startup(_)));
                 request_task_stop(&stop);
                 managed(&app).publish(life(&app));
                 finish_task(app, id, stop);
@@ -1068,6 +1109,17 @@ fn apply_management(
             complete();
             Disposition::Accepted
         }
+    }
+}
+
+fn retire_attachments(handle: &AppHandle, id: TaskId, unactivated: bool) {
+    let managed = managed(handle);
+    if unactivated {
+        managed
+            .attachment_scopes
+            .retire_startup(id.value(), managed.prompt_files().as_deref());
+    } else {
+        managed.attachment_scopes.forget_task(id.value());
     }
 }
 
@@ -1106,6 +1158,7 @@ fn on_task_ready(
         Ok(ready) => ready,
         Err(error) => {
             if let Some(stop) = life(handle).fail_task(id) {
+                retire_attachments(handle, id, true);
                 managed(handle).note_start_failure(id, &error);
                 request_task_stop(&stop);
                 managed(handle).publish(life(handle));
@@ -1127,6 +1180,7 @@ fn on_task_ready(
             managed(handle).publish(life(handle))
         }
         Activated::Refused(startup, _) => {
+            retire_attachments(handle, id, true);
             startup.request_stop();
             managed(handle).publish(life(handle));
             finish_task(handle.clone(), id, Stop::Startup(startup));

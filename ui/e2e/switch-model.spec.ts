@@ -200,7 +200,7 @@ test("files held in the box stay when the model changes", async ({ page }) => {
     (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
       invoke: async (command: string) => {
         if (command !== "attach_files") throw "unavailable";
-        return { files: [{ name: "notes.txt", nameOnly: false }], pictures: 0, outside: 0, unusable: 0, over: 0 };
+        return { files: [{ name: "notes.txt", nameOnly: false }], pending: [], pictures: 0, outside: 0, unusable: 0, over: 0 };
       },
     };
   });
@@ -210,8 +210,10 @@ test("files held in the box stay when the model changes", async ({ page }) => {
   await expect(file).toBeVisible();
   await chip.click();
   await page.getByRole("radio", { name: /gpt-6\.2-sol/ }).click();
+  const changes = () => bridge.sent.filter((c) => c.type === "set_model");
+  await expect.poll(() => changes().map((c) => c.model)).toEqual([SOL]);
   bridge.push({ type: "model_switched", model: SOL, provider: "chatgpt" });
-  bridge.push({ type: "model_switch_result", code: "switched", request: bridge.sent.find((c) => c.type === "set_model")!.request });
+  bridge.push({ type: "model_switch_result", code: "switched", request: changes()[0]!.request });
   await expect(chip).toContainText("gpt-6.2-sol");
   await expect(file).toBeVisible();
 });

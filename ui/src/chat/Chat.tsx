@@ -18,10 +18,10 @@ import { approvalWaiting } from "../bridge/attention";
 import { neverSent, savedPromptNotice } from "../bridge/closed-tasks";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
-import { AttachContext, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, SentFiles, useAttachments, type Attachments } from "../layout/AttachFiles";
-import type { AttachedFile } from "../bridge/attach";
-import { composeWithFiles } from "./files-prompt";
-import { COMPOSER_BOX, SendGlyph } from "../layout/Composer";
+import { AttachContext, AttachmentModelWarning, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, SentFiles, useAttachments, type Attachments } from "../layout/AttachFiles";
+import { attachFiles, type AttachedFile } from "../bridge/attach";
+import { composeWithFiles, hasPromptFileIds, promptWithFiles } from "./files-prompt";
+import { COMPOSER_BOX, ComposerAttachmentDivider, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
 import { CompactContext, SwitchModelProvider } from "../layout/TaskModelMenu";
 import { newRequest } from "../bridge/manager-client";
@@ -83,7 +83,7 @@ const convert = (m: Message, replyNumber: number | null = null): ThreadMessageLi
   id: m.id,
   role: m.role,
   content: [{ type: "text", text: m.files ? m.files.typed : m.text }],
-  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, failure: m.failure, failureDetail: m.failureDetail, note: m.note, earlier: m.earlier, files: m.files?.list, replyNumber } },
+  metadata: { custom: { incomplete: m.incomplete === true, promptStatus: m.promptStatus, awaitingWrite: m.awaitingWrite, failure: m.failure, failureDetail: m.failureDetail, note: m.note, earlier: m.earlier, files: m.files?.list, replyNumber } },
 });
 
 const textOf = (message: Pick<AppendMessage, "content">) =>
@@ -178,12 +178,13 @@ function AuthorLine({ pinch }: { pinch: boolean }) {
   return <p className="mb-1 flex items-center gap-1.5 text-xs text-muted"><ChelaMark size={14} pinch={pinch} />{t("chat.chela")}</p>;
 }
 
-function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"; taskScoped: boolean; beginCopy: () => (result: CopyResult) => void }) {
+function Bubble({ who, taskScoped, beginCopy, previewToken }: { who: "chat.you" | "chat.chela"; taskScoped: boolean; beginCopy: () => (result: CopyResult) => void; previewToken?: string }) {
   const { t } = useTranslation();
   const aui = useAui();
   const messageId = useAuiState((s) => s.message.id);
   const incomplete = useAuiState((s) => (s.message.metadata.custom as { incomplete?: boolean } | undefined)?.incomplete === true);
   const promptStatus = useAuiState((s) => s.message.metadata.custom?.promptStatus as Message["promptStatus"]);
+  const awaitingWrite = useAuiState((s) => s.message.metadata.custom?.awaitingWrite === true);
   const failure = useAuiState((s) => s.message.metadata.custom?.failure as Message["failure"]);
   const failureDetail = useAuiState((s) => s.message.metadata.custom?.failureDetail as Message["failureDetail"]);
   const replyNumber = useAuiState((s) => (s.message.metadata.custom?.replyNumber as number | null | undefined) ?? null);
@@ -227,7 +228,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
       {lastReply && <TurnSteps steps={turn.steps} summary={turn.summary} running={turn.running} since={turn.since} status={turn.status} clean={turn.clean} />}
       <div className={user ? "max-w-[80%] whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border border-line bg-raised px-4 py-3 text-sm"
         : "min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere]"}>
-        {user && files && <SentFiles files={files} />}
+        {user && files && <SentFiles files={files} previewToken={!seeded && !awaitingWrite && promptStatus === "queued" ? previewToken : undefined} />}
         <CopyResultContext.Provider value={beginCopy}>
           <MessagePrimitive.Parts components={{ Text: MessageText }} />
         </CopyResultContext.Provider>
@@ -266,12 +267,13 @@ function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnTyp
   const info = owner.getState().taskInfo;
   const { text, skill } = promptFor(typed, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info));
   onSkill(skill ?? null);
-  const body = composeWithFiles(text, files);
+  const body = promptWithFiles(text, files);
   // With files the message keeps what was sent; the bubble draws the typed words and the files.
   const titleSource = skill !== undefined && !text ? "skill-only" as const : undefined;
   const display: PromptDisplay | undefined = files.length > 0 ? { text: composeWithFiles(typed, files), files: { typed, list: files }, titleSource }
     : skill === undefined ? undefined : { text: typed, titleSource };
   if (client.sendPrompt) return client.sendPrompt(body, display, skill, limit, promptId);
+  if (hasPromptFileIds(files)) return false;
   const sent = client.send({ type: "prompt", text: body, ...(skill !== undefined && { skill }) });
   if (sent === true) owner.getState().addUser(display?.text ?? typed, undefined, undefined, undefined, display?.files, promptId, titleSource);
   return sent;
@@ -334,11 +336,14 @@ function CompactSend({ enabled, send, children }: { enabled: boolean; send: () =
   return <Button shape="round" onClick={send}><span className="sr-only">{t("chat.send")}</span><SendGlyph /></Button>;
 }
 
-/** Files but no words: a message still needs text, and Send says so (as Home does) rather than only greying out. */
-function WordsNeeded({ needed, children }: { needed: boolean; children: ReactNode }) {
+/** Picture-only sends bypass the text-only composer primitive; legacy files still need words. */
+function WordsNeeded({ needed, onPictureOnly, disabled, children }: { needed: boolean; onPictureOnly?: () => void; disabled?: boolean; children: ReactNode }) {
   const { t } = useTranslation();
   const empty = useAuiState((s) => s.composer.text.trim() === "");
   if (!needed || !empty) return children;
+  if (onPictureOnly) return <Button shape="round" type="button" data-task-action="chat-send" disabled={disabled} onClick={onPictureOnly}>
+    <span className="sr-only">{t("chat.send")}</span><SendGlyph />
+  </Button>;
   return (
     <TipButton reason={t("home.reason.empty")} side="above-end" className={buttonClasses({ shape: "round" })}>
       <span className="sr-only">{t("chat.send")}</span>
@@ -358,18 +363,24 @@ function GivenBack({ composerId, restore, files, onFiles }: { composerId: string
   const toBox = () => document.getElementById(composerId)?.focus();
   return (
     <div data-given-back className="max-h-64 min-h-14 overflow-y-auto">
-      {notSent.map((p) => (
-        <NotSentCard key={p.id} id={`${composerId}-given-${p.id}`} text={p.text} files={p.files} written={p.written}
-          body={p.written ? (stopped ? undefined : t("notsent.restarted_body")) : p.safety ? t("notsent.safety_body") : undefined}
+      {notSent.map((p) => {
+        const failure = p.attachmentFailure;
+        const readdFiles = !!p.files && hasPromptFileIds(p.files) && (stopped || p.written);
+        const restoredFiles = failure?.rule === "gone" ? p.files?.map((file, index) =>
+          file.id !== undefined && (failure.index === undefined || index === failure.index) ? { ...file, gone: true, preview: false } : file) : p.files;
+        const reason = failure ? t(`notsent.file_${failure.rule}`) : p.written ? (stopped ? undefined : t("notsent.restarted_body")) : p.safety ? t("notsent.safety_body") : undefined;
+        const body = failure?.index !== undefined && reason ? t("notsent.file_index", { number: failure.index + 1, reason }) : reason;
+        return <NotSentCard key={p.id} id={`${composerId}-given-${p.id}`} text={p.text} files={p.files} written={p.written}
+          body={body} readdFiles={readdFiles}
           boxEmpty={noWords && files.length === 0} filesOnly={noWords && files.length > 0}
           onPut={() => {
             restore.current?.(p.text);
-            if (p.files) onFiles(p.files);
+            if (restoredFiles && !readdFiles) onFiles(restoredFiles);
             dismiss(p.id);
             toBox();
           }}
-          onDismiss={() => { dismiss(p.id); toBox(); }} />
-      ))}
+          onDismiss={() => { dismiss(p.id); toBox(); }} />;
+      })}
     </div>
   );
 }
@@ -386,8 +397,10 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, showStopHint = true, startFailed = false, bar, firstPrompt = null, firstPromptDisplay, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptLevel = null, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, attachmentScope, previewToken, showStopHint = true, startFailed = false, bar, firstPrompt = null, firstPromptDisplay, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptLevel = null, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onFirstPromptEdited }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
+  attachmentScope?: string;
+  previewToken?: string;
   composerId?: string;
   interactive?: boolean;
   visible?: boolean;
@@ -405,6 +418,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   /** The bridge definitely did not take the message: the task's view shows it in a "Message not sent" card. */
   firstPromptFailed?: boolean;
   onFirstPromptFailed?: () => void;
+  onFirstPromptEdited?: (text: string, display?: PromptDisplay) => void;
   /** The box "Put in message box" fills is Home's (a failed task cannot take messages): empty, and the action. */
   boxEmpty?: boolean;
   onPutFirstPrompt?: () => void;
@@ -484,14 +498,22 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   }, []);
   const { section } = useSection();
   const components = useMemo(() => ({
-    UserMessage: () => <Bubble who="chat.you" taskScoped={taskScoped} beginCopy={beginCopy} />,
+    UserMessage: () => <Bubble who="chat.you" taskScoped={taskScoped} beginCopy={beginCopy} previewToken={previewToken} />,
     AssistantMessage: () => <Bubble who="chat.chela" taskScoped={taskScoped} beginCopy={beginCopy} />,
-  }), [taskScoped, beginCopy]);
+  }), [taskScoped, beginCopy, previewToken]);
   // The files added in this task's composer; they stay until the message is sent.
   const taskFolder = useOwner((s) => s.taskInfo?.folder ?? null);
+  const imageSupport = useOwner((s) => s.taskInfo?.pictures);
+  const startModel = useOwner((s) => s.taskInfo?.switchFrom);
+  const canPickPictureModel = startModel !== undefined && offered.some((m) => m.id !== taskModel && m.pictures === true && switchable(startModel, m.id));
+  const openTaskModel = () => document.getElementById(composerId)?.closest("[data-composer]")
+    ?.querySelector<HTMLButtonElement>('button[data-chip="task-model"][aria-haspopup="dialog"]')?.click();
   const [attachments, setAttachments] = useState<Attachments>(NO_ATTACHMENTS);
   const attach = useAttachments({ folder: taskFolder, value: attachments, onChange: setAttachments, active: visible && section === "tasks",
+    scope: attachmentScope, imageSupport, modelName: taskModel ?? undefined, previewToken, onChooseModel: canPickPictureModel && interactive && !stopped && connection === "open" ? openTaskModel : undefined,
     disabled: !interactive || stopped !== null || connection !== "open" });
+  /** Hand off the files, rather than deleting host data that a queued prompt still needs. */
+  const releaseAttachments = () => { attach.forget(); setAttachments(NO_ATTACHMENTS); };
   const restoreDraft = useRef<((text: string) => void) | null>(null);
   // The listed skill the last message named, for the refusal line ("chela doesn't have the X skill"). A name chela listed: allowed on screen, never logged.
   const lastSkill = useRef<string | null>(null);
@@ -565,8 +587,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   /** Whether the words and files of a message fit one prompt; says why when they do not. */
   const fitsPrompt = (text: string, files: readonly AttachedFile[]): boolean => {
     const info = owner.getState().taskInfo;
-    const body = composeWithFiles(promptFor(text, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info)).text, files);
-    if (promptWireBytes(wellFormed(body)) <= MAX_PROMPT_WIRE_BYTES) return true;
+    const body = promptWithFiles(promptFor(text, info?.skillList ?? null, info?.skillPrompts === true && skillsOffered(info)).text, files);
+    if (promptWireBytes(wellFormed(body)) <= MAX_PROMPT_WIRE_BYTES &&
+      promptWireBytes(wellFormed(composeWithFiles(text, files))) <= MAX_PROMPT_WIRE_BYTES) return true;
     owner.getState().fail("prompt_too_long");
     return false;
   };
@@ -574,12 +597,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   /** Adds what was written to the queue. False leaves it where it is, with the reason said. */
   const enqueue = (raw: string): boolean => {
     const text = raw.trim();
-    if (!text || !onlineNow.current || askBlockedNow.current) return false;
+    if ((!text && !hasPromptFileIds(attach.files)) || attach.blocked || !onlineNow.current || askBlockedNow.current) return false;
     if (!fitsPrompt(text, attach.files)) return false;
     if (queue.add(text, attach.files) === "full") { setQueueFull(true); return false; }
     setFailedPrompt(null);
     owner.getState().clearCompactLine();
-    attach.clear();
+    releaseAttachments();
     return true;
   };
   /** How the queue writes and tells. Its functions change with each render, so they are read through a ref. */
@@ -593,12 +616,25 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   }));
   /** The one way a message goes out from here: the queue writes it now, or keeps it in line. */
   const sendNow = (typed: string, files: readonly AttachedFile[]): boolean | "too_long" => {
+    if (!typed.trim() && !hasPromptFileIds(files)) return false;
+    if (files.some((file) => file.gone) || (imageSupport === false && files.some((file) => file.id !== undefined && file.width !== undefined && file.height !== undefined))) return false;
     if (!fitsPrompt(typed, files)) return "too_long";
     const result = queue.submit(typed, files, sender);
     if (result === "full") setQueueFull(true);
     // Only what the person sends now ends the summary's line: one that waited goes out by itself, before the line is read.
     if (result === "sent" || result === "waits") owner.getState().clearCompactLine();
     return result === "sent" || result === "waits";
+  };
+  const stagedFiles = hasPromptFileIds(attach.files);
+  const attachmentsBlocked = attach.blocked;
+  const sendPictureOnly = () => {
+    if (attachmentsBlocked || !stagedFiles || !onlineNow.current || askBlockedNow.current || changingNow.current) return;
+    const sent = sendNow("", attach.files);
+    if (sent === true) { setFailedPrompt(null); releaseAttachments(); }
+    else if (sent === false && queue.store.getState().items.length < MAX_QUEUED) {
+      setFailedPrompt("");
+      owner.getState().fail("send_failed");
+    }
   };
   const runtime = useExternalStoreRuntime<Message>({
     messages: shown,
@@ -609,10 +645,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       const raw = textOf(message);
       const text = raw.trim();
       if (!text) return;
-      if (!onlineNow.current || askBlockedNow.current) {
+      if (attachmentsBlocked || !onlineNow.current || askBlockedNow.current) {
         // assistant-ui clears the composer even when onNew rejects, so put the draft back.
         setTimeout(() => restoreDraft.current?.(raw), 0);
-        throw new Error(!onlineNow.current ? "offline" : "ask_unavailable");
+        throw new Error(attachmentsBlocked ? "attachments_blocked" : !onlineNow.current ? "offline" : "ask_unavailable");
       }
       // Sent as it is while chela starts again, it would be read by neither.
       const q = queue.store.getState();
@@ -632,7 +668,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         throw new Error(reason);
       }
       setFailedPrompt(null);
-      attach.clear();
+      releaseAttachments();
     },
     onCancel: async () => {
       // The queue is paused here too: with no turn shown (a lost approval) `noteStop` records nothing.
@@ -655,9 +691,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       if (interactive) queue.step(sender);
     }
   }, [firstPrompt, firstPromptDisplay, firstPromptLevel, firstPromptSent, firstPromptFailed, connection, stopped, online, interactive, queue, sender, onFirstPromptFailed]);
+  const firstWireText = (item: MessageItem) => promptWithFiles(item.text, item.files);
   const writeFirst = (item: MessageItem): string | null => {
     const display = item.first!.display;
-    const sent = client.sendPrompt ? client.sendPrompt(item.text, display, undefined, item.limit, item.promptId) : client.send({ type: "prompt", text: item.text });
+    const text = firstWireText(item);
+    const staged = hasPromptFileIds(item.files);
+    const sent = client.sendPrompt ? client.sendPrompt(text, display, undefined, item.limit, item.promptId) : !staged && client.send({ type: "prompt", text });
     if (sent !== true) { onFirstPromptFailed?.(); return null; }
     if (client.sendPrompt) {
       const id = owner.getState().messages.at(-1)!.id;
@@ -673,10 +712,11 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   // No receipt yet ("unknown") shows nothing.
   const status = firstPrompt === null || !firstPromptSent || firstPromptMessage === null ? null
     : messages.find((m) => m.id === firstPromptMessage)?.promptStatus ?? null;
+  const firstReturned = useOwner((s) => firstPromptMessage !== null && s.notSent.some((p) => p.id === firstPromptMessage && p.attachmentFailure));
   useEffect(() => {
     if (firstPrompt === null) return;
-    if (status === "queued") onFirstPromptDone?.("queued");
-  }, [status, firstPrompt, onFirstPromptDone]);
+    if (status === "queued" || firstReturned) onFirstPromptDone?.("queued");
+  }, [status, firstReturned, firstPrompt, onFirstPromptDone]);
 
   // Polite one-shot announcement of how a reply ended; streamed chunks are never live.
   // It follows `lastEnd` (why the turn ended), never `running`, so an interrupted reply is not "finished".
@@ -861,6 +901,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     return () => { watch.disconnect(); cancelAnimationFrame(frame); };
   }, [asked, visible]);
   const composerProps = {
+    onPaste: attach.paste,
     disabled: inputDisabled,
     // #259: Esc never stops the reply; Stop is the visible button.
     cancelOnEscape: false,
@@ -946,7 +987,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <div data-dock className="relative flex min-h-0 flex-col overflow-y-auto [&>*]:shrink-0">
         {firstPrompt !== null && firstPromptFailed && (
           <div className="min-h-14 overflow-y-auto">
-            <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} files={firstPromptDisplay?.files?.list} written={firstPromptWritten} boxEmpty={boxEmpty} boxElsewhere
+            <NotSentCard id={`${composerId}-notsent`} text={firstPromptDisplay?.files?.typed ?? firstPromptDisplay?.text ?? firstPrompt} files={firstPromptDisplay?.files?.list}
+              readdFiles={!!firstPromptDisplay?.files && hasPromptFileIds(firstPromptDisplay.files.list)} written={firstPromptWritten} boxEmpty={boxEmpty} boxElsewhere
               onPut={() => onPutFirstPrompt?.()} onDismiss={() => onDismissFirstPrompt?.()} />
           </div>
         )}
@@ -962,7 +1004,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         <ModelSwitchStatus canSend={canRetry} compact={cards.length > 0} onRetry={sendAgain} />
         <CompactStatus interactive={interactive} />
         <GoalLine interactive={interactive} />
-        <SendFailed held={sendFailed} canRetry={canRetry} send={sendNow} onSent={() => { setFailedPrompt(null); attach.clear(); }} files={attach.files} />
+        <SendFailed held={sendFailed} canRetry={canRetry} send={sendNow} onSent={() => { setFailedPrompt(null); releaseAttachments(); }} files={attach.files} />
         {/* Always mounted: a region that appears already filled is often not announced. */}
         <p ref={noteLine} role="status" className={note ? "px-4 pb-1 text-sm text-warn" : "sr-only"}>
           {note}
@@ -993,11 +1035,36 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {toast === "copied" ? t("copy.copied") : toast === "failed" ? t("copy.failed") : ""}
         </div>
         {/* A waiting approval needs the room, so the refusals step aside until it is answered. */}
-        <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} /></div>
+        <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} showModelWarning={false} /></div>
         </div>
-        <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} steerId={queueState.steer?.rowId} canSteer={canSteer} onSteer={steer} />
+        <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} steerId={queueState.steer?.rowId} canSteer={canSteer} onSteer={steer}
+          onSave={(item) => {
+            if (item.first) onFirstPromptEdited?.(firstWireText(item), item.first.display);
+          }}
+          onDiscard={({ first, fileIds }) => {
+            if (first) onDismissFirstPrompt?.();
+            if (!attachmentScope) return;
+            for (const id of fileIds) {
+              if (!attachments.files.some((file) => file.id === id)) void attachFiles(attachmentScope, { op: "remove", id });
+            }
+          }} />
         <ComposerPrimitive.Root data-composer className={`m-3 shrink-0 ${COMPOSER_BOX}`} onKeyDownCapture={(event) => {
-          if (!canCompact || inputDisabled || attach.files.length !== 0 || (event.target as HTMLElement).id !== composerId ||
+          if (attachmentsBlocked && (event.target as HTMLElement).id === composerId && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+          if (stagedFiles && !inputDisabled && (event.target as HTMLElement).id === composerId && event.key === "Enter" && !event.shiftKey && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229 &&
+            runtime.thread.composer.getState().text.trim() === "") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) {
+              if (holding) { if (enqueue("")) void runtime.thread.composer.setText(""); }
+              else if (!busy && !promptPending) sendPictureOnly();
+            }
+            return;
+          }
+          if (!canCompact || inputDisabled || attachmentsBlocked || attach.files.length !== 0 || (event.target as HTMLElement).id !== composerId ||
             event.key !== "Enter" || event.shiftKey || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 ||
             runtime.thread.composer.getState().text.trim() !== "/compact") return;
           event.preventDefault();
@@ -1011,6 +1078,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           if (!event.repeat && enqueue(runtime.thread.composer.getState().text)) void runtime.thread.composer.setText("");
         }}>
           <FileChips attach={attach} compact={cards.length > 0} />
+          {attach.available && (attach.outside || (attach.files.length > 0 && cards.length === 0)) && <ComposerAttachmentDivider />}
+          <AttachmentModelWarning attach={attach} />
           <label htmlFor={composerId} className="sr-only">
             {t("chat.input_label")}
           </label>
@@ -1019,17 +1088,17 @@ export function Chat({ client, composerId = "composer-input", interactive = true
             : <ComposerInput id={composerId} {...composerProps} />}
           <div className="flex items-end gap-1.5">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"><AttachContext.Provider value={attach}>{bar}</AttachContext.Provider></div>
-            <CompactSend enabled={canCompact && !inputDisabled && attach.files.length === 0} send={() => {
+            <CompactSend enabled={canCompact && !inputDisabled && !attachmentsBlocked && attach.files.length === 0} send={() => {
               if (startCompact()) void runtime.thread.composer.setText("");
               document.getElementById(composerId)?.focus();
             }}>
-            {!online || askBlocked || (changingSafety && !holding) ? (
-              <TipButton reason={!online ? t("offline.send_reason") : changingSafety ? t("safety.change.changing") : askReason} aria-describedby={online && !changingSafety ? askNoticeId : undefined} side="above-end" className={buttonClasses({ shape: "round" })}>
+            {!online || askBlocked || attachmentsBlocked || (changingSafety && !holding) ? (
+              <TipButton reason={attach.outsideBlocked ? t("attach.outside_answer_first") : !online ? t("offline.send_reason") : attach.goneBlocked ? t("attach.gone_body") : attach.imageBlocked ? t("attach.image_unsupported") : changingSafety ? t("safety.change.changing") : askReason} aria-describedby={online && !attachmentsBlocked && !changingSafety ? askNoticeId : undefined} side="above-end" className={buttonClasses({ shape: "round" })}>
                 <span className="sr-only">{t("chat.send")}</span>
                 <SendGlyph />
               </TipButton>
             ) : holding ? (
-              <WordsNeeded needed={attach.files.length > 0 && !inputDisabled}>
+              <WordsNeeded needed={!stagedFiles && attach.files.length > 0 && !inputDisabled}>
                 <Button shape="round" disabled={inputDisabled} onClick={() => {
                   if (enqueue(runtime.thread.composer.getState().text)) void runtime.thread.composer.setText("");
                   document.getElementById(composerId)?.focus();
@@ -1039,7 +1108,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
                 </Button>
               </WordsNeeded>
             ) : !busy ? (
-              <WordsNeeded needed={attach.files.length > 0 && !inputDisabled}>
+              <WordsNeeded needed={attach.files.length > 0 && !inputDisabled} onPictureOnly={stagedFiles ? sendPictureOnly : undefined} disabled={inputDisabled || promptPending}>
                 <ComposerPrimitive.Send asChild disabled={inputDisabled || promptPending}>
                   <Button shape="round" data-task-action="chat-send">
                     <span className="sr-only">{t("chat.send")}</span>

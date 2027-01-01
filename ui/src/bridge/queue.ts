@@ -77,9 +77,9 @@ export type Queue = {
   dismiss: (tell: Sender["safety"]) => boolean;
   steer: (id: string, hasSkill: (text: string) => boolean, tell: (command: Extract<UiCommand, { type: "steer" }>) => boolean) => void;
   edit: (id: string | null) => void;
-  save: (id: string, text: string) => void;
-  remove: (id: string) => void;
-  clear: () => void;
+  save: (id: string, text: string) => MessageItem | undefined;
+  remove: (id: string) => Discarded;
+  clear: () => Discarded;
   resume: () => void;
   pause: (reason: PauseReason) => void;
   /** A model picked while messages wait: true when the line took it (the caller then sends nothing). */
@@ -87,6 +87,8 @@ export type Queue = {
   /** Does the next thing that may be done now: at most one message or one change. */
   step: (sender: Sender) => void;
 };
+
+export type Discarded = { first: boolean; fileIds: string[] };
 
 /** Error codes that refuse a `set_safety`. */
 const REFUSED = new Set(["safety_unavailable", "confirm_required"]);
@@ -310,6 +312,22 @@ function createQueue(task: TaskStore): Queue {
     settleInUse(tell, level);
   };
 
+  // Only explicit discards release files. The bridge can still need any written prompt,
+  // and a refused prompt's card can put its files back into the composer.
+  const discarded = (before: readonly line.QueueItem[]): Discarded => {
+    const { items, written } = get();
+    const gone = before.filter((item): item is MessageItem => line.isMessage(item) && !items.some((kept) => kept.id === item.id));
+    const { messages, notSent } = task.getState();
+    // A written row with a store id is represented by the bubble or a refusal card.
+    // A write in progress does not have its store id yet.
+    const keptFiles = [...items.filter(line.isMessage).map((item) => item.files),
+      ...written.filter(({ ref }) => ref === null).map(({ item }) => item.files),
+      ...messages.map((message) => message.files?.list ?? []), ...notSent.map((prompt) => prompt.files ?? [])];
+    const keptIds = new Set(keptFiles.flatMap((files) => files.map((file) => file.id)));
+    const fileIds = new Set(gone.flatMap((item) => item.files.flatMap((file) => file.id !== undefined && !file.gone && !keptIds.has(file.id) ? [file.id] : [])));
+    return { first: gone.some((item) => !!item.first), fileIds: [...fileIds] };
+  };
+
   report(task.getState());
   return {
     dismiss: (tell) => { dispatch({ type: "dismiss" }); return tell({ type: "dismiss_safety" }); },
@@ -343,7 +361,8 @@ function createQueue(task: TaskStore): Queue {
     addFirst: (text, display, level) => {
       const q = get();
       if (q.items.some((item) => line.isMessage(item) && item.first) || q.written.some((sent) => sent.item.first)) return;
-      dispatch({ ...makeAdd(text, []), first: { display, level } });
+      const files = display?.files;
+      dispatch({ ...makeAdd(files?.typed ?? text, files?.list ?? []), first: { display, level } });
     },
     dropFirst: () => dispatch({ type: "items", items: get().items.filter((item) => !(line.isMessage(item) && item.first)) }),
     cancel: (tell) => {
@@ -378,14 +397,25 @@ function createQueue(task: TaskStore): Queue {
       } else dispatch({ type: "settle_steer", request, outcome: "returned" });
     },
     edit: (id) => dispatch({ type: "edit", id }),
-    save: (id, text) => { dispatch({ type: "save", id, text }); say("queue.said.saved"); },
+    save: (id, text) => {
+      if (get().steer?.rowId === id) return;
+      dispatch({ type: "save", id, text });
+      say("queue.said.saved");
+      return get().items.find((item): item is MessageItem => item.id === id && line.isMessage(item));
+    },
     remove: (id) => {
       const item = get().items.find((other) => other.id === id);
-      if (!item || get().steer?.rowId === id) return;
+      if (!item || get().steer?.rowId === id) return { first: false, fileIds: [] };
       dispatch({ type: "remove", id });
       say(item.kind === "message" ? "queue.said.removed" : "queue.said.change_removed");
+      return discarded([item]);
     },
-    clear: () => { dispatch({ type: "clear" }); say("queue.said.cleared"); },
+    clear: () => {
+      const { items } = get();
+      dispatch({ type: "clear" });
+      say("queue.said.cleared");
+      return discarded(items);
+    },
     resume: () => {
       if (task.getState().stopped !== null) return;
       dispatch({ type: "resume" });

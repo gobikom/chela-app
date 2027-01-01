@@ -1,7 +1,8 @@
 import { chatFileName } from "../chat/transcript";
 
 /** The desktop shell's IPC commands for the chat window: the native folder picker and background notifications (#277). Plain web has no IPC. */
-type TauriInternals = { invoke?: (command: string, args?: object) => Promise<unknown> };
+type Invoke = (command: string, args?: object, options?: { headers: Record<string, string> }) => Promise<unknown>;
+type TauriInternals = { invoke?: Invoke };
 
 function internals(): TauriInternals | undefined {
   const found = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
@@ -9,7 +10,7 @@ function internals(): TauriInternals | undefined {
 }
 
 /** The desktop shell's `invoke`, or `undefined` on plain web. For a bridge module that owns its own closed command (`connectors.ts`). */
-export function desktopInvoke(): ((command: string, args?: object) => Promise<unknown>) | undefined {
+export function desktopInvoke(): Invoke | undefined {
   return internals()?.invoke;
 }
 

@@ -201,6 +201,11 @@ pub fn run() {
             }
             // Where the API-key file lives (#476): the app's per-user data folder. No path is logged.
             if let Ok(dir) = app.path().app_data_dir() {
+                attach::init_cache(
+                    run::managed(&handle),
+                    &dir,
+                    app.try_state::<profile_lock::ProfileLock>().is_some(),
+                );
                 chat_history::init(dir.clone());
                 job_lists::init(dir.clone());
                 // Chats a dead process left open are restored first, only while this process holds the profile

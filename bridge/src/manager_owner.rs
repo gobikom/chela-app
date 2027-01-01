@@ -121,6 +121,8 @@ pub enum WireCommand {
         /// refused with `folder` or for a bot.
         #[serde(default)]
         continue_chat: Option<String>,
+        #[serde(default)]
+        attachment_draft: Option<String>,
     },
     Close {
         task: WireId,
@@ -175,7 +177,7 @@ fn required<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 pub enum Command {
     Create {
         request: WireId,
-        start: TaskStart,
+        start: Box<TaskStart>,
     },
     Close {
         task: WireId,
@@ -652,12 +654,13 @@ mod tests {
     fn create(id: u64) -> Command {
         Command::Create {
             request: id.into(),
-            start: TaskStart::default(),
+            start: Box::default(),
         }
     }
 
     fn wire_create(id: u64) -> WireCommand {
         WireCommand::Create {
+            attachment_draft: None,
             continue_chat: None,
             request: id.into(),
             folder: None,
@@ -717,6 +720,7 @@ mod tests {
             )
             .unwrap(),
             WireCommand::Create {
+                attachment_draft: None,
                 continue_chat: None,
                 request: 1.into(),
                 folder: Some("~/a".into()),
@@ -730,6 +734,7 @@ mod tests {
         assert_eq!(
             decode(r#"{"type":"create","request":"0000000000000001","model":"glm-5.2"}"#).unwrap(),
             WireCommand::Create {
+                attachment_draft: None,
                 continue_chat: None,
                 request: 1.into(),
                 folder: None,

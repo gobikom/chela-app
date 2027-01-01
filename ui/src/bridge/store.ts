@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
-import { type SteerResult, type CompactCode, type CompactResult, type GoalInfo, type GoalResult, type BackgroundInfo, type BackgroundStopCode, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { type SteerResult, type CompactCode, type CompactResult, type GoalInfo, type GoalResult, type BackgroundInfo, type BackgroundStopCode, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type PromptFileFailure, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles, splitFiles } from "../chat/files-prompt";
 import { chatTitle } from "../chat/import-chat";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
@@ -11,7 +11,7 @@ export const ACTIVITY_LIMIT = 20;
 export type PromptStatus = "pending" | "queued" | "unknown" | "held";
 /** A prompt the bridge gave back: chela never got it (`written` false), or may not have. */
 /** `safety`: it was waiting for a Safety change, which is why it was given back. */
-export type NotSentPrompt = { id: string; promptId?: string; text: string; files?: readonly AttachedFile[]; written: boolean; safety?: true; /** Over its limit where it was to be written: the queue takes it back. */ over?: true };
+export type NotSentPrompt = { id: string; promptId?: string; text: string; files?: readonly AttachedFile[]; attachmentFailure?: PromptFileFailure; written: boolean; safety?: true; /** Over its limit where it was to be written: the queue takes it back. */ over?: true };
 export type Message = {
   id: string; promptId?: string; role: "user" | "assistant"; text: string; incomplete?: boolean; promptStatus?: PromptStatus;
   /** A managed attempt without an authoritative write result (a queue receipt is not one). */
@@ -291,6 +291,8 @@ export type State = {
    * `sandbox` is null when the host passed no preset.
    */
   taskInfo: { folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider;
+    /** Confirmed native pictures for the active model (not merely the next pick). */
+    pictures?: boolean;
     /** chela's own counts for this task (folder skills, connected MCP servers); null: not reported. */
     skills: number | null; connectors: number | null;
     /** Bridge-reported: chela is kept to the folder on this platform (#239). Gates the "only in this folder" line. */
@@ -390,7 +392,7 @@ export type State = {
   /** Explicitly unsure prompt IDs for journal merges, even after the notice is dismissed. */
   unsurePromptIds: string[];
   /** What the bridge said became of the prompt shown as message `id`. */
-  promptFate: (id: string, fate: PromptFate) => void;
+  promptFate: (id: string, fate: PromptFate, attachmentFailure?: PromptFileFailure) => void;
   dismissNotSent: (id: string) => void;
   /** Puts away a failed change when there is no chela left to tell (the bridge hears `dismiss_safety` otherwise). */
   hideSafetyFailure: () => void;
@@ -754,6 +756,7 @@ function switchedTo(s: State, model: string, provider: Provider): Partial<State>
   const info = s.taskInfo;
   if (!info || info.model === model) return info ? { taskInfo: { ...info, provider } } : {};
   const taskInfo = { ...info, model, provider };
+  delete taskInfo.pictures;
   const from = info.model ?? "";
   // Between turns: under the last reply, above a message already waiting for the new model.
   const anchor = [...s.messages].reverse().find((m) => m.role === "assistant") ?? s.messages.at(-1);
@@ -865,7 +868,7 @@ export function createTaskStore(firstTitle?: string | null): TaskStore {
     unsurePromptIds: [],
     missed: false,
     promptTail: false,
-    promptFate: (id, fate) => set((s) => {
+    promptFate: (id, fate, attachmentFailure) => set((s) => {
       const message = s.messages.find((m) => m.id === id);
       if (!message) return {};
       if (fate === "held" || fate === "sent") {
@@ -876,11 +879,17 @@ export function createTaskStore(firstTitle?: string | null): TaskStore {
       }
       // Not in the conversation: it is offered back instead.
       const text = message.files?.typed ?? message.text;
+      const staged = message.files?.list.filter((file) => file.id !== undefined) ?? [];
+      const failedIndex = attachmentFailure?.index;
+      const failedFile = failedIndex === undefined ? undefined : staged[failedIndex];
+      const failure = attachmentFailure && { rule: attachmentFailure.rule,
+        ...(failedFile && { index: message.files!.list.indexOf(failedFile) }) };
       return {
         messages: s.messages.filter((m) => m !== message),
         ...(fate === "unsure" && message.promptId && { unsurePromptIds: [...s.unsurePromptIds, message.promptId] }),
         notSent: [...s.notSent, { id, promptId: message.promptId, text, ...(message.files && { files: message.files.list }), written: fate === "unsure",
-          ...((fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) || fate === "over_limit") && { safety: true as const }),
+          ...(failure && { attachmentFailure: failure }),
+          ...(!failure && (fate === "not_sent" && (message.promptStatus === "held" || s.safety?.pending || s.safety?.changing) || fate === "over_limit") && { safety: true as const }),
           ...(fate === "over_limit" && { over: true as const }) }],
       };
     }),
@@ -1183,12 +1192,15 @@ export function createTaskStore(firstTitle?: string | null): TaskStore {
             return { backgroundStop: { ...rec, code }, ...(background !== s.background && { background }) };
           }
           case "model_switch_result": {
+            const capability = s.taskInfo && event.pictures !== undefined
+              ? { taskInfo: { ...s.taskInfo, pictures: event.pictures } }
+              : {};
             const to = s.asked[event.request];
-            if (to === undefined) return {};
+            if (to === undefined) return capability;
             const asked = Object.fromEntries(Object.entries(s.asked).filter(([request]) => request !== event.request));
             const switching = s.switching.filter((pending) => pending.request !== event.request);
             const fine = event.code === "switched" || event.code === "already_active";
-            return { switching, asked, ...(!fine && { switchFailure: { code: event.code, to } }) };
+            return { ...capability, switching, asked, ...(!fine && { switchFailure: { code: event.code, to } }) };
           }
           case "turn_ended":
             // chela skipped a prompt that repeats the one just sent: no turn ran, so the person is told by one fixed line (the refusal line's place), never by chela's text.
@@ -1339,7 +1351,7 @@ export function createTaskStore(firstTitle?: string | null): TaskStore {
             const goalRecovery = s.goalReady || terminal ? {} : recoverGoal(settled, goalPending);
             const background = terminal ? null : event.background ?? null;
             const backgroundSeen = terminal ? false : s.backgroundSeen || hasMonitor(background);
-            const agreedState = agreed(info, reportedLevel, s.reportedSafety);
+            const agreedState = agreed({ ...info, ...(event.pictures !== undefined && { pictures: event.pictures }) }, reportedLevel, s.reportedSafety);
             const level = trackLevel(s, agreedState.taskInfo?.sandbox ?? info.sandbox);
             return { ...missed, reportedLevel, ...agreedState, ...level, switching, asked, compactReady: true,
               ...outcome, ...recovery,

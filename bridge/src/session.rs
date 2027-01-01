@@ -187,6 +187,8 @@ pub struct Session {
     /// their result and policy block are swallowed too. Bounded, cleared with `steps`.
     quiet_ids: HashSet<String>,
     model: Option<(String, crate::models::Provider)>,
+    prompt_files: bool,
+    pictures: Option<bool>,
     /// `set_model` requests chela has not answered, oldest first.
     switches: Vec<crate::protocol::PendingSwitch>,
     /// Steps dropped at the cap, and how many of those failed (totals only; see `TurnView::earlier`).
@@ -398,6 +400,8 @@ impl Session {
             steps: self.steps.clone(),
             earlier: self.earlier,
             model: self.model.clone(),
+            pictures: self.pictures,
+            file_refusals: Vec::new(),
             switches: self.switches.clone(),
             compact_request: self.compact_request().map(str::to_owned),
             compact_result: None,
@@ -437,6 +441,19 @@ impl Session {
         self.reply = old.reply;
         self.auto_denied = old.auto_denied;
         self.allow_all = allow_all;
+    }
+
+    pub(crate) fn prompt_files(&self) -> bool {
+        self.prompt_files
+    }
+
+    pub(crate) fn picture_capability(&self) -> Option<bool> {
+        self.pictures
+    }
+
+    pub(crate) fn set_pictures(&mut self, prompt_files: bool, pictures: Option<bool>) {
+        self.prompt_files = prompt_files;
+        self.pictures = if prompt_files { pictures } else { None };
     }
 
     /// The model chela switched to, when it did.
@@ -1083,12 +1100,30 @@ impl Session {
     }
 
     /// The answer to the frame `id` (`bridge-model-<n>-<request>`), if this bridge sent it.
-    fn switch_answered(&mut self, id: &str, code: ModelSwitchCode) -> Option<UiEvent> {
+    fn switch_answered(
+        &mut self,
+        id: &str,
+        code: ModelSwitchCode,
+        advertised: Option<bool>,
+    ) -> Option<UiEvent> {
         let (_, request) = id.strip_prefix(MODEL_FRAME_PREFIX)?.split_once('-')?;
+        let settled = self.switches.iter().any(|s| s.request == request);
         self.switches.retain(|s| s.request != request);
+        let pictures = if settled
+            && self.prompt_files
+            && matches!(
+                code,
+                ModelSwitchCode::Switched | ModelSwitchCode::AlreadyActive
+            ) {
+            self.set_pictures(true, advertised);
+            self.picture_capability()
+        } else {
+            None
+        };
         Some(UiEvent::ModelSwitchResult {
             code,
             request: request.to_owned(),
+            pictures,
         })
     }
 
@@ -1393,6 +1428,8 @@ impl Session {
             }
             "phase_change" => {}
             "model_switch" => {
+                // A model change is not proof the new model can take pictures. Wait for its result.
+                self.pictures = None;
                 let model = crate::models::shown(v["to"].as_str().unwrap_or_default());
                 if !model.is_empty() {
                     let provider = crate::models::Provider::for_id(&model);
@@ -1537,7 +1574,7 @@ impl Session {
             // chela's one answer to an accepted `set_model`; only to a frame this bridge sent.
             "model_switch_result" => {
                 let code = ModelSwitchCode::from_result(v["code"].as_str());
-                out.extend(self.switch_answered(&s(v, "id"), code));
+                out.extend(self.switch_answered(&s(v, "id"), code, v["pictures"].as_bool()));
             }
             "steer_applied" => {
                 if self.steer.as_ref().is_some_and(|steer| {
@@ -1634,7 +1671,7 @@ impl Session {
                     } else {
                         ModelSwitchCode::Refused
                     };
-                    out.extend(self.switch_answered(&s(v, "input_id"), code));
+                    out.extend(self.switch_answered(&s(v, "input_id"), code, None));
                 }
             }
             "input_ack" => {
@@ -2156,7 +2193,8 @@ mod tests {
                 ),
                 [UiEvent::ModelSwitchResult {
                     code: want,
-                    request: "r1".into()
+                    request: "r1".into(),
+                    pictures: None,
                 }],
                 "{code}"
             );
@@ -2173,7 +2211,8 @@ mod tests {
                 feed(&mut s, &[ack("rejected", reason)]),
                 [UiEvent::ModelSwitchResult {
                     code: want,
-                    request: "r1".into()
+                    request: "r1".into(),
+                    pictures: None,
                 }],
                 "{reason}"
             );
@@ -2187,6 +2226,64 @@ mod tests {
             .is_empty()
         );
         assert!(s.view().model.is_none(), "a result alone changes no model");
+    }
+
+    #[test]
+    fn pictures_follow_only_the_current_child_and_successful_switches() {
+        let mut s = Session::default();
+        s.set_pictures(false, Some(true));
+        assert_eq!(s.picture_capability(), None);
+        s.set_pictures(true, Some(true));
+        assert_eq!(s.picture_capability(), Some(true));
+        let reply = |id, code, pictures| json!({"type":"model_switch_result","id":id,"code":code,"pictures":pictures});
+        s.switch_sent("r1".into(), "text-only".into());
+        let browser = s.on_event(&reply("bridge-model-1-r1", "build_failed", json!(false)));
+        assert!(matches!(
+            browser.as_slice(),
+            [UiEvent::ModelSwitchResult { pictures: None, .. }]
+        ));
+        assert_eq!(
+            s.picture_capability(),
+            Some(true),
+            "a refusal does not change the current model"
+        );
+
+        s.switch_sent("r2".into(), "text-only".into());
+        s.on_event(&json!({"type":"model_switch","to":"text-only"}));
+        assert_eq!(
+            s.picture_capability(),
+            None,
+            "never carry the previous model's pictures into a switch"
+        );
+        let browser = s.on_event(&reply("bridge-model-2-r2", "switched", json!("true")));
+        assert!(matches!(
+            browser.as_slice(),
+            [UiEvent::ModelSwitchResult { pictures: None, .. }]
+        ));
+        s.on_event(&reply("bridge-model-2-r2", "switched", json!(true)));
+        assert_eq!(
+            s.picture_capability(),
+            None,
+            "a duplicate cannot re-enable pictures"
+        );
+
+        s.switch_sent("r3".into(), "image-model".into());
+        s.on_event(&json!({"type":"model_switch","to":"image-model"}));
+        let browser = s.on_event(&reply("bridge-model-3-r3", "switched", json!(true)));
+        assert!(matches!(
+            browser.as_slice(),
+            [UiEvent::ModelSwitchResult {
+                pictures: Some(true),
+                ..
+            }]
+        ));
+        assert_eq!(s.view().pictures, Some(true));
+        s.new_process(false);
+        assert_eq!(
+            s.picture_capability(),
+            None,
+            "a replacement must prove its capabilities again"
+        );
     }
 
     /// A result names the request it answers, by the id in its frame, never by position; an
@@ -2212,7 +2309,8 @@ mod tests {
             feed(&mut s, &[refused]),
             [UiEvent::ModelSwitchResult {
                 code: ModelSwitchCode::QueueFull,
-                request: "cc".into()
+                request: "cc".into(),
+                pictures: None,
             }]
         );
         assert_eq!(pending(&s), ["aa", "bb"]);

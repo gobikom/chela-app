@@ -315,6 +315,8 @@ pub enum UiCommand {
         /// Whom to tell if it does not go straight to chela (#559); only the managed envelope sets it.
         #[serde(skip)]
         ticket: Option<Ticket>,
+        #[serde(skip)]
+        file_ids: Vec<String>,
         /// The loosest level chela may be running at when this is written (#568); at any looser one it is
         /// not written. Only the managed envelope sets it; without one, the level is not looked at.
         #[serde(skip)]
@@ -1000,6 +1002,9 @@ pub enum UiEvent {
     ModelSwitchResult {
         code: ModelSwitchCode,
         request: String,
+        /// Effective picture support after a successful result; omitted on refusals.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pictures: Option<bool>,
     },
     /// A tool call finished (#467). No result text on this frame: `code` is fixed (`ok`, `error`,
     /// `blocked`, `unknown` (a shell result chela cut or the bridge could not read: ok, but with no mark), or for a failed shell command `exit`, `timeout`, `interrupted`, `signal`,
@@ -1114,6 +1119,13 @@ pub enum UiEvent {
         prompt_id: Option<String>,
         state: PromptFate,
     },
+    PromptFileRefused {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<String>,
+        rule: crate::prompt_file_protocol::Refusal,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
     /// All remaining prompt fates on this task socket precede this explicit-close marker.
     ManagedPromptTail,
     /// The level changed; a line for the transcript.
@@ -1131,6 +1143,9 @@ pub enum UiEvent {
         confined: bool,
         model: String,
         provider: Provider,
+        /// Whether the live child and the current model support native pictures.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pictures: Option<bool>,
         skills: Option<u16>,
         connectors: Option<u16>,
         /// Present (`true`) when this task asks before running commands (macOS, the person's switch).
@@ -1394,6 +1409,7 @@ mod tests {
                 shown: None,
                 text: "hi".into(),
                 skill: None,
+                file_ids: vec![],
                 limit: None
             })
         );
@@ -1404,6 +1420,7 @@ mod tests {
                 shown: None,
                 text: "fix it".into(),
                 skill: Some("review:quick".into()),
+                file_ids: vec![],
                 limit: None
             })
         );

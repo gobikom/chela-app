@@ -32,6 +32,14 @@ impl Guard {
         self.loopback(headers.get(header::HOST).and_then(|v| v.to_str().ok()), "")
     }
 
+    pub(crate) fn same_origin(&self, origin: Option<&str>) -> bool {
+        self.loopback(origin, "http://")
+    }
+
+    pub(crate) fn token_ok(&self, token: Option<&str>) -> bool {
+        token.is_some_and(|token| bool::from(token.as_bytes().ct_eq(self.token.as_bytes())))
+    }
+
     /// Checked in order Host -> Origin -> token; returns the subprotocol to echo.
     pub fn check(&self, headers: &HeaderMap) -> Result<String, StatusCode> {
         let text = |name| headers.get(name).and_then(|v| v.to_str().ok());

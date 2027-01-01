@@ -34,6 +34,10 @@ pub struct TurnView {
     pub earlier: (u32, u32),
     /// The model the task switched to and its provider (chela `model_switch`).
     pub model: Option<(String, Provider)>,
+    /// The current picture capability, once the driver has started.
+    pub pictures: Option<bool>,
+    /// Bounded fixed-code outcomes for a page that reconnects before it sees a refusal.
+    pub(crate) file_refusals: Vec<(String, crate::prompt_file_protocol::Refusal, Option<usize>)>,
     /// `set_model` requests not answered yet (told in `task_info`, not replayed as events).
     pub switches: Vec<crate::protocol::PendingSwitch>,
     /// The outstanding manual compaction request, mirrored in the task info snapshot.
@@ -85,6 +89,16 @@ impl TurnView {
 
     pub(crate) fn steer_at_capacity(&self) -> bool {
         self.steer_seen.len() >= 10_000
+    }
+
+    pub(crate) fn file_refusals(&self) -> impl Iterator<Item = UiEvent> + '_ {
+        self.file_refusals
+            .iter()
+            .map(|(id, rule, index)| UiEvent::PromptFileRefused {
+                prompt_id: Some(id.clone()),
+                rule: *rule,
+                index: *index,
+            })
     }
 
     /// The events that bring a fresh socket to this turn: `turn_started` and the steps so far.

@@ -337,7 +337,7 @@ while read -r _; do :; done
     let TaskCommand::Create { start, .. } = dispatch.command() else {
         panic!("create expected")
     };
-    let start = start.clone();
+    let start = start.as_ref().clone();
     let folder = start.folder.clone().expect("validated folder");
     assert_eq!(folder.path(), canonical);
     let pending = life

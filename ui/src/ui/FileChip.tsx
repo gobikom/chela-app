@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { FOCUS_INSET } from "./Button";
 import { Icon } from "./icons";
 import { IconButton } from "./IconButton";
 
@@ -5,7 +7,17 @@ import { IconButton } from "./IconButton";
 // label and the alert glyph, so it is never colour alone. With `onRemove` it ends in an IconButton (`removeLabel` names
 // the file). The name is user data: isolated in a `bdi`, cut in the middle so the extension stays (a right-to-left one
 // at its end), whole in `title`. The cut pieces are for sight only: screen readers and a copy get the name once.
-type Props = { name: string; tag?: string } & ({ onRemove: () => void; removeLabel: string } | { onRemove?: undefined; removeLabel?: undefined });
+type Props = {
+  name: string;
+  tag?: string;
+  picture?: boolean;
+  gone?: string;
+  detail?: string;
+  onPreview?: (opener: HTMLButtonElement) => void;
+  previewLabel?: string;
+  thumbnail?: string;
+  onThumbnailError?: () => void;
+} & ({ onRemove: () => void; removeLabel: string } | { onRemove?: undefined; removeLabel?: never });
 
 // Whole letters with their marks (Thai, emoji), so a cut never splits one.
 const letters = (text: string): string[] => Array.from(new Intl.Segmenter().segment(text), (part) => part.segment);
@@ -30,24 +42,65 @@ function ends(name: string): [string, string] {
   return [before.slice(0, before.length - keep.length).join(""), keep.join("") + name.slice(stem)];
 }
 
-export function FileChip({ name, tag, onRemove, removeLabel }: Props) {
+const CONTENT = "flex min-w-0 items-center gap-1.5 ps-2 pe-2";
+
+export function FileChip({ name, tag, picture, gone, detail, onRemove, removeLabel, onPreview, previewLabel, thumbnail, onThumbnailError }: Props) {
   const [head, tail] = ends(name);
-  return (
-    <li data-file className={`inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md border border-line-subtle bg-bg ps-2 text-12.5 text-fg ${onRemove ? "pe-0.5" : "pe-2"}`}>
-      <span className={tag ? "shrink-0 text-warn" : "shrink-0 text-muted"}><Icon name={tag ? "alert" : "doc"} size={14} /></span>
-      {startsRightToLeft(name) || tail === "" || RIGHT_TO_LEFT.test(tail) ? <bdi dir="auto" title={name} className="min-w-0 truncate">{name}</bdi> : (
-        <bdi dir="auto" title={name} className="relative flex min-w-0 whitespace-pre">
-          <span className="sr-only">{name}</span>
-          <span aria-hidden="true" className="min-w-0 select-none truncate">{head}</span>
-          <span aria-hidden="true" data-file-end="" className="max-w-full shrink-0 select-none truncate">{tail}</span>
-        </bdi>
+  const warning = gone ?? tag;
+  const content = (
+    <>
+      {picture ? (
+        <span className={`grid size-6 shrink-0 place-items-center overflow-hidden rounded-sm bg-ctl ${warning ? "text-warn" : "text-muted"}`}>
+          {thumbnail && gone === undefined ? <img src={thumbnail} alt="" className="size-full object-cover" onError={onThumbnailError} />
+            : <Icon name={gone ? "image-off" : "image"} size={14} />}
+        </span>
+      ) : (
+        <span className={warning ? "shrink-0 text-warn" : "shrink-0 text-muted"}><Icon name={warning ? "alert" : "doc"} size={14} /></span>
       )}
-      {tag && <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-warn">{tag}</span>}
+      <span className="min-w-0">
+        {startsRightToLeft(name) || tail === "" || RIGHT_TO_LEFT.test(tail) ? <bdi dir="auto" title={name} className="block min-w-0 truncate">{name}</bdi> : (
+          <bdi dir="auto" title={name} className="relative flex min-w-0 whitespace-pre">
+            <span className="sr-only">{name}</span>
+            <span aria-hidden="true" className="min-w-0 select-none truncate">{head}</span>
+            <span aria-hidden="true" data-file-end="" className="max-w-full shrink-0 select-none truncate">{tail}</span>
+          </bdi>
+        )}
+      </span>
+      {detail && <span dir="auto" className="min-w-0 shrink-0 whitespace-nowrap text-xs text-muted">{detail}</span>}
+      {warning && <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-warn">{warning}</span>}
+    </>
+  );
+  return (
+    <li data-file data-file-gone={gone === undefined ? undefined : true} className={`inline-flex min-h-8 max-w-full items-center rounded-md border border-line-subtle bg-bg text-12.5 text-fg ${onRemove ? "pe-0.5" : ""}`}>
+      {onPreview && gone === undefined ? (
+        <button type="button" aria-label={previewLabel} aria-haspopup="dialog" onClick={(event) => { event.currentTarget.focus(); onPreview(event.currentTarget); }}
+          className={`${CONTENT} flex-1 self-stretch rounded-md text-start hover:bg-ctl-h ${FOCUS_INSET}`}>
+          {content}
+        </button>
+      ) : <span className={CONTENT}>{content}</span>}
       {onRemove && (
         <IconButton data-file-remove aria-label={removeLabel} onClick={onRemove}>
           <Icon name="x" size={12} />
         </IconButton>
       )}
+    </li>
+  );
+}
+
+/** A live sent picture. Give the button a bounded frame before the image finishes loading. */
+export function SentPictureTile({ width, height, src, label, name, loading, onLoad, onError, onPreview }: {
+  width: number; height: number; src?: string; label: string; name: string; loading: ReactNode;
+  onLoad: () => void; onError: () => void; onPreview: (opener: HTMLButtonElement) => void;
+}) {
+  return (
+    <li data-file className="max-w-full basis-full">
+      <button type="button" aria-label={label} aria-haspopup="dialog" title={name}
+        onClick={(event) => { event.currentTarget.focus(); onPreview(event.currentTarget); }}
+        className={`relative grid max-w-full place-items-center overflow-hidden rounded-md border border-line-subtle bg-bg hover:bg-ctl-h ${FOCUS_INSET}`}
+        style={{ aspectRatio: `${width} / ${height}`, width: Math.min(512, Math.max(128, 352 * width / height)), maxHeight: "22rem" }}>
+        {loading}
+        {src && <img src={src} alt="" onLoad={onLoad} onError={onError} className="absolute inset-0 size-full object-contain" />}
+      </button>
     </li>
   );
 }

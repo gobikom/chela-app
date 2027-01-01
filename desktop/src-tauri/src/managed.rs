@@ -62,6 +62,7 @@ struct Session {
     /// whose provider has a key (#486). Empty: no choice (a legacy `model` that fails the
     /// catalog's id rule). Rebuilt on add/remove and when a key is saved or removed.
     catalog: Catalog,
+    picture_models: models::PictureModels,
     /// The `models` of `config.json`, kept so the catalog can be rebuilt (#486).
     extras: Vec<String>,
     /// The models turned on from an AI services card (#486): ids of `models::addable`, in that
@@ -323,6 +324,9 @@ pub(crate) enum Save {
 #[derive(Default)]
 pub(crate) struct Managed {
     session: Mutex<Option<Session>>,
+    pub(crate) attachment_scopes: crate::attach::Scopes,
+    /// Installed once before any bridge start, only when the app owns the profile lock.
+    prompt_files: std::sync::OnceLock<Arc<chela_bridge::prompt_files::Cache>>,
     /// The one authority for the model catalog (#486): serializes every toggle of an added model and
     /// every rebuild after a key Save or Remove, and each reads key presence INSIDE it. Lock order:
     /// catalog, then saving, then session; never the reverse, and no key file is read once saving or
@@ -340,6 +344,14 @@ pub(crate) struct Managed {
 }
 
 impl Managed {
+    pub(crate) fn install_prompt_files(&self, cache: Arc<chela_bridge::prompt_files::Cache>) {
+        let _ = self.prompt_files.set(cache);
+    }
+
+    pub(crate) fn prompt_files(&self) -> Option<Arc<chela_bridge::prompt_files::Cache>> {
+        self.prompt_files.get().cloned()
+    }
+
     /// Keeps the Setup window's language pick in memory (the latest save wins; `None` clears).
     pub(crate) fn carry_language(&self, language: Option<Language>) {
         *self
@@ -505,7 +517,7 @@ impl Managed {
             .ui_dir
             .clone()
             .ok_or_else(|| chela_bridge::error("desktop UI unavailable"))?;
-        let (mut listener, owner) = TaskServer::bind(ui)?;
+        let (mut listener, owner) = TaskServer::bind_with_prompt_files(ui, self.prompt_files())?;
         listener.set_relaunch_env(crate::keys::relaunch_env());
         let (terminal_watch, _) = watch::channel(());
         *session = Some(Session {
@@ -515,6 +527,7 @@ impl Managed {
             terminal_watch,
             recent,
             catalog,
+            picture_models: models::PictureModels::default(),
             extras: models.to_vec(),
             added,
             preferences,
@@ -586,6 +599,7 @@ impl Managed {
             ask,
             checked,
             bot: false,
+            attachment_draft: None,
             continuing: None,
         }
     }
@@ -872,7 +886,19 @@ impl Managed {
             crate::stop_log::warning(MODEL_GONE.into());
             return Err(chela_bridge::error("the chosen model is no longer offered").into());
         }
-        session.listener.prepare(&session.config, start)
+        let files = start.attachment_draft.clone();
+        let (startup, pending) = session.listener.prepare(&session.config, start)?;
+        if let Some(scope) = files
+            && !self.attachment_scopes.matches_started_draft(
+                &scope,
+                startup.canonical_work_folder(),
+                startup.work_folder_identity(),
+            )
+        {
+            startup.request_stop();
+            return Err(chela_bridge::error("the attachment draft folder changed").into());
+        }
+        Ok((startup, pending))
     }
 
     /// `TaskCommand::Create` on the acting thread, after the model check: the started task, or the
@@ -1006,16 +1032,27 @@ impl Managed {
         startup: Startup,
         ready: TaskReady,
     ) -> Result<TaskDriver, Refusal<Startup>> {
+        let identity = startup.work_folder_identity();
+        let folder = startup
+            .canonical_work_folder()
+            .map(std::path::Path::to_path_buf);
         let session = self.session();
         let Some(session) = session.as_ref() else {
             return Err(Box::new((startup, "desktop task listener closed".into())));
         };
-        session
+        let result = session
             .listener
             // Native task sockets are generation-scoped. The standalone Bridge
             // retains its own compatibility /ws listener and stopped replay.
             .attach(id.value(), false, startup, ready)
-            .map_err(|refused| Box::new((refused.startup, refused.error.to_string())))
+            .map_err(|refused| Box::new((refused.startup, refused.error.to_string())));
+        if result.is_ok()
+            && let Some(folder) = folder
+        {
+            self.attachment_scopes
+                .activate(id.value(), folder, identity);
+        }
+        result
     }
 
     /// `None` terminates the runtime's scheduling loop. `Some(true)` only hints
@@ -1107,6 +1144,7 @@ impl Managed {
             }
         }
         if life.note_terminal(id, matches!(end, Teardown::Unconfirmed(_))) {
+            self.attachment_scopes.forget_task(id.value());
             // Project current state, including a concurrent Close or replacement.
             self.publish(life);
         }
@@ -1366,6 +1404,26 @@ impl Managed {
         }
     }
 
+    /// Offline hints only; the live child determines whether it can take pictures.
+    pub(crate) fn picture_model_names(&self) -> Vec<String> {
+        self.session()
+            .as_ref()
+            .map(|session| {
+                session
+                    .catalog
+                    .entries()
+                    .map(|(id, _)| id.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn set_picture_models(&self, pictures: models::PictureModels) {
+        if let Some(session) = self.session().as_mut() {
+            session.picture_models = pictures;
+        }
+    }
+
     pub(crate) fn publish(&self, life: &Life<Startup, TaskDriver, ChildObservation>) {
         let _ = life.with_snapshot(
             |id, request, phase| TaskStatus {
@@ -1394,7 +1452,10 @@ impl Managed {
                         },
                         recent_folders: session.recent.iter().cloned().collect(),
                         sandbox_choice: SANDBOX_CHOICE,
-                        models: session.catalog.clone(),
+                        models: session
+                            .catalog
+                            .clone()
+                            .with_pictures(&session.picture_models),
                         preferences: session.store.as_ref().map(|_| Preferences {
                             sandbox: session.preferences.sandbox.filter(|_| SANDBOX_CHOICE),
                             ..session.preferences.clone()
@@ -1419,6 +1480,7 @@ impl Managed {
     }
 
     pub(crate) fn close_listener(&self) {
+        self.attachment_scopes.close(self.prompt_files().as_deref());
         let session = self.session().take();
         if let Some(session) = session {
             drop(session.terminal_watch);

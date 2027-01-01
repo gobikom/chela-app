@@ -67,6 +67,7 @@ struct Facts {
     set_model: bool,
     chat_commands: bool,
     tool_progress: bool,
+    prompt_files: bool,
 }
 
 /// [`Facts`] per file. They do not change while the file does not, so a "no" in a report is
@@ -116,6 +117,8 @@ pub struct ChelaCheck {
     pub(crate) chat_commands: bool,
     /// Whether it accepts `--include-tool-progress`. Without an answer it is not given the flag.
     pub(crate) tool_progress: bool,
+    /// Whether the binary explicitly advertises native prompt pictures in `doctor`.
+    pub(crate) prompt_files: bool,
     /// The file that was asked, as it was before it was asked.
     of: Option<Key>,
 }
@@ -131,6 +134,11 @@ impl std::fmt::Debug for ChelaCheck {
 }
 
 impl ChelaCheck {
+    /// Whether this binary advertised native pictures in its prompt protocol.
+    pub fn supports_prompt_files(&self) -> bool {
+        self.prompt_files
+    }
+
     /// Whether `doctor` gave a report (or showed there is none).
     pub fn answered(&self) -> bool {
         self.set_model.is_some()
@@ -188,6 +196,7 @@ pub(crate) fn look(program: &Path, wait: Duration) -> ChelaCheck {
         set_model: facts.map(|f| f.set_model),
         chat_commands: facts.is_some_and(|f| f.chat_commands),
         tool_progress: facts.is_some_and(|f| f.tool_progress),
+        prompt_files: facts.is_some_and(|f| f.prompt_files),
         of,
     }
 }
@@ -205,6 +214,7 @@ fn read_facts(stdout: &[u8]) -> Option<Facts> {
             set_model: false,
             chat_commands: false,
             tool_progress: false,
+            prompt_files: false,
         });
     }
     serde_json::from_slice::<serde_json::Value>(stdout)
@@ -216,6 +226,7 @@ fn read_facts(stdout: &[u8]) -> Option<Facts> {
             tool_progress: v["version"]
                 .as_str()
                 .is_some_and(super::start::supports_tool_progress),
+            prompt_files: v["prompt_files"] == true,
         })
 }
 
@@ -431,8 +442,43 @@ fn report(program: &Path, wait: Duration) -> Option<Vec<u8>> {
 }
 
 fn report_in(runs: &Runs, program: &Path, wait: Duration) -> Option<Vec<u8>> {
+    let (out, code) = query(runs, program, "doctor", &[], wait)?;
+    answer(out, code)
+}
+
+/// Read-only hints for offered models, not authority for deciding what a running child can take.
+pub fn model_pictures(
+    program: &Path,
+    names: &[String],
+    wait: Duration,
+) -> crate::models::PictureModels {
+    if !(1..=600).contains(&names.len()) || names.iter().any(|id| crate::models::check(id).is_err())
+    {
+        return Default::default();
+    }
+    let Some(program) = super::start::resolve_chela(program) else {
+        return Default::default();
+    };
+    let args: Vec<_> = std::iter::once("--pictures")
+        .chain(names.iter().map(String::as_str))
+        .collect();
+    let Some((out, Some(0))) = query(&RUNS, &program, "models", &args, wait) else {
+        return Default::default();
+    };
+    crate::models::PictureModels::read(&out)
+}
+
+fn query(
+    runs: &Runs,
+    program: &Path,
+    command: &str,
+    args: &[&str],
+    wait: Duration,
+) -> Option<(Vec<u8>, Option<i32>)> {
     let mut cmd = Command::new(program);
-    cmd.args(["doctor", "--json"])
+    cmd.arg(command)
+        .args(args)
+        .arg("--json")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -446,7 +492,7 @@ fn report_in(runs: &Runs, program: &Path, wait: Duration) -> Option<Vec<u8>> {
     let out = child.stdout.take();
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::Builder::new()
-        .name("chela-doctor".into())
+        .name(format!("chela-{command}"))
         .spawn(move || {
             let mut bytes = Vec::new();
             let read = out.map(|out| out.take(OUTPUT_MAX + 1).read_to_end(&mut bytes));
@@ -466,7 +512,25 @@ fn report_in(runs: &Runs, program: &Path, wait: Duration) -> Option<Vec<u8>> {
     runs.end(&child);
     let _ = child.kill();
     let code = child.wait().ok().and_then(|status| status.code());
-    out.and_then(|out| answer(out, code))
+    out.map(|out| (out, code))
+}
+
+#[cfg(test)]
+#[test]
+fn prompt_files_must_be_literal_true() {
+    for report in [
+        b"".as_slice(),
+        br#"{}"#,
+        br#"{"prompt_files":false}"#,
+        br#"{"prompt_files":"true"}"#,
+    ] {
+        assert!(!read_facts(report).unwrap().prompt_files);
+    }
+    assert!(
+        read_facts(br#"{"prompt_files":true}"#)
+            .unwrap()
+            .prompt_files
+    );
 }
 
 #[cfg(all(test, unix))]

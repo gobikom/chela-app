@@ -290,6 +290,7 @@ impl Task {
             text: text.into(),
             skill: None,
             shown: None,
+            file_ids: vec![],
             limit: None,
         })
         .await;
@@ -306,6 +307,7 @@ impl Task {
             text: text.into(),
             skill: None,
             shown: None,
+            file_ids: vec![],
             limit: None,
         })
         .await;
@@ -1718,6 +1720,7 @@ async fn a_close_during_a_reply_ends_chela_by_itself_and_sends_nothing_that_wait
             text: "NEXT-QUEUED".into(),
             skill: None,
             shown: None,
+            file_ids: vec![],
             limit: None,
         })
         .unwrap();

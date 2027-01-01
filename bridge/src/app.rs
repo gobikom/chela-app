@@ -54,6 +54,8 @@ pub struct TaskServer {
     /// The catalog a task's model may be changed within.
     offered: crate::models::Offered,
     /// What a running task's chela is started again with (#559); see [`TaskServer::set_relaunch_env`].
+    /// Mounted attachment authority; absent on the standalone/test listener by default.
+    prompt_files: Option<Arc<crate::prompt_files::Cache>>,
     relaunch_env: Option<LaunchEnv>,
 }
 
@@ -81,9 +83,28 @@ impl TaskServer {
 
     /// `bind` with the accepted transport wrapped by `wrap`. Production passes the identity;
     /// tests pass a stream that can stall writes on the real mounted listener (#171 S2).
+    pub fn bind_with_prompt_files(
+        ui_dir: PathBuf,
+        cache: Option<Arc<crate::prompt_files::Cache>>,
+    ) -> Result<(Self, Management)> {
+        Self::bind_inner(ui_dir, |listener| listener, cache)
+    }
+
     fn bind_with<L>(
         ui_dir: PathBuf,
         wrap: impl FnOnce(tokio::net::TcpListener) -> L,
+    ) -> Result<(Self, Management)>
+    where
+        L: axum::serve::Listener,
+        L::Addr: std::fmt::Debug,
+    {
+        Self::bind_inner(ui_dir, wrap, None)
+    }
+
+    fn bind_inner<L>(
+        ui_dir: PathBuf,
+        wrap: impl FnOnce(tokio::net::TcpListener) -> L,
+        cache: Option<Arc<crate::prompt_files::Cache>>,
     ) -> Result<(Self, Management)>
     where
         L: axum::serve::Listener,
@@ -101,9 +122,15 @@ impl TaskServer {
             ..TaskSnapshot::default()
         };
         let (management_router, owner) = manager::router(guard.clone(), initial);
-        let router = server::task_routes::router(guard.clone(), routes.clone())
-            .merge(management_router)
-            .fallback_service(ServeDir::new(ui_dir));
+        let mut router =
+            server::task_routes::router(guard.clone(), routes.clone()).merge(management_router);
+        if let Some(cache) = &cache {
+            router = router.merge(server::prompt_pictures::router(
+                guard.clone(),
+                cache.clone(),
+            )?);
+        }
+        let router = router.fallback_service(ServeDir::new(ui_dir));
         // Use the existing Host policy on the static fallback as well as the managed routes.
         let router = server::guard_host(router, guard);
         let serving = Serving::spawn(listener, router);
@@ -114,6 +141,7 @@ impl TaskServer {
                 url,
                 port,
                 offered: owner.offered(),
+                prompt_files: cache,
                 relaunch_env: None,
             },
             owner,
@@ -154,8 +182,15 @@ impl TaskServer {
         if let Err(error) = startup.check_ready(&ready.0) {
             return Err(Refused::new(startup, error));
         }
+        let files =
+            self.prompt_files
+                .as_ref()
+                .map(|cache| crate::prompt_file_protocol::TaskFiles {
+                    cache: cache.clone(),
+                    scope: format!("task:{task:016x}"),
+                });
         let published = self.routes.publish(task, initial, startup, |startup| {
-            let handle = startup.into_handle(ready.0);
+            let handle = startup.into_handle_with_files(ready.0, files.clone());
             let controller = server::Controller::new(&handle, Some(self.offered.clone()));
             (controller, Driver(Some(handle)))
         });
@@ -165,6 +200,7 @@ impl TaskServer {
                 routes: self.routes.clone(),
                 controller,
                 driver: Some(driver),
+                files,
             }),
             Err(startup) => Err(Refused::new(startup, crate::error("task already attached"))),
         }
@@ -193,6 +229,7 @@ pub struct TaskDriver {
     routes: Arc<server::task_routes::Routes>,
     controller: Arc<server::Controller>,
     driver: Option<Driver>,
+    files: Option<crate::prompt_file_protocol::TaskFiles>,
 }
 
 impl TaskDriver {
@@ -258,6 +295,9 @@ impl ManagedOutput {
 impl Drop for TaskDriver {
     fn drop(&mut self) {
         self.request_stop();
+        if let Some(files) = &self.files {
+            files.cache.drop_scope(&files.scope);
+        }
     }
 }
 
@@ -773,6 +813,10 @@ impl fmt::Debug for Startup {
 }
 
 impl Startup {
+    /// Identity of the pinned work folder, for native attachment classification.
+    pub fn work_folder_identity(&self) -> Option<crate::folder::DirId> {
+        self.launched.folder.id()
+    }
     /// The canonical folder selected at prepare time, not a re-resolution of the settings path.
     pub fn canonical_work_folder(&self) -> Option<&std::path::Path> {
         self.root.as_deref()
@@ -852,6 +896,14 @@ impl Startup {
 
     /// Transfer the owner only after `check_ready` and fallible listener setup succeed.
     fn into_handle(self, ready: ReadyDriver) -> lifecycle::Handle {
+        self.into_handle_with_files(ready, None)
+    }
+
+    fn into_handle_with_files(
+        self,
+        ready: ReadyDriver,
+        files: Option<crate::prompt_file_protocol::TaskFiles>,
+    ) -> lifecycle::Handle {
         let wire = Wire {
             owner: self.owner,
             events: ready.events,
@@ -873,6 +925,7 @@ impl Startup {
                     bot: changes.bot,
                 },
                 self.launched.continuing,
+                files,
             ),
             None => lifecycle::spawn_known(
                 wire,
@@ -880,6 +933,7 @@ impl Startup {
                 self.root,
                 ready.session,
                 self.launched.continuing,
+                files,
             ),
         }
     }

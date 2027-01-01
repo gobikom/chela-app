@@ -59,6 +59,20 @@ it("waits for a valid snapshot, matches a receipt, and reconnects without replay
   manager.close();
 });
 
+it("binds only a new task to its opaque attachment draft", () => {
+  const socket = new Socket();
+  const manager = connectManager({ token: "fixture", update: vi.fn(), open: () => socket as unknown as WebSocket });
+  socket.frame({ type: "snapshot", tasks: [] });
+  const attachmentDraft = `draft:${"a".repeat(32)}`;
+  expect(manager.create({ folder: "~/work", attachmentDraft })).toBe(true);
+  const command = JSON.parse(socket.sent[0]!);
+  expect(command).toEqual({ type: "create", request: expect.any(String), folder: "~/work", attachment_draft: attachmentDraft });
+  socket.frame({ type: "result", operation: "create", id: command.request, disposition: "denied" });
+  expect(manager.create({ continueChat: "b".repeat(32), attachmentDraft })).toBe(true);
+  expect(JSON.parse(socket.sent[1]!)).not.toHaveProperty("attachment_draft");
+  manager.close();
+});
+
 it("retires silent sockets and never replays a command with an unknown outcome", () => {
   vi.useFakeTimers();
   const sockets: Socket[] = [];

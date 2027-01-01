@@ -88,7 +88,7 @@ export function ModelChip({ disabled = false, openRequest = false, onOpened }: {
                 <span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full border border-control peer-checked:border-ring peer-checked:before:h-2 peer-checked:before:w-2 peer-checked:before:rounded-full peer-checked:before:bg-ring" />
                 <span id={`${id}-${model.id}-n`} className="min-w-0 leading-[1.35]">
                   <span className="block truncate font-semibold">{modelLabel(model.id)}</span>
-                  <span className="block truncate text-xs text-muted">{t(`ai.provider.${model.provider}`)}</span>
+                  <span className="block truncate text-xs text-muted">{t(`ai.provider.${model.provider}`)}{model.pictures === true ? ` · ${t("model.sees_pictures")}` : ""}</span>
                 </span>
               </label>
             ))}

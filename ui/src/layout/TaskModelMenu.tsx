@@ -47,7 +47,7 @@ function TaskUsage() {
   );
 }
 
-type Row = { id: string; provider: Provider };
+type Row = { id: string; provider: Provider; pictures?: boolean };
 
 /** Provides `SwitchModelContext`. `send` writes the `set_model`; it is not given to anything else. */
 export function SwitchModelProvider({ send, children }: { send: (model: string) => void; children: ReactNode }) {
@@ -110,6 +110,7 @@ export function TaskModelMenu({ model, provider, start, lockedReason }: { model:
   const queued = lined ?? sent;
   const inLine = useQueueState((q) => messagesWaiting(q.items) > 0);
   const helpers = useOwner((s) => s.helpers.length > 0);
+  const activePictures = useOwner((s) => s.taskInfo?.pictures);
   const chip = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -161,7 +162,7 @@ export function TaskModelMenu({ model, provider, start, lockedReason }: { model:
                 <RadioRow key={row.id} title={row.id} checked={row.id === model} blocked={off} tabIndex={row.id === (model ?? rows[0]?.id) ? 0 : -1}
                   aria-describedby={off ? `${id}-new` : undefined} onClick={() => choose(row)}
                   icon={row.provider !== "other" && <ProviderTile letter={PROVIDER_LETTER[row.provider]} />}
-                  name={modelLabel(row.id)} note={company(row.provider)}
+                  name={modelLabel(row.id)} note={[company(row.provider), (row.id === model ? activePictures ?? row.pictures : row.pictures) === true ? t("model.sees_pictures") : ""].filter(Boolean).join(" · ")}
                   tag={off && !lockedReason ? <Badge tone="inert">{t("model.new_only")}</Badge>
                     : row.id === queued && row.id !== model ? <Badge>{t(inLine ? "queue.after_waiting" : "model.after_reply")}</Badge>
                       : row.id === model ? <span className="sr-only">{t("model.in_use")}</span> : null} />
