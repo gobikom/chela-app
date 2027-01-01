@@ -3,9 +3,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "../i18n";
+import en from "../i18n/en.json";
 import { TaskOwner } from "../bridge/owner";
 import { createTaskStore, type ApprovalAsk } from "../bridge/store";
-import { ACTION_HEAD, ACTION_LIMIT, ACTION_TAIL, ARMING_MS, ApprovalCard, SHOW_APPROVAL_DETAILS, actionView, plainCommand } from "./ApprovalCard";
+import { ACTION_HEAD, ACTION_LIMIT, ACTION_TAIL, ARMING_MS, ApprovalCard, SHOW_APPROVAL_DETAILS, actionView, plainCommand, revealApproval } from "./ApprovalCard";
 
 const store = createTaskStore();
 const wrapper = ({ children }: { children: ReactNode }) => <TaskOwner store={store}>{children}</TaskOwner>;
@@ -205,7 +206,7 @@ describe("ApprovalCard", () => {
   it("Allow sends exactly the once reply, bound to the card's nonce, disables the buttons and Show, and says sending", async () => {
     withDetails();
     expect(screen.getByRole("heading", { level: 3 })).toBeVisible();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
     await userEvent.click(screen.getByRole("button", { name: "Allow" }));
     expect(send.mock.calls).toEqual([[reply("once")]]);
     expect(store.getState().answering).toBe("a1");
@@ -488,6 +489,24 @@ describe("ApprovalCard", () => {
       expect(top).toBe(292);
     });
 
+    it.each([
+      ["fit under the usual gap", 380, 292],
+      ["fit only with a smaller gap", 396, 296],
+      ["do not fit", 420, 292],
+    ])("answers that %s: the command stands where both show, when they can", (_what, span, expected) => {
+      const log = document.createElement("div");
+      const card = document.createElement("div");
+      card.innerHTML = "<div data-command-box></div><div data-approval-answers></div>";
+      const rect = (top: number, bottom: number) => () => ({ top, bottom }) as DOMRect;
+      let top = 0;
+      Object.defineProperty(log, "scrollTop", { get: () => top, set: (value: number) => { top = value; } });
+      log.getBoundingClientRect = rect(0, 400);
+      card.children[0]!.getBoundingClientRect = rect(300, 360);
+      card.children[1]!.getBoundingClientRect = rect(300 + span - 30, 300 + span);
+      revealApproval(log, card);
+      expect(top).toBe(expected);
+    });
+
     it("closed details: clicking Allow still answers", async () => {
       withDetails();
       await userEvent.click(screen.getByRole("button", { name: "Hide the actual command" }));
@@ -509,6 +528,8 @@ describe("ApprovalCard", () => {
       await userEvent.keyboard("{Control>}{Enter}{/Control}");
       expect(send).not.toHaveBeenCalled();
       expect(top).toBe(492);
+      // Said to those who cannot see the scroll.
+      expect(document.querySelector('[role="status"][data-approval-revealed]')).toHaveTextContent(en["approval.revealed"]);
       // Now the command box is fully inside the log: the shortcut works as before.
       await userEvent.keyboard("{Control>}{Enter}{/Control}");
       expect(send.mock.calls).toEqual([[reply("once")]]);

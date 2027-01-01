@@ -1717,8 +1717,27 @@ describe("Allow all warning and the model after a failed retry", () => {
     expect(warned({ name: "agent", detail: { kind: "agent" } })).toBe(true);
     expect(warned({ name: "something" })).toBe(true);
     expect(warned({ name: "read", detail: { kind: "read", subject: "a.txt" } })).toBe(false);
+    expect(warned({ name: "edit", detail: { kind: "edit", subject: "a.txt" } })).toBe(false);
     // Changed while the page was away: it cannot know.
     expect(warned({ name: "read", detail: { kind: "read", subject: "a.txt" } }, (s) => s.getState().setConnection("connecting"))).toBe(true);
+  });
+
+  it.each([
+    ["an unreadable frame", (s: ReturnType<typeof createTaskStore>) => s.getState().drop("unreadable"), true],
+    ["a helper that goes on", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "helper_progress", helper: 1, tools: 2, last: "read", elapsed_secs: null }), true],
+    ["work in the background", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "background", state: "ready", items: [{ kind: "command", id: "b1", label: "sleep", started_ms: 1 }], queued: 0, omitted: 0 } as never), true],
+    ["an empty background list", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "background", state: "ready", items: [], queued: 0, omitted: 0 } as never), false],
+    ["the same level told again", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "safety", changeable: true, level: ALL, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false } as never), false],
+  ] as const)("leaving Allow all after %s: the warning shows = %s", (_what, during, expected) => {
+    const s = createTaskStore();
+    s.getState().apply(info("workspace-write"));
+    s.getState().apply({ type: "safety", changeable: true, level: EDIT, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false } as never);
+    s.getState().apply({ type: "turn_started" });
+    s.getState().apply({ type: "helper_started", helper: 1, kind: "explore", model: null } as never);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+    during(s);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(s.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(expected);
   });
 
   it("keeps the model change open after a failed retry, so Go back is offered again", () => {

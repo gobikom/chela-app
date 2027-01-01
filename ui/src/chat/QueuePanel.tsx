@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useOwner, useOwnerStore } from "../bridge/owner";
-import { messagesWaiting, queueOf, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
+import { queueOf, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
 import { firstMessage, safetyLine, same, type Level } from "../bridge/queue-reducer";
 import { SentFiles } from "../layout/AttachFiles";
 import { modelLabel } from "../layout/model-choice";
@@ -86,25 +86,13 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
   const applying = useQueueState((q) => q.applying);
   const said = useQueueState((q) => q.said);
   const open = useOwner((s) => s.connection === "open" && s.stopped === null);
-  const waitingCount = useQueueState((q) => messagesWaiting(q.items));
   const sentHere = useOwner((s) => s.messages.filter((m) => m.role === "user").length);
   // The count left by the page before this one. A view drawn again while its messages still wait lost nothing.
   const storedCount = useRef<number | null>(null);
   const sentBefore = useRef(sentHere);
   const [reloadCount, setReloadCount] = useState(0);
   const [clearAsk, setClearAsk] = useState(false);
-  // A count from before this page loaded is shown once and then cleared; only the number was kept.
-  useEffect(() => {
-    if (storedCount.current === null) storedCount.current = messagesWaiting(queue.store.getState().items) > 0 ? 0 : readWaitingCount(composer);
-    const n = storedCount.current;
-    if (n > 0) {
-      clearWaitingCount(composer);
-      setReloadCount(n);
-    }
-  }, [composer, queue]);
-  // Once the person has written again, the notice has done its work.
-  useEffect(() => { if (sentHere > sentBefore.current) setReloadCount(0); }, [sentHere]);
-  useEffect(() => { writeWaitingCount(composer, waitingCount); }, [composer, waitingCount]);
+  const clearButton = useRef<HTMLElement | null>(null);
   const level = useOwner((s) => s.safety?.level ?? null);
   const name = useLevelName();
   const actions = useSafetyActions();
@@ -133,6 +121,23 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
     (button ?? document.getElementById(composer))?.focus();
   });
   const count = items.filter((item) => item.kind === "message").length;
+  const countBefore = useRef(count);
+  // A count from before this page loaded is shown once and then cleared; only the number was kept.
+  useEffect(() => {
+    if (storedCount.current === null) storedCount.current = countBefore.current > 0 ? 0 : readWaitingCount(composer);
+    const n = storedCount.current;
+    if (n > 0) {
+      clearWaitingCount(composer);
+      setReloadCount(n);
+    }
+  }, [composer]);
+  // Once the person has written again, whether it was sent or waits, the notice has done its work.
+  useEffect(() => {
+    if (sentHere > sentBefore.current || count > countBefore.current) setReloadCount(0);
+    countBefore.current = count;
+  }, [sentHere, count]);
+  // What is counted is what is shown as waiting, a held first message too.
+  useEffect(() => { writeWaitingCount(composer, count); }, [composer, count]);
   const clearAll = () => {
     focusNext.current = "composer";
     setClearAsk(false);
@@ -140,7 +145,8 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
   };
   // Fewer than two are left (one was removed meanwhile): the question is over, and does not come back with the next message.
   if (clearAsk && count < 2) setClearAsk(false);
-  const askClear = () => {
+  const askClear = (event: MouseEvent<HTMLButtonElement>) => {
+    clearButton.current = event.currentTarget;
     if (count >= 2) setClearAsk(true);
     else clearAll();
   };
@@ -282,17 +288,17 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
           </Card>
         </div>
       )}
-      {clearAsk && <ClearAllDialog count={count} onKeep={() => setClearAsk(false)} onClear={clearAll} />}
+      {clearAsk && <ClearAllDialog count={count} opener={clearButton.current} onKeep={() => setClearAsk(false)} onClear={clearAll} />}
     </>
   );
 }
 
 /** Clear all asks first when two or more messages wait; Cancel has the first focus and Esc keeps them. */
-function ClearAllDialog({ count, onKeep, onClear }: { count: number; onKeep: () => void; onClear: () => void }) {
+function ClearAllDialog({ count, opener, onKeep, onClear }: { count: number; opener: HTMLElement | null; onKeep: () => void; onClear: () => void }) {
   const { t } = useTranslation();
   const id = useId();
   return (
-    <Dialog labelledBy={`${id}-title`} describedBy={`${id}-what`} onClose={onKeep}>
+    <Dialog labelledBy={`${id}-title`} describedBy={`${id}-what`} opener={opener} onClose={onKeep}>
       <div className="flex flex-col gap-3 p-5" onKeyDown={(event) => { if (event.repeat && event.key === "Enter") event.preventDefault(); }}>
         <h2 id={`${id}-title`} className="m-0 text-lg font-bold">{t("queue.clear_title")}</h2>
         <p id={`${id}-what`} className="m-0 text-13.5">{t("queue.clear_body", { count })}</p>

@@ -237,6 +237,14 @@ describe("a chat chela can carry on", () => {
     await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 7 · \u2068Weekly report\u2069/ })).toHaveAttribute("aria-selected", "true"));
   });
 
+  it("tells the safety copy of an untitled chat the number it kept", async () => {
+    host([chat({ number: 7, name: null })]);
+    const it_ = app();
+    await openChat();
+    await carryOn(it_);
+    await waitFor(() => expect(vi.mocked(labelHistory).mock.calls.filter(([id]) => id === H).at(-1)).toEqual([H, 7, null]));
+  });
+
   it("keeps the one row under the chat's id even before the task has said it", async () => {
     const it_ = app();
     await openChat();

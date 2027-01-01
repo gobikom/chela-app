@@ -560,11 +560,13 @@ it("a restored chat that is too long to keep is not labelled restored in its row
   expect(huge).not.toHaveTextContent(en["recover.row_note"]);
   expect(huge).not.toHaveTextContent("(restored)");
   expect(huge!.querySelector("[data-recovered-note]")).toBeNull();
-  expect(huge).not.toHaveTextContent(/Last active/);
+  // Nobody closed it: the app was closed.
+  expect(huge).toHaveTextContent(/Last active/);
+  expect(huge).not.toHaveTextContent(/Closed/);
   await userEvent.click(huge!);
   const view = document.querySelector("[data-closed-view]") as HTMLElement;
-  expect(view.querySelector("[data-closed-too-long]")).not.toBeNull();
-  expect(view.querySelector("[data-closed-too-long-crash]")).toHaveTextContent(en["recover.too_long"]);
+  expect(view.querySelector("[data-closed-too-long]")).toHaveTextContent(en["recover.too_long"]);
+  expect(view).not.toHaveTextContent(en["closed.too_long"]);
   expect(view.querySelector("[data-recover-chat-notice]")).toBeNull();
   expect(view).not.toHaveTextContent(en["recover.chat_body"]);
   expect(view.querySelector("h1")).not.toHaveTextContent("(restored)");

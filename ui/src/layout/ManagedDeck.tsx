@@ -550,7 +550,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       syncLabel(id);
     });
   }, [syncLabel]);
-  useEffect(() => { tasks.forEach((task) => syncLabel(task.task)); }, [tasks, labels, syncLabel]);
+  useEffect(() => { tasks.forEach((task) => syncLabel(task.task)); }, [tasks, labels, keptNumbers, syncLabel]);
   // What a task looked like while open, as the close path needs it. Closed mid-turn: the reply being written is cut off, and says so like any
   // other interrupted reply.
   const drainingCloses = useRef(new Set<TaskId>());

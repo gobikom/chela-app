@@ -348,7 +348,7 @@ function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { ta
                   {task.recovered === true && <span className="text-xs text-muted" data-recovered-note>{t("recover.row_note")}</span>}
                 </span>
                 {task.source !== "closed" && importedParts(task).title !== null && <Badge tone="neutral" className="shrink-0" data-closed-source>{t(task.source === "imported-codex" ? "chat.codex" : "chat.claude_code")}</Badge>}
-                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.recovered === true ? "recover.last_active" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: lastActive(task.closedAt) })}</span>
+                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.recovered === true || task.recoveredTooLong === true ? "recover.last_active" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: lastActive(task.closedAt) })}</span>
                 {task.unsaved && <Badge tone="warn" className="shrink-0">{t("closed.unsaved")}</Badge>}
                 <Badge tone="accent" className="shrink-0">{t("home.closed.open")}</Badge>
               </button>

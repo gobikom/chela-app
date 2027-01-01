@@ -81,7 +81,7 @@ export function DetailView({ id }: { id: string }) {
     return () => { if (chelaShown.current) seen.add(id); };
   }, [id, seenRefusals]);
   const cantContinue = list !== null && !(list.state === "finished" && list.driver === "none")
-    && (list.folderRefused || refused === "folder_settings" || (chelaRefused && !forgiven));
+    && (list.folderRefused || refused === "folder_settings" || (chelaRefused && !forgiven && !starting));
   // The button pressed goes away with the refusal (or earlier, as the run starts): focus moves to why, unless it is
   // already somewhere else.
   const why = useRef<HTMLDivElement>(null);
@@ -92,6 +92,7 @@ export function DetailView({ id }: { id: string }) {
     if (document.activeElement === null || document.activeElement === document.body) why.current?.focus();
   }, [cantContinue]);
   const goOn = () => {
+    if (acting) return;
     pressed.current = true;
     setForgiven(false);
     seenRefusals.current.delete(id);
@@ -163,7 +164,8 @@ export function DetailView({ id }: { id: string }) {
   const startingUp = starting && stopped;
   const progress = t("jobs.run.progress", { n: done, m: total });
   // A list's folder can't be changed, so a refused Continue has its own words, whether the app or chela refused.
-  const runProblem = cantContinue ? "folder_settings" : list.runProblem === "folder_settings" ? null : list.runProblem;
+  // The last run's problem is old news while a new one starts.
+  const runProblem = startingUp ? null : cantContinue ? "folder_settings" : list.runProblem === "folder_settings" ? null : list.runProblem;
   const retry = list.jobs.filter((job) => job.status === "failed" || job.status === "stuck" || job.status === "cancelled");
   const intro = [folderLabel(list.folder, t), finished ? t("jobs.lists.finished") : progress, atOnceLabel(list.atOnce, t), modelLabel(list.model)].join(" · ");
   const anew = () => {

@@ -1,14 +1,15 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { TaskOwner } from "../bridge/owner";
 import { queueOf } from "../bridge/queue";
 import { createTaskStore } from "../bridge/store";
 import i18n from "../i18n";
+import en from "../i18n/en.json";
 import { FieldArea } from "../ui/Field";
 import { QueuePanel } from "./QueuePanel";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); sessionStorage.clear(); });
 
 it("only renders Send now for eligible rows and passes the selected row ID", async () => {
   await i18n.changeLanguage("en");
@@ -97,6 +98,45 @@ it("does not say messages were lost to a reload when the view is only drawn agai
   expect(screen.getAllByRole("listitem")).toHaveLength(2);
   expect(document.querySelector("[data-queue-reload]")).toBeNull();
   sessionStorage.clear();
+});
+
+it("counts a held first message as waiting, and the reload notice goes once the person writes into the queue", async () => {
+  await i18n.changeLanguage("en");
+  sessionStorage.clear();
+  const store = createTaskStore();
+  const queue = queueOf(store);
+  queue.addFirst("first of the task", undefined, null);
+  queue.store.setState({ paused: "stopped" });
+  const view = <TaskOwner store={store}><QueuePanel composer="composer" fits={() => true} /></TaskOwner>;
+  render(view).unmount();
+  expect(Object.keys(sessionStorage).map((key) => sessionStorage.getItem(key))).toEqual(["1"]);
+  // Drawn again with the message still there: nothing was lost.
+  render(view).unmount();
+  expect(document.querySelector("[data-queue-reload]")).toBeNull();
+  // A new page: the message is gone.
+  const fresh = createTaskStore();
+  render(<TaskOwner store={fresh}><QueuePanel composer="composer" fits={() => true} /></TaskOwner>);
+  expect(document.querySelector("[data-queue-reload]")).toHaveTextContent(en["queue.reload_lost_one"]);
+  act(() => { queueOf(fresh).add("written again", []); });
+  expect(document.querySelector("[data-queue-reload]")).toBeNull();
+  sessionStorage.clear();
+});
+
+it("gives the focus back to Clear all when a click did not put it there", async () => {
+  await i18n.changeLanguage("en");
+  const store = createTaskStore();
+  const queue = queueOf(store);
+  queue.add("one", []);
+  queue.add("two", []);
+  queue.store.setState({ paused: "stopped" });
+  render(<TaskOwner store={store}><QueuePanel composer="composer" fits={() => true} /></TaskOwner>);
+  const clear = screen.getByRole("button", { name: en["queue.clear"] });
+  // Safari does not focus a button that is clicked.
+  fireEvent.click(clear);
+  expect(screen.getByRole("dialog")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(clear).toHaveFocus();
 });
 
 it.each([

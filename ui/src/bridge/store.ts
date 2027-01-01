@@ -678,6 +678,8 @@ const hasMonitor = (info: BackgroundInfo | null) => info !== null && info.state 
 /** Set the background snapshot; the card stays once this chat has had a monitor. */
 const applyBackground = (s: State, next: BackgroundInfo | null): Partial<State> => ({
   background: next,
+  // Work in the background while Allow all is on: a warning too many is better than one too few.
+  ...(s.allowAllWatched !== null && next !== null && next.items.length + next.omitted > 0 && { allowAllCommand: true }),
   ...(hasMonitor(next) && !s.backgroundSeen ? { backgroundSeen: true as const } : {}),
 });
 
@@ -981,7 +983,7 @@ export function createTaskStore(): TaskStore {
     skillFailed: (id) => set((s) => (s.skillOut?.id === id ? { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" } } : {})),
     noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
     noteAnswer: (id) => set((s) => (s.asks.some((ask) => ask.id === id) ? { answering: id } : {})),
-    drop: () => set((s) => ({ error: "bad_frame", endDue: s.running || s.endDue, ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()) })),
+    drop: () => set((s) => ({ error: "bad_frame", endDue: s.running || s.endDue, ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()), ...(s.allowAllWatched === true && { allowAllWatched: false as const }) })),
     apply: (event, now = Date.now()) =>
       set((s) => {
         switch (event.type) {
@@ -1228,6 +1230,8 @@ export function createTaskStore(): TaskStore {
             // Only a running helper has progress; a late report for one that ended is ignored.
             return s.helpers.some((h) => h.number === event.helper && h.status === "running") ? {
               helpers: s.helpers.map((h) => (h.number === event.helper ? { ...h, tools: event.tools, last: event.last } : h)),
+              // A helper started before Allow all goes on under it, and only its last tool is told: any of them may have been a command.
+              ...(s.allowAllWatched !== null && { allowAllCommand: true }),
             } : {};
           case "helper_answer":
             // The answer of a helper this task knows; the first one stands.

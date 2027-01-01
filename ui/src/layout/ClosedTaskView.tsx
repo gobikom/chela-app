@@ -207,7 +207,6 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         <p role="status" data-closed-remove-failed className={removeFailed ? "m-0 text-13 text-warn" : "sr-only"}>{removeFailed ? t("closed.remove_failed") : ""}</p>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
         {task.cut === true && <p className="text-13 text-muted" data-closed-cut>{t("closed.cut")}</p>}
-        {task.recoveredTooLong === true && <p className="text-13 text-muted" data-closed-too-long-crash>{t("recover.too_long")}</p>}
         {/* A chat kept from when the app closed (#488): what was kept, and what was not. Static text, no focus move; the last reply keeps its own "may be incomplete" line. */}
         {task.recovered === true && (
           <Notice data-recover-chat-notice as="section" tone="info" icon="info" title={t("recover.chat_title")}>
@@ -227,7 +226,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
               </div>
             )
             : task.messages === null
-            ? <Card as="p" pad="sm" size="13" tone="muted" data-closed-too-long>{t("closed.too_long")}</Card>
+            ? <Card as="p" pad="sm" size="13" tone="muted" data-closed-too-long>{t(task.recoveredTooLong === true ? "recover.too_long" : "closed.too_long")}</Card>
             : <ul id={`${FIND_ID}-log`} aria-label={t(imported ? "closed.log_imported" : "closed.log")} className="m-0 flex list-none flex-col gap-2.5 p-0">{task.messages.map((message) => <Bubble key={message.id} message={message} source={task.source} />)}</ul>}
         </div>
       </div>

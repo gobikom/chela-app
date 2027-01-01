@@ -196,6 +196,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   lost.current = onFocusLost;
   const root = useRef<HTMLElement>(null);
   const revealOnOpen = useRef(false);
+  const [shownFirst, setShownFirst] = useState(false);
 
   // Each card arms itself after it mounts: Chat keys it by ask id, so the next ask is a new card and arms again.
   useEffect(() => {
@@ -272,6 +273,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       const box = section?.querySelector<HTMLElement>("[data-command-box]");
       if (section && log && box && !fullyInside(box, log)) {
         revealApproval(log, section);
+        setShownFirst(true);
         return;
       }
     }
@@ -340,6 +342,8 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
         <span className={sending || stopping ? "text-13 text-muted" : "sr-only"}>
           {sending ? t("approval.sending") : stopping ? t("approval.stopping") : ""}
         </span>
+        {/* The first press only scrolled: said to those who cannot see it move. Mounted from the start, so it is announced. */}
+        <span role="status" className="sr-only" data-approval-revealed>{shownFirst && !blocked ? t("approval.revealed") : ""}</span>
         <span className="grow" />
         <Button variant="danger" className="whitespace-nowrap" aria-disabled={blocked || undefined} aria-keyshortcuts={shortcuts.deny.aria} onClick={() => answer("reject")}>
           {t("approval.deny")} <Kbd>Esc</Kbd>

@@ -72,7 +72,7 @@ describe("Skills on/off switches (#225, option A)", () => {
     expect(screen.getByText(en["skills.sw.global_note"])).toBeVisible();
     const hidden = screen.getByText(en["skills.sw.hidden_other"].replace("{{count}}", "2"));
     expect(hidden).toBeVisible();
-    expect(hidden).toHaveTextContent("Rename their files or folders");
+    expect(hidden).toHaveTextContent("rename their files or folders");
   });
 
   it("built-in skills have no switch: a lock, 'Always on' and one line of why", async () => {
