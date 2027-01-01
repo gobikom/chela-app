@@ -252,7 +252,7 @@ impl Reply {
     }
 }
 
-fn failed(error: HistoryError) -> Reply {
+pub(crate) fn failed(error: HistoryError) -> Reply {
     match error {
         HistoryError::Unavailable => Reply::Unavailable,
         HistoryError::NotSaved => Reply::NotSaved,

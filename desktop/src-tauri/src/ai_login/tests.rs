@@ -170,6 +170,16 @@ fn pid_of(rig: &Rig, name: &str) -> i32 {
         .unwrap()
 }
 
+/// The quit worker's wait: it ends with the last sign-in, or at its limit while one is still there.
+#[test]
+fn the_wait_for_sign_ins_ends_with_the_last_one_or_at_its_limit() {
+    static RUNNING: AtomicUsize = AtomicUsize::new(1);
+    assert!(!wait_until_none(&RUNNING, Duration::ZERO));
+    let waiter = std::thread::spawn(|| wait_until_none(&RUNNING, Duration::from_secs(600)));
+    RUNNING.store(0, Ordering::SeqCst);
+    assert!(waiter.join().unwrap());
+}
+
 // ---- parsing ---------------------------------------------------------------------------------------------------------
 
 fn parse(text: &str) -> Option<Line> {

@@ -4,9 +4,9 @@
 //! token file for the scan and test markers; the token is never printed.
 //! Invariant (vi), C2b: one attempt owns the stop capability through `Life`, on the main
 //! thread; a terminal event records the end first, then stops what it took (bounded OS wait).
-#[cfg(target_os = "macos")]
-use crate::shutdown::Exit;
 use crate::shutdown::SHUTDOWN;
+#[cfg(target_os = "macos")]
+use crate::shutdown::{Exit, STOP_WAIT_LIMIT};
 use crate::{
     diag::{self, Notice},
     life::{Activated, Life, Stop},
@@ -2385,15 +2385,12 @@ fn begin_stop(handle: &AppHandle) -> impl FnOnce(&AppHandle) -> bool + Send + 's
     smoke_reveal_cutoff("Quit wait", Some(cutoff));
     let stopping = bridge.begin_stop();
     move |handle: &AppHandle| {
+        crate::ai_login::wait();
         handle
             .state::<Bridge>()
             .end_stop(stopping, cutoff, report_stop)
     }
 }
-
-/// Longer than [`EXIT_WAIT`]: the stop keeps to its own limit, this only bounds a stop that did not.
-#[cfg(target_os = "macos")]
-const STOP_WAIT_LIMIT: Duration = Duration::from_secs(12);
 
 /// Gone at once to the person: the wait that follows leaves no frozen window.
 #[cfg(target_os = "macos")]
@@ -2435,10 +2432,13 @@ pub(crate) fn chat_destroyed(handle: &AppHandle) {
 }
 
 /// macOS `Exit`: nothing can be held any more (`terminate:` from the Dock, or a logout), so a running stop is waited
-/// for here, then whatever it did not cover is stopped.
+/// for here, then whatever it did not cover is stopped. An exit that already ran out of time does neither again.
 #[cfg(target_os = "macos")]
 pub(crate) fn exiting(handle: &AppHandle) {
     hide_windows(handle);
+    if SHUTDOWN.gave_up() {
+        return;
+    }
     SHUTDOWN.wait(STOP_WAIT_LIMIT);
     stop(handle);
 }

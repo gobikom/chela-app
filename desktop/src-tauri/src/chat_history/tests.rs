@@ -572,6 +572,104 @@ fn history_cost_of_fifty_large_chats() {
     assert_eq!(files, 50);
 }
 
+/// A save that runs while Remove's disk work is off the history lock cannot bring the chat back.
+#[test]
+fn a_save_during_a_remove_is_refused_and_the_chat_stays_gone() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    let job = store.remove_begin(&mut st, &id(1)).unwrap();
+    let mut late = closed(1, 11);
+    late.messages = vec![message(Role::User, "late")];
+    assert_eq!(
+        store.put(&mut st, &late),
+        Err(HistoryError::Stale),
+        "a slow save during Remove is dropped"
+    );
+    let part = super::resume::PagePart {
+        whole: true,
+        prompt_ids: vec![None],
+        unsure_prompt_ids: Default::default(),
+    };
+    assert_eq!(
+        store.put_part(&mut st, &late, &part, |_| None),
+        Err(HistoryError::Stale),
+        "the journaled close path is refused too"
+    );
+    let disk = job.disk();
+    job.finish(&mut st, disk).unwrap();
+    assert!(!store.path(&id(1)).exists());
+    assert_eq!(store.put(&mut st, &closed(1, 12)), Err(HistoryError::Stale));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_remove_clears_its_mark_so_a_later_save_still_works() {
+    if is_root() {
+        return;
+    }
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    let stuck = stuck_bad_copy(&store, 1);
+    let job = store.remove_begin(&mut st, &id(1)).unwrap();
+    assert!(st.removing.contains(&id(1)));
+    let disk = job.disk();
+    assert_eq!(job.finish(&mut st, disk), Err(HistoryError::NotRemoved));
+    assert!(!st.removing.contains(&id(1)));
+    let mut again = closed(1, 11);
+    again.messages = vec![message(Role::User, "refreshed")];
+    store.put(&mut st, &again).unwrap();
+    release(&stuck);
+}
+
+/// A removal that died on its way keeps its mark, so nothing brings the chat back, and can be asked for again.
+#[test]
+fn a_removal_that_never_finished_can_be_tried_again() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    drop(store.remove_begin(&mut st, &id(1)).unwrap());
+    assert_eq!(store.put(&mut st, &closed(1, 11)), Err(HistoryError::Stale));
+    store.remove(&mut st, &id(1)).unwrap();
+    assert!(!store.path(&id(1)).exists());
+    assert!(st.removing.is_empty());
+}
+
+/// A save from before Clear is stale while Clear's disk work is off the lock; the new generation saves after.
+#[test]
+fn a_clear_takes_its_generation_before_the_disk_work() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    let seen = st.generation();
+    let job = store.clear_begin(&mut st);
+    let late = command::handle(
+        &store,
+        &mut st,
+        command::Request::Put {
+            entry: closed(1, 11),
+            generation: seen,
+            part: None,
+        },
+    );
+    assert_eq!(late.code(), "stale");
+    let outcome = job.disk(|| None, || {});
+    job.finish(&mut st, outcome).unwrap();
+    assert!(!store.path(&id(1)).exists());
+    let generation = st.generation();
+    let saved = command::handle(
+        &store,
+        &mut st,
+        command::Request::Put {
+            entry: closed(2, 12),
+            generation,
+            part: None,
+        },
+    );
+    assert_eq!(saved.code(), "saved");
+}
+
 /// B13
 #[test]
 fn remove_deletes_and_refuses_late_put() {
@@ -1109,6 +1207,36 @@ fn a_partial_clear_records_only_what_it_deleted_and_still_moves_the_generation()
     release(&stuck);
     store.clear(&mut st).unwrap();
     assert!(names(&store.dir()).is_empty());
+}
+
+/// The chats went, but the writer could not delete all of its own files: Clear does not claim that it did.
+#[test]
+fn a_clear_whose_journals_could_not_all_go_fails() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    assert_eq!(
+        store.clear_with(&mut st, || Some(false), || {}),
+        Err(HistoryError::NotSaved)
+    );
+    assert!(!store.path(&id(1)).exists());
+    store.clear_with(&mut st, || Some(true), || {}).unwrap();
+}
+
+/// The list was read again while Clear was still deleting: what it remembers of those chats goes when Clear ends.
+#[test]
+fn a_list_read_during_a_clear_is_forgotten_when_it_ends() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store
+        .put(&mut st, &imported(1, Source::ImportedCodex, Some(ORIGIN)))
+        .unwrap();
+    let job = store.clear_begin(&mut st);
+    store.scan(&mut st).unwrap();
+    assert!(!origins_in(&st).is_empty(), "the list was read again");
+    let outcome = job.disk(|| Some(true), || {});
+    job.finish(&mut st, outcome).unwrap();
+    assert!(origins_in(&st).is_empty());
 }
 
 #[test]

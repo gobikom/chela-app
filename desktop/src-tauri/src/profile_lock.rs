@@ -20,7 +20,18 @@ pub(crate) enum Acquired {
 /// The held lock. Dropping it releases it.
 pub(crate) struct ProfileLock {
     #[cfg(unix)]
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+/// Unlocks by name: closing alone leaves the lock with any process that is between fork and exec at
+/// that moment, because it still holds a copy of the descriptor.
+#[cfg(unix)]
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `file` is still open here.
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 /// `<parent>/<name>.lock` of the config folder, resolved first so a symlinked profile and its real
@@ -65,7 +76,7 @@ pub(crate) fn acquire(config_dir: &Path) -> Acquired {
     };
     // SAFETY: `file` is an open descriptor owned by this function for the whole call.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Acquired::Held(ProfileLock { _file: file });
+        return Acquired::Held(ProfileLock { file });
     }
     match std::io::Error::last_os_error().kind() {
         std::io::ErrorKind::WouldBlock => Acquired::Busy,
@@ -107,6 +118,21 @@ mod tests {
         assert!(!config.exists());
         drop(first);
         assert!(matches!(acquire(&config), Acquired::Held(_)));
+    }
+
+    /// What a spawn elsewhere in the process does between fork and exec: a copy of the descriptor lives on.
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_lock_is_free_even_while_a_copy_of_its_descriptor_is_open() {
+        let base = tempfile::tempdir().unwrap();
+        let config = base.path().join("app");
+        let Acquired::Held(first) = acquire(&config) else {
+            panic!("first lock");
+        };
+        let copy = first.file.try_clone().unwrap();
+        drop(first);
+        assert!(matches!(acquire(&config), Acquired::Held(_)));
+        drop(copy);
     }
 
     #[cfg(unix)]

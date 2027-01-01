@@ -319,6 +319,9 @@ pub(crate) struct State {
     index: Option<BTreeMap<String, Meta>>,
     /// Chats restored at this launch from the open-chat journal (#488), in memory only: the page says so once.
     restored: Vec<String>,
+    /// Ids whose chat is being deleted right now (Remove's disk work runs off the lock): a save for one is
+    /// refused as stale until it is done, and a failed delete clears it again.
+    removing: BTreeSet<String>,
 }
 
 impl State {
@@ -329,6 +332,7 @@ impl State {
             generation: 0,
             index: None,
             restored: Vec::new(),
+            removing: BTreeSet::new(),
         }
     }
 
@@ -414,8 +418,129 @@ pub(crate) struct Listing {
     pub(crate) entries: Vec<Entry>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Store {
     data: PathBuf,
+}
+
+/// Remove's disk work, done outside the history lock; the claim stays held until [`Self::finish`].
+pub(crate) struct RemoveJob {
+    store: Store,
+    id: String,
+    _claim: resume::Claim,
+}
+
+impl RemoveJob {
+    /// Deletes the journal, links, chat files and what goes beside them. No history lock is held here.
+    pub(crate) fn disk(&self) -> Result<(), HistoryError> {
+        if self.store.ready(false)? {
+            let store = &self.store;
+            let id = &self.id;
+            let bad = store.dir().join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
+            let open = store.dir().join(format!("open-{id}.jsonl"));
+            let open_bad = store.dir().join(format!("open-{id}.jsonl.bad"));
+            // The journal first: a removed chat must not come back from its safety copy.
+            journal::forget(id);
+            store
+                .drop_links_to(id)
+                .map_err(|_| HistoryError::NotRemoved)?;
+            // What continues it goes last: a write on the journal's thread then finds no chat.
+            for path in [store.path(id), bad, open, open_bad, store.engine_path(id)] {
+                Store::remove_entry(&path).map_err(|_| HistoryError::NotRemoved)?;
+            }
+            store.drop_beside(id);
+        }
+        Ok(())
+    }
+
+    /// Records the outcome under the history lock; the claim is kept until this has run.
+    pub(crate) fn finish(
+        self,
+        st: &mut State,
+        disk: Result<(), HistoryError>,
+    ) -> Result<(), HistoryError> {
+        st.removing.remove(&self.id);
+        disk?;
+        st.tombstones.insert(self.id.clone());
+        if let Some(index) = st.index.as_mut() {
+            index.remove(&self.id);
+        }
+        Ok(())
+    }
+}
+
+/// Clear's disk work, done outside the history lock after [`Store::clear_begin`].
+pub(crate) struct ClearJob {
+    store: Store,
+    known: Vec<String>,
+}
+
+/// What Clear's disk work came to.
+pub(crate) struct ClearOutcome {
+    result: Result<(), HistoryError>,
+    tombstones: Vec<String>,
+}
+
+impl ClearJob {
+    /// Stops and deletes the journals, walks the folder and sweeps what arrived meanwhile. No history lock is held.
+    pub(crate) fn disk(
+        &self,
+        stop_all: impl FnOnce() -> Option<bool>,
+        sweep: impl FnOnce(),
+    ) -> ClearOutcome {
+        let (store, known) = (&self.store, self.known.clone());
+        // The writer stops every live journal and deletes the journal and engine files, in order, so a task that starts during Clear gets a
+        // fresh journal that no walk touches. Without a writer there is nothing live and the walk below deletes them.
+        let purged = stop_all();
+        let ready = match store.ready(false) {
+            Ok(ready) => ready,
+            Err(e) => {
+                return ClearOutcome {
+                    result: Err(e),
+                    tombstones: Vec::new(),
+                };
+            }
+        };
+        if !ready {
+            // A chat that is open again is written when its task closes, like any open chat.
+            let tombstones = known.into_iter().filter(|id| !store.claimed(id)).collect();
+            return ClearOutcome {
+                result: Ok(()),
+                tombstones,
+            };
+        }
+        let entries = match std::fs::read_dir(store.dir()) {
+            Ok(entries) => entries,
+            Err(_) => {
+                return ClearOutcome {
+                    result: Err(HistoryError::Unavailable),
+                    tombstones: Vec::new(),
+                };
+            }
+        };
+        let mut local = State::new();
+        let mut walked = store.clear_walk(
+            &mut local,
+            known,
+            entries.map(|e| e.map(|e| e.file_name())),
+            purged.is_none(),
+        );
+        sweep();
+        if purged == Some(false) {
+            walked = Err(HistoryError::NotSaved);
+        }
+        ClearOutcome {
+            result: walked,
+            tombstones: local.tombstones.into_iter().collect(),
+        }
+    }
+
+    /// Applies the outcome under the history lock. The next use rescans the folder.
+    pub(crate) fn finish(self, st: &mut State, outcome: ClearOutcome) -> Result<(), HistoryError> {
+        st.index = None;
+        st.tombstones.extend(outcome.tombstones);
+        outcome.result
+    }
 }
 
 impl Store {
@@ -624,7 +749,7 @@ impl Store {
         persist: impl FnOnce(NamedTempFile, &Path) -> Result<(), NamedTempFile>,
     ) -> Result<(), HistoryError> {
         check(entry)?;
-        if st.tombstones.contains(&entry.id) {
+        if st.tombstones.contains(&entry.id) || st.removing.contains(&entry.id) {
             return Err(HistoryError::Stale);
         }
         self.ready(true)?;
@@ -708,31 +833,27 @@ impl Store {
     /// Deletes both exact paths of a chat (`chat-<id>.json` and its `.json.bad` copy). Only when both are gone is
     /// the id recorded as removed; a failure records nothing, so a later write of the same chat still works.
     pub(crate) fn remove(&self, st: &mut State, id: &str) -> Result<(), HistoryError> {
+        let job = self.remove_begin(st, id)?;
+        let disk = job.disk();
+        job.finish(st, disk)
+    }
+
+    /// First step of Remove, under the history lock: checks the id, holds the chat (so no task starts to carry
+    /// it on) and marks it as being removed so a slow save cannot bring it back while the disk work runs.
+    pub(crate) fn remove_begin(&self, st: &mut State, id: &str) -> Result<RemoveJob, HistoryError> {
         if !valid_id(id) {
             return Err(HistoryError::Invalid);
         }
         // Held while it goes, so no task can start to carry it on. One that already has would write it again at its
         // close, under an id recorded as removed, and what was said would be lost.
-        let _hold = self.claim(id).ok_or(HistoryError::NotRemoved)?;
-        if self.ready(false)? {
-            let bad = self.dir().join(format!("{FILE_PREFIX}{id}{BAD_SUFFIX}"));
-            let open = self.dir().join(format!("open-{id}.jsonl"));
-            let open_bad = self.dir().join(format!("open-{id}.jsonl.bad"));
-            // The journal first: a removed chat must not come back from its safety copy.
-            journal::forget(id);
-            self.drop_links_to(id)
-                .map_err(|_| HistoryError::NotRemoved)?;
-            // What continues it goes last: a write on the journal's thread then finds no chat.
-            for path in [self.path(id), bad, open, open_bad, self.engine_path(id)] {
-                Self::remove_entry(&path).map_err(|_| HistoryError::NotRemoved)?;
-            }
-            self.drop_beside(id);
-        }
-        st.tombstones.insert(id.to_owned());
-        if let Some(index) = st.index.as_mut() {
-            index.remove(id);
-        }
-        Ok(())
+        let claim = self.claim(id).ok_or(HistoryError::NotRemoved)?;
+        // A mark that is already there is from a removal that never finished: nothing else can hold the claim.
+        st.removing.insert(id.to_owned());
+        Ok(RemoveJob {
+            store: self.clone(),
+            id: id.to_owned(),
+            _claim: claim,
+        })
     }
 
     /// Deletes every chat file, set-aside copy and staged file. Only names of exactly the expected shape are
@@ -750,32 +871,23 @@ impl Store {
         stop_all: impl FnOnce() -> Option<bool>,
         sweep: impl FnOnce(),
     ) -> Result<(), HistoryError> {
+        let job = self.clear_begin(st);
+        let outcome = job.disk(stop_all, sweep);
+        job.finish(st, outcome)
+    }
+
+    /// First step of Clear, under the history lock: the new generation (so a write already on its way is
+    /// stale) and the ids the index knew.
+    pub(crate) fn clear_begin(&self, st: &mut State) -> ClearJob {
         st.generation += 1;
         st.notice = None;
         st.restored.clear();
-        // The writer stops every live journal and deletes the journal and engine files, in order, so a task that starts during Clear gets a
-        // fresh journal that no walk touches. Without a writer there is nothing live and the walk below deletes them.
-        let purged = stop_all();
         let known: Vec<String> = st.index.iter().flat_map(|i| i.keys().cloned()).collect();
         st.index = None;
-        if !self.ready(false)? {
-            // A chat that is open again is written when its task closes, like any open chat.
-            st.tombstones
-                .extend(known.into_iter().filter(|id| !self.claimed(id)));
-            return Ok(());
-        }
-        let entries = std::fs::read_dir(self.dir()).map_err(|_| HistoryError::Unavailable)?;
-        let mut walked = self.clear_walk(
-            st,
+        ClearJob {
+            store: self.clone(),
             known,
-            entries.map(|e| e.map(|e| e.file_name())),
-            purged.is_none(),
-        );
-        sweep();
-        if purged == Some(false) {
-            walked = Err(HistoryError::NotSaved);
         }
-        walked
     }
 
     /// The walk of [`Self::clear`] over the names it was given (an `Err` is a folder entry that could not be read).
@@ -1147,6 +1259,31 @@ pub(crate) async fn chat_history(
         return Ok(command::Reply::NotOffered);
     };
     let store = Store::new(root.to_path_buf());
+    // Remove and Clear do their disk work (a journal wait, deletes, the folder walk) outside the history lock.
+    if matches!(
+        &request,
+        command::Request::Remove { .. } | command::Request::Clear {}
+    ) {
+        let reply = match request {
+            command::Request::Remove { id } => {
+                let store = store.clone();
+                tauri::async_runtime::spawn_blocking(move || remove_reply(&store, &id))
+                    .await
+                    .unwrap_or(command::Reply::NotSaved)
+            }
+            command::Request::Clear {} => {
+                let store = store.clone();
+                tauri::async_runtime::spawn_blocking(move || clear_reply(&store))
+                    .await
+                    .unwrap_or(command::Reply::NotSaved)
+            }
+            _ => unreachable!("matched Remove or Clear"),
+        };
+        if reply.is_failure() {
+            crate::stop_log::warning(command::log_line(action, reply.code()));
+        }
+        return Ok(reply);
+    }
     // Disk I/O: off the async runtime's threads.
     let chat = match &request {
         command::Request::ContinueInfo { id } => Some(id.clone()),
@@ -1169,6 +1306,45 @@ pub(crate) async fn chat_history(
         crate::stop_log::warning(command::log_line(action, reply.code()));
     }
     Ok(reply)
+}
+
+/// Remove with its disk work off the history lock. The id is marked as being removed under the lock first, so a
+/// slow save that arrives meanwhile is refused instead of bringing the chat back.
+fn remove_reply(store: &Store, id: &str) -> command::Reply {
+    let job = match HISTORY.lock() {
+        Ok(mut st) => match store.remove_begin(&mut st, id) {
+            Ok(job) => job,
+            Err(e) => return command::failed(e),
+        },
+        Err(_) => return command::Reply::NotSaved,
+    };
+    let disk = job.disk();
+    match HISTORY.lock() {
+        Ok(mut st) => job
+            .finish(&mut st, disk)
+            .map_or_else(command::failed, |()| command::Reply::Removed),
+        Err(_) => command::Reply::NotSaved,
+    }
+}
+
+/// Clear with its journal purge, folder walk and sweep off the history lock. The new generation is taken under
+/// the lock first, so a save already on its way is stale while the disk work runs.
+fn clear_reply(store: &Store) -> command::Reply {
+    let job = match HISTORY.lock() {
+        Ok(mut st) => store.clear_begin(&mut st),
+        Err(_) => return command::Reply::NotSaved,
+    };
+    let outcome = job.disk(journal::stop_all, journal::sweep);
+    match HISTORY.lock() {
+        Ok(mut st) => {
+            let generation = st.generation();
+            match job.finish(&mut st, outcome) {
+                Ok(()) => command::Reply::Cleared { generation },
+                Err(_) => command::Reply::NotCleared { generation },
+            }
+        }
+        Err(_) => command::Reply::NotSaved,
+    }
 }
 
 /// Removes the staged file (best effort; the error being reported is the primary one).

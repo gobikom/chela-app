@@ -1185,6 +1185,40 @@ fn forget_closes_and_deletes_the_journal_and_it_is_not_written_again() {
 }
 
 #[test]
+fn forget_prunes_a_broken_journal_so_a_flush_does_not_report_a_hole() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    write_chat(&mut writer, 1);
+    assert!(writer.fail(&id(1)).is_some());
+    assert!(writer.broken.contains(&id(1)));
+    writer.apply(Cmd::Forget { id: id(1) });
+    assert!(writer.broken.is_empty(), "Forget drops the broken mark");
+    let (done, wait) = std::sync::mpsc::channel();
+    writer.apply(Cmd::Flush { id: id(1), done });
+    assert_eq!(wait.recv(), Ok(true), "no hole is reported after Forget");
+}
+
+#[test]
+fn stop_all_prunes_every_broken_journal() {
+    let (_tmp, store) = tmp();
+    let mut writer = core(&store);
+    write_chat(&mut writer, 1);
+    write_chat(&mut writer, 2);
+    assert!(writer.fail(&id(1)).is_some());
+    assert!(writer.fail(&id(2)).is_some());
+    assert_eq!(writer.broken.len(), 2);
+    let (done, answer) = std::sync::mpsc::channel();
+    writer.apply(Cmd::StopAll(done));
+    assert_eq!(answer.recv(), Ok(true));
+    assert!(writer.broken.is_empty(), "StopAll drops every broken mark");
+    for n in [1, 2] {
+        let (done, wait) = std::sync::mpsc::channel();
+        writer.apply(Cmd::Flush { id: id(n), done });
+        assert_eq!(wait.recv(), Ok(true), "no hole after StopAll, journal {n}");
+    }
+}
+
+#[test]
 fn the_last_label_wins_and_a_label_can_clear_the_name() {
     let (_tmp, store) = tmp();
     let mut writer = core(&store);

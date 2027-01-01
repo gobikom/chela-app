@@ -4842,6 +4842,33 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_that_was_answered_is_not_answered_again_when_its_command_is_rejected() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target);
+        let answered = s.on_event(&json!({
+            "type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":"stopping"
+        }));
+        assert!(
+            matches!(answered.last(), Some(UiEvent::BackgroundStop { .. })),
+            "{answered:?}"
+        );
+        let late = s.on_event(&json!({
+            "type":"input_ack","input_id":"bridge-bg-stop-1","status":"rejected","reason":"queue_full"
+        }));
+        assert!(
+            !late
+                .iter()
+                .any(|event| matches!(event, UiEvent::BackgroundStop { .. })),
+            "{late:?}"
+        );
+    }
+
+    #[test]
     fn a_second_request_joins_a_waiting_stop_and_both_are_answered() {
         let mut s = Session::default();
         let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
@@ -4853,6 +4880,11 @@ mod tests {
         assert!(matches!(
             s.plan_background_stop("r2", &target),
             BackgroundStopPlan::Wait
+        ));
+        // A stop for something else does not join it: it would get this one's answer.
+        assert!(matches!(
+            s.plan_background_stop("r3", &BackgroundTarget("monitor:session:m2:100".into())),
+            BackgroundStopPlan::Answer(BackgroundStopCode::NotFound)
         ));
         // A repeated id is ignored, even after it joined the waiting frame.
         assert!(matches!(

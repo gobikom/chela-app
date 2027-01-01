@@ -764,3 +764,184 @@ async fn only_one_list_is_asked_for_at_a_time() {
     assert_eq!(sent[1]["type"], "prompt", "{sent:?}");
     assert_eq!(sent[2]["type"], "prompt", "{sent:?}");
 }
+
+/// A stand-in that answers every `bg` with `state` once the test lets it, and holds a reply until `end`.
+fn listing(state: &str) -> String {
+    format!(
+        r#"
+        while :; do
+          record
+          case "$line" in
+            *'"name":"bg_stop"'*)
+              args=$(printf '%s' "$line" | sed 's/.*"args":"\([^"]*\)".*/\1/')
+              printf '{{"type":"bg_stopped","input_id":"%s","target":"%s","outcome":"stopping"}}\n' "$id" "$args"
+              printf '%s\n' '{{"type":"command_reply","command":"bg_stop","code":"ok"}}' ;;
+            *'"name":"bg"'*)
+              gate answer
+              printf '{state}' "$id"
+              printf '%s\n' '{{"type":"command_reply","command":"bg","code":"ok"}}' ;;
+            *'"type":"prompt"'*)
+              printf '%s\n' '{{"type":"turn_start"}}'
+              ( while [ ! -f "$REC.end" ]; do
+                  printf '%s\n' '{{"type":"text","text":"x"}}'
+                  i=0; while [ $i -lt 500 ]; do i=$((i+1)); done # a pause that starts no program
+                done
+                printf '%s\n' '{{"type":"turn_end","stop_reason":"done"}}' ) & ;;
+          esac
+        done
+        "#
+    )
+}
+
+async fn first_list(rig: &Rig) -> Ws {
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    rig.release("answer");
+    frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+        frame["type"] == "background"
+    })
+    .await
+    .expect("the first list");
+    ws
+}
+
+#[tokio::test]
+async fn an_idle_chat_with_a_monitor_is_asked_every_interval() {
+    let rig = bg_rig(
+        &listing(&monitor_state(TARGET, "Preview")),
+        START,
+        Duration::from_millis(20),
+        LONG,
+    )
+    .await;
+    let _ws = first_list(&rig).await;
+    wait_until("asks with no reply running", || {
+        commands_named(&rig, "bg").len() >= 4
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_page_opened_again_is_told_what_runs_in_the_background() {
+    let rig = bg_rig(
+        &listing(&monitor_state(TARGET, "Preview")),
+        START,
+        LONG,
+        LONG,
+    )
+    .await;
+    let first = first_list(&rig).await;
+    drop(first);
+    let mut again = rig.connect().await;
+    let info = info(&mut again).await;
+    assert_eq!(info["background"]["items"][0]["label"], "Preview", "{info}");
+}
+
+#[tokio::test]
+async fn a_stop_under_way_is_followed_at_the_faster_interval() {
+    let rig = bg_rig(
+        &listing(&monitor_state(TARGET, "Preview")),
+        STOP_START,
+        LONG,
+        Duration::from_millis(20),
+    )
+    .await;
+    let mut ws = first_list(&rig).await;
+    send(
+        &mut ws,
+        &json!({"type":"stop_background","request":"r1","target":TARGET}).to_string(),
+    )
+    .await;
+    // One at the start and one after the outcome come without the interval.
+    wait_until("asks while the monitor is stopping", || {
+        commands_named(&rig, "bg").len() >= 5
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reply_that_never_pauses_does_not_put_off_the_next_ask() {
+    let empty =
+        r#"{"type":"bg_state","input_id":"%s","state":"ok","items":[],"queued":0,"omitted":0}\n"#;
+    let rig = bg_rig(&listing(empty), START, Duration::from_millis(300), LONG).await;
+    let mut ws = first_list(&rig).await;
+    send(&mut ws, r#"{"type":"prompt","text":"work"}"#).await;
+    // A few at the start and as the reply starts come without the interval.
+    wait_until("asks during an unbroken reply", || {
+        commands_named(&rig, "bg").len() >= 8
+    })
+    .await;
+    rig.release("end");
+}
+
+#[tokio::test]
+async fn chela_going_away_without_a_last_word_settles_an_outstanding_stop() {
+    let rig = bg_rig(
+        &format!(
+            r#"
+        while :; do
+          record
+          case "$line" in
+            *'"name":"bg"'*)
+              gate answer
+              printf '{}' "$id"
+              printf '%s\n' '{{"type":"command_reply","command":"bg","code":"ok"}}' ;;
+            *'"name":"bg_stop"'*) exit 0 ;;
+          esac
+        done
+        "#,
+            monitor_state(TARGET, "Preview")
+        ),
+        STOP_START,
+        LONG,
+        LONG,
+    )
+    .await;
+    let mut ws = first_list(&rig).await;
+    send(
+        &mut ws,
+        &json!({"type":"stop_background","request":"r1","target":TARGET}).to_string(),
+    )
+    .await;
+    let frames = frames_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+        frame["type"] == "agent_stopped"
+    })
+    .await;
+    assert!(
+        frames.contains(
+            &json!({"type":"background_stop","request":"r1","target":TARGET,"code":"unknown"})
+        ),
+        "{frames:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn the_replacement_of_an_idle_chela_is_asked_at_once() {
+    use chela_bridge::protocol::UiCommand;
+    use chela_bridge::wire::SandboxPreset::ReadOnly;
+
+    let empty =
+        r#"{"type":"bg_state","input_id":"%s","state":"ok","items":[],"queued":0,"omitted":0}\n"#;
+    let rig =
+        support::rig_with_safety_start(&format!("{HELPERS}\n{}", listing(empty)), SAFETY_START)
+            .await;
+    let mut ws = first_list(&rig).await;
+    rig.driver_command(UiCommand::SetSafety {
+        sandbox: ReadOnly,
+        ask: false,
+        confirm_allow_all: false,
+        tighten: false,
+        id: Some(1),
+    })
+    .await;
+    frame_until(&mut ws, Instant::now() + Duration::from_secs(10), |frame| {
+        frame["type"] == "safety_changed"
+    })
+    .await
+    .expect("the safety change");
+    wait_until("the ask of the replacement", || {
+        commands_named(&rig, "bg").len() >= 2
+    })
+    .await;
+}
