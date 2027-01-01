@@ -187,6 +187,8 @@ describe("the answer", () => {
     const title = TITLES[code];
     if (title === null) expect(status().querySelector("[data-model-status] > div")).toBeNull();
     else expect(status()).toHaveTextContent(title.replace("{{model}}", "gpt-6.2-sol"));
+    // Only a failure without a reason is worth a look for an update.
+    expect(screen.queryAllByText(en["model.check_update"])).toHaveLength(code === "unknown" ? 1 : 0);
     expect(notes()).toEqual([]);
     expect(chip()).not.toHaveTextContent("sol");
     expect((await a11yViolations(document.body)).failing).toEqual([]);

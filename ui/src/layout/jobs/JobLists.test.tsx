@@ -405,8 +405,17 @@ it("says the list is starting as soon as Continue is pressed, not that it was st
   await userEvent.click(goOn()!);
   await vi.waitFor(() => expect(screen.getByText("Starting…")).toBeVisible());
   expect(screen.queryByText("You stopped this list")).toBeNull();
-  answers.detail = () => ({ outcome: "detail", list: { ...list(), state: "running", driver: "starting", stop_cause: undefined } });
+  let read!: () => void;
+  const reads = asked("detail");
+  answers.detail = () => new Promise((resolve) => {
+    read = () => resolve({ outcome: "detail", list: { ...list(), state: "running", driver: "starting", stop_cause: undefined } });
+  });
   await act(async () => { release(); });
+  await vi.waitFor(() => expect(asked("detail")).toBeGreaterThan(reads));
+  // chela said yes, but the list has not been read again yet: still no word of the stop.
+  expect(screen.getByText("Starting…")).toBeVisible();
+  expect(screen.queryByText("You stopped this list")).toBeNull();
+  await act(async () => { read(); });
   await vi.waitFor(() => expect(screen.getByText("Starting…")).toBeVisible());
 });
 
