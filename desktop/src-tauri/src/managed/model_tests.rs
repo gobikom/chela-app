@@ -235,7 +235,8 @@ async fn a_legacy_default_offers_no_models() {
 async fn a_start_runs_doctor_once_and_not_again_under_the_lock() {
     for (doctor, answered, wait) in [
         (r#"printf '{"allow_set_model":true}'; exit 0"#, true, LIMIT),
-        ("exec sleep 30", false, Duration::from_millis(500)),
+        // Long enough for the script to write its line first, also on a busy machine.
+        ("exec sleep 30", false, LIMIT),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (exe, _record) = fixture(dir.path());
@@ -268,9 +269,8 @@ async fn a_start_runs_doctor_once_and_not_again_under_the_lock() {
             .unwrap()
             .unwrap();
         let _ready = timeout(LIMIT, pending.ready()).await.unwrap().unwrap();
-        match fs::read_to_string(&runs) {
-            Err(error) if !answered && error.kind() == std::io::ErrorKind::NotFound => {}
-            record => assert_eq!(record.unwrap(), "run\n", "{doctor}"),
-        }
+        let ran = fs::read_to_string(&runs)
+            .unwrap_or_else(|e| panic!("doctor did not run at all ({doctor}): {e}"));
+        assert_eq!(ran, "run\n", "doctor must run once ({doctor})");
     }
 }

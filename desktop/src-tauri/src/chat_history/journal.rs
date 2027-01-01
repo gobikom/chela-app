@@ -349,12 +349,15 @@ impl<D: Disk> Core<D> {
                 self.write(&id, line, sync)
             }
             Cmd::Forget { id } => {
+                self.broken.remove(&id);
                 self.live.remove(&id);
                 self.stopped.insert(id.clone());
                 super::step();
                 let _ = std::fs::remove_file(self.path(&id));
                 for (journal, chat) in std::mem::take(&mut self.links) {
                     if chat == id || journal == id {
+                        self.broken.remove(&journal);
+                        self.broken.remove(&chat);
                         self.live.remove(&journal);
                         self.stopped.insert(journal.clone());
                         super::step();
@@ -418,6 +421,7 @@ impl<D: Disk> Core<D> {
                 self.stopped
                     .extend(std::mem::take(&mut self.live).into_keys());
                 self.links.clear();
+                self.broken.clear();
                 let _ = done.send(self.purge());
                 None
             }

@@ -9,6 +9,9 @@ use std::time::Duration;
 
 type Then = Box<dyn FnOnce(i32) + Send>;
 
+/// The most a held exit waits for its stop workers before it goes on with its code.
+pub(crate) const STOP_WAIT_LIMIT: Duration = Duration::from_secs(12);
+
 /// What an exit request does next.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Exit {
@@ -28,6 +31,8 @@ struct State {
 pub(crate) struct Shutdown {
     state: Mutex<State>,
     idle: Condvar,
+    /// How long a held exit may wait for the stop workers (injectable for tests).
+    limit: Duration,
 }
 
 pub(crate) static SHUTDOWN: Shutdown = Shutdown::new();
@@ -57,6 +62,10 @@ impl Drop for Worker {
 
 impl Shutdown {
     pub(crate) const fn new() -> Self {
+        Self::with_limit(STOP_WAIT_LIMIT)
+    }
+
+    const fn with_limit(limit: Duration) -> Self {
         Self {
             state: Mutex::new(State {
                 running: 0,
@@ -64,6 +73,7 @@ impl Shutdown {
                 done: false,
             }),
             idle: Condvar::new(),
+            limit,
         }
     }
 
@@ -92,7 +102,31 @@ impl Shutdown {
             state.running += 1;
         }
         self.spawn(prepare);
+        self.arm_limit();
         Exit::Hold
+    }
+
+    /// Calls the held exit with its latest code once the overall limit passes, unless the workers got there
+    /// first. Only one of this and the last worker's drop takes the exit, so it is called exactly once.
+    fn arm_limit(&'static self) {
+        let limit = self.limit;
+        // Without this thread the exit still goes on with its last worker.
+        let _ = std::thread::Builder::new().spawn(move || {
+            let state = self.lock();
+            let (mut state, _) = self
+                .idle
+                .wait_timeout_while(state, limit, |state| !state.done)
+                .unwrap_or_else(PoisonError::into_inner);
+            if state.done {
+                return;
+            }
+            let exit = state.exit.take();
+            state.done |= exit.is_some();
+            drop(state);
+            if let Some((code, then)) = exit {
+                then(code);
+            }
+        });
     }
 
     /// A stop that is not itself an exit (a window that is gone). An exit asked for meanwhile waits for it.
@@ -150,6 +184,32 @@ mod tests {
 
     fn unused() -> fn() {
         panic!("a second stop was started")
+    }
+
+    /// A held exit that outlives its overall limit goes on once, and a later worker end is not a second exit.
+    #[test]
+    fn a_held_exit_ends_at_its_limit_once_and_a_later_worker_end_does_not_call_it_again() {
+        static S: Shutdown = Shutdown::with_limit(Duration::ZERO);
+        let (started, at) = channel();
+        let (release, held_until) = channel();
+        let (then, exited) = exits();
+        assert_eq!(
+            S.exit_requested(5, || held(started, held_until), then),
+            Exit::Hold
+        );
+        at.recv().unwrap();
+        assert_eq!(
+            exited.recv().unwrap(),
+            5,
+            "the limit called the exit anyway"
+        );
+        assert_eq!(S.exit_requested(9, unused, |_| {}), Exit::Proceed);
+        release.send(()).unwrap();
+        assert!(S.wait(Duration::from_secs(600)), "the worker ended");
+        assert!(
+            exited.try_recv().is_err(),
+            "the later end must not call it again"
+        );
     }
 
     #[test]

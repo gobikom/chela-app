@@ -181,19 +181,40 @@ impl Rig {
         path
     }
 
+    /// Opens a FIFO's write end once the stand-in has it open for reading, as a blocking open would.
+    /// A stand-in that never comes fails the test here instead of holding it for ever.
+    fn open_gate(&self, name: &str) -> std::fs::File {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = self.path("fake").join(name);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let opened = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path);
+            match opened {
+                Ok(file) => return file,
+                Err(e) if e.raw_os_error() == Some(libc::ENXIO) => {
+                    assert!(
+                        std::time::Instant::now() < end,
+                        "the stand-in never opened {name}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => panic!("{name} could not be opened: {e}"),
+            }
+        }
+    }
+
     /// A read of `id` during which `meanwhile` happens: held at chela's report until it is done.
     fn read_during(&self, id: &str, meanwhile: impl FnOnce()) {
-        let (gate, up) = (self.fifo("gate"), self.fifo("up"));
+        self.fifo("gate");
+        let up = self.fifo("up");
         std::thread::scope(|scope| {
             scope.spawn(|| self.detail(id));
             std::fs::read(&up).unwrap();
             meanwhile();
-            drop(
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(gate.with_file_name("taken"))
-                    .unwrap(),
-            );
+            drop(self.open_gate("taken"));
         });
     }
 
@@ -734,10 +755,10 @@ fn a_read_does_not_erase_a_busy_it_did_not_see() {
         let rig = Rig::new();
         rig.report(&[("waiting", 1, None)]);
         rig.set("mode", if older { "busy" } else { "late" });
-        let go = rig.fifo("go");
+        rig.fifo("go");
         let id = rig.create(&["a"]);
         let finish = || {
-            drop(std::fs::OpenOptions::new().write(true).open(&go).unwrap());
+            drop(rig.open_gate("go"));
             rig.drivers.wait_idle(&id);
         };
         if older {

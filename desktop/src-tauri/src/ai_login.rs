@@ -1033,13 +1033,26 @@ fn stop(mut child: std::process::Child) {
     reap_bounded(child);
 }
 
-/// App shutdown: every sign-in, now and later, stops its group, and this waits (bounded) for them.
+/// App shutdown: every sign-in, now and later, stops its group. Does not wait (see [`wait`]).
 pub(crate) fn shutdown() {
     SHUTDOWN.store(true, Ordering::SeqCst);
-    let end = Instant::now() + Duration::from_secs(3);
-    while ACTIVE.load(Ordering::SeqCst) > 0 && Instant::now() < end {
+}
+
+/// Waits (bounded) for running sign-ins to stop; the shutdown worker calls this, never the main thread.
+pub(crate) fn wait() {
+    wait_until_none(&ACTIVE, Duration::from_secs(3));
+}
+
+/// `true` when none was left, `false` when `limit` passed first.
+fn wait_until_none(active: &AtomicUsize, limit: Duration) -> bool {
+    let end = Instant::now() + limit;
+    while active.load(Ordering::SeqCst) > 0 {
+        if Instant::now() >= end {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
+    true
 }
 
 // ---- the command ---------------------------------------------------------------------------------------------------

@@ -385,7 +385,7 @@ impl Store {
         flush: impl FnOnce(&str) -> Option<bool>,
     ) -> Result<Written, HistoryError> {
         check(entry)?;
-        if st.tombstones.contains(&entry.id) {
+        if st.tombstones.contains(&entry.id) || st.removing.contains(&entry.id) {
             return Err(HistoryError::Stale);
         }
         if part.prompt_ids.len() != entry.messages.len()
