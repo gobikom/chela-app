@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
-import { type SteerResult, type CompactCode, type CompactResult, type GoalInfo, type GoalResult, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
+import { type SteerResult, type CompactCode, type CompactResult, type GoalInfo, type GoalResult, type BackgroundInfo, type BackgroundStopCode, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles, splitFiles } from "../chat/files-prompt";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 
@@ -334,6 +334,14 @@ export type State = {
   noteGoal: (request: string) => void;
   /** The goal dialog opened or closed. Opening clears the line's notice. */
   noteGoalDialog: (open: boolean) => void;
+  /** What chela keeps running in the background, once a `bg_state` proved support; null before or when not supported. */
+  background: BackgroundInfo | null;
+  /** This chat has had a monitor: its card stays even when the list is empty. */
+  backgroundSeen: boolean;
+  /** The last stop the person asked for (its code is null while it waits), for the line under the rows. */
+  backgroundStop: { request: string; target: string; label: string; code: BackgroundStopCode | null } | null;
+  /** Record a stop the person asked for; it replaces the previous line. */
+  noteBackgroundStop: (request: string, target: string, label: string) => void;
   steerReady: boolean;
   steerRequest: string | null;
   steerResult: SteerResult | null;
@@ -639,6 +647,13 @@ function compactOutcome(s: State, result: CompactResult, replay = false): Partia
 }
 
 const clearedCompact = { compactSent: null, compactRequest: null, compactResult: null, compactRefusal: null };
+const hasMonitor = (info: BackgroundInfo | null) => info !== null && info.state === "ok" && info.items.some((item) => item.kind === "monitor");
+/** Set the background snapshot; the card stays once this chat has had a monitor. */
+const applyBackground = (s: State, next: BackgroundInfo | null): Partial<State> => ({
+  background: next,
+  ...(hasMonitor(next) && !s.backgroundSeen ? { backgroundSeen: true as const } : {}),
+});
+
 export const activeGoal = (s: Pick<State, "goalRequest" | "goalSent">) => s.goalRequest ?? s.goalSent;
 
 function goalOutcome(s: State, result: GoalResult): Partial<State> {
@@ -766,8 +781,12 @@ export function createTaskStore(): TaskStore {
     goalResult: null,
     goalNotChanged: false,
     goalDialogOpen: false,
+    background: null,
+    backgroundSeen: false,
+    backgroundStop: null,
     noteGoal: (goalSent) => set({ goalSent, goalResult: null }),
     noteGoalDialog: (open) => set({ goalDialogOpen: open, ...(open ? { goalNotChanged: false } : {}) }),
+    noteBackgroundStop: (request, target, label) => set({ backgroundStop: { request, target, label, code: null } }),
     steerReady: false,
     steerRequest: null,
     steerResult: null,
@@ -842,8 +861,10 @@ export function createTaskStore(): TaskStore {
         compactReady: false,
         goalReady: false,
         steerReady: false,
+        background: null,
+        backgroundStop: null,
         ...(connection === "terminal" && clearedCompact),
-        ...(connection === "terminal" && { goal: null, goalRequest: null, goalSent: null, goalResult: null, goalNotChanged: false, goalDialogOpen: false }),
+        ...(connection === "terminal" && { goal: null, goalRequest: null, goalSent: null, goalResult: null, goalNotChanged: false, goalDialogOpen: false, backgroundSeen: false }),
         ...(connection === "open" ? { error: null } : afterDrop(s, promptTail)),
       })),
     seed: (earlier) => set((s) => {
@@ -968,8 +989,14 @@ export function createTaskStore(): TaskStore {
               stoppedByYou: false,
               error: null,
               // A new turn's steps are new: an earlier turn's helpers lose their text and their step (nothing joins them to a card any more).
+              // A background helper keeps its step: it is the tool call id that joins it to an `agent` background item.
               // A turn replayed to a reattached socket is the same turn, so its helpers keep both.
-              helpers: resumed !== null ? stopHelpers(s.helpers, now) : stopHelpers(s.helpers, now).map((h) => (h.step === null && h.description === null && h.prompt === null && h.answer === null ? h : { ...h, step: null, description: null, prompt: null, answer: null })),
+              helpers: resumed !== null ? stopHelpers(s.helpers, now) : stopHelpers(s.helpers, now).map((h) => {
+                const step = h.status === "background" ? h.step : null;
+                return step === h.step && h.description === null && h.prompt === null && h.answer === null
+                  ? h
+                  : { ...h, step, description: null, prompt: null, answer: null };
+              }),
               showStepRequest: null,
               // The reply keeps its incomplete mark when it is continued: text said during the outage is not recovered.
               messages: resumed ? s.messages : [...base, { id: nextId(), role: "assistant", text: "" }],
@@ -1068,6 +1095,20 @@ export function createTaskStore(): TaskStore {
             if (s.stopped !== null || s.connection === "terminal") return {};
             return goalOutcome(s, { request: event.request, code: event.code });
           }
+          case "background": {
+            if (s.stopped !== null || s.connection === "terminal") return {};
+            return applyBackground(s, { state: event.state, items: event.items, queued: event.queued, omitted: event.omitted });
+          }
+          case "background_stop": {
+            if (s.stopped !== null || s.connection === "terminal") return {};
+            const rec = s.backgroundStop;
+            if (!rec || rec.request !== event.request) return {};
+            const code = event.code;
+            const background = code === "stopping" && s.background !== null
+              ? { ...s.background, items: s.background.items.map((item) => (item.target === rec.target ? { ...item, stopping: true as const } : item)) }
+              : s.background;
+            return { backgroundStop: { ...rec, code }, ...(background !== s.background && { background }) };
+          }
           case "model_switch_result": {
             const to = s.asked[event.request];
             if (to === undefined) return {};
@@ -1102,6 +1143,9 @@ export function createTaskStore(): TaskStore {
               }),
               goalSent: null,
               goalRequest: null,
+              background: null,
+              backgroundSeen: false,
+              backgroundStop: null,
             };
           }
           case "error":
@@ -1122,6 +1166,8 @@ export function createTaskStore(): TaskStore {
               // reply of that request is ignored (its id is no longer the one in flight).
               // The answer of a summary or of a message sent now may be among them: the task_info that follows says what still runs.
               ...(event.code === "events_lost" && { missed: true, compactReady: false, steerReady: false, goalReady: false }),
+              // The answer to a stop may be lost too: let the button go, the list that follows is the truth.
+              ...(event.code === "events_lost" && s.backgroundStop?.code === null && { backgroundStop: null }),
               ...(event.code === "events_lost" && settled(s)),
               ...(event.code === "events_lost" && s.skillOut !== null && { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" as const } }),
               ...(REPLY_REFUSED.has(event.code) && { answering: null }),
@@ -1213,12 +1259,17 @@ export function createTaskStore(): TaskStore {
             const recovery = s.compactReady || terminal ? {} : recoverCompact(settled, pending);
             const goalPending = terminal ? undefined : event.goal_request;
             const goalRecovery = s.goalReady || terminal ? {} : recoverGoal(settled, goalPending);
+            const background = terminal ? null : event.background ?? null;
+            const backgroundSeen = terminal ? false : s.backgroundSeen || hasMonitor(background);
             return { ...missed, reportedLevel, ...agreed(info, reportedLevel, s.reportedSafety), switching, asked, compactReady: true,
               ...outcome, ...recovery,
               goal,
               goalReady: true,
               ...goalOutcomeUpdate, ...goalRecovery,
               ...(terminal ? { goalRequest: null, goalSent: null } : { goalRequest: goalPending ?? null }),
+              background,
+              backgroundSeen,
+              ...(terminal && { backgroundStop: null }),
               steerReady: true, steerRequest: event.steer_request ?? null, steerResult: event.steer_result ?? null,
               ...(pending && {
                 compactRequest: pending,

@@ -787,15 +787,19 @@ describe("helpers (#344)", () => {
     expect(helpers()[0]).toMatchObject({ status: "ok", endedAt: 500, durationSecs: 3 });
   });
 
-  it("a new turn drops the text and step of the earlier turn's helpers; a resumed turn keeps them", () => {
+  it("a new turn drops the text of the earlier turn's helpers, and the step unless the helper went on in the background", () => {
     const apply = useStore.getState().apply;
     apply({ type: "turn_started" }, 50);
     apply({ type: "helper_started", helper: 0, kind: "fork", model: null, step: "t1", description: "d", prompt: "p", background: true }, 100);
     apply({ type: "helper_answer", helper: 0, text: "a" });
+    apply({ type: "helper_started", helper: 1, kind: "fork", model: null, step: "t2", description: "d", prompt: "p" }, 110);
+    apply({ type: "helper_ended", helper: 1, status: "ok", duration_secs: 1 }, 120);
     expect(helpers()[0]).toMatchObject({ background: true, description: "d" });
     apply({ type: "turn_ended", stop_reason: "done" }, 200);
     apply({ type: "turn_started" }, 300);
-    expect(helpers()[0]).toMatchObject({ step: null, description: null, prompt: null, answer: null });
+    // Its step is chela's tool call id, which tells whether it is still working in the background.
+    expect(helpers()[0]).toMatchObject({ status: "background", step: "t1", description: null, prompt: null, answer: null });
+    expect(helpers()[1]).toMatchObject({ status: "ok", step: null, description: null, prompt: null, answer: null });
   });
 
   it("a dangling helper becomes stopped when the turn ends, the agent stops, a new turn starts or the socket drops", () => {
@@ -1564,5 +1568,114 @@ describe("goal state and changes", () => {
     expect(useStore.getState().goalNotChanged).toBe(true);
     useStore.getState().apply({ type: "goal_result", request: "later", code: "done" });
     expect(useStore.getState().goalNotChanged).toBe(false);
+  });
+});
+
+describe("background state and stops", () => {
+  const info = (extra: object = {}) => parseEvent(JSON.stringify({ type: "task_info", folder: "~/w", sandbox: "workspace-write", model: "m1", provider: "openai", ...extra }))!;
+  const monitor = { kind: "monitor", id: "m1", label: "Watch files", started_ms: 1000, target: "monitor:session:m1:1" } as const;
+  const agent = { kind: "agent", id: "call-1", label: "Explore", started_ms: 500 } as const;
+
+  it("keeps the snapshot from the event and task_info, and remembers that a monitor was seen", () => {
+    useStore.getState().setConnection("open");
+    useStore.getState().apply({ type: "background", state: "ok", items: [agent], queued: 1, omitted: 0 });
+    expect(useStore.getState().background).toEqual({ state: "ok", items: [agent], queued: 1, omitted: 0 });
+    expect(useStore.getState().backgroundSeen).toBe(false, "an agent item is not a monitor");
+
+    useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 2 });
+    expect(useStore.getState().background?.items).toEqual([monitor]);
+    expect(useStore.getState().backgroundSeen).toBe(true);
+    // The list empty again: the card stays.
+    useStore.getState().apply({ type: "background", state: "ok", items: [], queued: 0, omitted: 0 });
+    expect(useStore.getState().background).toEqual({ state: "ok", items: [], queued: 0, omitted: 0 });
+    expect(useStore.getState().backgroundSeen).toBe(true);
+
+    // task_info carries the same object; absent (old child or not known yet) clears it but keeps the card.
+    const fromInfo = { state: "ok", items: [monitor], queued: 0, omitted: 0 };
+    useStore.getState().apply(info({ background: fromInfo }));
+    expect(useStore.getState().background).toEqual(fromInfo);
+    useStore.getState().apply(info({}));
+    expect(useStore.getState().background).toBeNull();
+    expect(useStore.getState().backgroundSeen).toBe(true);
+  });
+
+  it("clears the card and any stop on a stop or a terminal connection", () => {
+    useStore.getState().setConnection("open");
+    useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 0 });
+    useStore.getState().noteBackgroundStop("r1", monitor.target, monitor.label);
+    useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" });
+    expect(useStore.getState().background).toBeNull();
+    expect(useStore.getState().backgroundSeen).toBe(false);
+    expect(useStore.getState().backgroundStop).toBeNull();
+
+    useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 0 });
+    useStore.getState().noteBackgroundStop("r2", monitor.target, monitor.label);
+    useStore.getState().setConnection("terminal");
+    expect(useStore.getState().background).toBeNull();
+    expect(useStore.getState().backgroundSeen).toBe(false);
+    expect(useStore.getState().backgroundStop).toBeNull();
+  });
+
+  it("tracks the last stop by request, replaces it on the next stop, and marks the item stopping", () => {
+    useStore.getState().setConnection("open");
+    useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 0 });
+    useStore.getState().noteBackgroundStop("r1", monitor.target, monitor.label);
+    expect(useStore.getState().backgroundStop).toEqual({ request: "r1", target: monitor.target, label: monitor.label, code: null });
+    // Another request does not settle this one.
+    useStore.getState().apply({ type: "background_stop", request: "other", target: monitor.target, code: "not_found" });
+    expect(useStore.getState().backgroundStop?.code).toBeNull();
+    useStore.getState().apply({ type: "background_stop", request: "r1", target: monitor.target, code: "stopping" });
+    expect(useStore.getState().backgroundStop?.code).toBe("stopping");
+    expect(useStore.getState().background?.items[0]?.stopping).toBe(true);
+
+    useStore.getState().noteBackgroundStop("r2", monitor.target, monitor.label);
+    expect(useStore.getState().backgroundStop).toEqual({ request: "r2", target: monitor.target, label: monitor.label, code: null });
+    useStore.getState().apply({ type: "background_stop", request: "r2", target: monitor.target, code: "unknown" });
+    expect(useStore.getState().backgroundStop?.code).toBe("unknown");
+  });
+
+  it("a background event or result after the task stopped is ignored", () => {
+    useStore.getState().setConnection("open");
+    useStore.getState().apply({ type: "agent_stopped", reason: "chela_ended" });
+    useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 0 });
+    useStore.getState().apply({ type: "background_stop", request: "r1", target: monitor.target, code: "stopping" });
+    expect(useStore.getState().background).toBeNull();
+    expect(useStore.getState().backgroundStop).toBeNull();
+  });
+
+  it("lost events let go of a stop that still waits, and keep one that was answered", () => {
+    const lost = () => useStore.getState().apply({ type: "error", code: "events_lost" });
+    useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 0 });
+    useStore.getState().noteBackgroundStop("r1", monitor.target, monitor.label);
+    lost();
+    expect(useStore.getState().backgroundStop).toBeNull();
+    useStore.getState().noteBackgroundStop("r2", monitor.target, monitor.label);
+    useStore.getState().apply({ type: "background_stop", request: "r2", target: monitor.target, code: "stopping" });
+    lost();
+    expect(useStore.getState().backgroundStop?.code).toBe("stopping");
+  });
+
+  it("a dropped connection clears the rows and stop but keeps the seen card; terminal clears it", () => {
+    for (const connection of ["closed", "connecting", "failed", "open"] as const) {
+      useStore.getState().setConnection("open");
+      useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 0 });
+      useStore.getState().noteBackgroundStop("r1", monitor.target, monitor.label);
+      useStore.getState().setConnection(connection);
+      expect(useStore.getState().background, connection).toBeNull();
+      expect(useStore.getState().backgroundStop, connection).toBeNull();
+      expect(useStore.getState().backgroundSeen, connection).toBe(true);
+    }
+    // task_info brings the list back after a drop.
+    useStore.getState().setConnection("closed");
+    useStore.getState().setConnection("open");
+    const fromInfo = { state: "ok", items: [monitor], queued: 0, omitted: 0 };
+    useStore.getState().apply(info({ background: fromInfo }));
+    expect(useStore.getState().background).toEqual(fromInfo);
+    expect(useStore.getState().backgroundSeen).toBe(true);
+    // Terminal clears the list and the seen card.
+    useStore.getState().setConnection("terminal");
+    expect(useStore.getState().background).toBeNull();
+    expect(useStore.getState().backgroundStop).toBeNull();
+    expect(useStore.getState().backgroundSeen).toBe(false);
   });
 });

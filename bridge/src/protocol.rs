@@ -190,6 +190,103 @@ fn one_line(text: &str) -> String {
     line
 }
 
+/// The most background items kept from one `bg_state` list.
+pub const MAX_BACKGROUND_ITEMS: usize = 50;
+
+/// What kind of background entry chela listed (`bg_state.items[].kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundKind {
+    Agent,
+    Monitor,
+}
+
+/// Whether chela could read its background list (`bg_state.state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundState {
+    Ok,
+    Unavailable,
+}
+
+/// A background item's label: the person's own data, hidden from `Debug` like [`GoalText`].
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct BackgroundLabel(pub(crate) String);
+
+impl std::fmt::Debug for BackgroundLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BackgroundLabel(****)")
+    }
+}
+
+/// A monitor's stop target, opaque user data: sent only to the child that named it, never logged or shown in `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BackgroundTarget(pub(crate) String);
+
+impl std::fmt::Debug for BackgroundTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BackgroundTarget(****)")
+    }
+}
+
+/// One background item as the page sees it. `label` and `target` are user data: `Debug` hides them.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct BackgroundItem {
+    pub kind: BackgroundKind,
+    pub id: String,
+    pub label: BackgroundLabel,
+    /// When the item was first seen, from chela's `age_secs`; kept so the page's clock does not jump.
+    pub started_ms: u64,
+    /// The target chela named, only when this child can stop it (`bg_stop` is listed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<BackgroundTarget>,
+    /// A taken stop has not removed this item yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopping: Option<bool>,
+}
+
+impl std::fmt::Debug for BackgroundItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackgroundItem")
+            .field("kind", &self.kind)
+            .field("id", &self.id)
+            .field("started_ms", &self.started_ms)
+            .field("stoppable", &self.target.is_some())
+            .field("stopping", &self.stopping)
+            .finish()
+    }
+}
+
+/// What chela keeps running in the background of a chat (`bg_state`, and `task_info.background`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BackgroundInfo {
+    pub state: BackgroundState,
+    pub items: Vec<BackgroundItem>,
+    pub queued: u32,
+    pub omitted: u32,
+}
+
+/// How a `stop_background` ended (bridge/src/protocol.rs `BackgroundStopCode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundStopCode {
+    Stopping,
+    AlreadyFinished,
+    NotFound,
+    Unavailable,
+    Unknown,
+}
+
+/// The one answer to a `stop_background`, with that command's `request`; `target` is the one the bridge forwarded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BackgroundStopResult {
+    pub request: String,
+    pub target: BackgroundTarget,
+    pub code: BackgroundStopCode,
+}
+
 /// Steering text stays in the command/session, never in events or debug output.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
@@ -260,6 +357,11 @@ pub enum UiCommand {
         text: GoalText,
         #[serde(skip)]
         generation: u64,
+    },
+    /// Stop one listed background monitor by the target the bridge last sent for it.
+    StopBackground {
+        request: String,
+        target: BackgroundTarget,
     },
     /// Add plain text to the reply that was running at socket admission.
     Steer {
@@ -369,6 +471,11 @@ pub fn parse_command(raw: &str) -> Result<UiCommand, &'static str> {
             Err("bad_command")
         }
         UiCommand::SetGoal { request, .. } if !valid_preview_id(request) => Err("bad_command"),
+        UiCommand::StopBackground { request, target }
+            if !valid_preview_id(request) || target.0.is_empty() =>
+        {
+            Err("bad_command")
+        }
         UiCommand::Steer { request, limit, .. }
             if !valid_preview_id(request)
                 || limit.is_some_and(|l| l.sandbox == SandboxPreset::DangerFullAccess) =>
@@ -874,6 +981,20 @@ pub enum UiEvent {
         request: String,
         code: GoalResultCode,
     },
+    /// What chela keeps running in the background (the same object as `task_info.background`) when something
+    /// other than an age changed.
+    Background {
+        state: BackgroundState,
+        items: Vec<BackgroundItem>,
+        queued: u32,
+        omitted: u32,
+    },
+    /// The one answer to a `stop_background`, with that command's `request`.
+    BackgroundStop {
+        request: String,
+        target: BackgroundTarget,
+        code: BackgroundStopCode,
+    },
     /// The one answer to a `set_model`, with that command's `request`. A switch itself is
     /// reported by `ModelSwitched`.
     ModelSwitchResult {
@@ -1079,7 +1200,7 @@ pub enum UiEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         can_steer: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        steer_request: Option<String>,
+        steer_request: Option<Box<str>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         steer_result: Option<Box<SteerResult>>,
         /// The chat's goal, once a `goal_state` proved the child supports it.
@@ -1091,6 +1212,9 @@ pub enum UiEvent {
         /// The last settled `set_goal` change for this chat.
         #[serde(skip_serializing_if = "Option::is_none")]
         goal_result: Option<Box<GoalResult>>,
+        /// What chela keeps running in the background, once a `bg_state` proved it supports `bg`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        background: Option<Box<BackgroundInfo>>,
     },
     /// Read-only state, whole-state replace: the files chela's own file tools (`write_file`,
     /// `edit_file`) changed in this task, relative to the work folder, most recent first (at most

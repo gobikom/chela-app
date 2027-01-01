@@ -264,6 +264,8 @@ mod tests {
                     switch_from: None,
                     can_compact: false,
                     can_goal: false,
+                    can_bg: false,
+                    can_bg_stop: false,
                     can_steer: false,
                     compact_generation: 0,
                 })

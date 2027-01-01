@@ -38,7 +38,7 @@ export function App({ store: given, token, open }: Props) {
           <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
             <section className="min-h-0">{client && <Chat client={client} />}
               {missing && <p className="p-4 text-sm text-warn">{t("status.no_token")}</p>}</section>
-            <Workspace />
+            <Workspace client={client} />
           </div>
         </TaskView>
         </SafetyModeProvider>

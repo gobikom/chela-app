@@ -20,6 +20,8 @@ export type UiCommand =
   | { type: "set_model"; model: string; request: string }
   | { type: "compact"; request: string }
   | { type: "set_goal"; request: string; text: string }
+  /** Stop one listed background monitor by the target the bridge last sent for it. */
+  | { type: "stop_background"; request: string; target: string }
   | { type: "steer"; request: string; text: string; limit?: SafetyLevel }
   | { type: "stop_compact"; request: string }
   /** Change this task's Safety level (#559). `confirm_allow_all` must be true for Allow all, every time. */
@@ -45,6 +47,17 @@ export type GoalInfo = { state: "set"; text: string; saved: boolean } | { state:
 export const GOAL_RESULT_CODES = ["done", "refused", "failed", "busy", "unavailable", "unknown"] as const;
 export type GoalResultCode = (typeof GOAL_RESULT_CODES)[number];
 export type GoalResult = { request: string; code: GoalResultCode };
+/** What chela keeps running in the background (bridge/src/protocol.rs `BackgroundInfo`). */
+export type BackgroundKind = "agent" | "monitor";
+export type BackgroundState = "ok" | "unavailable";
+/** bridge/src/protocol.rs `MAX_BACKGROUND_ITEMS`. */
+export const MAX_BACKGROUND_ITEMS = 50;
+/** One background item: `label` and `target` are user data, drawn as text only and never logged. */
+export type BackgroundItem = { kind: BackgroundKind; id: string; label: string; started_ms: number; target?: string; stopping?: true };
+export type BackgroundInfo = { state: BackgroundState; items: BackgroundItem[]; queued: number; omitted: number };
+export const BACKGROUND_STOP_CODES = ["stopping", "already_finished", "not_found", "unavailable", "unknown"] as const;
+export type BackgroundStopCode = (typeof BACKGROUND_STOP_CODES)[number];
+export type BackgroundStopResult = { request: string; target: string; code: BackgroundStopCode };
 
 export const ACTIVITY_CATEGORIES = ["input_not_accepted", "upstream_warning", "approval_channel_unavailable", "sandbox_unavailable", "helper_started", "helper_finished", "action_blocked"] as const;
 export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
@@ -174,6 +187,10 @@ export type UiEvent =
   /** The chat's goal state (the same object as `task_info.goal`); only sent once the child proved it supports goals. */
   | { type: "goal"; state: "set"; text: string; saved: boolean } | { type: "goal"; state: "none" }
   | ({ type: "goal_result" } & GoalResult)
+  /** What chela keeps running in the background (the same object as `task_info.background`). */
+  | ({ type: "background" } & BackgroundInfo)
+  /** The one answer to a `stop_background`, with that command's request. */
+  | ({ type: "background_stop" } & BackgroundStopResult)
   | { type: "thinking"; text: string }
   /** `command`: the full text of a shell command (#476), for the person to open on demand; untrusted text, drawn as a text node, never logged. */
   | { type: "tool_started"; id: string; name: string; detail?: ToolDetail; command?: string }
@@ -246,6 +263,8 @@ export type UiEvent =
     goal?: GoalInfo;
     goal_request?: string;
     goal_result?: GoalResult;
+    /** What chela keeps running in the background, once a `bg_state` proved support. */
+    background?: BackgroundInfo;
   }
   /** A chela helper started. `helper` is the bridge's own number; `model` is a syntax-checked id or null. */
   | {
@@ -336,6 +355,8 @@ export const EVENT_TYPES = [
   "steer_result",
   "goal",
   "goal_result",
+  "background",
+  "background_stop",
   "thinking",
   "tool_started",
   "tool_output",
@@ -366,9 +387,9 @@ export const EVENT_TYPES = [
   "error",
 ] as const satisfies readonly UiEvent["type"][];
 
-export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model", "compact", "set_goal", "steer", "stop_compact", "set_safety", "cancel_safety", "safety_now", "dismiss_safety"] as const satisfies readonly UiCommand["type"][];
+export const COMMAND_TYPES = ["prompt", "approval_reply", "interrupt", "preview", "skill_info", "set_model", "compact", "set_goal", "stop_background", "steer", "stop_compact", "set_safety", "cancel_safety", "safety_now", "dismiss_safety"] as const satisfies readonly UiCommand["type"][];
 
-type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count?" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "compact-result?" | "steer-result?" | "goal-state" | "goal-text?" | "goal-info?" | "goal-result?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "number|null?" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "boolean|null" | "safety-failure|null" | "prompt-fate";
+type Field = "string" | "string?" | "boolean" | "string|null" | "string[]" | "count" | "count?" | "count|null" | "activity-category" | "turn-failure-reason" | "failure-class?" | "switch-list?" | "compact-result?" | "steer-result?" | "goal-state" | "goal-text?" | "goal-info?" | "goal-result?" | "background-state" | "background-items" | "background-info?" | "turn-phase" | "stop-reason" | "sandbox-preset|null" | "provider-id" | "helper-kind" | "helper-status" | "number|null" | "number|null?" | "skill-list?" | "agent-list?" | "instructions?" | "boolean?" | "tool-detail" | "command?" | "exit?" | "helper-tool" | "helper-text?" | "safety-level" | "safety-level|null" | "boolean|null" | "safety-failure|null" | "prompt-fate";
 
 /** The serialized fields of each `UiEvent` variant (bridge/src/protocol.rs); a frame must carry all of them. */
 export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
@@ -384,6 +405,8 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   steer_result: { request: "string", code: "string" },
   goal: { state: "goal-state", text: "goal-text?", saved: "boolean?" },
   goal_result: { request: "string", code: "string" },
+  background: { state: "background-state", items: "background-items", queued: "count", omitted: "count" },
+  background_stop: { request: "string", target: "string", code: "string" },
   thinking: { text: "string" },
   tool_started: { id: "string", name: "string", detail: "tool-detail", command: "command?" },
   tool_output: { id: "string", lines: "string[]" },
@@ -400,7 +423,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?", ask_commands: "boolean?", ask_unmet: "boolean?", was_writable: "boolean?", switch_from: "string?", switch_unmet: "boolean?", switch_unchecked: "boolean?", switch_pending: "switch-list?", can_compact: "boolean?", compact_request: "string?", compact_result: "compact-result?", can_steer: "boolean?", steer_request: "string?", steer_result: "steer-result?", goal: "goal-info?", goal_request: "string?", goal_result: "goal-result?",
+    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?", ask_commands: "boolean?", ask_unmet: "boolean?", was_writable: "boolean?", switch_from: "string?", switch_unmet: "boolean?", switch_unchecked: "boolean?", switch_pending: "switch-list?", can_compact: "boolean?", compact_request: "string?", compact_result: "compact-result?", can_steer: "boolean?", steer_request: "string?", steer_result: "steer-result?", goal: "goal-info?", goal_request: "string?", goal_result: "goal-result?", background: "background-info?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", background: "boolean?", description: "helper-text?", prompt: "helper-text?" },
   helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
@@ -565,6 +588,34 @@ function readGoalResult(value: unknown): GoalResult | undefined {
   return { request, code };
 }
 
+function readBackgroundItem(value: unknown): BackgroundItem | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { kind, id, label, started_ms, target, stopping } = value as Record<string, unknown>;
+  if (kind !== "agent" && kind !== "monitor") return undefined;
+  if (typeof id !== "string" || id.length === 0) return undefined;
+  if (typeof label !== "string") return undefined;
+  if (typeof started_ms !== "number" || !Number.isSafeInteger(started_ms) || started_ms < 0) return undefined;
+  const cleanTarget = typeof target === "string" && target.length > 0 ? target : undefined;
+  return { kind, id, label, started_ms, ...(cleanTarget !== undefined && { target: cleanTarget }), ...(stopping === true && { stopping: true as const }) };
+}
+
+/** A background state re-checked: closed state, valid items (at most MAX_BACKGROUND_ITEMS), counts. */
+function readBackgroundInfo(value: unknown): BackgroundInfo | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { state, items, queued, omitted } = value as Record<string, unknown>;
+  if (state !== "ok" && state !== "unavailable") return undefined;
+  if (!Array.isArray(items)) return undefined;
+  if (typeof queued !== "number" || !Number.isSafeInteger(queued) || queued < 0) return undefined;
+  if (typeof omitted !== "number" || !Number.isSafeInteger(omitted) || omitted < 0) return undefined;
+  const clean: BackgroundItem[] = [];
+  for (const entry of items) {
+    if (clean.length >= MAX_BACKGROUND_ITEMS) break;
+    const item = readBackgroundItem(entry);
+    if (item) clean.push(item);
+  }
+  return { state, items: clean, queued, omitted };
+}
+
 function optionalCompactResult(value: unknown) {
   const compact_result = readCompactResult(value);
   return compact_result ? { compact_result } : {};
@@ -617,6 +668,8 @@ const fieldOk = (value: unknown, field: Field) => {
   if (field === "count?") return value === undefined || compactCount(value);
   if (field === "goal-state") return value === "set" || value === "none";
   if (field === "goal-text?" || field === "goal-info?" || field === "goal-result?") return true;
+  if (field === "background-state") return value === "ok" || value === "unavailable";
+  if (field === "background-items" || field === "background-info?") return true;
   if (field === "compact-result?") return value === undefined || readCompactResult(value) !== undefined;
   if (field === "steer-result?") return value === undefined || readSteerResult(value) !== undefined;
   if (field === "count") return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -710,6 +763,18 @@ function classifyInner(raw: string): Classified {
     const result = readGoalResult(record);
     return result ? { kind: "known", event: { type: "goal_result", ...result } } : { kind: "malformed", cause: "goal_result.request" };
   }
+  if (type === "background") {
+    const info = readBackgroundInfo(record);
+    return info ? { kind: "known", event: { type: "background", ...info } } : { kind: "malformed", cause: "background" };
+  }
+  if (type === "background_stop") {
+    const { request, target, code: rawCode } = record;
+    if (!requestOk(request) || typeof target !== "string" || target.length === 0) {
+      return { kind: "malformed", cause: "background_stop" };
+    }
+    const code = BACKGROUND_STOP_CODES.find((allowed) => allowed === rawCode) ?? "unknown";
+    return { kind: "known", event: { type: "background_stop", request, target, code } };
+  }
   // A code this UI does not know (a newer bridge) still answers the request: it reads as "unknown".
   if (type === "model_switch_result") {
     const code = MODEL_SWITCH_CODES.find((allowed) => allowed === record.code) ?? "unknown";
@@ -749,6 +814,7 @@ function classifyInner(raw: string): Classified {
     const steerResult = readSteerResult(record.steer_result);
     const goal = readGoalInfo(record.goal);
     const goalResult = readGoalResult(record.goal_result);
+    const background = readBackgroundInfo(record.background);
     return {
       kind: "known",
       event: {
@@ -765,6 +831,7 @@ function classifyInner(raw: string): Classified {
         ...(goal && { goal }),
         ...(requestOk(record.goal_request) && { goal_request: record.goal_request }),
         ...(goalResult && { goal_result: goalResult }),
+        ...(background && { background }),
         ...(typeof record.history_id === "string" && /^[0-9a-f]{32}$/.test(record.history_id) && { history_id: record.history_id }),
       },
     };

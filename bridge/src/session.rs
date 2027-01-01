@@ -4,8 +4,10 @@ use crate::{
     codes,
     helper_text::{AgentCall, AgentName},
     protocol::{
-        ActivityCategory, CompactCode, GoalInfo, GoalResultCode, GoalState, GoalText, HelperKind,
-        HelperStatus, HelperTool, ModelSwitchCode, SteerCode, SteerResult, SteerText, StopReason,
+        ActivityCategory, BackgroundInfo, BackgroundItem, BackgroundKind, BackgroundLabel,
+        BackgroundState, BackgroundStopCode, BackgroundTarget, CompactCode, GoalInfo,
+        GoalResultCode, GoalState, GoalText, HelperKind, HelperStatus, HelperTool,
+        MAX_BACKGROUND_ITEMS, ModelSwitchCode, SteerCode, SteerResult, SteerText, StopReason,
         UiEvent,
     },
     tool_detail::{ToolDetail, ToolKind},
@@ -64,6 +66,59 @@ fn card_nonce() -> Option<String> {
 pub(crate) const COMPACT_FRAME_PREFIX: &str = "bridge-compact-";
 pub(crate) const STEER_FRAME_PREFIX: &str = "bridge-steer-";
 pub(crate) const GOAL_FRAME_PREFIX: &str = "bridge-goal-";
+pub(crate) const BG_FRAME_PREFIX: &str = "bridge-bg-";
+pub(crate) const BG_STOP_FRAME_PREFIX: &str = "bridge-bg-stop-";
+
+/// The one `bg` show command waiting for its `command_reply` (its answer has no frame id).
+struct BgShowFrame {
+    id: String,
+    /// A `bg_state` with this frame's id was seen; without one a `command_reply` means not supported.
+    saw_state: bool,
+}
+
+struct BgStopFrame {
+    id: String,
+    request: String,
+    /// Requests for the same target that joined this frame while it was unanswered.
+    extra: Vec<String>,
+    target: BackgroundTarget,
+    /// `bg_stopped` for this frame was seen; its `command_reply` then settles nothing more.
+    got_event: bool,
+}
+
+impl BgStopFrame {
+    /// One answer per request this frame stands for: the first request, then any that joined it.
+    fn answers(&self, code: BackgroundStopCode) -> Vec<UiEvent> {
+        std::iter::once(&self.request)
+            .chain(self.extra.iter())
+            .map(|request| UiEvent::BackgroundStop {
+                request: request.clone(),
+                target: self.target.clone(),
+                code,
+            })
+            .collect()
+    }
+}
+
+/// What the driver should do with a `stop_background` request.
+pub(crate) enum BackgroundStopPlan {
+    /// Write `bg_stop` to the child.
+    Send,
+    /// Join a `bg_stop` for this target that was already written and is unanswered.
+    Wait,
+    /// Answer without writing (the engine did not name this target, or it is already stopping).
+    Answer(BackgroundStopCode),
+    /// The same request id was already handled: exactly one answer per request.
+    Ignore,
+}
+
+/// Now, in milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
 
 /// What a goal command frame was for; its reply has no frame id.
 #[derive(Clone, PartialEq, Eq)]
@@ -104,6 +159,20 @@ pub struct Session {
     goal_supported: Option<bool>,
     /// Goal command frames without their `command_reply` (or a rejected ack), oldest first.
     goal_frames: VecDeque<GoalFrame>,
+    /// What chela keeps running in the background, once a `bg_state` proved support.
+    background: Option<BackgroundInfo>,
+    /// `None` until the first answer, `Some(true)` once a `bg_state` proved support, `Some(false)` after a `command_reply` without one.
+    bg_supported: Option<bool>,
+    /// The current child lists `bg_stop` in `process_start.commands`.
+    bg_stop_supported: bool,
+    /// The one `bg` show command waiting for its answer.
+    bg_show: Option<BgShowFrame>,
+    /// `bg_stop` frames without their `command_reply` (or a rejected ack), oldest first.
+    bg_stops: VecDeque<BgStopFrame>,
+    /// Recent `stop_background` request ids already handled (one answer each).
+    bg_requests: VecDeque<String>,
+    /// Targets of stops the engine took and has not yet removed (kept across an unavailable list).
+    bg_stopping_targets: BTreeSet<String>,
     reply: u64,
     reply_stopped: bool,
     pending: BTreeMap<String, Pending>, // approval id -> recorded action_hash + card nonce
@@ -335,6 +404,7 @@ impl Session {
             goal: self.goal.clone(),
             goal_request: self.goal_change_request().map(str::to_owned),
             goal_result: None,
+            background: self.background.clone(),
             reply: self.reply,
             steer_request: self.steer.as_ref().map(|steer| steer.request.clone()),
             steer_result: None,
@@ -529,6 +599,354 @@ impl Session {
             return None;
         };
         Some(UiEvent::GoalResult { request, code })
+    }
+
+    /// Whether the current child lists `bg_stop` in `process_start.commands`.
+    pub(crate) fn set_bg_stop_supported(&mut self, supported: bool) {
+        self.bg_stop_supported = supported;
+    }
+
+    /// `None` until the first answer, `Some(true)` once a `bg_state` proved support, `Some(false)` after an older chela.
+    pub(crate) fn bg_supported(&self) -> Option<bool> {
+        self.bg_supported
+    }
+
+    pub(crate) fn bg_show_waiting(&self) -> bool {
+        self.bg_show.is_some()
+    }
+
+    /// Record that a `bg` show command was written with `frame`.
+    pub(crate) fn bg_show_sent(&mut self, frame: String) {
+        self.bg_show = Some(BgShowFrame {
+            id: frame,
+            saw_state: false,
+        });
+    }
+
+    /// A `bg` show command that was not written: forget its frame so the next answer is not held.
+    pub(crate) fn bg_show_failed(&mut self, id: &str) {
+        if self.bg_show.as_ref().is_some_and(|frame| frame.id == id) {
+            self.bg_show = None;
+        }
+    }
+
+    /// Whether the last list was anything but a confirmed empty one: an idle chat with an empty list is not asked.
+    pub(crate) fn background_not_empty(&self) -> bool {
+        match &self.background {
+            Some(info) => {
+                info.state == BackgroundState::Unavailable
+                    || !info.items.is_empty()
+                    || info.queued > 0
+                    || info.omitted > 0
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a taken stop has not yet removed its item, or a stop answer still waits.
+    pub(crate) fn bg_stopping(&self) -> bool {
+        !self.bg_stopping_targets.is_empty()
+            || self.bg_stops.iter().any(|frame| !frame.got_event)
+            || self
+                .background
+                .as_ref()
+                .is_some_and(|info| info.items.iter().any(|item| item.stopping == Some(true)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn background_state(&self) -> Option<&BackgroundInfo> {
+        self.background.as_ref()
+    }
+
+    fn apply_background(&mut self, next: BackgroundInfo, out: &mut Vec<UiEvent>) {
+        if self.background.as_ref() == Some(&next) {
+            return;
+        }
+        let event = UiEvent::Background {
+            state: next.state,
+            items: next.items.clone(),
+            queued: next.queued,
+            omitted: next.omitted,
+        };
+        self.background = Some(next);
+        out.push(event);
+    }
+
+    fn on_bg_state(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
+        let id = v["input_id"].as_str().unwrap_or_default();
+        let matched = self.bg_show.as_mut().is_some_and(|frame| {
+            if frame.id == id {
+                frame.saw_state = true;
+                true
+            } else {
+                false
+            }
+        });
+        if !matched {
+            return;
+        }
+        self.bg_supported = Some(true);
+        // Build the page's items, keeping `started_ms` and `stopping` of items seen before.
+        let state = match v["state"].as_str() {
+            Some("ok") => BackgroundState::Ok,
+            _ => BackgroundState::Unavailable,
+        };
+        let queued = v["queued"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+        let mut omitted = v["omitted"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
+        let now = now_ms();
+        let mut items = Vec::new();
+        if state == BackgroundState::Ok {
+            let raw = v["items"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            for entry in raw {
+                if items.len() >= MAX_BACKGROUND_ITEMS {
+                    omitted = omitted.saturating_add(1);
+                    continue;
+                }
+                let kind = match entry["kind"].as_str() {
+                    Some("agent") => BackgroundKind::Agent,
+                    Some("monitor") => BackgroundKind::Monitor,
+                    _ => continue,
+                };
+                let Some(id) = entry["id"].as_str().filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let label = entry["label"].as_str().unwrap_or_default();
+                let age = entry["age_secs"].as_u64().unwrap_or(0);
+                let target = if kind == BackgroundKind::Monitor && self.bg_stop_supported {
+                    entry["target"]
+                        .as_str()
+                        .filter(|target| !target.is_empty())
+                        .map(|target| BackgroundTarget(target.to_owned()))
+                } else {
+                    None
+                };
+                let old = self.background.as_ref().and_then(|info| {
+                    info.items.iter().find(|item| {
+                        item.kind == kind
+                            && item.id == id
+                            && match (&item.target, &target) {
+                                (Some(a), Some(b)) => a == b,
+                                _ => true,
+                            }
+                    })
+                });
+                let started_ms = old.map_or_else(
+                    || now.saturating_sub(age.saturating_mul(1000)),
+                    |item| item.started_ms,
+                );
+                let stopping = (old.and_then(|item| item.stopping) == Some(true)
+                    || target
+                        .as_ref()
+                        .is_some_and(|target| self.bg_stopping_targets.contains(&target.0)))
+                .then_some(true);
+                items.push(BackgroundItem {
+                    kind,
+                    id: id.to_owned(),
+                    label: BackgroundLabel(label.to_owned()),
+                    started_ms,
+                    target,
+                    stopping,
+                });
+            }
+        }
+        if state == BackgroundState::Ok {
+            let present: BTreeSet<&str> = items
+                .iter()
+                .filter_map(|item| item.target.as_ref().map(|target| target.0.as_str()))
+                .collect();
+            self.bg_stopping_targets
+                .retain(|target| present.contains(target.as_str()));
+        }
+        self.apply_background(
+            BackgroundInfo {
+                state,
+                items,
+                queued,
+                omitted,
+            },
+            out,
+        );
+    }
+
+    fn on_bg_reply(&mut self) {
+        let Some(frame) = self.bg_show.take() else {
+            return;
+        };
+        if frame.saw_state || self.bg_supported == Some(true) {
+            if frame.saw_state {
+                self.bg_supported = Some(true);
+            }
+            return;
+        }
+        // An older chela lists `bg` too but sends only `command_reply`: never ask that child again.
+        self.bg_supported = Some(false);
+        self.background = None;
+    }
+
+    fn on_bg_stop_event(&mut self, v: &Value, out: &mut Vec<UiEvent>) {
+        let id = s(v, "input_id");
+        let Some(at) = self.bg_stops.iter().position(|frame| frame.id == id) else {
+            return;
+        };
+        if self.bg_stops[at].got_event {
+            return;
+        }
+        self.bg_stops[at].got_event = true;
+        let target = self.bg_stops[at].target.clone();
+        let code = match v["outcome"].as_str() {
+            Some("stopping") => BackgroundStopCode::Stopping,
+            Some("already_finished") => BackgroundStopCode::AlreadyFinished,
+            Some("not_found") => BackgroundStopCode::NotFound,
+            Some("unavailable") => BackgroundStopCode::Unavailable,
+            _ => BackgroundStopCode::Unknown,
+        };
+        if code == BackgroundStopCode::Stopping
+            && let Some(event) = self.mark_background_stopping(&target)
+        {
+            out.push(event);
+        }
+        out.extend(self.bg_stops[at].answers(code));
+    }
+
+    fn mark_background_stopping(&mut self, target: &BackgroundTarget) -> Option<UiEvent> {
+        // A taken stop is remembered even when the list is absent, unavailable or lacks the item.
+        self.bg_stopping_targets.insert(target.0.clone());
+        let info = self.background.as_mut()?;
+        let item = info
+            .items
+            .iter_mut()
+            .find(|item| item.target.as_ref() == Some(target))?;
+        if item.stopping == Some(true) {
+            return None;
+        }
+        item.stopping = Some(true);
+        let event = UiEvent::Background {
+            state: info.state,
+            items: info.items.clone(),
+            queued: info.queued,
+            omitted: info.omitted,
+        };
+        Some(event)
+    }
+
+    fn on_bg_stop_reply(&mut self, out: &mut Vec<UiEvent>) {
+        let Some(frame) = self.bg_stops.pop_front() else {
+            return;
+        };
+        if frame.got_event {
+            return;
+        }
+        out.extend(frame.answers(BackgroundStopCode::Unknown));
+    }
+
+    fn on_bg_rejected(&mut self, id: &str, out: &mut Vec<UiEvent>) {
+        let events = self.finish_bg_stop(id, BackgroundStopCode::Unknown);
+        if !events.is_empty() {
+            out.extend(events);
+            return;
+        }
+        if self.bg_show.as_ref().is_some_and(|frame| frame.id == id) {
+            self.bg_show = None;
+        }
+    }
+
+    /// Record a `stop_background` request id; false when it was already seen (one answer per request).
+    pub(crate) fn first_bg_request(&mut self, request: &str) -> bool {
+        if self.bg_requests.iter().any(|seen| seen == request) {
+            return false;
+        }
+        if self.bg_requests.len() >= 1024 {
+            self.bg_requests.pop_front();
+        }
+        self.bg_requests.push_back(request.to_owned());
+        true
+    }
+
+    /// Decide what to do with a `stop_background` request, remembering its id so it gets one answer.
+    pub(crate) fn plan_background_stop(
+        &mut self,
+        request: &str,
+        target: &BackgroundTarget,
+    ) -> BackgroundStopPlan {
+        if !self.first_bg_request(request) {
+            return BackgroundStopPlan::Ignore;
+        }
+        // A stop for this target is already written and unanswered: join it, never write twice.
+        if let Some(frame) = self
+            .bg_stops
+            .iter_mut()
+            .find(|frame| !frame.got_event && &frame.target == target)
+        {
+            frame.extra.push(request.to_owned());
+            return BackgroundStopPlan::Wait;
+        }
+        if self.bg_stopping_targets.contains(&target.0) {
+            return BackgroundStopPlan::Answer(BackgroundStopCode::Stopping);
+        }
+        let Some(info) = self.background.as_ref() else {
+            return BackgroundStopPlan::Answer(BackgroundStopCode::Unavailable);
+        };
+        if self.bg_supported != Some(true) || info.state == BackgroundState::Unavailable {
+            return BackgroundStopPlan::Answer(BackgroundStopCode::Unavailable);
+        }
+        let Some(item) = info
+            .items
+            .iter()
+            .find(|item| item.target.as_ref() == Some(target))
+        else {
+            return BackgroundStopPlan::Answer(BackgroundStopCode::NotFound);
+        };
+        if item.stopping == Some(true) {
+            return BackgroundStopPlan::Answer(BackgroundStopCode::Stopping);
+        }
+        BackgroundStopPlan::Send
+    }
+
+    /// Record that a `bg_stop` command was written with `frame`.
+    pub(crate) fn bg_stop_sent(
+        &mut self,
+        frame: String,
+        request: String,
+        target: BackgroundTarget,
+    ) {
+        self.bg_stops.push_back(BgStopFrame {
+            id: frame,
+            request,
+            extra: Vec::new(),
+            target,
+            got_event: false,
+        });
+    }
+
+    /// Settle one `bg_stop` frame that was not written (or rejected) as `code`.
+    pub(crate) fn finish_bg_stop(&mut self, id: &str, code: BackgroundStopCode) -> Vec<UiEvent> {
+        let Some(at) = self.bg_stops.iter().position(|frame| frame.id == id) else {
+            return Vec::new();
+        };
+        let Some(frame) = self.bg_stops.remove(at) else {
+            return Vec::new();
+        };
+        if frame.got_event {
+            Vec::new()
+        } else {
+            frame.answers(code)
+        }
+    }
+
+    /// Settle every outstanding stop as `code` and clear the list (process end, replacement, closing).
+    pub(crate) fn finish_background(&mut self, code: BackgroundStopCode) -> Vec<UiEvent> {
+        let out: Vec<UiEvent> = self
+            .bg_stops
+            .drain(..)
+            .filter(|frame| !frame.got_event)
+            .flat_map(|frame| frame.answers(code))
+            .collect();
+        self.bg_show = None;
+        self.background = None;
+        self.bg_supported = None;
+        self.bg_stop_supported = false;
+        self.bg_stopping_targets.clear();
+        out
     }
 
     fn set_goal(&mut self, next: GoalInfo, out: &mut Vec<UiEvent>) {
@@ -902,6 +1320,7 @@ impl Session {
         out.extend(self.return_steer());
         out.extend(self.finish_goal_change(GoalResultCode::Unknown));
         self.goal_frames.clear();
+        out.extend(self.finish_background(BackgroundStopCode::Unknown));
         out.push(UiEvent::AgentStopped { reason });
         out
     }
@@ -1131,6 +1550,17 @@ impl Session {
                 }
             }
             "goal_state" => self.on_goal_state(v, &mut out),
+            "bg_state" => self.on_bg_state(v, &mut out),
+            "bg_stopped" => self.on_bg_stop_event(v, &mut out),
+            "input_ack"
+                if v["input_id"].as_str().is_some_and(|id| {
+                    id.starts_with(BG_FRAME_PREFIX) || id.starts_with(BG_STOP_FRAME_PREFIX)
+                }) =>
+            {
+                if v["status"] != "accepted" {
+                    self.on_bg_rejected(&s(v, "input_id"), &mut out);
+                }
+            }
             "input_ack"
                 if v["input_id"]
                     .as_str()
@@ -1189,6 +1619,10 @@ impl Session {
                     out.extend(self.finish_compact(code));
                 } else if v["command"] == "goal" {
                     self.on_goal_reply(v["code"].as_str(), &mut out);
+                } else if v["command"] == "bg" {
+                    self.on_bg_reply();
+                } else if v["command"] == "bg_stop" {
+                    self.on_bg_stop_reply(&mut out);
                 }
             }
             "compact_notice" => {}
@@ -3880,5 +4314,761 @@ mod tests {
         assert!(!s.goal_show_waiting());
         s.goal_show_sent("bridge-goal-2".into());
         assert!(s.goal_show_waiting());
+    }
+
+    fn bg_ready(s: &mut Session, item_label: &str, target: &str) -> BackgroundTarget {
+        s.set_bg_stop_supported(true);
+        s.bg_show_sent("bridge-bg-1".into());
+        let out = s.on_event(&json!({
+            "type":"bg_state",
+            "input_id":"bridge-bg-1",
+            "state":"ok",
+            "items":[{"kind":"monitor","id":"m1","label":item_label,"age_secs":10,"source":"session","target":target}],
+            "queued":0,
+            "omitted":0
+        }));
+        assert_eq!(out.len(), 1);
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+        BackgroundTarget(target.into())
+    }
+
+    #[test]
+    fn background_states_match_by_id_keep_started_ms_and_ages_do_not_emit() {
+        let mut s = Session::default();
+        s.set_bg_stop_supported(true);
+        s.bg_show_sent("bridge-bg-1".into());
+        // A bg_state that names no frame of ours is ignored.
+        assert!(
+            s.on_event(&json!({
+                "type":"bg_state","input_id":"other","state":"ok","items":[],"queued":0,"omitted":0
+            }))
+            .is_empty()
+        );
+        assert_eq!(s.bg_supported(), None);
+
+        let first = s.on_event(&json!({
+            "type":"bg_state",
+            "input_id":"bridge-bg-1",
+            "state":"ok",
+            "items":[
+                {"kind":"monitor","id":"m1","label":"Watch the invoice folder","age_secs":10,"source":"session","target":"monitor:session:m1:100"},
+                {"kind":"agent","id":"call-1","label":"","age_secs":3}
+            ],
+            "queued":1,
+            "omitted":2,
+            "lines":["never forwarded"]
+        }));
+        assert_eq!(s.bg_supported(), Some(true));
+        assert_eq!(first.len(), 1);
+        let UiEvent::Background {
+            state,
+            items,
+            queued,
+            omitted,
+        } = &first[0]
+        else {
+            panic!("expected background event, got {:?}", first[0]);
+        };
+        assert_eq!(*state, BackgroundState::Ok);
+        assert_eq!((*queued, *omitted), (1, 2));
+        assert_eq!(items.len(), 2);
+        let monitor = items
+            .iter()
+            .find(|i| i.kind == BackgroundKind::Monitor)
+            .unwrap();
+        assert_eq!(monitor.label.0, "Watch the invoice folder");
+        assert_eq!(monitor.target.as_ref().unwrap().0, "monitor:session:m1:100");
+        let agent = items
+            .iter()
+            .find(|i| i.kind == BackgroundKind::Agent)
+            .unwrap();
+        assert_eq!(agent.label.0, "");
+        assert!(agent.target.is_none());
+        let started = monitor.started_ms;
+        // Labels and targets never reach Debug output.
+        let debug = format!("{first:?}");
+        assert!(!debug.contains("Watch the invoice folder"), "{debug}");
+        assert!(!debug.contains("monitor:session:m1:100"), "{debug}");
+        assert!(!format!("{:?}", monitor).contains("Watch the invoice folder"));
+        assert!(!format!("{:?}", monitor).contains("monitor:session:m1:100"));
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+
+        // Ages alone do not emit and never move `started_ms`.
+        s.bg_show_sent("bridge-bg-2".into());
+        let second = s.on_event(&json!({
+            "type":"bg_state",
+            "input_id":"bridge-bg-2",
+            "state":"ok",
+            "items":[
+                {"kind":"monitor","id":"m1","label":"Watch the invoice folder","age_secs":40,"source":"session","target":"monitor:session:m1:100"},
+                {"kind":"agent","id":"call-1","label":"","age_secs":33}
+            ],
+            "queued":1,
+            "omitted":2
+        }));
+        assert!(second.is_empty(), "only ages changed: {second:?}");
+        let kept = s.background_state().unwrap().items[0].started_ms;
+        assert_eq!(kept, started);
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+
+        // A different list emits once and keeps the old item's start.
+        s.bg_show_sent("bridge-bg-3".into());
+        let third = s.on_event(&json!({
+            "type":"bg_state",
+            "input_id":"bridge-bg-3",
+            "state":"ok",
+            "items":[
+                {"kind":"monitor","id":"m1","label":"Watch the invoice folder","age_secs":50,"source":"session","target":"monitor:session:m1:100"},
+                {"kind":"monitor","id":"m2","label":"Preview the web page","age_secs":2,"source":"bridge","target":"monitor:bridge:m2:200"}
+            ],
+            "queued":0,
+            "omitted":0
+        }));
+        assert_eq!(third.len(), 1);
+        let UiEvent::Background {
+            items,
+            queued,
+            omitted,
+            ..
+        } = &third[0]
+        else {
+            panic!()
+        };
+        assert_eq!((*queued, *omitted), (0, 0));
+        assert_eq!(items[0].started_ms, started);
+        assert!(items[1].started_ms > started);
+    }
+
+    #[test]
+    fn an_older_chela_is_not_asked_again_and_a_failed_show_is_forgotten() {
+        let mut s = Session::default();
+        s.bg_show_sent("bridge-bg-1".into());
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+        assert_eq!(s.bg_supported(), Some(false));
+        assert!(s.background_state().is_none());
+        assert!(!s.bg_show_waiting());
+
+        let mut s = Session::default();
+        s.bg_show_sent("bridge-bg-1".into());
+        s.bg_show_failed("bridge-bg-1");
+        assert!(!s.bg_show_waiting());
+        assert_eq!(s.bg_supported(), None);
+
+        // A rejected ack forgets the show frame without proving support.
+        s.bg_show_sent("bridge-bg-2".into());
+        assert!(s.on_event(&json!({"type":"input_ack","input_id":"bridge-bg-2","status":"rejected","reason":"queue_full"})).is_empty());
+        assert!(!s.bg_show_waiting());
+        assert_eq!(s.bg_supported(), None);
+    }
+
+    #[test]
+    fn target_is_offered_only_when_stop_is_supported_and_lists_are_capped() {
+        let mut s = Session::default();
+        s.bg_show_sent("bridge-bg-1".into());
+        let out = s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-1","state":"ok",
+            "items":[{"kind":"monitor","id":"m1","label":"x","age_secs":1,"source":"session","target":"monitor:session:m1:1"}],
+            "queued":0,"omitted":0
+        }));
+        let UiEvent::Background { items, .. } = &out[0] else {
+            panic!()
+        };
+        assert!(
+            items[0].target.is_none(),
+            "no bg_stop in commands means no target"
+        );
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+
+        let mut s = Session::default();
+        s.set_bg_stop_supported(true);
+        s.bg_show_sent("bridge-bg-1".into());
+        let many: Vec<Value> = (0..55)
+            .map(|i| json!({"kind":"monitor","id":format!("m{i}"),"label":"","age_secs":1,"source":"session","target":format!("t{i}")}))
+            .collect();
+        let out = s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-1","state":"ok","items":many,"queued":0,"omitted":0
+        }));
+        let UiEvent::Background { items, omitted, .. } = &out[0] else {
+            panic!()
+        };
+        assert_eq!(items.len(), MAX_BACKGROUND_ITEMS);
+        assert_eq!(*omitted, 5);
+        // Unavailable replaces the rows and says so once.
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+        s.bg_show_sent("bridge-bg-2".into());
+        let out = s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-2","state":"unavailable","items":[],"queued":0,"omitted":0
+        }));
+        let UiEvent::Background { state, items, .. } = &out[0] else {
+            panic!()
+        };
+        assert_eq!(*state, BackgroundState::Unavailable);
+        assert!(items.is_empty());
+        assert!(
+            s.background_not_empty(),
+            "unavailable is not a confirmed empty list"
+        );
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+        s.bg_show_sent("bridge-bg-3".into());
+        assert!(s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-3","state":"unavailable","items":[],"queued":0,"omitted":0
+        })).is_empty());
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+        s.bg_show_sent("bridge-bg-4".into());
+        assert!(s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-4","state":"ok","items":[],"queued":0,"omitted":0
+        })).len() == 1);
+        assert!(!s.background_not_empty());
+    }
+
+    #[test]
+    fn stop_plans_only_listed_targets_and_marks_a_taken_stop() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop(
+                "unknown",
+                &BackgroundTarget("monitor:session:m1:999".into())
+            ),
+            BackgroundStopPlan::Answer(BackgroundStopCode::NotFound)
+        ));
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        assert!(!s.bg_stopping(), "nothing was written yet");
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+        assert!(s.bg_stopping());
+        // The same request id is answered only once.
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Ignore
+        ));
+        // The engine's outcome names the target we sent; anything else it says is ignored.
+        let out = s.on_event(&json!({
+            "type":"bg_stopped","input_id":"bridge-bg-stop-1","target":"something else","outcome":"stopping"
+        }));
+        assert_eq!(out.len(), 2, "{out:?}");
+        let UiEvent::Background { items, .. } = &out[0] else {
+            panic!()
+        };
+        assert_eq!(items[0].stopping, Some(true));
+        let UiEvent::BackgroundStop {
+            request,
+            target: got,
+            code,
+        } = &out[1]
+        else {
+            panic!()
+        };
+        assert_eq!(request, "r1");
+        assert_eq!(got, &target);
+        assert_eq!(*code, BackgroundStopCode::Stopping);
+        assert!(!format!("{out:?}").contains("Watch files"));
+        assert!(!format!("{out:?}").contains("monitor:session:m1:100"));
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg_stop","code":"ok"}))
+                .is_empty()
+        );
+        // A second request for the target already stopping answers `stopping` without a write.
+        assert!(matches!(
+            s.plan_background_stop("r2", &target),
+            BackgroundStopPlan::Answer(BackgroundStopCode::Stopping)
+        ));
+        // A fresh list that still lists the item keeps it stopping; a list without it clears the stop.
+        s.bg_show_sent("bridge-bg-2".into());
+        let out = s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-2","state":"ok",
+            "items":[{"kind":"monitor","id":"m1","label":"Watch files","age_secs":20,"source":"session","target":"monitor:session:m1:100"}],
+            "queued":0,"omitted":0
+        }));
+        assert!(out.is_empty(), "still stopping, nothing else changed");
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+        s.bg_show_sent("bridge-bg-3".into());
+        let out = s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-3","state":"ok","items":[],"queued":0,"omitted":0
+        }));
+        assert_eq!(out.len(), 1);
+        assert!(!s.bg_stopping());
+        assert!(matches!(
+            s.plan_background_stop("r3", &target),
+            BackgroundStopPlan::Answer(BackgroundStopCode::NotFound)
+        ));
+    }
+
+    #[test]
+    fn a_reused_id_is_a_new_item_and_only_monitors_offer_a_target() {
+        // The item hides its label itself; the types must hide on their own too.
+        assert_eq!(
+            format!("{:?}", BackgroundLabel("Pay the invoice".into())),
+            "BackgroundLabel(****)"
+        );
+        let mut s = Session::default();
+        let before = now_ms();
+        bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        let after = now_ms();
+        let first = s.background_state().unwrap().items[0].started_ms;
+        // `bg_ready` lists it as 10 seconds old.
+        assert!(
+            (before - 10_000..=after - 10_000).contains(&first),
+            "{before} {first} {after}"
+        );
+        s.bg_show_sent("bridge-bg-2".into());
+        let before = now_ms();
+        s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-2","state":"ok",
+            "items":[
+                {"kind":"monitor","id":"m1","label":"Watch files","age_secs":1,"source":"session","target":"monitor:session:m1:200"},
+                {"kind":"agent","id":"call-1","label":"","age_secs":1,"target":"monitor:session:m9:300"}
+            ],
+            "queued":0,"omitted":0
+        }));
+        let items = &s.background_state().unwrap().items;
+        // The same id with another target is another command, with its own start.
+        assert!(items[0].started_ms >= before - 1_000, "{items:?}");
+        assert_eq!(
+            items[0].target,
+            Some(BackgroundTarget("monitor:session:m1:200".into()))
+        );
+        assert_eq!(items[1].kind, BackgroundKind::Agent);
+        assert!(items[1].target.is_none(), "a helper can't be stopped alone");
+    }
+
+    #[test]
+    fn a_stop_is_answered_once_and_only_by_its_own_event() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target);
+        let event =
+            |id: &str| json!({"type":"bg_stopped","input_id":id,"outcome":"already_finished"});
+        assert!(s.on_event(&event("someone-else")).is_empty());
+        assert_eq!(s.on_event(&event("bridge-bg-stop-1")).len(), 1);
+        assert!(s.on_event(&event("bridge-bg-stop-1")).is_empty());
+    }
+
+    #[test]
+    fn a_stop_while_the_list_is_unavailable_is_unavailable_not_gone() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        s.bg_show_sent("bridge-bg-2".into());
+        s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-2","state":"unavailable","items":[],"queued":0,"omitted":0
+        }));
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Answer(BackgroundStopCode::Unavailable)
+        ));
+    }
+
+    #[test]
+    fn every_stop_outcome_has_its_own_code() {
+        for (outcome, code) in [
+            ("stopping", BackgroundStopCode::Stopping),
+            ("already_finished", BackgroundStopCode::AlreadyFinished),
+            ("not_found", BackgroundStopCode::NotFound),
+            ("unavailable", BackgroundStopCode::Unavailable),
+            ("something new", BackgroundStopCode::Unknown),
+        ] {
+            let mut s = Session::default();
+            let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+            s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+            let out = s.on_event(
+                &json!({"type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":outcome}),
+            );
+            assert_eq!(
+                out.last(),
+                Some(&UiEvent::BackgroundStop {
+                    request: "r1".into(),
+                    target,
+                    code,
+                }),
+                "{outcome}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answered_stop_is_not_answered_again_at_the_end_and_support_is_forgotten() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target);
+        s.on_event(
+            &json!({"type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":"already_finished"}),
+        );
+        // Its `command_reply` never came: the end must not answer the same request twice.
+        assert!(s.finish_background(BackgroundStopCode::Unknown).is_empty());
+        assert!(
+            !s.bg_stop_supported,
+            "the next child must offer the stop itself"
+        );
+    }
+
+    #[test]
+    fn waiting_work_alone_keeps_the_list_not_empty() {
+        for (queued, omitted, expected) in [(0, 0, false), (1, 0, true), (0, 1, true)] {
+            let mut s = Session::default();
+            s.bg_show_sent("bridge-bg-1".into());
+            s.on_event(&json!({
+                "type":"bg_state","input_id":"bridge-bg-1","state":"ok","items":[],
+                "queued":queued,"omitted":omitted
+            }));
+            assert_eq!(s.background_not_empty(), expected, "{queued} {omitted}");
+        }
+    }
+
+    #[test]
+    fn stop_outcomes_and_rejections_settle_once_and_process_end_clears_the_list() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Preview", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+        let out = s.on_event(&json!({"type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":"already_finished"}));
+        assert_eq!(
+            out,
+            [UiEvent::BackgroundStop {
+                request: "r1".into(),
+                target: target.clone(),
+                code: BackgroundStopCode::AlreadyFinished,
+            }]
+        );
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg_stop","code":"ok"}))
+                .is_empty()
+        );
+        assert!(!s.bg_stopping());
+
+        // A rejected ack settles its own frame as unknown, without a second answer.
+        assert!(matches!(
+            s.plan_background_stop("r2", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-2".into(), "r2".into(), target.clone());
+        assert_eq!(
+            s.on_event(&json!({"type":"input_ack","input_id":"bridge-bg-stop-2","status":"rejected","reason":"queue_full"})),
+            [UiEvent::BackgroundStop {
+                request: "r2".into(),
+                target: target.clone(),
+                code: BackgroundStopCode::Unknown,
+            }]
+        );
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg_stop","code":"ok"}))
+                .is_empty()
+        );
+        assert!(!s.bg_stopping());
+
+        // Process end settles an open stop as unknown before agent_stopped and clears the list.
+        assert!(matches!(
+            s.plan_background_stop("r3", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-3".into(), "r3".into(), target.clone());
+        let out = s.stop(StopReason::ChelaEnded);
+        let at = out
+            .iter()
+            .position(|event| {
+                *event
+                    == UiEvent::BackgroundStop {
+                        request: "r3".into(),
+                        target: target.clone(),
+                        code: BackgroundStopCode::Unknown,
+                    }
+            })
+            .expect("stop result unknown before agent_stopped");
+        assert!(matches!(out.last(), Some(UiEvent::AgentStopped { .. })));
+        assert!(at < out.len() - 1);
+        assert!(s.background_state().is_none());
+        assert!(!s.bg_stopping());
+    }
+
+    #[test]
+    fn a_replacement_clears_the_list_and_settles_stops_as_unknown() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Preview", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+        assert_eq!(
+            s.finish_background(BackgroundStopCode::Unknown),
+            [UiEvent::BackgroundStop {
+                request: "r1".into(),
+                target: target.clone(),
+                code: BackgroundStopCode::Unknown,
+            }]
+        );
+        assert!(s.background_state().is_none());
+        assert!(!s.bg_stopping());
+        assert_eq!(
+            s.bg_supported(),
+            None,
+            "the replacement child must prove support again"
+        );
+    }
+
+    #[test]
+    fn a_second_request_joins_a_waiting_stop_and_both_are_answered() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+        assert!(matches!(
+            s.plan_background_stop("r2", &target),
+            BackgroundStopPlan::Wait
+        ));
+        // A repeated id is ignored, even after it joined the waiting frame.
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Ignore
+        ));
+        assert!(matches!(
+            s.plan_background_stop("r2", &target),
+            BackgroundStopPlan::Ignore
+        ));
+        let out = s.on_event(&json!({
+            "type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":"stopping"
+        }));
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert!(matches!(out[0], UiEvent::Background { .. }));
+        assert_eq!(
+            out[1],
+            UiEvent::BackgroundStop {
+                request: "r1".into(),
+                target: target.clone(),
+                code: BackgroundStopCode::Stopping,
+            }
+        );
+        assert_eq!(
+            out[2],
+            UiEvent::BackgroundStop {
+                request: "r2".into(),
+                target: target.clone(),
+                code: BackgroundStopCode::Stopping,
+            }
+        );
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg_stop","code":"ok"}))
+                .is_empty()
+        );
+        assert!(
+            s.on_event(&json!({
+                "type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":"stopping"
+            }))
+            .is_empty(),
+            "a repeated outcome answers nothing more"
+        );
+    }
+
+    #[test]
+    fn a_command_reply_alone_answers_both_requests_of_a_waiting_stop() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+        assert!(matches!(
+            s.plan_background_stop("r2", &target),
+            BackgroundStopPlan::Wait
+        ));
+        assert_eq!(
+            s.on_event(&json!({"type":"command_reply","command":"bg_stop","code":"ok"})),
+            [
+                UiEvent::BackgroundStop {
+                    request: "r1".into(),
+                    target: target.clone(),
+                    code: BackgroundStopCode::Unknown,
+                },
+                UiEvent::BackgroundStop {
+                    request: "r2".into(),
+                    target: target.clone(),
+                    code: BackgroundStopCode::Unknown,
+                },
+            ]
+        );
+        assert!(!s.bg_stopping());
+    }
+
+    #[test]
+    fn finish_background_answers_both_requests_of_a_waiting_stop() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+        assert!(matches!(
+            s.plan_background_stop("r2", &target),
+            BackgroundStopPlan::Wait
+        ));
+        assert_eq!(
+            s.finish_background(BackgroundStopCode::Unavailable),
+            [
+                UiEvent::BackgroundStop {
+                    request: "r1".into(),
+                    target: target.clone(),
+                    code: BackgroundStopCode::Unavailable,
+                },
+                UiEvent::BackgroundStop {
+                    request: "r2".into(),
+                    target: target.clone(),
+                    code: BackgroundStopCode::Unavailable,
+                },
+            ]
+        );
+        assert!(s.background_state().is_none());
+    }
+
+    #[test]
+    fn after_a_waiting_stop_is_settled_as_already_finished_a_new_request_sends_again() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+        assert!(matches!(
+            s.plan_background_stop("r2", &target),
+            BackgroundStopPlan::Wait
+        ));
+        assert_eq!(
+            s.on_event(&json!({
+                "type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":"already_finished"
+            })),
+            [
+                UiEvent::BackgroundStop {
+                    request: "r1".into(),
+                    target: target.clone(),
+                    code: BackgroundStopCode::AlreadyFinished,
+                },
+                UiEvent::BackgroundStop {
+                    request: "r2".into(),
+                    target: target.clone(),
+                    code: BackgroundStopCode::AlreadyFinished,
+                },
+            ]
+        );
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg_stop","code":"ok"}))
+                .is_empty()
+        );
+        assert!(matches!(
+            s.plan_background_stop("r3", &target),
+            BackgroundStopPlan::Send
+        ));
+    }
+
+    #[test]
+    fn a_taken_stop_is_remembered_across_an_unavailable_list() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+        // A poll says the list is unavailable before chela reports the stop outcome.
+        s.bg_show_sent("bridge-bg-2".into());
+        let out = s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-2","state":"unavailable",
+            "items":[],"queued":0,"omitted":0
+        }));
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!(matches!(
+            &out[0],
+            UiEvent::Background {
+                state: BackgroundState::Unavailable,
+                ..
+            }
+        ));
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+        let out = s.on_event(&json!({
+            "type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":"stopping"
+        }));
+        assert_eq!(
+            out,
+            [UiEvent::BackgroundStop {
+                request: "r1".into(),
+                target: target.clone(),
+                code: BackgroundStopCode::Stopping,
+            }]
+        );
+        assert!(s.bg_stopping());
+        // Remembered even while the list is unavailable.
+        assert!(matches!(
+            s.plan_background_stop("r2", &target),
+            BackgroundStopPlan::Answer(BackgroundStopCode::Stopping)
+        ));
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg_stop","code":"ok"}))
+                .is_empty()
+        );
+        // The next ok list still lists the target: it shows as stopping.
+        s.bg_show_sent("bridge-bg-3".into());
+        let out = s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-3","state":"ok",
+            "items":[{
+                "kind":"monitor","id":"m1","label":"Watch files","age_secs":10,
+                "source":"session","target":"monitor:session:m1:100"
+            }],
+            "queued":0,"omitted":0
+        }));
+        let UiEvent::Background { items, .. } = &out[0] else {
+            panic!("expected background event, got {out:?}");
+        };
+        assert_eq!(items[0].stopping, Some(true));
+        assert!(
+            s.on_event(&json!({"type":"command_reply","command":"bg","code":"ok"}))
+                .is_empty()
+        );
+        // A new request is answered stopping without a write.
+        assert!(matches!(
+            s.plan_background_stop("r3", &target),
+            BackgroundStopPlan::Answer(BackgroundStopCode::Stopping)
+        ));
     }
 }
