@@ -11,7 +11,7 @@ import { CopyCommand } from "../src/ui/CopyCommand";
 import { Disclosure } from "../src/ui/Disclosure";
 import { DropSurface } from "../src/ui/DropSurface";
 import { Field, FieldArea } from "../src/ui/Field";
-import { FileChip } from "../src/ui/FileChip";
+import { FileChip, SentPictureTile } from "../src/ui/FileChip";
 import { Icon, ICON_NAMES } from "../src/ui/icons";
 import { IconButton } from "../src/ui/IconButton";
 import { NavItem } from "../src/ui/NavItem";
@@ -233,13 +233,38 @@ function Progresses() {
 function FileChips() {
   const long = "reports/2026/quarterly-summary-of-supplier-invoices-final-revised-copy.csv";
   const none = () => {};
+  const [modal, setModal] = useState<"picture" | null>(null);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  const close = () => setModal(null);
   return (
     <Section primitive="FileChip">
       <Row label="plain"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="expenses.csv" /></ul></Row>
       <Row label="tag"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="Invoice.pdf" tag="Name only" /></ul></Row>
       <Row label="removable"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="expenses.csv" onRemove={none} removeLabel="Remove expenses.csv" /></ul></Row>
       <Row label="tag + remove"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="Invoice.pdf" tag="Name only" onRemove={none} removeLabel="Remove Invoice.pdf" /></ul></Row>
+      <Row label="picture without a preview"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="diagram.png" picture detail="2400×1600" /></ul></Row>
+      <Row label="thumbnail + remove"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="diagram.png" picture detail="2400×1600" thumbnail={new URL("./attachment-picture.svg", import.meta.url).href} onPreview={(button) => { setOpener(button); setModal("picture"); }} previewLabel="Preview diagram.png" onRemove={none} removeLabel="Remove diagram.png" /><FileChip name="notes.md" detail="3 KB" onRemove={none} removeLabel="Remove notes.md" /></ul></Row>
+      <Row label="large picture in chat"><ul className="m-0 flex list-none p-0"><SentPictureTile name="diagram.png" label="Preview sent diagram.png" width={2400} height={1600} src={new URL("./attachment-picture.svg", import.meta.url).href} loading={null} onLoad={none} onError={none} onPreview={(button) => { setOpener(button); setModal("picture"); }} /></ul></Row>
+      <Row label="unavailable"><ul className="m-0 flex list-none gap-1.5 p-0"><FileChip name="diagram.png" picture gone="Unavailable" onRemove={none} removeLabel="Remove diagram.png" /></ul></Row>
       <Row label="long name"><ul className="m-0 flex w-72 list-none p-0"><FileChip name={long} tag="Name only" onRemove={none} removeLabel={`Remove ${long}`} /></ul></Row>
+      <Row label="outside folder">
+        <Card as="section" aria-labelledby="g-outside-title" aria-describedby="g-outside-description" size="13" pad="sm" className="space-y-2">
+          <h2 id="g-outside-title" className="m-0 font-semibold">Add <bdi>budget.csv</bdi> from outside this task's folder?</h2>
+          <p id="g-outside-description" className="m-0 text-text2">If you add this file, chela will read it for this message and send its text to the AI service.</p>
+          <div className="flex justify-end gap-2"><Button variant="secondary" size="sm">Cancel</Button><Button size="sm">Add file</Button></div>
+        </Card>
+      </Row>
+      <Row label="model warning"><Notice tone="warn" action={<Button variant="secondary" size="sm">Choose model</Button>}><bdi>deepseek-v4.1-flash</bdi> can't see pictures. Switch to a model that can, or remove the picture.</Notice></Row>
+      {modal === "picture" && <Dialog label="Preview diagram.png" opener={opener} onClose={close} width="wide">
+        <div className="space-y-3 p-4">
+          <h2 className="m-0 text-sm font-semibold">diagram.png</h2>
+          <div className="relative grid h-[min(56vh,36rem)] place-items-center overflow-hidden rounded-md bg-bg">
+            <img src={new URL("./attachment-picture.svg", import.meta.url).href} alt="Diagram with a mountain silhouette" className="absolute inset-0 size-full object-contain" />
+          </div>
+          <p className="m-0 text-xs text-muted">2,400 × 1,600 pixels</p>
+          <div className="flex justify-end"><Button variant="secondary" size="sm" onClick={close}>Close</Button></div>
+        </div>
+      </Dialog>}
     </Section>
   );
 }

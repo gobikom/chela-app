@@ -148,7 +148,14 @@ async fn switch_back(fresh: &mut Fresh, model: &str) -> bool {
             match event["type"].as_str() {
                 Some("model_switch") => {}
                 Some("model_switch_result") if event["id"] == RESTORE_ID => {
-                    return matches!(event["code"].as_str(), Some("switched" | "already_active"));
+                    let switched =
+                        matches!(event["code"].as_str(), Some("switched" | "already_active"));
+                    if switched {
+                        fresh.events.pictures = event["pictures"]
+                            .as_bool()
+                            .filter(|_| fresh.events.prompt_files);
+                    }
+                    return switched;
                 }
                 Some("input_ack") if event["input_id"] == RESTORE_ID => {
                     if event["status"] != "accepted" {

@@ -1,7 +1,7 @@
 pub mod frame;
 mod probe;
-pub use probe::ChelaCheck;
 pub(crate) use probe::shutdown as stop_checks;
+pub use probe::{ChelaCheck, model_pictures};
 pub(crate) use probe::{PROBE_WAIT, look};
 mod start;
 
@@ -87,6 +87,9 @@ pub struct Events {
     /// chela's process id, only when its version starts each background command in a session of
     /// its own, so that [`crate::descendants`] can tell when none is left. Never signalled.
     pub(crate) probe: Option<u32>,
+    /// The protocol and active-model declarations of this child, never inferred from version or provider.
+    pub(crate) prompt_files: bool,
+    pub(crate) pictures: Option<bool>,
 }
 
 /// `Ok(None)` = EOF, `Ok(Some(Err(())))` = line over `cap` (stream no longer trustworthy).

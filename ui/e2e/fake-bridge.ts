@@ -108,7 +108,7 @@ type Options = {
   /** The model catalog lists subscription services (Claude Code, ChatGPT, Grok) and API-key ones (Anthropic, OpenAI). */
   catalog?: boolean;
   /** An explicit model catalog for the snapshot (the first one is the default); wins over `catalog`. */
-  models?: { id: string; provider: string }[];
+  models?: { id: string; provider: string; pictures?: boolean }[];
   /** The host can save bots (#356): the snapshot carries these bot profiles, and a `bots` command replaces them. */
   savedBots?: BotProfile[];
   /** The task's chela supports chat compaction; older engines omit `can_compact`. */

@@ -32,6 +32,7 @@ fn snapshot_preserves_failed_start_and_unconfirmed_exit_together() {
         models: vec![ModelEntry {
             id: "glm-5.2",
             provider: Provider::Zai,
+            pictures: None,
         }],
         default_model: Some("glm-5.2"),
         preferences: None,
@@ -1125,7 +1126,7 @@ async fn minimal_create_means_launch_folder_and_default_preset() {
         dispatched_command(&owner).await,
         Command::Create {
             request: 7.into(),
-            start: TaskStart::default(),
+            start: Box::default(),
         }
     );
     owner.close();
@@ -1419,6 +1420,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         decode("management/create_minimal.json"),
         WireCommand::Create {
+            attachment_draft: None,
             continue_chat: None,
             request: request.clone(),
             folder: None,
@@ -1434,6 +1436,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         decode("management/create_options.json"),
         WireCommand::Create {
+            attachment_draft: None,
             continue_chat: None,
             request: request.clone(),
             folder: Some("~/Downloads".into()),
@@ -1449,6 +1452,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         decode("management/create_from_chat.json"),
         WireCommand::Create {
+            attachment_draft: None,
             continue_chat: None,
             request: WireId::from(0x0011_2233_aabb_ccdd),
             folder: Some("~/Work/shop".into()),
@@ -1465,6 +1469,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         full,
         WireCommand::Create {
+            attachment_draft: None,
             continue_chat: None,
             request,
             folder: Some("/Users/a/p".into()),
@@ -1486,6 +1491,7 @@ fn management_contract_fixtures_match_the_rust_types() {
     assert_eq!(
         with_model,
         WireCommand::Create {
+            attachment_draft: None,
             continue_chat: None,
             request: WireId::from(0x0011_2233_aabb_ccdd),
             folder: Some("~/shop".into()),
@@ -1510,6 +1516,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         .map(|(id, provider)| ModelEntry {
             id: id.as_str(),
             provider,
+            pictures: None,
         })
         .collect();
     let snapshot = Event::Snapshot {
@@ -1619,6 +1626,7 @@ fn management_contract_fixtures_match_the_rust_types() {
         .map(|(id, provider)| ModelEntry {
             id: id.as_str(),
             provider,
+            pictures: None,
         })
         .collect();
     let snapshot = Event::Snapshot {
@@ -1763,7 +1771,7 @@ async fn a_create_carries_only_an_offered_model() {
     let Command::Create { start, .. } = dispatched_command(&owner).await else {
         panic!("create expected")
     };
-    assert_eq!(start, TaskStart::default());
+    assert_eq!(*start, TaskStart::default());
     assert_eq!(
         client.next().await,
         json!({"type":"result","operation":"create","id":ID,"disposition":"accepted"})
@@ -2855,6 +2863,7 @@ mod continuing {
                 model: None,
                 ask: AskCommands::Off,
                 bot: false,
+                attachment_draft: None,
                 continuing: Some(continuation.clone()),
                 check: Box::pin(std::future::ready(Ok(folder))),
             });

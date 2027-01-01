@@ -36,6 +36,12 @@ describe("protocol mirror", () => {
     for (const odd of [false, "true", 1, null, {}]) expect(info({ skill_prompts: odd })).not.toHaveProperty("skill_prompts");
     expect(info({})).not.toHaveProperty("skill_prompts");
   });
+  it("projects only a fixed prompt-file refusal code and a bounded ordinal", () => {
+    const prompt_id = "a".repeat(32);
+    const event = { type: "prompt_file_refused", prompt_id, rule: "gone", index: 0, path: "/private/path" };
+    expect(parseEvent(JSON.stringify(event))).toEqual({ type: "prompt_file_refused", prompt_id, rule: "gone", index: 0 });
+    expect(parseEvent(JSON.stringify({ ...event, rule: "/private/path", index: 10 }))).toEqual({ type: "prompt_file_refused", prompt_id, rule: "other" });
+  });
   it("drops frames that are not a known event", () => {
     for (const bad of ["", "nope", "[]", "null", '{"type":"frame"}', '{"text":"x"}']) {
       expect(parseEvent(bad)).toBeNull();
@@ -45,7 +51,7 @@ describe("protocol mirror", () => {
 
   // Field name and type of every UiEvent variant, read from the Rust source. Only the small set of types
   // the wire uses is supported; anything else fails visibly instead of being guessed.
-  const WIRE = { PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", SteerCode: "string", CompactCode: "string", COMPACT_COUNT: "count?", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", "Vec<OutputLine>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", "Option<CompactResult>": "compact-result?", "Option<SteerResult>": "steer-result?", GoalState: "goal-state", GoalResultCode: "string", "Option<GoalText>": "goal-text?", "Option<GoalInfo>": "goal-info?", "Option<GoalResult>": "goal-result?", BackgroundState: "background-state", "Vec<BackgroundItem>": "background-items", BackgroundTarget: "string", BackgroundStopCode: "string", "Option<BackgroundInfo>": "background-info?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
+  const WIRE = { "crate::prompt_file_protocol::Refusal": "string", FILE_INDEX: "count?", PromptFate: "prompt-fate", String: "string", "&'static str": "string", bool: "boolean", "Option<String>": "string|null", ActivityCategory: "activity-category", TurnFailureReason: "turn-failure-reason", TurnPhase: "turn-phase", ModelSwitchCode: "string", SteerCode: "string", CompactCode: "string", COMPACT_COUNT: "count?", StopReason: "stop-reason", "Option<SandboxPreset>": "sandbox-preset|null", Provider: "provider-id", "Vec<String>": "string[]", "Vec<OutputLine>": "string[]", u32: "count", u64: "count", "Option<u16>": "count|null", HelperKind: "helper-kind", HelperStatus: "helper-status", "Option<f64>": "number|null", "Option<u64>": "number|null", OPTIONAL: "string?", "Option<SkillList>": "skill-list?", "Option<AgentList>": "agent-list?", "Option<Vec<InstructionRow>>": "instructions?", "Option<bool>": "boolean?", ToolDetail: "tool-detail", "Option<CommandText>": "command?", "Option<u8>": "exit?", "Option<FailureClass>": "failure-class?", u16: "count", HelperTool: "helper-tool", HelperText: "string", "Option<HelperText>": "helper-text?", "Option<AgentName>": "string?", "Vec<PendingSwitch>": "switch-list?", "Option<CompactResult>": "compact-result?", "Option<SteerResult>": "steer-result?", GoalState: "goal-state", GoalResultCode: "string", "Option<GoalText>": "goal-text?", "Option<GoalInfo>": "goal-info?", "Option<GoalResult>": "goal-result?", BackgroundState: "background-state", "Vec<BackgroundItem>": "background-items", BackgroundTarget: "string", BackgroundStopCode: "string", "Option<BackgroundInfo>": "background-info?", SafetyLevel: "safety-level", "Option<SafetyLevel>": "safety-level|null", "Option<SafetyFailure>": "safety-failure|null", AskBefore: "boolean|null", HEARD: "number|null?" } as const;
   const shapeOf = (source: string) => {
     let body = source.split("pub enum UiEvent {")[1]!.split(/\n}\n/)[0]!;
     // The boxed TaskInfo results carry the same wire shape as their unboxed types.
@@ -59,6 +65,9 @@ describe("protocol mirror", () => {
     body = body.replace(/^ {4}TaskInfo \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<SkillList>|Option<AgentList>|Option<Vec<InstructionRow>>|Option<bool>|Option<String>|Option<CompactResult>|Option<SteerResult>|Option<GoalInfo>|Option<GoalResult>|Option<BackgroundInfo>),/g, (_m, name: string, type: string) => (type === "Option<String>" ? `${name}: OPTIONAL,` : `${name}: ${type},`))
         .replace(/#\[serde\(skip_serializing_if = "Vec::is_empty"\)\]\s*(\w+):\s*(Vec<PendingSwitch>),/g, "$1: $2,"));
+    // A successful model switch may report native pictures; a refusal or older child omits it.
+    body = body.replace(/^ {4}ModelSwitchResult \{[^}]*\},/gm, (block) =>
+      block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*pictures: Option<bool>,/, "pictures: Option<bool>,"));
     // The goal event's optional text and saved flag: sent only with state `set`.
     body = body.replace(/^ {4}Goal \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(\w+):\s*(Option<GoalText>|Option<bool>),/g, "$1: $2,"));
@@ -78,6 +87,9 @@ describe("protocol mirror", () => {
     // Managed prompt dispositions omit the stable id when the sender didn't supply one.
     body = body.replace(/^ {4}ManagedPromptState \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*prompt_id: Option<String>,/, "prompt_id: OPTIONAL,"));
+    body = body.replace(/^ {4}PromptFileRefused \{[^}]*\},/gm, (block) => block
+      .replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*prompt_id: Option<String>,/, "prompt_id: OPTIONAL,")
+      .replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*index: Option<usize>,/, "index: FILE_INDEX,"));
     // Successful compaction may carry the two counts; otherwise they are absent.
     body = body.replace(/^ {4}CompactResult \{[^}]*\},/gm, (block) =>
       block.replace(/#\[serde\(skip_serializing_if = "Option::is_none"\)\]\s*(before|after): Option<u64>,/g, "$1: COMPACT_COUNT,"));
@@ -154,6 +166,18 @@ describe("protocol mirror", () => {
     for (const phase of [undefined, null, 4, "__proto__", "SYNTHETIC_TOKEN /Users/someone", { detail: "x" }]) {
       expect(classifyEvent(JSON.stringify({ type: "turn_phase", phase }))).toEqual({ kind: "known", event: { type: "turn_phase", phase: "other" } });
     }
+  });
+
+  it("keeps only authoritative picture capability values", () => {
+    const info = (pictures: unknown) => parseEvent(JSON.stringify({ type: "task_info", folder: "~/w", pictures }));
+    const result = (code: string, pictures: unknown) => parseEvent(JSON.stringify({ type: "model_switch_result", request: "r1", code, pictures }));
+    expect(info(true)).toMatchObject({ pictures: true });
+    expect(info(false)).toMatchObject({ pictures: false });
+    for (const value of [undefined, "true", 1, null]) expect(info(value)).not.toHaveProperty("pictures");
+    expect(result("switched", false)).toMatchObject({ pictures: false });
+    expect(result("already_active", true)).toMatchObject({ pictures: true });
+    expect(result("switched", "true")).not.toHaveProperty("pictures");
+    expect(result("build_failed", true)).not.toHaveProperty("pictures");
   });
 
   it("mirrors the Rust model switch codes and reads anything else as unknown", () => {
@@ -453,7 +477,7 @@ describe("protocol mirror", () => {
         JSON.stringify({ type, ...Object.fromEntries(Object.entries(fields).filter(([k]) => k !== omit).map(([k, t]) => [k, type === "steer_result" && k === "code" ? "applied" : sample[t as keyof typeof sample]])) });
       expect(classifyEvent(frame()).kind, type).toBe("known");
       for (const f of Object.keys(fields)) {
-        const projected = type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || (type === "compact_result" && f !== "request") || (type === "steer_result" && f !== "request") || (type === "goal_result" && f !== "request") || (type === "background_stop" && f === "code") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
+        const projected = type === "prompt_file_refused" || type === "turn_failed" || type === "turn_phase" || type === "agent_stopped" || (type === "preview" && f === "refused") || (type === "error" && f === "id") || (type === "managed_prompt_state" && f === "prompt_id") || (type === "safety" && f === "heard") || (type === "task_info" && f !== "folder") || (type === "tool_started" && (f === "detail" || f === "command")) || (type === "tool_finished" && f === "exit") || (type === "model_switched" && f === "provider") || type === "model_switch_result" || (type === "compact_result" && f !== "request") || (type === "steer_result" && f !== "request") || (type === "goal_result" && f !== "request") || (type === "background_stop" && f === "code") || type === "helper_started" && f !== "helper" || type === "helper_ended" && f !== "helper" || type === "helper_progress" && (f === "last" || f === "elapsed_secs");
         expect(classifyEvent(frame(f)).kind, `${type} without ${f}`).toBe(type === "activity" ? "ignored-activity" : type === "tool_output" ? "ignored-tool-output" : projected ? "known" : "malformed");
       }
     }
@@ -462,7 +486,7 @@ describe("protocol mirror", () => {
     const stored = ["turn_started", "text", "text_delta", "text_delta_reset", "reply_continues", "turn_phase", "model_switched", "model_switch_result", "compact_result", "steer_result", "goal", "goal_result", "background", "background_stop", "tool_started", "tool_output", "tool_finished", "earlier_steps", "turn_ended", "agent_stopped", "error", "approval_status", "activity", "turn_failed", "safety", "safety_changed"];
     const deferred = ["approval_asked", "approval_resolved", "approval_auto_denied", // next slice: approval state
       "task_info", // PR 7b: the folder bar
-      "managed_prompt_state", "managed_prompt_tail", // the client settles prompt fates before closing the history snapshot
+      "managed_prompt_state", "managed_prompt_tail", "prompt_file_refused", // the client settles prompt fates before closing the history snapshot
       "helper_started", "helper_progress", "helper_answer", "helper_ended", // the Helpers card (#344): covered in store.test.ts and Helpers.test.tsx
       "task_usage", // passive model-menu snapshot; also covered in store.test.ts
       "changed_files", // item 5, PR 9b: the Changed files section

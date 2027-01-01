@@ -19,6 +19,7 @@ impl Task {
             text: text.into(),
             skill: None,
             shown: None,
+            file_ids: vec![],
             limit,
         })
         .await;

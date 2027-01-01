@@ -1,29 +1,181 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../i18n";
 import en from "../i18n/en.json";
 import { FILE_DRAG } from "../bridge/attach";
 import { AttachButton, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, useAttachments, type Attachments } from "./AttachFiles";
+import { FieldArea } from "../ui/Field";
 
+const scope = `draft:${"a".repeat(32)}`;
+const picture = { name: "diagram.png", nameOnly: false, id: "b".repeat(32), size: 4, width: 12, height: 10, preview: true };
+const pendingText = { name: "outside.txt", nameOnly: false, size: 59, id: "pending-0000000000000001", preview: false };
 type Host = { __TAURI_INTERNALS__?: unknown };
-const found = (...names: string[]) => ({ files: names.map((name) => ({ name, nameOnly: false })), pictures: 0, outside: 0, unusable: 0, over: 0 });
-function host(invoke: () => Promise<unknown>) {
+const found = (...names: string[]) => ({ files: names.map((name) => ({ name, nameOnly: false })), pending: [], pictures: 0, outside: 0, unusable: 0, over: 0 });
+function host(invoke: (command: string, args: { scope: string; request: { op: string; id?: string } }) => Promise<unknown>) {
   const spy = vi.fn(invoke);
   (window as unknown as Host).__TAURI_INTERNALS__ = { invoke: spy };
   return spy;
 }
-afterEach(() => { delete (window as unknown as Host).__TAURI_INTERNALS__; });
+afterEach(() => { delete (window as unknown as Host).__TAURI_INTERNALS__; vi.unstubAllGlobals(); });
 
-function Harness({ folder, active = true, disabled = false }: { folder: string | null; active?: boolean; disabled?: boolean }) {
-  const [value, setValue] = useState<Attachments>(NO_ATTACHMENTS);
-  const attach = useAttachments({ folder, value, onChange: setValue, active, disabled });
-  return <div data-composer><DropOverlay attach={attach} /><AttachNotices attach={attach} /><FileChips attach={attach} /><AttachButton attach={attach} />{attach.available && <button type="button" onClick={attach.clear}>Sent</button>}</div>;
+function Harness({ folder, active = true, disabled = false, imageSupport, initial = NO_ATTACHMENTS }: {
+  folder: string | null; active?: boolean; disabled?: boolean; imageSupport?: boolean; initial?: Attachments;
+}) {
+  const [value, setValue] = useState<Attachments>(initial);
+  const attach = useAttachments({ folder, value, onChange: setValue, active, disabled, scope, imageSupport, previewToken: "launch-token" });
+  return <div data-composer><DropOverlay attach={attach} /><AttachNotices attach={attach} /><FileChips attach={attach} /><AttachButton attach={attach} />
+    {attach.available && <><FieldArea aria-label="Message" onPaste={attach.paste} /><button type="button" disabled={attach.blocked} onClick={() => { attach.forget(); setValue(NO_ATTACHMENTS); }}>Sent</button></>}
+  </div>;
 }
 const add = () => screen.getByRole("button", { name: "Add files" });
 const drag = (detail: string) => act(() => { window.dispatchEvent(new CustomEvent(FILE_DRAG, { detail })); });
 
 describe("Add files", () => {
+  it("adds an outside picture immediately without a dialog", async () => {
+    const invoke = host(async () => ({ ...found(), files: [picture] }));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    await screen.findByRole("button", { name: "Remove diagram.png" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])("asks only for outside text and names the files (mixed: %s)", async (mixed) => {
+    const outside = { name: pendingText.name, nameOnly: false, size: pendingText.size };
+    const invoke = host(async (_command, { request }) => request.op === "dialog" ? { ...found(), files: mixed ? [picture] : [], pending: [pendingText] }
+      : request.op === "confirm" ? { ...found(), files: [outside] } : found());
+    render(<Harness folder="~/Work" />);
+    const field = screen.getByRole("textbox", { name: "Message" });
+    field.focus();
+    fireEvent.click(add());
+    const question = await screen.findByRole("region", { name: "Add outside.txt from outside this task's folder?" });
+    const decline = within(question).getByRole("button", { name: "Cancel" });
+    expect(field).toHaveFocus();
+    expect(question).toHaveAccessibleDescription(en["attach.outside_confirm_body_one"]);
+    expect(question.querySelector("bdi")).toHaveTextContent("outside.txt");
+    expect(question).not.toHaveTextContent("diagram.png");
+    expect(question.closest("[data-composer]")).toContainElement(field);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(question.closest("[data-composer]")?.querySelectorAll("[data-outside-announcement][role=status]")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Sent" })).toBeDisabled();
+    expect(!!document.querySelector('[data-attached] [title="diagram.png"]')).toBe(mixed);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    if (mixed) {
+      decline.focus();
+      fireEvent.keyDown(decline, { key: "Escape" });
+    } else fireEvent.click(decline);
+    expect(field).toHaveFocus();
+    expect(question).not.toBeInTheDocument();
+    expect(invoke).toHaveBeenLastCalledWith("attach_files", { scope, request: { op: "discard", id: pendingText.id } });
+    expect(screen.queryByRole("button", { name: "Remove outside.txt" })).toBeNull();
+    fireEvent.click(add());
+    const accept = await screen.findByRole("button", { name: "Add file" });
+    accept.focus();
+    fireEvent.click(accept);
+    expect(field).toHaveFocus();
+    await screen.findByRole("button", { name: "Remove outside.txt" });
+    expect(invoke).toHaveBeenLastCalledWith("attach_files", { scope, request: { op: "confirm", id: pendingText.id } });
+  });
+
+  it.each([false, true])("pastes the file even with HTML present, but plain text wins (picture: %s)", async (image) => {
+    const invoke = host(async () => image ? { ...found(), files: [picture] } : { ...found(), pending: [pendingText] });
+    render(<Harness folder="~/Work" />);
+    const bytes = Uint8Array.of(1, 2, 3, 4).buffer;
+    const file = { name: image ? "" : pendingText.name, size: 4, arrayBuffer: async () => bytes };
+    const field = screen.getByRole("textbox", { name: "Message" });
+    expect(fireEvent.paste(field, { clipboardData: { files: [file], getData: (type: string) => type === "text/plain" ? "caption" : "" } })).toBe(true);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(fireEvent.paste(field, { clipboardData: { files: [file], getData: (type: string) => type === "text/html" ? "<img>" : "" } })).toBe(false);
+    if (image) {
+      await screen.findByRole("button", { name: "Remove diagram.png" });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } else {
+      expect(await screen.findByRole("region", { name: "Add outside.txt from outside this task's folder?" })).toHaveTextContent(pendingText.name);
+      expect(screen.queryByRole("button", { name: "Remove outside.txt" })).toBeNull();
+    }
+    expect(invoke).toHaveBeenCalledWith("attach_files", bytes, { headers: {
+      "X-Chela-Attachment-Scope": scope, "X-Chela-Attachment-Folder": "~%2FWork",
+      ...(!image && { "X-Chela-Attachment-Name": pendingText.name }),
+    } });
+  });
+
+  it("asks once for an ordered paste, stages at most ten entries, and reports skipped files", async () => {
+    const second = { ...pendingText, name: "second.txt", id: "pending-0000000000000002" };
+    const pasted: number[] = [];
+    const invoke = host(async (_command, args) => {
+      if (args instanceof ArrayBuffer) {
+        const index = new Uint8Array(args)[0]!;
+        pasted.push(index);
+        if (index === 0 || index === 2) return { ...found(), pending: [index === 0 ? pendingText : second] };
+        if (index === 1) return { ...found(), files: [picture] };
+        return found(`file-${index}.txt`);
+      }
+      return found(args.request.id === pendingText.id ? pendingText.name : second.name);
+    });
+    render(<Harness folder="~/Work" />);
+    const field = screen.getByRole("textbox", { name: "Message" });
+    const files = Array.from({ length: 12 }, (_, index) => ({ name: `file-${index}.txt`, size: index === 3 ? 0 : 1, arrayBuffer: async () => Uint8Array.of(index).buffer }));
+    field.focus();
+    expect(fireEvent.paste(field, { clipboardData: { files, getData: () => "" } })).toBe(false);
+    const question = await screen.findByRole("region", { name: "Add 2 files from outside this task's folder?" });
+    expect(field).toHaveFocus();
+    expect(within(question).getAllByRole("listitem").map((item) => item.querySelector("bdi")?.getAttribute("title"))).toEqual([pendingText.name, second.name]);
+    expect(pasted).toEqual([0, 1, 2, 4, 5, 6, 7, 8, 9]);
+    expect(document.querySelector('[data-attach-notice="unsupported"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-attach-notice="limit"]')).toBeInTheDocument();
+    fireEvent.click(within(question).getByRole("button", { name: "Add files" }));
+    await screen.findByRole("button", { name: "Remove second.txt" });
+    expect([...document.querySelectorAll("[data-attached] bdi")].map((node) => node.getAttribute("title"))).toEqual([
+      pendingText.name, picture.name, second.name, ...[4, 5, 6, 7, 8, 9].map((index) => `file-${index}.txt`),
+    ]);
+    expect(invoke.mock.calls.at(-1)?.[1]).toEqual({ scope, request: { op: "confirm", id: second.id } });
+  });
+
+  it("tells the person to add the file again if the question expired", async () => {
+    host(async (_command, { request }) => {
+      if (request.op === "confirm") throw "attach_pending_expired";
+      return { ...found(), pending: [pendingText] };
+    });
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    fireEvent.click(await screen.findByRole("button", { name: "Add file" }));
+    expect(await screen.findByText(en["attach.outside_expired"])).toBeInTheDocument();
+    expect(screen.queryByText(en["attach.failed"])).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove outside.txt" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Sent" })).toBeEnabled();
+  });
+
+  it("blocks only known unsupported models, but always blocks restored gone chips", async () => {
+    host(async () => found());
+    const ready = { folder: "~/Work", files: [picture] };
+    const view = render(<Harness folder="~/Work" initial={ready} />);
+    expect(screen.getByRole("button", { name: "Sent" })).toBeEnabled();
+    view.rerender(<Harness folder="~/Work" imageSupport={false} />);
+    expect(screen.getByRole("status", { name: en["attach.image_unsupported"] })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sent" })).toBeDisabled();
+    view.rerender(<Harness key="restored" folder="~/Work" initial={{ ...ready, files: [{ ...picture, gone: true }] }} />);
+    expect(document.querySelector("[data-file-gone]")).toHaveTextContent(en["attach.gone"]);
+    expect(screen.queryByRole("button", { name: "Preview diagram.png" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Sent" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove diagram.png" }));
+    expect(screen.getByRole("button", { name: "Sent" })).toBeEnabled();
+  });
+
+  it("opens an authenticated picture preview and shows a fixed failure if the image cannot load", async () => {
+    host(async () => found());
+    vi.stubGlobal("fetch", vi.fn(async () => ({ status: 204 })));
+    render(<Harness folder="~/Work" initial={{ folder: "~/Work", files: [picture] }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Preview diagram.png" }));
+    const image = await screen.findByRole("img", { name: "diagram.png" });
+    expect(image).toHaveAttribute("src", `/prompt-picture/${picture.id}`);
+    fireEvent.error(image);
+    expect(screen.getByText(en["attach.preview_unavailable"])).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("button", { name: "Sent" })).toBeEnabled();
+  });
+
   it("is not drawn without a desktop", () => {
     render(<Harness folder="~/Work" />);
     expect(screen.queryByRole("button")).toBeNull();
@@ -79,6 +231,18 @@ describe("Add files", () => {
     fireEvent.click(close()[0]!);
     await waitFor(() => expect(add()).toHaveFocus());
     expect(screen.queryByRole("button", { name: "Close this message" })).toBeNull();
+  });
+
+  it("says why an add was refused and what to do", async () => {
+    const reasons = { too_large: 1, total_bytes: 1, outside_text_too_large: 1, unsupported: 1, convert_heic: 1 } as const;
+    host(async () => ({ ...found(), reasons, pictures: 3, outside: 2 }));
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    for (const reason of Object.keys(reasons) as (keyof typeof reasons)[]) {
+      expect(await screen.findByText(en[`attach.refusal_${reason}`])).toBeInTheDocument();
+    }
+    expect(notice("picture")).toBeNull();
+    expect(notice("outside")).toBeNull();
   });
 
   it("keeps the notices when a chip is removed", async () => {

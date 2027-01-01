@@ -509,7 +509,7 @@ mod tests {
         // The managed envelope's own number goes with it, for what may be said about it later.
         assert!(matches!(
             task.received.try_recv(),
-            Ok(UiCommand::Prompt { text, skill: None, shown: None, limit: None, ticket: Some(t) })
+            Ok(UiCommand::Prompt { text, skill: None, shown: None, limit: None, ticket: Some(t), .. })
                 if text == "live" && t.id == 1 && t.socket != 0
         ));
 
@@ -911,6 +911,7 @@ mod tests {
                 shown: None,
                 text: "live".into(),
                 skill: None,
+                file_ids: vec![],
                 limit: None,
             })
         );
@@ -1127,6 +1128,7 @@ mod tests {
             shown: None,
             text: "already queued".into(),
             skill: None,
+            file_ids: vec![],
             limit: None,
         };
         let capacity = controller.commands.max_capacity();

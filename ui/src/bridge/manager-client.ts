@@ -98,6 +98,8 @@ type LinkFailure = Pick<Partial<ManagementState>, "fault" | "outcome" | "prefere
 /** `onRequest` is called with the create's request id just before it is sent, so the caller can match the task row that carries it (`ManagedTask.request`). */
 export type CreateOptions = {
   folder?: string; sandbox?: SandboxPreset; model?: string; onRequest?: (request: string) => void;
+  /** Opaque draft scope to bind to this new task; never used for a continued chat. */
+  attachmentDraft?: string;
   /** Carry on the kept chat with this history id, in the folder the host holds for it (no `folder` then). */
   continueChat?: string;
   /** The folder is the untouched prefill of an imported or closed chat (Continue): the bridge also requires it to be an ordinary folder. */
@@ -110,7 +112,7 @@ export type CreateOptions = {
   bot?: boolean;
 };
 type Command =
-  | { type: "create"; request: string; folder?: string; continue_chat?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean; confirm_allow_all?: true; bot?: true }
+  | { type: "create"; request: string; folder?: string; continue_chat?: string; attachment_draft?: string; sandbox?: SandboxPreset; model?: string; folder_from_chat?: true; ask_commands?: boolean; confirm_allow_all?: true; bot?: true }
   | { type: "close"; task: TaskId }
   | { type: "bots"; request: string; base: Revision; bots: Bot[] }
   | ({ type: "preferences"; request: string; base: Revision; text_size: SavedPreferences["textSize"]; sidebar_collapsed: SavedPreferences["sidebarCollapsed"]; ask_commands?: boolean } & Omit<SavedPreferences, "textSize" | "sidebarCollapsed" | "askCommands">);
@@ -398,7 +400,7 @@ export function connectManager({ token, update, open = (url, protocols) => new W
       return send({
       type: "create", request,
       ...(options && {
-        ...(options.continueChat !== undefined ? { continue_chat: options.continueChat } : { folder: options.folder }),
+        ...(options.continueChat !== undefined ? { continue_chat: options.continueChat } : { folder: options.folder, attachment_draft: options.attachmentDraft }),
         ...(options.folderFromChat && { folder_from_chat: true as const }),
         ...(options.sandbox && { sandbox: options.sandbox }),
         ...(options.model && { model: options.model }),

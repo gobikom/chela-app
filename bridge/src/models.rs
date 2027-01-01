@@ -1,6 +1,6 @@
-//! The model catalog: the operator-curated model ids a new task may choose (plan item 2, D2).
-//! chela has no catalog of its own, so the list comes from the desktop config; the bridge passes
-//! an id to chela as `--model` only if it is in this catalog.
+//! The operator-curated model ids a new task may choose (plan item 2, D2). The app's catalog
+//! comes from desktop config and preferences; the engine's offline list supplements it with
+//! picture capability hints, never launch eligibility.
 
 use serde::Serialize;
 
@@ -182,11 +182,34 @@ pub fn addable_id(provider: Provider, id: &str) -> bool {
         && Provider::for_id(id) == provider
 }
 
+/// Picture hints from the engine's offline list. Never used for runtime admission.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PictureModels(std::collections::BTreeMap<String, bool>);
+
+impl PictureModels {
+    pub(crate) fn read(bytes: &[u8]) -> Self {
+        let Ok(report) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            return Self::default();
+        };
+        let models = report["pictures"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, value)| {
+                check(id).ok()?;
+                Some((id.clone(), value.as_bool()?))
+            })
+            .collect();
+        Self(models)
+    }
+}
+
 /// The offered models: the default first, then the extras in config order, deduplicated, at
 /// most [`MAX_MODELS`]. `Catalog::default()` is empty: no model choice.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalog {
     ids: Vec<ModelId>,
+    pictures: PictureModels,
 }
 
 impl Catalog {
@@ -203,7 +226,29 @@ impl Catalog {
                 ids.push(ModelId(id.to_owned()));
             }
         }
-        Ok(Self { ids })
+        Ok(Self {
+            ids,
+            pictures: PictureModels::default(),
+        })
+    }
+
+    /// A filtered copy for management snapshots; never adds to the set of offered ids.
+    pub fn with_pictures(mut self, hints: &PictureModels) -> Self {
+        self.pictures.0 = self
+            .ids
+            .iter()
+            .filter_map(|id| {
+                hints
+                    .0
+                    .get(id.as_str())
+                    .map(|&answer| (id.as_str().to_owned(), answer))
+            })
+            .collect();
+        self
+    }
+
+    pub(crate) fn offers_pictures(&self, id: &ModelId) -> Option<bool> {
+        self.pictures.0.get(id.as_str()).copied()
     }
 
     /// The config models as [`Catalog::new`] builds them, then each `added` id that is not
@@ -254,6 +299,26 @@ impl Catalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_picture_hints_never_offer_new_models() {
+        let hints = PictureModels::read(br#"{"pictures":{"vision":true,"text":"true","duplicate":false,"unoffered":true,"not an id":true}}"#);
+        let catalog = Catalog::new("vision", &["text".into(), "duplicate".into()])
+            .unwrap()
+            .with_pictures(&hints);
+        assert_eq!(
+            catalog.offers_pictures(catalog.get("vision").unwrap()),
+            Some(true)
+        );
+        assert_eq!(
+            catalog.offers_pictures(catalog.get("duplicate").unwrap()),
+            Some(false)
+        );
+        assert_eq!(catalog.offers_pictures(catalog.get("text").unwrap()), None);
+        assert!(catalog.get("unoffered").is_none());
+        assert!(!hints.0.contains_key("not an id"));
+        assert_eq!(PictureModels::read(br#"{}"#), PictureModels::default());
+    }
 
     /// #508: chela's OpenCode provider speaks chat-completions only, so every bundled id must be
     /// a chat model with a chat-completions API and tools on OpenCode's live list. The fixture is

@@ -18,6 +18,7 @@ import { importedParts, unsafeName, unsafeTitle } from "./drawable";
 import { useModelChoice } from "./model-choice";
 import { NotSentCard } from "./NotSent";
 import { StatusIcon, useStateLabel, useTabTitle, type TabState } from "./TaskStatus";
+import { hasPromptFileIds } from "../chat/files-prompt";
 import { useSendReason } from "./send-reason";
 import { Button, FOCUS_INSET } from "../ui/Button";
 import { Card } from "../ui/Card";
@@ -56,6 +57,8 @@ export type HomeProps = {
   onAttachments?: (next: Attachments) => void;
   /** Which message the files are for; the deck keeps it because Home can be unmounted while a dialog is open. */
   attachMessage?: { current: number };
+  attachmentScope?: string;
+  previewToken?: string;
   folder: string | null;
   recent: string[];
   onFolder: (folder: string) => void;
@@ -104,17 +107,21 @@ const ROW = `flex min-h-[48px] min-w-0 flex-1 items-center gap-3 rounded-xl bg-t
  * suggestion cards, then the open tasks (5d: search, open the tab) and a line saying task history is not here yet.
  * Send creates the task; the message is delivered as its first prompt by the deck.
  */
-export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, creating, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, restored = [], onDismissRestored, bots = null, selectedBotId = null, onSelectBot, attachments = NO_ATTACHMENTS, onAttachments, attachMessage }: HomeProps) {
+export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft, onDraft, folder, recent, onFolder, full, connected, busy, creating, sending, error, onSend, focusKey, notSent, onPutNotSent, onDismissNotSent, modelOpen = false, onModelOpened, closedTasks = [], onOpenClosed, historyKept = false, historyNotices, onDismissHistoryNotice, restored = [], onDismissRestored, bots = null, selectedBotId = null, onSelectBot, attachments = NO_ATTACHMENTS, onAttachments, attachMessage, attachmentScope, previewToken }: HomeProps) {
   const { t } = useTranslation();
   // An empty catalog only means the bridge offered no model choice. It does not prove nothing is set up (legacy defaults can still
   // launch), so the note says just that and points to the sign-in help.
-  const { models } = useModelChoice();
+  const { models, selected, canChoose } = useModelChoice();
+  const [choosePictures, setChoosePictures] = useState(false);
   const noService = connected && models.length === 0;
-  const reason = useSendReason({ connected, full, busy, sending, folder, text: draft });
   // While a message is being created or handed to its task, the cards cannot replace what is held.
   const holding = sending;
   const selectedBot = bots?.find((bot) => bot.id === selectedBotId) ?? null;
-  const attach = useAttachments({ folder: selectedBot?.folder ?? folder, value: attachments, onChange: onAttachments ?? (() => {}), active: true, disabled: sending || busy, message: attachMessage });
+  const imageSupport = selectedBot?.model ? models.find((m) => m.id === selectedBot.model)?.pictures : selected?.pictures;
+  const attach = useAttachments({ folder: selectedBot?.folder ?? folder, value: attachments, onChange: onAttachments ?? (() => {}), active: true, disabled: sending || busy, message: attachMessage,
+    scope: attachmentScope, previewToken, imageSupport, modelName: selectedBot?.model ?? selected?.id, onChooseModel: !selectedBot && canChoose ? () => setChoosePictures(true) : undefined });
+  const why = useSendReason({ connected, full, busy, sending, folder, text: draft, hasAttachments: hasPromptFileIds(attach.files) });
+  const reason = attach.outsideBlocked ? t("attach.outside_answer_first") : why ?? (attach.goneBlocked ? t("notsent.files_readd") : attach.imageBlocked ? t("attach.image_unsupported") : null);
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
     <DropOverlay attach={attach} />
@@ -123,7 +130,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
         <h1 className="text-center text-28 font-bold leading-tight tracking-[-0.02em]">{t("home.title")}</h1>
         {restored.length > 0 && onOpenClosed && onDismissRestored && <RestoredBanner chats={restored} onOpen={onOpenClosed} onDismiss={onDismissRestored} />}
         {notSent.map(({ task, text, files, written }) => (
-          <NotSentCard key={task} id={`home-notsent-${task}`} text={text} files={files} written={written} boxEmpty={draft === "" && attachments.files.length === 0} filesOnly={draft === "" && attachments.files.length > 0}
+          <NotSentCard key={task} id={`home-notsent-${task}`} text={text} files={files} readdFiles={!!files && hasPromptFileIds(files)} written={written} boxEmpty={draft === "" && attachments.files.length === 0} filesOnly={draft === "" && attachments.files.length > 0}
             onPut={() => { attach.forget(); onPutNotSent(task); }} onDismiss={() => onDismissNotSent(task)} />
         ))}
         <p role="status" className={full ? noticeClasses({ tone: "warn", className: "[overflow-wrap:anywhere]" }) : "sr-only"} data-home-full={full ? "" : undefined}>
@@ -145,7 +152,7 @@ export function Home({ openTasks, onOpenTask, hiddenCount = 0, onHideTask, draft
           </Notice>
         )}
         <HomeComposer attach={onAttachments ? attach : undefined} value={draft} onChange={onDraft} onSend={(confirmed) => { attach.forget(); onSend(confirmed); }} reason={reason} folder={folder} recent={recent}
-          onFolder={onFolder} busy={sending || busy} frozen={sending || (creating ?? busy)} focusKey={focusKey} modelOpen={modelOpen} onModelOpened={onModelOpened}
+          onFolder={onFolder} busy={sending || busy} frozen={sending || (creating ?? busy)} focusKey={focusKey} modelOpen={modelOpen || choosePictures} onModelOpened={() => { setChoosePictures(false); onModelOpened?.(); }}
           folderErrorId={error?.startsWith("folder.error.") ? "home-error" : undefined}
           bot={selectedBot ? { emoji: selectedBot.emoji, name: botName(selectedBot, t("bots.unshown")), onClear: () => onSelectBot?.(null) } : undefined} />
         {/* Always mounted so a refusal or the wait is announced. */}

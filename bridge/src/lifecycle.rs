@@ -185,6 +185,8 @@ impl TaskInfo {
             confined: crate::wire::confines(self.sandbox),
             model: self.model.clone(),
             provider: self.provider,
+            // Added from the current model state by `server::info_frame`.
+            pictures: None,
             ask_commands: (self.ask == crate::folder::AskCommands::On).then_some(true),
             ask_unmet: (self.ask == crate::folder::AskCommands::Unmet).then_some(true),
             skills: counts.skills,
@@ -485,6 +487,7 @@ pub fn spawn_with_preview_limits(
         None,
         None,
         None,
+        None,
         BackgroundPoll::default(),
     )
 }
@@ -499,7 +502,9 @@ pub fn spawn_with_preview_limits_and_poll(
     wait: Duration,
     bg_poll: BackgroundPoll,
 ) -> Handle {
-    spawn_task(wire, info, root, slots, wait, None, None, None, bg_poll)
+    spawn_task(
+        wire, info, root, slots, wait, None, None, None, None, bg_poll,
+    )
 }
 
 /// [`spawn`] for a task whose chela said the id of its conversation (never a bot's).
@@ -509,6 +514,7 @@ pub(crate) fn spawn_known(
     root: Option<PathBuf>,
     session: Option<SessionId>,
     continuing: Option<crate::journal::Continuation>,
+    files: Option<crate::prompt_file_protocol::TaskFiles>,
 ) -> Handle {
     spawn_task(
         wire,
@@ -519,6 +525,7 @@ pub(crate) fn spawn_known(
         None,
         session,
         continuing,
+        files,
         BackgroundPoll::default(),
     )
 }
@@ -530,6 +537,7 @@ pub(crate) fn spawn_replaceable(
     root: Option<PathBuf>,
     replaceable: Replaceable,
     continuing: Option<crate::journal::Continuation>,
+    files: Option<crate::prompt_file_protocol::TaskFiles>,
 ) -> Handle {
     let session = replaceable.session.clone();
     spawn_task(
@@ -541,6 +549,7 @@ pub(crate) fn spawn_replaceable(
         Some(replaceable),
         session,
         continuing,
+        files,
         BackgroundPoll::default(),
     )
 }
@@ -555,6 +564,7 @@ fn spawn_task(
     replaceable: Option<Replaceable>,
     session: Option<SessionId>,
     continuing: Option<crate::journal::Continuation>,
+    files: Option<crate::prompt_file_protocol::TaskFiles>,
     bg_poll: BackgroundPoll,
 ) -> Handle {
     let watch = FolderWatch::of(&wire.folder, info.sandbox);
@@ -592,7 +602,10 @@ fn spawn_task(
     let (approval, _) = watch::channel(false);
     let (sandbox_unavailable, _) = watch::channel(false);
     let (changes, _) = watch::channel(ChangedFiles::default());
-    let (turn, _) = watch::channel(crate::turn_view::TurnView::default());
+    let (turn, _) = watch::channel(crate::turn_view::TurnView {
+        pictures: wire.events.pictures,
+        ..Default::default()
+    });
     let prompt_admission = Arc::new(std::sync::Mutex::new(false));
     let closing = Arc::new(AtomicBool::new(false));
     let approval_channel = wire.approval_channel;
@@ -632,6 +645,7 @@ fn spawn_task(
                 .map(|l| l.items.iter().map(|i| i.name.clone()).collect())
                 .unwrap_or_default(),
             skill_prompts: lists.skill_prompts,
+            files,
             journal,
             published: published_tx.clone(),
             safety: safety.clone(),
@@ -694,6 +708,7 @@ struct Shared {
     agents: Vec<String>,
     /// chela takes a prompt's `skill` (chela >= 1.62.0). Otherwise the bridge writes `/name args` as the text.
     skill_prompts: bool,
+    files: Option<crate::prompt_file_protocol::TaskFiles>,
     /// The host's safety copy of this open chat (#488), if it keeps one.
     journal: Option<Arc<crate::journal::Journal>>,
     published: watch::Sender<Published>,
@@ -1198,6 +1213,32 @@ struct Sent {
 }
 
 /// The most prompts kept waiting for their turn; past it the oldest is forgotten.
+struct PendingPrompt {
+    frame: String,
+    ticket: Option<Ticket>,
+    file_count: usize,
+    shown: Option<crate::journal::Shown>,
+}
+
+fn stable_prompt_id(ticket: Option<&Ticket>) -> Option<&str> {
+    ticket
+        .and_then(|t| t.prompt_id.as_ref())
+        .and_then(|id| std::str::from_utf8(id).ok())
+}
+
+fn file_refused(
+    ticket: Option<&Ticket>,
+    rule: crate::prompt_file_protocol::Refusal,
+    index: Option<usize>,
+) -> UiEvent {
+    UiEvent::PromptFileRefused {
+        prompt_id: stable_prompt_id(ticket).map(str::to_owned),
+        rule,
+        index,
+    }
+}
+
+// How many prompts can be kept waiting for their turn.
 const MAX_SENT: usize = 64;
 
 /// Adds a prompt waiting for its turn. Bounded: chela may read prompts and never start a turn
@@ -1361,6 +1402,7 @@ async fn drive(
     use crate::child_owner::StopRequest;
     // The running chela, when its processes can tell whether a command still runs.
     let probe = chela.probe;
+    let (prompt_files, pictures) = (chela.prompt_files, chela.pictures);
     let mut next_look = None::<tokio::time::Instant>;
     let (mut lines, mut reader) = read_events(chela, state.usage.clone());
     let session = match state.root.clone() {
@@ -1370,6 +1412,7 @@ async fn drive(
     let mut session = session;
     session.set_agent_names(state.agents.clone());
     session.set_allow_all(state.allow_all);
+    session.set_pictures(prompt_files, pictures);
     session.set_bg_stop_supported(state.published.borrow().can_bg_stop);
     let bg_poll = state.bg_poll;
     let (mut session, mut stopped, mut n) = (session, false, 0u64);
@@ -1385,13 +1428,28 @@ async fn drive(
     let (mut reader_done, mut write_failed) = (false, false);
     // For a Safety change (#559): prompts written whose turn has not started (closing chela would
     // lose them), prompts held back to be sent after the change, and work that outlives a turn.
-    let mut in_flight = Vec::<(String, Option<Ticket>)>::new();
+    // File-bearing prompts are journaled only on acceptance at the turn, not on writing
+    // the frame: a later engine refusal is not a sent message.
+    let mut in_flight = Vec::<PendingPrompt>::new();
     let mut held = VecDeque::<UiCommand>::new();
     // Other commands that arrived while chela was being started again, still to be acted on.
     let mut backlog = VecDeque::<UiCommand>::new();
     let mut background = Background::default();
     background.start(probe);
     let emit = |event: UiEvent| {
+        if let UiEvent::PromptFileRefused {
+            prompt_id: Some(id),
+            rule,
+            index,
+        } = &event
+        {
+            state.turn.send_modify(|turn| {
+                if turn.file_refusals.len() >= MAX_SENT {
+                    turn.file_refusals.remove(0);
+                }
+                turn.file_refusals.push((id.clone(), *rule, *index));
+            });
+        }
         if let UiEvent::CompactResult {
             request,
             code,
@@ -1459,6 +1517,7 @@ async fn drive(
         let mut view = session.view();
         state.turn.send_if_modified(|current| {
             view.compact_result.clone_from(&current.compact_result);
+            view.file_refusals.clone_from(&current.file_refusals);
             view.steer_result.clone_from(&current.steer_result);
             view.steer_seen.clone_from(&current.steer_seen);
             view.goal_result.clone_from(&current.goal_result);
@@ -1612,9 +1671,9 @@ async fn drive(
                 }
             });
         };
-    let unsure = |in_flight: &mut Vec<(String, Option<Ticket>)>| {
-        for (_, ticket) in in_flight.drain(..) {
-            tell(ticket, PromptFate::Unsure);
+    let unsure = |in_flight: &mut Vec<PendingPrompt>| {
+        for pending in in_flight.drain(..) {
+            tell(pending.ticket, PromptFate::Unsure);
         }
     };
     // The same, for a command that carries its own id (a `preview`): the error is tied to it.
@@ -1700,8 +1759,11 @@ async fn drive(
         // While a Safety change waits, prompts go out only after the change, at the new level.
         // Compaction and a goal change also hold prompts so that no turn can overlap their uncorrelated reply.
         // Once chela has stopped nothing would ever release a held prompt.
-        let holding =
-            (waiting_change || session.compacting() || session.goal_changing()) && !stopped;
+        let holding = (waiting_change
+            || session.compacting()
+            || session.goal_changing()
+            || session.switching())
+            && !stopped;
         let monitor_end = background
             .next_end(tokio::time::Instant::now())
             .filter(|_| waiting_change);
@@ -1811,10 +1873,24 @@ async fn drive(
                 {
                     let held = sent.len();
                     sent.retain(|s| s.id != id);
-                    in_flight.retain(|(frame, _)| frame != id);
+                    in_flight.retain(|pending| pending.frame != id);
                     if sent.len() != held && let Some(watch) = &state.watch {
                         watch.dropped.send_modify(|n| *n += 1);
                     }
+                }
+                if let Some((rule, index)) = crate::prompt_file_protocol::refusal(
+                    &event, in_flight.first().map_or(0, |pending| pending.file_count),
+                ) {
+                    // The contract has no correlation id: this is the next prompt's pre-turn refusal.
+                    if in_flight.first().is_some_and(|pending| pending.file_count != 0) {
+                        let pending = in_flight.remove(0);
+                        sent.retain(|baseline| baseline.id != pending.frame);
+                        if let Some(watch) = &state.watch {
+                            watch.dropped.send_modify(|n| *n += 1);
+                        }
+                        emit(file_refused(pending.ticket.as_ref(), rule, index));
+                    }
+                    continue;
                 }
                 // chela refused the skill of the oldest prompt waiting: no turn will start for it (chela#65), so its
                 // baseline goes the way a rejected prompt's does.
@@ -1837,7 +1913,10 @@ async fn drive(
                     && event["type"] == "turn_end"
                     && event["stop_reason"] == "duplicate_skipped";
                 if (starts || skipped) && !in_flight.is_empty() {
-                    in_flight.remove(0);
+                    let pending = in_flight.remove(0);
+                    if let (Some(journal), Some(shown)) = (&state.journal, &pending.shown) {
+                        journal.user(&shown.text, Some(shown), stable_prompt_id(pending.ticket.as_ref()));
+                    }
                 }
                 let pending_compact = (event["type"] == "process_end")
                     .then(|| session.compact_request().map(str::to_owned))
@@ -2140,8 +2219,29 @@ async fn drive(
                 }
                 n += 1;
                 let sent = match command {
-                    UiCommand::Prompt { text, skill, shown, ticket, limit: _ } => {
-                        // What the journal keeps if the prompt reaches chela (#488): never the attachment.
+                    UiCommand::Prompt { text, skill, shown, ticket, file_ids, limit: _ } => {
+                        use crate::prompt_file_protocol::Refusal;
+                        let file_count = file_ids.len();
+                        let files = if file_count == 0 {
+                            Vec::new()
+                        } else if !cfg!(unix) || !session.prompt_files() {
+                            emit(file_refused(ticket.as_ref(), Refusal::NeedsUpdate, Some(0)));
+                            continue;
+                        } else if in_flight.len() >= MAX_SENT {
+                            emit(file_refused(ticket.as_ref(), Refusal::Other, None));
+                            continue;
+                        } else if let Some(files) = &state.files {
+                            match files.cache.resolve(&files.scope, &file_ids, session.picture_capability()) {
+                                Ok(files) => files,
+                                Err(error) => {
+                                    emit(file_refused(ticket.as_ref(), error.code, error.ordinal));
+                                    continue;
+                                }
+                            }
+                        } else {
+                            emit(file_refused(ticket.as_ref(), Refusal::Gone, Some(0)));
+                            continue;
+                        };
                         let journaled = state.journal.as_ref().map(|_| (text.clone(), shown));
                         // Bound to this frame's id, so only an ack for it can drop its baseline.
                         let id = format!("bridge-prompt-{n}");
@@ -2160,17 +2260,27 @@ async fn drive(
                             };
                             remember(&mut sent, Sent { id: id.clone(), before });
                         }
-                        let body = prompt_body(text, skill, state.skill_prompts);
+                        let mut body = prompt_body(text, skill, state.skill_prompts);
+                        if !files.is_empty() {
+                            body["files"] = json!(files);
+                        }
                         let result = input.send_claimed(claim, "prompt", Some(&id), body).await;
                         if result.is_ok() && in_flight.len() < MAX_SENT {
-                            in_flight.push((id.clone(), ticket));
+                            let shown = if file_count == 0 {
+                                None
+                            } else {
+                                journaled.as_ref().map(|(text, shown)| shown.clone().unwrap_or_else(|| crate::journal::Shown {
+                                    text: text.clone(), note: None,
+                                }))
+                            };
+                            in_flight.push(PendingPrompt { frame: id.clone(), ticket, file_count, shown });
                         }
                         if result.is_err() {
                             // No complete line was delivered: do not keep its turn baseline.
                             sent.retain(|s| s.id != id);
-                        } else if let (Some(journal), Some((text, shown))) = (&state.journal, &journaled) {
-                            let prompt_id = ticket.as_ref().and_then(|t| t.prompt_id.as_ref()).and_then(|id| std::str::from_utf8(id).ok());
-                            journal.user(text, shown.as_ref(), prompt_id);
+                        } else if file_count == 0
+                            && let (Some(journal), Some((text, shown))) = (&state.journal, &journaled) {
+                            journal.user(text, shown.as_ref(), stable_prompt_id(ticket.as_ref()));
                         }
                         if was_held || ticket.is_some() {
                             tell(ticket, match &result {
@@ -2547,6 +2657,7 @@ async fn drive(
         };
         let fresh = *fresh;
         let probe = fresh.events.probe;
+        let (prompt_files, pictures) = (fresh.events.prompt_files, fresh.events.pictures);
         (lines, reader) = read_events(fresh.events, state.usage.clone());
         reader_done = false;
         input = fresh.input;
@@ -2558,6 +2669,7 @@ async fn drive(
             emit(UiEvent::ModelSwitchResult {
                 code: ModelSwitchCode::Refused,
                 request: dropped.request,
+                pictures: None,
             });
         }
         // A request still open was the old process's: its card closes, unanswered.
@@ -2574,6 +2686,7 @@ async fn drive(
         }
         let allow_all = level.sandbox == SandboxPreset::AllowAll;
         session.new_process(allow_all);
+        session.set_pictures(prompt_files, pictures);
         // Started on the chat's first model and switched back: the switch is not news.
         if fresh.base != model {
             session.restored_model(&model);
@@ -2891,6 +3004,8 @@ mod tests {
             buffered,
             ended: false,
             probe: None,
+            prompt_files: false,
+            pictures: None,
         };
         (pipe, chela, input)
     }
@@ -2920,6 +3035,7 @@ mod tests {
         let (out, mut events) = broadcast::channel(8);
         let flag = watch::channel(false).0;
         let state = Shared {
+            files: None,
             journal: None,
             allow_all: false,
             stopped: watch::channel(None).0,
@@ -2964,6 +3080,7 @@ mod tests {
     /// The state a preview request reads: a listed set of files and a pin on `root`.
     fn preview_state(root: &std::path::Path, files: &[&str], pinned: bool) -> Shared {
         Shared {
+            files: None,
             journal: None,
             allow_all: false,
             stopped: watch::channel(None).0,
@@ -3471,6 +3588,7 @@ mod tests {
         let (changes, _keep) = (watch::channel(ChangedFiles::default()).0, ());
         let skipped = watch::channel(0).0;
         let state = Shared {
+            files: None,
             journal: None,
             allow_all: false,
             stopped: watch::channel(None).0,
@@ -3514,6 +3632,7 @@ mod tests {
             shown: None,
             text: "go".into(),
             skill: None,
+            file_ids: vec![],
             limit: None,
         })
         .await
@@ -3605,6 +3724,7 @@ mod tests {
                 text: "typed".into(),
                 note: Some(Note::ClaudeCode),
             }),
+            file_ids: vec![],
             limit: None,
         })
         .await
@@ -3656,6 +3776,7 @@ mod tests {
             text: "fixture".into(),
             skill: None,
             shown: None,
+            file_ids: vec![],
             limit: None,
         }
     }
@@ -3752,6 +3873,8 @@ mod tests {
             buffered: VecDeque::new(),
             ended: false,
             probe: None,
+            prompt_files: false,
+            pictures: None,
         };
         let status = timeout(Duration::from_secs(3), pipe.wait())
             .await
@@ -3868,6 +3991,8 @@ mod tests {
             buffered: VecDeque::new(),
             ended: false,
             probe: None,
+            prompt_files: false,
+            pictures: None,
         };
         gate.set_nonblocking(true).unwrap();
         let mut ready = BufReader::new(tokio::net::UnixStream::from_std(gate).unwrap());
@@ -3894,6 +4019,7 @@ mod tests {
                 text: "never delivered".into(),
                 note: None,
             }),
+            file_ids: vec![],
             limit: None,
         })
         .unwrap();
@@ -3988,6 +4114,8 @@ mod tests {
             buffered: VecDeque::new(),
             ended: false,
             probe: None,
+            prompt_files: false,
+            pictures: None,
         };
         let (send, commands) = mpsc::channel(4);
         let (out, mut events) = broadcast::channel(16);
@@ -4007,6 +4135,7 @@ mod tests {
             shown: None,
             text: "x".into(),
             skill: Some("nope".into()),
+            file_ids: vec![],
             limit: None,
         })
         .await
@@ -4035,6 +4164,7 @@ mod tests {
             shown: None,
             text: "again".into(),
             skill: None,
+            file_ids: vec![],
             limit: None,
         })
         .await
@@ -4079,6 +4209,7 @@ mod tests {
                 shown: None,
                 text: "fixture".into(),
                 skill: None,
+                file_ids: vec![],
                 limit: None,
             };
             send.send(prompt()).await.unwrap();
@@ -4362,6 +4493,7 @@ mod tests {
             let (send, commands) = mpsc::channel(1);
             let (out, mut events) = broadcast::channel(8);
             let state = Shared {
+                files: None,
                 journal: None,
                 allow_all: false,
                 stopped: watch::channel(None).0,

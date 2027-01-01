@@ -329,7 +329,7 @@ function Editor({ item, number, onSave, onCancel }: { item: MessageItem; number:
     box?.focus();
     box?.setSelectionRange(box.value.length, box.value.length);
   }, []);
-  const fine = text.trim() !== "";
+  const fine = text.trim() !== "" || item.files.some((file) => file.id !== undefined);
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // In macOS WebKit the Enter that confirms an input method comes after composition ended, as keyCode 229.
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;

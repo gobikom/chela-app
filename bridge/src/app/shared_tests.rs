@@ -582,9 +582,9 @@ async fn desktop_task_listener_uses_one_guard_for_management_and_two_real_driver
         panic!("create intent expected")
     };
     assert_eq!(request.value(), 0x987);
-    assert_eq!(start, &TaskStart::default());
+    assert_eq!(start.as_ref(), &TaskStart::default());
     let (startup, pending) = listener
-        .prepare(&fixture_config(b_dir.path(), "B"), start.clone())
+        .prepare(&fixture_config(b_dir.path(), "B"), start.as_ref().clone())
         .unwrap();
     let request = request.clone();
     assert!(intent.complete(Disposition::Accepted));
@@ -1242,7 +1242,7 @@ fn mounted_create_with_a_folder_spawns_in_the_canonical_target() {
         assert_eq!(start.sandbox, preset);
         assert_eq!(start.model.as_ref().map(|m| m.as_str()), Some("B"));
         let (startup, pending) = listener
-            .prepare(&fixture_config(launch.path(), "A"), start.clone())
+            .prepare(&fixture_config(launch.path(), "A"), start.as_ref().clone())
             .unwrap();
         assert!(intent.complete(Disposition::Accepted));
         receive(

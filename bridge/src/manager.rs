@@ -131,6 +131,8 @@ enum FailureIds<'a> {
 struct ModelEntry<'a> {
     id: &'a str,
     provider: Provider,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pictures: Option<bool>,
 }
 
 /// The snapshot's `preferences` object. The model is one of the snapshot's `models`.
@@ -269,6 +271,7 @@ struct Checking {
     ask: AskCommands,
     bot: bool,
     continuing: Option<Continuation>,
+    attachment_draft: Option<String>,
     check: Pin<Box<dyn Future<Output = Result<WorkFolder, FolderError>> + Send>>,
 }
 
@@ -283,6 +286,7 @@ enum Checked {
         ask: AskCommands,
         bot: bool,
         continuing: Option<Continuation>,
+        attachment_draft: Option<String>,
     },
 }
 
@@ -309,10 +313,42 @@ fn check(
     snapshot: &Snapshot,
 ) -> Result<Checked, &'static str> {
     let catalog = &snapshot.models;
-    let (request, folder, sandbox, confirm, (confirm_all, bot), model, from_chat, ask, chat) =
-        match command {
-            WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
-            WireCommand::Preferences {
+    let (
+        request,
+        folder,
+        sandbox,
+        confirm,
+        (confirm_all, bot),
+        model,
+        from_chat,
+        ask,
+        chat,
+        attachment_draft,
+    ) = match command {
+        WireCommand::Close { task } => return Ok(Checked::Ready(Command::Close { task })),
+        WireCommand::Preferences {
+            request,
+            base,
+            language,
+            sandbox,
+            model,
+            theme,
+            text_size,
+            notifications,
+            sidebar_collapsed,
+            ask_commands,
+        } => {
+            // A host that shows no preferences cannot save them.
+            if snapshot.preferences.is_none() || snapshot.preferences_revision.is_none() {
+                return Err("invalid");
+            }
+            if sandbox.is_some() && !sandbox_choice {
+                return Err("sandbox_unavailable");
+            }
+            let model = resolve_model(model, catalog)?;
+            // No early `stale` here: the carrier's snapshot can be older than the host's state, so
+            // the host is the single authority on `base` (#369).
+            return Ok(Checked::Ready(Command::Preferences {
                 request,
                 base,
                 language,
@@ -323,71 +359,49 @@ fn check(
                 notifications,
                 sidebar_collapsed,
                 ask_commands,
-            } => {
-                // A host that shows no preferences cannot save them.
-                if snapshot.preferences.is_none() || snapshot.preferences_revision.is_none() {
-                    return Err("invalid");
-                }
-                if sandbox.is_some() && !sandbox_choice {
-                    return Err("sandbox_unavailable");
-                }
-                let model = resolve_model(model, catalog)?;
-                // No early `stale` here: the carrier's snapshot can be older than the host's state, so
-                // the host is the single authority on `base` (#369).
-                return Ok(Checked::Ready(Command::Preferences {
-                    request,
-                    base,
-                    language,
-                    sandbox,
-                    model,
-                    theme,
-                    text_size,
-                    notifications,
-                    sidebar_collapsed,
-                    ask_commands,
-                }));
+            }));
+        }
+        WireCommand::Bots {
+            request,
+            base,
+            bots,
+        } => {
+            // A host that shows no bots cannot save them; a bad entry refuses the whole list.
+            if snapshot.bots.is_none() || snapshot.bots_revision.is_none() || !bots::list_ok(&bots)
+            {
+                return Err("invalid");
             }
-            WireCommand::Bots {
+            return Ok(Checked::Ready(Command::Bots {
                 request,
                 base,
                 bots,
-            } => {
-                // A host that shows no bots cannot save them; a bad entry refuses the whole list.
-                if snapshot.bots.is_none()
-                    || snapshot.bots_revision.is_none()
-                    || !bots::list_ok(&bots)
-                {
-                    return Err("invalid");
-                }
-                return Ok(Checked::Ready(Command::Bots {
-                    request,
-                    base,
-                    bots,
-                }));
-            }
-            WireCommand::Create {
-                request,
-                folder,
-                sandbox,
-                confirm_full_access,
-                confirm_allow_all,
-                bot,
-                model,
-                folder_from_chat,
-                ask_commands,
-                continue_chat,
-            } => (
-                request,
-                folder,
-                sandbox,
-                confirm_full_access,
-                (confirm_allow_all, bot == Some(true)),
-                model,
-                folder_from_chat == Some(true),
-                ask_commands,
-                continue_chat,
-            ),
-        };
+            }));
+        }
+        WireCommand::Create {
+            request,
+            folder,
+            sandbox,
+            confirm_full_access,
+            confirm_allow_all,
+            bot,
+            model,
+            folder_from_chat,
+            ask_commands,
+            continue_chat,
+            attachment_draft,
+        } => (
+            request,
+            folder,
+            sandbox,
+            confirm_full_access,
+            (confirm_allow_all, bot == Some(true)),
+            model,
+            folder_from_chat == Some(true),
+            ask_commands,
+            continue_chat,
+            attachment_draft,
+        ),
+    };
     let saved = || snapshot.preferences.as_ref().and_then(|p| p.ask_commands);
     let all = sandbox == Some(SandboxPreset::AllowAll);
     // Allow all never asks: neither the switch nor the saved choice applies to it.
@@ -418,6 +432,15 @@ fn check(
     if chat.is_some() && (folder.is_some() || bot) {
         return Err("invalid");
     }
+    if attachment_draft.as_deref().is_some_and(|draft| {
+        !draft
+            .strip_prefix("draft:")
+            .is_some_and(|id| crate::prompt_file_protocol::hex_id(id, 32))
+            || chat.is_some()
+            || folder.is_none()
+    }) {
+        return Err("invalid");
+    }
     let model = resolve_model(model, catalog)?;
     // Taken last: an earlier refusal must not hold the chat. The host answers with chela's id and folder; the
     // page sent neither.
@@ -432,7 +455,7 @@ fn check(
     Ok(match folder {
         None => Checked::Ready(Command::Create {
             request,
-            start: TaskStart {
+            start: Box::new(TaskStart {
                 checked: None,
                 folder: None,
                 sandbox,
@@ -440,7 +463,8 @@ fn check(
                 ask,
                 bot,
                 continuing: None,
-            },
+                attachment_draft: None,
+            }),
         }),
         Some(raw) => Checked::Folder {
             request,
@@ -451,6 +475,7 @@ fn check(
             ask,
             bot,
             continuing,
+            attachment_draft,
         },
     })
 }
@@ -469,6 +494,7 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         ask,
         bot,
         continuing,
+        attachment_draft,
         ..
     } = slot.take().expect("a running folder check");
     // A link put where the folder was resolves elsewhere: that is not the folder chela ran in.
@@ -488,6 +514,7 @@ async fn folder_check(slot: &mut Option<Checking>) -> (WireId, TaskStart, Result
         ask,
         bot,
         continuing,
+        attachment_draft,
     };
     (request, start, result)
 }
@@ -714,6 +741,7 @@ where
                     .map(|(id, provider)| ModelEntry {
                         id: id.as_str(),
                         provider,
+                        pictures: catalog.offers_pictures(id),
                     })
                     .collect(),
                 default_model: catalog.default_model().map(ModelId::as_str),
@@ -743,7 +771,7 @@ where
                 (request, start, checked) = folder_check(&mut checking) => {
                     rejection = match checked {
                         Ok(()) => {
-                            admit(&mut lease, &mut pending, Command::Create { request, start })
+                            admit(&mut lease, &mut pending, Command::Create { request, start: Box::new(start) })
                         }
                         // The code only: never the path or the OS error (#21).
                         Err(error) => Some(error.as_code()),
@@ -775,6 +803,7 @@ where
                                 ask,
                                 bot,
                                 continuing,
+                                attachment_draft,
                             }) => {
                                 // Off this task: the carrier keeps serving snapshots and pings.
                                 let check = folder::resolve_bounded(
@@ -794,6 +823,7 @@ where
                                     ask,
                                     bot,
                                     continuing,
+                                    attachment_draft,
                                     check: Box::pin(check),
                                 });
                                 continue;

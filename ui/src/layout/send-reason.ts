@@ -6,7 +6,7 @@ import { useOnline } from "./online";
  * (Home's, and Continue in chela on an imported chat), so they refuse for the same reasons in the same order: what the
  * person cannot fix here first, then what they can.
  */
-export function useSendReason(input: { connected: boolean; full: boolean; busy: boolean; sending: boolean; folder: string | null; text: string }): string | null {
+export function useSendReason(input: { connected: boolean; full: boolean; busy: boolean; sending: boolean; folder: string | null; text: string; hasAttachments?: boolean }): string | null {
   const { t } = useTranslation();
   const online = useOnline();
   return !online ? t("offline.send_reason")
@@ -15,6 +15,6 @@ export function useSendReason(input: { connected: boolean; full: boolean; busy: 
       : input.busy ? t("tabs.reason.busy")
         : input.sending ? t("home.reason.pending")
         : input.folder === null || input.folder === "" ? t("home.reason.no_folder")
-          : input.text.trim() === "" ? t("home.reason.empty")
+          : input.text.trim() === "" && !input.hasAttachments ? t("home.reason.empty")
             : null;
 }

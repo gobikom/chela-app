@@ -57,6 +57,21 @@ beforeEach(() => {
 });
 
 describe("order", () => {
+  it("keeps picture references when a waiting message is edited and marks only its display names in history", () => {
+    const files = [{ id: "a".repeat(32), name: "image.png", nameOnly: false }];
+    expect(queue.add("caption", files)).toBe("ok");
+    const row = messages()[0]!;
+    queue.edit(row.id);
+    queue.save(row.id, "");
+    expect(messages()[0]).toMatchObject({ text: "", files });
+    const saved = queuedAsMessages(task);
+    expect(saved[0]!.text).toContain("image.png");
+    expect(JSON.stringify(saved)).not.toContain(files[0]!.id);
+    const write = send.message;
+    send = { ...send, message: (item) => { expect(item.files).toEqual(files); return write(item); } };
+    end(); step(); step();
+    expect(log).toEqual([""]);
+  });
   it("sends one at a time, in order, each once, only after a reply has ended", () => {
     add("a", "b");
     step();

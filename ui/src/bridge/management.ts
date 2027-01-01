@@ -46,7 +46,7 @@ export const REJECTED_REASONS = [
 ] as const;
 export type RejectedReason = (typeof REJECTED_REASONS)[number];
 /** A model a new task may choose; `provider` is `other` for a service this UI does not know. */
-export type OfferedModel = { id: string; provider: Provider };
+export type OfferedModel = { id: string; provider: Provider; pictures?: boolean };
 /** The UI languages a host can remember (bridge/src/preferences.rs `Language`). */
 export const PREFERENCE_LANGUAGES = ["en", "th", "ja", "zh-Hans"] as const;
 export type PreferenceLanguage = (typeof PREFERENCE_LANGUAGES)[number];
@@ -232,10 +232,11 @@ function offeredModels(value: unknown): OfferedModel[] | null {
   const models: OfferedModel[] = [];
   for (const item of value as unknown[]) {
     const input = record(item);
-    if (!input || Object.keys(input).length !== 2 || !modelIdOk(input.id) || typeof input.provider !== "string"
+    if (!input || Object.keys(input).some((key) => key !== "id" && key !== "provider" && key !== "pictures")
+      || !modelIdOk(input.id) || typeof input.provider !== "string"
       || models.some((known) => known.id === input.id)) return null;
     const provider = PROVIDERS.find((allowed) => allowed === input.provider && allowed !== "other") ?? "other";
-    models.push({ id: input.id, provider });
+    models.push({ id: input.id, provider, ...(typeof input.pictures === "boolean" && { pictures: input.pictures }) });
   }
   return models;
 }

@@ -6,8 +6,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTaskStore } from "../bridge/store";
 import { TaskOwner } from "../bridge/owner";
+import type { AttachRequest } from "../bridge/attach";
 import { Chat } from "../chat/Chat";
-import { composeWithFiles } from "../chat/files-prompt";
+import { composeWithFiles, FILE_ONLY_PROMPT } from "../chat/files-prompt";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
 import { ManagedApp } from "../ManagedApp";
@@ -17,14 +18,25 @@ import { plusButton } from "../test/header";
 import { TaskAttachButton } from "./AttachFiles";
 
 type Host = { __TAURI_INTERNALS__?: unknown };
-const found = (...names: string[]) => ({ files: names.map((name) => ({ name, nameOnly: false })), pictures: 0, outside: 0, unusable: 0, over: 0 });
-const files = (...names: string[]) => names.map((name) => ({ name, nameOnly: false }));
+const files = (...names: string[]) => names.map((name) => ({ name, nameOnly: false, size: 64 }));
+const found = (...names: string[]) => ({ files: files(...names), pending: [], pictures: 0, outside: 0, unusable: 0, over: 0, reasons: {} });
+const picture = { name: "diagram.png", nameOnly: false, id: "a".repeat(32), size: 64, width: 12, height: 10, preview: false };
+const foundPicture = (entry = picture) => ({ ...found(), files: [entry] });
+const invoke = vi.fn(async (command: string, args?: { scope: string; request: AttachRequest }) => {
+  if (command !== "attach_files" || !args) throw "unavailable";
+  const { scope, request } = args;
+  if (/^draft:[a-f0-9]{32}$/.test(scope)) {
+    if (request.op === "dialog" && !request.folder) throw "unavailable";
+  } else if (!/^task:[a-f0-9]{16}$/.test(scope) || "folder" in request) {
+    throw "unavailable";
+  }
+  return request.op === "dialog" ? answer() : found();
+});
 let answer: () => Promise<unknown>;
 beforeEach(async () => {
   answer = async () => found("a.csv", "b.txt");
-  (window as unknown as Host).__TAURI_INTERNALS__ = {
-    invoke: async (command: string) => { if (command !== "attach_files") throw "unavailable"; return answer(); },
-  };
+  invoke.mockClear();
+  (window as unknown as Host).__TAURI_INTERNALS__ = { invoke };
   await i18n.changeLanguage("en");
 });
 afterEach(() => { delete (window as unknown as Host).__TAURI_INTERNALS__; });
@@ -43,16 +55,16 @@ const add = () => screen.getByRole("button", { name: "Add files" });
 const chips = () => [...(screen.queryByRole("list", { name: en["attach.list"] })?.querySelectorAll("bdi") ?? [])].map((name) => name.getAttribute("title"));
 
 describe("a task's composer", () => {
-  const store = createTaskStore();
+  let store: ReturnType<typeof createTaskStore>;
   const client = { send: vi.fn<(frame: unknown) => boolean>(() => true), retry: vi.fn() };
   beforeEach(() => {
     client.send.mockReset().mockReturnValue(true);
-    store.setState(store.getInitialState(), true);
+    store = createTaskStore();
     store.getState().setConnection("open");
     store.getState().apply({ type: "task_info", folder: "~/shop", sandbox: null, model: "gpt-6.2-sol", provider: "chatgpt", skills: 1, connectors: 0, confined: true,
       skill_list: { items: [{ name: "review", source: "project_skills" }], hidden: 0 }, skill_prompts: true });
   });
-  const chat = () => render(<TaskOwner store={store}><Chat client={client} bar={<TaskAttachButton />} taskScoped /></TaskOwner>);
+  const chat = () => render(<TaskOwner store={store}><Chat client={client} bar={<TaskAttachButton />} taskScoped attachmentScope="task:0000000000000001" /></TaskOwner>);
   async function typeAndSend(text: string) {
     const user = userEvent.setup();
     chat();
@@ -120,6 +132,48 @@ describe("a task's composer", () => {
     expect(send()).not.toHaveAttribute("aria-disabled");
   });
 
+  it("keeps typing available and blocks Send until the inline question is answered", async () => {
+    answer = async () => ({ ...found(), pending: [{ name: "budget.csv", nameOnly: false, id: "pending-0000000000000001", preview: false, size: 10 }] });
+    const user = userEvent.setup();
+    chat();
+    await user.click(add());
+    const question = await within(message().closest<HTMLElement>("[data-composer]")!).findByRole("region", { name: "Add budget.csv from outside this task's folder?" });
+    await user.type(message(), "Check the budget{Enter}");
+    expect(message()).toHaveValue("Check the budget");
+    expect(send()).toHaveAttribute("aria-disabled", "true");
+    expect(send()).toHaveAccessibleDescription(en["attach.outside_answer_first"]);
+    await user.click(send());
+    expect(client.send).not.toHaveBeenCalled();
+    within(question).getByRole("button", { name: "Cancel" }).focus();
+    await user.keyboard("{Escape}");
+    expect(question).not.toBeInTheDocument();
+    expect(message()).toHaveFocus();
+    expect(message()).toHaveValue("Check the budget");
+    expect(send()).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("blocks Send and Enter in the task composer for a model that cannot see pictures", async () => {
+    store.setState((s) => ({ taskInfo: s.taskInfo && { ...s.taskInfo, pictures: false } }));
+    answer = async () => foundPicture();
+    const user = userEvent.setup();
+    chat();
+    await user.click(add());
+    await user.type(message(), "Describe this");
+    expect(send()).toHaveAttribute("aria-disabled", "true");
+    expect(send()).toHaveAccessibleDescription(en["attach.image_unsupported"]);
+    const warning = within(send().closest<HTMLElement>("[data-composer]")!).getByRole("status", { name: en["attach.image_unsupported"] });
+    expect(warning).toHaveTextContent("gpt-6.2-sol can't see pictures. Switch to a model that can, or remove the picture.");
+    expect(warning.querySelector("bdi")).toHaveTextContent("gpt-6.2-sol");
+    expect(warning.previousElementSibling).toHaveAttribute("data-attach-divider");
+    expect(warning.compareDocumentPosition(message()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.keyboard("{Enter}");
+    await user.click(send());
+    expect(client.send).not.toHaveBeenCalled();
+    expect(message()).toHaveValue("Describe this");
+    expect(chips()).toEqual([picture.name]);
+    expect(store.getState().messages).toEqual([]);
+  });
+
   it("sends the files with a /skill, and the bubble shows what was typed", async () => {
     await typeAndSend("/review these two");
     expect(client.send).toHaveBeenLastCalledWith({ type: "prompt", text: composeWithFiles("these two", files("a.csv", "b.txt")), skill: "review" });
@@ -141,7 +195,9 @@ describe("the app", () => {
     const management = sockets.get("ws://127.0.0.1:44125/manage")!;
     const snapshot = (tasks: object[], more: object = {}) => act(() => management.frame({ type: "snapshot", tasks, sandbox_choice: true, recent_folders: ["~/shop", "~/other"], ...more }));
     snapshot([]);
-    const creates = () => management.sent.filter((line) => line.includes('"create"')).map((line) => JSON.parse(line) as { request: string });
+    const creates = () => management.sent.map((line) => JSON.parse(line)).filter((frame) => frame.type === "create") as {
+      request: string; folder?: string; attachment_draft?: string; model?: string;
+    }[];
     const rows: object[] = [];
     /** The host accepts the create in flight and lists its task, ready and connected. Returns its socket. */
     const started = () => {
@@ -157,7 +213,15 @@ describe("the app", () => {
     };
     return { management, snapshot, creates, started };
   }
-  const prompts = (socket: FixtureSocket) => socket.sent.filter((line) => line.includes("managed_prompt")).map((line) => JSON.parse(line) as { text: string });
+  const prompts = (socket: FixtureSocket) => socket.sent.map((line) => JSON.parse(line)).filter((frame) => frame.type === "managed_prompt") as {
+    id: number; prompt_id: string; text: string; file_ids?: string[]; shown?: { text: string };
+  }[];
+  function lastDialog(folder: string): string {
+    const [command, args] = invoke.mock.calls.filter(([cmd, args]) => cmd === "attach_files" && args?.request?.op === "dialog").at(-1)!;
+    expect(command).toBe("attach_files");
+    expect(args).toEqual({ scope: expect.stringMatching(/^draft:[a-f0-9]{32}$/), request: { op: "dialog", folder } });
+    return args!.scope;
+  }
 
   async function sendFromHome(user: ReturnType<typeof userEvent.setup>, text: string) {
     await user.type(message(), text);
@@ -231,6 +295,27 @@ describe("the app", () => {
     expect(chips()).toEqual(["a.csv", "b.txt"]);
   });
 
+  it("puts a failed Home start back with relative files and a named unavailable picture", async () => {
+    const { snapshot, creates, started } = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => ({ ...found(), files: [...files("a.csv"), picture] });
+    await user.click(add());
+    await sendFromHome(user, "one");
+    started();
+    snapshot([{ task: ids[0], request: creates()[0]!.request, phase: "failed" }]);
+    const card = document.querySelector<HTMLElement>("[data-not-sent]")!;
+    await user.click(within(card).getByRole("button", { name: en["notsent.put"] }));
+    expect(message()).toHaveValue("one");
+    expect(chips()).toEqual(["a.csv", picture.name]);
+    expect(document.querySelector("[data-file-gone]")).toHaveTextContent(en["attach.gone"]);
+    expect(send()).toHaveAttribute("aria-disabled", "true");
+    await user.click(screen.getByRole("button", { name: `Remove ${picture.name}` }));
+    await user.click(send());
+    expect(creates()).toHaveLength(2);
+    expect(creates()[1]).not.toHaveProperty("attachment_draft");
+  });
+
   it("says on Home that another folder's files are held, sends without them, and keeps them", async () => {
     const { started } = app();
     const user = userEvent.setup();
@@ -301,15 +386,148 @@ describe("the app", () => {
     await user.click(plusButton());
     const reply = later();
     await user.click(add());
+    const scope = lastDialog("~/shop");
     await sendFromHome(user, "one");
     started();
-    await reply(found("late.txt"));
+    await reply({ ...found("late.txt"), files: [...files("late.txt"), picture] });
+    expect(invoke).toHaveBeenCalledWith("attach_files", { scope, request: { op: "remove", id: picture.id } });
     await user.click(plusButton());
     expect(chips()).toEqual([]);
     // And the button still answers.
     answer = async () => found("next.txt");
     await user.click(add());
     expect(chips()).toEqual(["next.txt"]);
+  });
+
+  it("promotes Home's staged files with the create and gives the next draft a fresh scope", async () => {
+    const run = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    const scope = lastDialog("~/shop");
+    expect(chips()).toEqual([picture.name]);
+    expect(message()).toHaveValue("");
+    await user.click(send());
+    expect(run.creates()).toEqual([expect.objectContaining({ folder: "~/shop", attachment_draft: scope })]);
+    expect(JSON.stringify(run.creates())).not.toContain(picture.id);
+    const socket = run.started();
+    await waitFor(() => expect(prompts(socket)).toHaveLength(1));
+    const [prompt] = prompts(socket);
+    expect(prompt).toMatchObject({ text: FILE_ONLY_PROMPT, file_ids: [picture.id], shown: { text: composeWithFiles("", [picture]) } });
+    act(() => socket.frame({ type: "managed_prompt_queued", id: prompt!.id }));
+    expect(invoke).not.toHaveBeenCalledWith("attach_files", { scope, request: { op: "remove", id: picture.id } });
+    expect(invoke).not.toHaveBeenCalledWith("attach_files", { scope, request: { op: "clear" } });
+    await user.click(plusButton());
+    expect(message()).toHaveValue("");
+    expect(chips()).toEqual([]);
+    const next = { ...picture, name: "next.png", id: "b".repeat(32) };
+    answer = async () => foundPicture(next);
+    await user.click(add());
+    expect(lastDialog("~/shop")).not.toBe(scope);
+    expect(chips()).toEqual([next.name]);
+    expect(prompts(socket)).toHaveLength(1);
+  });
+
+  it.each(["denied", "unknown", "accepted_then_missing"] as const)("keeps Home's draft after a %s create, and only reuses IDs known to be unpromoted", async (disposition) => {
+    const run = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    const scope = lastDialog("~/shop");
+    await sendFromHome(user, "caption");
+    const [first] = run.creates();
+    expect(first).toMatchObject({ attachment_draft: scope });
+    act(() => run.management.frame({ type: "result", operation: "create", id: first!.request, disposition: disposition === "accepted_then_missing" ? "accepted" : disposition }));
+    if (disposition === "accepted_then_missing") run.snapshot([]);
+    expect(message()).toHaveValue("caption");
+    expect(chips()).toEqual([picture.name]);
+    if (disposition !== "denied") {
+      expect(document.querySelector("[data-file-gone]")).toHaveTextContent(en["attach.gone"]);
+      expect(send()).toHaveAttribute("aria-disabled", "true");
+      await user.click(send());
+      expect(run.creates()).toHaveLength(1);
+      const replacement = { ...picture, id: "b".repeat(32) };
+      answer = async () => foundPicture(replacement);
+      await user.click(add());
+      const nextScope = lastDialog("~/shop");
+      expect(nextScope).not.toBe(scope);
+      expect(chips()).toEqual([picture.name]);
+      expect(document.querySelector("[data-file-gone]")).toBeNull();
+      await user.click(send());
+      expect(run.creates().at(-1)).toMatchObject({ attachment_draft: nextScope });
+      const socket = run.started();
+      await waitFor(() => expect(prompts(socket)).toHaveLength(1));
+      expect(prompts(socket)[0]!.file_ids).toEqual([replacement.id]);
+    } else {
+      expect(document.querySelector("[data-file-gone]")).toBeNull();
+      await user.click(send());
+      expect(run.creates().at(-1)).toMatchObject({ attachment_draft: scope });
+      const socket = run.started();
+      await waitFor(() => expect(prompts(socket)).toHaveLength(1));
+      expect(prompts(socket)[0]!.file_ids).toEqual([picture.id]);
+    }
+    expect(run.creates()).toHaveLength(2);
+  });
+
+  it("keeps Home's words and picture when the selected model is no longer offered", async () => {
+    const run = app();
+    const user = userEvent.setup();
+    const defaultModel = { id: "gpt-6.2-sol", provider: "chatgpt" };
+    const otherModel = { id: "agent/claude-sonnet-5", provider: "claude_code", pictures: true };
+    run.snapshot([], { models: [defaultModel, otherModel], default_model: defaultModel.id });
+    await user.click(plusButton());
+    const model = () => screen.getByRole("button", { name: new RegExp(`^${en["model.chip_label"]}:`) });
+    await user.click(model());
+    await user.click(screen.getByRole("radio", { name: /claude-sonnet-5/i }));
+    answer = async () => foundPicture();
+    await user.click(add());
+    const scope = lastDialog("~/shop");
+    await sendFromHome(user, "describe this");
+    expect(run.creates()).toEqual([expect.objectContaining({ attachment_draft: scope, model: otherModel.id })]);
+    act(() => run.management.frame({ type: "rejected", reason: "model_not_offered" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(en["ai.error.model_not_offered"]);
+    expect(message()).toHaveValue("describe this");
+    expect(chips()).toEqual([picture.name]);
+    expect(document.querySelector("[data-file-gone]")).toBeNull();
+    expect(model()).toHaveFocus();
+    expect(model()).toHaveAttribute("title", defaultModel.id);
+    expect(run.creates()).toHaveLength(1);
+    await user.click(send());
+    expect(run.creates()).toHaveLength(2);
+    expect(run.creates()[1]).toMatchObject({ attachment_draft: scope });
+    expect(run.creates()[1]).not.toHaveProperty("model");
+  });
+
+  it("offers a Home picture prompt refused by the live model back in the same task", async () => {
+    const run = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    await sendFromHome(user, "describe this");
+    const socket = run.started();
+    await waitFor(() => expect(prompts(socket)).toHaveLength(1));
+    const [prompt] = prompts(socket);
+    expect(prompt).toMatchObject({ text: "describe this", file_ids: [picture.id] });
+    act(() => {
+      socket.frame({ type: "managed_prompt_queued", id: prompt!.id });
+      socket.frame({ type: "prompt_file_refused", prompt_id: prompt!.prompt_id, rule: "model_without_pictures", index: 0 });
+    });
+    const card = await screen.findByRole("region", { name: en["notsent.title"] });
+    expect(card).toHaveTextContent(en["notsent.file_model_without_pictures"]);
+    expect(within(card).getByRole("list", { name: en["attach.held_list"] })).toHaveTextContent(picture.name);
+    await user.click(within(card).getByRole("button", { name: en["notsent.put"] }));
+    expect(message()).toHaveValue("describe this");
+    expect(chips()).toEqual([picture.name]);
+    expect(prompts(socket)).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: `Remove ${picture.name}` }));
+    expect(invoke).toHaveBeenCalledWith("attach_files", { scope: `task:${ids[0]}`, request: { op: "remove", id: picture.id } });
+    await user.click(send());
+    await waitFor(() => expect(prompts(socket)).toHaveLength(2));
+    expect(prompts(socket)[1]).toMatchObject({ text: "describe this" });
+    expect(prompts(socket)[1]).not.toHaveProperty("file_ids");
   });
 
   /** A first message with files whose task then fails (its card is on the task's view) or vanishes (on Home). */

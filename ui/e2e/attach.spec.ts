@@ -1,34 +1,45 @@
+import type { PromptFileFailure } from "../src/protocol";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { installFakeBridge, MANAGED_ROUTE } from "./fake-bridge";
+import en from "../src/i18n/en.json" with { type: "json" };
 
 // "Add files" against a stub desktop host: the button and chips on Home and in a task, drag and drop, the refusals, the
 // ten-file limit, and what is actually sent. The host's checks are tested in desktop/src-tauri/src/attach.rs.
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"];
 
-type Found = { files: { name: string; nameOnly: boolean }[]; pictures: number; outside: number; unusable: number; over: number };
-type HostWindow = typeof window & { __TAURI_INTERNALS__?: unknown; __asked: { folder: string; source: string }[]; __found: unknown };
-const found = (names: string[], more: Partial<Found> = {}): Found => ({ files: names.map((name) => ({ name, nameOnly: name.endsWith(".pdf") })), pictures: 0, outside: 0, unusable: 0, over: 0, ...more });
+type File = { name: string; nameOnly: boolean; id?: string; size?: number; width?: number; height?: number; preview?: boolean };
+type Found = { files: File[]; pending: File[]; pictures: number; outside: number; unusable: number; over: number };
+type AttachCall = { scope: string; request: { op: string; folder?: string; id?: string; bytes?: number[] } };
+type HostWindow = typeof window & { __TAURI_INTERNALS__?: unknown; __asked: AttachCall[]; __found: unknown; __confirmed: unknown };
+const found = (names: string[], more: Partial<Found> = {}): Found => ({ files: names.map((name) => ({ name, nameOnly: name.endsWith(".pdf"), size: 3000 })), pending: [], pictures: 0, outside: 0, unusable: 0, over: 0, ...more });
 const answerWith = (page: Page, reply: Found) => page.evaluate((r) => { (window as unknown as HostWindow).__found = r; }, reply);
 const asked = (page: Page) => page.evaluate(() => (window as unknown as HostWindow).__asked);
 const drag = (page: Page, what: string) => page.evaluate((detail) => window.dispatchEvent(new CustomEvent("chela-files", { detail })), what);
 
-async function start(page: Page, scheme: "light" | "dark") {
+async function start(page: Page, scheme: "light" | "dark", options?: Parameters<typeof installFakeBridge>[1]) {
   await page.setViewportSize({ width: 960, height: 640 });
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
   await page.addInitScript(() => {
     const w = window as unknown as HostWindow;
     w.__asked = [];
     w.__found = null;
+    w.__confirmed = null;
     w.__TAURI_INTERNALS__ = {
-      invoke: async (command: string, args?: { folder: string; source: string }) => {
-        if (command !== "attach_files") throw "unavailable";
-        w.__asked.push(args!);
-        return w.__found;
+      invoke: async (command: string, args?: AttachCall | ArrayBuffer, options?: { headers?: Record<string, string> }) => {
+        if (command !== "attach_files" || !args) throw "unavailable";
+        if (args instanceof ArrayBuffer) {
+          const scope = options?.headers?.["X-Chela-Attachment-Scope"];
+          if (!scope) throw "unavailable";
+          w.__asked.push({ scope, request: { op: "paste", bytes: Array.from(new Uint8Array(args)) } });
+          return w.__found;
+        }
+        w.__asked.push(args);
+        return args.request.op === "confirm" ? w.__confirmed : w.__found;
       },
     };
   });
-  const bridge = await installFakeBridge(page);
+  const bridge = await installFakeBridge(page, options);
   await page.goto(MANAGED_ROUTE);
   await page.locator('[data-task-action="new"]').first().click();
   return bridge;
@@ -51,12 +62,13 @@ for (const scheme of ["light", "dark"] as const) {
     await page.keyboard.press("Enter");
     const chips = home.getByRole("list", { name: "Files to send" }).getByRole("listitem");
     await expect(chips).toHaveCount(3);
+    await expect(chips.nth(0)).toContainText(/3\s*kB/i);
     await expect(chips.nth(1)).toContainText("Name only");
     await expect(home.getByText("3 files added")).toBeAttached();
     await expect(home.getByText("chela can't look at pictures yet")).toBeVisible();
     await expect(home.getByText("2 files were not added. Move them into")).toBeVisible();
     await axe(page, "chips and notices");
-    expect((await asked(page))[0]).toMatchObject({ source: "dialog" });
+    expect((await asked(page))[0]).toMatchObject({ scope: /^draft:[a-f0-9]{32}$/, request: { op: "dialog", folder: expect.any(String) } });
 
     // Removing by keyboard keeps focus on the next chip's remove button, then on "Add files".
     await home.getByRole("button", { name: "Remove a.csv" }).focus();
@@ -123,7 +135,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(page.locator("[data-drop]")).toHaveCount(0);
     await expect(composer.locator("[data-file]")).toHaveCount(10);
     await expect(page.getByText("2 files were not added. Remove some")).toBeVisible();
-    expect((await asked(page)).map((a) => a.source)).toEqual(["drop"]);
+    expect(await asked(page)).toEqual([{ scope: expect.stringMatching(/^task:[a-f0-9]{16}$/), request: { op: "drop" } }]);
     await axe(page, "ten files");
 
     await page.getByRole("button", { name: "Close this message" }).click();
@@ -137,6 +149,154 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(composer.locator("[data-file]")).toHaveCount(0);
   });
 }
+
+test("Home stages an outside text file only after consent; a refused picture returns to the task composer", async ({ page }) => {
+  const bridge = await start(page, "light");
+  const home = page.locator("[data-home]");
+  const addFiles = home.getByRole("button", { name: "Add files" });
+  const input = page.locator("#home-input");
+  const id = "a".repeat(32);
+  const textId = "d".repeat(32);
+  const pendingId = "pending-0000000000000001";
+  const picture = { name: "receipt.png", nameOnly: false, id, size: 100, width: 12, height: 10, preview: false };
+  const outside = { name: "memo.txt", nameOnly: false, id: pendingId, size: 64, preview: false };
+  await answerWith(page, found(["notes.txt"], { pending: [outside] }));
+  await page.evaluate((r) => { (window as unknown as HostWindow).__confirmed = r; }, found([], { files: [{ ...outside, id: textId }] }));
+
+  await addFiles.click();
+  const questionName = en["attach.outside_confirm_title_single"].replace("{{name}}", "memo.txt");
+  const question = home.getByRole("region", { name: questionName, exact: true });
+  await expect(question.getByRole("heading")).toHaveText(questionName);
+  await expect(question).toHaveAccessibleDescription("If you add this file, chela will read it for this message and send its text to the AI service.");
+  const cancel = question.getByRole("button", { name: en["attach.outside_confirm_cancel"], exact: true });
+  await expect(addFiles).toBeFocused();
+  await expect(cancel).toBeVisible();
+  await expect(home.getByRole("button", { name: "Remove memo.txt" })).toHaveCount(0);
+  await input.fill("Check this receipt");
+  await input.press("Enter");
+  expect(bridge.managed.filter((frame) => frame.type === "create")).toHaveLength(0);
+  await expect(question).toBeVisible();
+  const pendingSend = home.getByRole("button", { name: "Send", exact: true });
+  await expect(pendingSend).toHaveAttribute("aria-disabled", "true");
+  await expect(pendingSend).toHaveAccessibleDescription(en["attach.outside_answer_first"]);
+  await axe(page, "outside attachment question");
+  await cancel.click();
+  await expect(input).toBeFocused();
+  await expect(question).toHaveCount(0);
+  await expect(home.getByRole("button", { name: "Remove memo.txt" })).toHaveCount(0);
+  expect((await asked(page)).some((a) => a.request.op === "confirm")).toBe(false);
+  expect((await asked(page)).some((a) => a.request.op === "discard" && a.request.id === pendingId)).toBe(true);
+  await addFiles.click();
+  await question.getByRole("button", { name: en["attach.outside_confirm_attach_single"], exact: true }).click();
+  await expect(input).toBeFocused();
+  await expect(question).toHaveCount(0);
+  await expect(home.getByRole("button", { name: "Remove memo.txt" })).toBeVisible();
+  const confirm = (await asked(page)).find((call) => call.request.op === "confirm")!;
+  expect(confirm.request).toEqual({ op: "confirm", id: pendingId });
+  await answerWith(page, found([], { files: [picture] }));
+  await addFiles.click();
+  await expect(home.getByRole("button", { name: "Remove receipt.png" })).toBeVisible();
+
+  bridge.holdPrompt = true;
+  await page.locator("#home-input").fill("Check this receipt");
+  await page.locator("#home-input").press("Enter");
+  await expect.poll(() => prompts(bridge.sent).length).toBe(1);
+  expect(bridge.managed.find((msg) => msg.type === "create")).toMatchObject({ attachment_draft: confirm.scope });
+  const prompt = prompts(bridge.sent)[0]!;
+  expect(prompt).toMatchObject({ file_ids: [textId, id], text: expect.stringContaining('- "notes.txt"') });
+  expect(prompt.text).not.toContain("receipt.png");
+  expect(prompt.text).not.toContain("memo.txt");
+  const failure: PromptFileFailure = { rule: "secret_content", index: 1 };
+  bridge.push({ type: "prompt_file_refused", prompt_id: prompt.prompt_id, ...failure });
+  const refused = page.locator("[data-not-sent]");
+  await expect(refused).toContainText("Check this receipt");
+  await refused.getByRole("button", { name: "Put in message box" }).click();
+  const composer = page.locator("[data-composer]:visible");
+  await expect(composer.locator("textarea")).toHaveValue("Check this receipt");
+  await expect(composer.getByRole("button", { name: "Remove receipt.png" })).toBeVisible();
+  await expect(composer.getByRole("button", { name: "Remove notes.txt" })).toBeVisible();
+  expect(prompts(bridge.sent)).toHaveLength(1);
+});
+
+test("a text-only model blocks picture sends until a picture-capable model is chosen", async ({ page }) => {
+  const bridge = await start(page, "dark", { models: [
+    { id: "agent/claude-sonnet-5", provider: "claude_code", pictures: false },
+    { id: "chatgpt-codex/gpt-6.2", provider: "chatgpt", pictures: true },
+  ] });
+  const home = page.locator("[data-home]");
+  const input = page.locator("#home-input");
+  const id = "c".repeat(32);
+  await answerWith(page, found([], { files: [{ name: "diagram.png", nameOnly: false, id, size: 100, width: 24, height: 16, preview: false }] }));
+  await home.getByRole("button", { name: "Add files" }).click();
+  await input.fill("Explain the diagram");
+  const warning = home.getByRole("status", { name: "This model can't look at pictures", exact: true });
+  await expect(warning).toBeVisible();
+  await expect(warning.locator("p")).toHaveText("agent/claude-sonnet-5 can't see pictures. Switch to a model that can, or remove the picture.");
+  const send = home.getByRole("button", { name: "Send", exact: true });
+  await expect(send).toHaveAttribute("aria-disabled", "true");
+  await expect(send).toHaveAccessibleDescription("This model can't look at pictures");
+  await input.press("Enter");
+  expect(bridge.managed.filter((frame) => frame.type === "create")).toHaveLength(0);
+  await axe(page, "model warning");
+  await warning.getByRole("button", { name: "Choose model" }).click();
+  await expect(page.getByRole("radiogroup")).toBeVisible();
+  await page.getByText("Can see pictures", { exact: false }).click();
+  await expect(warning).toHaveCount(0);
+  await expect(home.getByRole("button", { name: "Remove diagram.png" })).toBeVisible();
+  await input.press("Enter");
+  await expect.poll(() => prompts(bridge.sent).length).toBe(1);
+  expect(prompts(bridge.sent)[0]).toMatchObject({ text: "Explain the diagram", file_ids: [id] });
+});
+
+test("pasting an image sends raw bytes, and the sent picture opens larger from the chat", async ({ page }) => {
+  const bridge = await start(page, "dark");
+  const id = "b".repeat(32);
+  const bytes = Buffer.from(await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2400;
+    canvas.height = 1600;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "navy";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const png = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!), "image/png"));
+    return Array.from(new Uint8Array(await png.arrayBuffer()));
+  }));
+  await answerWith(page, found([], { files: [{ name: "Clipboard image", nameOnly: false, id, size: bytes.length, width: 2400, height: 1600, preview: true }] }));
+  await page.route("**/prompt-picture/session", async (route) => {
+    expect(route.request().method()).toBe("POST");
+    expect(route.request().headers().authorization).toMatch(/^Bearer \S+$/);
+    await route.fulfill({ status: 204 });
+  });
+  await page.route(`**/prompt-picture/${id}`, (route) => route.fulfill({ contentType: "image/png", body: bytes }));
+  await page.locator("#home-input").evaluate((input, body) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([new Uint8Array(body)], "not-sent.png", { type: "image/png" }));
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, Array.from(bytes));
+  await expect.poll(async () => (await asked(page)).find((a) => a.request.op === "paste")?.request.bytes).toEqual(Array.from(bytes));
+  const preview = page.getByRole("button", { name: "Preview Clipboard image" });
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.locator("img").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(2400);
+  await preview.click();
+  const dialog = page.getByRole("dialog", { name: "Preview Clipboard image" });
+  const image = dialog.locator("img");
+  await expect(image).toHaveAttribute("src", `/prompt-picture/${id}`);
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(2400);
+  await expect(dialog.getByText("2400 × 1600 pixels")).toBeVisible();
+  expect((await image.boundingBox())!.width).toBeLessThan(page.viewportSize()!.width);
+  expect((await image.boundingBox())!.height).toBeLessThan(page.viewportSize()!.height);
+  await axe(page, "large picture preview");
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(preview).toBeFocused();
+  await page.locator("#home-input").fill("Look at this picture");
+  await page.locator("#home-input").press("Enter");
+  await expect.poll(() => prompts(bridge.sent).length).toBe(1);
+  const sentPicture = page.locator('[data-sent-files]').getByRole("button", { name: "Preview Clipboard image" });
+  await expect(sentPicture).toBeVisible();
+  expect((await sentPicture.boundingBox())!.width).toBeGreaterThan(200);
+  await sentPicture.click();
+  await expect(dialog.locator("img")).toBeVisible();
+});
 
 // The smallest window with everything "Add files" can put above the message box: ten files (some name-only), all four
 // refusals, and a card. The box, "Add files" and Send stay on screen and the app frame never scrolls.

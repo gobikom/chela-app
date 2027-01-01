@@ -217,6 +217,21 @@ describe("task start options in the management contract", () => {
     expect(managementEvent(JSON.stringify({ ...base, default_model: null }))).toBeNull();
   });
 
+  it("keeps picture hints for offered models only when literally true", () => {
+    const snapshot = {
+      type: "snapshot", tasks: [], default_model: "vision", models: [
+        { id: "vision", provider: "openai", pictures: true },
+        { id: "text", provider: "anthropic", pictures: "true" },
+        { id: "legacy", provider: "anthropic" },
+      ],
+    };
+    expect(managementEvent(JSON.stringify(snapshot))).toMatchObject({ models: [
+      { id: "vision", provider: "openai", pictures: true },
+      { id: "text", provider: "anthropic" },
+      { id: "legacy", provider: "anthropic" },
+    ] });
+  });
+
   it("applies the bridge's model id rule", () => {
     for (const ok of ["agent/claude-sonnet-5", "chatgpt-codex/gpt-6.2", "opus", "a@b:c+d", "gpt-6..2", "x".repeat(128)]) {
       expect(modelIdOk(ok), ok).toBe(true);

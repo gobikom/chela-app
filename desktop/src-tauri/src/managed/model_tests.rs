@@ -184,7 +184,7 @@ async fn an_offered_model_is_published_rechecked_and_spawned() {
     let TaskCommand::Create { start, .. } = dispatch.command() else {
         panic!("create expected")
     };
-    let start = start.clone();
+    let start = start.as_ref().clone();
     let model = start.model.clone().expect("an offered model");
     assert!(managed.offers(&model));
     // An id from another catalog is not this session's: `apply` denies it.

@@ -7,7 +7,7 @@ import { FIELD_FOCUS_WITHIN } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 import { TipButton } from "../ui/Tooltip";
 import { AllowAllDialog } from "./AllowAll";
-import { AttachButton, AttachNotices, FileChips, type Attach } from "./AttachFiles";
+import { AttachButton, AttachmentModelWarning, AttachNotices, FileChips, type Attach } from "./AttachFiles";
 import type { AttachedFile } from "../bridge/attach";
 import { useSection } from "./AppShell";
 import { ContextChips } from "./FolderChip";
@@ -21,6 +21,11 @@ export const COMPOSER_BOX =
   `flex shrink-0 flex-col gap-1 rounded-xl border border-line-subtle bg-ctl p-2 ${FIELD_FOCUS_WITHIN}`;
 export const COMPOSER_INPUT =
   "block w-full resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-14.5 placeholder:text-muted focus:outline-none focus-visible:outline-none forced-colors:focus:[outline-style:none]";
+
+/** The decorative boundary between a visible attachment list and the message input. */
+export function ComposerAttachmentDivider() {
+  return <div data-attach-divider aria-hidden="true" className="mx-1 border-t border-row-line" />;
+}
 
 /** The round Send button (v6 `.send`, 34px). A refused send stays focusable and says why. */
 export function SendGlyph() {
@@ -158,16 +163,18 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   // Added files and refusals make the composer taller: bring its box and Send back into view.
   const whole = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if ((attach?.files.length ?? 0) > 0 || attach?.refused) whole.current?.scrollIntoView?.({ block: "nearest" });
-  }, [value, attach?.files.length, attach?.refused]);
+    if ((attach?.files.length ?? 0) > 0 || attach?.refused || attach?.outside) whole.current?.scrollIntoView?.({ block: "nearest" });
+  }, [value, attach?.files.length, attach?.refused, attach?.outside]);
   const form = (
     <form data-composer className={COMPOSER_BOX} onSubmit={(event) => { event.preventDefault(); submit(); }}>
       {askBlocked && <AskNotice id={askNoticeId} composer={inputId} />}
       {attach && <FileChips attach={attach} />}
+      {attach?.available && (attach.files.length > 0 || attach.outside) && <ComposerAttachmentDivider />}
+      {attach && <AttachmentModelWarning attach={attach} />}
       <label htmlFor={inputId} className="sr-only">{t("chat.input_label")}</label>
       <textarea ref={field} id={inputId} rows={3} value={value} placeholder={placeholder ?? t("home.placeholder")}
         readOnly={busy} aria-readonly={busy || undefined}
-        onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown}
+        onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown} onPaste={attach?.paste}
         className={`${COMPOSER_INPUT} min-h-[4.5rem] max-h-40 [@media(max-height:700px)]:max-h-24`} />
       <div className="flex items-end gap-1.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
@@ -192,7 +199,7 @@ export function HomeComposer({ value, onChange, onSend, reason, folder, recent, 
   if (!attach) return form;
   return (
     <div ref={whole} className="flex flex-col gap-2">
-      <AttachNotices attach={attach} />
+      <AttachNotices attach={attach} showModelWarning={false} />
       {form}
     </div>
   );

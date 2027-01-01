@@ -27,6 +27,8 @@ pub mod models;
 mod name_chars;
 pub mod preferences;
 mod preview;
+mod prompt_file_protocol;
+pub mod prompt_files;
 pub mod protocol;
 mod safety;
 pub mod server;

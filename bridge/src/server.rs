@@ -135,6 +135,7 @@ impl Controller {
         Some(to_json(&UiEvent::ModelSwitchResult {
             code,
             request: request.clone(),
+            pictures: None,
         }))
     }
 
@@ -438,6 +439,7 @@ fn approval_frame(approval: &mut watch::Receiver<bool>) -> String {
 /// The current model, unanswered model switches, and running and last settled summaries and goal changes.
 fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
     if turn.model.is_none()
+        && turn.pictures.is_none()
         && turn.switches.is_empty()
         && turn.compact_request.is_none()
         && turn.compact_result.is_none()
@@ -454,6 +456,9 @@ fn info_frame(info: &str, turn: &crate::turn_view::TurnView) -> String {
         return info.to_owned();
     };
     if let Some(map) = frame.as_object_mut() {
+        if let Some(pictures) = turn.pictures {
+            map.insert("pictures".into(), pictures.into());
+        }
         if let Some((model, provider)) = &turn.model {
             map.insert("model".into(), model.clone().into());
             if let Ok(p) = serde_json::to_value(provider) {
@@ -762,6 +767,8 @@ enum ManagedCommand {
         /// What the bubble shows when it differs from `text` (#488); for the host's journal only.
         #[serde(default)]
         shown: Option<crate::journal::Shown>,
+        #[serde(default)]
+        file_ids: Vec<String>,
         /// The loosest Safety level this prompt may be written at (#568).
         #[serde(default)]
         limit: Option<SafetyLevel>,
@@ -780,6 +787,7 @@ fn parse_controller_command(
             skill,
             shown,
             limit,
+            file_ids,
         }) = serde_json::from_str(raw)
     {
         let prompt_id = prompt_id
@@ -793,6 +801,9 @@ fn parse_controller_command(
             })
             .transpose()?;
         return (valid_skill_prompt(&text, skill.as_deref())
+            && file_ids.len() <= 10
+            && file_ids.iter().all(|id| crate::prompt_file_protocol::hex_id(id, 32))
+            && (file_ids.is_empty() || prompt_id.is_some())
             && shown
                 .as_ref()
                 .is_none_or(|s| s.text.len() <= crate::journal::SHOWN_MAX)
@@ -804,6 +815,7 @@ fn parse_controller_command(
                 skill,
                 shown,
                 limit,
+                file_ids,
                 // The socket is filled in by the loop that read it.
                 ticket: Some(Ticket {
                     socket: 0,
@@ -889,6 +901,15 @@ async fn serve_controller<S, E>(
         .is_err()
     {
         return;
+    }
+    // A refusal may have happened while the page was disconnected. Replay just its fixed
+    // outcome, before any turn replay can change the page's pending-prompt state.
+    if route.managed() {
+        for event in turn.file_refusals() {
+            if socket.send(Message::text(to_json(&event))).await.is_err() {
+                return;
+            }
+        }
     }
     // A socket that attaches mid-turn (a reconnect) is brought to it: the turn and its steps so far.
     // Never reply text: the UI shows whole messages only, so it cannot show a half one as final.
@@ -1081,8 +1102,12 @@ async fn serve_controller<S, E>(
                     // After a gap, report the model and pending requests, not guesses at missed results.
                     let turn = slot.0.turn.borrow();
                     let info = published.borrow();
+                    if route.managed() {
+                        replies.extend(turn.file_refusals().map(|event| to_json(&event)));
+                    }
                     if (info.switch_from.is_some() && slot.0.offered.is_some())
                         || turn.model.is_some()
+                        || turn.pictures.is_some()
                         || info.can_compact
                         || info.can_goal
                         || info.can_bg
@@ -1184,6 +1209,7 @@ fn preview_id_of(raw: &str) -> Option<String> {
 }
 
 mod headers;
+pub(crate) mod prompt_pictures;
 /// The CSP hash of the inline style in `ui/index.html`; exported for the integration tests only.
 #[doc(hidden)]
 pub use headers::INLINE_STYLE_HASH;
@@ -1243,6 +1269,19 @@ mod info_frame_tests {
             assert!(queue.try_recv().is_err());
         }
         abort.abort();
+    }
+
+    #[test]
+    fn reattach_uses_current_picture_capability() {
+        let info = r#"{"type":"task_info","model":"m1"}"#;
+        for pictures in [false, true] {
+            let turn = TurnView {
+                pictures: Some(pictures),
+                ..Default::default()
+            };
+            let frame: serde_json::Value = serde_json::from_str(&info_frame(info, &turn)).unwrap();
+            assert_eq!(frame["pictures"], pictures);
+        }
     }
 
     /// A socket that attaches after a change (a reload) is told the model in use, still the one

@@ -12,6 +12,7 @@ import { OwnerContext, TaskOwner } from "../bridge/owner";
 import { activeCompact, activeGoal, createTaskStore, markLastAssistant, savedMessages, type PromptDisplay, type TaskStore } from "../bridge/store";
 import type { SafetyLevel } from "../protocol";
 import { messagesHeld, messagesWaiting, queuedAsMessages, queueOf } from "../bridge/queue";
+import { newHistoryId } from "../bridge/chat-history";
 import { newBotId } from "../bots/bot-id";
 import { buildBotSetupPrompt, type BotAnswers } from "../bots/setup-prompt";
 import { useSaveNotesClose } from "../bots/useSaveNotesClose";
@@ -34,7 +35,7 @@ import { GoalProvider, useGoalEditor } from "./Goal";
 import { type Confirmed, SkillsChip } from "./Composer";
 import { TaskContextChip } from "./FolderChip";
 import { NO_ATTACHMENTS, TaskAttachButton, type Attachments } from "./AttachFiles";
-import { composeWithFiles } from "../chat/files-prompt";
+import { composeWithFiles, hasPromptFileIds, promptWithFiles, splitFiles } from "../chat/files-prompt";
 import { MODEL_ERROR, basename, createErrorKey } from "./folder";
 import { AllowAllIcon } from "./AllowAll";
 import { ClosedTaskView } from "./ClosedTaskView";
@@ -299,6 +300,8 @@ function Panel({ task, number, state, folder, kept, onHide, token, open, canSend
               interactive={ready && client !== null}
               visible={selected && section === "tasks"}
               taskScoped
+              attachmentScope={`task:${task.task}`}
+              previewToken={token}
               startFailed={startupFailed(task.phase)}
               showStopHint={ready || task.phase === "stopped"}
               bar={<><TaskContextChip /><TaskAttachButton /><SkillsChip /><TaskModelLabel /></>}
@@ -393,6 +396,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // Home's draft, folder and the answer to its last create live here, so leaving Home and coming back keeps them.
   const [draft, setDraft] = useState("");
   const [homeFiles, setHomeFiles] = useState<Attachments>(NO_ATTACHMENTS);
+  const [homeAttachmentScopes, setHomeAttachmentScopes] = useState<Record<string, string>>({});
   // Which message Home's files are for; kept here because Home is unmounted while a task is on screen.
   const homeMessage = useRef(0);
   const [pickedFolder, setPickedFolder] = useState<string | null>(null);
@@ -687,12 +691,26 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     show("tasks");
   }), [show]);
   const { reset: resetModel } = modelChoice;
+  const retireUncertainDraftFiles = useCallback(() => {
+    const attached = sendingShown.current?.files;
+    if (!attached || !hasPromptFileIds(attached.list)) return;
+    // The host may have promoted these IDs. Keep the names visible, but require a new attachment.
+    setHomeFiles((now) => now.folder === attached.folder && now.files === attached.list
+      ? { ...now, files: now.files.map((file) => file.id !== undefined ? { ...file, gone: true, preview: false } : file) }
+      : now);
+    if (attached.folder) {
+      const folder = attached.folder;
+      const scope = `draft:${newHistoryId()}`;
+      setHomeAttachmentScopes((scopes) => ({ ...scopes, [folder]: scope }));
+    }
+  }, []);
   // The bridge's answer to a create this deck sent. A refusal keeps Home's draft and says why, next to the composer.
   useEffect(() => {
     if (wasInFlight.current && !inFlight && createSent.current) {
       const key = createErrorKey(outcome);
       if (key !== null) {
         if (sending.current !== null) {
+          if (outcome === "unknown") retireUncertainDraftFiles();
           sending.current = null;
           sendingBot.current = null;
           sendingAll.current = false;
@@ -716,7 +734,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       createSent.current = false;
     }
     wasInFlight.current = inFlight;
-  }, [inFlight, outcome, resetModel]);
+  }, [inFlight, outcome, resetModel, retireUncertainDraftFiles]);
   useEffect(() => { if (homeOn) setModelRefusedClosed(false); }, [homeOn]);
   // A refused model sends the person to where they pick another one (or to Send, when there is nothing to pick).
   useEffect(() => {
@@ -817,7 +835,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // Sends a create with the folder plus this session's Safety (or the given one) and model. A bot's task passes the bot:
   // its model goes only while the catalog still offers it and it is not the default; the session's model choice is not used.
   // `confirmed`: "Allow all", which the person has just confirmed for this one create. Never for a bot's task.
-  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }, home = false, fromChat = false, confirmed: Confirmed | null = null): boolean {
+  function startIn(folder: string, sandbox?: SafetyChoice, bot?: { model: string | null }, home = false, fromChat = false, confirmed: Confirmed | null = null, attachmentDraft?: string): boolean {
     const all = confirmed !== null;
     const model = confirmed ? confirmed.model : bot
       ? (bot.model !== null && bot.model !== modelChoice.defaultModel && modelChoice.models.some((m) => m.id === bot.model) ? bot.model : null)
@@ -832,6 +850,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       },
       folder,
       ...(fromChat && { folderFromChat: true }),
+      ...(attachmentDraft && { attachmentDraft }),
       ...(safetyMode === "choose" && (all && !bot ? { sandbox: "allow-all" as const, confirmAllowAll: true } : { sandbox: sandbox ?? preset })),
       ...(bot && { bot: true }),
       ...(model !== null && { model }),
@@ -890,7 +909,15 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       // Continue in chela and a bot's setup (shown set, no files) leave Home's own draft alone. Only files that went with
       // the message are taken out: ones held for another folder stay.
       if (!shown || shown.files) setDraft("");
-      if (shown?.files) setHomeFiles(NO_ATTACHMENTS);
+      if (shown?.files) {
+        homeMessage.current += 1;
+        setHomeFiles(NO_ATTACHMENTS);
+        const folder = shown.files.folder;
+        if (folder && hasPromptFileIds(shown.files.list)) {
+          const next = `draft:${newHistoryId()}`;
+          setHomeAttachmentScopes((scopes) => ({ ...scopes, [folder]: next }));
+        }
+      }
       setHeld((all) => ({ ...all, [added.task]: { text, level, ...(shown && { shown }) } }));
     }
     if (followedRow) {
@@ -907,7 +934,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     } else if (!inFlight && outcome !== null && outcome !== "accepted" && outcome !== "duplicate") {
       follow.current = null;
     } else if (acceptedAt.current !== null && tasks !== acceptedAt.current && sending.current !== null) {
-      // Accepted, but the next list has no new task: it is gone. Stop waiting; the message is still in Home.
+      // Accepted, but the next list has no new task: it is gone. Keep the draft, without reusing possibly promoted IDs.
+      retireUncertainDraftFiles();
       acceptedAt.current = null;
       follow.current = null;
       sending.current = null;
@@ -916,7 +944,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       setHomeError(sendingAll.current ? "allow.not_started" : ask === true ? "home.ask_not_started" : "home.not_started");
     }
     if (added) acceptedAt.current = null;
-  }, [tasks, inFlight, outcome, show, ask, setAllowAll, canSendPrompt]);
+  }, [tasks, inFlight, outcome, show, ask, setAllowAll, canSendPrompt, retireUncertainDraftFiles]);
   const welcomeStart = {
     available: connected && tasks.length < 2,
     start: (folder: string, sandbox: SafetyChoice | undefined) => {
@@ -1261,12 +1289,21 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     : botForm?.mode !== "new" && botForm?.mode !== "pick" ? null : !botsUsable ? "bots.unavailable" : tasks.length >= 2 ? "home.full" : (bots?.length ?? 0) >= BOT_LIMIT && !(botForm?.mode === "new" && submittedId.current?.pick === presetPick && bots?.some((listed) => listed.id === submittedId.current?.id)) ? "bots.limit" : null;
   const recent = recentFolders;
   const homeFolder = pickedFolder ?? recent[0] ?? null;
+  const composerFolder = selectedBot?.folder ?? homeFolder;
+  const homeAttachmentScope = composerFolder === null ? undefined : homeAttachmentScopes[composerFolder];
+  useEffect(() => {
+    if (composerFolder === null || homeAttachmentScope !== undefined) return;
+    const scope = `draft:${newHistoryId()}`;
+    setHomeAttachmentScopes((scopes) => ({ ...scopes, [composerFolder]: scope }));
+  }, [composerFolder, homeAttachmentScope]);
   // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.
   // `target` (a bot's task, #356) brings its own folder, Safety and model; it never touches the session's choices.
   // `confirmed`: the composer's dialog was just answered with "Start with Allow all"; its folder and model are used.
   function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget, folderOverride?: string | null, folderFromChat = false, confirmed: Confirmed | null = null, inheritedTitle?: string | null): boolean {
     const folder = target?.folder ?? confirmed?.folder ?? folderOverride ?? homeFolder;
     if (!canSendPrompt() || text === "" || folder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return false;
+    const attachmentDraft = shown?.files && hasPromptFileIds(shown.files.list) ? homeAttachmentScope : undefined;
+    if (shown?.files && hasPromptFileIds(shown.files.list) && attachmentDraft === undefined) return false;
     // A bot's task needs the Safety choice (workspace-write); without it a bot cannot start one.
     if (target && safetyMode !== "choose") return false;
     const all = confirmed !== null && !target && safetyMode === "choose";
@@ -1284,7 +1321,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     sendingBot.current = target?.botId ?? null;
     sendingAll.current = all;
     setHomeSending(true);
-    if (!startIn(folder, target?.sandbox, target, true, folderFromChat, all ? confirmed : null)) {
+    if (!startIn(folder, target?.sandbox, target, true, folderFromChat, all ? confirmed : null, attachmentDraft)) {
       follow.current = null;
       sending.current = null;
       sendingBot.current = null;
@@ -1299,9 +1336,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     // Added files belong to the folder they were checked in; under another folder they are not sent.
     const folder = selectedBot?.folder ?? homeFolder;
     const files = confirmed ? confirmed.files ?? [] : homeFiles.folder === folder ? homeFiles.files : [];
-    const text = composeWithFiles(typed, files);
-    const shown = files.length > 0 ? { text, files: { typed, list: files, folder } } : undefined;
-    if (typed !== "") startFromHome(text, shown, selectedBot ? targetOf(selectedBot) : undefined, undefined, false, confirmed);
+    if (files.some((file) => file.gone)) return;
+    const text = promptWithFiles(typed, files);
+    const shown = files.length > 0 ? { text: composeWithFiles(typed, files), files: { typed, list: files, folder } } : undefined;
+    if (shown && promptWireBytes(shown.text) > MAX_MANAGED_PROMPT_BYTES) { setHomeError("error.prompt_too_long"); return; }
+    if (typed !== "" || hasPromptFileIds(files)) startFromHome(text, shown, selectedBot ? targetOf(selectedBot) : undefined, undefined, false, confirmed);
   };
   // Only a folder the host has checked can prefill a chat's own folder.
   const chatFolderOf = (row: ClosedTask): string | null => chatFolders[row.id]?.chip ?? null;
@@ -1316,7 +1355,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const folder = continueFolderOf(row);
     if (folder === null || request === "" || row.messages === null || row.unloaded === true) return;
     const source = row.source === "imported-codex" ? "codex" : row.source === "closed" ? "closed" : "claude-code";
-    const { prompt, sent, omitted } = buildContinue({ source, messages: row.messages.filter((m) => m.text.trim() !== ""), text: request });
+    const context = row.messages.flatMap((m) => {
+      const text = m.role === "user" ? splitFiles(m.text)?.typed ?? m.text : m.text;
+      return text.trim() ? [{ ...m, text }] : [];
+    });
+    const { prompt, sent, omitted } = buildContinue({ source, messages: context, text: request });
     // With no room left for the transcript, the request alone can still be too big: start nothing, keep the draft (#507).
     if (promptWireBytes(prompt) > MAX_MANAGED_PROMPT_BYTES) { setHomeError("error.prompt_too_long"); return; }
     // While the chip still shows the chat's untouched prefill, the create says so (`folderFromChat`) and the bridge checks that the folder is still
@@ -1350,12 +1393,17 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     if (!copy || !homeBoxEmpty) return;
     homeMessage.current += 1; // an "Add files" answer still in flight is not for the message put back
     setDraft(copy.shown?.files?.typed ?? copy.shown?.text ?? copy.text);
-    // The files come back with the words, and the folder they belong to; a message without files gets none.
     const files = copy.shown?.files;
-    setHomeFiles(files?.folder ? { folder: files.folder, files: files.list } : NO_ATTACHMENTS);
-    if (files?.folder && selectedBot?.folder !== files.folder) {
-      setSelectedBotId(null); // a bot in another folder would hide the files
-      setPickedFolder(files.folder);
+    // A promoted staged ID is bound to the old task, never to this new draft. Keep its name and require re-adding it.
+    const folder = files?.folder;
+    if (folder && files) {
+      setHomeFiles({ folder, files: files.list.map((file) => file.id === undefined ? file : { ...file, gone: true, preview: false }) });
+      if (selectedBot?.folder !== folder) {
+        setSelectedBotId(null); // a bot in another folder would hide the files
+        setPickedFolder(folder);
+      }
+    } else {
+      setHomeFiles(NO_ATTACHMENTS);
     }
     patchHeld(task, () => null);
     setViewing(null);
@@ -1642,7 +1690,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           draft={draft} onDraft={(text) => { setDraft(text); }} folder={selectedBot?.folder ?? homeFolder} recent={recent}
           bots={bots} selectedBotId={selectedBot?.id ?? null} onSelectBot={setSelectedBotId}
           onFolder={(folder) => { setPickedFolder(folder); setHomeError(null); }}
-          attachments={homeFiles} onAttachments={setHomeFiles} attachMessage={homeMessage}
+          attachments={homeFiles} onAttachments={setHomeFiles} attachMessage={homeMessage} attachmentScope={homeAttachmentScope} previewToken={token}
           full={tasks.length >= 2} connected={connected} busy={busy} creating={inFlight} sending={homeSending} error={homeError}
           notSent={homeNotices} onPutNotSent={putNoticeInBox} onDismissNotSent={(task) => patchHeld(task, () => null)}
           onSend={sendHome} focusKey={section === "home" ? homeFocus : 0}

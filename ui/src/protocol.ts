@@ -170,6 +170,9 @@ export type SafetyFailure = { level: SafetyLevel; outcome: (typeof SAFETY_OUTCOM
 const PROMPT_FATES = ["held", "sent", "not_sent", "unsure", "over_limit"] as const;
 export type PromptFate = (typeof PROMPT_FATES)[number];
 
+const PROMPT_FILE_RULES = ["unreadable", "too_large", "unsupported", "too_many_pictures", "model_without_pictures", "secret_content", "secret_scan_unavailable", "needs_update", "gone", "other"] as const;
+export type PromptFileFailure = { rule: (typeof PROMPT_FILE_RULES)[number]; index?: number };
+
 export type UiEvent =
   | { type: "turn_started" }
   | { type: "text"; text: string }
@@ -181,7 +184,7 @@ export type UiEvent =
   /** chela reported its phase (#481); sent just before the `reply_continues` of the same hidden call. */
   | { type: "turn_phase"; phase: TurnPhase }
   | { type: "model_switched"; model: string; provider: Provider }
-  | { type: "model_switch_result"; code: ModelSwitchCode; request: string }
+  | { type: "model_switch_result"; code: ModelSwitchCode; request: string; pictures?: boolean }
   | ({ type: "compact_result" } & CompactResult)
   | ({ type: "steer_result" } & SteerResult)
   /** The chat's goal state (the same object as `task_info.goal`); only sent once the child proved it supports goals. */
@@ -215,6 +218,8 @@ export type UiEvent =
   | { type: "approval_status"; waiting: boolean }
   | {
     type: "task_info"; folder: string; sandbox: SandboxPreset | null; model: string | null; provider: Provider;
+    /** Active model picture support; absent while unknown. */
+    pictures?: boolean;
     /** chela's own counts of folder skills and connected MCP servers (0..MAX_TASK_COUNT), or null: not reported. */
     skills: number | null; connectors: number | null;
     /** The bridge's own fact that chela is kept to the folder (#239); false when missing or not literally true. */
@@ -303,6 +308,7 @@ export type UiEvent =
   | { type: "safety"; changeable: boolean; level: SafetyLevel; pending: SafetyLevel | null; changing: SafetyLevel | null; failed: SafetyFailure | null; on_command: boolean; command_left: boolean; ask_before: boolean | null; heard?: number | null }
   /** Disposition of a managed prompt: the socket's receipt number, and the history id of the prompt when supplied. */
   | { type: "managed_prompt_state"; id: number; prompt_id?: string; state: PromptFate }
+  | ({ type: "prompt_file_refused"; prompt_id?: string } & PromptFileFailure)
   /** End of the managed task socket's prompt dispositions on explicit close. */
   | { type: "managed_prompt_tail" }
   /**
@@ -382,6 +388,7 @@ export const EVENT_TYPES = [
   "skill_info",
   "safety",
   "managed_prompt_state",
+  "prompt_file_refused",
   "managed_prompt_tail",
   "safety_changed",
   "error",
@@ -400,7 +407,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   reply_continues: {},
   turn_phase: { phase: "turn-phase" },
   model_switched: { model: "string", provider: "provider-id" },
-  model_switch_result: { code: "string", request: "string" },
+  model_switch_result: { code: "string", request: "string", pictures: "boolean?" },
   compact_result: { code: "string", request: "string", before: "count?", after: "count?" },
   steer_result: { request: "string", code: "string" },
   goal: { state: "goal-state", text: "goal-text?", saved: "boolean?" },
@@ -423,7 +430,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   approval_status: { waiting: "boolean" },
   task_info: {
     folder: "string", sandbox: "sandbox-preset|null", confined: "boolean", model: "string", provider: "provider-id",
-    skills: "count|null", connectors: "count|null", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?", ask_commands: "boolean?", ask_unmet: "boolean?", was_writable: "boolean?", switch_from: "string?", switch_unmet: "boolean?", switch_unchecked: "boolean?", switch_pending: "switch-list?", can_compact: "boolean?", compact_request: "string?", compact_result: "compact-result?", can_steer: "boolean?", steer_request: "string?", steer_result: "steer-result?", goal: "goal-info?", goal_request: "string?", goal_result: "goal-result?", background: "background-info?",
+    skills: "count|null", connectors: "count|null", pictures: "boolean?", skill_list: "skill-list?", agent_list: "agent-list?", instructions: "instructions?", skill_details: "boolean?", skill_prompts: "boolean?", skills_on_claude_code: "boolean?", history_id: "string?", ask_commands: "boolean?", ask_unmet: "boolean?", was_writable: "boolean?", switch_from: "string?", switch_unmet: "boolean?", switch_unchecked: "boolean?", switch_pending: "switch-list?", can_compact: "boolean?", compact_request: "string?", compact_result: "compact-result?", can_steer: "boolean?", steer_request: "string?", steer_result: "steer-result?", goal: "goal-info?", goal_request: "string?", goal_result: "goal-result?", background: "background-info?",
   },
   helper_started: { helper: "count", kind: "helper-kind", model: "string", step: "string?", agent: "string?", background: "boolean?", description: "helper-text?", prompt: "helper-text?" },
   helper_progress: { helper: "count", tools: "count", last: "helper-tool", elapsed_secs: "number|null" },
@@ -435,6 +442,7 @@ export const SHAPE: Record<UiEvent["type"], Record<string, Field>> = {
   skill_info: { id: "string", status: "string", description: "string?" },
   safety: { changeable: "boolean", level: "safety-level", pending: "safety-level|null", changing: "safety-level|null", failed: "safety-failure|null", on_command: "boolean", command_left: "boolean", ask_before: "boolean|null", heard: "number|null?" },
   managed_prompt_state: { id: "count", prompt_id: "string?", state: "prompt-fate" },
+  prompt_file_refused: { prompt_id: "string?", rule: "string", index: "count?" },
   managed_prompt_tail: {},
   safety_changed: { left_allow_all: "boolean", may_run: "boolean", level: "safety-level" },
   error: { code: "string", id: "string?" },
@@ -716,6 +724,13 @@ function classifyInner(raw: string): Classified {
   const record = value as Record<string, unknown>;
   const type = record.type;
   if (typeof type !== "string") return { kind: "malformed", cause: "no-type" };
+  if (type === "prompt_file_refused") {
+    const promptId = typeof record.prompt_id === "string" && /^[0-9a-f]{32}$/.test(record.prompt_id) ? record.prompt_id : undefined;
+    const rule = PROMPT_FILE_RULES.find((known) => known === record.rule) ?? "other";
+    const index = record.index;
+    return { kind: "known", event: { type, rule, ...(promptId && { prompt_id: promptId }),
+      ...(typeof index === "number" && Number.isInteger(index) && index >= 0 && index < 10 && { index }) } };
+  }
   if (type === "managed_prompt_queued" && typeof record.id === "number"
     && Number.isInteger(record.id) && record.id > 0 && record.id <= 0xffff_ffff) {
     return { kind: "managed-prompt-queued", id: record.id };
@@ -779,7 +794,9 @@ function classifyInner(raw: string): Classified {
   if (type === "model_switch_result") {
     const code = MODEL_SWITCH_CODES.find((allowed) => allowed === record.code) ?? "unknown";
     // Without its request the answer is nobody's: an empty id matches none.
-    return { kind: "known", event: { type, code, request: typeof record.request === "string" ? record.request : "" } };
+    return { kind: "known", event: { type, code, request: typeof record.request === "string" ? record.request : "",
+      ...((code === "switched" || code === "already_active") && typeof record.pictures === "boolean" && { pictures: record.pictures }),
+    } };
   }
   if (type === "steer_result") {
     const result = readSteerResult(record);
@@ -819,6 +836,7 @@ function classifyInner(raw: string): Classified {
       kind: "known",
       event: {
         type, folder: record.folder, sandbox, model, provider, skills, connectors, confined,
+        ...(typeof record.pictures === "boolean" && { pictures: record.pictures }),
         ...(skillList && { skill_list: skillList }), ...(agentList && { agent_list: agentList }), ...(instructions && { instructions }), ...(record.skill_details === true && { skill_details: true as const }), ...(record.skill_prompts === true && { skill_prompts: true as const }), ...(record.skills_on_claude_code === true && { skills_on_claude_code: true as const }), ...(record.ask_commands === true && { ask_commands: true as const }), ...(record.ask_unmet === true && { ask_unmet: true as const }), ...(record.was_writable === true && { was_writable: true as const }),
         ...(modelIdOk(record.switch_from) && { switch_from: record.switch_from }), ...(record.switch_unmet === true && { switch_unmet: true as const }), ...(record.switch_unchecked === true && { switch_unchecked: true as const }),
         ...(Array.isArray(record.switch_pending) && { switch_pending: readPending(record.switch_pending) }),

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_ATTEMPTS, MAX_MANAGED_PROMPT_BYTES, SKILL_DEADLINE_MS, STABLE_OPEN_MS, backoff, connect, takeToken } from "./client";
-import { createTaskStore } from "./store";
+import { createTaskStore, savedMessages } from "./store";
+import { composeWithFiles, FILE_ONLY_PROMPT } from "../chat/files-prompt";
+import { queueOf } from "./queue";
 
-const useStore = createTaskStore();
+let useStore: ReturnType<typeof createTaskStore>;
 
 class FakeSocket {
   static OPEN = 1;
@@ -26,7 +28,7 @@ class FakeSocket {
 
 beforeEach(() => {
   vi.stubGlobal("WebSocket", FakeSocket);
-  useStore.setState(useStore.getInitialState(), true);
+  useStore = createTaskStore();
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -70,6 +72,83 @@ describe("connect", () => {
     const { sockets } = harness();
     expect(sockets[0]!.protocols).toEqual(["chela.v1.tok"]);
     expect(sockets[0]!.url).not.toContain("tok");
+  });
+
+  it("sends a picture by ID, takes a correlated refusal once, and never replays it", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = harness(true);
+    const socket = sockets[0]!;
+    socket.onopen!();
+    const id = "a".repeat(32);
+    const promptId = "b".repeat(32);
+    const files = [{ id, name: "sample.png", nameOnly: false }];
+    const shown = composeWithFiles("", files);
+    const queue = queueOf(useStore);
+    const limit = { sandbox: "workspace-write", ask: true } as const;
+    expect(client.sendPrompt?.(FILE_ONLY_PROMPT, { text: shown, files: { typed: "", list: files } }, undefined, limit, promptId)).toBe(true);
+    expect(JSON.parse(socket.sent[0]!)).toEqual({ type: "managed_prompt", id: 1, prompt_id: promptId, text: FILE_ONLY_PROMPT, file_ids: [id], shown: { text: shown }, limit });
+    const refuse = (target: string) => socket.onmessage!({ data: JSON.stringify({ type: "prompt_file_refused", prompt_id: target, rule: "gone", index: 0 }) });
+    refuse("c".repeat(32));
+    expect(useStore.getState().notSent).toHaveLength(0);
+    // With no messages waiting the queue deliberately has no pause state.
+    expect(queue.add("Wait for the picture reply", [])).toBe("ok");
+    const waiting = queue.store.getState().items;
+    expect(queue.store.getState()).toMatchObject({ owed: true, paused: null });
+    refuse(promptId);
+    refuse(promptId);
+    expect(useStore.getState().messages).toEqual([]);
+    expect(useStore.getState().notSent).toEqual([expect.objectContaining({ text: "", written: false, attachmentFailure: { rule: "gone", index: 0 } })]);
+    expect(queue.store.getState()).toMatchObject({ owed: false, paused: "failed", items: waiting });
+    expect(JSON.stringify(savedMessages(useStore.getState()))).not.toContain(id);
+    expect(client.sendPrompt?.("Do not send", { text: shown, files: { typed: "Do not send", list: [{ ...files[0]!, gone: true }] } })).toBe(false);
+    expect(socket.sent).toHaveLength(1);
+    socket.onclose!();
+    vi.advanceTimersByTime(100);
+    sockets[1]!.onopen!();
+    expect(sockets[1]!.sent).toEqual([]);
+    expect(client.sendPrompt?.("A fresh message")).toBe(true);
+    client.close();
+  });
+
+  it("returns a queued, written picture prompt when the live model refuses it, without returning any other prompt", () => {
+    vi.useFakeTimers();
+    const { sockets, client } = harness(true);
+    const socket = sockets[0]!;
+    socket.onopen!();
+    const receive = (frame: object) => socket.onmessage!({ data: JSON.stringify(frame) });
+    const queue = queueOf(useStore);
+    useStore.getState().addUser("previous text", undefined, undefined, undefined, undefined, "c".repeat(32));
+    const id = "a".repeat(32);
+    const promptId = "b".repeat(32);
+    const files = [{ name: "relative.txt", nameOnly: false }, { id, name: "diagram.png", nameOnly: false, width: 12, height: 10 }];
+    const typed = "Describe this";
+    const shown = composeWithFiles(typed, files);
+    expect(client.sendPrompt?.(composeWithFiles(typed, files.slice(0, 1)), { text: shown, files: { typed, list: files } }, undefined, null, promptId)).toBe(true);
+    receive({ type: "managed_prompt_queued", id: 1 });
+    receive({ type: "managed_prompt_state", id: 1, prompt_id: promptId, state: "sent" });
+    expect(useStore.getState().messages.at(-1)).toMatchObject({ text: shown, promptStatus: "queued" });
+    const refused = { type: "prompt_file_refused", rule: "model_without_pictures", index: 0 };
+    expect(queue.add("Keep this follow-up waiting", [])).toBe("ok");
+    const waiting = queue.store.getState().items;
+    receive({ ...refused, prompt_id: "c".repeat(32) });
+    expect(useStore.getState().notSent).toEqual([]);
+    expect(queue.store.getState()).toMatchObject({ owed: true, paused: null, items: waiting });
+    receive({ ...refused, prompt_id: promptId });
+    expect(useStore.getState().messages.map((message) => message.text)).toEqual(["previous text"]);
+    expect(useStore.getState().notSent).toEqual([expect.objectContaining({
+      promptId, text: typed, files, written: false, attachmentFailure: { rule: "model_without_pictures", index: 1 },
+    })]);
+    expect(queue.store.getState()).toMatchObject({ owed: false, paused: "failed", items: waiting });
+    const sendNext = vi.fn(() => "follow-up");
+    const sender = { message: sendNext, model: vi.fn(), safety: vi.fn(() => true), online: true, blocked: false };
+    queue.step(sender);
+    expect(sendNext).not.toHaveBeenCalled();
+    queue.resume();
+    queue.step(sender);
+    expect(sendNext).toHaveBeenCalledExactlyOnceWith(waiting[0]);
+    expect(socket.sent).toHaveLength(1);
+    expect(JSON.stringify(savedMessages(useStore.getState()))).not.toContain(id);
+    client.close();
   });
 
   it("bounds missing managed receipts and ignores late ones without replay", () => {
