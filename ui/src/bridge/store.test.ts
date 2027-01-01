@@ -1642,4 +1642,28 @@ describe("background state and stops", () => {
     expect(useStore.getState().background).toBeNull();
     expect(useStore.getState().backgroundStop).toBeNull();
   });
+
+  it("a dropped connection clears the rows and stop but keeps the seen card; terminal clears it", () => {
+    for (const connection of ["closed", "connecting", "failed", "open"] as const) {
+      useStore.getState().setConnection("open");
+      useStore.getState().apply({ type: "background", state: "ok", items: [monitor], queued: 0, omitted: 0 });
+      useStore.getState().noteBackgroundStop("r1", monitor.target, monitor.label);
+      useStore.getState().setConnection(connection);
+      expect(useStore.getState().background, connection).toBeNull();
+      expect(useStore.getState().backgroundStop, connection).toBeNull();
+      expect(useStore.getState().backgroundSeen, connection).toBe(true);
+    }
+    // task_info brings the list back after a drop.
+    useStore.getState().setConnection("closed");
+    useStore.getState().setConnection("open");
+    const fromInfo = { state: "ok", items: [monitor], queued: 0, omitted: 0 };
+    useStore.getState().apply(info({ background: fromInfo }));
+    expect(useStore.getState().background).toEqual(fromInfo);
+    expect(useStore.getState().backgroundSeen).toBe(true);
+    // Terminal clears the list and the seen card.
+    useStore.getState().setConnection("terminal");
+    expect(useStore.getState().background).toBeNull();
+    expect(useStore.getState().backgroundStop).toBeNull();
+    expect(useStore.getState().backgroundSeen).toBe(false);
+  });
 });

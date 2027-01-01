@@ -61,7 +61,7 @@ for (const [width, height, colorScheme] of [[1280, 800, "light"], [960, 640, "da
     bridge.push({ type: "background", state: "ok", items: [], queued: 0, omitted: 0 });
     await expect(card.getByRole("status")).toHaveText("Stopped: Watch the invoices folder for new files");
     await expect(card.getByRole("heading", { name: en["workspace.background.title"] })).toBeFocused();
-    await expect(card.getByText("Nothing is running in the background.", { exact: true })).toBeVisible();
+    await expect(card.getByText(en["workspace.background.none"], { exact: true })).toBeVisible();
     await expectAxeClean(page, "stopped background");
 
     // Unavailable replaces the rows once the card is already there.

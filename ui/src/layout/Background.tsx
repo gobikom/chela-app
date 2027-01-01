@@ -53,7 +53,8 @@ export function Background({ client }: { client?: Pick<Client, "send"> | null })
   }, [monitors]);
 
   if (!seen) return null;
-  const unavailable = info?.state === "unavailable";
+  // Unknown (no snapshot yet) reads as unavailable, not as a confirmed empty list.
+  const unavailable = info === null || info.state !== "ok";
   const ok = info?.state === "ok";
   const unnamed = t("workspace.background.unnamed");
   const stopName = stop === null ? "" : stop.label || unnamed;
@@ -76,41 +77,52 @@ export function Background({ client }: { client?: Pick<Client, "send"> | null })
         <p className="mt-2 text-sm text-muted">{t("workspace.background.unavailable")}</p>
       ) : (
         <>
-          <p className="mt-2 text-sm text-muted">
-            {monitors.length > 0 ? t("workspace.background.note") : t("workspace.background.none")}
-          </p>
           {monitors.length > 0 && (
-            <ul role="list" className="mt-2 space-y-2 text-sm text-muted">
-              {monitors.map((item) => {
-                const name = item.label || unnamed;
-                const stopping = item.stopping === true;
-                const target = item.target;
-                return (
-                  <li key={`${item.kind}:${item.id}:${target ?? ""}`} className="flex items-start gap-2">
-                    <Spin />
-                    <span className="min-w-0 flex-1">
-                      <span className="line-clamp-3 font-medium text-fg [overflow-wrap:anywhere]" title={name}>{name}</span>
-                      <span className="block text-xs tabular-nums">
-                        {stopping ? t("workspace.background.stopping") : clock((now - item.started_ms) / 1000)}
+            <>
+              <p className="mt-2 text-sm text-muted">{t("workspace.background.note")}</p>
+              <ul role="list" className="mt-2 space-y-2 text-sm text-muted">
+                {monitors.map((item) => {
+                  const name = item.label || unnamed;
+                  const stopping = item.stopping === true;
+                  const target = item.target;
+                  // Waiting for the stop's answer also holds the button, like a taken stop.
+                  const inert = stopping || (target !== undefined && stop !== null && stop.target === target && stop.code === null);
+                  return (
+                    <li key={`${item.kind}:${item.id}:${target ?? ""}`} className="flex items-start gap-2">
+                      <Spin />
+                      <span className="min-w-0 flex-1">
+                        <span className="line-clamp-3 font-medium text-fg [overflow-wrap:anywhere]" title={name}>{name}</span>
+                        <span className="block text-xs tabular-nums">
+                          {stopping ? t("workspace.background.stopping") : clock((now - item.started_ms) / 1000)}
+                        </span>
                       </span>
-                    </span>
-                    {target !== undefined && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        className="shrink-0"
-                        aria-label={t("workspace.background.stop_of", { name })}
-                        aria-disabled={stopping || undefined}
-                        onFocus={() => { focused.current = target; }}
-                        onClick={() => { if (!stopping) askStop(target, item.label); }}
-                      >
-                        {t("workspace.background.stop")}
-                      </Button>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+                      {target !== undefined && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="shrink-0"
+                          aria-label={t("workspace.background.stop_of", { name })}
+                          aria-disabled={inert || undefined}
+                          onFocus={() => { focused.current = target; }}
+                          onBlur={() => { if (focused.current === target) focused.current = null; }}
+                          onClick={() => {
+                            if (inert) return;
+                            const current = store.getState().backgroundStop;
+                            if (current !== null && current.target === target && current.code === null) return;
+                            askStop(target, item.label);
+                          }}
+                        >
+                          {t("workspace.background.stop")}
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+          {monitors.length === 0 && info !== null && info.omitted === 0 && (
+            <p className="mt-2 text-sm text-muted">{t("workspace.background.none")}</p>
           )}
           {info !== null && info.omitted > 0 && (
             <p className="mt-2 text-sm text-muted">{t("workspace.background.more", { count: info.omitted })}</p>

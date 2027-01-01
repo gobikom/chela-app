@@ -2038,7 +2038,7 @@
   "queue.safety_note": "With messages waiting: a stricter level applies before them, a looser one after them.",
   "workspace.background.title": "Running in the background",
   "workspace.background.note": "Continues after a reply. Stops when you close the task.",
-  "workspace.background.none": "Nothing is running in the background.",
+  "workspace.background.none": "No commands are running in the background.",
   "workspace.background.stop": "Stop",
   "workspace.background.stopping": "Stopping…",
   "workspace.background.unnamed": "Unnamed command",

@@ -38,14 +38,15 @@ describe("Background card", () => {
     expect(container).toBeEmptyDOMElement();
     list([agent()]);
     expect(container).toBeEmptyDOMElement();
-    list([monitor()], { omitted: 2 });
+    list([agent(), monitor()], { omitted: 2 });
+    expect(card().getAllByRole("listitem")).toHaveLength(1);
     expect(screen.getByRole("heading", { name: "Running in the background" })).toBeVisible();
     expect(card().getByText("Continues after a reply. Stops when you close the task.")).toBeVisible();
     expect(card().getByText("Watch files")).toHaveAttribute("title", "Watch files");
     expect(card().getByText("+ 2 more")).toBeVisible();
     list([]);
     expect(screen.getByRole("heading", { name: "Running in the background" })).toBeVisible();
-    expect(card().getByText("Nothing is running in the background.")).toBeVisible();
+    expect(card().getByText("No commands are running in the background.")).toBeVisible();
     expect(card().queryByRole("listitem")).toBeNull();
   });
 
@@ -99,6 +100,24 @@ describe("Background card", () => {
     expect(card().queryByRole("status")).toBeNull();
   });
 
+  it("says at once that the stop did not work when it could not be sent", () => {
+    send.mockReturnValueOnce(false);
+    render(<Background client={client} />, { wrapper });
+    list([monitor()]);
+    fireEvent.click(card().getByRole("button", { name: "Stop: Watch files" }));
+    expect(card().getByRole("alert")).toHaveTextContent("chela could not stop it. Try again.");
+    expect(card().getByRole("button", { name: "Stop: Watch files" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("marks only the item that was asked for as stopping", () => {
+    render(<Background client={client} />, { wrapper });
+    list([monitor({ id: "m1", target: "t1" }), monitor({ id: "m2", label: "Preview", target: "t2" })]);
+    act(() => useStore.getState().noteBackgroundStop("r1", "t1", "Watch files"));
+    apply({ type: "background_stop", request: "r1", target: "t1", code: "stopping" });
+    expect(card().getByRole("button", { name: "Stop: Watch files" })).toHaveAttribute("aria-disabled", "true");
+    expect(card().getByRole("button", { name: "Stop: Preview" })).not.toHaveAttribute("aria-disabled");
+  });
+
   it("shows Stopped when a stopped item leaves, and the next stop replaces that line; already_finished says nothing", () => {
     render(<Background client={client} />, { wrapper });
     list([monitor({ id: "m1", label: "Watch files", target: "t1" }), monitor({ id: "m2", label: "Preview", target: "t2" })]);
@@ -126,7 +145,7 @@ describe("Background card", () => {
     list([]);
     expect(card().queryByRole("status")).toBeNull();
     expect(card().queryByRole("alert")).toBeNull();
-    expect(card().getByText("Nothing is running in the background.")).toBeVisible();
+    expect(card().getByText("No commands are running in the background.")).toBeVisible();
   });
 
   it.each([null, "unknown", "not_found"] as const)("does not say Stopped when the row leaves and the answer is %s", (code) => {
@@ -137,7 +156,7 @@ describe("Background card", () => {
     list([]);
     expect(card().queryByRole("status")).toBeNull();
     expect(card().queryByRole("alert")).toBeNull();
-    expect(card().getByText("Nothing is running in the background.")).toBeVisible();
+    expect(card().getByText("No commands are running in the background.")).toBeVisible();
   });
 
   it("moves focus to the card heading when a focused row leaves, and never steals it from elsewhere", () => {
@@ -155,6 +174,8 @@ describe("Background card", () => {
     elsewhere.textContent = "Elsewhere";
     document.body.append(elsewhere);
     try {
+      // The Stop button had the focus once; the person then moved on before its row left.
+      card().getByRole("button", { name: "Stop: Preview" }).focus();
       elsewhere.focus();
       list([]);
       expect(elsewhere).toHaveFocus();
@@ -209,6 +230,99 @@ describe("Background card", () => {
     expect(row.querySelector(".animate-spin")).not.toBeNull();
     expect(screen.getByText("1 working")).toBeVisible();
     expect(screen.getByText("1 more is about to start")).toBeVisible();
+  });
+
+  it("draws a monitor without a target and offers no Stop button", () => {
+    render(<Background client={client} />, { wrapper });
+    list([{ kind: "monitor", id: "m1", label: "No target", started_ms: 1_000 }]);
+    expect(card().getAllByRole("listitem")).toHaveLength(1);
+    expect(card().getByText("No target")).toBeVisible();
+    expect(card().queryByRole("button")).toBeNull();
+  });
+
+  it("a connection drop shows unavailable with no stale row or alert, and a snapshot brings the row back", () => {
+    render(<Background client={client} />, { wrapper });
+    list([monitor()]);
+    expect(card().getByText("Watch files")).toBeVisible();
+    act(() => useStore.getState().setConnection("closed"));
+    expect(card().queryByRole("listitem")).toBeNull();
+    expect(card().getByText("It is not possible to see right now what is running in the background.")).toBeVisible();
+    expect(card().queryByRole("alert")).toBeNull();
+
+    act(() => useStore.getState().setConnection("open"));
+    apply({
+      type: "task_info", folder: "~/p", sandbox: null, confined: false, model: "m", provider: "claude_code",
+      skills: null, connectors: null, background: { state: "ok", items: [monitor()], queued: 0, omitted: 0 },
+    });
+    expect(card().getByText("Watch files")).toBeVisible();
+
+    // A background event brings it back too.
+    act(() => useStore.getState().setConnection("connecting"));
+    expect(card().queryByRole("listitem")).toBeNull();
+    list([monitor({ label: "Back again" })]);
+    expect(card().getByText("Back again")).toBeVisible();
+  });
+
+  it("a reconnect after a stop was asked for shows no old stop line or alert", () => {
+    render(<Background client={client} />, { wrapper });
+    list([monitor()]);
+    fireEvent.click(card().getByRole("button", { name: "Stop: Watch files" }));
+    const stop = send.mock.calls[0]![0] as { request: string; target: string };
+    expect(send).toHaveBeenCalledTimes(1);
+    act(() => useStore.getState().setConnection("closed"));
+    // The answer arrives while the socket is gone.
+    apply({ type: "background_stop", request: stop.request, target: stop.target, code: "stopping" });
+    act(() => useStore.getState().setConnection("open"));
+    apply({
+      type: "task_info", folder: "~/p", sandbox: null, confined: false, model: "m", provider: "claude_code",
+      skills: null, connectors: null, background: { state: "ok", items: [], queued: 0, omitted: 0 },
+    });
+    expect(card().queryByRole("listitem")).toBeNull();
+    expect(card().queryByRole("status")).toBeNull();
+    expect(card().queryByRole("alert")).toBeNull();
+    expect(card().getByText("No commands are running in the background.")).toBeVisible();
+  });
+
+  it("with only an agent item says no commands are running; omitted items show only + N more", () => {
+    render(<Background client={client} />, { wrapper });
+    list([monitor()]);
+    list([agent()]);
+    expect(card().getByText("No commands are running in the background.")).toBeVisible();
+    expect(card().queryByRole("listitem")).toBeNull();
+    list([agent()], { omitted: 3 });
+    expect(card().getByText("+ 3 more")).toBeVisible();
+    expect(card().queryByText("No commands are running in the background.")).toBeNull();
+    expect(card().queryByRole("listitem")).toBeNull();
+  });
+
+  it("holds Stop while its answer waits, and lets it work again after an unavailable outcome", () => {
+    render(<Background client={client} />, { wrapper });
+    list([monitor()]);
+    fireEvent.click(card().getByRole("button", { name: "Stop: Watch files" }));
+    expect(send).toHaveBeenCalledTimes(1);
+    const request = (send.mock.calls[0]![0] as { request: string }).request;
+    expect(card().getByRole("button", { name: "Stop: Watch files" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(card().getByRole("button", { name: "Stop: Watch files" }));
+    expect(send).toHaveBeenCalledTimes(1);
+    apply({ type: "background_stop", request, target: "monitor:session:m1:1", code: "unavailable" });
+    const again = card().getByRole("button", { name: "Stop: Watch files" });
+    expect(again).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(again);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not move focus to the heading when Stop was blurred to the page body before its row left", () => {
+    render(<Background client={client} />, { wrapper });
+    list([monitor({ id: "m1", target: "t1" })]);
+    const stop = card().getByRole("button", { name: "Stop: Watch files" });
+    stop.focus();
+    stop.blur();
+    fireEvent.focusOut(stop);
+    expect(document.activeElement).toBe(document.body);
+    list([]);
+    const heading = screen.getByRole("heading", { name: "Running in the background" });
+    expect(heading).not.toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("sits between Helpers and Activity in the side panel", () => {

@@ -861,8 +861,10 @@ export function createTaskStore(): TaskStore {
         compactReady: false,
         goalReady: false,
         steerReady: false,
+        background: null,
+        backgroundStop: null,
         ...(connection === "terminal" && clearedCompact),
-        ...(connection === "terminal" && { goal: null, goalRequest: null, goalSent: null, goalResult: null, goalNotChanged: false, goalDialogOpen: false, background: null, backgroundSeen: false, backgroundStop: null }),
+        ...(connection === "terminal" && { goal: null, goalRequest: null, goalSent: null, goalResult: null, goalNotChanged: false, goalDialogOpen: false, backgroundSeen: false }),
         ...(connection === "open" ? { error: null } : afterDrop(s, promptTail)),
       })),
     seed: (earlier) => set((s) => {

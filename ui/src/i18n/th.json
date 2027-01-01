@@ -2038,7 +2038,7 @@
   "queue.safety_note": "เมื่อมีข้อความรออยู่: ระดับที่เข้มงวดกว่ามีผลก่อนข้อความเหล่านั้น ระดับที่ผ่อนกว่ามีผลหลังจากนั้น",
   "workspace.background.title": "ทำอยู่เบื้องหลัง",
   "workspace.background.note": "ทำต่อหลังตอบจบ หยุดเมื่อปิดงาน",
-  "workspace.background.none": "ไม่มีอะไรทำอยู่เบื้องหลัง",
+  "workspace.background.none": "ตอนนี้ไม่มีคำสั่งทำอยู่เบื้องหลัง",
   "workspace.background.stop": "หยุด",
   "workspace.background.stopping": "กำลังหยุด…",
   "workspace.background.unnamed": "คำสั่งที่ไม่มีชื่อ",

@@ -2038,7 +2038,7 @@
   "queue.safety_note": "待機中のメッセージがある場合、厳しいレベルはその前に、緩いレベルはその後に適用されます。",
   "workspace.background.title": "バックグラウンドで実行中",
   "workspace.background.note": "返信が終わっても続きます。タスクを閉じると停止します。",
-  "workspace.background.none": "バックグラウンドで実行中のものはありません。",
+  "workspace.background.none": "バックグラウンドで実行中のコマンドはありません。",
   "workspace.background.stop": "停止",
   "workspace.background.stopping": "停止中…",
   "workspace.background.unnamed": "名前のないコマンド",

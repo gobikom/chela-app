@@ -50,10 +50,12 @@ export function Helpers() {
   const showStep = useOwner((s) => s.showStep);
   const { models } = useModelChoice();
   const running = helpers.filter((h) => h.status === "running").length;
-  const now = useNow(running > 0);
-  const agents = new Set(background?.state === "ok" ? background.items.filter((item) => item.kind === "agent").map((item) => item.id) : []);
+  const agents = new Map<string, number>(background?.state === "ok"
+    ? background.items.filter((item) => item.kind === "agent").map((item) => [item.id, item.started_ms] as const)
+    : []);
   const working = helpers.filter((h) => h.status === "background" && h.step !== null && agents.has(h.step)).length;
   const active = running + working;
+  const now = useNow(active > 0);
   const queued = background?.queued ?? 0;
   if (helpers.length === 0 && queued === 0) return null;
   const rows = ordered(helpers);
@@ -63,33 +65,40 @@ export function Helpers() {
   return (
     <Card as="section" aria-labelledby="helpers-title">
       <h2 id="helpers-title" className="text-sm font-semibold">{t("workspace.helpers.title")}</h2>
-      <p className="mt-2 text-sm text-muted">
-        {active > 0 ? t(working > 0 ? "workspace.helpers.working_count" : "workspace.helpers.running_count", { count: active }) : t("workspace.helpers.all_finished")}
-      </p>
-      <ul role="list" className="mt-2 space-y-2 text-sm text-muted">
-        {shown.map((h) => {
-          const bgWorking = h.status === "background" && h.step !== null && agents.has(h.step);
-          return (
-          <li key={h.number} data-helper={h.status} className="flex items-center gap-2">
-            <Mark status={h.status} working={bgWorking} />
-            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-              <span className="font-medium text-fg"><HelperName helper={h} /></span>
-              {" · "}
-              <HelperModel id={h.model} text={label(h.model)} />
-              {" · "}
-              {bgWorking ? t("workspace.helpers.working_background") : t(`workspace.helpers.status.${STATUS_KEY[h.status]}`)}
-              {/* chela's own counts, plain text (never a live region): "7 tools · last: search" */}
-              {h.status === "running" && progressText(h, t) !== null && <span data-helper-progress className="block text-xs">{progressText(h, t)}</span>}
-              {/* The card of the helper's step, while that step is still in the chat. */}
-              {h.step !== null && steps.some((st) => st.id === h.step) && (
-                <span className="mt-0.5 block"><Button variant="ghost" size="sm" className="-ms-2" onClick={() => showStep(h.step!)}>{t("workspace.helpers.show_in_chat")}</Button></span>
-              )}
-            </span>
-            <span className="shrink-0 tabular-nums">{clock(helperElapsed(h, now))}</span>
-          </li>
-          );
-        })}
-      </ul>
+      {active > 0 ? (
+        <p className="mt-2 text-sm text-muted">
+          {t(working > 0 ? "workspace.helpers.working_count" : "workspace.helpers.running_count", { count: active })}
+        </p>
+      ) : queued === 0 ? (
+        <p className="mt-2 text-sm text-muted">{t("workspace.helpers.all_finished")}</p>
+      ) : null}
+      {shown.length > 0 && (
+        <ul role="list" className="mt-2 space-y-2 text-sm text-muted">
+          {shown.map((h) => {
+            const bgStarted = h.status === "background" && h.step !== null ? agents.get(h.step) : undefined;
+            const bgWorking = bgStarted !== undefined;
+            return (
+            <li key={h.number} data-helper={h.status} className="flex items-center gap-2">
+              <Mark status={h.status} working={bgWorking} />
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <span className="font-medium text-fg"><HelperName helper={h} /></span>
+                {" · "}
+                <HelperModel id={h.model} text={label(h.model)} />
+                {" · "}
+                {bgWorking ? t("workspace.helpers.working_background") : t(`workspace.helpers.status.${STATUS_KEY[h.status]}`)}
+                {/* chela's own counts, plain text (never a live region): "7 tools · last: search" */}
+                {h.status === "running" && progressText(h, t) !== null && <span data-helper-progress className="block text-xs">{progressText(h, t)}</span>}
+                {/* The card of the helper's step, while that step is still in the chat. */}
+                {h.step !== null && steps.some((st) => st.id === h.step) && (
+                  <span className="mt-0.5 block"><Button variant="ghost" size="sm" className="-ms-2" onClick={() => showStep(h.step!)}>{t("workspace.helpers.show_in_chat")}</Button></span>
+                )}
+              </span>
+              <span className="shrink-0 tabular-nums">{clock(bgStarted !== undefined ? (now - bgStarted) / 1000 : helperElapsed(h, now))}</span>
+            </li>
+            );
+          })}
+        </ul>
+      )}
       {rows.length > shown.length && <p className="mt-2 text-sm text-muted">{t("workspace.helpers.more", { count: rows.length - shown.length })}</p>}
       {queued > 0 && <p className="mt-2 text-sm text-muted">{t("workspace.helpers.queued", { count: queued })}</p>}
     </Card>

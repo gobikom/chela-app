@@ -501,6 +501,89 @@ async fn process_end_settles_an_outstanding_stop_as_unknown() {
 }
 
 #[tokio::test]
+async fn two_requests_for_one_target_share_one_bg_stop_and_both_are_answered() {
+    let rig = bg_rig(
+        &format!(
+            r#"
+        while :; do
+          record
+          case "$line" in
+            *'"name":"bg_stop"'*)
+              gate stopanswer
+              printf '{{"type":"bg_stopped","input_id":"%s","target":"{TARGET}","outcome":"stopping"}}\n' "$id"
+              printf '%s\n' '{{"type":"command_reply","command":"bg_stop","code":"ok"}}' ;;
+            *'"name":"bg"'*)
+              gate answer
+              printf '{{"type":"bg_state","input_id":"%s","state":"ok","items":[{{"kind":"monitor","id":"m1","label":"Preview","age_secs":10,"source":"session","target":"{TARGET}"}}],"queued":0,"omitted":0}}\n' "$id"
+              printf '%s\n' '{{"type":"command_reply","command":"bg","code":"ok"}}' ;;
+          esac
+        done
+        "#
+        ),
+        STOP_START,
+        LONG,
+        LONG,
+    )
+    .await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    rig.release("answer");
+    frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+        frame["type"] == "background"
+    })
+    .await
+    .expect("the monitor list");
+
+    // Both stops for the same target, then a read-only request that proves both are in
+    // before chela answers: the driver handles commands from one socket in order.
+    send(
+        &mut ws,
+        &json!({"type":"stop_background","request":"r1","target":TARGET}).to_string(),
+    )
+    .await;
+    send(
+        &mut ws,
+        &json!({"type":"stop_background","request":"r2","target":TARGET}).to_string(),
+    )
+    .await;
+    send(
+        &mut ws,
+        &json!({"type":"preview","id":"p1","path":"x"}).to_string(),
+    )
+    .await;
+    frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+        frame["type"] == "preview"
+    })
+    .await
+    .expect("the preview answer after both stops were taken in");
+
+    rig.release("stopanswer");
+    let mut answers = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while answers.len() < 2 {
+        let frame = next_any_until(&mut ws, deadline)
+            .await
+            .expect("two stop answers");
+        if frame["type"] == "background_stop" {
+            answers.push(frame);
+        }
+    }
+    assert_eq!(
+        answers,
+        [
+            json!({"type":"background_stop","request":"r1","target":TARGET,"code":"stopping"}),
+            json!({"type":"background_stop","request":"r2","target":TARGET,"code":"stopping"}),
+        ]
+    );
+    assert_eq!(
+        commands_named(&rig, "bg_stop").len(),
+        1,
+        "exactly one bg_stop line was recorded"
+    );
+    drop(ws);
+}
+
+#[tokio::test]
 async fn a_failed_bg_show_write_is_not_a_task_write_failure() {
     let rig = bg_rig(
         r#"

@@ -186,6 +186,81 @@ describe("Helpers card", () => {
     expect(screen.getByRole("button", { name: "ดูในแชท" })).toBeInTheDocument();
   });
 
+  it("a monitor item whose id matches a background helper's step does not make it working", () => {
+    render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "turn_started" }, 1_000);
+      useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null, background: true, step: "m1" }, 1_000);
+      useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }, 2_000);
+      useStore.getState().apply({
+        type: "background", state: "ok",
+        items: [{ kind: "monitor", id: "m1", label: "Watch", started_ms: 1_500, target: "t1" }],
+        queued: 0, omitted: 0,
+      });
+    });
+    const row = screen.getByRole("listitem");
+    expect(row).toHaveTextContent("Moved to the background");
+    expect(row).not.toHaveTextContent("working in the background");
+    expect(row.querySelector(".animate-spin")).toBeNull();
+  });
+
+  it("finished and running helpers whose step matches an agent item keep their own words", () => {
+    render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null, step: "call-0" }, 1_000);
+      useStore.getState().apply({ type: "helper_ended", helper: 0, status: "ok", duration_secs: 5 }, 2_000);
+      useStore.getState().apply({ type: "helper_started", helper: 1, kind: "general", model: null, step: "call-1" }, 1_000);
+      useStore.getState().apply({
+        type: "background", state: "ok",
+        items: [
+          { kind: "agent", id: "call-0", label: "Explore", started_ms: 1_000 },
+          { kind: "agent", id: "call-1", label: "General", started_ms: 1_000 },
+        ],
+        queued: 0, omitted: 0,
+      });
+    });
+    const rows = screen.getAllByRole("listitem");
+    const done = rows.find((row) => row.textContent?.includes("Explore helper"))!;
+    const running = rows.find((row) => row.textContent?.includes("General helper"))!;
+    expect(done).toHaveTextContent("Done");
+    expect(done).not.toHaveTextContent("working in the background");
+    expect(running).toHaveTextContent("Running");
+    expect(running).not.toHaveTextContent("working in the background");
+    expect(screen.getByText("1 running")).toBeVisible();
+  });
+
+  it("with no helpers and one queued draws the card without all finished or an empty list", () => {
+    render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "background", state: "ok", items: [], queued: 1, omitted: 0 });
+    });
+    expect(screen.getByRole("heading", { name: "Helpers" })).toBeVisible();
+    expect(screen.getByText("1 more is about to start")).toBeVisible();
+    expect(screen.queryByText("None running")).toBeNull();
+    expect(screen.queryByRole("list")).toBeNull();
+  });
+
+  it("a helper working in the background ticks its clock from the agent item's start", () => {
+    vi.useFakeTimers();
+    const t0 = Date.now();
+    render(<Helpers />, { wrapper });
+    act(() => {
+      useStore.getState().apply({ type: "turn_started" }, t0);
+      useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null, background: true, step: "call-1" }, t0);
+      useStore.getState().apply({ type: "turn_ended", stop_reason: "done" }, t0 + 500);
+      useStore.getState().apply({
+        type: "background", state: "ok",
+        items: [{ kind: "agent", id: "call-1", label: "Explore", started_ms: t0 }],
+        queued: 0, omitted: 0,
+      });
+    });
+    const row = () => screen.getByRole("listitem");
+    expect(row()).toHaveTextContent("working in the background");
+    expect(row()).toHaveTextContent("0:00");
+    act(() => { vi.advanceTimersByTime(3_000); });
+    expect(row()).toHaveTextContent("0:03");
+  });
+
   it("formats elapsed time as m:ss", () => {
     expect([0, 7.9, 61, 3605, -3].map(clock)).toEqual(["0:00", "0:07", "1:01", "60:05", "0:00"]);
   });

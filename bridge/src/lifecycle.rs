@@ -1578,37 +1578,40 @@ async fn drive(
         )
     };
     // With admission sealed and the receiver drained, settle requests that were never written.
-    let refuse_queued = |backlog: &mut VecDeque<UiCommand>, pending: Option<&str>| {
-        backlog.retain(|command| {
-            if let UiCommand::Compact { request, .. } = command {
-                if pending != Some(request.as_str()) && !was_settled(request) {
-                    compact_refusal(request.clone(), CompactCode::Unavailable);
+    let refuse_queued =
+        |session: &mut Session, backlog: &mut VecDeque<UiCommand>, pending: Option<&str>| {
+            backlog.retain(|command| {
+                if let UiCommand::Compact { request, .. } = command {
+                    if pending != Some(request.as_str()) && !was_settled(request) {
+                        compact_refusal(request.clone(), CompactCode::Unavailable);
+                    }
+                    false
+                } else if let UiCommand::SetGoal { request, .. } = command {
+                    let pending = state.turn.borrow().goal_request.as_ref() == Some(request);
+                    if !pending && !was_goal_settled(request) {
+                        goal_refusal(request.clone(), GoalResultCode::Unavailable);
+                    }
+                    false
+                } else if let UiCommand::StopBackground { request, target } = command {
+                    if session.first_bg_request(request) {
+                        emit(UiEvent::BackgroundStop {
+                            request: request.clone(),
+                            target: target.clone(),
+                            code: BackgroundStopCode::Unavailable,
+                        });
+                    }
+                    false
+                } else if let UiCommand::Steer { request, .. } = command {
+                    let pending = state.turn.borrow().steer_request.as_ref() == Some(request);
+                    if !pending {
+                        return_steer(request.clone());
+                    }
+                    false
+                } else {
+                    true
                 }
-                false
-            } else if let UiCommand::SetGoal { request, .. } = command {
-                let pending = state.turn.borrow().goal_request.as_ref() == Some(request);
-                if !pending && !was_goal_settled(request) {
-                    goal_refusal(request.clone(), GoalResultCode::Unavailable);
-                }
-                false
-            } else if let UiCommand::StopBackground { request, target } = command {
-                emit(UiEvent::BackgroundStop {
-                    request: request.clone(),
-                    target: target.clone(),
-                    code: BackgroundStopCode::Unavailable,
-                });
-                false
-            } else if let UiCommand::Steer { request, .. } = command {
-                let pending = state.turn.borrow().steer_request.as_ref() == Some(request);
-                if !pending {
-                    return_steer(request.clone());
-                }
-                false
-            } else {
-                true
-            }
-        });
-    };
+            });
+        };
     let unsure = |in_flight: &mut Vec<(String, Option<Ticket>)>| {
         for (_, ticket) in in_flight.drain(..) {
             tell(ticket, PromptFate::Unsure);
@@ -1855,7 +1858,7 @@ async fn drive(
                         stopped = true;
                         seal_prompts();
                         give_back(&mut held, &mut commands, &mut backlog);
-                        refuse_queued(&mut backlog, pending_compact.as_deref());
+                        refuse_queued(&mut session, &mut backlog, pending_compact.as_deref());
                     }
                     emit(ui);
                 }
@@ -1920,11 +1923,13 @@ async fn drive(
                     if matches!(command, UiCommand::Prompt { .. }) {
                         held.push_back(command);
                     } else if let UiCommand::StopBackground { request, target } = &command {
-                        emit(UiEvent::BackgroundStop {
-                            request: request.clone(),
-                            target: target.clone(),
-                            code: BackgroundStopCode::Unavailable,
-                        });
+                        if session.first_bg_request(request) {
+                            emit(UiEvent::BackgroundStop {
+                                request: request.clone(),
+                                target: target.clone(),
+                                code: BackgroundStopCode::Unavailable,
+                            });
+                        }
                     } else if matches!(
                         command,
                         UiCommand::Compact { .. }
@@ -1971,7 +1976,7 @@ async fn drive(
                 };
                 if let UiCommand::StopBackground { request, target } = &command {
                     match session.plan_background_stop(request, target) {
-                        BackgroundStopPlan::Ignore => continue,
+                        BackgroundStopPlan::Ignore | BackgroundStopPlan::Wait => continue,
                         BackgroundStopPlan::Answer(code) => {
                             emit(UiEvent::BackgroundStop {
                                 request: request.clone(),
@@ -2093,12 +2098,14 @@ async fn drive(
                         continue;
                     }
                     if let UiCommand::StopBackground { request, target } = command {
-                        emit(UiEvent::BackgroundStop {
-                            request,
-                            target,
-                            code: BackgroundStopCode::Unavailable,
-                        });
-                        bg_due = true;
+                        if session.first_bg_request(&request) {
+                            emit(UiEvent::BackgroundStop {
+                                request,
+                                target,
+                                code: BackgroundStopCode::Unavailable,
+                            });
+                            bg_due = true;
+                        }
                         continue;
                     }
                     if let UiCommand::Steer { request, .. } = command {
@@ -2276,7 +2283,7 @@ async fn drive(
                         match written {
                             Ok(()) => Ok(()),
                             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
-                                if let Some(event) =
+                                for event in
                                     session.finish_bg_stop(&frame, BackgroundStopCode::Unknown)
                                 {
                                     emit(event);
@@ -2409,7 +2416,8 @@ async fn drive(
             fail("write_failed");
             seal_prompts();
             give_back(&mut held, &mut commands, &mut backlog);
-            refuse_queued(&mut backlog, session.compact_request());
+            let pending_compact = session.compact_request().map(str::to_owned);
+            refuse_queued(&mut session, &mut backlog, pending_compact.as_deref());
             for ui in session.stop(StopReason::WriteFailed) {
                 emit(ui); // resolves pending approvals, then exactly one agent_stopped
             }
@@ -2526,7 +2534,8 @@ async fn drive(
                 emit(event);
                 seal_prompts();
                 give_back(&mut held, &mut commands, &mut backlog);
-                refuse_queued(&mut backlog, session.compact_request());
+                let pending_compact = session.compact_request().map(str::to_owned);
+                refuse_queued(&mut session, &mut backlog, pending_compact.as_deref());
                 for ui in session.stop(StopReason::ChelaEnded) {
                     emit(ui);
                 }
@@ -2647,7 +2656,8 @@ async fn drive(
     if closing() {
         seal_prompts();
         give_back(&mut held, &mut commands, &mut backlog);
-        refuse_queued(&mut backlog, session.compact_request());
+        let pending_compact = session.compact_request().map(str::to_owned);
+        refuse_queued(&mut session, &mut backlog, pending_compact.as_deref());
         if let Some(event) = session.finish_compact(CompactCode::Unknown) {
             publish(&session);
             emit(event);
