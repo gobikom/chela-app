@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearHistory, continueInfo, dismissRestored, getHistory, labelHistory, listHistory, putHistory, quitReady, removeHistory, type PagePart, type ContinueInfo, type HistoryEntry, type StoredChat, type StoredSummary } from "../bridge/chat-history";
+import { saveChat } from "../bridge/desktop";
 import { TERMINAL_DRAIN_MS } from "../bridge/client";
 import i18n from "../i18n";
 import en from "../i18n/en.json";
@@ -11,6 +12,9 @@ import zh from "../i18n/zh-Hans.json";
 import { ManagedApp } from "../ManagedApp";
 import { FixtureSocket } from "../test/fixture-socket";
 
+vi.mock("../bridge/desktop", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../bridge/desktop")>()), saveChat: vi.fn(),
+}));
 vi.mock("../bridge/chat-history", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../bridge/chat-history")>()),
   listHistory: vi.fn(), getHistory: vi.fn(), putHistory: vi.fn(), removeHistory: vi.fn(), clearHistory: vi.fn(), dismissHistoryNotice: vi.fn(), quitReady: vi.fn(), labelHistory: vi.fn(), dismissRestored: vi.fn(), continueInfo: vi.fn(),
@@ -283,6 +287,15 @@ describe("a chat chela can carry on", () => {
     await waitFor(() => expect(puts().at(-1)?.name).toBe(expected));
     expect(vi.mocked(putHistory).mock.calls.at(-1)?.[2]).toMatchObject({ nameReset: true });
     expect(q("[data-recent-item] bdi")).toHaveTextContent(title);
+  });
+
+  it("saves a kept chat under the name it shows, after a restart too", async () => {
+    vi.mocked(saveChat).mockResolvedValue("saved");
+    host([chat({ name: "Invoices" })]);
+    app();
+    await openChat();
+    await userEvent.click(screen.getByRole("button", { name: en["closed.save"] }));
+    expect(vi.mocked(saveChat).mock.calls.at(-1)![0]).toMatch(/^# Invoices\n/);
   });
 
   it("uses the kept absence of a title instead of promoting a stored skill-only message", async () => {

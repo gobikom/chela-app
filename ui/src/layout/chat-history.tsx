@@ -161,7 +161,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     if (result === "stale") return;
     const row = rowFor(entry.id);
     if (typeof result === "object" && result.entry) {
-      if (row || part?.promptIds.length === 0) closedTasks.replaceSaved({ ...rowOf(result.entry), ...(row && { id: row.id, bot: row.bot, explicitName: row.explicitName }) });
+      if (row || part?.promptIds.length === 0) closedTasks.replaceSaved({ ...rowOf(result.entry), ...(row && { id: row.id, bot: row.bot }) });
     } else if (row) {
       closedTasks.markUnsaved(row.id, result === "not_saved");
       if (result === "saved" && part) closedTasks.unload(row.id);
@@ -247,7 +247,7 @@ export function useChatHistory({ closedTasks }: { closedTasks: ClosedTasks }) {
     if (said.length > 0 || (nameReset && old && old.unloaded !== true)) {
       const shown = old ? newest(all) : all;
       if (old) closedTasks.remove(old.id);
-      closedTasks.add({ ...input, historyId, name, ...(input.name !== null && !nameReset && { explicitName: input.name }), folder: input.folder ?? old?.folder ?? null,
+      closedTasks.add({ ...input, historyId, name, folder: input.folder ?? old?.folder ?? null,
         messages: shown, truncated: shown.length < all.length || old?.truncated, cut: old?.cut });
     }
     if (input.historyId === undefined) {

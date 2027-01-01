@@ -40,7 +40,7 @@ test("EN: a closed task is listed on Home, opens read-only with its reply, and s
   const chunks: Buffer[] = [];
   for await (const chunk of await file.createReadStream()) chunks.push(chunk as Buffer);
   const text = Buffer.concat(chunks).toString("utf8");
-  expect(text).toContain("Plan my folder");
+  expect(text).toMatch(/^# Plan my folder\n/);
   expect(text).toContain(REPLY);
 });
 

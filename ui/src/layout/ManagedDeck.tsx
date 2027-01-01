@@ -50,6 +50,7 @@ import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { continueFolder as askContinueFolder } from "../bridge/chat-sources";
 import { importedParts, unsafeName, unsafeTitle } from "./drawable";
 import { useTaskNumbers } from "./taskNumbers";
+import { hadMessagesBefore, rememberMessages } from "../bridge/open-chat";
 import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
 import { ChatHistoryContext, ChatHistoryStatus, ChatImportContext, useChatHistory } from "./chat-history";
 import { useContinueChat } from "./continue-chat";
@@ -66,15 +67,6 @@ const targetOf = (bot: Bot): BotTarget => ({ folder: bot.folder, sandbox: "works
 const noPreview = () => {};
 const sameBot = (a: Bot | undefined, b: Bot) => a !== undefined && a.name === b.name && a.emoji === b.emoji && a.folder === b.folder && a.model === b.model;
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
-// A chat that had messages before this page loaded is still open after a reload; only that fact is kept here.
-const OPEN_CHAT_KEY = "chela.open-chat-messages.";
-function hadMessagesBefore(task: TaskId): boolean {
-  try { return sessionStorage.getItem(OPEN_CHAT_KEY + task) === "1"; } catch { return false; }
-}
-function rememberMessages(task: TaskId): void {
-  try { sessionStorage.setItem(OPEN_CHAT_KEY + task, "1"); } catch { /* private storage is not required */ }
-}
-
 /** Gives AI services (drawn by TaskView) the selected task's store; with no task there is none. */
 function VisibleTask({ store, children }: { store: TaskStore | null; children: ReactNode }) {
   // Always the same element type: swapping it when a task appears would remount every panel (and redial its socket).
@@ -183,7 +175,7 @@ function Panel({ task, number, state, folder, kept, onHide, token, open, canSend
   /** Reports this task (null on unmount). Must be a stable callback. */
   onReport: (id: TaskId, report: TaskReport | null) => void;
   /** Saves this task's chat as a Markdown file (#346). */
-  onSaveChat: (store: TaskStore, number: number, name: string | null) => void;
+  onSaveChat: (store: TaskStore, number: number) => void;
   /** Hands the deck this task's store, so its chat can be kept if the task is closed (#348). */
   onStore: (id: TaskId, store: TaskStore) => void;
 }) {
@@ -277,7 +269,7 @@ function Panel({ task, number, state, folder, kept, onHide, token, open, canSend
           {selected && section === "tasks" && <PanelTaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || null, true, botName)} state={state} onHide={onHide}
             canGoal={goalMenu} goalSet={goal?.state === "set"}
             onCloseNow={isBot ? () => closing(notes.closeNow) : undefined} closeNowReason={closeReason}
-            onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
+            onSaveChat={() => onSaveChat(store, number)} />}
           <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
             reason={notes.saving ? t("bots.saving_notes") : closeReason} side="below-end" onActivate={() => closing(notes.requestClose)}
             className={iconButtonClasses()}>
@@ -1395,7 +1387,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       searchContext: [folder, bot].filter(Boolean).join(" "),
       state: reports[task.task]?.allowAll ? `${t("safety.short.allow-all")} · ${stateLabel(state)}` : stateLabel(state),
       // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
-      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, numberOf(task.task), labels[task.task]?.name ?? null) : null,
+      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, numberOf(task.task), name) : null,
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
     };
   }));
@@ -1600,7 +1592,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           onVisible={setVisible}
           onReport={onReport}
-          onSaveChat={saveChat.save}
+          onSaveChat={(store, number) => saveChat.save(store, number, chatNameOf(task.task))}
           onStore={onStore}
         />
       ))}
@@ -1614,7 +1606,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           onSave={(row) => {
             if (!row.messages || row.unloaded === true) return;
             const messages = row.messages.map((m) => ({ ...m }));
-            if (row.source === "closed") saveChat.saveMessages(messages, Math.max(row.number, 1), row.explicitName ?? null);
+            if (row.source === "closed") saveChat.saveMessages(messages, Math.max(row.number, 1), row.name);
             else if (row.source === "imported-codex") saveChat.saveMessages(messages, 0, t("closed.imported_codex"), "Codex");
             else saveChat.saveMessages(messages, 0, t("closed.imported_claude_code"), "Claude Code");
           }}

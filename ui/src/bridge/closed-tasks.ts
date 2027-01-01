@@ -34,8 +34,6 @@ export type ClosedTask = {
   source: ClosedSource;
   number: number;
   name: string | null;
-  /** Only known for a close on this page. Disk history's name may instead be a display title. */
-  explicitName?: string;
   folder: string | null;
   /** Bot label available while this page remembers the closed task; not part of the stored entry. */
   bot?: string | null;
