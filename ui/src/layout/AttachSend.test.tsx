@@ -5,6 +5,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTaskStore } from "../bridge/store";
+import { queueOf } from "../bridge/queue";
 import { TaskOwner } from "../bridge/owner";
 import type { AttachRequest } from "../bridge/attach";
 import { Chat } from "../chat/Chat";
@@ -153,7 +154,7 @@ describe("a task's composer", () => {
   });
 
   it("blocks Send and Enter in the task composer for a model that cannot see pictures", async () => {
-    store.setState((s) => ({ taskInfo: s.taskInfo && { ...s.taskInfo, pictures: false } }));
+    store.setState((s) => ({ taskInfo: s.taskInfo && { ...s.taskInfo, model: "agent/claude-sonnet-5", provider: "claude_code", pictures: false } }));
     answer = async () => foundPicture();
     const user = userEvent.setup();
     chat();
@@ -162,8 +163,8 @@ describe("a task's composer", () => {
     expect(send()).toHaveAttribute("aria-disabled", "true");
     expect(send()).toHaveAccessibleDescription(en["attach.image_unsupported"]);
     const warning = within(send().closest<HTMLElement>("[data-composer]")!).getByRole("status", { name: en["attach.image_unsupported"] });
-    expect(warning).toHaveTextContent("gpt-6.2-sol can't see pictures. Switch to a model that can, or remove the picture.");
-    expect(warning.querySelector("bdi")).toHaveTextContent("gpt-6.2-sol");
+    expect(warning).toHaveTextContent("claude-sonnet-5 can't see pictures. Switch to a model that can, or remove the picture.");
+    expect(warning.querySelector("bdi")).toHaveTextContent(/^claude-sonnet-5$/);
     expect(warning.previousElementSibling).toHaveAttribute("data-attach-divider");
     expect(warning.compareDocumentPosition(message()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.keyboard("{Enter}");
@@ -172,6 +173,60 @@ describe("a task's composer", () => {
     expect(message()).toHaveValue("Describe this");
     expect(chips()).toEqual([picture.name]);
     expect(store.getState().messages).toEqual([]);
+  });
+
+  it.each([
+    { label: "a picture", entries: [picture], named: false, unreadable: false },
+    { label: "staged text", entries: [{ name: "outside.txt", nameOnly: false, id: "b".repeat(32), size: 10, preview: false }], named: false, unreadable: false },
+    { label: "a picture and a relative name", entries: [picture, ...files("notes.txt")], named: true, unreadable: false },
+    { label: "a name-only document", entries: [{ name: "document.pdf", nameOnly: true, size: 65 }], named: true, unreadable: true },
+  ])("keeps only relevant attachment explanations for $label", async ({ entries, named, unreadable }) => {
+    answer = async () => ({ ...found(), files: entries });
+    chat();
+    await userEvent.click(add());
+    const count = await screen.findByText(`${entries.length} file${entries.length === 1 ? "" : "s"}`);
+    expect(count).toHaveAttribute("data-file-count");
+    expect(count.closest('[aria-hidden="true"]')).toBeNull();
+    expect(count.parentElement?.classList.contains("sr-only")).toBe(!named);
+    expect(count.parentElement?.textContent?.includes(en["attach.image_note"])).toBe(!named && entries.some((entry) => entry === picture));
+    expect(count.parentElement?.textContent?.includes(en["attach.note"])).toBe(named);
+    expect(screen.queryByText(en["attach.name_only_long"]) !== null).toBe(unreadable);
+  });
+
+  it("says a full task is out of room, not that the selected picture is too large", async () => {
+    answer = async () => ({ ...found(), pictures: 1, reasons: { no_room: 1 } });
+    chat();
+    await userEvent.click(add());
+    expect(await screen.findByText(en["attach.refusal_no_room"])).toBeVisible();
+    expect(screen.queryByText(en["attach.refusal_too_large"])).not.toBeInTheDocument();
+    expect(screen.queryByText(en["attach.picture_title"])).not.toBeInTheDocument();
+    expect(chips()).toEqual([]);
+  });
+
+  it("Remove and Clear all release only the discarded rows' unshared staged IDs", async () => {
+    const entry = (id: string) => ({ ...picture, name: `${id}.png`, id: id.repeat(32) });
+    const removed = entry("a"), kept = entry("b"), active = entry("c"), putBack = entry("d"), draft = entry("e");
+    const queue = queueOf(store);
+    const user = userEvent.setup();
+    answer = async () => foundPicture(draft);
+    chat();
+    await user.click(add());
+    expect(chips()).toEqual([draft.name]);
+    act(() => {
+      store.getState().addUser("On the wire", "pending", undefined, undefined, { typed: "On the wire", list: [active] });
+      const refused = store.getState().addUser("Put back", "pending", undefined, undefined, { typed: "Put back", list: [putBack] });
+      store.getState().promptFate(refused, "not_sent");
+      queue.add("Discard first", [removed, kept, active, putBack, draft]);
+      queue.add("Keep until clear", [kept, active, putBack, draft]);
+      queue.pause("stopped");
+    });
+    const releases = () => invoke.mock.calls.flatMap(([command, args]) => command === "attach_files" && args?.request.op === "remove" ? [args] : []);
+    const released = (id: string) => ({ scope: "task:0000000000000001", request: { op: "remove", id } });
+    expect(releases()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Remove waiting message 1" }));
+    expect(releases()).toEqual([released(removed.id)]);
+    await user.click(screen.getByRole("button", { name: en["queue.clear"] }));
+    expect(releases()).toEqual([released(removed.id), released(kept.id)]);
   });
 
   it("sends the files with a /skill, and the bubble shows what was typed", async () => {
@@ -200,14 +255,17 @@ describe("the app", () => {
     }[];
     const rows: object[] = [];
     /** The host accepts the create in flight and lists its task, ready and connected. Returns its socket. */
-    const started = () => {
+    const started = (holdFirst = false) => {
       const index = rows.length;
       const request = creates().at(-1)!.request;
       act(() => management.frame({ type: "result", operation: "create", id: request, disposition: "accepted" }));
       rows.push({ task: ids[index], request, phase: "ready" });
       snapshot(rows);
       const socket = sockets.get(`ws://127.0.0.1:44125/task/${ids[index]}/ws`)!;
-      act(() => socket.onopen?.());
+      act(() => {
+        socket.onopen?.();
+        if (holdFirst) socket.frame({ type: "error", code: "events_lost" });
+      });
       act(() => socket.frame({ type: "task_info", folder: "~/shop", sandbox: null, model: "gpt-6.2-sol", provider: "chatgpt", skills: null, connectors: null, confined: true }));
       return socket;
     };
@@ -397,6 +455,73 @@ describe("the app", () => {
     answer = async () => found("next.txt");
     await user.click(add());
     expect(chips()).toEqual(["next.txt"]);
+  });
+
+  it("uses the short name shown by Home's model button in the picture warning", async () => {
+    const run = app();
+    const model = { id: "agent/claude-sonnet-5", provider: "claude_code", pictures: false };
+    run.snapshot([], { models: [model, { id: "chatgpt-codex/gpt-6.2-sol", provider: "chatgpt", pictures: true }], default_model: model.id });
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    expect(screen.getByRole("button", { name: /^Model: claude-sonnet-5,/ })).toBeVisible();
+    const warning = await screen.findByRole("status", { name: en["attach.image_unsupported"] });
+    expect(warning.querySelector("bdi")).toHaveTextContent(/^claude-sonnet-5$/);
+  });
+
+  it.each(["send", "recover"] as const)("uses the edited Home message and its files on %s", async (outcome) => {
+    const run = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    await sendFromHome(user, "Describe this image");
+    const socket = run.started(true);
+    const queue = await screen.findByRole("region", { name: /^Paused \(1\)/ });
+    expect(within(queue).getByRole("list", { name: en["attach.sent_list"] })).toHaveTextContent(picture.name);
+    await user.click(within(queue).getByRole("button", { name: "Edit waiting message 1" }));
+    expect(within(queue).getByRole("list", { name: en["attach.sent_list"] })).toHaveTextContent(picture.name);
+    const field = within(queue).getByRole("textbox", { name: "Waiting message 1" });
+    expect(field).toHaveValue("Describe this image");
+    const typed = "Read the sign in this image";
+    await user.clear(field);
+    await user.type(field, typed);
+    await user.click(within(queue).getByRole("button", { name: en["queue.save"] }));
+    expect(prompts(socket)).toHaveLength(0);
+    if (outcome === "send") {
+      await user.click(within(queue).getByRole("button", { name: en["queue.resume"] }));
+      await waitFor(() => expect(prompts(socket)).toHaveLength(1));
+      expect(prompts(socket)[0]).toMatchObject({ text: typed, file_ids: [picture.id], shown: { text: composeWithFiles(typed, [picture]) } });
+      const log = screen.getByRole("log");
+      expect(within(log).getByText(typed)).toBeVisible();
+      expect(within(log).queryByText("Describe this image")).not.toBeInTheDocument();
+      expect(within(log).getByRole("list", { name: en["attach.sent_list"] })).toHaveTextContent(picture.name);
+    } else {
+      vi.spyOn(socket, "send").mockImplementationOnce(() => { throw new Error("fixture write failed"); });
+      await user.click(within(queue).getByRole("button", { name: en["queue.resume"] }));
+      const card = await screen.findByRole("region", { name: en["notsent.title"] });
+      expect(within(card).getByText(typed)).toBeVisible();
+      await user.click(within(card).getByRole("button", { name: en["notsent.put"] }));
+      expect(message()).toHaveValue(typed);
+      expect(chips()).toEqual([picture.name]);
+      expect(prompts(socket)).toHaveLength(0);
+    }
+  });
+
+  it("removing the held Home row frees its promoted file and does not send it later", async () => {
+    const run = app();
+    const user = userEvent.setup();
+    await user.click(plusButton());
+    answer = async () => foundPicture();
+    await user.click(add());
+    await sendFromHome(user, "Discard this one");
+    const socket = run.started(true);
+    await user.click(await screen.findByRole("button", { name: "Remove waiting message 1" }));
+    expect(invoke).toHaveBeenCalledWith("attach_files", { scope: `task:${ids[0]}`, request: { op: "remove", id: picture.id } });
+    expect(prompts(socket)).toHaveLength(0);
+    run.snapshot([{ task: ids[0], request: run.creates()[0]!.request, phase: "failed" }]);
+    expect(document.querySelector("[data-not-sent]")).toBeNull();
   });
 
   it("promotes Home's staged files with the create and gives the next draft a fresh scope", async () => {

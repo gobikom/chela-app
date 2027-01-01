@@ -11,6 +11,7 @@
 import type { SafetyFailure, SafetyLevel, SandboxPreset } from "../protocol";
 import type { PromptDisplay } from "./store";
 import type { AttachedFile } from "./attach";
+import { composeWithFiles } from "../chat/files-prompt";
 
 export type Level = SafetyLevel;
 /** `first`: the message Home started the task with, with what its bubble shows. */
@@ -348,7 +349,13 @@ function apply(s: State, e: Event): State {
       return s.wanted && now && !satisfies(s.wanted, now) ? cancel(none) : { ...none, elsewhere: false };
     }
     case "edit": return e.id !== null && s.steer?.rowId === e.id ? s : { ...s, editing: e.id };
-    case "save": return s.steer?.rowId === e.id ? s : { ...s, editing: null, items: s.items.map((item) => (item.id === e.id && isMessage(item) ? { ...item, text: e.text } : item)) };
+    case "save": return s.steer?.rowId === e.id ? s : { ...s, editing: null, items: s.items.map((item) => {
+      if (item.id !== e.id || !isMessage(item)) return item;
+      const display = item.first?.display;
+      if (!display?.files) return { ...item, text: e.text };
+      const files = { ...display.files, typed: e.text, list: item.files };
+      return { ...item, text: e.text, first: { display: { ...display, text: composeWithFiles(e.text, item.files), files } } };
+    }) };
     // The first reason stands, except that a chela that has ended is what matters from then on.
     case "pause": return s.paused !== null && e.reason !== "ended" ? s : { ...s, paused: e.reason };
     case "asked": {

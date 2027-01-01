@@ -165,6 +165,7 @@ pub struct Found {
 }
 
 const TOO_LARGE: &str = "too_large";
+const NO_ROOM: &str = "no_room";
 const TOTAL_BYTES: &str = "total_bytes";
 const OUTSIDE_TEXT_TOO_LARGE: &str = "outside_text_too_large";
 const UNSUPPORTED: &str = "unsupported";
@@ -175,6 +176,7 @@ const TOO_MANY: &str = "too_many_pictures";
 fn refusal_code(refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::TooLarge => TOO_LARGE,
+        Refusal::NoRoom => NO_ROOM,
         Refusal::Unsupported => UNSUPPORTED,
         Refusal::TooManyPictures => TOO_MANY,
         _ => UNREADABLE,
@@ -737,11 +739,13 @@ pub async fn attach_files(
                 let cache = managed.prompt_files();
                 let mut found = Found::default();
                 match action {
-                    Request::Confirm { id } => found.files.push(scopes.confirm(
-                        &scope,
-                        &id,
-                        cache.as_deref().ok_or(FAILED)?,
-                    )?),
+                    Request::Confirm { id } => {
+                        match scopes.confirm(&scope, &id, cache.as_deref().ok_or(FAILED)?) {
+                            Ok(file) => found.files.push(file),
+                            Err(NO_ROOM) => found.refused(false, true, NO_ROOM),
+                            Err(reason) => return Err(reason),
+                        }
+                    }
                     Request::Discard { id } => scopes.discard(&scope, &id)?,
                     Request::Remove { id } => {
                         scopes.remove(&scope, &id, cache.as_deref().ok_or(FAILED)?)?

@@ -36,7 +36,7 @@ export function clipboardFiles(clipboard: DataTransfer): File[] {
   });
 }
 
-export const REFUSALS = ["too_large", "total_bytes", "outside_text_too_large", "unsupported", "convert_heic", "unreadable", "too_many_pictures"] as const;
+export const REFUSALS = ["too_large", "no_room", "total_bytes", "outside_text_too_large", "unsupported", "convert_heic", "unreadable", "too_many_pictures"] as const;
 export type Refusal = typeof REFUSALS[number];
 export type RefusalCounts = Partial<Record<Refusal, number>>;
 

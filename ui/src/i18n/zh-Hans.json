@@ -1971,6 +1971,7 @@
   "attach.outside_confirm_cancel": "取消",
   "attach.outside_confirm_attach_single": "添加文件",
   "attach.outside_confirm_attach_multiple": "添加这些文件",
+  "attach.refusal_no_room": "此任务没有空间再添加文件。请从草稿中移除文件、删除带有附件的待发送消息，或开始新任务。",
   "attach.refusal_too_large": "文件过大。请使用不超过 5 MiB 的文件，或将图片缩小至不超过 3200 万像素。",
   "attach.refusal_total_bytes": "一次添加的文件总大小不能超过 15 MiB。请每次少选一些文件。",
   "attach.refusal_outside_text_too_large": "任务文件夹之外的文本文件不得超过 100,000 字节。请缩短文件内容，或将文件放入任务文件夹后重新添加。",

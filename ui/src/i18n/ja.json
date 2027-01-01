@@ -1971,6 +1971,7 @@
   "attach.outside_confirm_cancel": "キャンセル",
   "attach.outside_confirm_attach_single": "ファイルを追加",
   "attach.outside_confirm_attach_multiple": "ファイルをまとめて追加",
+  "attach.refusal_no_room": "このタスクにはこれ以上ファイルを追加できません。下書きからファイルを外すか、ファイル付きの待機中のメッセージを削除するか、新しいタスクを開始してください。",
   "attach.refusal_too_large": "ファイルが大きすぎます。5 MiB 以下のファイルを使うか、画像を 3200 万画素以下に縮小してください。",
   "attach.refusal_total_bytes": "一度に追加できる合計は 15 MiB までです。一度に選ぶファイルを減らしてください。",
   "attach.refusal_outside_text_too_large": "作業フォルダ外のテキストは 100,000 バイトまでです。内容を短くするか、作業フォルダに入れてから追加し直してください。",

@@ -220,7 +220,7 @@ impl Cache {
             || total >= MAX_CACHE_FILES
             || total_used + bytes.len() > MAX_CACHE_BYTES
         {
-            return Err(Refusal::TooLarge);
+            return Err(Refusal::NoRoom);
         }
         let extension = content.picture.map_or("txt", Picture::extension);
         let mut random = [0; ID_LEN / 2];
@@ -1015,11 +1015,14 @@ mod tests {
             cache.add("a", "line", b"x", false).unwrap();
         }
         assert_eq!(
-            cache.add("a", "line", b"x", false).err(),
-            Some(Refusal::TooLarge)
+            cache.add("a", "image", &padded, true).err(),
+            Some(Refusal::NoRoom)
         );
         let other = cache.add("b", "line", b"x", false).unwrap();
         assert_eq!(cache.transfer("b", "a"), Err(Refusal::TooLarge));
         assert!(cache.resolve("b", &[other.id], None).is_ok());
+        cache.remove("a", &ids[0]).unwrap();
+        assert!(cache.add("a", "image", &padded, true).is_ok());
+        assert!(cache.resolve("a", &ids[1..], None).is_ok());
     }
 }

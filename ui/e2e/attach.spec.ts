@@ -231,7 +231,7 @@ test("a text-only model blocks picture sends until a picture-capable model is ch
   await input.fill("Explain the diagram");
   const warning = home.getByRole("status", { name: "This model can't look at pictures", exact: true });
   await expect(warning).toBeVisible();
-  await expect(warning.locator("p")).toHaveText("agent/claude-sonnet-5 can't see pictures. Switch to a model that can, or remove the picture.");
+  await expect(warning.locator("p")).toHaveText("claude-sonnet-5 can't see pictures. Switch to a model that can, or remove the picture.");
   const send = home.getByRole("button", { name: "Send", exact: true });
   await expect(send).toHaveAttribute("aria-disabled", "true");
   await expect(send).toHaveAccessibleDescription("This model can't look at pictures");

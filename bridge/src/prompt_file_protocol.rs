@@ -43,6 +43,7 @@ pub(crate) struct TaskFiles {
 pub enum Refusal {
     Unreadable,
     TooLarge,
+    NoRoom,
     Unsupported,
     TooManyPictures,
     ModelWithoutPictures,

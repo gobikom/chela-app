@@ -131,7 +131,7 @@ function waitForTail(store: TaskStore): Promise<void> | undefined {
   return wait;
 }
 
-function Panel({ task, number, state, folder, kept, onHide, token, open, canSendPrompt, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, firstPromptLevel, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
+function Panel({ task, number, state, folder, kept, onHide, token, open, canSendPrompt, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, firstPromptLevel, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onFirstPromptEdited, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -163,6 +163,7 @@ function Panel({ task, number, state, folder, kept, onHide, token, open, canSend
   onPutFirstPrompt: () => void;
   onDismissFirstPrompt: () => void;
   onFirstPromptFailed: () => void;
+  onFirstPromptEdited: (text: string, shown?: PromptDisplay) => void;
   firstPromptSent: boolean;
   firstPromptLevel?: SafetyLevel | null;
   firstPromptMessage: string | null;
@@ -313,6 +314,7 @@ function Panel({ task, number, state, folder, kept, onHide, token, open, canSend
               onDismissFirstPrompt={onDismissFirstPrompt}
               onPutFirstPrompt={onPutFirstPrompt}
               onFirstPromptFailed={onFirstPromptFailed}
+              onFirstPromptEdited={onFirstPromptEdited}
               firstPromptSent={firstPromptSent}
               firstPromptLevel={firstPromptLevel}
               firstPromptMessage={firstPromptMessage}
@@ -1633,6 +1635,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           boxEmpty={homeBoxEmpty}
           onPutFirstPrompt={() => putNoticeInBox(task.task)}
           onFirstPromptFailed={() => patchHeld(task.task, (now) => (now.failed ? now : { ...now, failed: true }))}
+          onFirstPromptEdited={(text, shown) => patchHeld(task.task, (now) => ({ ...now, text, shown }))}
           firstPromptMessage={held[task.task]?.message ?? null}
           onFirstPromptSent={(message) => patchHeld(task.task, (now) => (now.sent && now.message === message ? now : { ...now, sent: true, message }))}
           onFirstPromptDone={() => patchHeld(task.task, () => null)}

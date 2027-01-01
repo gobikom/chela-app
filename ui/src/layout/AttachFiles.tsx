@@ -16,6 +16,7 @@ import { Icon } from "../ui/icons";
 import { Notice } from "../ui/Notice";
 import { TipButton } from "../ui/Tooltip";
 import { basename, createErrorKey } from "./folder";
+import { modelLabel } from "./model-choice";
 import { otherModalOpen } from "./Palette";
 
 /** The files waiting in one composer, and the task folder their names are relative to. */
@@ -260,13 +261,15 @@ export function useAttachments({ folder, value, onChange, active, disabled, mess
     const confirmed = new Map<string, AttachedFile[]>();
     let failed = 0;
     let expired = false;
+    let noRoom = 0;
     try {
       for (const { id } of items) {
         const result = await attachFiles(atScope, { op: "confirm", id });
         if (result.kind === "found" && result.files.length > 0) {
           accepted.push(...result.files);
           confirmed.set(id, result.files);
-        } else if (result.kind === "pending_expired") expired = true;
+        } else if (result.kind === "found" && result.reasons?.no_room) noRoom += result.reasons.no_room;
+        else if (result.kind === "pending_expired") expired = true;
         else failed++;
       }
       if (!mounted.current || message.current !== forMessage || now.current.scope !== atScope || now.current.folder !== at) {
@@ -276,9 +279,10 @@ export function useAttachments({ folder, value, onChange, active, disabled, mess
       const order = batch.order.flatMap((file) => file.id?.startsWith("pending-") ? confirmed.get(file.id) ?? [] : [file]);
       const taken = append(at, atScope, accepted, order);
       setAdded(taken.added);
-      if (failed || expired || taken.over) setRefused((previous) => {
+      if (failed || expired || noRoom || taken.over) setRefused((previous) => {
         const old = previous?.folder === at ? previous : nothing(at);
-        return { ...old, expired: old.expired || expired, problem: failed ? "failed" : old.problem, over: old.over + taken.over };
+        return { ...old, expired: old.expired || expired, problem: failed ? "failed" : old.problem, over: old.over + taken.over,
+          reasons: noRoom ? { ...old.reasons, no_room: (old.reasons.no_room ?? 0) + noRoom } : old.reasons };
       });
     } finally {
       setConfirmingOutside((held) => held === batch ? null : held);
@@ -491,6 +495,7 @@ export function FileChips({ attach, compact = false }: { attach: Attach; /** An 
     });
   };
   const { elsewhere } = attach;
+  const hasFileNote = !compact && attach.files.some((file) => file.id === undefined);
   const removeElsewhere = () => {
     const box = line.current?.closest("[data-composer]");
     attach.removeElsewhere();
@@ -512,8 +517,8 @@ export function FileChips({ attach, compact = false }: { attach: Attach; /** An 
           <ul aria-label={t("attach.list")} className={`m-0 ${compact ? "hidden" : "flex"} max-h-[4.75rem] list-none flex-wrap items-center gap-1.5 overflow-y-auto p-0`}>
             {attach.files.map((file, index) => <AddedFile key={file.id ?? `name:${file.name}`} file={file} previewToken={attach.previewToken} onRemove={() => remove(file, index)} />)}
           </ul>
-          {/* The count says there are more than the list shows. */}
-          <p className="m-0 text-xs text-muted"><span data-file-count className="font-semibold">{t("attach.count", { count: attach.files.length })}</span>{!compact && <> · {t(attach.files.some(isImageAttachment) ? "attach.image_note" : "attach.note")}</>}</p>
+          {/* Keep the count visible when the chip list is compact, and available to screen readers even without a note. */}
+          <p className={compact || hasFileNote ? "m-0 text-xs text-muted" : "sr-only"}><span data-file-count className="font-semibold">{t("attach.count", { count: attach.files.length })}</span>{hasFileNote ? <> · {t("attach.note")}</> : !compact && attach.files.some(isImageAttachment) && <> · {t("attach.image_note")}</>}</p>
           {!compact && attach.files.some((file) => file.nameOnly) && <p className="m-0 text-xs text-warn">{t("attach.name_only_long")}</p>}
         </div>
       )}
@@ -536,7 +541,7 @@ export function AttachmentModelWarning({ attach }: { attach: Pick<Attach, "image
   if (!attach.imageBlocked) return null;
   return <Notice tone="warn" role="status" aria-label={t("attach.image_unsupported")} data-attachment-model-warning
     action={attach.onChooseModel && <Button variant="secondary" size="sm" onClick={attach.onChooseModel}>{t("attach.image_choose_model")}</Button>}>
-    <p className="m-0">{attach.modelName ? isolatedText(t("attach.image_model_warning", { model: DATA_MARK }), attach.modelName)
+    <p className="m-0">{attach.modelName ? isolatedText(t("attach.image_model_warning", { model: DATA_MARK }), modelLabel(attach.modelName))
       : <>{t("attach.image_unsupported")}. {t("attach.image_unsupported_body")}</>}</p>
   </Notice>;
 }

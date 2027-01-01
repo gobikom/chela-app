@@ -19,7 +19,7 @@ import { neverSent, savedPromptNotice } from "../bridge/closed-tasks";
 import { useOwner, useOwnerStore } from "../bridge/owner";
 import { useSection } from "../layout/AppShell";
 import { AttachContext, AttachmentModelWarning, AttachNotices, DropOverlay, FileChips, NO_ATTACHMENTS, SentFiles, useAttachments, type Attachments } from "../layout/AttachFiles";
-import type { AttachedFile } from "../bridge/attach";
+import { attachFiles, type AttachedFile } from "../bridge/attach";
 import { composeWithFiles, hasPromptFileIds, promptWithFiles } from "./files-prompt";
 import { COMPOSER_BOX, ComposerAttachmentDivider, SendGlyph } from "../layout/Composer";
 import { NotSentCard } from "../layout/NotSent";
@@ -397,7 +397,7 @@ function DraftKeeper({ keep }: { keep: { current: ((text: string) => void) | nul
   return null;
 }
 
-export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, attachmentScope, previewToken, showStopHint = true, startFailed = false, bar, firstPrompt = null, firstPromptDisplay, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptLevel = null, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed }: {
+export function Chat({ client, composerId = "composer-input", interactive = true, visible = true, taskScoped = false, attachmentScope, previewToken, showStopHint = true, startFailed = false, bar, firstPrompt = null, firstPromptDisplay, firstPromptFailed = false, boxEmpty = true, firstPromptWritten = false, onPutFirstPrompt, onDismissFirstPrompt, firstPromptSent = false, firstPromptLevel = null, firstPromptMessage = null, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onFirstPromptEdited }: {
   client: Pick<Client, "send" | "sendPrompt" | "retry">;
   attachmentScope?: string;
   previewToken?: string;
@@ -418,6 +418,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   /** The bridge definitely did not take the message: the task's view shows it in a "Message not sent" card. */
   firstPromptFailed?: boolean;
   onFirstPromptFailed?: () => void;
+  onFirstPromptEdited?: (text: string, display?: PromptDisplay) => void;
   /** The box "Put in message box" fills is Home's (a failed task cannot take messages): empty, and the action. */
   boxEmpty?: boolean;
   onPutFirstPrompt?: () => void;
@@ -690,10 +691,12 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       if (interactive) queue.step(sender);
     }
   }, [firstPrompt, firstPromptDisplay, firstPromptLevel, firstPromptSent, firstPromptFailed, connection, stopped, online, interactive, queue, sender, onFirstPromptFailed]);
+  const firstWireText = (item: MessageItem) => promptWithFiles(item.text, item.files);
   const writeFirst = (item: MessageItem): string | null => {
     const display = item.first!.display;
-    const staged = display?.files && hasPromptFileIds(display.files.list);
-    const sent = client.sendPrompt ? client.sendPrompt(item.text, display, undefined, item.limit, item.promptId) : !staged && client.send({ type: "prompt", text: item.text });
+    const text = firstWireText(item);
+    const staged = hasPromptFileIds(item.files);
+    const sent = client.sendPrompt ? client.sendPrompt(text, display, undefined, item.limit, item.promptId) : !staged && client.send({ type: "prompt", text });
     if (sent !== true) { onFirstPromptFailed?.(); return null; }
     if (client.sendPrompt) {
       const id = owner.getState().messages.at(-1)!.id;
@@ -1034,7 +1037,17 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         {/* A waiting approval needs the room, so the refusals step aside until it is answered. */}
         <div data-refusals className={cards.length > 0 ? "hidden" : attach.refused ? "flex min-h-14 flex-col px-3" : undefined}><AttachNotices attach={attach} showModelWarning={false} /></div>
         </div>
-        <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} steerId={queueState.steer?.rowId} canSteer={canSteer} onSteer={steer} />
+        <QueuePanel composer={composerId} fits={fits} compact={cards.length > 0} steerId={queueState.steer?.rowId} canSteer={canSteer} onSteer={steer}
+          onSave={(item) => {
+            if (item.first) onFirstPromptEdited?.(firstWireText(item), item.first.display);
+          }}
+          onDiscard={({ first, fileIds }) => {
+            if (first) onDismissFirstPrompt?.();
+            if (!attachmentScope) return;
+            for (const id of fileIds) {
+              if (!attachments.files.some((file) => file.id === id)) void attachFiles(attachmentScope, { op: "remove", id });
+            }
+          }} />
         <ComposerPrimitive.Root data-composer className={`m-3 shrink-0 ${COMPOSER_BOX}`} onKeyDownCapture={(event) => {
           if (attachmentsBlocked && (event.target as HTMLElement).id === composerId && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();

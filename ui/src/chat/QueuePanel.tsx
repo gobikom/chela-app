@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { useTranslation } from "react-i18next";
 import { useStore } from "zustand";
 import { useOwner, useOwnerStore } from "../bridge/owner";
-import { queueOf, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
+import { queueOf, type Discarded, type MessageItem, type ModelItem, type Queue, type QueueState, type Sender } from "../bridge/queue";
 import { firstMessage, safetyLine, same, type Level } from "../bridge/queue-reducer";
 import { SentFiles } from "../layout/AttachFiles";
 import { modelLabel } from "../layout/model-choice";
@@ -67,7 +67,7 @@ export function useQueueRunner(send: Sender, ready: boolean, online: boolean, bl
 }
 
 /** Above the message box: what waits to be sent, in order, with what can be done about it. */
-export function QueuePanel({ composer, fits, compact = false, steerId, canSteer, onSteer }: {
+export function QueuePanel({ composer, fits, compact = false, steerId, canSteer, onSteer, onDiscard, onSave }: {
   composer: string;
   /** False says why and keeps the edit open. */
   fits: (item: MessageItem, text: string) => boolean;
@@ -76,6 +76,8 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
   steerId?: string;
   canSteer?: (id: string) => boolean;
   onSteer?: (id: string) => void;
+  onDiscard?: (discarded: Discarded) => void;
+  onSave?: (item: MessageItem) => void;
 }) {
   const { t } = useTranslation();
   const queue = useQueue();
@@ -143,7 +145,8 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
     focusNext.current = "composer";
     cleared.current = clearAsk;
     setClearAsk(false);
-    queue.clear();
+    const discarded = queue.clear();
+    onDiscard?.(discarded);
   };
   // The page under the question takes no focus until the question is gone, which is after the layout effect above.
   useEffect(() => {
@@ -167,14 +170,20 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
     const near = rows[at + 1] ?? rows[at - 1];
     focusNext.current = near ? { row: near, action: "remove" } : "composer";
     if (id === "safety") actions?.send({ type: "cancel_safety" });
-    else queue.remove(id);
+    else {
+      const discarded = queue.remove(id);
+      onDiscard?.(discarded);
+    }
   };
   const finish = (id: string, text?: string) => {
     const item = items.find((row): row is MessageItem => row.id === id && row.kind === "message");
     if (text !== undefined && item && !fits(item, text)) return;
     focusNext.current = { row: id, action: "edit" };
     if (text === undefined) queue.edit(null);
-    else queue.save(id, text);
+    else {
+      const saved = queue.save(id, text);
+      if (saved) onSave?.(saved);
+    }
   };
   let number = 0;
 

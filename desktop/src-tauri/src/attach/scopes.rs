@@ -1,7 +1,7 @@
 //! Host authority for attachment scopes and unconfirmed outside bytes.
 use super::{
-    FAILED, Found, OUTSIDE_TEXT_TOO_LARGE, Snapshot, UNREADABLE, attached, base_name, hex_id,
-    picture, refusal_code,
+    FAILED, Found, NO_ROOM, OUTSIDE_TEXT_TOO_LARGE, Snapshot, UNREADABLE, attached, base_name,
+    hex_id, picture, refusal_code,
 };
 use chela_bridge::folder::DirId;
 use chela_bridge::prompt_files::{self, Cache, MAX_PROMPT_FILES, MAX_TEXT_BYTES, Refusal};
@@ -335,7 +335,13 @@ impl Scopes {
         let snapshot = state.take_pending(scope, id)?;
         let file = cache
             .add(scope, &snapshot.name, &snapshot.bytes, false)
-            .map_err(|_| FAILED)?;
+            .map_err(|why| {
+                if why == Refusal::NoRoom {
+                    NO_ROOM
+                } else {
+                    FAILED
+                }
+            })?;
         Ok(attached(file, snapshot.display))
     }
 

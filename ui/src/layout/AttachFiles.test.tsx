@@ -245,6 +245,17 @@ describe("Add files", () => {
     expect(notice("outside")).toBeNull();
   });
 
+  it("reports no room when consent is given but the task's file quota is full", async () => {
+    host(async (_command, { request }) => request.op === "dialog" ? { ...found(), pending: [pendingText] }
+      : { ...found(), outside: 1, reasons: { no_room: 1 } });
+    render(<Harness folder="~/Work" />);
+    fireEvent.click(add());
+    const question = await screen.findByRole("region", { name: "Add outside.txt from outside this task's folder?" });
+    fireEvent.click(within(question).getByRole("button", { name: "Add file" }));
+    expect(await screen.findByText(en["attach.refusal_no_room"])).toBeVisible();
+    expect(screen.queryByText(en["attach.failed"])).not.toBeInTheDocument();
+  });
+
   it("keeps the notices when a chip is removed", async () => {
     host(async () => ({ ...found("a.txt", "b.txt"), pictures: 1 }));
     render(<Harness folder="~/Work" />);

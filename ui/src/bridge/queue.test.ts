@@ -613,6 +613,21 @@ describe("a message written where it would run looser than its limit", () => {
     expect(log).toEqual(["a", "a"]);
   });
 
+  it("keeps staged files through a Safety return until the returned row is explicitly discarded", () => {
+    const files = [{ id: "a".repeat(32), name: "image.png", nameOnly: false }];
+    send = { ...send, message: (item) => {
+      expect(item.files).toEqual(files);
+      return task.getState().addUser(item.text, "pending", undefined, undefined, { typed: item.text, list: item.files });
+    } };
+    queue.add("caption", files);
+    end(); step();
+    const first = task.getState().messages.at(-1)!;
+    task.getState().promptFate(first.id, "over_limit");
+    const row = messages()[0]!;
+    expect(row).toMatchObject({ files, bounced: true });
+    expect(queue.remove(row.id).fileIds).toEqual([files[0]!.id]);
+  });
+
   it("keeps the prompt id through a Safety return and the second write", () => {
     add("original");
     const { id, promptId } = messages()[0]!;
