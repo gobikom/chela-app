@@ -94,7 +94,8 @@ export function Skills({ showNames = SHOW_SKILL_NAMES }: { showNames?: boolean }
         <p className="min-w-0 text-13 text-muted">{t("skills.intro")}</p>
         {imp.supported && <ImportSkillButton imp={imp} />}
       </div>
-      {imp.supported && <ImportSkillNotice imp={imp} onSwitch={toSwitch} />}
+      {/* Always mounted, so its live region is there empty before a result is placed in it. */}
+      <ImportSkillNotice imp={imp} onSwitch={toSwitch} />
       {imp.supported && <ImportSkillSheet imp={imp} listing={sw?.listing ?? null} />}
       <h2 className={SECTION}>{t("skills.this_task")}</h2>
       <Card size="sm">

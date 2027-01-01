@@ -54,6 +54,8 @@ export type ClosedTask = {
   unsaved?: true;
   /** Kept from the safety copy of a chat that was still open when the app closed (#488): the row and the chat say so. */
   recovered?: true;
+  /** A restored chat that was too long to keep: it is not shown as a restored chat, only says why it is empty. */
+  recoveredTooLong?: true;
 };
 
 const encoder = new TextEncoder();
@@ -82,7 +84,7 @@ function bytes(messages: readonly { text: string }[]): number {
   return total;
 }
 
-export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "unsaved" | "unloaded" | "recovered"> & { messages: readonly Message[]; closedAt?: number };
+export type ClosedInput = Omit<ClosedTask, "messages" | "closedAt" | "source" | "importId" | "origin" | "unsaved" | "unloaded" | "recovered" | "recoveredTooLong"> & { messages: readonly Message[]; closedAt?: number };
 
 export type ClosedTasks = {
   subscribe: (listener: () => void) => () => void;

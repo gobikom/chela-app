@@ -9,7 +9,7 @@ export const POLL_MS = 2000;
  * One read at a time. A read that fails keeps the last good value, sets `problem` and, if that value was still moving, tries again.
  */
 export function usePolled<T>(load: () => Promise<T | Failed>, again: (value: T) => boolean) {
-  const [state, setState] = useState<{ value: T | null; problem: Problem | null }>({ value: null, problem: null });
+  const [state, setState] = useState<{ value: T | null; problem: Problem | null; read: number }>({ value: null, problem: null, read: 0 });
   const latest = useRef({ load, again });
   latest.current = { load, again };
   const run = useRef<() => void>(() => {});
@@ -28,8 +28,8 @@ export function usePolled<T>(load: () => Promise<T | Failed>, again: (value: T) 
       reading = false;
       if (!alive) return;
       if (asked) { asked = false; void read(); return; }
-      if (failed(reply)) setState({ value: good, problem: reply.problem });
-      else { good = reply; setState({ value: reply, problem: null }); }
+      if (failed(reply)) setState((now) => ({ value: good, problem: reply.problem, read: now.read + 1 }));
+      else { good = reply; setState((now) => ({ value: reply, problem: null, read: now.read + 1 })); }
       if (moving() && document.visibilityState !== "hidden") timer = setTimeout(() => void read(), POLL_MS);
     };
     run.current = () => void read();

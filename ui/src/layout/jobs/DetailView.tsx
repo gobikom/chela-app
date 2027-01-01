@@ -57,9 +57,12 @@ export function DetailView({ id }: { id: string }) {
   const { t, i18n } = useTranslation();
   const { go, draft, refresh, seenRefusals } = useJobLists();
   const blocked = useBlocked();
-  const { value: list, problem, reload } = usePolled(() => jobListDetail(id), moving);
+  const { value: list, problem, read, reload } = usePolled(() => jobListDetail(id), moving);
+  const lastRead = useRef(read);
+  lastRead.current = read;
   const [ask, setAsk] = useState<Ask | null>(null);
   const [acting, setActing] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [refused, setRefused] = useState<ProblemCode | null>(null);
   const alive = useRef(true);
   useEffect(() => {
@@ -92,8 +95,15 @@ export function DetailView({ id }: { id: string }) {
     pressed.current = true;
     setForgiven(false);
     seenRefusals.current.delete(id);
+    setStarting(true);
     void act(() => continueJobList(id, notifyLang(i18n.language)));
   };
+  // Continue is on its way until chela has answered and the list has been read again, whatever that read says: a run that
+  // ended at once is a stopped list again.
+  const readBefore = useRef<unknown>(null);
+  useEffect(() => {
+    if (starting && !acting && read !== readBefore.current) setStarting(false);
+  }, [starting, acting, read]);
 
   /** One action at a time; the list is read again after it, whatever it said. */
   const act = async (action: () => Promise<Failed | null>, then?: () => void) => {
@@ -104,7 +114,9 @@ export function DetailView({ id }: { id: string }) {
     if (!alive.current) return;
     setActing(false);
     setAsk(null);
+    readBefore.current = lastRead.current;
     if (failure) {
+      setStarting(false);
       setRefused(failure.problem);
       // The one refusal with a way past it: asked as a second question.
       if (failure.problem === "not_confirmed") setAsk({ kind: "anyway" });
@@ -148,6 +160,7 @@ export function DetailView({ id }: { id: string }) {
   const counted = count(list.jobs, "unknown") === 0;
   const doneTitle = counted ? t("jobs.done.title", { d: done, f: bad }) : t("jobs.lists.finished");
   const stopped = list.driver === "none" && (list.state === "stopped" || list.state === "waiting");
+  const startingUp = starting && stopped;
   const progress = t("jobs.run.progress", { n: done, m: total });
   // A list's folder can't be changed, so a refused Continue has its own words, whether the app or chela refused.
   const runProblem = cantContinue ? "folder_settings" : list.runProblem === "folder_settings" ? null : list.runProblem;
@@ -205,8 +218,8 @@ export function DetailView({ id }: { id: string }) {
           <Problem>{t(`jobs.run.${runProblem}`)}</Problem>
         </div>
       )}
-      {(list.driver === "starting" || list.driver === "stopping") && (
-        <p role="status" className="m-0 text-13 text-muted">{t(list.driver === "starting" ? "jobs.run.starting" : "jobs.run.stopping")}</p>
+      {(startingUp || list.driver === "starting" || list.driver === "stopping") && (
+        <p role="status" className="m-0 text-13 text-muted">{t(list.driver === "stopping" ? "jobs.run.stopping" : "jobs.run.starting")}</p>
       )}
       {waiting > 0 && (
         <Notice tone="warn" role="status">
@@ -214,7 +227,7 @@ export function DetailView({ id }: { id: string }) {
           <span>{t("jobs.ok.no_allow")}</span>
         </Notice>
       )}
-      {stopped && (
+      {stopped && !startingUp && (
         <Notice tone="info" title={t(list.stopCause === "closed" ? "jobs.re.title" : list.stopCause === "stopped" ? "jobs.re.title_stopped" : "jobs.re.title_ended")}>
           {!cantContinue && <span>{t(interrupted ? "jobs.re.body" : "jobs.re.body_rest")}</span>}
           <div className="mt-1 flex flex-wrap gap-2">
@@ -237,7 +250,7 @@ export function DetailView({ id }: { id: string }) {
           <Button variant="secondary" className="mt-1 self-start" onClick={() => setAsk({ kind: "drop" })}>{t("jobs.re.drop")}</Button>
         </Notice>
       )}
-      {list.state === "unknown" && list.driver === "none" && (
+      {list.state === "unknown" && list.driver === "none" && runProblem === null && refused !== "start_failed" && (
         <Notice tone="info" title={t("jobs.lists.unknown")}>
           <Button variant="secondary" className="mt-1 self-start" onClick={reload}>{t("status.retry")}</Button>
         </Notice>

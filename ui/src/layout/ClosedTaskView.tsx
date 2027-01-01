@@ -128,11 +128,15 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
   const scroller = useRef<HTMLDivElement>(null);
   const searching = useRef(false);
   useEffect(() => { heading.current?.focus(); }, [task.id]);
-  // Open at the newest message (#507), as the live chat does. Only when the chat changes, so Find and a refresh keep their place.
+  // Open at the newest message (#507), as the live chat does, once its text is there. Only once per chat, so Find and a refresh keep their place.
+  const scrolledFor = useRef<string | null>(null);
   useEffect(() => {
+    if (load !== undefined || scrolledFor.current === task.id) return;
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [task.id]);
+    if (!el) return;
+    scrolledFor.current = task.id;
+    el.scrollTop = el.scrollHeight;
+  }, [task.id, load, task.messages]);
   // Esc is Back from anywhere (focus may be on the body), unless a popover, dialog, menu or the palette owns the key,
   // or the find bar is open (its field closes the bar and stops the key first; with focus elsewhere Esc does nothing).
   const back = useRef(onBack);
@@ -203,6 +207,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
         <p role="status" data-closed-remove-failed className={removeFailed ? "m-0 text-13 text-warn" : "sr-only"}>{removeFailed ? t("closed.remove_failed") : ""}</p>
         {task.truncated === true && <p className="text-13 text-muted" data-closed-truncated>{t("closed.imported_truncated")}</p>}
         {task.cut === true && <p className="text-13 text-muted" data-closed-cut>{t("closed.cut")}</p>}
+        {task.recoveredTooLong === true && <p className="text-13 text-muted" data-closed-too-long-crash>{t("recover.too_long")}</p>}
         {/* A chat kept from when the app closed (#488): what was kept, and what was not. Static text, no focus move; the last reply keeps its own "may be incomplete" line. */}
         {task.recovered === true && (
           <Notice data-recover-chat-notice as="section" tone="info" icon="info" title={t("recover.chat_title")}>

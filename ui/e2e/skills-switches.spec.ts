@@ -83,7 +83,7 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(panel.getByRole("switch", { name: "review-pr" })).toHaveAccessibleDescription("On");
     await expect(panel.getByText("Always on")).toHaveCount(2);
     await expect(panel.getByRole("button", { name: "Remove from list" })).toHaveCount(2);
-    await expect(panel.getByText("2 skills aren't shown because their names can't be used, so they can't be turned on or off here.")).toBeVisible();
+    await expect(panel.getByText(/2 skills aren't shown because their names can't be used, so they can't be turned on or off here\. Rename their files or folders/)).toBeVisible();
     // No sideways scroll at 960 px.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await axe();

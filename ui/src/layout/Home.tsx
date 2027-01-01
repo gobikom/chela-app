@@ -264,13 +264,8 @@ function ImportedLabel({ task }: { task: ClosedTask }) {
 }
 
 /** Tasks closed this session (#348). Names and folders get the same unsafe-name handling and clipping as open rows. */
-/** A time the formatter can show; a value a `Date` cannot hold (it would throw) shows as nothing. */
-function shown(format: Intl.DateTimeFormat, ms: number): string {
-  return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? format.format(ms) : "";
-}
-
 /**
- * When a restored chat was last active: the time alone when that was today, otherwise the date and the time (#547), both in the
+ * When a chat was last active: the time alone when that was today, otherwise the date and the time (#547, #549), both in the
  * person's language. A value a `Date` cannot hold shows as nothing.
  */
 function useLastActive(): (ms: number) => string {
@@ -329,8 +324,7 @@ function RestoredBanner({ chats, onOpen, onDismiss }: { chats: readonly ClosedTa
 }
 
 function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { tasks: readonly ClosedTask[]; onOpen?: (id: TaskId) => void; kept: boolean; notices?: HistoryNotices; onDismissNotice?: () => void }) {
-  const { t, i18n } = useTranslation();
-  const time = useMemo(() => new Intl.DateTimeFormat(i18n.language, { timeStyle: "short" }), [i18n.language]);
+  const { t } = useTranslation();
   const lastActive = useLastActive();
   return (
     <section aria-labelledby="closed-tasks-title" data-home-closed className="flex flex-col gap-2">
@@ -354,7 +348,7 @@ function ClosedTasksList({ tasks, onOpen, kept, notices, onDismissNotice }: { ta
                   {task.recovered === true && <span className="text-xs text-muted" data-recovered-note>{t("recover.row_note")}</span>}
                 </span>
                 {task.source !== "closed" && importedParts(task).title !== null && <Badge tone="neutral" className="shrink-0" data-closed-source>{t(task.source === "imported-codex" ? "chat.codex" : "chat.claude_code")}</Badge>}
-                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.recovered === true ? "recover.last_active" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: task.recovered === true ? lastActive(task.closedAt) : shown(time, task.closedAt) })}</span>
+                <span className="shrink-0 whitespace-nowrap text-13 text-muted">{t(task.recovered === true ? "recover.last_active" : task.source === "closed" ? "home.closed.at" : "home.closed.imported_at", { time: lastActive(task.closedAt) })}</span>
                 {task.unsaved && <Badge tone="warn" className="shrink-0">{t("closed.unsaved")}</Badge>}
                 <Badge tone="accent" className="shrink-0">{t("home.closed.open")}</Badge>
               </button>

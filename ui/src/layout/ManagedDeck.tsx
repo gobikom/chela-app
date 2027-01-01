@@ -66,6 +66,14 @@ const targetOf = (bot: Bot): BotTarget => ({ folder: bot.folder, sandbox: "works
 const noPreview = () => {};
 const sameBot = (a: Bot | undefined, b: Bot) => a !== undefined && a.name === b.name && a.emoji === b.emoji && a.folder === b.folder && a.model === b.model;
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
+// A chat that had messages before this page loaded is still open after a reload; only that fact is kept here.
+const OPEN_CHAT_KEY = "chela.open-chat-messages.";
+function hadMessagesBefore(task: TaskId): boolean {
+  try { return sessionStorage.getItem(OPEN_CHAT_KEY + task) === "1"; } catch { return false; }
+}
+function rememberMessages(task: TaskId): void {
+  try { sessionStorage.setItem(OPEN_CHAT_KEY + task, "1"); } catch { /* private storage is not required */ }
+}
 
 /** Gives AI services (drawn by TaskView) the selected task's store; with no task there is none. */
 function VisibleTask({ store, children }: { store: TaskStore | null; children: ReactNode }) {
@@ -130,7 +138,7 @@ function waitForTail(store: TaskStore): Promise<void> | undefined {
   return wait;
 }
 
-function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, firstPromptLevel, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
+function Panel({ task, number, state, folder, kept, onHide, token, open, canSendPrompt, selected, initial, isBot, botName, closeReason, firstPrompt, firstPromptDisplay, firstPromptSent, firstPromptFailed, firstPromptWritten, firstPromptLevel, boxEmpty, allNotStarted, onPutFirstPrompt, onDismissFirstPrompt, firstPromptMessage, onFirstPromptSent, onFirstPromptDone, onFirstPromptFailed, onClose, onVisible, onReport, onSaveChat, onStore }: {
   task: ManagedTask;
   /** The task's 1-based position, for the close button's name. */
   number: number;
@@ -170,6 +178,8 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
   onClose: () => void;
   /** Reports this task's store while it is the selected one, so AI services can read the visible task. */
   onVisible: (update: (current: TaskStore | null) => TaskStore | null) => void;
+  /** The app keeps closed chats, so one that looks empty after a reload can say where its messages are. */
+  kept: boolean;
   /** Reports this task (null on unmount). Must be a stable callback. */
   onReport: (id: TaskId, report: TaskReport | null) => void;
   /** Saves this task's chat as a Markdown file (#346). */
@@ -183,6 +193,9 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
   const { labels } = useTaskLabels();
   const [store] = useState(createTaskStore);
   useLayoutEffect(() => { onStore(task.task, store); }, [onStore, task.task, store]);
+  const messageCount = useZustand(store, (s) => s.messages.length);
+  const [reopened] = useState(() => hadMessagesBefore(task.task));
+  useEffect(() => { if (messageCount > 0) rememberMessages(task.task); }, [messageCount, task.task]);
   const [client, setClient] = useState<Client | null>(null);
   const notes = useSaveNotesClose({ client, store, isBot, closeReason, close: onClose });
   // Closing with messages waiting asks first: they are never sent.
@@ -283,7 +296,11 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
         <p role="status" className={notes.saving ? "shrink-0 px-5 py-1.5 text-sm text-muted" : "sr-only"}>{notes.saving ? t("bots.saving_notes") : ""}</p>
         {notes.notSaved && <p role="alert" className="shrink-0 px-5 py-1.5 text-sm text-warn">{t("bots.notes_not_saved")}</p>}
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,3fr)_minmax(0,2fr)] max-[720px]:grid-cols-1 max-[720px]:grid-rows-[minmax(18rem,3fr)_minmax(12rem,2fr)] max-[720px]:overflow-y-auto">
-          <section className="min-h-0">
+          <section className="flex min-h-0 flex-col">
+            {kept && reopened && messageCount === 0 && !startupFailed(task.phase) && (
+              <p className="m-0 shrink-0 px-4 pt-3 text-center text-13 text-muted" data-chat-reload-note>{t("chat.still_open")}</p>
+            )}
+            <div className="min-h-0 flex-1">
             <Chat
               client={ready ? (client ?? offline) : offline}
               composerId={composerId}
@@ -307,6 +324,7 @@ function Panel({ task, number, state, folder, onHide, token, open, canSendPrompt
               onFirstPromptSent={onFirstPromptSent}
               onFirstPromptDone={onFirstPromptDone}
             />
+            </div>
           </section>
           <Workspace client={ready ? client : null} />
         </div>
@@ -407,7 +425,8 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const startFolders = useRef(new Map<string, string>());
   const [folderByTask, setFolderByTask] = useState<Record<TaskId, string>>({});
   // A task keeps its number while the app runs (#368); the tab order is a separate matter.
-  const numberOf = useTaskNumbers(tasks);
+  const [keptNumbers, setKeptNumbers] = useState<Record<TaskId, number>>({});
+  const numberOf = useTaskNumbers(tasks, keptNumbers);
   // Held per task, owned by that task id and nothing else: a later create, or any draft, can never overwrite it.
   // `sent`: the task's socket took it (written, not yet receipted). `failed`: no receipt will come: shown as a card, as
   // "not sent" when it was never written, or as "may not have been received" when it was. A held copy never blocks Home.
@@ -443,7 +462,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // New task and Close wait for any command, a preferences save included (one command at a time).
   const busy = inFlight || saving || savingBots;
   // Per-task report (attention, tab state, changed files, folder), sent by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
-  const { labels } = useTaskLabels();
+  const { labels, update: updateLabel } = useTaskLabels();
+  const labelsNow = useRef(labels);
+  labelsNow.current = labels;
+  const updateLabelNow = useRef(updateLabel);
+  updateLabelNow.current = updateLabel;
   const onReport = useCallback((id: TaskId, next: TaskReport | null) => {
     setReports((all) => {
       const now = all[id];
@@ -588,8 +611,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   }, [create, safetyMode, preset, modelChoice.sendId, askAvailable, ask]);
   const onContinueChip = useCallback((row: TaskId, chip: string | null, outsideHome: boolean) => setChatFolders((all) =>
     all[row]?.chip === chip && all[row]?.outsideHome === outsideHome ? all : { ...all, [row]: { chip, outsideHome } }), []);
-  const onContinueTask = useCallback((id: TaskId, folder: string | null) => {
+  const onContinueTask = useCallback((id: TaskId, folder: string | null, kept: { number: number; name: string | null }) => {
     if (folder !== null && !spoofable(folder)) setFolderByTask((all) => ({ ...all, [id]: basename(folder) }));
+    if (kept.number > 0) setKeptNumbers((all) => (all[id] === kept.number ? all : { ...all, [id]: kept.number }));
+    if (kept.name !== null && !unsafeName(kept.name) && labelsNow.current[id]?.name !== kept.name) updateLabelNow.current(id, { name: kept.name });
   }, []);
   const onContinueReady = useCallback((id: TaskId, row: TaskId) => {
     setCarrying(null);
@@ -1510,6 +1535,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         <Panel
           key={task.task}
           task={task}
+          kept={history.kept}
           token={token}
           open={open}
           canSendPrompt={canSendPrompt}

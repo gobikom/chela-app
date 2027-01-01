@@ -84,6 +84,21 @@ it("keeps saying that an unconfirmed message may be sent twice, also once the li
   expect(screen.getByText(line)).toBeVisible();
 });
 
+it("does not say messages were lost to a reload when the view is only drawn again", async () => {
+  await i18n.changeLanguage("en");
+  sessionStorage.clear();
+  const store = createTaskStore();
+  const queue = queueOf(store);
+  queue.add("first waiting message", []);
+  queue.add("second waiting message", []);
+  const view = <TaskOwner store={store}><QueuePanel composer="composer" fits={() => true} /></TaskOwner>;
+  render(view).unmount();
+  render(view);
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(document.querySelector("[data-queue-reload]")).toBeNull();
+  sessionStorage.clear();
+});
+
 it.each([
   ["queue.steerReturned", true],
   ["queue.said.resumed", false],

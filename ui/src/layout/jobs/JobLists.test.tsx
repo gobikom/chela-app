@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import i18n from "../../i18n";
+import en from "../../i18n/en.json";
 import { AppShell, TaskView } from "../AppShell";
 import { JobListsProvider } from "./provider";
 import { jobsProblem } from "./CreateView";
@@ -392,6 +393,53 @@ it("a list chela still works on from before says so, offers no Continue and is r
   const settled = asked("detail");
   await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS * 3); });
   expect(asked("detail")).toBe(settled);
+});
+
+it("says the list is starting as soon as Continue is pressed, not that it was stopped", async () => {
+  let release!: () => void;
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), stop_cause: "stopped" } });
+  answers.continue = () => new Promise((resolve) => { release = () => resolve({ outcome: "ok" }); });
+  await open();
+  await openNotes();
+  expect(await screen.findByText("You stopped this list")).toBeVisible();
+  await userEvent.click(goOn()!);
+  await vi.waitFor(() => expect(screen.getByText("Starting…")).toBeVisible());
+  expect(screen.queryByText("You stopped this list")).toBeNull();
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), state: "running", driver: "starting", stop_cause: undefined } });
+  await act(async () => { release(); });
+  await vi.waitFor(() => expect(screen.getByText("Starting…")).toBeVisible());
+});
+
+it("offers Continue again when the list stopped at once", async () => {
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), stop_cause: "stopped" } });
+  answers.continue = () => ({ outcome: "ok" });
+  await open();
+  await openNotes();
+  await screen.findByText("You stopped this list");
+  const read = asked("detail");
+  await userEvent.click(goOn()!);
+  await vi.waitFor(() => expect(asked("detail")).toBeGreaterThan(read));
+  await vi.waitFor(() => expect(goOn()).toBeVisible());
+  expect(screen.queryByText("Starting…")).toBeNull();
+});
+
+it("says chela couldn't run the list rather than that progress can't be read when told so", async () => {
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), state: "unknown", stop_cause: undefined, run_problem: "could_not_run" } });
+  await open();
+  await openNotes();
+  expect(await screen.findByText(en["jobs.run.could_not_run"])).toBeVisible();
+  expect(screen.queryByText(en["jobs.lists.unknown"])).toBeNull();
+});
+
+it("says chela couldn't start a refused Continue rather than that progress can't be read", async () => {
+  let unknown = false;
+  answers.continue = () => { unknown = true; return problem("start_failed"); };
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), ...(unknown ? { state: "unknown", stop_cause: undefined } : { stop_cause: "stopped" }) } });
+  await open();
+  await openNotes();
+  await userEvent.click(goOn()!);
+  expect(await screen.findByText(en["jobs.problem.start_failed"])).toBeVisible();
+  expect(screen.queryByText(en["jobs.lists.unknown"])).toBeNull();
 });
 
 it("after a Continue that found chela busy, the list is read until the message is over", async () => {

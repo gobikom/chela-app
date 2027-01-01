@@ -147,7 +147,7 @@ describe("a chat chela can carry on", () => {
     const it_ = app();
     await openChat();
     const socket = await carryOn(it_);
-    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 7/ })).toHaveAttribute("aria-selected", "true"));
     const panel = q(`#panel-${first}`);
     expect(within(panel).getByText("the code word is teal")).toBeInTheDocument();
     expect(within(panel).getByText("Noted.")).toBeInTheDocument();
@@ -227,6 +227,14 @@ describe("a chat chela can carry on", () => {
     const panel = q(`#panel-${third}`);
     expect(await within(panel).findByText("still teal")).toBeVisible();
     checkNotes(panel);
+  });
+
+  it("keeps the name and number the chat had in Recent", async () => {
+    host([chat({ number: 7, name: "Weekly report" })]);
+    const it_ = app();
+    await openChat();
+    await carryOn(it_);
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 7 · \u2068Weekly report\u2069/ })).toHaveAttribute("aria-selected", "true"));
   });
 
   it("keeps the one row under the chat's id even before the task has said it", async () => {
@@ -343,7 +351,7 @@ describe("a chat chela can carry on", () => {
     expect(screen.getByRole("dialog")).toHaveTextContent("chela keeps its own copy");
     await userEvent.click(screen.getByRole("button", { name: en["settings.history_clear_yes"] }));
     await waitFor(() => expect(clearHistory).toHaveBeenCalled());
-    await userEvent.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    await userEvent.click(screen.getByRole("tab", { name: /^Task 7/ }));
     await say(socket, "after clear", "ok");
     await close(it_);
     await waitFor(() => expect(puts()).toHaveLength(1));
@@ -465,7 +473,7 @@ describe("a chat chela cannot carry on", () => {
     it_.result("accepted");
     it_.snapshot([{ task: first, request, phase: "starting" }]);
     it_.snapshot([{ task: first, request, phase: "failed" }], { failed: first });
-    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 7/ })).toHaveAttribute("aria-selected", "true"));
     expect(q("[data-closed-view]")).toBeNull();
     expect(it_.closes()).toHaveLength(0);
   });
@@ -670,7 +678,7 @@ describe("the connection drops after the start went out", () => {
     expect(q("[data-resume-notice]")).toBeNull();
     expect(bar()).toHaveTextContent(en["resume.starting"]);
     await reconnect(it_, [{ task: first, request, phase: "ready" }]);
-    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("aria-selected", "true"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^Task 7/ })).toHaveAttribute("aria-selected", "true"));
     expect(q(`#panel-${first}`)).toHaveTextContent("the code word is teal");
   });
 

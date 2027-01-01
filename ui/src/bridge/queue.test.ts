@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { SafetyLevel } from "../protocol";
-import { MAX_QUEUED, queuedAsMessages, queueOf, steerCandidate, waitsItsTurn, type Queue, type Sender } from "./queue";
+import { MAX_QUEUED, messagesWaiting, queuedAsMessages, queueOf, steerCandidate, waitsItsTurn, type Queue, type Sender } from "./queue";
 import { neverSent } from "./closed-tasks";
 import { isMessage, nextStep } from "./queue-reducer";
 import { createTaskStore, type TaskStore } from "./store";
@@ -619,6 +619,14 @@ describe("a message written where it would run looser than its limit", () => {
     expect(second.id).not.toBe(first.id);
     expect(second.promptId).toBe(promptId);
     expect(log).toEqual(["edited", "edited"]);
+  });
+
+  it("counts a handed-back first message as waiting", () => {
+    queue.addFirst("first", { text: "first" }, EDIT);
+    end(); step();
+    const first = task.getState().messages.at(-1)!;
+    task.getState().promptFate(first.id, "over_limit");
+    expect(messagesWaiting(queue.store.getState().items)).toBe(1);
   });
 
   it("keeps a returned first prompt at close without saving its attached context", () => {

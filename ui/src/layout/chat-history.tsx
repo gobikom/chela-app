@@ -94,6 +94,7 @@ function rowOf(chat: StoredSummary): ClosedTask {
     ...(chat.origin !== undefined && { origin: chat.origin }),
     // A chat too long to keep is not a restored one in the page's words (#547): its row and its view say only "too long to keep".
     ...(chat.recovered === true && !chat.tooLong && { recovered: true as const }),
+    ...(chat.recovered === true && chat.tooLong && { recoveredTooLong: true as const }),
   };
 }
 

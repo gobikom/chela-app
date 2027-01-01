@@ -1,5 +1,5 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearHistory, dismissHistoryNotice, dismissRestored, getHistory, labelHistory, listHistory, putHistory, quitReady, removeHistory, type StoredChat, type StoredSummary } from "../bridge/chat-history";
@@ -285,6 +285,30 @@ it("a listed chat shows a loading line while its text is read, then the chat; Sa
   expect(getHistory).toHaveBeenCalledTimes(1);
 });
 
+it("opens a listed chat at its last message once its text arrives, keeping focus and Find working", async () => {
+  host([stored(1)]);
+  const tall = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.hasAttribute("data-closed-scroll") && this.querySelector("[data-closed-message]") !== null ? 700 : 0;
+  });
+  try {
+    app();
+    await openRow(0);
+    const view = document.querySelector("[data-closed-view]") as HTMLElement;
+    await within(view).findByText("answer 1");
+    const scroller = view.querySelector("[data-closed-scroll]") as HTMLElement;
+    await waitFor(() => expect(scroller.scrollTop).toBe(700));
+    expect(view.querySelector("h1")).toHaveFocus();
+    const user = userEvent.setup();
+    fireEvent.keyDown(document, { key: "f", metaKey: true });
+    const field = screen.getByRole("searchbox", { name: en["find.input"] });
+    await user.keyboard("answer");
+    expect(within(screen.getByRole("search")).getByText("1 of 1")).toBeVisible();
+    expect(field).toHaveFocus();
+  } finally {
+    tall.mockRestore();
+  }
+});
+
 it("a chat the desktop cannot read says so, keeps Remove, and Try again reads it (#511)", async () => {
   host([stored(1), stored(2)]);
   const chat = stored(2);
@@ -493,6 +517,15 @@ it("a restored chat from another day shows its date; one from today shows only t
   expect(rows()[1]).toHaveTextContent(dated);
 });
 
+it("a closed chat from another day shows its date too, not only restored ones", async () => {
+  const earlier = Date.now() - 36 * 3_600_000;
+  host([stored(1, { number: 1, closedAt: earlier })]);
+  app();
+  await waitFor(() => expect(rows()).toHaveLength(1));
+  const dated = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(earlier);
+  expect(rows()[0]).toHaveTextContent(en["home.closed.at"].replace("{{time}}", dated));
+});
+
 it("restored labels say so, so they never read as the live Task N", async () => {
   host(restoredChats());
   app();
@@ -531,6 +564,7 @@ it("a restored chat that is too long to keep is not labelled restored in its row
   await userEvent.click(huge!);
   const view = document.querySelector("[data-closed-view]") as HTMLElement;
   expect(view.querySelector("[data-closed-too-long]")).not.toBeNull();
+  expect(view.querySelector("[data-closed-too-long-crash]")).toHaveTextContent(en["recover.too_long"]);
   expect(view.querySelector("[data-recover-chat-notice]")).toBeNull();
   expect(view).not.toHaveTextContent(en["recover.chat_body"]);
   expect(view.querySelector("h1")).not.toHaveTextContent("(restored)");
