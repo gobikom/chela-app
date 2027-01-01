@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { spoofable } from "../bridge/management";
 import { useOwner } from "../bridge/owner";
-import { AllowAllChip } from "./AllowAll";
+import { AllowAllIcon } from "./AllowAll";
 import { basename } from "./folder";
 
 const NARROW = "(max-width: 800px)";
@@ -35,7 +35,7 @@ export function FolderBar() {
       {" "}
       <span className="min-w-0 truncate text-fg max-[720px]:max-w-full">{hidden ? t("ctx.folder_unshown") : <bdi dir="ltr">{narrow ? basename(folder) : folder}</bdi>}</span>
       {level !== null && " "}
-      {info.sandbox === "allow-all" ? <AllowAllChip className="shrink-0" /> : level !== null && (
+      {info.sandbox === "allow-all" ? <AllowAllIcon /> : level !== null && (
         <span className={`shrink-0 max-[720px]:shrink ${info.sandbox === "danger-full-access" ? "text-warn" : ""}`}>
           {`· ${level}`}
         </span>

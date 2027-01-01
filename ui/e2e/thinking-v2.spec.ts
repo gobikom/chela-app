@@ -53,7 +53,9 @@ for (const scheme of ["dark", "light"] as const) {
     bridge.push({ type: "tool_finished", id: "r", ok: true, code: "ok" });
     await expect(line).toHaveText(/^Writing the reply…/);
     bridge.push({ type: "tool_started", id: "p", name: "bash", detail: { kind: "command", subject: "python3" }, command: "python3 report.py" });
-    await expect(line).toHaveText(/^Running python3…/);
+    await expect(line).toHaveText(/^Running a command… \d+s$/);
+    await expect(line.locator("code")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Running a command python3", exact: true }).locator("code")).toHaveText("python3");
     // 3. An ask: waiting, the mark stops, no seconds.
     bridge.push({ type: "approval_asked", id: "ap1", nonce: "n-ap1", tool: "bash", action: "python3 report.py", action_masked: true, reason: "r" });
     await expect(line).toHaveText("Waiting for your OK");
@@ -65,7 +67,7 @@ for (const scheme of ["dark", "light"] as const) {
     await expect(icon).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     // 4. Answered: the work and the pinch return.
     bridge.push({ type: "approval_resolved", id: "ap1", decision: "once", error: null });
-    await expect(line).toHaveText(/^Running python3…/);
+    await expect(line).toHaveText(/^Running a command…/);
     await expect(marks).toHaveClass(/chela-pinch/);
     // 5. Done: no status line, no pinch, the summary row.
     bridge.push({ type: "tool_finished", id: "p", ok: true, code: "ok" });

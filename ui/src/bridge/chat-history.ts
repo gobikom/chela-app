@@ -156,6 +156,8 @@ export type PagePart = {
   promptIds: (string | null)[];
   /** May include journaled prompts whose notices were dismissed and are not in the page part. */
   unsurePromptIds?: string[];
+  /** A reset makes a null entry name authoritative instead of inheriting one from the kept chat or journal. */
+  nameReset?: true;
 };
 export type PutOutcome = "saved" | "saved_apart" | "stale" | "not_saved" | { outcome: "saved"; entry: StoredSummary | null };
 

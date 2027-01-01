@@ -67,7 +67,7 @@ test("renames, pins and hides a finished task at the desktop minimum width", asy
   await page.locator('[data-task-action="new"]').click();
   await more.click();
   await page.getByRole("menuitem", { name: "Pin to top" }).click();
-  await expect(page.getByRole("button", { name: /Pinned Task 1 · Invoices/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Pinned.*Invoices.*Task 1/ })).toBeVisible();
   await more.click();
   await page.getByRole("menuitem", { name: "Hide", exact: true }).click();
   await expect(tab).toHaveCount(0);
@@ -845,7 +845,7 @@ const borderContrast = (locator: import("@playwright/test").Locator) => edgeCont
 const LONG_FOLDER = "~/Documents/" + "โฟลเดอร์งานบัญชีที่ชื่อยาวมาก".repeat(6) + "-and-a-very-long-english-name-".repeat(3);
 for (const lang of ["en", "th"] as const) {
   for (const [width, height] of [[1280, 800], [960, 640]] as const) {
-    test(`Home open-tasks list: axe-clean, one line per row, no horizontal scroll, search and Open work (${lang} ${width}x${height})`, async ({ page }) => {
+    test(`Home open-tasks list: axe-clean, a title over one line of details, no horizontal scroll, search and Open work (${lang} ${width}x${height})`, async ({ page }) => {
       await page.setViewportSize({ width, height });
       const bridge = await installFakeBridge(page, { models: [{ id: "chatgpt-codex/gpt-6.2", provider: "chatgpt" }] });
       await page.goto(MANAGED_ROUTE);
@@ -867,10 +867,11 @@ for (const lang of ["en", "th"] as const) {
       await expect(row).toContainText(lang === "en" ? "Task 1" : "งาน 1");
       await expect(row).toContainText(lang === "en" ? "Open" : "เปิด");
       await expect(page.locator("[data-home-noservice]")).toHaveCount(0);
-      const cell = row.locator("[title]");
+      await expect(row.locator("[data-open-title]")).toHaveText("Plan my folder");
+      const cell = row.locator("span[title]");
       await expect(cell).toHaveAttribute("title", /ยาวมาก/);
       const box = await cell.boundingBox();
-      expect(box!.height, "the row title stays on one line").toBeLessThan(26);
+      expect(box!.height, "the details stay on one line").toBeLessThan(26);
       expect(await cell.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("pre");
       expect(await cell.locator("bdi").evaluate((el) => el.scrollWidth > el.clientWidth), "the long name is cut").toBe(true);
       await expectNoHorizontalScroll(page, `home list ${lang} ${width}x${height}`);

@@ -79,8 +79,10 @@ it("an imported file's row shows its title and folder like a closed task, with i
   expect(row).not.toHaveTextContent(en["closed.imported_claude_code"]);
   // The whole path is never drawn, only the folder's name.
   expect(document.body).not.toHaveTextContent("/Users/a");
-  // Recent (the sidebar): the title and folder, then the source.
-  expect(document.body).toHaveTextContent("Fix the login page · Downloads · Claude Code");
+  // Recent keeps the title separate and shows the source and folder beneath it.
+  const recent = document.querySelector<HTMLElement>(`[data-recent-item="${row!.dataset.closedTask}"]`)!;
+  expect(recent).toHaveAttribute("title", "Fix the login page");
+  expect(recent).toHaveAccessibleName(/^Fix the login page Claude Code · \u2068Downloads\u2069 · .+, closed$/);
 });
 
 it("a chat with no title and no folder keeps the fixed label and no chip (an older row looks as it did)", async () => {
@@ -393,11 +395,20 @@ it("the stored entry of an imported chat carries its title as `name` and its fol
   expect(JSON.stringify(entry)).not.toContain(".jsonl");
 });
 
-it("every language has the two new labels", () => {
-  for (const locale of [en, th, ja, zh] as Record<string, string>[]) {
-    expect(locale["closed.imported_folder"]).toContain("{{title}}");
-    expect(locale["closed.imported_folder"]).toContain("{{folder}}");
-    expect(locale["closed.imported_row"]).toContain("{{name}}");
-    expect(locale["closed.imported_row"]).toContain("{{source}}");
-  }
+it.each([["en", en], ["th", th], ["ja", ja], ["zh-Hans", zh]] as const)("renders the imported row and its accessible name in %s", async (lang, locale) => {
+  const closedAt = Date.now();
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [{
+    version: 1, id: hex(1), source: "imported-codex", name: "Plan my folder", folder: "~/shop", number: 0,
+    closedAt, truncated: false, tooLong: false, messageCount: 1,
+  }] });
+  await i18n.changeLanguage(lang);
+  setup();
+  const row = await screen.findByRole("button", { name: new RegExp(`Plan my folder.*shop.*${locale["chat.codex"]}`) });
+  const time = new Intl.DateTimeFormat(lang, { timeStyle: "short" }).format(closedAt);
+  const importedAt = locale["home.closed.imported_at"].replace("{{time}}", time);
+  expect(row.querySelector("[data-task-name]")).toHaveTextContent(/^Plan my folder$/);
+  expect(row).toHaveTextContent(importedAt);
+  // jsdom does not put the spaces a browser puts between flex items, so only the words and their order are compared.
+  const words = `Plan my folder · shop ${locale["chat.codex"]} ${importedAt} ${locale["home.closed.open"]}`.split(/\s+/);
+  expect(row).toHaveAccessibleName(expect.stringMatching(new RegExp(`^${words.join("\\s*")}$`)));
 });

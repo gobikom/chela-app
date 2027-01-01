@@ -48,7 +48,7 @@ it("a task that needs approval behind another tab shows 'Needs your OK' on its t
   expect(tab("Task 2")).toHaveAccessibleName(/^Task 2, (Ready|Done)$/);
   act(() => b.frame({ type: "approval_status", waiting: true }));
   const marked = tab(/^Task 2,\s*Needs your OK$/);
-  expect(marked).toHaveAttribute("title", "Task 2 — Needs your OK");
+  expect(marked).toHaveAttribute("title", "\u2068Task 2\u2069 — Needs your OK");
   expect(marked.querySelector("[data-state=need]")).toHaveTextContent("!");
   expect(tab("Task 1")).toHaveAccessibleName("Task 1, Ready");
   expect(updates()).toHaveTextContent("Task 2 needs your OK.");
@@ -114,7 +114,7 @@ it("renders the state words and announcements in Thai", async () => {
   await i18n.changeLanguage("th");
   const { b, updates, tab } = setup();
   act(() => b.frame({ type: "approval_status", waiting: true }));
-  expect(tab(/^งาน 2,\s*รอคุณอนุญาต$/)).toHaveAttribute("title", "งาน 2 — รอคุณอนุญาต");
+  expect(tab(/^งาน 2,\s*รอคุณอนุญาต$/)).toHaveAttribute("title", "\u2068งาน 2\u2069 — รอคุณอนุญาต");
   expect(updates()).toHaveTextContent("งาน 2 รอคุณอนุญาต");
 });
 

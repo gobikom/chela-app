@@ -7,14 +7,26 @@ import { Card } from "../ui/Card";
 import { Dialog } from "../ui/Dialog";
 import { Icon } from "../ui/icons";
 
-/** "⚠ Allow all": on everything that names a task started with no limits, for as long as it is listed. */
-export function AllowAllChip({ className = "" }: { className?: string }) {
+/** The full Allow all chip belongs with the message box. */
+export function AllowAllChip() {
   const { t } = useTranslation();
   return (
-    <Badge tone="caution" data-allow-all className={className}>
+    <Badge tone="caution" data-allow-all>
       <Icon name="alert" size={12} />
       {t("safety.short.allow-all")}
     </Badge>
+  );
+}
+
+/** A standing warning outside the message box. `described` means the surrounding name already says Allow all. */
+export function AllowAllIcon({ described = false }: { described?: boolean }) {
+  const { t } = useTranslation();
+  const label = t("safety.short.allow-all");
+  return (
+    <span className="inline-flex shrink-0 items-center text-warn">
+      <span data-allow-all aria-hidden="true" title={label} className="inline-flex"><Icon name="alert" size={14} /></span>
+      {!described && <span className="sr-only">{label}</span>}
+    </span>
   );
 }
 

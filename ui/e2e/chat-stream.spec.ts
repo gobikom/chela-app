@@ -113,7 +113,7 @@ test("Stop sends an interrupt and keeps the withdrawn preview as incomplete text
 
 test("typing / opens the Skills picker, filters, and Enter inserts by keyboard", async ({ page }) => {
   const { bridge, box } = await startTask(page, { holdTurn: false, quiet: false });
-  await expect(page.getByText("Plan my folder")).toBeVisible();
+  await expect(page.getByRole("log", { name: "Conversation" }).getByText("Plan my folder", { exact: true })).toBeVisible();
   bridge.push(INFO);
   await box.focus();
   await page.keyboard.type("/");

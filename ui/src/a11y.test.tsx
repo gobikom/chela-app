@@ -95,8 +95,9 @@ describe.each(OFFERED)("axe (%s)", (lang) => {
     const name = lang === "th" ? "ใบแจ้งหนี้" : "Invoices";
     fireEvent.change(screen.getByRole("textbox", { name: i18n.t("tasks.rename.field") }), { target: { value: name } });
     await press(i18n.t("tasks.rename.save"));
-    expect(screen.getByText(i18n.t("tasks.pinned"))).toBeInTheDocument();
-    expect(screen.getByText(name)).toBeVisible();
+    const tasks = within(screen.getByRole("region", { name: i18n.t("home.tasks.title") }));
+    expect(tasks.getByText(i18n.t("tasks.pinned"))).toBeInTheDocument();
+    expect(tasks.getByText(name)).toBeVisible();
     await check();
     await u.click(more(name));
     expect(screen.getByRole("menu")).toBeVisible();

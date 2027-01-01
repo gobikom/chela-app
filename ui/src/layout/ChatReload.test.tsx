@@ -1,5 +1,6 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:44125"}
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearHistory, dismissHistoryNotice, dismissRestored, labelHistory, listHistory, putHistory, quitReady, removeHistory } from "../bridge/chat-history";
 import i18n from "../i18n";
@@ -52,6 +53,9 @@ it("after a page reload an open chat says where its earlier messages are", async
   const after = app();
   await waitFor(() => expect(document.querySelector("[data-chat-reload-note]")).toHaveTextContent(en["chat.still_open"]));
   for (const key of Object.keys(sessionStorage)) expect(sessionStorage.getItem(key)).not.toContain("a private reply");
+  await userEvent.type(screen.getByRole("textbox", { name: "Message to chela" }), "A later prompt{Enter}");
+  expect(screen.getByRole("tab", { name: /^Task 1/ }).querySelector(".page-tab-label")).toHaveTextContent(/^Task 1$/);
+  expect(document.querySelector("[data-recent-item] bdi")).toHaveTextContent(/^Task 1$/);
   // It goes as soon as the chat shows messages again.
   act(() => { after.socket.frame({ type: "turn_started" }); after.socket.frame({ type: "text", text: "a new reply" }); after.socket.frame({ type: "turn_ended", stop_reason: "done" }); });
   await waitFor(() => expect(document.querySelector("[data-chat-reload-note]")).toBeNull());

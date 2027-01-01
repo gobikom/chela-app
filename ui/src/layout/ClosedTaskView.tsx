@@ -11,7 +11,7 @@ import { Markdown } from "../chat/Markdown";
 import { lexReply, MD_MAX_CHARS } from "../chat/markdown-reply";
 import { SentFiles } from "./AttachFiles";
 import { HomeComposer, type Confirmed } from "./Composer";
-import { importedParts, unsafeName } from "./drawable";
+import { importedParts, unsafeName, unsafeTitle } from "./drawable";
 import { otherModalOpen } from "./Palette";
 import { useSendReason } from "./send-reason";
 import { isEditable, isTypingIme } from "./shortcuts";
@@ -153,7 +153,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
     return () => document.removeEventListener("keydown", onKey);
   }, []);
   const tabTitle = useTabTitle();
-  const name = task.name !== null && !unsafeName(task.name) ? task.name : null;
+  const name = task.name !== null && !unsafeTitle(task.name) ? task.name : null;
   const imported = task.source !== "closed";
   const parts = importedParts(task);
   const source = t(task.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code");
@@ -185,7 +185,7 @@ export function ClosedTaskView({ task, onBack, onSave, onRemove, removeFailed = 
               {parts.folder !== null && <bdi dir="ltr" className={`block truncate ${parts.title !== null ? "min-w-[10ch]" : "min-w-0"}`} data-folder>{parts.folder}</bdi>}
             </span>
           )}
-          {!imported && (name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={tabTitle(task.number, folder, name, true)}><bdi dir="auto">{name ?? folder}</bdi></span>}
+          {!imported && (name ?? folder) !== null && <span className="min-w-0 truncate text-13 text-muted" title={name ?? tabTitle(task.number, folder)}><bdi dir="auto">{name ?? folder}</bdi></span>}
         </div>
         <div className="flex flex-wrap gap-2">
           {task.messages !== null && load === undefined && (

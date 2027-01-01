@@ -3,9 +3,9 @@ import type { TaskId } from "../bridge/management";
 import { unsafeName } from "./drawable";
 import type { TabState, TaskReport } from "./TaskStatus";
 
-export type TaskLabel = { name: string | null; pinned: boolean; hidden: boolean };
+export type TaskLabel = { /** undefined: never named here; null: explicitly reset. */ name?: string | null; pinned: boolean; hidden: boolean };
 type Labels = Partial<Record<TaskId, TaskLabel>>;
-const EMPTY: TaskLabel = { name: null, pinned: false, hidden: false };
+const EMPTY: TaskLabel = { pinned: false, hidden: false };
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export function nameLength(name: string): number {

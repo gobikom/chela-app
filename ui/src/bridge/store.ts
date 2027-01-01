@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { AttachedFile } from "./attach";
 import { type SteerResult, type CompactCode, type CompactResult, type GoalInfo, type GoalResult, type BackgroundInfo, type BackgroundStopCode, type ModelSwitchCode, type PendingSwitch, APPROVAL_CANCELLED, type ActivityCategory, type HelperKind, type HelperStatus, type HelperTool, type InstructionRow, type PreviewRefusal, type Provider, type SandboxPreset, type SkillList, type AgentList, type StopReason, type FailureClass, type FailureCode, type ToolDetail, type PromptFate, type SafetyLevel, type TurnFailureReason, type UiCommand, type UiEvent } from "../protocol";
 import { composeWithFiles, splitFiles } from "../chat/files-prompt";
+import { chatTitle } from "../chat/import-chat";
 import { NEVER_SENT, type ClosedMessage } from "./closed-tasks";
 
 export const ACTIVITY_LIMIT = 20;
@@ -42,7 +43,7 @@ export type EarlierContext = { messages: { role: "user" | "assistant"; text: str
  * `folder`: the task folder the names belong to, kept only to put an unsent message back.
  */
 export type PromptFiles = { typed: string; list: readonly AttachedFile[]; folder?: string | null };
-export type PromptDisplay = { text: string; note?: PromptNote; earlier?: EarlierContext; files?: PromptFiles };
+export type PromptDisplay = { text: string; note?: PromptNote; earlier?: EarlierContext; files?: PromptFiles; titleSource?: "automatic" | "skill-only" };
 export type ChangedFiles = Omit<Extract<UiEvent, { type: "changed_files" }>, "type">;
 /**
  * The file preview of one task (#214): the listed `path` it is for and what is known of it. The text is untrusted file
@@ -178,6 +179,8 @@ export type ModelNote = { after: string | null; from: string; model: string; pro
 export type State = {
   activity: { id: number; category: ActivityCategory }[];
   connection: Connection;
+  /** Display-only, based on the first user message; undefined means none has been seen, null means it had no title. */
+  firstTitle: string | null | undefined;
   messages: Message[];
   running: boolean;
   turnStartedAt: number | null;
@@ -411,7 +414,7 @@ export type State = {
   markMissed: () => void;
   /** Puts a kept chat's messages above everything, for a task that carries the chat on. Once per store. */
   seed: (earlier: readonly Omit<ClosedMessage, "id">[]) => void;
-  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles, promptId?: string) => string;
+  addUser: (text: string, promptStatus?: PromptStatus, note?: PromptNote, earlier?: EarlierContext, files?: PromptFiles, promptId?: string, titleSource?: "automatic" | "skill-only") => string;
   addSteered: (reply: string, request: string, text: string) => void;
   settlePrompt: (id: string, status: Exclude<PromptStatus, "pending">) => void;
   /** Show a stable refusal code (e.g. a command that could not be sent). */
@@ -773,13 +776,14 @@ function switchedTo(s: State, model: string, provider: Provider): Partial<State>
  * Build one task's store, fed only by protocol events and by the user's own sent prompts. There is no
  * module-level instance: the owner creates one and hands it to its client and its views (see `owner.tsx`).
  */
-export function createTaskStore(): TaskStore {
+export function createTaskStore(firstTitle?: string | null): TaskStore {
   let counter = 0;
   let activityId = 0;
   const nextId = () => `m${++counter}`;
   return createStore<State>()((set, get) => ({
     connection: "connecting",
     activity: [],
+    firstTitle,
     messages: [],
     running: false,
     turnStartedAt: null,
@@ -937,12 +941,14 @@ export function createTaskStore(): TaskStore {
           ...(note && { note }),
         };
       });
+      // These messages belong to the kept part, not this task's automatic title.
       return { messages: [...before, ...s.messages] };
     }),
-    addUser: (text, promptStatus, note, earlier, files, promptId) => {
+    addUser: (text, promptStatus, note, earlier, files, promptId, titleSource) => {
       const id = nextId();
       const message: Message = { id, role: "user", text, ...(promptId && { promptId }), ...(promptId && promptStatus === "pending" && { awaitingWrite: true }), ...(promptStatus && { promptStatus }), ...(note && { note }), ...(earlier && earlier.messages.length > 0 && { earlier }), ...(files && { files }) };
-      set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null }));
+      set((s) => ({ messages: [...s.messages, message], error: null, switchFailure: null, unanswered: null,
+        ...(titleSource !== "automatic" && s.firstTitle === undefined && { firstTitle: titleSource === "skill-only" ? null : chatTitle(files?.typed ?? text) }) }));
       return id;
     },
     addSteered: (reply, request, text) => set((s) => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { connect, type Client } from "./bridge/client";
 import { TaskOwner } from "./bridge/owner";
+import { hadMessagesBefore, rememberMessages } from "./bridge/open-chat";
 import { createTaskStore, type TaskStore } from "./bridge/store";
 import { Chat } from "./chat/Chat";
 import { AppShell, TaskView } from "./layout/AppShell";
@@ -15,7 +16,8 @@ type Props = { store?: TaskStore; token: string | null; open?: (url: string, pro
 export function App({ store: given, token, open }: Props) {
   const { t } = useTranslation();
   // The one visible task: its store lives for the whole mounted app, apart from its socket (a token change redials).
-  const [store] = useState(() => given ?? createTaskStore());
+  const [store] = useState(() => given ?? createTaskStore(hadMessagesBefore("cli") ? null : undefined));
+  useEffect(() => store.subscribe((s) => { if (s.messages.length > 0) rememberMessages("cli"); }), [store]);
   const [client, setClient] = useState<Client | null>(null);
   const missing = token === null || token === "";
   useEffect(() => {

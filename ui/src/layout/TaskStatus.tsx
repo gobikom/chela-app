@@ -7,7 +7,7 @@ import { useOwner, useOwnerStore } from "../bridge/owner";
 import type { ChangedFiles, PreviewState } from "../bridge/store";
 import { Icon } from "../ui/icons";
 import { basename } from "./folder";
-import { unsafeName } from "./drawable";
+import { unsafeName, unsafeTitle } from "./drawable";
 
 /** What a task tab says about its task. Always an icon plus words, never colour alone (v6 P0-13). */
 export type TabState = "need" | "run" | "done" | "stopped" | "denied" | "blocked" | "ready" | "starting" | "closing";
@@ -23,7 +23,10 @@ export type TaskReport = {
   preview: PreviewState | null; openPreview: (path: string) => void;
   /** The task's own info has arrived: `folder` is then final (null = none or suppressed), and a provisional folder no longer counts. */
   known: boolean;
-  /** The first 140 characters of the task's last settled reply and when it settled (this session only; chela's words, text nodes only). */
+  firstTitle: string | null | undefined;
+  historyId: string | undefined;
+  observedAt: number;
+  /** The first 140 characters of the task's last settled reply and when it settled (this session only). */
   lastReply: string | null; replyAt: number | null;
 };
 
@@ -90,6 +93,9 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const folder = useOwner((s) => s.taskInfo?.folder ?? null);
   const known = useOwner((s) => s.taskInfo !== null);
   const data = useOwner((s) => s.changes);
+  const firstTitle = useOwner((s) => s.firstTitle);
+  const historyId = useOwner((s) => s.taskInfo?.historyId);
+  const [observedAt] = useState(Date.now);
   // Read only for all of its life: a task that could write before may have changed files then.
   const readOnly = useOwner((s) => s.taskInfo?.sandbox === "read-only" && !s.taskInfo.wasWritable);
   const allowAll = useOwner((s) => s.taskInfo?.sandbox === "allow-all");
@@ -118,6 +124,9 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
     // A spoofable folder is never drawn: the tab falls back to the plain "Task N".
     folder: folder === null || spoofable(folder) ? null : basename(folder),
     known,
+    firstTitle,
+    historyId,
+    observedAt,
     lastReply: reply.text,
     replyAt: reply.at,
   };
@@ -129,8 +138,8 @@ export function TaskReporter({ id, visible, interactive, phase, client, onReport
   onReport: (id: TaskId, report: TaskReport | null) => void;
 }) {
   const report = useTaskReport(visible, interactive, phase, client);
-  const { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, lastReply, replyAt } = report;
-  useEffect(() => { onReport(id, { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, lastReply, replyAt }); }, [id, attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, lastReply, replyAt, onReport]);
+  const { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, firstTitle, historyId, observedAt, lastReply, replyAt } = report;
+  useEffect(() => { onReport(id, { attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, firstTitle, historyId, observedAt, lastReply, replyAt }); }, [id, attention, unseen, unseenReply, state, changes, folder, known, data, readOnly, allowAll, preview, openPreview, firstTitle, historyId, observedAt, lastReply, replyAt, onReport]);
   useEffect(() => () => onReport(id, null), [id, onReport]);
   return null;
 }
@@ -157,7 +166,8 @@ export function useStateLabel() {
 /** The name or folder actually shown after the task number. */
 export function taskTitleDetail(folder: string | null, name?: string | null, isolateName = false): string | null {
   // Plain-text titles (including native options and tooltips) cannot contain a <bdi>.
-  return name && !unsafeName(name) ? (isolateName ? `\u2068${name}\u2069` : name) : folder;
+  // Earlier chat titles (including continued titles) can contain emoji joiners or selectors. They are still safe in isolation.
+  return name && !(isolateName ? unsafeTitle(name) : unsafeName(name)) ? (isolateName ? `\u2068${name}\u2069` : name) : folder;
 }
 
 /**

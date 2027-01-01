@@ -143,6 +143,7 @@ fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
                 whole: false,
                 prompt_ids: vec![prompt_id, None],
                 unsure_prompt_ids: Default::default(),
+                name_reset: false,
             },
         )
     };
@@ -174,6 +175,7 @@ fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
             whole: false,
             prompt_ids: vec![Some(id(1)), None],
             unsure_prompt_ids: Default::default(),
+            name_reset: false,
         },
     );
     assert_eq!(merged[1].text, "เริ่ม");
@@ -189,6 +191,7 @@ fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
             whole: false,
             prompt_ids: vec![Some(id(1)), None],
             unsure_prompt_ids: Default::default(),
+            name_reset: false,
         },
     );
     assert_eq!(merged[1].text, "เริ่ม");
@@ -206,6 +209,7 @@ fn page_text_can_only_extend_the_incomplete_reply_for_the_same_prompt() {
                     whole: false,
                     prompt_ids: vec![Some(id(3)), None],
                     unsure_prompt_ids: Default::default(),
+                    name_reset: false,
                 },
                 |_| None,
             )
@@ -297,6 +301,7 @@ fn a_whole_close_keeps_the_page_and_a_partial_close_matches_applied_steers_by_id
             whole,
             prompt_ids: ids,
             unsure_prompt_ids: Default::default(),
+            name_reset: false,
         };
         store
             .put_part(&mut State::new(), &page, &part, |_| Some(true))
@@ -336,6 +341,7 @@ fn an_applied_steer_is_never_marked_uncertain_by_the_page() {
                 whole: false,
                 prompt_ids: Vec::new(),
                 unsure_prompt_ids: [id(1), id(2)].into_iter().collect(),
+                name_reset: false,
             },
         );
     // The ordinary prompt shows that the page's word is still taken for other rows.
@@ -390,6 +396,7 @@ fn a_shared_reply_can_be_extended_from_the_original_prompt_but_not_after_failure
                 whole: false,
                 prompt_ids: vec![Some(id(1)), None],
                 unsure_prompt_ids: Default::default(),
+                name_reset: false,
             },
         );
         assert_eq!(merged.len(), 3);
@@ -426,6 +433,7 @@ fn a_reply_after_a_steer_in_a_new_turn_is_not_the_earlier_prompts() {
                 whole: false,
                 prompt_ids: vec![Some(id(1)), None],
                 unsure_prompt_ids: Default::default(),
+                name_reset: false,
             },
         );
     assert_eq!(merged.last().unwrap().text, "con");

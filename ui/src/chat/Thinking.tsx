@@ -16,7 +16,7 @@ export function useSecondClock(active = true): number {
 
 /**
  * The status line of a running turn (#481): text only. The author line's mark is the one chela mark (it pinches while chela works);
- * this line says what chela is doing, in words ("Running python3…", "Waiting for your OK"), shimmering while it works and plain while it waits.
+ * this line says what chela is doing, in words ("Running a command…", "Waiting for your OK"), shimmering while it works and plain while it waits.
  * It is not a live region: Chat's one polite progress region speaks category changes, throttled, so a screen reader is not read to every second.
  * The ticking seconds are visual only. Under reduced motion the shimmer is plain text (index.css); the words carry the state either way.
  */

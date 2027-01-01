@@ -14,7 +14,7 @@ import { glyphs, shortcut } from "./shortcuts";
 export { isApple } from "./shortcuts";
 
 /** One open task as the palette lists it: only what the tab already shows (rule #21). */
-export type PaletteTask = { id: string; title: string; titleDetail: string | null; state: string; select: () => void;
+export type PaletteTask = { id: string; title: string; titleDetail: string | null; searchContext?: string; state: string; select: () => void;
   /** Set only for the visible task, and only when its chat has messages: saves that chat as a Markdown file (#346). */
   save?: (() => void) | null;
 };
@@ -59,7 +59,7 @@ export function usePaletteTasks(list: PaletteTask[]) {
   const { setTasks } = usePalette();
   const latest = useRef(list);
   latest.current = list;
-  const signature = JSON.stringify(list.map((task) => [task.id, task.title, task.titleDetail, task.state, task.save != null]));
+  const signature = JSON.stringify(list.map((task) => [task.id, task.title, task.titleDetail, task.searchContext, task.state, task.save != null]));
   useEffect(() => {
     setTasks(latest.current.map((task) => ({ ...task, select: () => latest.current.find((now) => now.id === task.id)?.select(), save: task.save ? () => latest.current.find((now) => now.id === task.id)?.save?.() : null })));
     return () => setTasks([]);
@@ -163,7 +163,7 @@ function PaletteDialog({ close, tasks, opener }: { close: () => void; tasks: Pal
   const items = useMemo<Item[]>(() => {
     const out: Item[] = [];
     for (const task of tasks) {
-      out.push({ key: `task-${task.id}`, group: "tasks", label: task.title, titleDetail: task.titleDetail, sub: task.state, icon: "compose", words: "task", run: task.select });
+      out.push({ key: `task-${task.id}`, group: "tasks", label: task.title, titleDetail: task.titleDetail, sub: task.state, icon: "compose", words: `task ${task.searchContext ?? ""}`, run: task.select });
     }
     const go = (key: string, label: string, icon: Glyph, words: string, target: Target) =>
       out.push({ key, group: "goto", label, icon, words, run: () => { show(target, { focusHeading: true }); focusScreen(); } });

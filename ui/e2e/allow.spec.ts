@@ -27,6 +27,14 @@ async function tabTo(page: Page, target: Locator) {
 const shot = async (page: Page, name: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` }); };
 const creates = (bridge: { managed: Record<string, unknown>[] }) => bridge.managed.filter((c) => c.type === "create");
 
+async function expectAllowIcon(icon: Locator, label: string) {
+  await expect(icon).toBeVisible();
+  await expect(icon).toHaveAttribute("title", label);
+  await expect(icon).toHaveAttribute("aria-hidden", "true");
+  await expect(icon.locator("svg")).toBeVisible();
+  await expect(icon).toHaveText("");
+}
+
 async function inside(page: Page, target: Locator) {
   const box = (await target.boundingBox())!;
   const view = page.viewportSize()!;
@@ -40,10 +48,17 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
   for (const scheme of ["light", "dark"] as const) {
     for (const width of [480, 960, 1280]) {
       test(`Allow all by keyboard: ${lang} ${scheme} ${width}`, async ({ page }) => {
-        await page.setViewportSize({ width, height: 760 });
+        const smallest = width === 960;
+        await page.setViewportSize({ width, height: smallest ? 640 : 760 });
         await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
         const bridge = await installFakeBridge(page, { ask: { available: true, language: lang } });
+        if (smallest) bridge.changeElsewhere.preferences({ text_size: "l" });
         await page.goto(MANAGED_ROUTE);
+        if (smallest) {
+          await expect(page.locator("html")).toHaveAttribute("data-text-size", "l");
+          await expect(page.locator("[data-sidebar]")).toHaveAttribute("data-sidebar", "expanded");
+        }
+        const firstTitle = smallest ? `Plan my folder ${"with a very long first title ".repeat(4).trim()}` : "Plan my folder";
         const chip = page.locator('[data-chip="safety"]');
         const all = page.getByRole("radio", { name: words["safety.allow_all"] });
 
@@ -65,7 +80,7 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
 
         const message = page.getByRole("textbox").first();
         await message.focus();
-        await page.keyboard.type("Plan my folder");
+        await page.keyboard.type(firstTitle);
         await page.keyboard.press("Enter");
         const dialog = page.getByRole("dialog", { name: words["allow.title"] });
         const cancel = dialog.getByRole("button", { name: words["safety.cancel"] });
@@ -80,33 +95,31 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
         await page.keyboard.press("Escape");
         await expect(dialog).toBeHidden();
         await expect(send).toBeFocused();
-        await expect(message).toHaveValue("Plan my folder");
+        await expect(message).toHaveValue(firstTitle);
         await page.keyboard.press("Enter");
         await expect(cancel).toBeFocused();
         await page.keyboard.press("Enter");
         await expect(dialog).toBeHidden();
         await expect(send).toBeFocused();
-        await expect(message).toHaveValue("Plan my folder");
+        await expect(message).toHaveValue(firstTitle);
         expect(creates(bridge)).toEqual([]);
 
         await page.keyboard.press("Enter");
         await confirm.dblclick();
         const bar = page.locator("[data-folder-bar]");
-        await expect(bar.locator("[data-allow-all]")).toHaveText(words["safety.short.allow-all"]);
+        await expectAllowIcon(bar.locator("[data-allow-all]"), words["safety.short.allow-all"]);
         expect(creates(bridge)).toHaveLength(1);
         expect(creates(bridge)[0]).toMatchObject({ sandbox: "allow-all", confirm_allow_all: true });
         expect(creates(bridge)[0]).not.toHaveProperty("ask_commands");
         expect(bridge.managed.filter((c) => c.type === "preferences")).toEqual([]);
 
         const tab = page.getByRole("tab", { name: new RegExp(`, ${words["safety.short.allow-all"]}, `) });
-        await expect(tab.locator("[data-allow-all]")).toBeVisible();
-        const recent = page.locator("[data-recent-item]");
-        if (await recent.count() > 0) {
-          await expect(recent.first()).toHaveAccessibleName(new RegExp(`, ${words["safety.short.allow-all"]}$`));
-          await expect(recent.first().locator("[data-allow-all]")).toBeVisible();
-        }
+        await expectAllowIcon(tab.locator("[data-allow-all]"), words["safety.short.allow-all"]);
+        const recent = page.locator("[data-recent-item]", { hasText: "Plan my folder" });
+        await expect(recent).toHaveAccessibleName(new RegExp(`, ${words["safety.short.allow-all"]}$`));
+        await expectAllowIcon(recent.locator("[data-allow-all]"), words["safety.short.allow-all"]);
         const locked = page.locator('[data-chips="task"] button');
-        await expect(locked.locator("[data-allow-all]")).toBeVisible();
+        await expect(locked.locator("[data-allow-all]")).toHaveText(words["safety.short.allow-all"]);
         await expectAxeClean(page, "running");
         await shot(page, `running-${lang}-${scheme}-${width}`);
         await tabTo(page, locked);
@@ -126,10 +139,42 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
         await expect(page.locator('[data-focus-key="safety:workspace-write"]')).toBeChecked();
         await page.keyboard.press("Escape");
         const row = page.locator("[data-home-tasks] [data-allow-all]");
-        await expect(row).toBeAttached();
+        await expectAllowIcon(row, words["safety.short.allow-all"]);
         await row.scrollIntoViewIfNeeded();
         await expectAxeClean(page, "home list");
         await shot(page, `home-list-${lang}-${scheme}-${width}`);
+
+        if (smallest) {
+          // A second long title shares the available tab and Recent space with the first.
+          const secondTitle = `Review the other folder ${"with a very long second title ".repeat(4).trim()}`;
+          const next = page.getByRole("textbox", { name: words["chat.input_label"] });
+          await next.fill(secondTitle);
+          await next.press("Enter");
+          await expect(page.getByRole("tab", { name: /Review the other folder/ })).toBeVisible();
+          await expect(page.locator("[data-recent-item]", { hasText: "Review the other folder" })).toBeVisible();
+          await expect(tab).toHaveAttribute("title", new RegExp(`Plan my folder.* — ${words["safety.short.allow-all"]} — .+`));
+          const icon = recent.locator("[data-allow-all]");
+          await expectAllowIcon(icon, words["safety.short.allow-all"]);
+          await expect.poll(() => icon.evaluate((el) => {
+            let scroll = el.parentElement;
+            while (scroll && !/auto|scroll/.test(getComputedStyle(scroll).overflowY)) scroll = scroll.parentElement;
+            if (!scroll) return false;
+            const rect = el.getBoundingClientRect();
+            const bounds = scroll.getBoundingClientRect();
+            return rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+          })).toBe(true);
+          const tip = page.locator(`[data-tip][data-shown="true"][data-label="${words["safety.short.allow-all"]}"]`);
+          await page.mouse.move(0, 0);
+          await tabTo(page, recent);
+          await expect(tip).toBeVisible();
+          await inside(page, tip);
+          await page.keyboard.press("Escape");
+          await expect(tip).toBeHidden();
+          await tab.hover();
+          await expect(tip).toBeVisible();
+          await inside(page, tip);
+          await expectAxeClean(page, "two long titles and visible Safety tooltip");
+        }
 
         // A reload starts at the saved level: nothing remembered Allow all.
         await page.goto("about:blank");

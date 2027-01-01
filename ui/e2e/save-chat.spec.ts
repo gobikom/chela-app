@@ -28,7 +28,7 @@ test("EN: saves the chat as a Markdown download with the prompt and the reply on
   const chunks: Buffer[] = [];
   for await (const chunk of stream) chunks.push(chunk as Buffer);
   const text = Buffer.concat(chunks).toString("utf8");
-  expect(text).toContain("# Task 1");
+  expect(text).toContain("# Plan my folder\n");
   expect(text).toContain("## You");
   expect(text).toContain("Plan my folder");
   expect(text).toContain("## chela");

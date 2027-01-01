@@ -36,9 +36,9 @@ import { TaskContextChip } from "./FolderChip";
 import { NO_ATTACHMENTS, TaskAttachButton, type Attachments } from "./AttachFiles";
 import { composeWithFiles } from "../chat/files-prompt";
 import { MODEL_ERROR, basename, createErrorKey } from "./folder";
-import { AllowAllChip } from "./AllowAll";
+import { AllowAllIcon } from "./AllowAll";
 import { ClosedTaskView } from "./ClosedTaskView";
-import { Home } from "./Home";
+import { Home, useLastActive } from "./Home";
 import { TaskModelLabel } from "./ModelChip";
 import { usePaletteTasks } from "./Palette";
 import { usePreferences } from "./preferences";
@@ -48,9 +48,10 @@ import { matchKey, shortcut } from "./shortcuts";
 import { TaskMenu } from "./TaskMenu";
 import { orderTasks, TaskLabelsProvider, useTaskLabels } from "./task-labels";
 import { continueFolder as askContinueFolder } from "../bridge/chat-sources";
-import { importedParts, unsafeName } from "./drawable";
+import { importedParts, unsafeName, unsafeTitle } from "./drawable";
 import { useTaskNumbers } from "./taskNumbers";
-import { StatusIcon, TaskReporter, tabState, taskTitleDetail, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
+import { hadMessagesBefore, rememberMessages } from "../bridge/open-chat";
+import { StatusIcon, TaskReporter, tabState, useStateLabel, useTabTitle, type TaskReport, type TabState } from "./TaskStatus";
 import { ChatHistoryContext, ChatHistoryStatus, ChatImportContext, useChatHistory } from "./chat-history";
 import { useContinueChat } from "./continue-chat";
 import { ImportChatNotice, useImportChat, useImportFound } from "./import-chat";
@@ -66,15 +67,6 @@ const targetOf = (bot: Bot): BotTarget => ({ folder: bot.folder, sandbox: "works
 const noPreview = () => {};
 const sameBot = (a: Bot | undefined, b: Bot) => a !== undefined && a.name === b.name && a.emoji === b.emoji && a.folder === b.folder && a.model === b.model;
 const offline: Pick<Client, "send" | "retry"> = { send: () => false, retry: () => {} };
-// A chat that had messages before this page loaded is still open after a reload; only that fact is kept here.
-const OPEN_CHAT_KEY = "chela.open-chat-messages.";
-function hadMessagesBefore(task: TaskId): boolean {
-  try { return sessionStorage.getItem(OPEN_CHAT_KEY + task) === "1"; } catch { return false; }
-}
-function rememberMessages(task: TaskId): void {
-  try { sessionStorage.setItem(OPEN_CHAT_KEY + task, "1"); } catch { /* private storage is not required */ }
-}
-
 /** Gives AI services (drawn by TaskView) the selected task's store; with no task there is none. */
 function VisibleTask({ store, children }: { store: TaskStore | null; children: ReactNode }) {
   // Always the same element type: swapping it when a task appears would remount every panel (and redial its socket).
@@ -183,7 +175,7 @@ function Panel({ task, number, state, folder, kept, onHide, token, open, canSend
   /** Reports this task (null on unmount). Must be a stable callback. */
   onReport: (id: TaskId, report: TaskReport | null) => void;
   /** Saves this task's chat as a Markdown file (#346). */
-  onSaveChat: (store: TaskStore, number: number, name: string | null) => void;
+  onSaveChat: (store: TaskStore, number: number) => void;
   /** Hands the deck this task's store, so its chat can be kept if the task is closed (#348). */
   onStore: (id: TaskId, store: TaskStore) => void;
 }) {
@@ -191,10 +183,10 @@ function Panel({ task, number, state, folder, kept, onHide, token, open, canSend
   const { section } = useSection();
   const tabTitle = useTabTitle();
   const { labels } = useTaskLabels();
-  const [store] = useState(createTaskStore);
+  const [reopened] = useState(() => hadMessagesBefore(task.task));
+  const [store] = useState(() => createTaskStore(reopened ? null : undefined));
   useLayoutEffect(() => { onStore(task.task, store); }, [onStore, task.task, store]);
   const messageCount = useZustand(store, (s) => s.messages.length);
-  const [reopened] = useState(() => hadMessagesBefore(task.task));
   useEffect(() => { if (messageCount > 0) rememberMessages(task.task); }, [messageCount, task.task]);
   const [client, setClient] = useState<Client | null>(null);
   const notes = useSaveNotesClose({ client, store, isBot, closeReason, close: onClose });
@@ -277,7 +269,7 @@ function Panel({ task, number, state, folder, kept, onHide, token, open, canSend
           {selected && section === "tasks" && <PanelTaskMenu id={task.task} title={tabTitle(number, folder, labels[task.task]?.name || null, true, botName)} state={state} onHide={onHide}
             canGoal={goalMenu} goalSet={goal?.state === "set"}
             onCloseNow={isBot ? () => closing(notes.closeNow) : undefined} closeNowReason={closeReason}
-            onSaveChat={() => onSaveChat(store, number, labels[task.task]?.name ?? null)} />}
+            onSaveChat={() => onSaveChat(store, number)} />}
           <TipButton data-task-action="close" aria-label={closeLabel} label={closeLabel}
             reason={notes.saving ? t("bots.saving_notes") : closeReason} side="below-end" onActivate={() => closing(notes.requestClose)}
             className={iconButtonClasses()}>
@@ -414,7 +406,11 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const [removeNotice, setRemoveNotice] = useState<string | null>(null);
   // The message Home sent with a create; once the new task appears it becomes that task's first prompt.
   const sending = useRef<string | null>(null);
-  // With it, that message was started from an imported chat (Continue in chela): the sent text is long context and the bubble shows this instead.
+  // Copying an earlier chat to a new task keeps its title, not the follow-up request.
+  const sendingTitle = useRef<string | null | undefined>(undefined);
+  // Kept rows do not record whether their name was given by a person. Inherit it for display only, including a kept absence.
+  const [inheritedTitles, setInheritedTitles] = useState<Partial<Record<TaskId, string | null>>>({});
+  // Continue in chela sends the earlier chat as context but shows only the follow-up in the new bubble.
   const sendingShown = useRef<PromptDisplay | undefined>(undefined);
   const sendingLevel = useRef<SafetyLevel | null>(null);
   // The bot that message was started for (#356), so the new task can show it.
@@ -462,11 +458,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // New task and Close wait for any command, a preferences save included (one command at a time).
   const busy = inFlight || saving || savingBots;
   // Per-task report (attention, tab state, changed files, folder), sent by each Panel. A stable callback that skips unchanged values, so a report never re-renders every Panel.
-  const { labels, update: updateLabel } = useTaskLabels();
-  const labelsNow = useRef(labels);
-  labelsNow.current = labels;
-  const updateLabelNow = useRef(updateLabel);
-  updateLabelNow.current = updateLabel;
+  const { labels } = useTaskLabels();
   const onReport = useCallback((id: TaskId, next: TaskReport | null) => {
     setReports((all) => {
       const now = all[id];
@@ -476,7 +468,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         delete copy[id];
         return copy;
       }
-      if (now && now.attention === next.attention && now.unseen === next.unseen && now.unseenReply === next.unseenReply && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.lastReply === next.lastReply && now.replyAt === next.replyAt && now.readOnly === next.readOnly && now.allowAll === next.allowAll && now.preview === next.preview && now.openPreview === next.openPreview) return all;
+      if (now && now.attention === next.attention && now.unseen === next.unseen && now.unseenReply === next.unseenReply && now.state === next.state && now.changes === next.changes && now.folder === next.folder && now.known === next.known && now.data === next.data && now.firstTitle === next.firstTitle && now.historyId === next.historyId && now.observedAt === next.observedAt && now.lastReply === next.lastReply && now.replyAt === next.replyAt && now.readOnly === next.readOnly && now.allowAll === next.allowAll && now.preview === next.preview && now.openPreview === next.openPreview) return all;
       return { ...all, [id]: next };
     });
   }, [setReports]);
@@ -526,10 +518,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const [closedTasks] = useState(() => createClosedTasks(() => protectedChats.current));
   const closedList = useClosedTasks(closedTasks);
   const stores = useRef(new Map<TaskId, TaskStore>());
-  const meta = useRef(new Map<TaskId, { number: number; name: string | null; folder: string | null; request: string | null }>());
+  const meta = useRef(new Map<TaskId, { number: number; name?: string | null; inheritedTitle?: string | null; folder: string | null; bot: string | null; request: string | null }>());
   // The history id a task carries on: set by "Continue this chat" before the task's own info says it.
   const carriedBy = useRef<(id: TaskId) => string | undefined>(() => undefined);
-  tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name ?? null, folder: folderOf(task.task), request: task.request }); });
+  tasks.forEach((task) => { meta.current.set(task.task, { number: numberOf(task.task), name: labels[task.task]?.name, inheritedTitle: inheritedTitles[task.task], folder: folderOf(task.task), bot: botNameOf(task.task), request: task.request }); });
   // Where the desktop offers it (#483), closed tasks and imported chats are also kept in a user-only folder: when a task closes, when a chat
   // is imported or refreshed, and at Quit.
   const history = useChatHistory({ closedTasks });
@@ -538,7 +530,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const syncLabel = useCallback((id: TaskId) => {
     const historyId = stores.current.get(id)?.getState().taskInfo?.historyId;
     const info = meta.current.get(id);
-    if (historyId !== undefined && info) labelHistoryTask(historyId, info.number, info.name);
+    if (historyId !== undefined && info) labelHistoryTask(historyId, info.number, info.name ?? null);
   }, [labelHistoryTask]);
   const onStore = useCallback((id: TaskId, store: TaskStore) => {
     stores.current.set(id, store);
@@ -558,7 +550,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const store = stores.current.get(id);
     const info = meta.current.get(id);
     if (!store || !info) return null;
-    const { messages, running, failure, taskInfo, notSent, missed, unsurePromptIds } = store.getState();
+    const { messages, firstTitle, running, failure, taskInfo, notSent, missed, unsurePromptIds } = store.getState();
     const { request, ...shown } = info;
     // The id the desktop's safety copy of this chat is kept under, so the saved chat and the copy are one (#488).
     const historyId = carriedBy.current(id) ?? taskInfo?.historyId;
@@ -567,7 +559,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const first = quitting.current ? heldNow.current[id] : undefined;
     if (first && !first.sent) waiting.unshift({ id: "waiting-first", role: "user", text: first.shown?.text ?? first.text, ...NEVER_SENT });
     return {
-      id, ...shown, ...(historyId !== undefined && { historyId }),
+      id, ...shown, name: shown.name ?? null, nameReset: shown.name === null, firstTitle, ...(historyId !== undefined && { historyId }),
       messages: [...savedMessages({ notSent, messages: running ? markLastAssistant(messages, failure === null, failure ?? undefined) : messages }), ...waiting],
       whole: request !== null && mine.current.has(request) && !missed &&
         !queueOf(store).store.getState().items.some((item) => item.kind === "message" && item.uncertainSteer !== undefined) &&
@@ -614,7 +606,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   const onContinueTask = useCallback((id: TaskId, folder: string | null, kept: { number: number; name: string | null }) => {
     if (folder !== null && !spoofable(folder)) setFolderByTask((all) => ({ ...all, [id]: basename(folder) }));
     if (kept.number > 0) setKeptNumbers((all) => (all[id] === kept.number ? all : { ...all, [id]: kept.number }));
-    if (kept.name !== null && !unsafeName(kept.name) && labelsNow.current[id]?.name !== kept.name) updateLabelNow.current(id, { name: kept.name });
+    setInheritedTitles((all) => ({ ...all, [id]: kept.name !== null && !unsafeTitle(kept.name) ? kept.name : null }));
   }, []);
   const onContinueReady = useCallback((id: TaskId, row: TaskId) => {
     setCarrying(null);
@@ -880,6 +872,9 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
       // A task started from Home: hand it the message Home was holding.
       const text = sending.current!;
       const shown = sendingShown.current;
+      const title = sendingTitle.current;
+      sendingTitle.current = undefined;
+      if (title !== undefined) setInheritedTitles((all) => ({ ...all, [added.task]: title }));
       const level = sendingLevel.current;
       sending.current = null;
       setHomeSending(false);
@@ -980,32 +975,51 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   useChatHistoryTab(true);
   // Leaving a bot store (the host stopped offering one) while on its screen goes back to Tasks.
   useEffect(() => { if (section === "bots" && bots === null) show("tasks"); }, [section, bots, show]);
-  // Recent: the open tasks, then the chats closed or imported this session. Nothing is stored beyond this window.
+  // Only titles available to this page: a local name, a title from existing history data, or the first prompt it saw.
+  const chatNameOf = (id: TaskId): string | null => {
+    const report = reports[id];
+    const historyId = resume.historyOf(id) ?? report?.historyId;
+    const keptName = historyId === undefined ? undefined : closedList.find((row) => row.historyId === historyId)?.name;
+    const explicit = labels[id]?.name;
+    const inherited = inheritedTitles[id] === undefined ? keptName : inheritedTitles[id];
+    const display = explicit === null ? report?.firstTitle : explicit ?? (inherited === undefined ? report?.firstTitle : inherited);
+    return display != null && !unsafeTitle(display) ? display : null;
+  };
+  const visibleTitleOf = (id: TaskId) => chatNameOf(id) ?? (labels[id]?.name === null || reports[id]?.firstTitle === null || inheritedTitles[id] === null
+    ? t("tabs.named", { number: numberOf(id) }) : tabTitle(numberOf(id), folderOf(id), null, false, botNameOf(id)));
+  const lastActive = useLastActive();
+  const isolate = (text: string | null | undefined) => text ? `\u2068${text}\u2069` : null;
+  const metadata = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join(" · ");
+  // Recent: open tasks, then the existing Earlier chats. Its second line uses only metadata we already know.
   const recentItems: RecentItem[] = (() => {
-    const open: RecentItem[] = displayed.map((task) => ({
-      id: task.task,
-      title: tabTitle(numberOf(task.task), folderOf(task.task), labels[task.task]?.name || null, true, botNameOf(task.task)),
-      state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),
-      closed: false,
-      allowAll: reports[task.task]?.allowAll === true,
-      current: section === "tasks" && current?.task === task.task,
-      open: () => { setRequested(task.task); show("tasks"); },
-    }));
+    const open: RecentItem[] = displayed.map((task) => {
+      const report = reports[task.task];
+      const number = numberOf(task.task);
+      const folder = folderOf(task.task);
+      const bot = botNameOf(task.task);
+      const at = report?.replyAt ?? report?.observedAt;
+      return {
+        id: task.task,
+        title: visibleTitleOf(task.task),
+        metadata: metadata(t("tabs.named", { number }), isolate(folder), isolate(bot)),
+        time: at === undefined ? undefined : lastActive(at),
+        state: report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),
+        closed: false,
+        allowAll: report?.allowAll === true,
+        current: section === "tasks" && current?.task === task.task,
+        open: () => { setRequested(task.task); show("tasks"); },
+      };
+    });
     const earlier: RecentItem[] = listedClosed.map((row) => {
-      const name = row.name && !unsafeName(row.name) ? row.name : null;
-      const folder = row.folder !== null && !unsafeName(row.folder) ? row.folder : null;
-      const imported = importedParts(row);
-      const sourceName = t(row.source === "imported-codex" ? "chat.codex" : "chat.claude_code");
-      // An imported chat: its title and folder, then its source; with no title, the fixed "Imported from …" label.
-      const title = row.source !== "closed"
-        ? imported.title === null ? t(row.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code")
-          : t("closed.imported_row", { name: imported.folder === null ? imported.title : t("closed.imported_folder", { title: imported.title, folder: imported.folder }), source: sourceName })
-        : row.number === 0 ? name ?? folder ?? t("closed.recovered_untitled")
-        : row.recovered === true
-          // A restored chat's number is the earlier run's, not the live "Task N" beside it (#547): it says so here too.
-          ? name !== null || folder !== null ? `${t("recover.task_label", { number: row.number })} · ${name ?? folder}` : t("recover.task_label", { number: row.number })
-          : name !== null || folder !== null ? t("tabs.titled", { number: row.number, folder: name ?? folder }) : t("tabs.named", { number: row.number });
-      return { id: row.id, title, closed: true, current: false, open: () => { setViewing(row.id); show("home"); } };
+      const imported = row.source !== "closed";
+      const parts = importedParts(row);
+      const number = row.number > 0 ? t(row.recovered ? "recover.task_label" : "tabs.named", { number: row.number }) : null;
+      const source = imported ? t(row.source === "imported-codex" ? "chat.codex" : "chat.claude_code") : null;
+      const unnamed = t(imported ? (row.source === "imported-codex" ? "closed.imported_codex" : "closed.imported_claude_code") : "closed.recovered_untitled");
+      const folder = imported ? parts.folder : row.folder !== null && !unsafeName(row.folder) ? row.folder : null;
+      return { id: row.id, title: parts.title ?? (imported ? unnamed : number ?? folder ?? unnamed),
+        metadata: metadata(number ?? (parts.title ? source : null), isolate(folder), isolate(row.bot)), time: lastActive(row.closedAt),
+        closed: true, current: false, open: () => { setViewing(row.id); show("home"); } };
     });
     return [...open, ...earlier];
   })();
@@ -1020,6 +1034,10 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // A task row names its bot, and keeps its started-in folder, only while the task is open.
   useEffect(() => {
     setFolderByTask((all) => {
+      const kept = Object.entries(all).filter(([id]) => tasks.some((task) => task.task === id));
+      return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
+    });
+    setInheritedTitles((all) => {
       const kept = Object.entries(all).filter(([id]) => tasks.some((task) => task.task === id));
       return kept.length === Object.keys(all).length ? all : Object.fromEntries(kept);
     });
@@ -1139,7 +1157,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
         setBotPending(null);
         // Setup runs for the bot as the authoritative list has it (another client may have changed its folder), never the submission.
         const listed = bots.find((bot) => bot.id === pending.bot.id) ?? pending.bot;
-        const started = startFromHome(buildBotSetupPrompt({ ...pending.answers, name: listed.name, emoji: listed.emoji }), { text: t("bots.setup_bubble", { name: listed.name }) }, targetOf(listed));
+        const started = startFromHome(buildBotSetupPrompt({ ...pending.answers, name: listed.name, emoji: listed.emoji }), { text: t("bots.setup_bubble", { name: listed.name }), titleSource: "automatic" }, targetOf(listed));
         setBotForm(null);
         // The bot is saved but the task could not start now (two tasks open, offline): Home says so.
         if (!started) setHomeError("home.not_started");
@@ -1246,7 +1264,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   // `text` is what is sent; `shown` (Continue in chela) is what the person typed, the only part ever drawn or saved.
   // `target` (a bot's task, #356) brings its own folder, Safety and model; it never touches the session's choices.
   // `confirmed`: the composer's dialog was just answered with "Start with Allow all"; its folder and model are used.
-  function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget, folderOverride?: string | null, folderFromChat = false, confirmed: Confirmed | null = null): boolean {
+  function startFromHome(text: string, shown?: PromptDisplay, target?: BotTarget, folderOverride?: string | null, folderFromChat = false, confirmed: Confirmed | null = null, inheritedTitle?: string | null): boolean {
     const folder = target?.folder ?? confirmed?.folder ?? folderOverride ?? homeFolder;
     if (!canSendPrompt() || text === "" || folder === null || sending.current !== null || !connected || tasks.length >= 2 || busy) return false;
     // A bot's task needs the Safety choice (workspace-write); without it a bot cannot start one.
@@ -1260,6 +1278,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     follow.current = null;
     sending.current = text;
     sendingShown.current = shown;
+    sendingTitle.current = inheritedTitle;
     // What `startIn` asks the task to be, kept as the loosest its first message may run at.
     sendingLevel.current = safetyMode !== "choose" ? null : { sandbox: all ? "allow-all" : target?.sandbox ?? preset, ask: !all && askAvailable !== undefined && ask === true };
     sendingBot.current = target?.botId ?? null;
@@ -1306,7 +1325,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
     const own = chatFolderOf(row);
     const untouched = continueFolder?.row !== row.id && own !== null;
     pendingContinueRow.current = row.id;
-    startFromHome(prompt, { text: request, note: source, earlier: { messages: sent, omitted } }, undefined, folder, untouched, confirmed);
+    startFromHome(prompt, { text: request, note: source, earlier: { messages: sent, omitted } }, undefined, folder, untouched, confirmed, row.name !== null && !unsafeTitle(row.name) ? row.name : null);
     pendingContinueRow.current = null;
   }
   // A definite failure before the receipt (the task failed, is closing, or is gone) turns the held copy into a notice card.
@@ -1358,15 +1377,17 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
   usePaletteTasks(tasks.map((task) => {
     const state = reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
     const folder = folderOf(task.task);
-    const name = labels[task.task]?.name || null;
+    const name = chatNameOf(task.task);
+    const number = numberOf(task.task);
     const bot = botNameOf(task.task);
     return {
       id: task.task,
-      title: tabTitle(numberOf(task.task), folder, name, true, bot),
-      titleDetail: taskTitleDetail(folder, name) ?? bot,
+      title: name === null ? visibleTitleOf(task.task) : t("tabs.chat_name", { number, title: isolate(name) }),
+      titleDetail: name ?? folder ?? bot,
+      searchContext: [folder, bot].filter(Boolean).join(" "),
       state: reports[task.task]?.allowAll ? `${t("safety.short.allow-all")} · ${stateLabel(state)}` : stateLabel(state),
       // Focus once the palette has closed and its inert background is lifted (an inert tab cannot take focus).
-      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, numberOf(task.task), labels[task.task]?.name ?? null) : null,
+      save: visible && visibleHasChat && section === "tasks" && current?.task === task.task ? () => saveChat.save(visible, numberOf(task.task), name) : null,
       select: () => { setRequested(task.task); show("tasks"); setTimeout(() => document.getElementById(`tab-${task.task}`)?.focus(), 0); },
     };
   }));
@@ -1418,22 +1439,28 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           const selected = current?.task === task.task;
           const report = reports[task.task];
           const state = report?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null });
-          const title = tabTitle(numberOf(task.task), folderOf(task.task), labels[task.task]?.name || null, true, botNameOf(task.task));
+          const number = numberOf(task.task);
+          const name = chatNameOf(task.task);
+          const title = visibleTitleOf(task.task);
+          const duplicate = displayed.some((other) => other.task !== task.task && visibleTitleOf(other.task) === title);
+          const accessible = name === null ? title : t("tabs.chat_name", { number, title: isolate(name) });
           const words = stateLabel(state);
           const on = selected && section === "tasks";
           const all = report?.allowAll === true;
           return (
-            <button
+            <TipButton
               key={task.task}
               id={`tab-${task.task}`}
               type="button"
               role="tab"
               aria-controls={`panel-${task.task}`}
               aria-selected={on}
-              title={all ? `${title} — ${t("safety.short.allow-all")} — ${words}` : `${title} — ${words}`}
-              className={taskTabClass(on, all)}
+              aria-label={[accessible, all ? t("safety.short.allow-all") : null, words].filter(Boolean).join(", ")}
+              title={[isolate(title), all ? t("safety.short.allow-all") : null, words].filter(Boolean).join(" — ")}
+              label={all ? t("safety.short.allow-all") : undefined} portalTip side="below-start"
+              className={taskTabClass(on)}
               tabIndex={selected || (!current && index === 0) ? 0 : -1}
-              onClick={() => { setRequested(task.task); show("tasks"); }}
+              onActivate={() => { setRequested(task.task); show("tasks"); }}
               onKeyDown={(event) => {
                 const { key } = event;
                 const first = matchKey(event, shortcut.first_item);
@@ -1452,12 +1479,12 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
               }}
             >
               <StatusIcon state={state} />
-              <span className="page-tab-label min-w-0 truncate" data-label={title}>{title}</span>
-              {/* The grey dot alone does not say "starting": the words are for the eyes, the sr-only line below for the ears. */}
+              {duplicate && <span aria-hidden="true" data-tab-number className="shrink-0 text-11 text-muted">#{number}</span>}
+              <bdi dir="auto" className="page-tab-label min-w-0 truncate" data-label={title}>{title}</bdi>
+              {all && <AllowAllIcon described />}
+              {/* The state is also in the accessible name. */}
               {state === "starting" && <span aria-hidden="true" className="shrink-0 text-11 text-muted">{words}</span>}
-              {all && <span aria-hidden="true" className="flex shrink-0"><AllowAllChip /></span>}
-              <span className="sr-only">{all ? `, ${t("safety.short.allow-all")}, ${words}` : `, ${words}`}</span>
-            </button>
+            </TipButton>
           );
         })}
       </div>}
@@ -1565,7 +1592,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           onClose={() => { flushSync(() => show("tasks")); focusCurrent(); close(task.task); }}
           onVisible={setVisible}
           onReport={onReport}
-          onSaveChat={saveChat.save}
+          onSaveChat={(store, number) => saveChat.save(store, number, chatNameOf(task.task))}
           onStore={onStore}
         />
       ))}
@@ -1604,6 +1631,7 @@ function Deck({ tasks, token, open, connected, link, retry, inFlight, saving = f
           onOpenClosed={(id) => { const row = closedList.find((r) => r.id === id); if (row) history.viewedRestored(row); setHomeError(null); setViewing(id); }} openTasks={ordered.map((task) => ({
             id: task.task, number: numberOf(task.task), folder: folderOf(task.task),
             ...labels[task.task],
+            chatTitle: visibleTitleOf(task.task),
             allowAll: reports[task.task]?.allowAll === true,
             bot: bots?.find((bot) => bot.id === botByTask[task.task]) ?? null,
             state: reports[task.task]?.state ?? tabState({ phase: task.phase, stopped: false, attention: null, running: false, lastEnd: null }),

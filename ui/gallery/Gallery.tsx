@@ -154,6 +154,10 @@ function Badges() {
   return (
     <Section primitive="Badge">
       <Row label="tones">{(["neutral", "accent", "warn", "caution", "bad", "ok", "inert"] as const).map((tone) => <Badge key={tone} tone={tone}>{tone}</Badge>)}</Row>
+      <Row label="Allow all">
+        <Badge tone="caution"><Icon name="alert" size={12} />Allow all</Badge>
+        <span className="inline-flex text-warn"><span aria-hidden="true" title="Allow all"><Icon name="alert" size={14} /></span><span className="sr-only">Allow all</span></span>
+      </Row>
     </Section>
   );
 }
@@ -255,8 +259,8 @@ function Disclosures() {
       <Row label="open + count"><Disclosure className="w-80" label="Project skills" count={2} open={a} onToggle={() => setA(!a)}><p className="px-2 text-13 text-muted">The group's body.</p></Disclosure></Row>
       <Row label="closed + count"><Disclosure className="w-80" label="Other source" count={1} open={b} onToggle={() => setB(!b)}><p className="px-2 text-13 text-muted">The group's body.</p></Disclosure></Row>
       <Row label="no count"><Disclosure className="w-80" label="Without a count" open={false} onToggle={() => {}}><span /></Disclosure></Row>
-      <Row label="row, open"><Disclosure variant="row" className="w-80" label="Ran git" open onToggle={() => {}}><pre className="ms-2 rounded-md border border-line-subtle bg-ctl px-2 py-1 font-mono text-12.5 text-fg">git status --short</pre></Disclosure></Row>
-      <Row label="row, closed"><Disclosure variant="row" className="w-80" label="Ran npm" open={false} onToggle={() => {}}><span /></Disclosure></Row>
+      <Row label="row, open"><Disclosure variant="row" className="w-80" label="Show details" open onToggle={() => {}}><pre className="ms-2 rounded-md border border-line-subtle bg-ctl px-2 py-1 font-mono text-12.5 text-fg">git status --short</pre></Disclosure></Row>
+      <Row label="row, closed"><Disclosure variant="row" className="w-80" label="Show details" open={false} onToggle={() => {}}><span /></Disclosure></Row>
       <Row label="focus (Tab)"><span className="text-13 text-muted">Tab to a header: an inset 2px ring, no gap.</span></Row>
     </Section>
   );
@@ -273,6 +277,8 @@ function NavItems() {
           <NavItem icon="bot" label="Bots" name="Bots, 1 unread" dot />
           <NavItem icon="slash" label="Skills" />
           <NavItem icon="diff" label="Changes" name="Changes, 3 files" count={3} />
+          <NavItem label="Review the plan" name="Review the plan, Allow all" tooltip="Allow all"
+            trailing={<span aria-hidden="true" className="shrink-0 text-warn"><Icon name="alert" size={14} /></span>} />
           <NavItem icon="settings" label="Disabled, with a reason" reason="Two tasks are open. Close one to start another." />
         </nav>
       </Row>
@@ -445,11 +451,22 @@ const STEPS: Step[] = [
   { id: "5", name: "bash", detail: { kind: "command", subject: "python3" }, status: "running", startedAt: 5000, endedAt: null },
 ];
 
+const COMMAND_STATES: Step["status"][] = ["running", "ok", "error", "stopped", "unknown"];
+const commandSteps = (subject?: string): Step[] => COMMAND_STATES.map((status) => ({
+  id: status, name: "bash", detail: { kind: "command", subject }, status, startedAt: 0, endedAt: status === "running" ? null : 1000,
+}));
+
 function ChatSteps() {
   return (
     <Section primitive="TurnSteps">
       <Row label="running">
-        <div className="w-96"><TurnSteps steps={STEPS} summary={null} running since={Date.now() - 12_000} status={{ kind: "step", label: "Running python3…", category: "step:command" }} clean={false} /></div>
+        <div className="w-96"><TurnSteps steps={STEPS} summary={null} running since={Date.now() - 29_000} status={{ kind: "step", label: "Running a command…", category: "step:command" }} clean={false} /></div>
+      </Row>
+      <Row label="command states, with program">
+        <div className="w-96"><TurnSteps steps={commandSteps("swift")} summary={null} running since={null} status={null} clean={false} /></div>
+      </Row>
+      <Row label="command states, without program">
+        <div className="w-96"><TurnSteps steps={commandSteps()} summary={null} running since={null} status={null} clean={false} /></div>
       </Row>
       <Row label="done">
         <div className="w-96"><TurnSteps steps={STEPS.slice(0, 4)} summary={{ seconds: 9, steps: 4, failed: 1 }} running={false} since={null} status={null} clean /></div>

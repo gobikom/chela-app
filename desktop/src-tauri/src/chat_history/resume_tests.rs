@@ -182,6 +182,7 @@ fn close_with_ids(
             whole,
             prompt_ids,
             unsure_prompt_ids: Default::default(),
+            name_reset: false,
         },
         |_| None,
     )
@@ -1371,6 +1372,7 @@ fn unidentified_prompts_are_not_matched_by_text_and_page_only_prompts_keep_their
     entry.messages[2].prompt_status = Some(PromptStatus::Unknown); // No disposition arrived.
     let part = PagePart {
         unsure_prompt_ids: [id(1)].into_iter().collect(),
+        name_reset: false,
         whole: false,
         prompt_ids: [2, 4, 3, 5].into_iter().map(|n| Some(id(n))).collect(),
     };
@@ -1427,6 +1429,7 @@ fn a_page_only_prompt_marked_never_written_keeps_that_status() {
     entry.messages[2].incomplete = true;
     let part = PagePart {
         unsure_prompt_ids: Default::default(),
+        name_reset: false,
         whole: false,
         prompt_ids: vec![Some(id(1)), Some(id(2)), Some(id(3))],
     };
@@ -1468,6 +1471,7 @@ fn continued_close_preserves_unwritten_and_unsure_status_without_duplicating_the
         entry.messages[3].prompt_status = Some(PromptStatus::Unknown);
         let part = PagePart {
             unsure_prompt_ids: Default::default(),
+            name_reset: false,
             whole,
             prompt_ids: vec![Some(id(1)), None, Some(id(2)), Some(id(3))],
         };
@@ -1499,6 +1503,7 @@ fn a_reloaded_page_and_a_journal_that_stopped_early_make_two_rows_then_join() {
         drop(core);
         let part = PagePart {
             unsure_prompt_ids: Default::default(),
+            name_reset: false,
             whole: false,
             prompt_ids: vec![None, None],
         };
@@ -1576,6 +1581,34 @@ fn a_new_part_too_long_to_hold_leaves_the_kept_chat_marked_as_missing_it() {
     close_of(&mut f, &part, true, true).unwrap();
     assert_eq!(f.texts(753), ["old q", "old a"]);
     assert!(f.store.cut(&id(753)));
+}
+
+#[test]
+fn an_explicit_reset_at_close_does_not_take_the_old_name_from_the_base_or_journal() {
+    let mut f = Fixture::new(7540);
+    let mut writer = f.carry_on(7540, 7541, "new q");
+    let mut label = Line::new(Kind::Label, 2_003);
+    label.number = Some(2);
+    label.name = Some("Journal name".into());
+    writer.apply(Cmd::Line {
+        id: id(7540),
+        line: label,
+        sync: false,
+    });
+    let mut page = chat(7540, 3_000, &[]);
+    page.name = None;
+    let part = PagePart {
+        whole: false,
+        prompt_ids: vec![],
+        unsure_prompt_ids: Default::default(),
+        name_reset: true,
+    };
+    assert_eq!(
+        f.store.put_part(&mut f.st, &page, &part, |_| Some(true)),
+        Ok(Written::Chat)
+    );
+    assert!(f.store.get(&id(7540)).unwrap().name.is_none());
+    assert_eq!(f.texts(7540), BOTH);
 }
 
 #[test]
@@ -1674,6 +1707,7 @@ fn a_stuck_writer_keeps_the_close_apart_without_waiting_for_release() {
         let entry = chat(0x810, 3_000, &[(Role::User, "page only")]);
         let part = PagePart {
             unsure_prompt_ids: Default::default(),
+            name_reset: false,
             whole: false,
             prompt_ids: vec![Some(id(1))],
         };
@@ -1701,6 +1735,7 @@ fn a_page_that_holds_the_whole_chat_is_one_uncut_row_even_when_the_journal_has_a
     let entry = chat(0x831, 3_000, &[(Role::User, "q"), (Role::Assistant, "a")]);
     let part = PagePart {
         unsure_prompt_ids: Default::default(),
+        name_reset: false,
         whole: true,
         prompt_ids: vec![Some(id(1)), None],
     };

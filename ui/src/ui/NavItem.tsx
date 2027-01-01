@@ -7,6 +7,9 @@ type Props = {
   /** The row's glyph; a row without one (a Recent task) may bring its own `leading` mark instead. */
   icon?: IconName;
   leading?: ReactNode;
+  trailing?: ReactNode;
+  /** A visible tooltip for an expanded row with a standing warning. Its name already carries the words. */
+  tooltip?: string;
   /** The visible words of the row. */
   label: string;
   /** The accessible name when it adds to the label (a count: "Changes, 3 files"); it must start with the label (WCAG 2.5.3). */
@@ -46,14 +49,16 @@ const IDLE = "font-medium text-text2 hover:bg-ctl hover:text-fg";
 const OFF = "aria-disabled:text-dim aria-disabled:hover:bg-transparent aria-disabled:hover:text-dim";
 
 export const NavItem = forwardRef<HTMLButtonElement, Props>(function NavItem(
-  { icon, leading, label, name, current = false, collapsed = false, reason = null, hint, count, dot = false, wrap = false, sub, className = "", ...rest }, ref,
+  { icon, leading, trailing, tooltip, label, name, current = false, collapsed = false, reason = null, hint, count, dot = false, wrap = false, sub, className = "", ...rest }, ref,
 ) {
   const accessible = name ?? label;
   return (
     <TipButton
       ref={ref}
       {...rest}
-      label={collapsed ? accessible : undefined}
+      label={collapsed ? accessible : tooltip}
+      portalTip={tooltip !== undefined}
+      side={tooltip === undefined ? "right" : "above-end"}
       reason={reason}
       aria-label={accessible}
       aria-current={current ? "page" : undefined}
@@ -62,6 +67,7 @@ export const NavItem = forwardRef<HTMLButtonElement, Props>(function NavItem(
       {icon && <Icon name={icon} size={18} />}
       {leading}
       {!collapsed && <span className="min-w-0 flex-1 text-start"><bdi dir="auto" className={wrap ? "block [overflow-wrap:anywhere]" : "block truncate"}>{label}</bdi>{sub && <>{" "}<span className="mt-0.5 flex">{sub}</span></>}</span>}
+      {trailing}
       {!collapsed && hint && <span aria-hidden="true" data-hint={hint} className="shrink-0 text-11.5 text-muted after:content-[attr(data-hint)]" />}
       {count !== undefined && count > 0 && (
         <span aria-hidden="true" data-badge data-count={count}

@@ -335,16 +335,17 @@ describe("Background card", () => {
     expect(document.activeElement).toBe(document.body);
   });
 
-  it("sits between Helpers and Activity in the side panel", () => {
+  it("sits between Helpers and Warnings in the side panel", () => {
     useStore.setState({ ...useStore.getInitialState(), running: true }, true);
     render(<Workspace />, { wrapper });
     act(() => {
       useStore.getState().apply({ type: "turn_started" }, 1_000);
       useStore.getState().apply({ type: "helper_started", helper: 0, kind: "explore", model: null }, 1_000);
       useStore.getState().apply({ type: "background", state: "ok", items: [monitor()], queued: 0, omitted: 0 });
+      useStore.getState().apply({ type: "activity", category: "upstream_warning" });
     });
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
-      "Changed files", "Helpers", "Running in the background", "Activity",
+      "Changed files", "Helpers", "Running in the background", "Warnings",
     ]);
   });
 });

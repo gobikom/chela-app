@@ -219,7 +219,7 @@ describe("Chat", () => {
       apply({ type: "turn_phase", phase: "plan" });
       expect(line()).toHaveTextContent("Planning…");
       apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "python3" } });
-      expect(line()).toHaveTextContent("Running python3…");
+      expect(line()).toHaveTextContent("Running a command…");
       apply({ type: "tool_finished", id: "a", ok: true, code: "ok" });
       expect(line()).toHaveTextContent("Writing the reply…");
     });
@@ -233,7 +233,7 @@ describe("Chat", () => {
       expect(log().querySelectorAll(".chela-pinch")).toHaveLength(0);
       expect(progress()).toHaveTextContent(/^$/);
       act(() => useStore.getState().apply({ type: "approval_resolved", id: "ask", decision: "once", error: null }));
-      expect(line()).toHaveTextContent("Running python3…");
+      expect(line()).toHaveTextContent("Running a command…");
       expect(log().querySelectorAll(".chela-pinch")).toHaveLength(1);
     });
 
@@ -266,7 +266,7 @@ describe("Chat", () => {
       apply({ type: "tool_started", id: "a", name: "bash", detail: { kind: "command", subject: "python3" } });
       expect(progress()).toHaveTextContent("Looking into it…");
       act(() => { vi.advanceTimersByTime(5000); });
-      expect(progress()).toHaveTextContent("Running python3…");
+      expect(progress()).toHaveTextContent(/^Running a command…$/);
     });
 
     it("is localized in Thai", async () => {

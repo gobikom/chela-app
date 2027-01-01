@@ -24,7 +24,7 @@ export function chatFileName(number: number, date: Date): string {
 }
 
 /**
- * The Markdown for one task's chat. `name` is the task's custom name (already checked by `checkName`) or null.
+ * The Markdown for one task's chat. `name` is the title the chat shows (a given name or the cut first message, already checked) or null.
  * `assistant` labels the replies (the product an imported chat came from; default "chela"). Only user prompts and the reply text are included: no activity, approvals, errors, diagnostics, previews or helpers.
  */
 export function buildTranscript(input: { number: number; name: string | null; messages: readonly Message[]; date: Date; assistant?: string }): string {

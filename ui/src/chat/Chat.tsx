@@ -268,11 +268,12 @@ function sendTyped(client: Pick<Client, "send" | "sendPrompt">, owner: ReturnTyp
   onSkill(skill ?? null);
   const body = composeWithFiles(text, files);
   // With files the message keeps what was sent; the bubble draws the typed words and the files.
-  const display: PromptDisplay | undefined = files.length > 0 ? { text: composeWithFiles(typed, files), files: { typed, list: files } }
-    : skill === undefined ? undefined : { text: typed };
+  const titleSource = skill !== undefined && !text ? "skill-only" as const : undefined;
+  const display: PromptDisplay | undefined = files.length > 0 ? { text: composeWithFiles(typed, files), files: { typed, list: files }, titleSource }
+    : skill === undefined ? undefined : { text: typed, titleSource };
   if (client.sendPrompt) return client.sendPrompt(body, display, skill, limit, promptId);
   const sent = client.send({ type: "prompt", text: body, ...(skill !== undefined && { skill }) });
-  if (sent === true) owner.getState().addUser(display?.text ?? typed, undefined, undefined, undefined, display?.files, promptId);
+  if (sent === true) owner.getState().addUser(display?.text ?? typed, undefined, undefined, undefined, display?.files, promptId, titleSource);
   return sent;
 }
 
@@ -663,7 +664,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       onFirstPromptSent?.(id);
       return id;
     }
-    const id = owner.getState().addUser(display?.text ?? item.text, undefined, display?.note, display?.earlier, display?.files, item.promptId);
+    const id = owner.getState().addUser(display?.text ?? item.text, undefined, display?.note, display?.earlier, display?.files, item.promptId, display?.titleSource);
     onFirstPromptDone?.("queued");
     return id;
   };

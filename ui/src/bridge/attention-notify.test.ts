@@ -68,6 +68,14 @@ describe("useAttentionNotify", () => {
     expect(taskForNotification(5)).toBe("t-1");
   });
 
+  it("sends only the kind, task number and language, even when the task has private content", async () => {
+    const { store, apply } = setup({ number: 2 });
+    await apply({ type: "task_info", folder: "/private/folder", sandbox: "workspace-write", model: null, provider: "chatgpt" });
+    await act(async () => { store.getState().addUser("Private prompt that could become a task title", "queued"); });
+    await apply({ type: "turn_started" }, { type: "text", text: "Private reply" }, { type: "turn_ended", stop_reason: "done" });
+    expect(invoke.mock.calls).toEqual([["notify_attention", { kind: "reply", number: 2, lang: "en" }]]);
+  });
+
   it("asks even when the page still believes it has focus: the desktop decides (#465)", async () => {
     focused = true; // WKWebView keeps document.hasFocus() true after the window is hidden with Cmd+H
     const { endTurn } = setup();

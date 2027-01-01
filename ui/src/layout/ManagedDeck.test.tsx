@@ -747,7 +747,7 @@ it("keeps tab names free of the status dot and marks phases visually only", () =
   // The status icon is aria-hidden (its glyph is not in the name); its words follow the visible label.
   expect(tabs[0]).toHaveAccessibleName("Task 1, Ready");
   expect(tabs[1]).toHaveAccessibleName("Task 2, Can't continue");
-  expect(tabs[1]).toHaveAttribute("title", "Task 2 — Can't continue");
+  expect(tabs[1]).toHaveAttribute("title", "\u2068Task 2\u2069 — Can't continue");
   for (const tab of tabs) expect(tab.querySelectorAll('span[aria-hidden="true"]')).toHaveLength(1);
   expect(screen.getByRole("status", { name: "Task updates" })).toHaveTextContent("Task 2: Task stopped");
 });
@@ -1023,9 +1023,9 @@ it("renames across Home, tabs, palette and Changes, and drops the name on Close"
   const title = `Task 1 · \u2068${name}\u2069`;
   fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: name } });
   await u.click(screen.getByRole("button", { name: "Save" }));
-  const tab = screen.getByRole("tab", { name: /^Task 1 ·/ });
-  expect(tab).toHaveTextContent(title);
-  expect(tab).toHaveAttribute("title", `${title} — Ready`);
+  const tab = screen.getByRole("tab", { name: `${title}, Ready` });
+  expect(tab.querySelector(".page-tab-label")).toHaveTextContent(/^חשבוניות!$/);
+  expect(tab).toHaveAttribute("title", `\u2068${name}\u2069 — Ready`);
   await u.keyboard("{Control>}k{/Control}");
   const palette = screen.getByRole("dialog", { name: "Command palette" });
   fireEvent.change(within(palette).getByRole("combobox"), { target: { value: `· ${name}` } });

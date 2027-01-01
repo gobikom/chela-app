@@ -205,16 +205,47 @@ it("the chips come from what the host says the task started with, not from the c
   expect(screen.getByRole("tablist").textContent).not.toContain(en["safety.short.allow-all"]);
 });
 
-it("an Allow all task says so on its tab, sidebar row, header and composer chip", async () => {
+it("shows icon-only warnings outside the message box, with Allow all said once", async () => {
   const { started } = managed();
   const user = userEvent.setup();
   await pickAllowAll(user);
+  const label = en["safety.short.allow-all"];
+  expect(safetyChip()).toHaveTextContent(label);
+  expect(safetyChip().querySelector("svg")).not.toBeNull();
   await user.click(send());
   await user.click(confirm());
   started();
-  expect(screen.getByRole("tab", { name: /, Allow all, / })).toHaveTextContent(en["safety.short.allow-all"]);
-  expect(screen.getByRole("button", { name: /, Allow all$/ })).toHaveTextContent(en["safety.short.allow-all"]);
-  expect(document.querySelectorAll("[data-allow-all]").length).toBeGreaterThanOrEqual(3);
+
+  const expectIcon = (scope: Element) => {
+    const icon = scope.querySelector("[data-allow-all]");
+    expect(icon).toHaveAttribute("title", label);
+    expect(icon).toHaveAttribute("aria-hidden", "true");
+    expect(icon?.textContent).toBe("");
+    expect(icon?.querySelector("svg")).not.toBeNull();
+  };
+  const tab = screen.getByRole("tab", { name: /, Allow all, / });
+  const recent = document.querySelector<HTMLElement>("[data-recent-item]")!;
+  expect(tab).toHaveAccessibleName(/^(?!.*Allow all.*Allow all).*Allow all.*$/);
+  expect(tab).toHaveAttribute("title", expect.stringMatching(/Allow all — (Ready|Working)/));
+  act(() => tab.focus());
+  expect(document.querySelector('[data-tip][data-shown="true"][data-label="Allow all"]')).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(document.querySelector('[data-tip][data-shown="true"][data-label="Allow all"]')).toBeNull();
+  expect(recent).toHaveAccessibleName(/^(?!.*Allow all.*Allow all).*Allow all.*$/);
+  expectIcon(tab);
+  expectIcon(recent);
+  const bar = document.querySelector("[data-folder-bar]")!;
+  expectIcon(bar);
+  expect(bar.querySelector("[data-allow-all] + .sr-only")).toHaveTextContent(label);
+  const locked = document.querySelector('[data-chips="task"] [data-allow-all]');
+  expect(locked).toHaveTextContent(label);
+  expect(locked?.querySelector("svg")).not.toBeNull();
+
+  await user.click(plusButton());
+  const home = document.querySelector<HTMLElement>("[data-home-tasks] [data-open-task]")!;
+  expectIcon(home);
+  expect(home).toHaveAccessibleName(/Allow all/);
+  expect(home.textContent?.split(label)).toHaveLength(2);
 });
 
 it("asks in Thai when the app is in Thai", async () => {

@@ -235,8 +235,9 @@ it("shows a held message as waiting, keeps both ways out, and notes the change b
 
   frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
   state({ level: ALL });
+  const log = screen.getByRole("log", { name: en["chat.log"] });
   const line = document.querySelector("[data-safety-changed]")!;
-  expect(line.compareDocumentPosition(screen.getByText("later please")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(line.compareDocumentPosition(within(log).getByText("later please")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   frame({ type: "managed_prompt_state", id, state: "sent" });
   expect(document.querySelector("[data-prompt-held]")).toBeNull();
 });

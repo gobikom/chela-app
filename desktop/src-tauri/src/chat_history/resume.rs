@@ -78,6 +78,9 @@ pub(crate) struct PagePart {
     /// Explicit `unsure` dispositions, including dismissed notices with no entry message. IPC only.
     #[serde(default)]
     pub(super) unsure_prompt_ids: std::collections::BTreeSet<String>,
+    /// An explicit reset makes a null name authoritative at close (IPC only).
+    #[serde(default)]
+    pub(super) name_reset: bool,
 }
 
 /// Where a page's write went.
@@ -415,7 +418,9 @@ impl Store {
         }
         if link.is_some() {
             if let Ok(base) = self.get(&entry.id) {
-                whole.name = whole.name.or(base.name);
+                if !part.name_reset {
+                    whole.name = whole.name.or(base.name);
+                }
                 whole.folder = whole.folder.or(base.folder);
                 whole.truncated |= base.truncated;
                 whole.messages = base.messages;
@@ -433,7 +438,9 @@ impl Store {
             let path = self.open_path(id);
             match journal::read(&path, id) {
                 Some(said) if !said.short || (entry.too_long && said.too_long) => {
-                    whole.name = whole.name.or_else(|| said.name.clone());
+                    if !part.name_reset {
+                        whole.name = whole.name.or_else(|| said.name.clone());
+                    }
                     whole.folder = whole.folder.or_else(|| said.folder.clone());
                     new = said.with_page(entry, part);
                 }
