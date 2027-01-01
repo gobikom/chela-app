@@ -717,3 +717,50 @@ async fn a_waiting_safety_change_is_not_blocked_and_the_replacement_child_is_ask
         "monitor:session:m2:200"
     );
 }
+
+/// Two whole replies, one after the other, and what the child was sent meanwhile.
+async fn sent_over_two_replies(answer_bg: &str) -> Vec<Value> {
+    let body = r#"
+        while :; do
+          record
+          case "$line" in
+            *'"name":"bg"'*) ANSWER ;;
+            *'"type":"prompt"'*)
+              printf '%s\n' '{"type":"turn_start"}' '{"type":"turn_end","stop_reason":"done"}' ;;
+          esac
+        done
+        "#
+    .replace("ANSWER", answer_bg);
+    let rig = bg_rig(&body, START, LONG, LONG).await;
+    let mut ws = rig.connect().await;
+    info(&mut ws).await;
+    rig.recorded_count(1).await;
+    for text in ["one", "two"] {
+        send(&mut ws, &json!({"type":"prompt","text":text}).to_string()).await;
+        frame_until(&mut ws, Instant::now() + Duration::from_secs(5), |frame| {
+            frame["type"] == "turn_ended"
+        })
+        .await
+        .expect("the reply ended");
+    }
+    rig.recorded_count(3).await
+}
+
+#[tokio::test]
+async fn a_chela_that_only_replies_to_bg_is_not_asked_again() {
+    let sent = sent_over_two_replies(
+        r#"printf '%s\n' '{"type":"command_reply","command":"bg","code":"ok"}'"#,
+    )
+    .await;
+    assert_eq!(sent[0]["name"], "bg");
+    assert_eq!(sent[1]["type"], "prompt", "{sent:?}");
+    assert_eq!(sent[2]["type"], "prompt", "{sent:?}");
+}
+
+#[tokio::test]
+async fn only_one_list_is_asked_for_at_a_time() {
+    let sent = sent_over_two_replies(":").await;
+    assert_eq!(sent[0]["name"], "bg");
+    assert_eq!(sent[1]["type"], "prompt", "{sent:?}");
+    assert_eq!(sent[2]["type"], "prompt", "{sent:?}");
+}

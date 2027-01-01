@@ -4624,6 +4624,130 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_id_is_a_new_item_and_only_monitors_offer_a_target() {
+        // The item hides its label itself; the types must hide on their own too.
+        assert_eq!(
+            format!("{:?}", BackgroundLabel("Pay the invoice".into())),
+            "BackgroundLabel(****)"
+        );
+        let mut s = Session::default();
+        let before = now_ms();
+        bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        let after = now_ms();
+        let first = s.background_state().unwrap().items[0].started_ms;
+        // `bg_ready` lists it as 10 seconds old.
+        assert!(
+            (before - 10_000..=after - 10_000).contains(&first),
+            "{before} {first} {after}"
+        );
+        s.bg_show_sent("bridge-bg-2".into());
+        let before = now_ms();
+        s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-2","state":"ok",
+            "items":[
+                {"kind":"monitor","id":"m1","label":"Watch files","age_secs":1,"source":"session","target":"monitor:session:m1:200"},
+                {"kind":"agent","id":"call-1","label":"","age_secs":1,"target":"monitor:session:m9:300"}
+            ],
+            "queued":0,"omitted":0
+        }));
+        let items = &s.background_state().unwrap().items;
+        // The same id with another target is another command, with its own start.
+        assert!(items[0].started_ms >= before - 1_000, "{items:?}");
+        assert_eq!(
+            items[0].target,
+            Some(BackgroundTarget("monitor:session:m1:200".into()))
+        );
+        assert_eq!(items[1].kind, BackgroundKind::Agent);
+        assert!(items[1].target.is_none(), "a helper can't be stopped alone");
+    }
+
+    #[test]
+    fn a_stop_is_answered_once_and_only_by_its_own_event() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Send
+        ));
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target);
+        let event =
+            |id: &str| json!({"type":"bg_stopped","input_id":id,"outcome":"already_finished"});
+        assert!(s.on_event(&event("someone-else")).is_empty());
+        assert_eq!(s.on_event(&event("bridge-bg-stop-1")).len(), 1);
+        assert!(s.on_event(&event("bridge-bg-stop-1")).is_empty());
+    }
+
+    #[test]
+    fn a_stop_while_the_list_is_unavailable_is_unavailable_not_gone() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        s.bg_show_sent("bridge-bg-2".into());
+        s.on_event(&json!({
+            "type":"bg_state","input_id":"bridge-bg-2","state":"unavailable","items":[],"queued":0,"omitted":0
+        }));
+        assert!(matches!(
+            s.plan_background_stop("r1", &target),
+            BackgroundStopPlan::Answer(BackgroundStopCode::Unavailable)
+        ));
+    }
+
+    #[test]
+    fn every_stop_outcome_has_its_own_code() {
+        for (outcome, code) in [
+            ("stopping", BackgroundStopCode::Stopping),
+            ("already_finished", BackgroundStopCode::AlreadyFinished),
+            ("not_found", BackgroundStopCode::NotFound),
+            ("unavailable", BackgroundStopCode::Unavailable),
+            ("something new", BackgroundStopCode::Unknown),
+        ] {
+            let mut s = Session::default();
+            let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+            s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target.clone());
+            let out = s.on_event(
+                &json!({"type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":outcome}),
+            );
+            assert_eq!(
+                out.last(),
+                Some(&UiEvent::BackgroundStop {
+                    request: "r1".into(),
+                    target,
+                    code,
+                }),
+                "{outcome}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_answered_stop_is_not_answered_again_at_the_end_and_support_is_forgotten() {
+        let mut s = Session::default();
+        let target = bg_ready(&mut s, "Watch files", "monitor:session:m1:100");
+        s.bg_stop_sent("bridge-bg-stop-1".into(), "r1".into(), target);
+        s.on_event(
+            &json!({"type":"bg_stopped","input_id":"bridge-bg-stop-1","outcome":"already_finished"}),
+        );
+        // Its `command_reply` never came: the end must not answer the same request twice.
+        assert!(s.finish_background(BackgroundStopCode::Unknown).is_empty());
+        assert!(
+            !s.bg_stop_supported,
+            "the next child must offer the stop itself"
+        );
+    }
+
+    #[test]
+    fn waiting_work_alone_keeps_the_list_not_empty() {
+        for (queued, omitted, expected) in [(0, 0, false), (1, 0, true), (0, 1, true)] {
+            let mut s = Session::default();
+            s.bg_show_sent("bridge-bg-1".into());
+            s.on_event(&json!({
+                "type":"bg_state","input_id":"bridge-bg-1","state":"ok","items":[],
+                "queued":queued,"omitted":omitted
+            }));
+            assert_eq!(s.background_not_empty(), expected, "{queued} {omitted}");
+        }
+    }
+
+    #[test]
     fn stop_outcomes_and_rejections_settle_once_and_process_end_clears_the_list() {
         let mut s = Session::default();
         let target = bg_ready(&mut s, "Preview", "monitor:session:m1:100");
