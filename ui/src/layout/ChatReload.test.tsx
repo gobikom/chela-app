@@ -49,9 +49,12 @@ it("after a page reload an open chat says where its earlier messages are", async
   expect(document.querySelector("[data-chat-reload-note]")).toBeNull();
   for (const key of Object.keys(sessionStorage)) expect(sessionStorage.getItem(key)).not.toContain("a private reply");
   cleanup();
-  app();
+  const after = app();
   await waitFor(() => expect(document.querySelector("[data-chat-reload-note]")).toHaveTextContent(en["chat.still_open"]));
   for (const key of Object.keys(sessionStorage)) expect(sessionStorage.getItem(key)).not.toContain("a private reply");
+  // It goes as soon as the chat shows messages again.
+  act(() => { after.socket.frame({ type: "turn_started" }); after.socket.frame({ type: "text", text: "a new reply" }); after.socket.frame({ type: "turn_ended", stop_reason: "done" }); });
+  await waitFor(() => expect(document.querySelector("[data-chat-reload-note]")).toBeNull());
 });
 
 it("does not promise saved messages where the app keeps no chats", async () => {
