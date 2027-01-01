@@ -93,6 +93,7 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
   const [reloadCount, setReloadCount] = useState(0);
   const [clearAsk, setClearAsk] = useState(false);
   const clearButton = useRef<HTMLElement | null>(null);
+  const cleared = useRef(false);
   const level = useOwner((s) => s.safety?.level ?? null);
   const name = useLevelName();
   const actions = useSafetyActions();
@@ -140,9 +141,16 @@ export function QueuePanel({ composer, fits, compact = false, steerId, canSteer,
   useEffect(() => { writeWaitingCount(composer, count); }, [composer, count]);
   const clearAll = () => {
     focusNext.current = "composer";
+    cleared.current = clearAsk;
     setClearAsk(false);
     queue.clear();
   };
+  // The page under the question takes no focus until the question is gone, which is after the layout effect above.
+  useEffect(() => {
+    if (clearAsk || !cleared.current) return;
+    cleared.current = false;
+    document.getElementById(composer)?.focus();
+  }, [clearAsk, composer]);
   // Fewer than two are left (one was removed meanwhile): the question is over, and does not come back with the next message.
   if (clearAsk && count < 2) setClearAsk(false);
   const askClear = (event: MouseEvent<HTMLButtonElement>) => {

@@ -1766,6 +1766,56 @@ describe("Allow all warning and the model after a failed retry", () => {
     expect(s.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(expected);
   });
 
+  // The Safety state and task_info may both say the new level before the line for the change comes, in either order.
+  const say = (s: ReturnType<typeof createTaskStore>, level: typeof EDIT | typeof ALL) =>
+    s.getState().apply({ type: "safety", changeable: true, level, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false } as never);
+  const safetyFirst = (s: ReturnType<typeof createTaskStore>) => { say(s, EDIT); s.getState().apply(info("workspace-write")); };
+  const infoFirst = (s: ReturnType<typeof createTaskStore>) => { s.getState().apply(info("workspace-write")); say(s, EDIT); };
+  const roundOfAllowAll = (s: ReturnType<typeof createTaskStore>, told: (s: ReturnType<typeof createTaskStore>) => void, command: boolean) => {
+    say(s, ALL);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+    s.getState().apply(info("allow-all"));
+    s.getState().apply({ type: "turn_started" });
+    if (command) s.getState().apply({ type: "tool_started", id: "c1", name: "bash", detail: { kind: "command", subject: "echo" } } as never);
+    s.getState().apply({ type: "turn_ended", stop_reason: "end_turn" });
+    told(s);
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    return s.getState().safetyNotes.at(-1)?.leftAllowAll;
+  };
+  const onEdit = () => {
+    const s = createTaskStore();
+    s.getState().apply(info("workspace-write"));
+    say(s, EDIT);
+    return s;
+  };
+
+  it.each([["the Safety state first", safetyFirst], ["task_info first", infoFirst], ["both, twice", (s: ReturnType<typeof createTaskStore>) => { safetyFirst(s); infoFirst(s); }]] as const)("leaving Allow all, told by %s: warns only when a command ran", (_what, told) => {
+    expect(roundOfAllowAll(onEdit(), told, false)).toBe(false);
+    expect(roundOfAllowAll(onEdit(), told, true)).toBe(true);
+    // Each round counts for itself.
+    const twice = onEdit();
+    expect(roundOfAllowAll(twice, told, true)).toBe(true);
+    expect(roundOfAllowAll(twice, told, false)).toBe(false);
+    expect(roundOfAllowAll(twice, told, true)).toBe(true);
+  });
+
+  it.each([
+    ["an unreadable frame", (s: ReturnType<typeof createTaskStore>) => s.getState().drop("unreadable")],
+    ["a new connection", (s: ReturnType<typeof createTaskStore>) => s.getState().setConnection("connecting")],
+    ["a closed connection", (s: ReturnType<typeof createTaskStore>) => s.getState().setConnection("closed")],
+    ["lost events", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "error", code: "events_lost" } as never)],
+  ] as const)("what was known of Allow all is not used after %s", (_what, lost) => {
+    expect(roundOfAllowAll(onEdit(), (s) => { safetyFirst(s); lost(s); }, false)).toBe(true);
+  });
+
+  it("the line for a change uses up what was known of Allow all", () => {
+    const s = onEdit();
+    roundOfAllowAll(s, safetyFirst, false);
+    expect(s.getState().allowAllLeft).toBeNull();
+    s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(s.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(true);
+  });
+
   it("keeps the model change open after a failed retry, so Go back is offered again", () => {
     const s = createTaskStore();
     s.getState().setConnection("open");

@@ -372,6 +372,11 @@ export type State = {
   /** A command started while this page could see the chat on Allow all. */
   allowAllCommand: boolean;
   /**
+   * The two above as they were when the level left Allow all, until the line for that change is written: the Safety
+   * state and `task_info` may both say the new level before it.
+   */
+  allowAllLeft: { watched: boolean; command: boolean } | null;
+  /**
    * The level as the bridge last said it, in `task_info` and in the Safety state. `taskInfo` and `safety` above are
    * these two made to agree, so every place that shows the level shows the same one.
    */
@@ -486,13 +491,16 @@ const COMMAND_FREE: ReadonlySet<ToolDetail["kind"]> = new Set(["read", "edit", "
  * Keep track of whether this page can tell if a command ran under the current Allow all level. Loading or
  * reconnecting into Allow all makes that unknown; a change watched in this page makes it known.
  */
-function trackLevel(s: State, sandbox: SandboxPreset | null): Pick<State, "allowAllWatched" | "allowAllCommand"> {
-  if (sandbox !== "allow-all") return { allowAllWatched: null, allowAllCommand: false };
-  if (s.allowAllWatched !== null) return { allowAllWatched: s.allowAllWatched, allowAllCommand: s.allowAllCommand };
+function trackLevel(s: State, sandbox: SandboxPreset | null): Pick<State, "allowAllWatched" | "allowAllCommand" | "allowAllLeft"> {
+  if (sandbox !== "allow-all") {
+    const allowAllLeft = s.allowAllWatched === null ? s.allowAllLeft : { watched: s.allowAllWatched, command: s.allowAllCommand };
+    return { allowAllWatched: null, allowAllCommand: false, allowAllLeft };
+  }
+  if (s.allowAllWatched !== null) return { allowAllWatched: s.allowAllWatched, allowAllCommand: s.allowAllCommand, allowAllLeft: null };
   // Only the level of this connection counts: what was true before a drop says nothing about what ran during it.
   const before = s.safety?.level.sandbox ?? null;
-  if (before !== null && before !== "allow-all") return { allowAllWatched: true, allowAllCommand: false };
-  return { allowAllWatched: false, allowAllCommand: false };
+  if (before !== null && before !== "allow-all") return { allowAllWatched: true, allowAllCommand: false, allowAllLeft: null };
+  return { allowAllWatched: false, allowAllCommand: false, allowAllLeft: null };
 }
 
 /** The reply without the marks a lost connection gave it (the turn it continues is running again). */
@@ -612,7 +620,7 @@ function afterDrop(s: State, final = false): Partial<State> {
 /** Events were lost: the same, for what a later event would have told. */
 function afterLoss(s: State, now: number): Partial<State> {
   const ended: Partial<State> = endTurn(s, false);
-  return { ...ended, messages: unsureIfHeld(ended.messages ?? s.messages), helpers: stopHelpers(s.helpers, now), ...(s.allowAllWatched === true && { allowAllWatched: false as const }) };
+  return { ...ended, messages: unsureIfHeld(ended.messages ?? s.messages), helpers: stopHelpers(s.helpers, now), allowAllLeft: null, ...(s.allowAllWatched === true && { allowAllWatched: false as const }) };
 }
 
 /**
@@ -834,6 +842,7 @@ export function createTaskStore(): TaskStore {
     safetyNotes: [],
     allowAllWatched: null,
     allowAllCommand: false,
+    allowAllLeft: null,
     reportedLevel: null,
     reportedSafety: null,
     notSent: [],
@@ -887,6 +896,7 @@ export function createTaskStore(): TaskStore {
         asked: {},
         safety: null,
         reportedSafety: null,
+        allowAllLeft: null,
         ...(s.allowAllWatched === true && { allowAllWatched: false as const }),
         // A request is per socket: one in flight is lost with it, and the open details read as unavailable, not as loading forever.
         skillOut: null,
@@ -984,7 +994,7 @@ export function createTaskStore(): TaskStore {
     skillFailed: (id) => set((s) => (s.skillOut?.id === id ? { skillOut: null, skillDetail: { name: s.skillOut.name, status: "unavailable" } } : {})),
     noteStop: () => set((s) => (s.running ? { stopSent: true } : {})),
     noteAnswer: (id) => set((s) => (s.asks.some((ask) => ask.id === id) ? { answering: id } : {})),
-    drop: () => set((s) => ({ error: "bad_frame", endDue: s.running || s.endDue, ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()), ...(s.allowAllWatched === true && { allowAllWatched: false as const }) })),
+    drop: () => set((s) => ({ error: "bad_frame", endDue: s.running || s.endDue, ...endTurn(s, false), helpers: stopHelpers(s.helpers, Date.now()), allowAllLeft: null, ...(s.allowAllWatched === true && { allowAllWatched: false as const }) })),
     apply: (event, now = Date.now()) =>
       set((s) => {
         switch (event.type) {
@@ -1116,9 +1126,11 @@ export function createTaskStore(): TaskStore {
             const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
             // Leaving Allow all warns only when a command really ran under it (or this page cannot know whether one did).
-            const leftAllowAll = event.left_allow_all && (s.allowAllWatched !== true || s.allowAllCommand);
+            const known = s.allowAllWatched === null ? s.allowAllLeft : { watched: s.allowAllWatched, command: s.allowAllCommand };
+            const leftAllowAll = event.left_allow_all && (known === null || !known.watched || known.command);
             return {
               ...trackLevel(s, event.level.sandbox),
+              allowAllLeft: null,
               safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll, mayRun: event.may_run }],
             };
           }
