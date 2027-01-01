@@ -166,6 +166,6 @@ jobs:
         with:
           name: smoke-stderr-part-${{ matrix.part }}
           path: |
-            ${{ runner.temp }}/stderr*.log
-            ${{ runner.temp }}/xvfb.log
+            ${{ runner.temp }}/chela-smoke.*/stderr*.log
+            ${{ runner.temp }}/chela-smoke.*/xvfb.log
           if-no-files-found: ignore

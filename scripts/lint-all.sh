@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local lint of what CI lints, plus what CI does not: the release profile (#365) and, on request,
-# Linux clippy in Docker (#440; the desktop workflow is off, so Linux warnings are otherwise unseen).
+# Linux clippy in Docker (#440; the desktop workflow also lints on Linux, on pull requests and nightly).
 # Steps, each reported PASS / FAIL (a failure does not stop the later steps):
 #   1  clippy debug    bridge + desktop/src-tauri   cargo clippy --locked --all-targets -- -D warnings
 #   2  clippy release  bridge + desktop/src-tauri   the same with --release
