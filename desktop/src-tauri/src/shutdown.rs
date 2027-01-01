@@ -242,6 +242,7 @@ mod tests {
         assert_ne!(at.recv().unwrap(), std::thread::current().id());
         assert!(S.quitting());
         assert!(!S.wait(Duration::ZERO), "the bounded wait gives up");
+        assert!(!S.gave_up(), "the exit is still held, not past its limit");
         assert_eq!(S.exit_requested(7, unused, |_| {}), Exit::Hold);
         assert!(exited.try_recv().is_err(), "no exit before the stop ended");
         release.send(()).unwrap();

@@ -1209,6 +1209,36 @@ fn a_partial_clear_records_only_what_it_deleted_and_still_moves_the_generation()
     assert!(names(&store.dir()).is_empty());
 }
 
+/// The chats went, but the writer could not delete all of its own files: Clear does not claim that it did.
+#[test]
+fn a_clear_whose_journals_could_not_all_go_fails() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store.put(&mut st, &closed(1, 10)).unwrap();
+    assert_eq!(
+        store.clear_with(&mut st, || Some(false), || {}),
+        Err(HistoryError::NotSaved)
+    );
+    assert!(!store.path(&id(1)).exists());
+    store.clear_with(&mut st, || Some(true), || {}).unwrap();
+}
+
+/// The list was read again while Clear was still deleting: what it remembers of those chats goes when Clear ends.
+#[test]
+fn a_list_read_during_a_clear_is_forgotten_when_it_ends() {
+    let (_tmp, store) = store();
+    let mut st = State::new();
+    store
+        .put(&mut st, &imported(1, Source::ImportedCodex, Some(ORIGIN)))
+        .unwrap();
+    let job = store.clear_begin(&mut st);
+    store.scan(&mut st).unwrap();
+    assert!(!origins_in(&st).is_empty(), "the list was read again");
+    let outcome = job.disk(|| Some(true), || {});
+    job.finish(&mut st, outcome).unwrap();
+    assert!(origins_in(&st).is_empty());
+}
+
 #[test]
 fn only_exact_chat_names_are_ever_deleted() {
     let (_tmp, store) = store();
