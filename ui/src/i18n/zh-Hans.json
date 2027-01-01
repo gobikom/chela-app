@@ -508,7 +508,7 @@
   "chat.claude_code": "Claude Code",
   "chat.codex": "Codex",
   "chat.empty": "让 chela 帮您处理项目文件夹中的工作。",
-  "chat.still_open": "此聊天仍然开着。之前的消息已保存，关闭此聊天后会显示在“之前的聊天”中。",
+  "chat.still_open": "此聊天仍然开着。之前的消息不在此处显示。应用已保留的消息会在关闭此聊天后显示在“之前的聊天”中。",
   "status.connecting": "正在连接…",
   "status.closed": "连接已断开，正在重试…",
   "status.terminal": "已结束与此任务的连接。",

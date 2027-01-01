@@ -530,6 +530,9 @@ describe("ApprovalCard", () => {
       expect(top).toBe(492);
       // Said to those who cannot see the scroll.
       expect(document.querySelector('[role="status"][data-approval-revealed]')).toHaveTextContent(en["approval.revealed"]);
+      // The same press, still held, repeats: it must not allow what it has only just shown.
+      fireEvent.keyDown(document.activeElement!, { key: "Enter", ctrlKey: true, repeat: true });
+      expect(send).not.toHaveBeenCalled();
       // Now the command box is fully inside the log: the shortcut works as before.
       await userEvent.keyboard("{Control>}{Enter}{/Control}");
       expect(send.mock.calls).toEqual([[reply("once")]]);

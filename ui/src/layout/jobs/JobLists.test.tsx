@@ -410,6 +410,17 @@ it("says the list is starting as soon as Continue is pressed, not that it was st
   await vi.waitFor(() => expect(screen.getByText("Starting…")).toBeVisible());
 });
 
+it("says Starting when Continue is pressed on a list chela was working on before", async () => {
+  answers.detail = () => ({ outcome: "detail", list: { ...list(), state: "elsewhere", stop_cause: undefined, checking: false } });
+  answers.continue = () => new Promise(() => {});
+  await open();
+  await openNotes();
+  expect(await screen.findByText(en["jobs.else.title"])).toBeVisible();
+  await userEvent.click(goOn()!);
+  await vi.waitFor(() => expect(screen.getByText("Starting…")).toBeVisible());
+  expect(screen.queryByText(en["jobs.else.title"])).toBeNull();
+});
+
 it("does not show the last run's problem next to Starting", async () => {
   answers.detail = () => ({ outcome: "detail", list: { ...list(), stop_cause: undefined, run_problem: "could_not_run" } });
   answers.continue = () => new Promise(() => {});

@@ -1701,6 +1701,24 @@ describe("Allow all warning and the model after a failed retry", () => {
     chosen.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
     expect(chosen.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(false);
 
+    // Work in the background that only the next task_info tells of (its own event was lost) counts as well.
+    const told = (items: object[], omitted = 0) => {
+      const s = createTaskStore();
+      s.getState().apply(info("workspace-write"));
+      s.getState().apply(at(EDIT));
+      s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+      s.getState().apply({ ...info("allow-all"), background: { state: "ok", items, queued: 0, omitted } } as never);
+      s.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+      return s.getState().safetyNotes.at(-1)?.leftAllowAll;
+    };
+    expect(told([{ kind: "agent", id: "c", label: "Explore", started_ms: 1 }])).toBe(true);
+    expect(told([], 1)).toBe(true);
+    expect(told([])).toBe(false);
+    // Outside Allow all it is no reason to warn later.
+    const edits = createTaskStore();
+    edits.getState().apply({ ...info("workspace-write"), background: { state: "ok", items: [], queued: 0, omitted: 1 } } as never);
+    expect(edits.getState().allowAllCommand).toBe(false);
+
     const warned = (tool: object, between?: (s: ReturnType<typeof createTaskStore>) => void) => {
       const ran = createTaskStore();
       ran.getState().apply(info("workspace-write"));

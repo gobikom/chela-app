@@ -264,7 +264,8 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
     if (!deny && !allow) return;
     event.preventDefault();
     event.stopPropagation();
-    if (allow && !shortcut) return;
+    // A held key repeats: the repeat of the press that only showed the command must not allow it.
+    if (allow && (!shortcut || event.repeat)) return;
     if (allow) {
       // Measure against the scrolling log now: never allow a command that is scrolled out of view. The first press
       // brings the command (and its answers, if they fit) into view and allows nothing.

@@ -675,11 +675,12 @@ function compactOutcome(s: State, result: CompactResult, replay = false): Partia
 
 const clearedCompact = { compactSent: null, compactRequest: null, compactResult: null, compactRefusal: null };
 const hasMonitor = (info: BackgroundInfo | null) => info !== null && info.state === "ok" && info.items.some((item) => item.kind === "monitor");
+const hasWork = (info: BackgroundInfo | null) => info !== null && info.items.length + info.omitted > 0;
 /** Set the background snapshot; the card stays once this chat has had a monitor. */
 const applyBackground = (s: State, next: BackgroundInfo | null): Partial<State> => ({
   background: next,
   // Work in the background while Allow all is on: a warning too many is better than one too few.
-  ...(s.allowAllWatched !== null && next !== null && next.items.length + next.omitted > 0 && { allowAllCommand: true }),
+  ...(s.allowAllWatched !== null && hasWork(next) && { allowAllCommand: true }),
   ...(hasMonitor(next) && !s.backgroundSeen ? { backgroundSeen: true as const } : {}),
 });
 
@@ -1306,13 +1307,17 @@ export function createTaskStore(): TaskStore {
             const background = terminal ? null : event.background ?? null;
             const backgroundSeen = terminal ? false : s.backgroundSeen || hasMonitor(background);
             const agreedState = agreed(info, reportedLevel, s.reportedSafety);
-            return { ...missed, reportedLevel, ...agreedState, ...trackLevel(s, agreedState.taskInfo?.sandbox ?? info.sandbox), switching, asked, compactReady: true,
+            const level = trackLevel(s, agreedState.taskInfo?.sandbox ?? info.sandbox);
+            const watched = level.allowAllWatched !== undefined ? level.allowAllWatched : s.allowAllWatched;
+            return { ...missed, reportedLevel, ...agreedState, ...level, switching, asked, compactReady: true,
               ...outcome, ...recovery,
               goal,
               goalReady: true,
               ...goalOutcomeUpdate, ...goalRecovery,
               ...(terminal ? { goalRequest: null, goalSent: null } : { goalRequest: goalPending ?? null }),
               background,
+              // As in applyBackground: the event of a command that started while the page was away is lost.
+              ...(watched !== null && hasWork(background) && { allowAllCommand: true }),
               backgroundSeen,
               ...(terminal && { backgroundStop: null }),
               steerReady: true, steerRequest: event.steer_request ?? null, steerResult: event.steer_result ?? null,

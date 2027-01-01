@@ -161,7 +161,7 @@ export function DetailView({ id }: { id: string }) {
   const counted = count(list.jobs, "unknown") === 0;
   const doneTitle = counted ? t("jobs.done.title", { d: done, f: bad }) : t("jobs.lists.finished");
   const stopped = list.driver === "none" && (list.state === "stopped" || list.state === "waiting");
-  const startingUp = starting && stopped;
+  const startingUp = starting && (stopped || list.state === "elsewhere");
   const progress = t("jobs.run.progress", { n: done, m: total });
   // A list's folder can't be changed, so a refused Continue has its own words, whether the app or chela refused.
   // The last run's problem is old news while a new one starts.
@@ -242,7 +242,7 @@ export function DetailView({ id }: { id: string }) {
           </div>
         </Notice>
       )}
-      {list.state === "elsewhere" && (
+      {list.state === "elsewhere" && !startingUp && (
         <Notice tone="info" title={t("jobs.else.title")}>
           <span>{t(list.checking ? "jobs.else.body" : "jobs.else.stale")}</span>
           {/* No longer checked: Continue is offered, and says so if chela is still at it. */}

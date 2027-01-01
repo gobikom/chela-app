@@ -42,7 +42,7 @@ function app(task = first) {
   return { socket };
 }
 
-it("after a page reload an open chat says its earlier messages are saved", async () => {
+it("after a page reload an open chat says where its earlier messages are", async () => {
   const before = app();
   act(() => { before.socket.frame({ type: "turn_started" }); before.socket.frame({ type: "text", text: "a private reply" }); before.socket.frame({ type: "turn_ended", stop_reason: "done" }); });
   await waitFor(() => expect(Object.keys(sessionStorage).some((key) => key.startsWith("chela.open-chat-messages."))).toBe(true));
@@ -67,5 +67,8 @@ it("does not promise saved messages where the app keeps no chats", async () => {
 
 it("never says so for a new task", async () => {
   app(second);
+  // The kept chats have been read: nothing but "new" keeps the line away.
+  await act(async () => {});
+  expect(listHistory).toHaveBeenCalled();
   expect(document.querySelector("[data-chat-reload-note]")).toBeNull();
 });
