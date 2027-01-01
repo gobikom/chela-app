@@ -34,6 +34,10 @@ describe("tool labels (#467)", () => {
     expect(stepText({ name: "grep_search", status: "ok", detail: { kind: "search", subject: "x" } }, t).label).toBe("Searched files");
     expect(stepText({ name: "read_file", status: "ok" }, t).label).toBe("Read a file");
     expect(stepText({ name: "bash", status: "error" }, t).label).toBe("Command failed");
+    // Shell keywords and groups never read as a program name ("Running for").
+    for (const subject of ["for", "while", "until", "if", "case", "[", "[[", "{", "("]) {
+      expect(stepText({ name: "bash", status: "running", detail: { kind: "command", subject } }, t).label, subject).toBe("Running a command");
+    }
   });
 
   it("reads like the real tools do", async () => {

@@ -87,6 +87,34 @@ function Kbd({ children }: { children: string }) {
 const pre = "m-0 whitespace-pre-wrap px-3.5 py-3 font-mono text-xs leading-[1.6] text-text2 [overflow-wrap:anywhere]";
 
 /**
+ * Is `box` wholly inside the visible part of the scrolling log? (Measured at the moment it is asked.) A pixel of rounding
+ * is allowed, and a box taller than the log counts once it fills it: no scroll could show more of it.
+ */
+function fullyInside(box: HTMLElement, log: HTMLElement): boolean {
+  const a = box.getBoundingClientRect();
+  const b = log.getBoundingClientRect();
+  return (a.top >= b.top - 1 && a.bottom <= b.bottom + 1) || (a.top <= b.top + 9 && a.bottom >= b.bottom - 1);
+}
+
+/**
+ * Bring a card's command (and its answers, when they fit below it) into view: the command box (or the card while its
+ * details are hidden) stands 8px below the log's top, with the browser clamping a scroll past the end.
+ */
+export function revealApproval(log: HTMLElement, card: HTMLElement): void {
+  const first = card.querySelector<HTMLElement>("[data-command-box]") ?? card;
+  const logRect = log.getBoundingClientRect();
+  const firstRect = first.getBoundingClientRect();
+  const answers = card.querySelector<HTMLElement>("[data-approval-answers]");
+  let margin = 8;
+  if (answers) {
+    const span = answers.getBoundingClientRect().bottom - firstRect.top;
+    const available = logRect.bottom - logRect.top;
+    if (span > available - margin && span <= available) margin = Math.max(0, available - span);
+  }
+  log.scrollTop += firstRect.top - logRect.top - margin;
+}
+
+/**
  * The command's box: at most 7rem high (with the buttons it fits the smallest window), so a long command never pushes Allow and Deny away; it then scrolls by itself, is
  * a tab stop, and says that more is below. `onOverflow` tells the card that not all of the command is on screen.
  */
@@ -126,7 +154,7 @@ function CommandBox({ label, onOverflow, children }: { label: string; onOverflow
  * the composer, so Chat announces the card and it never takes focus. ⌘⏎ / Ctrl+⏎ allows and Esc denies only while
  * focus is inside the card (Q9), so they can never fire from the composer, the palette or a dialog.
  */
-export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = SHOW_APPROVAL_DETAILS, armingMs = ARMING_MS, onFocusLost }: {
+export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = SHOW_APPROVAL_DETAILS, armingMs = ARMING_MS, onFocusLost, className = "" }: {
   ask: ApprovalAsk;
   /** This card's place in the turn's open asks (1-based) and how many there are. */
   index?: number;
@@ -137,6 +165,8 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   armingMs?: number;
   /** Called when the card goes away while it held focus, so focus is not dropped on the page body. */
   onFocusLost?: () => void;
+  /** Layout only (for example the gap to a step list below it). */
+  className?: string;
 }) {
   const { t } = useTranslation();
   const owner = useOwnerStore();
@@ -164,6 +194,8 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   const focused = useRef(false);
   const lost = useRef(onFocusLost);
   lost.current = onFocusLost;
+  const root = useRef<HTMLElement>(null);
+  const revealOnOpen = useRef(false);
 
   // Each card arms itself after it mounts: Chat keys it by ask id, so the next ask is a new card and arms again.
   useEffect(() => {
@@ -176,6 +208,19 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
   useEffect(() => () => {
     if (focused.current && (document.activeElement === null || document.activeElement === document.body)) lost.current?.();
   }, []);
+
+  // After Show, bring the command and its answers into view the same way a card's arrival does.
+  useLayoutEffect(() => {
+    if (!open || !revealOnOpen.current) return;
+    revealOnOpen.current = false;
+    const card = root.current;
+    const log = card?.closest<HTMLElement>('[role="log"]');
+    if (!card || !log) return;
+    revealApproval(log, card);
+    // The box's own overflow warning may still grow the card in the next commit; place it once more after that.
+    const frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(() => revealApproval(log, card)) : 0;
+    return () => { if (frame) cancelAnimationFrame(frame); };
+  }, [open]);
 
   // Not armed yet: clicks and keys are ignored, but the buttons do not flash disabled for that moment.
   const blocked = sending || stopping;
@@ -219,19 +264,30 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
     event.preventDefault();
     event.stopPropagation();
     if (allow && !shortcut) return;
+    if (allow) {
+      // Measure against the scrolling log now: never allow a command that is scrolled out of view. The first press
+      // brings the command (and its answers, if they fit) into view and allows nothing.
+      const section = root.current;
+      const log = event.currentTarget.closest<HTMLElement>('[role="log"]');
+      const box = section?.querySelector<HTMLElement>("[data-command-box]");
+      if (section && log && box && !fullyInside(box, log)) {
+        revealApproval(log, section);
+        return;
+      }
+    }
     answer(allow ? "once" : "reject");
   };
 
   return (
     // The group only listens for its two shortcuts while focus is already on one of its own controls.
-    <section role="group" aria-labelledby={total > 1 ? `${title} ${position}` : title} data-approval-card="" data-armed={armed || undefined}
+    <section ref={root} role="group" aria-labelledby={total > 1 ? `${title} ${position}` : title} data-approval-card="" data-armed={armed || undefined}
       onKeyDown={onKeyDown}
       onFocus={() => { focused.current = true; }}
       onBlur={(event) => {
         const next = event.relatedTarget;
         if (next instanceof Node && !event.currentTarget.contains(next)) focused.current = false;
       }}
-      className={noticeClasses({ tone: "warn", className: "mb-4 min-w-0 flex-col items-stretch" })}>
+      className={noticeClasses({ tone: "warn", className: `min-w-0 flex-col items-stretch ${className}` })}>
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone="warn">
           <span aria-hidden="true" className="w-3 text-center text-11 leading-none">!</span>
@@ -246,7 +302,7 @@ export function ApprovalCard({ ask, index = 1, total = 1, client, showDetails = 
       {visible && (
         <>
           <Button variant="secondary" size="sm" className="self-start whitespace-nowrap" aria-expanded={open} aria-controls={details} aria-disabled={sending || undefined}
-            onClick={() => { if (!sending) setOpen((v) => !v); }}>
+            onClick={() => { if (!sending) { if (!open) revealOnOpen.current = true; setOpen((v) => !v); } }}>
             {t(open ? "approval.hide" : "approval.show")}
           </Button>
           {open && view !== null && (

@@ -133,8 +133,10 @@ for (const [lang, words] of [["en", en], ["th", th]] as const) {
       await shot("held");
       bridge.push({ type: "managed_prompt_state", id, state: "sent" });
       await expect(page.locator("[data-prompt-held]")).toHaveCount(0);
-      // Its reply starts and ends: nothing is owed, so Send is Send again.
+      // Its reply starts, runs a command, and ends: nothing is owed, so Send is Send again.
       bridge.push({ type: "turn_started" });
+      bridge.push({ type: "tool_started", id: "c1", name: "bash", detail: { kind: "command", subject: "echo" } });
+      bridge.push({ type: "tool_finished", id: "c1", ok: true, code: "ok" });
       bridge.push({ type: "turn_ended", stop_reason: "done" });
       await expect(send).not.toHaveAttribute("aria-disabled", "true");
       await expectAxeClean(page, "changed");

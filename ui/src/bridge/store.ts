@@ -365,6 +365,13 @@ export type State = {
   safety: SafetyState | null;
   safetyNotes: SafetyNote[];
   /**
+   * While the chat is on Allow all: whether this page saw that level chosen here (true), or merely loaded or
+   * reconnected into it (false, so it cannot know which commands ran). null when not on Allow all.
+   */
+  allowAllWatched: boolean | null;
+  /** A command started while this page could see the chat on Allow all. */
+  allowAllCommand: boolean;
+  /**
    * The level as the bridge last said it, in `task_info` and in the Safety state. `taskInfo` and `safety` above are
    * these two made to agree, so every place that shows the level shows the same one.
    */
@@ -472,6 +479,22 @@ function agreed(info: State["taskInfo"], reported: ReportedLevel | null, safety:
   return { taskInfo: shown, safety: { ...safety, level: { sandbox, ask } } };
 }
 
+/** Tools that run no command themselves. Any other (a helper, a connector, one not known here) may have run one. */
+const COMMAND_FREE: ReadonlySet<ToolDetail["kind"]> = new Set(["read", "edit", "search", "web", "web_search", "skill"]);
+
+/**
+ * Keep track of whether this page can tell if a command ran under the current Allow all level. Loading or
+ * reconnecting into Allow all makes that unknown; a change watched in this page makes it known.
+ */
+function trackLevel(s: State, sandbox: SandboxPreset | null): Pick<State, "allowAllWatched" | "allowAllCommand"> {
+  if (sandbox !== "allow-all") return { allowAllWatched: null, allowAllCommand: false };
+  if (s.allowAllWatched !== null) return { allowAllWatched: s.allowAllWatched, allowAllCommand: s.allowAllCommand };
+  // Only the level of this connection counts: what was true before a drop says nothing about what ran during it.
+  const before = s.safety?.level.sandbox ?? null;
+  if (before !== null && before !== "allow-all") return { allowAllWatched: true, allowAllCommand: false };
+  return { allowAllWatched: false, allowAllCommand: false };
+}
+
 /** The reply without the marks a lost connection gave it (the turn it continues is running again). */
 function withoutMarks(m: Message): Message {
   const rest = { ...m };
@@ -551,7 +574,11 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
   const reply = [...s.messages].reverse().find((m) => m.role === "assistant" || m.role === "user");
   const silent = s.stepTotal === 0 && (reply?.role !== "assistant" || (reply.text === "" && reply.preview === undefined));
   return {
-    ...(s.switched && { switched: null, ...(failed && silent && { unanswered: s.switched }) }),
+    // A silent failure on the new model keeps the change open, so a retried reply that fails again still offers going back.
+    ...(s.switched && {
+      ...(!(failed && silent) && { switched: null }),
+      ...(failed && silent && { unanswered: s.switched }),
+    }),
     running: false,
     turnOwner: [...s.messages].reverse().find((m) => m.role === "assistant")?.id ?? null,
     turnStartedAt: null,
@@ -579,13 +606,13 @@ function endTurn(s: State, clean: boolean, stopReason?: string, now = Date.now()
 /** The socket is gone: the turn and what was waiting can no longer be followed. `final`: the bridge said everything had reached the page. */
 function afterDrop(s: State, final = false): Partial<State> {
   const ended: Partial<State> = endTurn(s, false, undefined, undefined, final);
-  return { ...ended, messages: unsureIfHeld(ended.messages ?? s.messages), helpers: stopHelpers(s.helpers, Date.now()), ...(s.running && { dropped: true }) };
+  return { ...ended, messages: unsureIfHeld(ended.messages ?? s.messages), helpers: stopHelpers(s.helpers, Date.now()), ...(s.running && { dropped: true }), ...(s.allowAllWatched === true && { allowAllWatched: false as const }) };
 }
 
 /** Events were lost: the same, for what a later event would have told. */
 function afterLoss(s: State, now: number): Partial<State> {
   const ended: Partial<State> = endTurn(s, false);
-  return { ...ended, messages: unsureIfHeld(ended.messages ?? s.messages), helpers: stopHelpers(s.helpers, now) };
+  return { ...ended, messages: unsureIfHeld(ended.messages ?? s.messages), helpers: stopHelpers(s.helpers, now), ...(s.allowAllWatched === true && { allowAllWatched: false as const }) };
 }
 
 /**
@@ -802,6 +829,8 @@ export function createTaskStore(): TaskStore {
     strayEnds: 0,
     safety: null,
     safetyNotes: [],
+    allowAllWatched: null,
+    allowAllCommand: false,
     reportedLevel: null,
     reportedSafety: null,
     notSent: [],
@@ -855,6 +884,7 @@ export function createTaskStore(): TaskStore {
         asked: {},
         safety: null,
         reportedSafety: null,
+        ...(s.allowAllWatched === true && { allowAllWatched: false as const }),
         // A request is per socket: one in flight is lost with it, and the open details read as unavailable, not as loading forever.
         skillOut: null,
         ...(s.skillDetail?.status === "loading" && { skillDetail: { name: s.skillDetail.name, status: "unavailable" as const } }),
@@ -1035,8 +1065,12 @@ export function createTaskStore(): TaskStore {
           case "tool_started": {
             if (!s.running || s.steps.some((st) => st.id === event.id)) return {};
             const step: Step = { id: event.id, name: event.name, ...(event.detail && { detail: event.detail }), ...(event.command !== undefined && { command: event.command }), status: "running", startedAt: now, endedAt: null };
+            const command = event.detail === undefined || !COMMAND_FREE.has(event.detail.kind);
             // A tool call opens the next segment of the reply: its deltas are live again.
-            return { steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false, phase: null };
+            return {
+              steps: [...s.steps, step].slice(-STEP_LIMIT), stepTotal: s.stepTotal + 1, replyFinal: false, phase: null,
+              ...(command && s.allowAllWatched !== null && { allowAllCommand: true }),
+            };
           }
           case "tool_output": {
             if (!s.running) return {};
@@ -1068,7 +1102,8 @@ export function createTaskStore(): TaskStore {
           case "safety": {
             const { changeable, level, pending, changing, failed, on_command, command_left, ask_before, heard } = event;
             const reportedSafety = { changeable, level, pending, changing, failed, on_command, command_left, ask_before, heard };
-            return { reportedSafety, ...agreed(s.taskInfo, s.reportedLevel, reportedSafety) };
+            const agreedState = agreed(s.taskInfo, s.reportedLevel, reportedSafety);
+            return { reportedSafety, ...agreedState, ...trackLevel(s, agreedState.safety?.level.sandbox ?? level.sandbox) };
           }
           case "safety_changed": {
             // A reply that ended with nothing in it is not drawn: a line placed after it would not be drawn either.
@@ -1077,7 +1112,12 @@ export function createTaskStore(): TaskStore {
             const shown = s.messages.filter((m) => m.id.startsWith("m-") || (m.promptStatus !== "held" && m.promptStatus !== "pending"));
             const tail = shown.at(-1);
             const blank = tail?.role === "assistant" && tail.text === "" && tail.preview === undefined && !tail.incomplete && !s.running && s.steps.length === 0;
-            return { safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll: event.left_allow_all, mayRun: event.may_run }] };
+            // Leaving Allow all warns only when a command really ran under it (or this page cannot know whether one did).
+            const leftAllowAll = event.left_allow_all && (s.allowAllWatched !== true || s.allowAllCommand);
+            return {
+              ...trackLevel(s, event.level.sandbox),
+              safetyNotes: [...s.safetyNotes, { id: (s.safetyNotes.at(-1)?.id ?? 0) + 1, after: (blank ? shown.at(-2) : tail)?.id ?? null, level: event.level, leftAllowAll, mayRun: event.may_run }],
+            };
           }
           case "model_switched":
             return switchedTo(s, event.model, event.provider);
@@ -1261,7 +1301,8 @@ export function createTaskStore(): TaskStore {
             const goalRecovery = s.goalReady || terminal ? {} : recoverGoal(settled, goalPending);
             const background = terminal ? null : event.background ?? null;
             const backgroundSeen = terminal ? false : s.backgroundSeen || hasMonitor(background);
-            return { ...missed, reportedLevel, ...agreed(info, reportedLevel, s.reportedSafety), switching, asked, compactReady: true,
+            const agreedState = agreed(info, reportedLevel, s.reportedSafety);
+            return { ...missed, reportedLevel, ...agreedState, ...trackLevel(s, agreedState.taskInfo?.sandbox ?? info.sandbox), switching, asked, compactReady: true,
               ...outcome, ...recovery,
               goal,
               goalReady: true,

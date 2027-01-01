@@ -73,6 +73,7 @@ describe("the menu", () => {
     const blocked = screen.getByRole("radio", { name: /claude-sonnet-5/ });
     expect(blocked).toHaveAttribute("aria-disabled", "true");
     expect(blocked).toHaveAccessibleDescription(en["model.new_only_hint"]);
+    expect(blocked).toHaveAccessibleDescription(/another model or service/);
     await u.click(blocked);
     expect(sent()).toEqual([]);
     expect((await a11yViolations(document.body)).failing).toEqual([]);
@@ -144,6 +145,27 @@ describe("the answer", () => {
     apply({ type: "model_switched", model: START, provider: "chatgpt" });
     answer("switched", 0);
     expect(notes()).toEqual([]);
+  });
+
+  it("announces switching away and straight back", async () => {
+    info();
+    chat();
+    reply("one");
+    await pick(/gpt-6\.2-sol/);
+    switched(SOL);
+    await pick(/^.{0,3}gpt-6\.2(?!-)/);
+    apply({ type: "model_switched", model: START, provider: "chatgpt" });
+    expect(notes()).toEqual([]);
+    expect(status()).toHaveTextContent("Now using gpt-6.2 (ChatGPT)");
+  });
+
+  it("does not double the brackets for Claude Code", () => {
+    info();
+    chat();
+    reply("one");
+    apply({ type: "model_switched", model: "claude-sonnet-5", provider: "claude_code" });
+    expect(notes()[0]).toContain("Now using claude-sonnet-5 (Claude Code)");
+    expect(notes()[0]).not.toMatch(/\([^)]*\(/);
   });
 
   const TITLES: Record<(typeof MODEL_SWITCH_CODES)[number], string | null> = {
@@ -245,10 +267,49 @@ describe("the first reply on the new model", () => {
     fail();
     expect(status()).toHaveTextContent(en["model.no_answer"].replace("{{model}}", "gpt-6.2-sol"));
     expect(screen.getByText("hello")).toBeInTheDocument();
-    // The failure card must not say the task is stuck with its model.
-    expect(screen.getByText(en["err.model_unavailable.fix_here"])).toBeInTheDocument();
+    // One card only: the model-switch notice above the message box; no second failure card with other buttons.
+    expect(document.querySelector("[data-model-status] [data-notice]")).toBeInTheDocument();
+    expect(document.querySelector("[data-error-card]")).toBeNull();
+    expect(screen.queryByText(en["err.model_unavailable.fix_here"])).toBeNull();
+    expect(within(status()).getByText(en["err.model_unavailable.title"])).toBeVisible();
     await u.click(within(status()).getByRole("button", { name: en["model.retry"] }));
     expect(sent()).toEqual([{ type: "prompt", text: "hello" }]);
+  });
+
+  it.each([
+    { reason: "sign_in_required" },
+    { reason: "context_too_long" },
+    { reason: "unknown", detail: "tool_error" },
+  ])("keeps the card of a failure with a step or details of its own: $reason", async ({ reason, ...rest }) => {
+    await ready();
+    apply({ type: "turn_started" });
+    apply({ type: "turn_failed", reason, ...rest } as never);
+    apply({ type: "turn_ended", stop_reason: "error" });
+    expect(within(status()).getByText(en["model.no_answer"].replace("{{model}}", "gpt-6.2-sol"))).toBeVisible();
+    expect(document.querySelector("[data-error-card]")).toBeInTheDocument();
+    expect(document.querySelector("[data-model-why]")).toBeNull();
+  });
+
+  it("keeps the card of an earlier failed reply", async () => {
+    info();
+    chat();
+    apply({ type: "turn_started" });
+    apply({ type: "turn_failed", reason: "network" });
+    apply({ type: "turn_ended", stop_reason: "error" });
+    await pick(/gpt-6\.2-sol/);
+    switched();
+    await userEvent.type(screen.getByRole("textbox"), "hello");
+    await userEvent.keyboard("{Enter}");
+    fail();
+    expect(document.querySelectorAll("[data-error-card]")).toHaveLength(1);
+  });
+
+  it("keeps Go back after a failed Try again", async () => {
+    const u = await ready();
+    fail();
+    await u.click(within(status()).getByRole("button", { name: en["model.retry"] }));
+    fail();
+    expect(within(status()).getByRole("button", { name: en["model.go_back"].replace("{{old}}", "gpt-6.2") })).toBeVisible();
   });
 
   it("goes back with one set_model", async () => {

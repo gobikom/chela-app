@@ -1679,3 +1679,64 @@ describe("background state and stops", () => {
     expect(useStore.getState().backgroundSeen).toBe(false);
   });
 });
+
+describe("Allow all warning and the model after a failed retry", () => {
+  const EDIT = { sandbox: "workspace-write", ask: false } as const;
+  const ALL = { sandbox: "allow-all", ask: false } as const;
+  const info = (sandbox: "workspace-write" | "allow-all") => ({
+    type: "task_info", folder: "~", sandbox, model: "a", provider: "chatgpt", skills: null, connectors: null, confined: false,
+  }) as const;
+
+  it("leaving Allow all warns only when a command ran since it was chosen in this page, and keeps showing when the page cannot know", () => {
+    const loaded = createTaskStore();
+    loaded.getState().apply(info("allow-all"));
+    loaded.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(loaded.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(true);
+
+    const at = (level: typeof EDIT | typeof ALL) => ({ type: "safety", changeable: true, level, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false }) as never;
+    const chosen = createTaskStore();
+    chosen.getState().apply(info("workspace-write"));
+    chosen.getState().apply(at(EDIT));
+    chosen.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+    chosen.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+    expect(chosen.getState().safetyNotes.at(-1)?.leftAllowAll).toBe(false);
+
+    const warned = (tool: object, between?: (s: ReturnType<typeof createTaskStore>) => void) => {
+      const ran = createTaskStore();
+      ran.getState().apply(info("workspace-write"));
+      ran.getState().apply(at(EDIT));
+      between?.(ran);
+      ran.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+      ran.getState().apply({ type: "turn_started" });
+      ran.getState().apply({ type: "tool_started", id: "c1", ...tool } as never);
+      ran.getState().apply({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+      return ran.getState().safetyNotes.at(-1)?.leftAllowAll;
+    };
+    expect(warned({ name: "bash", detail: { kind: "command", subject: "echo" } })).toBe(true);
+    // A helper, a connector or an unknown tool may have run a command of its own.
+    expect(warned({ name: "agent", detail: { kind: "agent" } })).toBe(true);
+    expect(warned({ name: "something" })).toBe(true);
+    expect(warned({ name: "read", detail: { kind: "read", subject: "a.txt" } })).toBe(false);
+    // Changed while the page was away: it cannot know.
+    expect(warned({ name: "read", detail: { kind: "read", subject: "a.txt" } }, (s) => s.getState().setConnection("connecting"))).toBe(true);
+  });
+
+  it("keeps the model change open after a failed retry, so Go back is offered again", () => {
+    const s = createTaskStore();
+    s.getState().setConnection("open");
+    s.getState().apply(info("workspace-write"));
+    s.getState().apply({ type: "model_switched", model: "b", provider: "chatgpt" });
+    const fail = () => {
+      s.getState().apply({ type: "turn_started" });
+      s.getState().apply({ type: "turn_failed", reason: "model_unavailable" });
+      s.getState().apply({ type: "turn_ended", stop_reason: "error" });
+    };
+    fail();
+    expect(s.getState().unanswered).toEqual({ from: "a", to: "b" });
+    // Try again sends a message, then that reply fails too.
+    s.getState().addUser("hello");
+    expect(s.getState().unanswered).toBeNull();
+    fail();
+    expect(s.getState().unanswered).toEqual({ from: "a", to: "b" });
+  });
+});

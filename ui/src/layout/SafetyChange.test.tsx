@@ -265,7 +265,7 @@ it("offers back a message chela never got, and one it may not have, each in its 
   expect(document.querySelectorAll("[data-not-sent]")).toHaveLength(1);
 });
 
-it("says after leaving Allow all, and only then, that a command started under it may still run", () => {
+it("leaving Allow all warns only when a command ran under it in this page", () => {
   const { state, frame } = managed();
   state();
   const said = () => document.querySelector("[data-safety-announce]")!;
@@ -273,10 +273,33 @@ it("says after leaving Allow all, and only then, that a command started under it
   expect(document.querySelector("[data-left-allow-all]")).toBeNull();
   expect(said()).toHaveTextContent("Safety changed to Allow all");
   expect(said()).not.toHaveTextContent(en["safety.change.left_allow_all"]);
+  // No command ran since Allow all was chosen in this page: leaving it does not warn.
+  frame({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+  expect(document.querySelector("[data-left-allow-all]")).toBeNull();
+  expect(said()).not.toHaveTextContent(en["safety.change.left_allow_all"]);
+  // A command runs under Allow all: leaving it warns on screen and aloud.
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+  frame({ type: "turn_started" });
+  frame({ type: "tool_started", id: "c1", name: "bash", detail: { kind: "command", subject: "echo" } });
   frame({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
   expect(document.querySelector("[data-left-allow-all]")).toHaveTextContent(en["safety.change.left_allow_all"]);
   expect(said()).toHaveAttribute("role", "status");
   expect(said()).toHaveTextContent(`Safety changed to Edit inside the work folder ${en["safety.change.left_allow_all"]}`);
+});
+
+it("keeps only the latest warning line after repeated changes", () => {
+  const { state, frame } = managed();
+  state();
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+  frame({ type: "turn_started" });
+  frame({ type: "tool_started", id: "c1", name: "bash", detail: { kind: "command", subject: "echo" } });
+  frame({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+  frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+  frame({ type: "tool_started", id: "c2", name: "bash", detail: { kind: "command", subject: "echo" } });
+  frame({ type: "safety_changed", may_run: false, left_allow_all: true, level: EDIT });
+  const warnings = [...document.querySelectorAll("[data-left-allow-all]")];
+  expect(warnings).toHaveLength(1);
+  expect([...document.querySelectorAll("[data-safety-changed]")].at(-1)!.querySelector("[data-left-allow-all]")).toBe(warnings[0]);
 });
 
 it("says a command started earlier may still run, once, on screen and aloud", () => {
@@ -291,6 +314,8 @@ it("says a command started earlier may still run, once, on screen and aloud", ()
   expect(lines()[0]).toHaveTextContent(en["safety.change.may_run"]);
   expect(said()).toHaveTextContent(`Safety changed to Read only ${en["safety.change.may_run"]}`);
   frame({ type: "safety_changed", may_run: false, left_allow_all: false, level: ALL });
+  frame({ type: "turn_started" });
+  frame({ type: "tool_started", id: "c1", name: "bash", detail: { kind: "command", subject: "echo" } });
   // When leaving Allow all, both flags can be set on that change; show just the specific warning.
   frame({ type: "safety_changed", may_run: true, left_allow_all: true, level: EDIT });
   expect(lines()).toHaveLength(1);

@@ -64,18 +64,21 @@ export function SafetyNotes({ after }: { after: string | null }) {
   const { t } = useTranslation();
   const name = useLevelName();
   const notes = useOwner((s) => s.safetyNotes);
+  // Repeated changes keep only the latest "started under Allow all" line, never one under every change.
+  const latestLeft = [...notes].reverse().find((note) => note.leftAllowAll)?.id;
   return <>{notes.filter((note) => note.after === after).map((note) => {
     const { id, level } = note;
     const warning = warningFor(note);
+    const shown = warning === "safety.change.left_allow_all" && id !== latestLeft ? null : warning;
     return (
       <div key={id} data-safety-changed className="my-4 text-center text-xs text-muted">
         <p className="m-0 flex items-center justify-center gap-1.5">
           <span aria-hidden="true" className={level.sandbox === "allow-all" ? "text-warn" : undefined}><Icon name={level.sandbox === "allow-all" ? "alert" : "shield"} size={14} /></span>
           <span className="min-w-0 [overflow-wrap:anywhere]">{t(level.ask ? "safety.change.changed_ask" : "safety.change.changed", { level: name(level.sandbox) })}</span>
         </p>
-        {warning && <p data-left-allow-all={warning === "safety.change.left_allow_all" ? "" : undefined}
-          data-may-run={warning === "safety.change.may_run" ? "" : undefined}
-          className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t(warning)}</p>}
+        {shown && <p data-left-allow-all={shown === "safety.change.left_allow_all" ? "" : undefined}
+          data-may-run={shown === "safety.change.may_run" ? "" : undefined}
+          className="m-0 mt-1 text-warn [overflow-wrap:anywhere]">{t(shown)}</p>}
       </div>
     );
   })}</>;

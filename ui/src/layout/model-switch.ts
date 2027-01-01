@@ -1,4 +1,4 @@
-import { PROVIDERS, type Provider } from "../protocol";
+import { PROVIDERS, type FailureClass, type Provider, type TurnFailureReason } from "../protocol";
 
 /** The service of a model id, by its prefix (bridge/src/models.rs `Provider::for_id`). */
 export function providerFor(model: string): Exclude<Provider, "other"> {
@@ -23,6 +23,16 @@ export function switchable(start: string, target: string): boolean {
   const provider = providerFor(target);
   if (provider === "claude_code") return false;
   return provider === "grok" || provider === "chatgpt" || provider === providerFor(start);
+}
+
+const TOLD_BY_SWITCH: readonly TurnFailureReason[] = ["model_unavailable", "usage_limit", "network", "service_busy", "unknown"];
+
+/**
+ * Whether the notice of a changed model (Go back, Try again) says all there is to say about this failed reply, so its
+ * own card is not shown as well. Not for a failure with a step of its own (sign in, install, shorten) or with details to report.
+ */
+export function toldBySwitch(reason: TurnFailureReason, detail: FailureClass | null | undefined): boolean {
+  return !detail && TOLD_BY_SWITCH.includes(reason);
 }
 
 /** The company the chat is sent to: a sign-in and an API key of one company are the same company. */

@@ -27,7 +27,7 @@ import { CompactContext, SwitchModelProvider } from "../layout/TaskModelMenu";
 import { newRequest } from "../bridge/manager-client";
 import { ModelNotes, ModelSwitchStatus } from "./ModelSwitch";
 import { SafetyChangeProvider, SafetyNotes, SafetyStatus, type WithoutAsking } from "./SafetyChange";
-import { switchable } from "../layout/model-switch";
+import { switchable, toldBySwitch } from "../layout/model-switch";
 import { modelLabel, useModelChoice } from "../layout/model-choice";
 import { useOnline } from "../layout/online";
 import { activeCompact, activeGoal, answerable, type Message, type PromptDisplay } from "../bridge/store";
@@ -36,7 +36,7 @@ import { Button, buttonClasses } from "../ui/Button";
 import { Notice } from "../ui/Notice";
 import { ChelaMark } from "../ui/ChelaMark";
 import { TipButton } from "../ui/Tooltip";
-import { ApprovalCard } from "./ApprovalCard";
+import { ApprovalCard, revealApproval } from "./ApprovalCard";
 import { COPY_FEEDBACK_MS, type CopyResult } from "./CopyButton";
 import { ErrorCard } from "./ErrorCard";
 import { useReplyConverter } from "./reply-numbers";
@@ -195,6 +195,8 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   const provider = useOwner((o) => o.taskInfo?.provider ?? null);
   const current = useOwner((o) => o.taskInfo?.model ?? null);
   const startedOn = useOwner((o) => o.taskInfo?.switchFrom ?? null);
+  // While the model-switch notice above the message box is up (the same conditions as there).
+  const switchNotice = useOwner((o) => o.unanswered !== null && o.switchFailure === null && o.connection === "open" && o.stopped === null && !o.running);
   // A new task helps only if the catalog offers a service other than this task's (an unknown one: more than one service).
   const known = provider !== null && provider !== "other";
   const canChangeHere = startedOn !== null && models.some((m) => m.id !== current && switchable(startedOn, m.id));
@@ -212,6 +214,8 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
   // After the turn ended, the summary stays with the reply it belongs to, even when a later message (a refused prompt) follows it.
   const id = useAuiState((s) => s.message.id);
   const lastReply = !user && turn !== null && (turn.running || turn.owner === null ? isLast : id === turn.owner);
+  // A first reply that failed on the new model is told once, by that notice.
+  const failureCovered = lastReply && switchNotice && failure !== undefined && toldBySwitch(failure, failureDetail);
   const finished = !user && !empty && !(isLast && turn?.running === true);
   return (
     <>
@@ -229,7 +233,7 @@ function Bubble({ who, taskScoped, beginCopy }: { who: "chat.you" | "chat.chela"
         </CopyResultContext.Provider>
       </div>
       {failure ? (
-        <ErrorCard reason={failure} detail={failureDetail ?? null} replyNumber={replyNumber} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
+        !failureCovered && <ErrorCard reason={failure} detail={failureDetail ?? null} replyNumber={replyNumber} provider={provider} managed={taskScoped} canSwitch={canChoose && otherService}
           onNewTask={newTask ? newTask.openWithModel : null} startingReason={newTask?.startingReason ?? null} canChangeHere={canChangeHere} />
       ) : notWritten ? <p data-never-sent className="text-xs text-warn">{t("chat.prompt_not_sent")}</p>
         : incomplete && <p className="text-xs text-warn">{t(empty ? "chat.incomplete_empty" : "chat.incomplete")}</p>}
@@ -702,6 +706,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
         : error && error !== "send_failed" ? t(`error.${error}${(error === "unknown_skill" || error === "skill_unreadable") && lastSkill.current === null ? "_unnamed" : ""}`, { code: error, name: lastSkill.current ?? "", defaultValue: t("error.unknown", { code: error }) }) : null;
   const conversation = useRef<HTMLDivElement>(null);
   const noteLine = useRef<HTMLParagraphElement>(null);
+  // The log before an approval arrives: whether the person was following is judged from this, not from the layout
+  // after the card and the message box changed the log's height.
+  const lastViewKey = useRef<string | undefined>(undefined);
+  const gapBeforeChange = useRef<number | null>(null);
   // A line that appears under the log (a refused skill, a skipped repeat) takes its height from the log. When the person was at the bottom,
   // the view stays there, so the message just sent and the line are both whole (at a small window the bubble would be cut in half).
   const noteShown = useRef(false);
@@ -722,6 +730,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   const liveOutcome = interactive && running && cards.length === 0 ? approvalOutcome : null;
   const outcome = interactive && !running && lastEnd !== null && denied && !stoppedByYou ? "denied" : liveOutcome;
   const endedStopped = interactive && stoppedByYou && !running;
+  // Stop reached chela while the reply is still ending: say so at once, until the turn ends.
+  const stopping = interactive && running && stopSent && cards.length === 0;
 
   // The status-only approval wait (a reconnect lost the ask, so no card) is its own status line, independent of `note`: an error or a failed Stop never hides it,
   // and it never hides them. It shows only for a live turn on an open socket (endTurn clears the ids otherwise).
@@ -803,6 +813,13 @@ export function Chat({ client, composerId = "composer-input", interactive = true
   };
   // A waiting approval makes the composer compact (above). Focus on something it hides goes to the message box.
   const asked = card?.id;
+  const viewKey = `${asked ?? ""}|${visible}`;
+  if (lastViewKey.current !== viewKey) {
+    const view = conversation.current;
+    // A hidden chat has no height to judge by.
+    gapBeforeChange.current = view && view.clientHeight > 0 ? view.scrollHeight - view.scrollTop - view.clientHeight : null;
+    lastViewKey.current = viewKey;
+  }
   useLayoutEffect(() => {
     if (asked === undefined) return;
     const active = document.activeElement;
@@ -818,7 +835,10 @@ export function Chat({ client, composerId = "composer-input", interactive = true
     if (asked === undefined || !view || !visible) return;
     const card = view.querySelector<HTMLElement>("[data-approval-card]");
     if (!card) return;
-    const following = view.scrollHeight - view.scrollTop - view.clientHeight <= card.offsetHeight + parseFloat(getComputedStyle(view).paddingBottom || "0") + 32;
+    const paddingBottom = parseFloat(getComputedStyle(view).paddingBottom || "0");
+    const following = gapBeforeChange.current !== null
+      ? gapBeforeChange.current <= paddingBottom + 32
+      : view.scrollHeight - view.scrollTop - view.clientHeight <= card.offsetHeight + paddingBottom + 32;
     if (!following) return;
     let frame = 0;
     let last: number | null = null;
@@ -827,9 +847,8 @@ export function Chat({ client, composerId = "composer-input", interactive = true
       frame = requestAnimationFrame(() => {
         // Scrolled by hand since: it is left where it was put.
         if (last !== null && Math.abs(view.scrollTop - last) > 1 && view.scrollHeight - view.scrollTop - view.clientHeight > 1) return;
-        const first = card.querySelector("[data-command-box]") ?? card;
         // Past the end is clamped to the end by the browser.
-        view.scrollTop += first.getBoundingClientRect().top - view.getBoundingClientRect().top - 8;
+        revealApproval(view, card);
         last = view.scrollTop;
       });
     };
@@ -895,7 +914,7 @@ export function Chat({ client, composerId = "composer-input", interactive = true
               ask is a fresh card that arms itself again before it takes a click. */}
           {card !== undefined && (
             <ApprovalCard key={card.id} ask={card} index={1} total={cards.length} client={client}
-              onFocusLost={() => document.getElementById(composerId)?.focus()} />
+              className={standalone ? "mb-4" : ""} onFocusLost={() => document.getElementById(composerId)?.focus()} />
           )}
           {standalone && <TurnSteps steps={steps} summary={turnSummary} running={running} since={turnStartedAt} status={null} clean={lastEnd === "clean"} />}
           {stopped !== null && <AgentStopped taskScoped={taskScoped} showHint={showStopHint} />}
@@ -917,9 +936,9 @@ export function Chat({ client, composerId = "composer-input", interactive = true
           {outcome === "denied" && <span aria-hidden="true" className="mr-1.5 text-bad">✕</span>}
           {outcome ? t(`approval.outcome.${outcome}`) : ""}
         </p>
-        <p role="status" className={endedStopped ? statusLine : "sr-only"}>
+        <p role="status" className={stopping || endedStopped ? statusLine : "sr-only"}>
           {/* v6: a Stop is ■, never ✓. */}
-          {endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
+          {stopping ? t("chat.stopping") : endedStopped && <><span aria-hidden="true" className="mr-1.5 text-text2">■</span>{t("chat.stopped_by_you")}</>}
         </p>
         {/* Everything that can stack above the queue and the box. When the window is short this part gives way and scrolls:
             the box and its buttons stay on the screen (#568). */}

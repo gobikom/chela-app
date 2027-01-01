@@ -10,16 +10,24 @@ type Props = { name: string; tag?: string } & ({ onRemove: () => void; removeLab
 // Whole letters with their marks (Thai, emoji), so a cut never splits one.
 const letters = (text: string): string[] => Array.from(new Intl.Segmenter().segment(text), (part) => part.segment);
 
-// A name with any right-to-left letter is one run: cut into two boxes, its parts would be reordered on their own.
+// Cut into two boxes, right-to-left letters would be reordered on their own. So the end that stays never holds one, and a
+// name that starts right to left, or ends so, is one run, cut at its end.
 const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
+
+/** Whether the first letter that gives the chip its direction is right-to-left (`dir="auto"`). */
+function startsRightToLeft(name: string): boolean {
+  const first = /[\p{L}]/u.exec(name)?.[0];
+  return first !== undefined && RIGHT_TO_LEFT.test(first);
+}
 
 /** `name` as the part that may be cut and the end that stays: the last four letters before the extension, and it. */
 function ends(name: string): [string, string] {
   const dot = name.lastIndexOf(".");
   const stem = dot > 0 && name.length - dot <= 16 ? dot : name.length;
   const before = letters(name.slice(0, stem));
-  const tail = before.slice(-4).join("") + name.slice(stem);
-  return [before.slice(0, -4).join(""), tail];
+  let keep = before.slice(-4);
+  for (let at = keep.length - 1; at >= 0; at--) if (RIGHT_TO_LEFT.test(keep[at]!)) { keep = keep.slice(at + 1); break; }
+  return [before.slice(0, before.length - keep.length).join(""), keep.join("") + name.slice(stem)];
 }
 
 export function FileChip({ name, tag, onRemove, removeLabel }: Props) {
@@ -27,7 +35,7 @@ export function FileChip({ name, tag, onRemove, removeLabel }: Props) {
   return (
     <li data-file className={`inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-md border border-line-subtle bg-bg ps-2 text-12.5 text-fg ${onRemove ? "pe-0.5" : "pe-2"}`}>
       <span className={tag ? "shrink-0 text-warn" : "shrink-0 text-muted"}><Icon name={tag ? "alert" : "doc"} size={14} /></span>
-      {RIGHT_TO_LEFT.test(name) ? <bdi dir="auto" title={name} className="min-w-0 truncate">{name}</bdi> : (
+      {startsRightToLeft(name) || tail === "" || RIGHT_TO_LEFT.test(tail) ? <bdi dir="auto" title={name} className="min-w-0 truncate">{name}</bdi> : (
         <bdi dir="auto" title={name} className="relative flex min-w-0 whitespace-pre">
           <span className="sr-only">{name}</span>
           <span aria-hidden="true" className="min-w-0 select-none truncate">{head}</span>

@@ -166,11 +166,8 @@ for (const lang of ["en", "th"] as const) for (const scheme of ["light", "dark"]
     await expect(status).toContainText(fill(t["model.no_answer"], { model: "gpt-6.2" }));
     await expect(status.getByRole("button", { name: fill(t["model.go_back"], { old: "gpt-6.2-sol" }) })).toBeVisible();
     await check(page, `no-answer-${tag}`);
-    // The failure card above it, which no longer says the task keeps its model.
-    const card = page.getByText(t["err.model_unavailable.fix_here"]);
-    await card.scrollIntoViewIfNeeded();
-    await expect(card).toBeInViewport();
-    await check(page, `unavailable-card-${tag}`);
+    // One card only: the generic failure card would compete with Go back and Try again.
+    await expect(page.getByText(t["err.model_unavailable.fix_here"])).toHaveCount(0);
   });
 
   test(`${tag}: the check of chela did not work`, async ({ page }) => {

@@ -5,6 +5,9 @@ import { TOOL_KINDS, skillNameOk, type FailureCode, type ToolKind } from "../pro
 /** The tool kinds whose label can name what they act on: a file name, a host, a connector or skill name, a program. Free text (a pattern, a command line) is never a subject. The bridge sends no subject for the others. */
 const SUBJECT_KINDS = new Set<ToolKind>(["read", "edit", "web", "web_search", "connector", "skill", "command"]);
 
+/** Shell keywords and groups that never name the program a command runs (bridge/src/tool_detail.rs `program`). */
+const SHELL_KEYWORDS = new Set(["for", "while", "until", "if", "case", "select", "function", "time", "[", "[[", "{", "("]);
+
 /** chela's own tool names (gobikom/chela `crates/chela-tools`), for a bridge old enough to send no detail. The bookkeeping tools the bridge hides read as `other`. */
 const NAMES: Record<string, ToolKind> = {
   bash: "command", monitor_start: "command",
@@ -59,7 +62,8 @@ export function stepText(step: Pick<Step, "name" | "detail" | "status"> & Partia
   }
   // A stopped step never finished: it keeps its running words, prefixed "Stopped:" (the row also carries a ■).
   const state = step.status === "ok" || step.status === "unknown" ? "done" : step.status === "error" ? "failed" : "running";
-  const subject = SUBJECT_KINDS.has(kind) ? step.detail?.subject : undefined;
+  const rawSubject = SUBJECT_KINDS.has(kind) ? step.detail?.subject : undefined;
+  const subject = kind === "command" && rawSubject !== undefined && SHELL_KEYWORDS.has(rawSubject) ? undefined : rawSubject;
   const count = kind === "read" ? step.detail?.count : undefined;
   const reason = state === "failed" ? step.reason : undefined;
   let words: string;
