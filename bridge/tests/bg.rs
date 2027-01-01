@@ -783,7 +783,8 @@ fn listing(state: &str) -> String {
             *'"type":"prompt"'*)
               printf '%s\n' '{{"type":"turn_start"}}'
               ( while [ ! -f "$REC.end" ]; do
-                  printf '%s\n' '{{"type":"text","text":"x"}}'; sleep 0.01
+                  printf '%s\n' '{{"type":"text","text":"x"}}'
+                  i=0; while [ $i -lt 500 ]; do i=$((i+1)); done # a pause that starts no program
                 done
                 printf '%s\n' '{{"type":"turn_end","stop_reason":"done"}}' ) & ;;
           esac
@@ -821,6 +822,22 @@ async fn an_idle_chat_with_a_monitor_is_asked_every_interval() {
 }
 
 #[tokio::test]
+async fn a_page_opened_again_is_told_what_runs_in_the_background() {
+    let rig = bg_rig(
+        &listing(&monitor_state(TARGET, "Preview")),
+        START,
+        LONG,
+        LONG,
+    )
+    .await;
+    let first = first_list(&rig).await;
+    drop(first);
+    let mut again = rig.connect().await;
+    let info = info(&mut again).await;
+    assert_eq!(info["background"]["items"][0]["label"], "Preview", "{info}");
+}
+
+#[tokio::test]
 async fn a_stop_under_way_is_followed_at_the_faster_interval() {
     let rig = bg_rig(
         &listing(&monitor_state(TARGET, "Preview")),
@@ -849,9 +866,9 @@ async fn a_reply_that_never_pauses_does_not_put_off_the_next_ask() {
     let rig = bg_rig(&listing(empty), START, Duration::from_millis(300), LONG).await;
     let mut ws = first_list(&rig).await;
     send(&mut ws, r#"{"type":"prompt","text":"work"}"#).await;
-    // One at the start and one as the reply starts come without the interval.
+    // A few at the start and as the reply starts come without the interval.
     wait_until("asks during an unbroken reply", || {
-        commands_named(&rig, "bg").len() >= 4
+        commands_named(&rig, "bg").len() >= 8
     })
     .await;
     rig.release("end");

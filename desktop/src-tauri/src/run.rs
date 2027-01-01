@@ -4,8 +4,9 @@
 //! token file for the scan and test markers; the token is never printed.
 //! Invariant (vi), C2b: one attempt owns the stop capability through `Life`, on the main
 //! thread; a terminal event records the end first, then stops what it took (bounded OS wait).
+use crate::shutdown::SHUTDOWN;
 #[cfg(target_os = "macos")]
-use crate::shutdown::{Exit, SHUTDOWN, STOP_WAIT_LIMIT};
+use crate::shutdown::{Exit, STOP_WAIT_LIMIT};
 use crate::{
     diag::{self, Notice},
     life::{Activated, Life, Stop},
