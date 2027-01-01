@@ -1740,12 +1740,20 @@ describe("Allow all warning and the model after a failed retry", () => {
     expect(warned({ name: "read", detail: { kind: "read", subject: "a.txt" } }, (s) => s.getState().setConnection("connecting"))).toBe(true);
   });
 
+  const tellAll = (s: ReturnType<typeof createTaskStore>) =>
+    s.getState().apply({ type: "safety", changeable: true, level: ALL, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false } as never);
+
   it.each([
     ["an unreadable frame", (s: ReturnType<typeof createTaskStore>) => s.getState().drop("unreadable"), true],
     ["a helper that goes on", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "helper_progress", helper: 1, tools: 2, last: "read", elapsed_secs: null }), true],
     ["work in the background", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "background", state: "ready", items: [{ kind: "command", id: "b1", label: "sleep", started_ms: 1 }], queued: 0, omitted: 0 } as never), true],
     ["an empty background list", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "background", state: "ready", items: [], queued: 0, omitted: 0 } as never), false],
-    ["the same level told again", (s: ReturnType<typeof createTaskStore>) => s.getState().apply({ type: "safety", changeable: true, level: ALL, pending: null, changing: null, failed: null, on_command: false, command_left: false, ask_before: false, heard: false } as never), false],
+    ["the same level told twice", (s: ReturnType<typeof createTaskStore>) => { tellAll(s); tellAll(s); }, false],
+    ["a helper, then the same level told twice", (s: ReturnType<typeof createTaskStore>) => {
+      tellAll(s);
+      s.getState().apply({ type: "helper_progress", helper: 1, tools: 2, last: "read", elapsed_secs: null });
+      tellAll(s);
+    }, true],
   ] as const)("leaving Allow all after %s: the warning shows = %s", (_what, during, expected) => {
     const s = createTaskStore();
     s.getState().apply(info("workspace-write"));
