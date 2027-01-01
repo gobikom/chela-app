@@ -16,7 +16,7 @@ const THIRD = "0000000000000003";
 const two = { task: SECOND, request: "001122aabbccddee", phase: "ready" };
 const three = { task: THIRD, request: "001122aabbccddef", phase: "ready" };
 
-beforeEach(async () => { await i18n.changeLanguage("en"); });
+beforeEach(async () => { sessionStorage.clear(); await i18n.changeLanguage("en"); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 const box = () => screen.getByRole("textbox", { name: "Message to chela" });
@@ -41,10 +41,19 @@ it("uses the first message for both labels and keeps it after close, even with d
       socket.frame({ type: "text", text: "Done." });
       socket.frame({ type: "turn_ended", stop_reason: "done" });
     });
-    expect(tab(new RegExp(`^Task ${number}.*Same title`))).toHaveAttribute("title", "Same title");
+    expect(tab(new RegExp(`^Task ${number}.*Same title`))).toHaveAttribute("title", "\u2068Same title\u2069 — Done");
     expect(recentRow(id)).toHaveAccessibleName(new RegExp(`^Same title Task ${number}`));
     expect(screen.getByRole("button", { name: `Close Task ${number}` })).toBeVisible();
   }
+  expect(tab(/^Task 1/).querySelector("[data-tab-number]")).toHaveTextContent(/^#1$/);
+  expect(tab(/^Task 2/).querySelector("[data-tab-number]")).toHaveTextContent(/^#2$/);
+  await user.click(screen.getByRole("button", { name: "Search" }));
+  const palette = screen.getByRole("dialog", { name: "Command palette" });
+  await user.type(within(palette).getByRole("combobox"), "Same title");
+  expect(within(palette).getAllByRole("option").map((option) => option.textContent)).toEqual([
+    expect.stringMatching(/Task 1.*Same title/), expect.stringMatching(/Task 2.*Same title/),
+  ]);
+  await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "Close Task 2" }));
   ctx.accept("close", SECOND);
   ctx.snapshot({ tasks: [{ task: FIRST, request: null, phase: "ready" }] });
@@ -66,7 +75,7 @@ it("scrubs and isolates a long Thai first line with mixed direction, showing it 
   await user.keyboard("{Enter}");
   const expected = chatTitle(plain)!;
   const named = tab(/^Task 1/);
-  expect(named).toHaveAttribute("title", expected);
+  expect(named).toHaveAttribute("title", `\u2068${expected}\u2069 — Ready`);
   expect(named).toHaveAttribute("aria-label", expect.stringContaining(`\u2068${expected}\u2069`));
   expect(named.querySelector('bdi[dir="auto"].truncate')).toHaveTextContent(expected);
   expect(recentRow(FIRST)).toHaveAttribute("title", expected);
@@ -87,7 +96,7 @@ it("leaves a skill-only, files-only or invisible first message untitled", () => 
   expect(fileOnly.getState().firstTitle).toBeNull();
   const seeded = createTaskStore();
   seeded.getState().seed([{ role: "user", text: composeWithFiles("", files) }]);
-  expect(seeded.getState().firstTitle).toBeNull();
+  expect(seeded.getState().firstTitle).toBeUndefined();
   const invisible = createTaskStore();
   invisible.getState().addUser("\u202E\u0007");
   expect(invisible.getState().firstTitle).toBeNull();
@@ -126,7 +135,7 @@ it("keeps Task 2 as Task 2 when Task 1 closes, files Task 1 under Earlier chats,
   expect(screen.getAllByRole("tab")).toHaveLength(2);
 });
 
-it("moves the bot name to the Recent metadata after its first message, but keeps Home's label", async () => {
+it("uses the bot task's tab title on Home and keeps the number, bot and folder searchable", async () => {
   const user = userEvent.setup();
   const ctx = managedBots();
   const { appear } = await startBotTask(user, ctx, FIRST);
@@ -134,14 +143,25 @@ it("moves the bot name to the Recent metadata after its first message, but keeps
   const botTab = tab(/^Task 1/);
   expect(botTab).toHaveTextContent("Task 1 · 🧾 Accounting bot · Accounts-2026");
   act(() => ctx.task(FIRST).onopen?.());
-  await waitFor(() => expect(botTab).toHaveAttribute("title", "Sort"));
+  await waitFor(() => expect(botTab.querySelector(".page-tab-label")).toHaveTextContent(/^Sort$/));
+  await user.click(screen.getByRole("button", { name: "Search" }));
+  const palette = screen.getByRole("dialog", { name: "Command palette" });
+  await user.type(within(palette).getByRole("combobox"), "sort 1 accounts-2026 accounting");
+  expect(within(palette).getByRole("option", { name: /^Task 1.*Sort/ })).toBeVisible();
+  await user.keyboard("{Escape}");
   expect(recentRow(FIRST)).toHaveAccessibleName(/^Sort Task 1.*Accounts-2026.*Accounting bot.*\d/);
   await user.click(plusButton());
   const row = document.querySelector<HTMLElement>(`[data-open-task="${FIRST}"]`)!;
   expect(row.querySelector("[data-task-bot]")).not.toBeNull();
   expect(row.querySelector("[data-folder]")).toHaveTextContent("Accounts-2026");
-  expect(row.firstElementChild!.nextElementSibling).toHaveTextContent("Task 1 · 🧾 Accounting bot · Accounts-2026");
+  expect(row.querySelector("[data-open-title]")).toHaveTextContent(/^Sort$/);
   expect(row.querySelector("span[title]")).toHaveAttribute("title", "Task 1 · 🧾 Accounting bot · Accounts-2026");
+  const search = screen.getByRole("textbox", { name: "Search open tasks" });
+  for (const query of ["Sort", "Task 1", "Accounts-2026", "Accounting bot"]) {
+    await user.clear(search);
+    await user.type(search, query);
+    expect(document.querySelector(`[data-open-task="${FIRST}"]`)).toBeVisible();
+  }
 });
 
 it("shows the folder a task was started in while it is starting, before the task reports its own", async () => {
@@ -165,7 +185,7 @@ it("shows the folder a task was started in while it is starting, before the task
   ctx.snapshot({ tasks: [{ task: FIRST, request, phase: "ready" }] });
   act(() => ctx.task(FIRST).onopen?.());
   act(() => ctx.task(FIRST).frame({ type: "task_info", folder: "/x/work", sandbox: "workspace-write", model: null, provider: "chatgpt" }));
-  expect(tab(/^Task 1/)).toHaveAttribute("title", "Tidy");
+  expect(tab(/^Task 1/)).toHaveAttribute("title", "\u2068Tidy\u2069 — Ready");
   expect(recentRow(FIRST)).toHaveAccessibleName(/^Tidy Task 1.*work/);
 });
 
@@ -192,7 +212,7 @@ it("replaces the folder a task was started in by the real one its own report bri
   const ctx = managedBots({ bots: [] });
   await startInWork(user, ctx);
   act(() => ctx.task(FIRST).frame({ type: "task_info", folder: "/x/elsewhere", sandbox: "workspace-write", model: null, provider: "chatgpt" }));
-  expect(tab(/^Task 1/)).toHaveAttribute("title", "Tidy");
+  expect(tab(/^Task 1/)).toHaveAttribute("title", "\u2068Tidy\u2069 — Ready");
   expect(recentRow(FIRST)).toHaveAccessibleName(/^Tidy Task 1.*elsewhere/);
   expect(recentRow(FIRST)).not.toHaveAccessibleName(/work/);
 });

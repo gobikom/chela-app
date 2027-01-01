@@ -223,7 +223,7 @@ it("renames with IME-safe Enter, renders literal text, searches by name and rese
   expect(rows()).toHaveLength(1);
   await u.clear(search());
   await rename();
-  await u.click(screen.getByRole("button", { name: "Use folder name" }));
+  await u.click(screen.getByRole("button", { name: "Use automatic name" }));
   expect(rows()[0]).toHaveTextContent("Task 1 · shop");
 });
 
@@ -241,7 +241,7 @@ it("keeps keyboard focus in Rename and returns it without closing the task", asy
   const input = within(dialog).getByRole("textbox", { name: "Name" });
   expect(input).toHaveFocus();
   await u.tab({ shift: true });
-  expect(within(dialog).getByRole("button", { name: "Use folder name" })).toHaveFocus();
+  expect(within(dialog).getByRole("button", { name: "Use automatic name" })).toHaveFocus();
   await u.tab();
   expect(input).toHaveFocus();
   fireEvent.keyDown(input, { key: "Escape", isComposing: true });

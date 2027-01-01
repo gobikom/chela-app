@@ -31,6 +31,7 @@ function host(chats: StoredChat[] = [chat()]) {
 const says = (state: ContinueInfo["state"], folder: string | null = "shop", chip: string | null = state === "yes" ? "~/shop" : null) => vi.mocked(continueInfo).mockResolvedValue({ state, folder, chip });
 
 beforeEach(async () => {
+  sessionStorage.clear();
   await i18n.changeLanguage("en");
   host();
   says("yes");
@@ -237,9 +238,63 @@ describe("a chat chela can carry on", () => {
     const tab = () => screen.getByRole("tab", { name: /^Task 7 · \u2068Weekly report\u2069/ });
     await waitFor(() => expect(tab()).toHaveAttribute("aria-selected", "true"));
     await say(socket, "Next week", "Noted again.");
-    expect(tab()).toHaveAttribute("title", "Weekly report");
+    expect(tab().querySelector(".page-tab-label")).toHaveTextContent(/^Weekly report$/);
+    expect(tab()).toHaveAttribute("title", "\u2068Weekly report\u2069 — Done");
     await close(it_);
     await waitFor(() => expect(puts().at(-1)).toMatchObject({ name: "Weekly report" }));
+  });
+
+  it("keeps a first-message title on close and continue without giving it to the journal label", async () => {
+    host([]);
+    const firstPage = app([{ task: first, request: null, phase: "ready" }]);
+    const socket = firstPage.socket();
+    act(() => {
+      socket.onopen?.();
+      socket.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: null, provider: "anthropic", history_id: H });
+    });
+    await say(socket, "Private first words", "Noted.");
+    await close(firstPage);
+    await waitFor(() => expect(puts().at(-1)?.name).toBe("Private first words"));
+    const saved = puts().at(-1)!;
+    cleanup();
+    host([saved]);
+    const next = app();
+    await openChat();
+    await carryOn(next, second);
+    expect(screen.getByRole("tab", { name: /Private first words/ })).toBeVisible();
+    await waitFor(() => expect(labelHistory).toHaveBeenCalledWith(H, 1, null));
+    expect(vi.mocked(labelHistory).mock.calls.every(([, , label]) => label === null)).toBe(true);
+  });
+
+  it.each([null, "My new first message"])("resets a kept title in the tab, Recent and at close (own title: %s)", async (expected) => {
+    host([chat({ name: "Old name" })]);
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    if (expected !== null) await say(socket, expected, "New reply.");
+    await userEvent.click(screen.getByRole("button", { name: /^More actions/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use automatic name" }));
+    const title = expected ?? "Task 7";
+    expect(screen.getByRole("tab", { name: /^Task 7/ }).querySelector(".page-tab-label")).toHaveTextContent(title);
+    expect(q("[data-recent-item] bdi")).toHaveTextContent(title);
+    expect(q("[data-recent-item]")).not.toHaveTextContent("Old name");
+    await close(it_);
+    await waitFor(() => expect(puts().at(-1)?.name).toBe(expected));
+    expect(vi.mocked(putHistory).mock.calls.at(-1)?.[2]).toMatchObject({ nameReset: true });
+    expect(q("[data-recent-item] bdi")).toHaveTextContent(title);
+  });
+
+  it("uses the kept absence of a title instead of promoting a stored skill-only message", async () => {
+    host([chat({ messages: [{ role: "user", text: "/format" }, { role: "assistant", text: "Noted." }] })]);
+    const it_ = app();
+    await openChat();
+    const socket = await carryOn(it_);
+    await say(socket, "A later request", "Done.");
+    expect(screen.getByRole("tab", { name: /^Task 7/ }).querySelector(".page-tab-label")).toHaveTextContent(/^Task 7$/);
+    expect(q("[data-recent-item] bdi")).toHaveTextContent(/^Task 7$/);
+    await close(it_);
+    await waitFor(() => expect(puts().at(-1)?.name).toBeNull());
   });
 
   it("tells the safety copy of an untitled chat the number it kept", async () => {

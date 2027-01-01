@@ -45,10 +45,10 @@ describe("App", () => {
     const user = userEvent.setup();
     render(<App token="tok" open={() => socket as unknown as WebSocket} />);
     act(() => socket.onopen?.());
-    expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("title", expect.stringMatching(/^Task 1/));
+    expect(screen.getByRole("tab", { name: /^Task 1/ })).toHaveAttribute("title", expect.stringMatching(/^\u2068Task 1\u2069/));
     await user.type(screen.getByRole("textbox", { name: "Message to chela" }), "Tidy this folder{Enter}");
     const tab = screen.getByRole("tab", { name: /^Task 1.*Tidy this folder/ });
-    expect(tab).toHaveAttribute("title", "Tidy this folder");
+    expect(tab).toHaveAttribute("title", "\u2068Tidy this folder\u2069 — Ready");
     expect(tab.querySelector('bdi[dir="auto"].truncate')).toHaveTextContent("Tidy this folder");
   });
 

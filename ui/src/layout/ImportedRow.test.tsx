@@ -395,11 +395,20 @@ it("the stored entry of an imported chat carries its title as `name` and its fol
   expect(JSON.stringify(entry)).not.toContain(".jsonl");
 });
 
-it("every language has the two new labels", () => {
-  for (const locale of [en, th, ja, zh] as Record<string, string>[]) {
-    expect(locale["closed.imported_folder"]).toContain("{{title}}");
-    expect(locale["closed.imported_folder"]).toContain("{{folder}}");
-    expect(locale["closed.imported_row"]).toContain("{{name}}");
-    expect(locale["closed.imported_row"]).toContain("{{source}}");
-  }
+it.each([["en", en], ["th", th], ["ja", ja], ["zh-Hans", zh]] as const)("renders the imported row and its accessible name in %s", async (lang, locale) => {
+  const closedAt = Date.now();
+  vi.mocked(listHistory).mockResolvedValue({ generation: 1, notice: "none", entries: [{
+    version: 1, id: hex(1), source: "imported-codex", name: "Plan my folder", folder: "~/shop", number: 0,
+    closedAt, truncated: false, tooLong: false, messageCount: 1,
+  }] });
+  await i18n.changeLanguage(lang);
+  setup();
+  const row = await screen.findByRole("button", { name: new RegExp(`Plan my folder.*shop.*${locale["chat.codex"]}`) });
+  const time = new Intl.DateTimeFormat(lang, { timeStyle: "short" }).format(closedAt);
+  const importedAt = locale["home.closed.imported_at"].replace("{{time}}", time);
+  expect(row.querySelector("[data-task-name]")).toHaveTextContent(/^Plan my folder$/);
+  expect(row).toHaveTextContent(importedAt);
+  // jsdom does not put the spaces a browser puts between flex items, so only the words and their order are compared.
+  const words = `Plan my folder · shop ${locale["chat.codex"]} ${importedAt} ${locale["home.closed.open"]}`.split(/\s+/);
+  expect(row).toHaveAccessibleName(expect.stringMatching(new RegExp(`^${words.join("\\s*")}$`)));
 });

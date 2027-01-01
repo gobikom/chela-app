@@ -189,7 +189,7 @@ test("commands without a program still show their state, and Stop keeps any know
   bridge.push({ type: "tool_finished", id: "failed", ok: false, code: "exit", exit: 1 });
   startUnnamed("unknown");
   bridge.push({ type: "tool_finished", id: "unknown", ok: true, code: "unknown" });
-  for (const [state, label] of [["ok", "Ran a command"], ["error", "Command failed (exit 1)"], ["unknown", "chela didn't report how this ended Ran a command"]]) {
+  for (const [state, label] of [["ok", "Ran a command"], ["error", "Command failed (exit 1)"], ["unknown", "chela didn't report how this ended Command, result unknown"]]) {
     const row = list.locator(`[data-step="${state}"]`).getByRole("button", { name: label, exact: true });
     await expect(row).toBeVisible();
     await expect(row.locator("code")).toHaveCount(0);
@@ -213,7 +213,7 @@ test("a step chela did not report on is a quiet dot and is not counted as failed
   bridge.push({ type: "tool_started", id: "u", name: "bash", detail: { kind: "command", subject: "python3" } });
   bridge.push({ type: "tool_finished", id: "u", ok: true, code: "unknown" });
   const list = page.getByRole("list", { name: "Steps" });
-  await expect(list.getByText("Ran a command", { exact: true })).toBeVisible();
+  await expect(list.getByText("Command, result unknown", { exact: true })).toBeVisible();
   await expect(list.locator('[data-step="unknown"] code')).toHaveText("python3");
   await expect(list.locator('[data-step="unknown"]')).toHaveCount(1);
   await expect(list.getByText("✗")).toHaveCount(0);

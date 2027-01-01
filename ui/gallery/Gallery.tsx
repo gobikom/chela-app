@@ -277,6 +277,8 @@ function NavItems() {
           <NavItem icon="bot" label="Bots" name="Bots, 1 unread" dot />
           <NavItem icon="slash" label="Skills" />
           <NavItem icon="diff" label="Changes" name="Changes, 3 files" count={3} />
+          <NavItem label="Review the plan" name="Review the plan, Allow all" tooltip="Allow all"
+            trailing={<span aria-hidden="true" className="shrink-0 text-warn"><Icon name="alert" size={14} /></span>} />
           <NavItem icon="settings" label="Disabled, with a reason" reason="Two tasks are open. Close one to start another." />
         </nav>
       </Row>

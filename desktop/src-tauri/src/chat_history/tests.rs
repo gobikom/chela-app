@@ -590,6 +590,7 @@ fn a_save_during_a_remove_is_refused_and_the_chat_stays_gone() {
         whole: true,
         prompt_ids: vec![None],
         unsure_prompt_ids: Default::default(),
+        name_reset: false,
     };
     assert_eq!(
         store.put_part(&mut st, &late, &part, |_| None),

@@ -601,7 +601,7 @@ it("uses an already-listed title when a fresh task socket supplies its matching 
     task.frame({ type: "task_info", folder: "~/shop", sandbox: "workspace-write", model: null, provider: "chatgpt", history_id: hex(1) });
   });
   const tab = await screen.findByRole("tab", { name: /^Task 1 · \u2068Kept across windows\u2069/ });
-  expect(tab).toHaveAttribute("title", "Kept across windows");
+  expect(tab).toHaveAttribute("title", "\u2068Kept across windows\u2069 — Ready");
 });
 
 // QA minor 1: the sidebar's Recent list says "(restored)" too, so a restored "Task 1" is not mistaken for the live one.

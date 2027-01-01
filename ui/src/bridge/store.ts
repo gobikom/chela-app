@@ -776,14 +776,14 @@ function switchedTo(s: State, model: string, provider: Provider): Partial<State>
  * Build one task's store, fed only by protocol events and by the user's own sent prompts. There is no
  * module-level instance: the owner creates one and hands it to its client and its views (see `owner.tsx`).
  */
-export function createTaskStore(): TaskStore {
+export function createTaskStore(firstTitle?: string | null): TaskStore {
   let counter = 0;
   let activityId = 0;
   const nextId = () => `m${++counter}`;
   return createStore<State>()((set, get) => ({
     connection: "connecting",
     activity: [],
-    firstTitle: undefined,
+    firstTitle,
     messages: [],
     running: false,
     turnStartedAt: null,
@@ -941,8 +941,8 @@ export function createTaskStore(): TaskStore {
           ...(note && { note }),
         };
       });
-      const first = before.find((message) => message.role === "user");
-      return { messages: [...before, ...s.messages], ...(first && { firstTitle: chatTitle(first.files?.typed ?? first.text) }) };
+      // These messages belong to the kept part, not this task's automatic title.
+      return { messages: [...before, ...s.messages] };
     }),
     addUser: (text, promptStatus, note, earlier, files, promptId, titleSource) => {
       const id = nextId();

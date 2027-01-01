@@ -66,18 +66,20 @@ function Recent({ flipped }: { flipped: MutableRefObject<boolean> }) {
       <ul data-recent className="m-0 flex list-none flex-col gap-0.5 p-0">
         {rows.map((item) => {
           // Keep the visible title and metadata together in the accessible name for voice control.
-          const label = [item.title, item.metadata].filter(Boolean).join(" ");
+          const metadata = [item.metadata, item.time].filter(Boolean).join(" · ");
+          const label = [item.title, metadata].filter(Boolean).join(" ");
           return (
             <li key={item.id}>
               <NavItem label={item.title} name={[
                 item.closed ? t("rail.recent_closed", { title: label }) : label,
                 item.allowAll ? t("safety.short.allow-all") : null,
               ].filter(Boolean).join(", ")}
-                sub={item.metadata ? <span aria-hidden="true" className="min-w-0 text-xs text-text2 [overflow-wrap:anywhere]">{item.metadata}</span> : undefined}
-                leading={item.state || item.allowAll ? <span className="flex shrink-0 items-center gap-1 self-start pt-0.5">
-                  {item.state && <StatusIcon state={item.state} />}
-                  {item.allowAll && <AllowAllIcon described />}
+                sub={metadata ? <span aria-hidden="true" className="min-w-0 text-xs text-text2 [overflow-wrap:anywhere]">
+                  {item.metadata}{item.metadata && item.time ? " · " : null}{item.time && <span className="inline-block whitespace-nowrap" data-recent-time>{item.time}</span>}
                 </span> : undefined}
+                leading={item.state && <span className="shrink-0 self-start pt-0.5"><StatusIcon state={item.state} /></span>}
+                trailing={item.allowAll && <AllowAllIcon described />}
+                tooltip={item.allowAll ? t("safety.short.allow-all") : undefined}
                 current={item.current} title={item.title} data-recent-item={item.id} onActivate={item.open} />
             </li>
           );

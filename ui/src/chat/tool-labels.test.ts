@@ -88,10 +88,15 @@ describe("tool labels (#467)", () => {
     expect(stepText({ name: "read_file", status: "ok", detail: { kind: "read", subject } }, t)).toMatchObject({ label: `Read ${subject}`, subject });
   });
 
+  it.each(TOOL_KINDS)("does not claim success with an unknown %s outcome", (kind) => {
+    const label = stepText({ name: "tool", detail: { kind }, status: "unknown" }, i18n.getFixedT("en")).label;
+    expect(label).toMatch(/^[A-Z].+, result unknown$/);
+  });
+
   it.each(OFFERED)("has every step key in %s, with the subject slot where English has it", (lang) => {
     const strings = resources[lang].translation as Record<string, string>;
     const english = resources.en.translation as Record<string, string>;
-    expect(STEP_KEYS.length).toBe(1 + 1 + 1 + 6 * 3 * 2 + 4 * 3 + 6 + 2 + 5);
+    expect(STEP_KEYS.length).toBe(1 + 1 + 1 + 6 * 3 * 2 + 4 * 3 + 6 + 2 + 5 + 2 + 9);
     for (const key of STEP_KEYS) {
       expect(strings[key], key).toBeTruthy();
       expect(strings[key]!.includes("{{subject}}"), key).toBe(english[key]!.includes("{{subject}}"));

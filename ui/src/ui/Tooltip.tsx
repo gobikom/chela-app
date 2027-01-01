@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useId, useState, type ButtonHTMLAttributes, type FocusEvent } from "react";
+import { createPortal } from "react-dom";
 
 /**
  * Hover/focus label for a control (WCAG 1.4.13). It is shown while the pointer is over the control OR the label itself,
@@ -81,6 +82,8 @@ type Props = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> & {
   /** Why the control does nothing right now; null/undefined = it works. Makes it focusable `aria-disabled`, with the reason shown and described. */
   reason?: string | null;
   side?: Side;
+  /** Keep the label outside the control's scroll container. Use a vertical side. */
+  portalTip?: boolean;
   onActivate?: () => void;
 };
 
@@ -90,11 +93,25 @@ type Props = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "onClick"> & {
  * A caller whose reason is already written on the page passes `aria-describedby` to point at that text instead.
  */
 export const TipButton = forwardRef<HTMLButtonElement, Props>(function TipButton(
-  { label, reason = null, side = "right", onActivate, className = "", children, onFocus, onBlur, onPointerEnter, onPointerLeave, ...rest }, ref,
+  { label, reason = null, side = "right", portalTip = false, onActivate, className = "", children, onFocus, onBlur, onPointerEnter, onPointerLeave, ...rest }, ref,
 ) {
   const reasonId = useId();
   const tip = useDismissibleTip(reasonId);
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const [position, setPosition] = useState<DOMRect | null>(null);
+  useEffect(() => {
+    if (!portalTip || !tip.shown || !anchor) return;
+    const place = () => setPosition(anchor.getBoundingClientRect());
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [anchor, portalTip, tip.shown]);
   const disabled = reason !== null;
+  const labelTip = (label || reason) && <TipLabel shown={tip.shown} engaged={tip.engaged} onEngage={tip.engage} side={side} label={label} reason={reason} />;
   return (
     <button
       ref={ref}
@@ -103,17 +120,19 @@ export const TipButton = forwardRef<HTMLButtonElement, Props>(function TipButton
       aria-disabled={disabled ? "true" : undefined}
       aria-describedby={rest["aria-describedby"] ?? (disabled ? reasonId : undefined)}
       onClick={() => { tip.dismiss(); if (!disabled) onActivate?.(); }}
-      onPointerEnter={(event) => { tip.handlers.onPointerEnter(); onPointerEnter?.(event); }}
+      onPointerEnter={(event) => { if (portalTip) setAnchor(event.currentTarget); tip.handlers.onPointerEnter(); onPointerEnter?.(event); }}
       onPointerLeave={(event) => { tip.handlers.onPointerLeave(); onPointerLeave?.(event); }}
-      onFocus={(event) => { tip.handlers.onFocus(event); onFocus?.(event); }}
+      onFocus={(event) => { if (portalTip) setAnchor(event.currentTarget); tip.handlers.onFocus(event); onFocus?.(event); }}
       onBlur={(event) => { tip.handlers.onBlur(); onBlur?.(event); }}
       data-tip-host={reasonId}
       className={`relative ${className}`}
     >
       {children}
-      {(label || reason) && (
-        <TipLabel shown={tip.shown} engaged={tip.engaged} onEngage={tip.engage} side={side} label={label} reason={reason} />
-      )}
+      {portalTip ? tip.shown && position && labelTip && createPortal(
+        <span aria-hidden="true" data-tip-host={reasonId} className="pointer-events-none fixed z-50"
+          style={{ left: position.left, top: position.top, width: position.width, height: position.height }}
+          onClick={(event) => event.stopPropagation()}>{labelTip}</span>, document.body,
+      ) : labelTip}
       {disabled && <span id={reasonId} hidden>{reason}</span>}
     </button>
   );

@@ -26,7 +26,7 @@ afterEach(() => vi.useRealTimers());
 describe("TurnSteps", () => {
   it.each([
     ["running", "Running a command"], ["ok", "Ran a command"], ["error", "Command failed"],
-    ["stopped", "Stopped a command"], ["unknown", "Ran a command"],
+    ["stopped", "Stopped a command"], ["unknown", "Command, result unknown"],
   ] as const)("%s uses generic words, with an optional program exactly once in the button name", (status, label) => {
     const command = "swift build --quiet";
     render(running([
@@ -47,7 +47,8 @@ describe("TurnSteps", () => {
   it("an unknown outcome keeps its uncertainty note and dot (#476)", () => {
     render(running([step({ id: "u", name: "bash", status: "unknown", detail: { kind: "command", subject: "python3" } })], null));
     const row = screen.getByRole("listitem");
-    expect(row).toHaveTextContent("Ran a command");
+    expect(row).toHaveTextContent("Command, result unknown");
+    expect(row).not.toHaveTextContent("Ran a command");
     expect(row.querySelector("code")).toHaveTextContent(/^python3$/);
     expect(row).toHaveTextContent("chela didn't report how this ended");
     expect(row).not.toHaveTextContent("✓");

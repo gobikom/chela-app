@@ -23,7 +23,7 @@ export type TaskReport = {
   preview: PreviewState | null; openPreview: (path: string) => void;
   /** The task's own info has arrived: `folder` is then final (null = none or suppressed), and a provisional folder no longer counts. */
   known: boolean;
-  firstTitle: string | null;
+  firstTitle: string | null | undefined;
   historyId: string | undefined;
   observedAt: number;
   /** The first 140 characters of the task's last settled reply and when it settled (this session only). */
@@ -93,7 +93,7 @@ export function useTaskReport(visible: boolean, interactive: boolean, phase: Tas
   const folder = useOwner((s) => s.taskInfo?.folder ?? null);
   const known = useOwner((s) => s.taskInfo !== null);
   const data = useOwner((s) => s.changes);
-  const firstTitle = useOwner((s) => s.firstTitle ?? null);
+  const firstTitle = useOwner((s) => s.firstTitle);
   const historyId = useOwner((s) => s.taskInfo?.historyId);
   const [observedAt] = useState(Date.now);
   // Read only for all of its life: a task that could write before may have changed files then.

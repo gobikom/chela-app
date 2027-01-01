@@ -226,6 +226,11 @@ it("shows icon-only warnings outside the message box, with Allow all said once",
   const tab = screen.getByRole("tab", { name: /, Allow all, / });
   const recent = document.querySelector<HTMLElement>("[data-recent-item]")!;
   expect(tab).toHaveAccessibleName(/^(?!.*Allow all.*Allow all).*Allow all.*$/);
+  expect(tab).toHaveAttribute("title", expect.stringMatching(/Allow all — (Ready|Working)/));
+  act(() => tab.focus());
+  expect(document.querySelector('[data-tip][data-shown="true"][data-label="Allow all"]')).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(document.querySelector('[data-tip][data-shown="true"][data-label="Allow all"]')).toBeNull();
   expect(recent).toHaveAccessibleName(/^(?!.*Allow all.*Allow all).*Allow all.*$/);
   expectIcon(tab);
   expectIcon(recent);

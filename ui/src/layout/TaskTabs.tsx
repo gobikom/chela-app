@@ -30,22 +30,23 @@ export function TaskTabs({ client = null }: { client?: Client | null } = {}) {
   const { attention } = report;
   const title = tabTitle(1, folder);
   const words = stateLabel(report.state);
-  const chatName = report.firstTitle !== null && !unsafeTitle(report.firstTitle) ? report.firstTitle : null;
+  const chatName = report.firstTitle != null && !unsafeTitle(report.firstTitle) ? report.firstTitle : null;
   const label = chatName ?? title;
   const accessible = chatName === null ? title : t("tabs.chat_name", { number: 1, title: `\u2068${chatName}\u2069` });
-  usePaletteTasks([{ id: "cli", title, titleDetail: folder, state: words, select: () => { show("tasks"); setTimeout(() => document.getElementById(CLI_TAB)?.focus(), 0); } }]);
+  usePaletteTasks([{ id: "cli", title: accessible, titleDetail: chatName ?? folder, searchContext: folder ?? undefined, state: words, select: () => { show("tasks"); setTimeout(() => document.getElementById(CLI_TAB)?.focus(), 0); } }]);
   const content = (
     <>
       <div role="tablist" aria-label={t("tabs.label")} className={`flex min-w-0 gap-1 ${TASK_TAB_LIST}`}>
-        <button role="tab" type="button" id={CLI_TAB} aria-controls={CLI_PANEL}
+        <TipButton role="tab" type="button" id={CLI_TAB} aria-controls={CLI_PANEL}
           aria-selected={visible} aria-label={[accessible, allowAll ? t("safety.short.allow-all") : null, words].filter(Boolean).join(", ")}
-          title={chatName ?? `${title} — ${words}`} onClick={() => show("tasks")}
+          title={[`\u2068${label}\u2069`, allowAll ? t("safety.short.allow-all") : null, words].filter(Boolean).join(" — ")} onActivate={() => show("tasks")}
+          label={allowAll ? t("safety.short.allow-all") : undefined} portalTip side="below-start"
           className={taskTabClass(visible)}>
           <StatusIcon state={report.state} />
           <bdi dir="auto" className="page-tab-label min-w-0 truncate" data-label={label}>{label}</bdi>
           {allowAll && <AllowAllIcon described />}
           {report.state === "starting" && <span aria-hidden="true" className="shrink-0 text-11 text-muted">{words}</span>}
-        </button>
+        </TipButton>
       </div>
       <TipButton data-task-action="new" label={t("tabs.new")} reason={t("tabs.reason.single")} side="below-start"
         className={iconButtonClasses("cursor-not-allowed")}>

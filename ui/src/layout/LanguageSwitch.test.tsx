@@ -1,3 +1,4 @@
+// @vitest-environment-options {"url":"http://127.0.0.1:44125"}
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -5,6 +6,7 @@ import i18n from "../i18n";
 import { createTaskStore } from "../bridge/store";
 import { App } from "../App";
 import { LanguageSwitch, rememberLanguage } from "./LanguageSwitch";
+import { managedBots, FIRST } from "../test/bots-app";
 
 const useStore = createTaskStore();
 
@@ -144,14 +146,48 @@ describe("LanguageSwitch", () => {
     expect(within(conversation).getByText("kept message")).not.toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Language & display" }));
     await user.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+    expect(screen.getByRole("tab", { name: /^งาน 1/ }).querySelector(".page-tab-label")).toHaveTextContent(/^kept message$/);
     await user.click(screen.getByRole("radio", { name: "English" }));
-    await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    await user.click(screen.getByRole("button", { name: "Search" }));
+    const palette = screen.getByRole("dialog", { name: "Command palette" });
+    await user.type(within(palette).getByRole("combobox"), "kept message");
+    await user.click(within(palette).getByRole("option", { name: /^Task 1.*kept message/ }));
     expect(sockets).toHaveLength(1);
     expect(sockets[0]!.close).not.toHaveBeenCalled();
     expect(useStore.getState().messages.map((m) => m.text)).toEqual(["kept message"]);
     expect(within(screen.getByRole("log", { name: "Conversation" })).getByText("kept message")).toBeVisible();
     expect(screen.getByRole("textbox", { name: "Message to chela" })).toBe(composer);
     expect(composer).toHaveValue("half-written draft");
+  });
+
+  it("keeps the task title unchanged while switching Recent number and time metadata to Thai", async () => {
+    const user = userEvent.setup();
+    const ctx = managedBots({ bots: [] });
+    ctx.snapshot({ tasks: [{ task: FIRST, request: null, phase: "ready" }] });
+    await user.click(screen.getByRole("tab", { name: /^Task 1/ }));
+    const time = new Date(2026, 0, 1, 3, 25);
+    vi.spyOn(Date, "now").mockReturnValue(time.getTime());
+    act(() => {
+      const socket = ctx.task(FIRST);
+      socket.onopen?.();
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message to chela" }), "Plan my folder{Enter}");
+    act(() => {
+      const socket = ctx.task(FIRST);
+      socket.frame({ type: "turn_started" });
+      socket.frame({ type: "text", text: "Done." });
+      socket.frame({ type: "turn_ended", stop_reason: "done" });
+    });
+    const recent = () => document.querySelector(`[data-recent-item="${FIRST}"]`)!;
+    const format = (locale: string) => new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(time);
+    expect(recent()).toHaveAccessibleName(`Plan my folder Task 1 · ${format("en")}`);
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    await user.click(screen.getByRole("tab", { name: "Language & display" }));
+    await user.click(screen.getByRole("radio", { name: "ภาษาไทย" }));
+    expect(i18n.language).toBe("th");
+    expect(screen.getByRole("tab", { name: /^งาน 1/ }).querySelector(".page-tab-label")).toHaveTextContent(/^Plan my folder$/);
+    expect(recent().querySelector("bdi")).toHaveTextContent(/^Plan my folder$/);
+    expect(recent()).toHaveAccessibleName(`Plan my folder งาน 1 · ${format("th")}`);
   });
 
   it("returns from Settings to the task when its tab is activated, but not via the disabled New task button", async () => {

@@ -60,12 +60,15 @@ export function stepText(step: Pick<Step, "name" | "detail" | "status"> & Partia
     const words = t("chat.step.skill_loaded", { subject: loaded });
     return { kind, label: step.status === "stopped" ? t("chat.step.stopped", { step: words }) : words, subject: loaded };
   }
-  // An unknown outcome keeps the neutral done label and gets a separate uncertainty note in the row.
-  const state = step.status === "ok" || step.status === "unknown" ? "done" : step.status === "error" ? "failed" : "running";
+  const state = step.status === "ok" ? "done" : step.status === "error" ? "failed" : "running";
   const subject = SUBJECT_KINDS.has(kind) ? step.detail?.subject : undefined;
   // Use only the bridge's program metadata, never the full command. Older bridges can send shell keywords.
   const candidate = kind === "command" ? step.detail?.subject : undefined;
   const program = candidate && /^[A-Za-z0-9._+][A-Za-z0-9._+-]{0,39}$/.test(candidate) && !SHELL_KEYWORDS.has(candidate) ? candidate : undefined;
+  if (step.status === "unknown") {
+    const label = kind === "command" ? t("chat.step.command.unknown") : t("chat.step.unknown_kind", { kind: t(`chat.step.kind.${kind}`) });
+    return { kind, label, ...(subject !== undefined && { subject }), ...(program !== undefined && { program }) };
+  }
   const count = kind === "read" ? step.detail?.count : undefined;
   const reason = state === "failed" ? step.reason : undefined;
   let words: string;
@@ -80,7 +83,8 @@ export function stepText(step: Pick<Step, "name" | "detail" | "status"> & Partia
 
 /** Every key `stepText` can ask for, for the i18n tests (plural keys by their `_one` / `_other` forms). */
 export const STEP_KEYS: string[] = [
-  "chat.step.stopped", "chat.step.unknown", "chat.step.skill_loaded",
+  "chat.step.stopped", "chat.step.unknown", "chat.step.skill_loaded", "chat.step.command.unknown", "chat.step.unknown_kind",
+  ...TOOL_KINDS.filter((kind) => kind !== "command").map((kind) => `chat.step.kind.${kind}`),
   ...TOOL_KINDS.flatMap((kind) =>
     STATES.flatMap((state) => (SUBJECT_KINDS.has(kind) ? [`chat.step.${kind}.${state}`, `chat.step.${kind}.${state}_with`] : [`chat.step.${kind}.${state}`]))),
   ...STATES.flatMap((state) => [`chat.step.read.${state}_count_one`, `chat.step.read.${state}_count_other`]),

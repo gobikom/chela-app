@@ -6,6 +6,7 @@ import type { Bot, TaskId } from "../bridge/management";
 import { Icon, type IconName } from "../ui/icons";
 import { CopyCommand } from "../ui/CopyCommand";
 import { ChatHistoryNotices, type HistoryNotices } from "./chat-history";
+import { TipButton } from "../ui/Tooltip";
 import { AllowAllIcon } from "./AllowAll";
 import { HomeComposer, type Confirmed } from "./Composer";
 import type { AttachedFile } from "../bridge/attach";
@@ -40,7 +41,7 @@ const LOGIN_SERVICES = [
   { provider: "grok", command: "chela login grok" },
 ] as const;
 
-export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState; name?: string | null; pinned?: boolean; hidden?: boolean; bot?: { emoji: string; name: string } | null; /** Started with "Allow all" (its host said so). */ allowAll?: boolean };
+export type HomeTask = { id: TaskId; number: number; folder: string | null; state: TabState; chatTitle?: string; name?: string | null; pinned?: boolean; hidden?: boolean; bot?: { emoji: string; name: string } | null; /** Started with "Allow all" (its host said so). */ allowAll?: boolean };
 
 export type HomeProps = {
   /** The open tasks (at most two), in tab order. Past tasks do not exist here. */
@@ -188,9 +189,10 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
     const folder = task.folder !== null && !unsafeName(task.folder) ? task.folder : null;
     const name = task.name && !unsafeName(task.name) ? task.name : null;
     const bot = task.bot && !unsafeName(task.bot.name) ? t("bots.task_suffix", { emoji: task.bot.emoji, name: task.bot.name }) : null;
-    return { ...task, folder, name, botText: bot, words: stateLabel(task.state), title: tabTitle(task.number, folder, name, false, bot) };
+    const metadata = tabTitle(task.number, folder, null, false, bot);
+    return { ...task, folder, name, botText: bot, words: stateLabel(task.state), metadata, chatTitle: task.chatTitle ?? name };
   });
-  const shown = rows.filter((row) => matches(query, `${row.title} ${row.words}`));
+  const shown = rows.filter((row) => matches(query, `${row.chatTitle ?? ""} ${row.metadata} ${row.words}`));
   const showPinSlot = shown.some((row) => row.pinned);
   return (
     <section aria-labelledby="home-tasks-title" data-home-tasks className="flex flex-col gap-2">
@@ -217,27 +219,30 @@ function OpenTasks({ tasks, onOpen, hiddenCount, onHide }: { tasks: HomeTask[]; 
         <Card as="ul" variant="list" className="m-0 flex list-none flex-col">
           {shown.map((row) => (
             <li key={row.id} className="flex min-w-0 items-center">
-              <button type="button" data-open-task={row.id} onClick={() => onOpen(row.id)}
-                className={ROW}>
+              <TipButton data-open-task={row.id} onActivate={() => onOpen(row.id)}
+                label={row.allowAll ? t("safety.short.allow-all") : undefined} portalTip side="above-end" className={ROW}>
                 {showPinSlot && (
                   <span className="inline-flex w-[14px] shrink-0 text-muted">
                     {row.pinned && <><Icon name="pin" size={14} /><span className="sr-only">{t("tasks.pinned")}</span></>}
                   </span>
                 )}
                 <StatusIcon state={row.state} />
-                <span className="flex min-w-0 flex-1 whitespace-pre text-14 font-medium" title={tabTitle(row.number, row.folder, row.name, true, row.botText)}>
-                  {/* Same order as the tab: number, bot, then name or folder. The name is its own clipped box, so what is cut off never sits over the words beside it. */}
-                  {row.name === null && row.folder === null && row.botText === null ? row.title : <span className="shrink-0">{t("tabs.named", { number: row.number })} · </span>}
-                  {row.botText !== null && <span className="flex min-w-0 shrink-0 max-w-[45%]" data-task-bot><bdi dir="auto" className="block min-w-0 truncate">{row.botText}</bdi></span>}
-                  {row.botText !== null && (row.name !== null || row.folder !== null) && <span className="shrink-0"> · </span>}
-                  {row.name !== null ? <bdi dir="auto" title={row.name} className="block min-w-0 truncate" data-task-name>{row.name}</bdi>
-                    : row.folder !== null ? <bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi> : null}
+                <span className="min-w-0 flex-1 text-start">
+                  {row.chatTitle !== null && row.chatTitle !== row.metadata && (
+                    <bdi dir="auto" title={row.chatTitle} className="block truncate text-14 font-medium" data-open-title>{row.chatTitle}</bdi>
+                  )}
+                  <span className={`flex min-w-0 whitespace-pre ${row.chatTitle !== null && row.chatTitle !== row.metadata ? "text-xs text-muted" : "text-14 font-medium"}`} title={row.metadata}>
+                    <span className="shrink-0">{t("tabs.named", { number: row.number })}{row.folder !== null || row.botText !== null ? " · " : ""}</span>
+                    {row.botText !== null && <span className="flex min-w-0 max-w-[45%]" data-task-bot><bdi dir="auto" className="block min-w-0 truncate">{row.botText}</bdi></span>}
+                    {row.botText !== null && row.folder !== null && <span className="shrink-0"> · </span>}
+                    {row.folder !== null && <bdi dir="ltr" className="block min-w-0 overflow-hidden text-ellipsis" data-folder>{row.folder}</bdi>}
+                  </span>
                 </span>
                 {row.hidden && <Badge className="shrink-0">{t("tasks.hidden_badge")}</Badge>}
                 {row.allowAll && <AllowAllIcon />}
                 <span className="shrink-0 whitespace-nowrap text-13 text-muted">{row.words}</span>
                 <Badge tone="accent" className="shrink-0">{t("home.tasks.open")}</Badge>
-              </button>
+              </TipButton>
               {onHide && <div className="shrink-0 pe-2"><TaskMenu id={row.id} title={tabTitle(row.number, row.folder, row.name, true, row.botText)} state={row.state} onHide={() => { if (!showHidden) onHide(); }} /></div>}
             </li>
           ))}
